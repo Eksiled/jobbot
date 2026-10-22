@@ -1,0 +1,25 @@
+# секреты и данные
+.env
+data/*.sqlite
+data/*.sqlite-*
+*.session
+*.session-journal
+data/*.log
+data/overrides.yaml
+
+# персистентные браузерные профили Playwright (куки/логин HH, LinkedIn)
+part_hh/.hh_profile/
+part_linkedin/.li_profile/
+.hh_profile/
+.li_profile/
+
+# скриншоты-логи
+data/screenshots/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/

@@ -1,0 +1,493 @@
+"""Единый модуль генерации текста (используется всеми частями).
+
+Вход:  текст вакансии + профиль кандидата + тип (cover / outreach / relevance)
+Выход: готовый черновик по стилевым правилам ТЗ.
+
+Модель берётся из config.models (по умолчанию claude-opus-5-5 для генерации,
+claude-haiku-5-5 для фильтра релевантности). Релевантность кэшируется в БД.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import json
+import re
+
+import anthropic
+
+from core.config import Profile
+
+# --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
+_STYLE_RULES = """- Коротко, по делу, без воды и канцелярита.
+- Бери конкретные требования из текста вакансии и подкрепляй их фактами из профиля кандидата, точечно под эту вакансию.
+- Запрещено: конструкция ", а не"; слова-усилители без смысла ("реально", "на самом деле"); фразы "резюме прикладываю", "CV приложил"; длинное тире (только короткие/запятые/двоеточия); дублирование мысли двумя формулировками подряд; объяснение тезиса сразу после него.
+- Называй вещи профессиональным термином ("полный цикл", а не описание).
+- Англицизмы допустимы, но не более ~40% применимых случаев."""
+
+COVER_PROMPT = """Ты пишешь сопроводительное письмо от лица кандидата. Жёсткие правила стиля:
+{style}
+- Приветствие: начинай с нейтрального «Здравствуйте» БЕЗ имени. НЕ придумывай
+  имя адресата, если его нет в тексте вакансии.
+- Пиши только то, что подтверждено профилем. НЕ выдумывай факты, действия
+  («заполняю анкету») или детали, которых нет в профиле или вакансии.
+- Закрывающая строка: "{closing}"
+
+ПРОФИЛЬ КАНДИДАТА:
+{profile}
+
+ТЕКСТ ВАКАНСИИ:
+{vacancy_text}
+
+Верни только текст письма."""
+
+OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
+- 3-5 строк максимум, живой тон мессенджера, без формальностей.
+- Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
+- Те же стилевые запреты, что для сопроводительного:
+{style}
+
+ПРОФИЛЬ: {profile}
+ВАКАНСИЯ: {vacancy_text}
+Верни только текст сообщения."""
+
+RELEVANCE_PROMPT = """Ты классифицируешь публикации из Telegram-каналов для
+соискателя, который ищет РАБОТУ в сфере HR и рекрутинга.
+
+ТЕКСТ ПУБЛИКАЦИИ:
+{vacancy_text}
+
+Чтобы ответить RELEVANT, должны выполняться ОБА условия:
+
+1) ТИП — это открытая ВАКАНСИЯ на конкретную должность (работодатель или агентство
+   ищет сотрудника: есть роль + компания/команда и/или обязанности/требования).
+   НЕ вакансия, ответь REJECT: реклама, промо, продажа услуг/консультаций/менторства,
+   курс, мастер-класс, воркшоп, вебинар, тренинг, обучение, интенсив, марафон,
+   подкаст, опрос/анкета/лид-магнит/чек-лист, совет/лайфхак/статья/разбор/полезный
+   пост, анонс мероприятия, реклама канала/чата/бота, резюме соискателя.
+   Если это приглашение пройти анкету, записаться на обучение или послушать
+   подкаст — это НЕ вакансия, ответь REJECT, даже если тема про работу и HR.
+
+2) СФЕРА — должность в HR / рекрутинге / подборе / talent acquisition / people
+   (рекрутер, IT-рекрутер, HR-менеджер, HRBP, HR Generalist, HR-директор, Head of HR,
+   Head of Recruitment, Recruitment Lead, Talent Acquisition, Talent Sourcer,
+   People Partner; любой грейд от junior до C-level).
+   ДРУГАЯ сфера, ответь REJECT: маркетинг, медиабаинг, таргетинг, дизайн,
+   разработка, продажи, продукт, аналитика, финансы, поддержка и любые
+   нерекрутинговые роли — даже если это настоящая вакансия и даже если в тексте
+   есть слова «HR» или «рекрутер».
+   (Примеры REJECT: «Media Buyer / медиабайер», «Marketing Manager», «Таргетолог»,
+   «Motion Designer», «Backend-разработчик».)
+   ВАЖНО про роль: релевантна только если НАНИМАЮТ рекрутера/HR-специалиста.
+   Если нанимают Media Buyer, маркетолога и т.п. — это REJECT, ДАЖЕ если подбором
+   занимается HR-агентство или вакансия висит в HR-канале. Смотри, КОГО нанимают,
+   а не кто разместил.
+
+Если ХОТЯ БЫ ОДНО условие не выполнено — ответь REJECT.
+
+Формат ответа СТРОГО:
+Первая строка — одно слово: RELEVANT или REJECT.
+Вторая строка — короткая причина (до 12 слов)."""
+
+MATCH_PROMPT = """Оцени, насколько вакансия подходит кандидату по его профилю —
+match-скор для приоритизации откликов.
+
+ПРОФИЛЬ КАНДИДАТА:
+{profile}
+
+ТЕКСТ ВАКАНСИИ:
+{vacancy_text}
+
+Учитывай:
+- совпадение роли и направления (рекрутинг/HR/подбор/TA);
+- УРОВЕНЬ/грейд: кандидат уровня Lead / Head / Executive Search. Линейные,
+  стажёрские и массовые позиции (подбор в кафе, ритейл, колл-центр) подходят ХУЖЕ
+  и должны получать низкий скор;
+- домен (финтех/крипта/HFT/iGaming/IT — выше; далёкие отрасли — ниже);
+- соответствие ключевым требованиям вакансии.
+
+Ответь СТРОГО:
+Первая строка — число от 0 до 100 (match-скор, насколько это ЕГО вакансия).
+Вторая строка — короткая причина (до 15 слов)."""
+
+ANALYZE_PROMPT = """Ты анализируешь вакансию для кандидата и возвращаешь СТРОГО один
+JSON-объект — без пояснений, без markdown, без ```.
+
+ПРОФИЛЬ КАНДИДАТА:
+{profile}
+
+ТЕКСТ ВАКАНСИИ:
+{vacancy_text}
+
+Оцени соответствие (score) и собери краткую сводку. При оценке score учитывай:
+- совпадение роли и направления (рекрутинг/HR/подбор/talent acquisition);
+- УРОВЕНЬ/грейд: кандидат — опытный рекрутер (6 лет, уровень Lead/Executive), но
+  ОТКРЫТ и к мидловым HR/рекрутинг-ролям (Recruiter, HRBP, HR Generalist, Talent
+  Acquisition) от среднего грейда и выше — это нормальный match (score обычно 40-75,
+  для Lead/Head в целевом домене — выше). НИЗКИЙ score (0-20) давай ТОЛЬКО:
+  стажёрским/джуновским позициям; массовому/линейному подбору (кафе, ритейл,
+  колл-центр, продавцы, курьеры, массовый найм линейного персонала); ролям с очень
+  низкой зарплатой;
+- домен (финтех/крипта/HFT/iGaming/IT — выше; далёкие отрасли — чуть ниже, но не
+  обнуляй, если роль и грейд подходят);
+- соответствие ключевым требованиям вакансии;
+- ЗАРПЛАТУ: если в вакансии указана вилка и она заметно НИЖЕ ожиданий кандидата —
+  снижай score; если совпадает или выше — не снижай; если в вакансии зарплата
+  не указана — НЕ штрафуй за это.
+
+Верни JSON строго с такими полями (значения — на русском):
+{{
+  "score": <целое 0-100, насколько это ЕГО вакансия>,
+  "reason": "<до 15 слов: почему такой score>",
+  "summary": "<1-2 предложения о сути вакансии и роли>",
+  "format": "<удалёнка / офис / гибрид / не указан>",
+  "domain": "<отрасль или домен компании, кратко>",
+  "company": "<короткое описание компании, или 'не указана'>",
+  "salary": "<зарплата из вакансии как в тексте, или 'не указана'>",
+  "salary_fit": "<соответствие ожиданиям кандидата: выше / в рамках / ниже / не указана>"
+}}"""
+
+
+def render_profile(profile: Profile) -> str:
+    """Профиль -> читаемый текстовый блок для промпта."""
+    p = profile
+    lines: list[str] = []
+    if p.name:
+        lines.append(f"Имя: {p.name}")
+    if p.headline:
+        lines.append(f"Позиционирование: {p.headline}")
+    if getattr(p, "target_roles", None):
+        lines.append("Ищет роли: " + ", ".join(p.target_roles))
+    if getattr(p, "location", ""):
+        lines.append(f"Локация: {p.location}")
+    if getattr(p, "salary_expectation", ""):
+        lines.append(f"Ожидания по зарплате: {p.salary_expectation}")
+    if p.summary:
+        lines.append(f"О себе: {p.summary}")
+    if p.domains:
+        lines.append("Домены: " + ", ".join(p.domains))
+    if p.skills:
+        lines.append("Навыки/инструменты: " + ", ".join(p.skills))
+    if p.metrics:
+        lines.append("Достижения (факты):")
+        lines.extend(f"  - {m}" for m in p.metrics if m)
+    if p.experience:
+        lines.append("Опыт:")
+        for e in p.experience:
+            role = e.get("role", "")
+            company = e.get("company", "")
+            period = e.get("period", "")
+            head = " / ".join(x for x in (role, company, period) if x)
+            if head:
+                lines.append(f"  - {head}")
+            for h in e.get("highlights", []) or []:
+                if h:
+                    lines.append(f"      · {h}")
+    if p.education:
+        lines.append("Образование: " + "; ".join(p.education))
+    if p.languages:
+        lines.append("Языки: " + ", ".join(p.languages))
+    return "\n".join(lines) if lines else "(профиль не заполнен)"
+
+
+def render_profile_short(profile: Profile) -> str:
+    """Короткая версия профиля для дешёвого фильтра релевантности."""
+    parts: list[str] = []
+    if profile.headline:
+        parts.append(profile.headline)
+    if getattr(profile, "target_roles", None):
+        parts.append("ищет роли: " + ", ".join(profile.target_roles))
+    if profile.domains:
+        parts.append("домены: " + ", ".join(profile.domains))
+    if profile.skills:
+        parts.append("навыки: " + ", ".join(profile.skills[:12]))
+    return "; ".join(parts) if parts else "(профиль не заполнен)"
+
+
+class TextGen:
+    def __init__(self, provider: str, generation_model: str, relevance_model: str,
+                 api_key: str = "", ollama_host: str = "http://localhost:11434",
+                 db: Any | None = None, fallback: "TextGen | None" = None):
+        self.provider = provider
+        self.generation_model = generation_model
+        self.relevance_model = relevance_model
+        self.db = db  # для кэша релевантности (опционально)
+        self.fallback = fallback  # запасной провайдер при сбое основного
+        if provider == "anthropic":
+            if not api_key:
+                raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
+            self.client = anthropic.Anthropic(api_key=api_key)
+        elif provider == "ollama":
+            import ollama
+            # большой таймаут: холодная загрузка 7B в VRAM может занять ~2-3 мин
+            self.client = ollama.Client(host=ollama_host, timeout=300)
+        elif provider == "gemini":
+            if not api_key:
+                raise ValueError("GEMINI_API_KEY не задан (см. .env)")
+            from google import genai
+            self.client = genai.Client(api_key=api_key)
+        elif provider == "deepseek":
+            if not api_key:
+                raise ValueError("DEEPSEEK_API_KEY не задан (см. .env)")
+            from openai import OpenAI
+            self.client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+        else:
+            raise ValueError(f"Неизвестный models.provider: {provider!r}")
+
+    # ---------------- низкоуровневый вызов ----------------
+    def _call(self, model: str, prompt: str, max_tokens: int,
+              effort: str | None = None, temperature: float = 0.3) -> str:
+        if self.provider == "ollama":
+            return self._call_ollama(model, prompt, max_tokens, temperature)
+        if self.provider == "gemini":
+            return self._call_gemini(model, prompt, max_tokens, temperature)
+        if self.provider == "deepseek":
+            return self._call_deepseek(model, prompt, max_tokens, temperature)
+        return self._call_anthropic(model, prompt, max_tokens, effort)
+
+    def _call_deepseek(self, model: str, prompt: str, max_tokens: int,
+                       temperature: float) -> str:
+        try:
+            resp = self.client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=max_tokens, temperature=temperature,
+            )
+        except Exception as e:
+            raise RuntimeError(f"DeepSeek недоступен: {e}") from e
+        return (resp.choices[0].message.content or "").strip()
+
+    def _call_gemini(self, model: str, prompt: str, max_tokens: int,
+                     temperature: float) -> str:
+        from google.genai import types
+        cfg_kwargs = dict(max_output_tokens=max(max_tokens, 512),
+                          temperature=temperature)
+        # отключаем «thinking» — для классификации не нужен, иначе задержка 10-20с
+        try:
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        except Exception:
+            pass
+        try:
+            resp = self.client.models.generate_content(
+                model=model, contents=prompt,
+                config=types.GenerateContentConfig(**cfg_kwargs),
+            )
+        except Exception as e:
+            raise RuntimeError(f"Gemini недоступен: {e}") from e
+        return (resp.text or "").strip()
+
+    def _call_anthropic(self, model: str, prompt: str, max_tokens: int,
+                        effort: str | None) -> str:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "thinking": {"type": "adaptive"},
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if effort:
+            kwargs["output_config"] = {"effort": effort}
+        try:
+            msg = self.client.messages.create(**kwargs)
+        except anthropic.APIStatusError as e:
+            code = getattr(e, "status_code", "?")
+            raise RuntimeError(f"Claude API ошибка {code}: {e}") from e
+        except anthropic.APIConnectionError as e:
+            raise RuntimeError(f"Claude API недоступен: {e}") from e
+        return self._extract_text(msg)
+
+    def _call_ollama(self, model: str, prompt: str, max_tokens: int,
+                     temperature: float) -> str:
+        try:
+            resp = self.client.chat(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                options={"num_predict": max_tokens, "temperature": temperature},
+                keep_alive="30m",   # держим модель в памяти между вызовами
+            )
+        except Exception as e:
+            raise RuntimeError(f"Ollama недоступен (модель {model}): {e}") from e
+        try:
+            return (resp.message.content or "").strip()
+        except AttributeError:
+            return (resp["message"]["content"] or "").strip()
+
+    def unload(self) -> None:
+        """Выгрузить модель(и) Ollama из памяти (освободить VRAM). keep_alive=0."""
+        if self.provider != "ollama":
+            return
+        for model in {self.relevance_model, self.generation_model}:
+            try:
+                self.client.generate(model=model, prompt="", keep_alive=0)
+            except Exception:
+                pass
+
+    def warmup(self) -> str:
+        """Прогреть/проверить модель релевантности (загрузить в память).
+        Возвращает '' при успехе или текст ошибки (напр. модель не скачана)."""
+        if self.provider != "ollama":
+            return ""
+        try:
+            self.client.chat(
+                model=self.relevance_model,
+                messages=[{"role": "user", "content": "ok"}],
+                options={"num_predict": 1}, keep_alive="30m",
+            )
+            return ""
+        except Exception as e:
+            return str(e)
+
+    @staticmethod
+    def _extract_text(message: Any) -> str:
+        """Склеиваем только текстовые блоки (thinking-блоки пропускаем)."""
+        chunks = [
+            block.text for block in message.content
+            if getattr(block, "type", None) == "text"
+        ]
+        return "\n".join(chunks).strip()
+
+    # ---------------- публичное API ----------------
+    def cover_letter(self, vacancy_text: str, profile: Profile) -> str:
+        closing = (profile.style or {}).get(
+            "closing_cover", "Буду рад созвону, если мой профиль подойдёт."
+        )
+        extra = (profile.style or {}).get("extra_ban_phrases") or []
+        style = _STYLE_RULES
+        if extra:
+            style += "\n- Дополнительно запрещено: " + "; ".join(extra)
+        prompt = COVER_PROMPT.format(
+            style=style, closing=closing,
+            profile=render_profile(profile), vacancy_text=vacancy_text,
+        )
+        try:
+            return self._call(self.generation_model, prompt, max_tokens=2000,
+                              temperature=0.6)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.cover_letter(vacancy_text, profile)
+
+    def outreach(self, vacancy_text: str, profile: Profile) -> str:
+        prompt = OUTREACH_PROMPT.format(
+            style=_STYLE_RULES,
+            profile=render_profile(profile), vacancy_text=vacancy_text,
+        )
+        try:
+            return self._call(self.generation_model, prompt, max_tokens=1000,
+                              temperature=0.6)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.outreach(vacancy_text, profile)
+
+    def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
+        """(релевантна?, причина). Категориальный фильтр HR/рекрутинг — профиль
+        намеренно НЕ передаём (иначе модель режет по сениорности). Кэшируется."""
+        prompt = RELEVANCE_PROMPT.format(vacancy_text=vacancy_text)
+        key = None
+        if self.db is not None:
+            from core.db import cache_key
+            key = cache_key("relevance", self.relevance_model, prompt)
+            cached = self.db.cache_get(key)
+            if cached is not None:
+                return self._parse_relevance(cached)
+
+        try:
+            raw = self._call(self.relevance_model, prompt, max_tokens=300,
+                             effort="low", temperature=0.2)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.relevance(vacancy_text, profile)
+        if self.db is not None and key is not None:
+            self.db.cache_set(key, "relevance", raw)
+        return self._parse_relevance(raw)
+
+    def match_score(self, vacancy_text: str, profile: Profile) -> tuple[int, str]:
+        """0-100: насколько вакансия подходит кандидату (роль+уровень+домен).
+        Использует ПОЛНЫЙ профиль (в отличие от relevance) — для приоритизации."""
+        prompt = MATCH_PROMPT.format(profile=render_profile(profile),
+                                     vacancy_text=vacancy_text)
+        try:
+            raw = self._call(self.relevance_model, prompt, max_tokens=300,
+                             effort="low", temperature=0.2)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.match_score(vacancy_text, profile)
+        return self._parse_score(raw)
+
+    def analyze_vacancy(self, vacancy_text: str, profile: Profile) -> dict:
+        """Единый анализ вакансии для HH: match-скор (с учётом ожиданий по з/п)
+        + структурная сводка. Возвращает dict:
+        score/reason/summary/format/domain/company/salary/salary_fit.
+        Один LLM-вызов вместо отдельного match + описание."""
+        prompt = ANALYZE_PROMPT.format(profile=render_profile(profile),
+                                       vacancy_text=vacancy_text)
+        try:
+            raw = self._call(self.relevance_model, prompt, max_tokens=700,
+                             effort="low", temperature=0.2)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.analyze_vacancy(vacancy_text, profile)
+        return self._parse_analysis(raw)
+
+    @staticmethod
+    def _parse_analysis(raw: str) -> dict:
+        """JSON из ответа модели -> нормализованный dict (устойчиво к мусору/фенсам)."""
+        data: dict = {}
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            try:
+                data = json.loads(m.group())
+            except Exception:
+                data = {}
+
+        score = data.get("score", None)
+        try:
+            score = min(100, max(0, int(score)))
+        except Exception:
+            n = re.search(r"\d{1,3}", raw)
+            score = min(100, int(n.group())) if n else 0
+
+        def _s(key: str, default: str = "") -> str:
+            v = data.get(key, default)
+            return str(v).strip() if v is not None else default
+
+        return {
+            "score": score,
+            "reason": _s("reason"),
+            "summary": _s("summary"),
+            "format": _s("format", "не указан"),
+            "domain": _s("domain"),
+            "company": _s("company", "не указана"),
+            "salary": _s("salary", "не указана"),
+            "salary_fit": _s("salary_fit", "не указана"),
+        }
+
+    @staticmethod
+    def _parse_score(raw: str) -> tuple[int, str]:
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        score = 0
+        if lines:
+            m = re.search(r"\d{1,3}", lines[0])
+            if m:
+                score = min(100, int(m.group()))
+        reason = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        return score, reason
+
+    @staticmethod
+    def _parse_relevance(raw: str) -> tuple[bool, str]:
+        """Устойчиво к преамбуле: смотрим, что встретилось раньше — RELEVANT или REJECT."""
+        up = raw.upper()
+        i_rel, i_rej = up.find("RELEVANT"), up.find("REJECT")
+        if i_rel == -1 and i_rej == -1:
+            is_relevant = False            # не распознали вердикт — безопаснее отклонить
+        elif i_rej == -1:
+            is_relevant = True
+        elif i_rel == -1:
+            is_relevant = False
+        else:
+            is_relevant = i_rel < i_rej
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        reason = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        return is_relevant, reason

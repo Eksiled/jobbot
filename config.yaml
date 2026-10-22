@@ -1,0 +1,213 @@
+# ====================================================================
+# Jobbot — параметры поиска, лимиты, список каналов.
+# Секреты сюда НЕ пишем — они в .env.
+# ====================================================================
+
+general:
+  timezone: "Asia/Yerevan"
+  # Полный автопилот по модулям. По умолчанию ВСЁ false -> human-in-the-loop:
+  # перед любой отправкой наружу бот спрашивает подтверждение кнопкой.
+  # Включать осознанно и по одному модулю.
+  autopilot:
+    hh: false
+    tg_outreach: false
+    linkedin: false
+
+# Модели. provider: deepseek (облако, платно-дёшево) / ollama (локально) / gemini / anthropic.
+models:
+  provider: "deepseek"             # основной: DeepSeek (без суточного лимита); фолбэк — ollama
+  generation: "deepseek-chat"      # сопроводительные/аутрич
+  relevance: "deepseek-chat"       # фильтр релевантности + анализ вакансий HH
+  ollama_host: "http://localhost:11434"
+  # Фолбэк на локальную модель (бесплатно, оффлайн, если Gemini недоступен/лимит):
+  #   provider: "ollama"; generation: "qwen2.5:7b"; relevance: "qwen2.5:7b"
+  # Вариант Anthropic (нужен ключ):
+  #   provider: "anthropic"; generation: "claude-opus-5-5"; relevance: "claude-haiku-5-5"
+
+# ---------------------- ЧАСТЬ 1: Telegram-мониторинг ----------------------
+tg_monitor:
+  # Каналы/чаты с вакансиями: @username или t.me-ссылки.
+  channels:
+    - "@forhr"
+    - "@job_in_hr"
+    - "@Getitrussia"
+    - "@hr_breakfast_emergency"
+    - "@jobsearchIT"
+    - "@devs_it"
+    - "@hrvacancieseverywear"
+    - "@udafrii"
+    - "@hr_recr"
+    - "@itrecruitergroup"
+    - "@tech_recruiter_vacancy"
+    - "@hr_recrute"
+    - "@cyprusithr"
+    - "@Pol_relocation"
+    - "@myjobit"
+    - "@recruter_kadrovik"
+    - "@hrremote_rff"
+    - "@blockchain_vakansiii"
+    - "@hrvacancies_rff"
+    - "@relocaty_jobs"
+    - "@mindset_jobs"
+    - "@it_match_hr"
+    - "@cryptoheadhunter"
+    - "@workayte"
+    - "@CryptoBlockchainJobs"
+    - "@jobGeeks"
+    - "@hirockits"
+    - "@rabota_udalennaya_vakansii_tg"
+    - "@vakansii_it"
+    - "@Well_paid_Job"
+    - "@normrabota"
+    - "@hmoffice"
+    - "@digital_jobster"
+    - "@rabota_go"
+    - "@iGamingoffice"
+    - "@workingincrypto"
+    - "@toplevel_job"
+    - "@fintech_jobs"
+    - "@fintech_work"
+    - "@fintech_vacancy"
+    - "@job_web3"
+    - "@cryptojobslist"
+    - "@opento_crypto"
+    - "@cryptoMjob"
+    - "@cryptovakansii"
+    - "@cryptoweb3work"
+    - "@crypto_vacancy_web3"
+    - "@crypto_vacancyy"
+    # добавлено во второй итерации
+    - "@helloworldagency"
+    - "@careerspace"
+    - "@vacanciesbest"
+    - "@horseatwork"
+    - "@vakanser"
+    - "@vakanser_digital_smm"
+    - "@naudalenkebro"
+    - "@perezvonyu"
+    - "@forchiefs"
+    - "@jobs_it_digital"
+    - "@habr_career"
+    - "@vacancy_it_ulbitv"
+    - "@hiddengurus"
+    - "@jobs_in_it_remoute"
+  # Куда пересылать релевантное:
+  #   "me"            -> твои «Избранные» (Saved Messages), настройка не нужна
+  #   "@my_digest"    -> приватный канал/чат (аккаунт должен быть участником)
+  #   123456789       -> числовой id чата
+  digest_chat: "me"
+  filter:
+    # Быстрый этап: ключевые слова. Матч по префиксу слова (\bКЛЮЧ\w*):
+    # "recruit" ловит recruiter/recruitment/recruiting; "рекрут" — рекрутер/рекрутинг.
+    # Цель поиска: HR / Recruiter / Talent Acquisition / Recruitment Lead / Head of HR.
+    keywords:
+      # рекрутинг / подбор
+      - "recruit"              # recruiter, recruitment, recruiting, recruitment lead, head of recruitment
+      - "рекрут"               # рекрутер, рекрутинг, рекрутмент, рекрутёр
+      - "talent acquisition"
+      - "talent partner"
+      - "talent sourcer"
+      - "sourcer"
+      - "headhunt"             # headhunter, headhunting
+      - "хедхантер"
+      - "ресечер"
+      - "подбор персонала"
+      - "подбор кадров"
+      # HR-роли (конкретные, не голое 'hr' — иначе ловит любое упоминание HR)
+      - "hrbp"
+      - "hrd"
+      - "hr manager"
+      - "hr director"
+      - "hr generalist"
+      - "hr business partner"
+      - "hr lead"
+      - "head of hr"
+      - "hr-менеджер"
+      - "эйчар"
+      - "people partner"
+      - "people ops"
+      - "people program"
+    # Стоп-слова: моментально отсекают.
+    stop_words:
+      - "unpaid"
+      - "без оплаты"
+      - "стажировка бесплатно"
+      # чужие резюме (люди ищут работу) — по хэштегу, чтобы не задеть вакансии
+      - "#резюме"
+      - "#resume"
+      - "#ищуработу"
+      - "#ищу_работу"
+      - "#opentowork"
+      - "#cv"
+      # промо/не-вакансии: курсы, вебинары, опросы, лид-магниты (реклама, не работа)
+      - "воркшоп"
+      - "вебинар"
+      - "мастер-класс"
+      - "мастеркласс"
+      - "мастер класс"
+      - "интенсив"
+      - "подкаст"
+      - "чек-лист"
+      - "чеклист"
+    # Точный этап через LLM (claude-haiku по умолчанию). Кэшируется.
+    use_llm: true
+    # true -> LLM гоняется только на том, что прошло по ключевым словам
+    #         (экономия: явный мусор отсеивается регэкспом бесплатно).
+    llm_on_keyword_match_only: true
+    # Формат работы: отсекать ТОЛЬКО явный офис/onsite БЕЗ релокации.
+    # Remote / Hybrid / «формат не указан» / с релокацией — оставляем
+    # (кандидат открыт к переезду, у гибрида есть удалённые дни).
+    require_remote: true
+    keep_unclear_format: true   # (в новой логике unclear всегда оставляется)
+
+# ---------------------- ЧАСТЬ 2: HH (режим Б, Playwright) -----------------
+hh:
+  base_url: "https://hh.ru"
+  # Параметры поиска -> query-строка выдачи HH. Правь text под свои роли.
+  search:
+    # Фильтр по ролям HH (professional_role) — точнее текстового поиска, который
+    # ловил «подбор автомобилей» и пр. ID ролей (из api.hh.ru/professional_roles):
+    #   118 Специалист по подбору персонала (рекрутер) · 69 Менеджер по персоналу
+    #   171 Руководитель отдела персонала · 38 Директор по персоналу (HRD)
+    # Воронка широкая (рекрутер→HRBP→Head→HRD), отсев джунов/массового — на мэтче.
+    text: ""            # текстовый поиск выключен (шумит); фильтруем по ролям
+    professional_role: [118, 69, 171, 38]
+    # Не только РФ: СНГ + «Другие регионы» (туда HH кладёт Кипр/Дубай/ЕС/Вьетнам/
+    # Армению — таргеты релокации). Коды из api.hh.ru/areas:
+    #   113 Россия · 40 Казахстан · 16 Беларусь · 28 Грузия · 9 Азербайджан
+    #   48 Кыргызстан · 97 Узбекистан · 1001 Другие регионы (зарубеж/интл-remote)
+    area: [113, 40, 16, 28, 9, 48, 97, 1001]
+    salary: null
+    experience: null    # noExperience / between1And3 / between3And6 / moreThan6
+    employment: null    # full / part / project / probation
+    schedule: "remote"  # только удалёнка (fullDay / remote / flexible / shift)
+    extra_params: {}    # любые доп. query-параметры HH
+  stop_words: []        # если встречается в заголовке/компании — пропустить
+  daily_limit: 12       # максимум откликов в день (старт консервативный: 10-15)
+  delay_seconds: [15, 90]   # рандомная пауза между действиями (мин, макс)
+  runs_per_day: 3       # сколько прогонов выдачи в день
+  # Порог match-скора (0-100): вакансии ниже — пропускать. 25 = широкая воронка
+  # (отсев массового подбора/джунов/низкой з.п. делает скоринг, не порог).
+  min_match_score: 25
+  # Фоновый скрининг: батчами просматривает выдачу и шлёт карточки мэтчей с кнопкой
+  # «Откликнуться». Вкл/выкл — командой /screen или в /settings. batch вакансий за
+  # проход, затем пауза screen_pause_min минут, и снова — непрерывно.
+  screen_enabled: true      # стартует вместе с мониторингом TG (два параллельных процесса)
+  screen_batch: 12          # размер батча (с лёгким джиттером 8-12 — анти-паттерн)
+  screen_pause_min: 30      # базовая пауза; реально рандомится 30-48 мин (анти-паттерн)
+  screen_hours: [9, 23]     # скринить только с 9 до 23 по локальному времени (не ночью)
+  selectors_file: "part_hh/selectors.yaml"   # CSS-селекторы вынесены отдельно
+
+# ---------------------- ЧАСТЬ 3: Telegram-аутрич --------------------------
+tg_outreach:
+  daily_limit: 15           # максимум сообщений рекрутерам в день (старт 10-20)
+  delay_seconds: [120, 600] # пауза между сообщениями (2-10 мин, рандом)
+
+# ---------------------- ЧАСТЬ 4: LinkedIn (Playwright) --------------------
+linkedin:
+  proxy: null                 # резидентный прокси твоего гео: http://user:pass@host:port
+  connects_daily_limit: 12    # коннекты в день (LinkedIn режет на ~20-25)
+  messages_daily_limit: 5
+  easy_apply_daily_limit: 5
+  work_hours: [9, 20]         # активность только в эти часы (локальное время)
+  selectors_file: "part_linkedin/selectors.yaml"

@@ -1,0 +1,104 @@
+"""Парсинг HH: построение URL поиска, сбор карточек выдачи, текст вакансии.
+
+Селекторы — в part_hh/selectors.yaml (HH меняет вёрстку, чинить там).
+Детект капчи/блокировки — чтобы бот остановился и позвал владельца.
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlencode
+
+_RE_VAC_ID = re.compile(r"/vacancy/(\d+)")
+
+# Селекторы карточек/полей (актуальные на HH, подтверждены на живой выдаче).
+SEL_CARD = "[data-qa='vacancy-serp__vacancy']"
+SEL_TITLE = "[data-qa='serp-item__title']"
+SEL_EMPLOYER = "[data-qa='vacancy-serp__vacancy-employer']"
+SEL_DESCRIPTION = "[data-qa='vacancy-description']"
+SEL_VAC_TITLE = "[data-qa='vacancy-title']"
+SEL_VAC_COMPANY = "[data-qa='vacancy-company-name']"
+
+_CAPTCHA_MARKERS = ("captcha", "подтвердите, что вы не робот", "/account/login",
+                    "необычную активность", "are you a robot")
+
+
+def build_search_url(base_url: str, search) -> str:
+    params: dict = {}
+    if getattr(search, "text", ""):
+        params["text"] = search.text          # пустой текст не добавляем (шумит)
+    if search.area is not None:
+        params["area"] = search.area
+    # professional_role — повторяемый параметр (список ID ролей HH): точный фильтр
+    # «рекрутер/HR» вместо текстового поиска, который ловит «подбор автомобилей» и пр.
+    roles = getattr(search, "professional_role", None) or []
+    if roles:
+        params["professional_role"] = list(roles)
+    for key in ("salary", "experience", "employment", "schedule"):
+        val = getattr(search, key, None)
+        if val:
+            params[key] = val
+    params.update(search.extra_params or {})
+    # doseq=True -> список раскрывается в повторяющиеся &professional_role=...
+    return base_url.rstrip("/") + "/search/vacancy?" + urlencode(params, doseq=True)
+
+
+def vacancy_id(href: str | None) -> str | None:
+    m = _RE_VAC_ID.search(href or "")
+    return m.group(1) if m else None
+
+
+async def is_blocked(page) -> bool:
+    """Капча/челлендж/разлогин — признак, что надо остановиться."""
+    try:
+        url = (page.url or "").lower()
+        if "captcha" in url or "/account/login" in url:
+            return True
+        body = (await page.locator("body").inner_text(timeout=5000)).lower()
+        return any(m in body for m in _CAPTCHA_MARKERS)
+    except Exception:
+        return False
+
+
+async def collect_vacancies(page, base_url: str, search) -> list[dict]:
+    """Собрать карточки выдачи -> [{id, title, company, url}]."""
+    url = build_search_url(base_url, search)
+    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    await page.wait_for_timeout(2500)
+
+    if await is_blocked(page):
+        raise RuntimeError("HH показал капчу/логин — остановка")
+
+    out: list[dict] = []
+    cards = page.locator(SEL_CARD)
+    n = await cards.count()
+    for i in range(n):
+        card = cards.nth(i)
+        link = card.locator(SEL_TITLE).first
+        if await link.count() == 0:
+            continue
+        href = await link.get_attribute("href")
+        vid = vacancy_id(href)
+        if not vid:
+            continue
+        title = (await link.inner_text()).strip()
+        emp = card.locator(SEL_EMPLOYER)
+        company = (await emp.first.inner_text()).strip() if await emp.count() else ""
+        out.append({"id": vid, "title": title, "company": company,
+                    "url": (href or "").split("?")[0]})
+    return out
+
+
+async def fetch_vacancy_text(page, url: str) -> str:
+    """Открыть страницу вакансии и вернуть текст описания."""
+    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    await page.wait_for_timeout(1800)
+    if await is_blocked(page):
+        raise RuntimeError("HH показал капчу на странице вакансии — остановка")
+    desc = page.locator(SEL_DESCRIPTION)
+    if await desc.count():
+        return (await desc.first.inner_text()).strip()
+    # запасной вариант — весь основной текст
+    try:
+        return (await page.locator("main, body").first.inner_text()).strip()[:6000]
+    except Exception:
+        return ""

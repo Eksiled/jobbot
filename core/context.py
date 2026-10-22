@@ -1,0 +1,37 @@
+"""Общий контекст, который main.py собирает и передаёт всем частям.
+
+Каждая часть реализует `async def setup(ctx: AppContext) -> None` и в нём
+регистрирует свои задачи в ctx.scheduler и/или хендлеры в ctx.notifier.dp.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+from core.config import App
+from core.db import DB
+from core.notify import Notifier
+from core.text_gen import TextGen
+
+
+@dataclass
+class AppContext:
+    app: App
+    db: DB
+    notifier: Notifier
+    textgen: TextGen | None   # None, если не задан ANTHROPIC_API_KEY
+    scheduler: AsyncIOScheduler
+    log: logging.Logger
+    tg_client: Any = None     # Telethon-клиент (Часть 1/3); ставит part_tg_monitor
+    # Управление мониторингом из бота (/stop /resume): ставит part_tg_monitor
+    tg_pause: Any = None      # callable: снять обработчик (стоп парсинга)
+    tg_resume: Any = None     # callable: вернуть обработчик (возобновить)
+    tg_add_channel: Any = None  # async callable(username): подписка + горячее добавление
+    tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
+    monitoring_active: bool = True
+    # Кооперативная остановка HH-прогона из /stop (part_hh проверяет между вакансиями)
+    hh_running: bool = False
+    hh_stop_requested: bool = False

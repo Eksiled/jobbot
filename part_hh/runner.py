@@ -1,0 +1,309 @@
+"""Цикл HH: сбор выдачи -> фильтр новых -> сопроводительное -> подтверждение
+владельцем -> отклик. С дневным лимитом, рандомными задержками, стопом на капче.
+
+По умолчанию dry_run=True (первый тест без реальной отправки). Реальные отклики —
+когда убедимся, что механика верная.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+from datetime import datetime, timedelta
+
+from core.config import PROJECT_ROOT
+from core.context import AppContext
+from core.db import utcnow_iso
+from part_hh import parser
+from part_hh.apply import apply_to_vacancy
+from part_hh.browser import launch_hh
+
+SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
+
+
+async def _human_delay(pair) -> None:
+    lo, hi = pair
+    await asyncio.sleep(random.uniform(lo, hi))
+
+
+def _format_card(v: dict, info: dict) -> str:
+    """Карточка вакансии для подтверждения: ссылка + краткое описание (п.3/4).
+    Формат/домен/зарплата/компания — из analyze_vacancy. Без сопроводительного."""
+    lines = [f"🟥 HH: {v['title']} — мэтч {info['score']}%",
+             f"🏢 {v['company']}"]
+    if info.get("summary"):
+        lines.append(f"📝 {info['summary']}")
+    meta = []
+    if info.get("format"):
+        meta.append(f"формат: {info['format']}")
+    if info.get("domain"):
+        meta.append(f"домен: {info['domain']}")
+    if meta:
+        lines.append("• " + " · ".join(meta))
+    salary = info.get("salary") or "не указана"
+    lines.append(f"💰 з/п: {salary} (ожидания: {info.get('salary_fit', 'не указана')})")
+    company = info.get("company") or ""
+    if company and company.lower() != "не указана":
+        lines.append(f"ℹ️ о компании: {company}")
+    if info.get("reason"):
+        lines.append(f"💡 {info['reason']}")
+    lines.append(v["url"])
+    return "\n".join(lines)
+
+
+def _start_of_local_day_utc_iso(tz_name: str) -> str:
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        from datetime import timezone
+        tz = timezone.utc
+    now = datetime.now(tz)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from datetime import timezone as _tz
+    return start.astimezone(_tz.utc).isoformat()
+
+
+_PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
+_HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
+
+
+def _apply_kb(vac_id: str):
+    """Инлайн-кнопка «Откликнуться» на карточке из фонового скрининга."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✍️ Откликнуться", callback_data=f"hhapply:{vac_id}")
+    ]])
+
+
+async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
+                       max_apply: int | None = None, preview: bool = False,
+                       screen_only: bool = False, max_scan: int | None = None) -> None:
+    """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
+    мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
+    cfg = ctx.app.cfg.hh
+    nf = ctx.notifier
+
+    if ctx.textgen is None:
+        if not screen_only:
+            await nf.send("HH: LLM недоступна — генерация невозможна. Останов.")
+        return
+
+    remaining = 10 ** 9   # в скрининге лимит откликов не действует (мы не отправляем)
+    if not screen_only:
+        since = _start_of_local_day_utc_iso(ctx.app.cfg.general.timezone)
+        sent_today = ctx.db.hh_sent_since(since)
+        remaining = cfg.daily_limit - sent_today
+        if remaining <= 0:
+            await nf.send(f"HH: дневной лимит исчерпан ({sent_today}/{cfg.daily_limit}).")
+            return
+        await nf.send(f"HH: запускаю прогон ({'DRY-RUN' if dry_run else 'РЕАЛЬНЫЙ'}). "
+                      f"Лимит на сегодня: {remaining}.")
+    # Кооперативная остановка: /stop выставит hh_stop_requested — проверяем в цикле.
+    ctx.hh_running = True
+    ctx.hh_stop_requested = False
+    await _HH_LOCK.acquire()        # один доступ к профилю HH за раз
+    pw = bctx = None
+    applied = scanned = shown = 0
+    best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
+    try:
+        pw, bctx = await launch_hh(headless=True)
+        page = bctx.pages[0] if bctx.pages else await bctx.new_page()
+        vacs = await parser.collect_vacancies(page, cfg.base_url, cfg.search)
+        ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
+
+        new = []
+        for v in vacs:
+            if ctx.db.hh_seen(v["id"]):
+                continue
+            hay = (v["title"] + " " + v["company"]).lower()
+            if any(sw and sw.lower() in hay for sw in cfg.stop_words):
+                ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="skipped")
+                ctx.db.update_hh(v["id"], skip_reason="стоп-слово")
+                continue
+            new.append(v)
+
+        scan_cap = max_scan or (_PREVIEW_SCAN if preview else len(new))
+        if screen_only and not new:
+            return   # фон: нечего показывать — тихо выходим (finally освободит лок)
+        if not screen_only:
+            await nf.send(f"HH: новых вакансий — {len(new)}. "
+                          f"Оцениваю соответствие профилю"
+                          f"{f' (первые {scan_cap})' if preview and len(new) > scan_cap else ''}…")
+
+        for v in new:
+            if ctx.hh_stop_requested:
+                await nf.send("⏸ HH: прогон остановлен по /stop.")
+                break
+            if applied >= remaining or (max_apply and applied >= max_apply):
+                break
+            if scanned >= scan_cap:
+                break
+            ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
+
+            text = await parser.fetch_vacancy_text(page, v["url"])
+            # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
+            # только после реального отклика, не между простым скорингом.
+            await asyncio.sleep(random.uniform(2, 6))
+            if ctx.hh_stop_requested:
+                await nf.send("⏸ HH: прогон остановлен по /stop.")
+                break
+
+            # единый анализ: match-скор (с учётом з/п) + краткое описание (формат,
+            # домен, компания, зарплата). Один LLM-вызов.
+            info = await asyncio.to_thread(
+                ctx.textgen.analyze_vacancy, text, ctx.app.profile)
+            score = info["score"]
+            scanned += 1
+            if best is None or score > best[0]:
+                best = (score, v, info)
+            if score < cfg.min_match_score:
+                ctx.db.update_hh(v["id"], status="skipped",
+                                 skip_reason=f"match {score}% < {cfg.min_match_score}%")
+                ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
+                continue
+
+            shown += 1
+            if screen_only:
+                # фон: не блокируем — шлём карточку с кнопкой «Откликнуться» и идём дальше
+                ctx.db.update_hh(v["id"], status="matched")
+                await nf.bot.send_message(nf.owner_id, _format_card(v, info),
+                                          reply_markup=_apply_kb(v["id"]))
+                continue
+            # Шаг 1: показываем карточку БЕЗ сопроводительного и ждём согласия.
+            # Сопроводительное генерим только если владелец решил откликаться (п.2).
+            card = _format_card(v, info)
+            decision = await nf.confirm(
+                card, header="Откликнуться на эту вакансию?", allow_edit=False,
+                send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
+            if decision.action != "send":
+                ctx.db.update_hh(v["id"], status="skipped",
+                                 skip_reason=f"владелец пропустил (match {score}%)")
+                continue
+            if ctx.hh_stop_requested:
+                await nf.send("⏸ HH: прогон остановлен по /stop.")
+                break
+
+            # Шаг 2: теперь (и только теперь) пишем сопроводительное и показываем его.
+            await nf.send("✍️ Пишу сопроводительное…")
+            cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
+            ctx.db.update_hh(v["id"], cover_letter=cover, status="drafted")
+
+            decision = await nf.confirm(
+                cover, header="Сопроводительное — отправляем отклик?",
+                send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
+            if decision.action != "send":
+                ctx.db.update_hh(v["id"], status="skipped",
+                                 skip_reason="отклонил сопроводительное")
+                continue
+
+            res = await apply_to_vacancy(page, v["url"], decision.text, SCREENSHOTS,
+                                         dry_run=dry_run)
+            st = res["status"]
+            if st == "sent":
+                ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso())
+                applied += 1
+                await nf.send(f"✅ Откликнулся: {v['title']}")
+            elif st == "dry_run":
+                ctx.db.update_hh(v["id"], status="drafted")
+                await nf.send(f"🧪 DRY-RUN «{v['title']}»: {res['detail']}")
+            elif st == "already":
+                ctx.db.update_hh(v["id"], status="skipped", skip_reason="уже откликались")
+            elif st == "blocked":
+                await nf.send("⚠️ HH показал капчу — останавливаю HH. Зайди в HH вручную.")
+                break
+            else:
+                ctx.db.update_hh(v["id"], status="failed", skip_reason=res.get("detail", ""))
+                await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
+            await _human_delay(cfg.delay_seconds)
+
+        # Итог
+        if screen_only:
+            if shown:
+                await nf.send(f"🔎 Скрининг HH: показал {shown} подходящих "
+                              f"(просмотрено {scanned}).")
+            # 0 мэтчей — молчим, это фоновый проход
+        elif shown == 0 and applied == 0:
+            msg = (f"HH: просмотрел {scanned} вакансий — ни одной с мэтчем "
+                   f"≥ {cfg.min_match_score}%.")
+            if best is not None:
+                msg += f"\nЛучшая: «{best[1]['title']}» — {best[0]}%."
+            await nf.send(msg)
+            if preview and best is not None:
+                await nf.send("👀 Показываю лучшую для примера — как теперь выглядит "
+                              "карточка (она ниже порога, отклик не предлагаю):")
+                await nf.send(_format_card(best[1], best[2]))
+        else:
+            await nf.send(f"HH: прогон завершён. "
+                          f"{'Откликов' if not dry_run else 'DRY-RUN проб'}: {applied}. "
+                          f"Показано карточек: {shown}, просмотрено: {scanned}.")
+    except Exception as e:
+        ctx.log.exception("[part_hh] ошибка цикла")
+        if not screen_only:
+            await nf.send(f"HH: ошибка прогона — {e}")
+    finally:
+        ctx.hh_running = False
+        ctx.hh_stop_requested = False
+        try:
+            if bctx is not None:
+                await bctx.close()
+            if pw is not None:
+                await pw.stop()
+        except Exception:
+            pass
+        _HH_LOCK.release()
+
+
+async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:
+    """Отклик на одну вакансию по кнопке из фонового скрининга: открыть, написать
+    сопроводительное, показать на подтверждение, отправить. Сериализовано через лок."""
+    nf = ctx.notifier
+    row = ctx.db.hh_get(vac_id)
+    if not row:
+        await nf.send("Вакансия не найдена в базе.")
+        return
+    if ctx.textgen is None:
+        await nf.send("HH: LLM недоступна — сопроводительное не написать.")
+        return
+    url, title = row["url"], row["title"]
+    await _HH_LOCK.acquire()
+    pw = bctx = None
+    try:
+        pw, bctx = await launch_hh(headless=True)
+        page = bctx.pages[0] if bctx.pages else await bctx.new_page()
+        text = await parser.fetch_vacancy_text(page, url)
+        await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
+        cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
+        ctx.db.update_hh(vac_id, cover_letter=cover, status="drafted")
+        decision = await nf.confirm(
+            cover, header=f"Отклик на «{title}» — отправляем?",
+            send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
+        if decision.action != "send":
+            ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")
+            return
+        res = await apply_to_vacancy(page, url, decision.text, SCREENSHOTS, dry_run=dry_run)
+        st = res["status"]
+        if st == "sent":
+            ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso())
+            await nf.send(f"✅ Откликнулся: {title}")
+        elif st == "dry_run":
+            await nf.send(f"🧪 DRY-RUN «{title}»: {res['detail']}")
+        elif st == "already":
+            ctx.db.update_hh(vac_id, status="skipped", skip_reason="уже откликались")
+            await nf.send(f"Уже откликались: {title}")
+        elif st == "blocked":
+            await nf.send("⚠️ HH показал капчу — зайди в HH вручную.")
+        else:
+            ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
+            await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
+    except Exception as e:
+        ctx.log.exception("[part_hh] apply_single")
+        await nf.send(f"HH: ошибка отклика — {e}")
+    finally:
+        try:
+            if bctx is not None:
+                await bctx.close()
+            if pw is not None:
+                await pw.stop()
+        except Exception:
+            pass
+        _HH_LOCK.release()

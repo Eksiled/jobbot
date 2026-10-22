@@ -1,0 +1,283 @@
+"""Загрузка и валидация конфигов.
+
+- Секреты (.env)      -> pydantic-settings (класс Settings)
+- Параметры (config.yaml) -> pydantic-модели (класс Config)
+- Профиль (profile.yaml)  -> свободная структура (dict), валидируем мягко
+
+Всё остальное в проекте импортирует отсюда: `from core.config import load_app`.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any
+
+import yaml
+from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = PROJECT_ROOT / "data" / "db.sqlite"
+CONFIG_PATH = PROJECT_ROOT / "config.yaml"
+PROFILE_PATH = PROJECT_ROOT / "profile.yaml"
+ENV_PATH = PROJECT_ROOT / ".env"
+# Файл сессии Telethon (Telethon сам допишет .session). Общий для login.py и мониторинга.
+TG_SESSION_PATH = PROJECT_ROOT / "data" / "jobbot"
+
+
+# --------------------------- Секреты (.env) ---------------------------
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_PATH),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    anthropic_api_key: str = ""
+    gemini_api_key: str = ""
+    deepseek_api_key: str = ""
+
+    tg_api_id: int = 0
+    tg_api_hash: str = ""
+    tg_phone: str = ""
+
+    tg_bot_token: str = ""
+    owner_tg_id: int = 0
+
+    tgstat_token: str = ""   # для авторасширения каналов (discovery), опционально
+
+    @field_validator("tg_api_id", "owner_tg_id", mode="before")
+    @classmethod
+    def _empty_to_zero(cls, v: Any) -> Any:
+        # пустое значение в .env -> 0 (иначе pydantic не сможет привести "" к int)
+        if v is None or (isinstance(v, str) and v.strip() == ""):
+            return 0
+        return v
+
+
+# --------------------------- Параметры (config.yaml) ---------------------------
+class AutopilotCfg(BaseModel):
+    hh: bool = False
+    tg_outreach: bool = False
+    linkedin: bool = False
+
+
+class GeneralCfg(BaseModel):
+    timezone: str = "UTC"
+    autopilot: AutopilotCfg = Field(default_factory=AutopilotCfg)
+
+
+class ModelsCfg(BaseModel):
+    provider: str = "ollama"              # ollama (локально) | anthropic (облако)
+    generation: str = "qwen2.5:7b"        # для провайдера: модель генерации
+    relevance: str = "qwen2.5:7b"         # модель фильтра релевантности
+    ollama_host: str = "http://localhost:11434"
+
+
+class TgFilterCfg(BaseModel):
+    keywords: list[str] = Field(default_factory=list)
+    stop_words: list[str] = Field(default_factory=list)
+    use_llm: bool = True
+    llm_on_keyword_match_only: bool = True
+    require_remote: bool = False       # оставлять только удалёнку
+    keep_unclear_format: bool = True   # если формат не указан — не отсекать
+
+
+class TgMonitorCfg(BaseModel):
+    channels: list[str] = Field(default_factory=list)
+    digest_chat: str = ""
+    filter: TgFilterCfg = Field(default_factory=TgFilterCfg)
+
+
+class HhSearchCfg(BaseModel):
+    text: str = ""
+    area: int | list[int] | None = None   # код(ы) региона/страны HH; список = несколько
+    professional_role: list[int] = Field(default_factory=list)  # ID ролей HH (точный фильтр)
+    salary: int | None = None
+    experience: str | None = None
+    employment: str | None = None
+    schedule: str | None = None
+    extra_params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _validate_pair(v: list[int]) -> list[int]:
+    if len(v) != 2 or v[0] > v[1]:
+        raise ValueError("ожидается [min, max], где min <= max")
+    return v
+
+
+# Пара [min, max] с валидацией (задержки, рабочие часы).
+IntPair = Annotated[list[int], AfterValidator(_validate_pair)]
+
+
+class HhCfg(BaseModel):
+    base_url: str = "https://hh.ru"
+    search: HhSearchCfg = Field(default_factory=HhSearchCfg)
+    stop_words: list[str] = Field(default_factory=list)
+    daily_limit: int = 12
+    delay_seconds: IntPair = Field(default_factory=lambda: [15, 90])
+    runs_per_day: int = 3
+    min_match_score: int = 0    # вакансии с match-скором ниже — пропускать (0 = показывать все)
+    screen_enabled: bool = False   # фоновый скрининг: батчами искать мэтчи и слать карточки
+    screen_batch: int = 12         # сколько вакансий просматривать за один батч (с джиттером)
+    screen_pause_min: int = 30     # базовая пауза между батчами, минут (рандомизируется ×1..1.6)
+    screen_hours: IntPair = Field(default_factory=lambda: [9, 23])  # скринить только в эти часы (локально)
+    selectors_file: str = "part_hh/selectors.yaml"
+
+
+class TgOutreachCfg(BaseModel):
+    daily_limit: int = 15
+    delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
+
+
+class LinkedinCfg(BaseModel):
+    proxy: str | None = None
+    connects_daily_limit: int = 12
+    messages_daily_limit: int = 5
+    easy_apply_daily_limit: int = 5
+    work_hours: IntPair = Field(default_factory=lambda: [9, 20])
+    selectors_file: str = "part_linkedin/selectors.yaml"
+
+
+class DiscoveryCfg(BaseModel):
+    """Авторасширение пула каналов (снежный ком + TGStat)."""
+    enabled: bool = True
+    snowball: bool = True                 # собирать упомянутые/форварднутые каналы из потока
+    tgstat_queries: list[str] = Field(default_factory=lambda: [
+        "рекрутинг", "HR вакансии", "подбор персонала", "recruiter",
+        "talent acquisition", "вакансии IT",
+    ])
+    language: str = "ru"
+    min_subscribers: int = 500
+    screen_posts: int = 20                # сколько последних постов анализировать
+    min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув
+    max_candidates: int = 150
+    screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
+
+
+class Config(BaseModel):
+    general: GeneralCfg = Field(default_factory=GeneralCfg)
+    models: ModelsCfg = Field(default_factory=ModelsCfg)
+    tg_monitor: TgMonitorCfg = Field(default_factory=TgMonitorCfg)
+    hh: HhCfg = Field(default_factory=HhCfg)
+    tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
+    linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
+    discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
+
+
+# --------------------------- Профиль (profile.yaml) ---------------------------
+class Profile(BaseModel):
+    """Мягкая валидация: допускаем лишние поля, ничего не обязательно."""
+    model_config = {"extra": "allow"}
+
+    name: str = ""
+    headline: str = ""
+    summary: str = ""
+    location: str = ""
+    salary_expectation: str = ""     # учитывается в match-скоринге HH
+    target_roles: list[str] = Field(default_factory=list)
+    contacts: dict[str, Any] = Field(default_factory=dict)
+    domains: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+    experience: list[dict[str, Any]] = Field(default_factory=list)
+    education: list[str] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
+    style: dict[str, Any] = Field(default_factory=dict)
+
+
+# --------------------------- Сборка ---------------------------
+class App(BaseModel):
+    """Единая точка доступа ко всем конфигам + вычисленные пути."""
+    model_config = {"arbitrary_types_allowed": True}
+
+    settings: Settings
+    cfg: Config
+    profile: Profile
+    root: Path = PROJECT_ROOT
+    db_path: Path = DB_PATH
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+# Каналы, добавленные ботом через discovery (чтобы не трогать комментированный yaml).
+EXTRA_CHANNELS_PATH = PROJECT_ROOT / "data" / "extra_channels.txt"
+
+# Оверрайды параметров, выставленные из меню бота (/settings). Отдельный файл,
+# чтобы не ломать комментарии config.yaml. Мёржится поверх config.yaml в load_app.
+OVERRIDES_PATH = PROJECT_ROOT / "data" / "overrides.yaml"
+
+
+def _deep_merge(base: dict, over: dict) -> dict:
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def set_override(keys: list[str], value: Any) -> None:
+    """Записать параметр в data/overrides.yaml (вложенный ключ). Идемпотентно."""
+    data = _read_yaml(OVERRIDES_PATH)
+    d = data
+    for k in keys[:-1]:
+        if not isinstance(d.get(k), dict):
+            d[k] = {}
+        d = d[k]
+    d[keys[-1]] = value
+    OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with OVERRIDES_PATH.open("w", encoding="utf-8") as fh:
+        yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+
+
+def load_app(
+    config_path: Path = CONFIG_PATH,
+    profile_path: Path = PROFILE_PATH,
+) -> App:
+    settings = Settings()
+    raw = _read_yaml(config_path)
+    _deep_merge(raw, _read_yaml(OVERRIDES_PATH))   # оверрайды из меню бота поверх yaml
+    cfg = Config.model_validate(raw)
+    profile = Profile.model_validate(_read_yaml(profile_path))
+
+    # домёрживаем каналы, добавленные ботом (data/extra_channels.txt)
+    if EXTRA_CHANNELS_PATH.exists():
+        existing = {c.lstrip("@").lower() for c in cfg.tg_monitor.channels}
+        for line in EXTRA_CHANNELS_PATH.read_text(encoding="utf-8").splitlines():
+            ch = line.strip()
+            if ch and not ch.startswith("#") and ch.lstrip("@").lower() not in existing:
+                cfg.tg_monitor.channels.append(ch)
+                existing.add(ch.lstrip("@").lower())
+
+    return App(settings=settings, cfg=cfg, profile=profile)
+
+
+def append_extra_channel(username: str) -> None:
+    """Дописать канал в data/extra_channels.txt (идемпотентно)."""
+    uname = "@" + username.lstrip("@")
+    EXTRA_CHANNELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = set()
+    if EXTRA_CHANNELS_PATH.exists():
+        existing = {l.strip().lstrip("@").lower()
+                    for l in EXTRA_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
+                    if l.strip()}
+    if uname.lstrip("@").lower() not in existing:
+        with EXTRA_CHANNELS_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(uname + "\n")
+
+
+if __name__ == "__main__":
+    # Быстрая проверка: python -m core.config
+    app = load_app()
+    print("config.yaml и profile.yaml прочитаны успешно.")
+    print("Модель генерации:", app.cfg.models.generation)
+    print("Модель релевантности:", app.cfg.models.relevance)
+    print("Каналов в мониторинге:", len(app.cfg.tg_monitor.channels))
+    print("ANTHROPIC_API_KEY задан:", bool(app.settings.anthropic_api_key))
+    print("OWNER_TG_ID задан:", bool(app.settings.owner_tg_id))

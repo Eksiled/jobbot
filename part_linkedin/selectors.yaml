@@ -1,0 +1,23 @@
+# Селекторы LinkedIn вынесены сюда: LinkedIn часто меняет вёрстку.
+# Значения ниже — ПЛЕЙСХОЛДЕРЫ, проверяются при реализации Части 4.
+
+search:
+  result_card: ".reusable-search__result-container"
+  profile_link: "a.app-aware-link"
+
+connect:
+  connect_button: "button[aria-label*='Connect']"
+  add_note_button: "button[aria-label='Add a note']"
+  note_textarea: "#custom-message"
+  send_button: "button[aria-label='Send now']"
+
+easy_apply:
+  easy_apply_button: ".jobs-apply-button"
+  next_button: "button[aria-label='Continue to next step']"
+  review_button: "button[aria-label='Review your application']"
+  submit_button: "button[aria-label='Submit application']"
+
+antibot:
+  captcha_markers:
+    - "security verification"
+    - "unusual activity"

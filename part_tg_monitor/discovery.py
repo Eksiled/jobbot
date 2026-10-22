@@ -1,0 +1,139 @@
+"""Discovery — авторасширение пула каналов.
+
+harvest_*  — снежный ком: собираем потенциальные каналы-источники из потока,
+             который и так читаем (t.me-ссылки, @упоминания, источник форварда).
+screen_*   — скрининг кандидата: резолвим канал, тянем последние посты, прогоняем
+             через наш фильтр (ключи+формат -> LLM) и считаем долю релевантных.
+
+Всё работает на уже авторизованном Telethon-клиенте (ctx.tg_client), без подписки
+на кандидатов (публичные каналы читаются и так).
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+
+from telethon.tl.types import Channel, MessageEntityTextUrl
+
+from core.context import AppContext
+from core.db import utcnow_iso
+from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
+
+_RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
+# служебные пути t.me, которые не являются каналами
+_SKIP = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks",
+         "iv", "c", "bg", "setlanguage", "addlist", "list", "boost", "m"}
+
+
+def harvest_usernames(msg) -> set[str]:
+    """Потенциальные каналы из сообщения -> set username (нижний регистр).
+
+    Берём только надёжные сигналы «поделились каналом»: t.me-ссылки (явные и
+    скрытые) и источник форварда. Голые @упоминания НЕ берём — это в основном
+    контакты рекрутеров (шум), скрининг их всё равно отсеет как «не канал».
+    """
+    found: set[str] = set()
+    text = msg.message or ""
+    for m in _RE_TME.finditer(text):
+        found.add(m.group(1).lower())
+    for ent in (getattr(msg, "entities", None) or []):
+        if isinstance(ent, MessageEntityTextUrl) and ent.url:
+            mm = _RE_TME.search(ent.url)
+            if mm:
+                found.add(mm.group(1).lower())
+    # источник форварда (сильный сигнал: пост пришёл из другого канала)
+    try:
+        fwd = msg.forward
+        chat = getattr(fwd, "chat", None) if fwd is not None else None
+        uname = getattr(chat, "username", None) if chat is not None else None
+        if uname:
+            found.add(uname.lower())
+    except Exception:
+        pass
+    # отсекаем служебные пути, инвайты (+) и ботов (username оканчивается на bot)
+    return {u for u in found
+            if u not in _SKIP and not u.startswith("+") and not u.endswith("bot")}
+
+
+def harvest(ctx: AppContext, msg, monitored: set[str], seen_in: str) -> None:
+    """Снежный ком: новые каналы из сообщения -> в кандидаты (source=snowball)."""
+    for u in harvest_usernames(msg):
+        if u in monitored or ctx.db.candidate_exists(u):
+            continue
+        ctx.db.add_candidate(u, source="snowball", seen_in=seen_in)
+
+
+async def screen_channel(ctx: AppContext, username: str) -> dict:
+    """Просветить канал: резолв -> посты -> фильтр -> relevance_rate. Пишет в БД."""
+    f = ctx.app.cfg.tg_monitor.filter
+    dcfg = ctx.app.cfg.discovery
+    client = ctx.tg_client
+    try:
+        ent = await client.get_entity(username)
+    except Exception as e:
+        ctx.db.update_candidate(username, status="invalid")
+        return {"username": username, "status": "invalid", "reason": str(e)[:80]}
+
+    # только публичные каналы-вещатели
+    if not isinstance(ent, Channel) or not getattr(ent, "broadcast", False):
+        ctx.db.update_candidate(username, status="invalid")
+        return {"username": username, "status": "invalid", "reason": "не канал"}
+
+    title = getattr(ent, "title", "") or ""
+    subs = getattr(ent, "participants_count", None)
+    if subs is None:   # get_entity часто не отдаёт счётчик — тянем полную инфу
+        try:
+            from telethon.tl.functions.channels import GetFullChannelRequest
+            full = await client(GetFullChannelRequest(ent))
+            subs = full.full_chat.participants_count
+        except Exception:
+            subs = None
+
+    try:
+        msgs = await client.get_messages(ent, limit=dcfg.screen_posts)
+    except Exception as e:
+        ctx.db.update_candidate(username, title=title, subscribers=subs,
+                                status="invalid")
+        return {"username": username, "status": "invalid", "reason": str(e)[:80]}
+
+    posts = [m.message for m in msgs if m and (m.message or "").strip()]
+    relevant = 0
+    for text in posts:
+        decision, matched, _ = keyword_match(text, f.keywords, f.stop_words)
+        if decision != "pass" or not matched:
+            continue
+        if f.require_remote and work_format(text) == "onsite" and not has_relocation(text):
+            continue
+        if ctx.textgen is not None:
+            try:
+                rel, _ = await asyncio.to_thread(ctx.textgen.relevance, text, ctx.app.profile)
+                if rel:
+                    relevant += 1
+            except Exception:
+                relevant += 1   # LLM недоступен — засчитываем прошедшего по ключам
+        else:
+            relevant += 1
+
+    screened = len(posts)
+    rate = (relevant / screened) if screened else 0.0
+    ctx.db.update_candidate(username, title=title, subscribers=subs,
+                            screened_posts=screened, relevant_posts=relevant,
+                            relevance_rate=round(rate, 3), status="screened",
+                            screened_at=utcnow_iso())
+    return {"username": username, "status": "screened", "title": title,
+            "subscribers": subs, "screened": screened, "relevant": relevant,
+            "rate": rate}
+
+
+async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[dict]:
+    """Просветить непросмотренных кандидатов (status=candidate), с паузами."""
+    import random
+    dcfg = ctx.app.cfg.discovery
+    lo, hi = dcfg.screen_delay_seconds
+    rows = ctx.db.get_candidates(status="candidate", limit=limit or dcfg.max_candidates)
+    results = []
+    for row in rows:
+        res = await screen_channel(ctx, row["username"])
+        results.append(res)
+        await asyncio.sleep(random.uniform(lo, hi))   # не долбим Telethon
+    return results

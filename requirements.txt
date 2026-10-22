@@ -1,0 +1,16 @@
+# Jobbot — зависимости (Python 3.11+)
+# Фикс floor-версий; верхние границы только там, где важна стабильность API.
+
+anthropic>=0.40            # Claude API (генерация текста, фильтр релевантности)
+aiogram>=3.13,<4           # Telegram-бот: панель управления + уведомления владельцу
+telethon>=1.36             # user-аккаунт: чтение каналов (Часть 1) и аутрич (Часть 3)
+playwright>=1.47           # эмуляция браузера: HH (Часть 2) и LinkedIn (Часть 4)
+APScheduler>=3.10,<4       # планировщик задач внутри процесса
+pydantic>=2.8              # валидация config.yaml / profile.yaml
+pydantic-settings>=2.4     # загрузка секретов из .env
+PyYAML>=6.0                # парсинг yaml-конфигов
+tzdata>=2024.1             # база таймзон IANA (нужна на Windows для zoneinfo)
+qrcode[pil]>=7.4           # генерация QR для входа Telethon (part_tg_monitor/login.py)
+ollama>=0.4                # клиент локальной LLM (умный фильтр/генерация без облака)
+google-genai>=0.3          # Gemini API (облачный умный фильтр)
+openai>=1.40               # DeepSeek (OpenAI-совместимый API, платный но дёшев)

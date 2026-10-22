@@ -1,0 +1,26 @@
+# CSS/XPath-селекторы HH вынесены сюда: HH периодически меняет вёрстку,
+# чинить тут — без лазания в код. Значения ниже — ПЛЕЙСХОЛДЕРЫ,
+# проверяются и дополняются при реализации Части 2.
+
+search:
+  vacancy_card: "[data-qa='vacancy-serp__vacancy']"
+  card_title_link: "[data-qa='serp-item__title']"
+  card_company: "[data-qa='vacancy-serp__vacancy-employer']"
+  pagination_next: "[data-qa='pager-next']"
+
+vacancy:
+  title: "[data-qa='vacancy-title']"
+  company: "[data-qa='vacancy-company-name']"
+  description: "[data-qa='vacancy-description']"
+  respond_button: "[data-qa='vacancy-response-link-top']"
+
+respond:
+  cover_letter_toggle: "[data-qa='vacancy-response-letter-toggle']"
+  cover_letter_textarea: "[data-qa='vacancy-response-popup-form-letter-input']"
+  submit_button: "[data-qa='vacancy-response-submit-popup']"
+
+antibot:
+  # признаки капчи / подозрительной страницы -> стоп и уведомление владельцу
+  captcha_markers:
+    - "captcha"
+    - "подтвердите, что вы не робот"

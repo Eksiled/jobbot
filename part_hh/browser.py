@@ -1,0 +1,54 @@
+"""Playwright-браузер для HH: персистентный контекст (куки/логин сохраняются).
+
+Логинишься в HH один раз руками (part_hh/login.py), сессия ложится в
+.hh_profile, дальше бот переиспользует её без пароля в коде.
+
+Анти-бот (режим Б): реальный User-Agent, локаль/таймзона, маскировка
+navigator.webdriver, человеческий slow_mo. Никакого параллелизма.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from playwright.async_api import BrowserContext, Playwright, async_playwright
+
+from core.config import PROJECT_ROOT
+
+HH_PROFILE_DIR = PROJECT_ROOT / "part_hh" / ".hh_profile"
+
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36")
+
+_STEALTH = "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+
+
+async def launch_hh(headless: bool = True, slow_mo: int = 0
+                    ) -> tuple[Playwright, BrowserContext]:
+    """Запустить персистентный контекст HH. headless=False — видимое окно (для логина)."""
+    HH_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    pw = await async_playwright().start()
+    # channel="chrome" — используем установленный системный Google Chrome
+    # (надёжнее bundled-сборки и лучше для анти-бота: настоящий Chrome).
+    ctx = await pw.chromium.launch_persistent_context(
+        user_data_dir=str(HH_PROFILE_DIR),
+        channel="chrome",
+        headless=headless,
+        slow_mo=slow_mo,
+        viewport={"width": 1366, "height": 768},
+        user_agent=_UA,
+        locale="ru-RU",
+        timezone_id="Europe/Moscow",
+        args=["--disable-blink-features=AutomationControlled", "--no-first-run"],
+    )
+    await ctx.add_init_script(_STEALTH)
+    return pw, ctx
+
+
+async def is_logged_in(page) -> bool:
+    """Залогинены ли мы на HH (есть профиль соискателя в меню)."""
+    try:
+        sel = ("[data-qa='mainmenu_applicantProfile'], "
+               "a[href*='/applicant/resumes'], [data-qa='mainmenu-userName']")
+        return await page.locator(sel).count() > 0
+    except Exception:
+        return False

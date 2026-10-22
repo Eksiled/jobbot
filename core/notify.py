@@ -1,0 +1,166 @@
+"""Уведомления владельцу в Telegram + human-in-the-loop подтверждение.
+
+Сквозной принцип ТЗ: перед любой отправкой наружу бот показывает черновик
+и ждёт нажатия кнопки. Здесь реализован примитив confirm(), который все части
+используют одинаково.
+
+Запускается через aiogram. Диспетчер поллинга стартует в main.py:
+    notifier = Notifier(token, owner_id)
+    asyncio.create_task(notifier.start_polling())
+"""
+from __future__ import annotations
+
+import asyncio
+import secrets
+from dataclasses import dataclass
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
+_TG_LIMIT = 4096
+
+
+@dataclass
+class Decision:
+    action: str   # "send" | "skip"
+    text: str     # текст к отправке (возможно отредактированный владельцем)
+
+
+class Notifier:
+    def __init__(self, token: str, owner_id: int):
+        if not token or not owner_id:
+            raise ValueError("TG_BOT_TOKEN / OWNER_TG_ID не заданы (см. .env)")
+        self.bot = Bot(token=token)
+        self.owner_id = owner_id
+        self.dp = Dispatcher()
+        # token -> (future, полный текст черновика)
+        self._pending: dict[str, tuple[asyncio.Future[Decision], str]] = {}
+        self._edit_wait: dict[int, str] = {}   # owner_id -> token, ждём новый текст
+        self._register()
+
+    # ---------------- публичное API ----------------
+    async def send(self, text: str) -> None:
+        """Одностороннее уведомление владельцу."""
+        for chunk in _split(text):
+            await self.bot.send_message(self.owner_id, chunk)
+
+    async def confirm(self, draft: str, *, header: str = "Черновик",
+                      allow_edit: bool = True, send_label: str = "✅ Отправить",
+                      skip_label: str = "⏭ Пропустить") -> Decision:
+        """Показать черновик и дождаться решения владельца.
+
+        Возвращает Decision(action="send"|"skip", text=...).
+        Блокирует до нажатия кнопки — используй в последовательном потоке части.
+        send_label/skip_label — подписи кнопок (для не-черновиков, напр. каналов).
+        """
+        token = secrets.token_urlsafe(8)
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Decision] = loop.create_future()
+        self._pending[token] = (fut, draft)
+
+        buttons = [
+            InlineKeyboardButton(text=send_label, callback_data=f"jb:send:{token}"),
+            InlineKeyboardButton(text=skip_label, callback_data=f"jb:skip:{token}"),
+        ]
+        if allow_edit:
+            buttons.append(
+                InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"jb:edit:{token}")
+            )
+        kb = InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+        body = f"{header}\n\n{draft}"
+        chunks = _split(body)
+        # клавиатуру вешаем на последнее сообщение
+        for chunk in chunks[:-1]:
+            await self.bot.send_message(self.owner_id, chunk)
+        await self.bot.send_message(self.owner_id, chunks[-1], reply_markup=kb)
+
+        return await fut
+
+    async def start_polling(self) -> None:
+        await self.dp.start_polling(self.bot)
+
+    async def close(self) -> None:
+        await self.bot.session.close()
+
+    # ---------------- внутреннее ----------------
+    def _register(self) -> None:
+        self.dp.callback_query.register(self._on_callback, F.data.startswith("jb:"))
+        # ловец отредактированного текста: только от владельца и только не-команды
+        # (команды /... уходят своим обработчикам диагностики/частей)
+        self.dp.message.register(
+            self._on_message,
+            F.from_user.id == self.owner_id,
+            ~F.text.startswith("/"),
+        )
+
+    async def _on_callback(self, cb: CallbackQuery) -> None:
+        try:
+            _, action, token = cb.data.split(":", 2)
+        except ValueError:
+            await cb.answer()
+            return
+        entry = self._pending.get(token)
+        if entry is None or entry[0].done():
+            await cb.answer("Уже обработано", show_alert=False)
+            return
+        fut, draft = entry
+
+        if action == "send":
+            self._pending.pop(token, None)
+            fut.set_result(Decision("send", draft))
+            await cb.answer("Отправляю")
+            await _mark(cb)
+        elif action == "skip":
+            self._pending.pop(token, None)
+            fut.set_result(Decision("skip", draft))
+            await cb.answer("Пропущено")
+            await _mark(cb)
+        elif action == "edit":
+            self._edit_wait[self.owner_id] = token
+            await cb.answer()
+            await self.bot.send_message(
+                self.owner_id, "Пришли новый текст одним сообщением — отправлю его."
+            )
+        else:
+            await cb.answer()
+
+    async def _on_message(self, msg: Message) -> None:
+        token = self._edit_wait.get(self.owner_id)
+        if not token:
+            return  # не в режиме редактирования — игнор
+        entry = self._pending.get(token)
+        self._edit_wait.pop(self.owner_id, None)
+        if entry is None or entry[0].done():
+            return
+        fut, _ = entry
+        self._pending.pop(token, None)
+        fut.set_result(Decision("send", msg.text or ""))
+        await msg.answer("Принял, отправляю отредактированный текст.")
+
+
+async def _mark(cb: CallbackQuery) -> None:
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+
+def _split(text: str) -> list[str]:
+    if len(text) <= _TG_LIMIT:
+        return [text] if text else [""]
+    out, buf = [], text
+    while len(buf) > _TG_LIMIT:
+        cut = buf.rfind("\n", 0, _TG_LIMIT)
+        if cut <= 0:
+            cut = _TG_LIMIT
+        out.append(buf[:cut])
+        buf = buf[cut:]
+    if buf:
+        out.append(buf)
+    return out

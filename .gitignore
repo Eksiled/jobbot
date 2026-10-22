@@ -6,6 +6,7 @@ data/*.sqlite-*
 *.session-journal
 data/*.log
 data/overrides.yaml
+data/hh_token.json
 
 # персистентные браузерные профили Playwright (куки/логин HH, LinkedIn)
 part_hh/.hh_profile/

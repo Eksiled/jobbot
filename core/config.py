@@ -22,6 +22,8 @@ PROFILE_PATH = PROJECT_ROOT / "profile.yaml"
 ENV_PATH = PROJECT_ROOT / ".env"
 # Файл сессии Telethon (Telethon сам допишет .session). Общий для login.py и мониторинга.
 TG_SESSION_PATH = PROJECT_ROOT / "data" / "jobbot"
+# Токен HH OAuth (access/refresh) — пишет part_hh.hh_auth, читает core.hh_api.
+HH_TOKEN_PATH = PROJECT_ROOT / "data" / "hh_token.json"
 
 
 # --------------------------- Секреты (.env) ---------------------------
@@ -45,6 +47,11 @@ class Settings(BaseSettings):
     owner_tg_id: int = 0
 
     tgstat_token: str = ""   # для авторасширения каналов (discovery), опционально
+
+    # HH OAuth-приложение (dev.hh.ru/admin) — для API-пути Части 2 вместо Playwright
+    hh_client_id: str = ""
+    hh_client_secret: str = ""
+    hh_redirect_uri: str = "https://localhost"
 
     @field_validator("tg_api_id", "owner_tg_id", mode="before")
     @classmethod

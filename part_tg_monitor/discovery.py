@@ -73,6 +73,13 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
     try:
         ent = await client.get_entity(username)
     except Exception as e:
+        secs = getattr(e, "seconds", None)
+        if type(e).__name__ == "FloodWaitError" or secs:
+            # Резолв юзернеймов упёрся в FloodWait — НЕ помечаем invalid (канал цел),
+            # ставим общий бэкофф и выходим, чтобы не хаммерить резолв (продлевает флуд).
+            ctx.tg_flood_until = time.monotonic() + (secs or 300) + 30
+            ctx.log.warning("[discovery] скрининг на паузе: FloodWait %ss (резолв юзернеймов)", secs)
+            return {"username": username, "status": "candidate", "flood": True}
         ctx.db.update_candidate(username, status="invalid")
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}
 
@@ -173,12 +180,17 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     import random
     dcfg = ctx.app.cfg.discovery
     lo, hi = dcfg.screen_delay_seconds
+    # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
+    if getattr(ctx, "tg_flood_until", 0.0) and time.monotonic() < ctx.tg_flood_until:
+        return []
     rows = ctx.db.get_candidates(status="candidate", limit=limit or dcfg.max_candidates)
     results = []
     for row in rows:
         if not ctx.monitoring_active:
             break
         res = await screen_channel(ctx, row["username"])
+        if res.get("flood"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
+            break
         results.append(res)
         await asyncio.sleep(random.uniform(lo, hi))   # не долбим Telethon
     return results

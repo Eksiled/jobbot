@@ -31,6 +31,12 @@ def test_invite_and_reply():
     assert _out("IT-рекрутер · Просмотрено работодателем") == "reply"
 
 
+def test_not_viewed_is_not_reply():
+    # «Не просмотрено» содержит «просмотрено», но это НЕ рассмотренный отклик
+    assert _out("Talent Sourcer · Не просмотрено") is None
+    assert _out("HR Business Partner · Не просмотрено · Отказаться") is None
+
+
 def test_nothing_on_plain_title():
     assert _out("Recruiter / Talent Acquisition Partner") is None
     assert _out("") is None

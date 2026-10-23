@@ -150,7 +150,8 @@ class DiscoveryCfg(BaseModel):
     language: str = "ru"
     min_subscribers: int = 500
     screen_posts: int = 20                # сколько последних постов анализировать
-    min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув
+    min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув (ИЛИ…)
+    min_relevant_posts: int = 2           # …ИЛИ ≥N релевантных постов в выборке (абс. сигнал)
     max_candidates: int = 150
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
 

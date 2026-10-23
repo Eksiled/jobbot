@@ -154,8 +154,12 @@ async def _run_new_channels(ctx: AppContext) -> None:
         await ctx.notifier.send(f"В очереди {queued} кандидат(ов), просвечиваю…")
         await screen_candidates(ctx)
 
+    # Канал годен, если доля релевантных ≥ порога ИЛИ есть абсолютный сигнал
+    # (≥N релевантных постов в выборке) — нишевые каналы с редкими, но HR-постами
+    # тоже полезны: добавили → каждый их пост всё равно проходит пост-фильтр.
     top = [r for r in ctx.db.get_candidates(status="screened")
-           if (r["relevance_rate"] or 0) >= dcfg.min_relevance_rate
+           if ((r["relevance_rate"] or 0) >= dcfg.min_relevance_rate
+                or (r["relevant_posts"] or 0) >= dcfg.min_relevant_posts)
            and (r["subscribers"] is None or r["subscribers"] >= dcfg.min_subscribers)]
     if not top:
         await ctx.notifier.send("Новых релевантных каналов не нашёл "

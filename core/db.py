@@ -105,20 +105,31 @@ SCHEMA: list[str] = [
         screened_at    TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS metrics_daily (
+        date       TEXT PRIMARY KEY,           -- локальная дата YYYY-MM-DD
+        version    TEXT,                       -- версия/итерация кода на этот день
+        data       TEXT NOT NULL,              -- JSON воронки за день
+        created_at TEXT NOT NULL
+    )
+    """,
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
-_HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason", "sent_at"}
+_HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
+                 "sent_at", "outcome", "outcome_at"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at",
+    "outcome", "outcome_at",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
-                     "content_hash": "TEXT"},
+                     "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
+    "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -383,6 +394,78 @@ class DB:
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status=?", (status,)
         ).fetchone()
         return row["c"]
+
+    # ---------------- метрики ----------------
+    def _count(self, table: str, extra: str, since: str, until: str) -> int:
+        sql = f"SELECT COUNT(*) AS c FROM {table} WHERE created_at>=? AND created_at<?"
+        if extra:
+            sql += " AND " + extra
+        return self.conn.execute(sql, (since, until)).fetchone()["c"]
+
+    def funnel(self, since_iso: str, until_iso: str) -> dict:
+        """Воронка TG+HH и исходы за [since, until) по UTC-времени создания записей.
+        extra-условия — фиксированные литералы из кода (без пользовательского ввода)."""
+        s, u = since_iso, until_iso
+        tg = {
+            "seen": self._count("tg_vacancies", "", s, u),
+            "relevant": self._count("tg_vacancies", "status='digested'", s, u),
+            "duplicate": self._count("tg_vacancies", "status='duplicate'", s, u),
+            "rejected": self._count("tg_vacancies", "relevance='rejected'", s, u),
+            "error": self._count("tg_vacancies", "relevance='error'", s, u),
+        }
+        hh = {
+            "scanned": self._count("hh_applications", "", s, u),
+            "below": self._count("hh_applications",
+                                 "status='skipped' AND skip_reason LIKE '%<%'", s, u),
+            "matched": self._count("hh_applications",
+                                   "status IN ('matched','drafted','sent')", s, u),
+            "sent": self._count("hh_applications", "status='sent'", s, u),
+            "dry": self._count("hh_applications", "status='drafted'", s, u),
+        }
+        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u)
+        outcomes = {}
+        for val in ("reply", "interview", "offer", "reject"):
+            outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
+                             + self._count("tg_vacancies", f"outcome='{val}'", s, u))
+        replied = outcomes["reply"] + outcomes["interview"] + outcomes["offer"]
+        errors = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE ts>=? AND ts<? AND result='error'",
+            (s, u)).fetchone()["c"]
+        return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
+                "outcomes": outcomes, "errors": errors}
+
+    def save_daily_metric(self, date: str, version: str, data_json: str) -> None:
+        self.conn.execute(
+            "INSERT INTO metrics_daily(date, version, data, created_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(date) DO UPDATE SET version=excluded.version, "
+            "data=excluded.data, created_at=excluded.created_at",
+            (date, version, data_json, utcnow_iso()))
+        self.conn.commit()
+
+    def get_daily_metrics(self, limit: int = 14) -> list:
+        return self.conn.execute(
+            "SELECT date, version, data FROM metrics_daily ORDER BY date DESC LIMIT ?",
+            (limit,)).fetchall()
+
+    def mark_outcome(self, vac_id: str, outcome: str) -> str:
+        """Отметить исход по id (HH vacancy_id или числовой id строки TG). -> 'hh'/'tg'/''"""
+        now = utcnow_iso()
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET outcome=?, outcome_at=? WHERE vacancy_id=?",
+            (outcome, now, vac_id))
+        if cur.rowcount:
+            self.conn.commit()
+            return "hh"
+        try:
+            cur = self.conn.execute(
+                "UPDATE tg_vacancies SET outcome=?, outcome_at=? WHERE id=?",
+                (outcome, now, int(vac_id)))
+            if cur.rowcount:
+                self.conn.commit()
+                return "tg"
+        except (ValueError, TypeError):
+            pass
+        return ""
 
     # ---------------- внутреннее ----------------
     def _update(self, table: str, allowed: Iterable[str], key_val: Any,

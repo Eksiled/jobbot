@@ -16,6 +16,7 @@ from core.context import AppContext
 from core.db import DB
 from core.diagnostics import setup as diagnostics_setup
 from core.logging_setup import setup_logging
+from core.metrics import setup as metrics_setup, snapshot_today
 from core.notify import Notifier
 from core.settings_menu import setup as settings_setup
 from core.text_gen import TextGen
@@ -93,6 +94,7 @@ async def main() -> None:
 
     await diagnostics_setup(ctx)
     await settings_setup(ctx)
+    await metrics_setup(ctx)
     for name, setup_fn in PARTS:
         try:
             await setup_fn(ctx)
@@ -114,6 +116,15 @@ async def main() -> None:
         asyncio.create_task(_warmup(initial=True))
         scheduler.add_job(_warmup, "interval", minutes=25, id="llm_keepwarm")
 
+    # Ежедневный снапшот метрик (durable-тренд по дням + тег версии).
+    async def _metrics_snapshot() -> None:
+        try:
+            snapshot_today(ctx)
+        except Exception:
+            log.exception("Снапшот метрик не удался")
+    scheduler.add_job(_metrics_snapshot, "interval", minutes=60, id="metrics_snapshot")
+    asyncio.create_task(_metrics_snapshot())
+
     scheduler.start()
     log.info("Jobbot запущен. Останов — Ctrl+C.")
 
@@ -123,6 +134,7 @@ async def main() -> None:
         await notifier.bot.set_my_commands([
             BotCommand(command="settings", description="⚙️ Меню настроек"),
             BotCommand(command="status", description="📊 Состояние бота"),
+            BotCommand(command="metrics", description="📈 Метрики: воронка и исходы"),
             BotCommand(command="hh_test", description="🧪 HH: тестовый прогон (без отправки)"),
             BotCommand(command="hh", description="🟥 HH: реальный прогон (отклики)"),
             BotCommand(command="screen", description="🔎 Вкл/выкл фоновый скрининг HH"),

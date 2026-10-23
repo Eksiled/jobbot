@@ -292,7 +292,7 @@ async def discovery_loop(ctx: AppContext) -> None:
                     except Exception:
                         ctx.log.exception("[discovery] harvest_similar в цикле")
                     last_harvest = now
-                await screen_candidates(ctx, limit=5)   # просветить немного за тик
+                await screen_candidates(ctx, limit=dcfg.screen_per_tick)   # просветить пачку за тик
                 await _auto_add_one(ctx)
                 if now - last_prune > dcfg.prune_every_hours * 3600:
                     try:

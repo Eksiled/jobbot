@@ -69,7 +69,8 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
             items = await page.evaluate(_EXTRACT_JS)
             negs = [it for it in items
                     if any(kw in (it.get("text", "").lower()) for kw in _NEG_MARKERS)]
-            changes = 0
+            from collections import defaultdict
+            groups: dict[str, list[str]] = defaultdict(list)
             for it in negs:
                 vid, title = it["id"], it["title"]
                 # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки
@@ -80,15 +81,25 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     continue
                 row = ctx.db.hh_get(vid)
                 prev = (row["outcome"] if row and "outcome" in row.keys() else None)
-                if outcome != prev:
+                if outcome != prev:   # только НОВЫЕ изменения статуса
                     ctx.db.mark_outcome(vid, outcome)
-                    changes += 1
-                    await nf.send(f"{label}: «{title}»\nhttps://hh.ru/vacancy/{vid}")
-            ctx.db.log("hh", "nanny", result="ok",
-                       detail=f"negs={len(negs)} changes={changes}")
-            if announce or changes:
-                await nf.send(f"🧷 HH-няня: откликов на HH видно {len(negs)}, "
-                              f"новых изменений статуса {changes}.")
+                    groups[label].append(title)
+            changes = sum(len(v) for v in groups.values())
+            ctx.db.log("hh", "nanny", result="ok", detail=f"negs={len(negs)} changes={changes}")
+            # Одно сгруппированное сообщение (а не по штуке на каждый отказ)
+            if changes:
+                lines = [f"🧷 HH-няня: изменений статуса — {changes} "
+                         f"(всего откликов на HH {len(negs)}):"]
+                for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Отклик рассмотрен"):
+                    g = groups.get(label)
+                    if g:
+                        lines.append(f"\n{label} ({len(g)}):")
+                        lines += [f"  • {t[:60]}" for t in g[:15]]
+                        if len(g) > 15:
+                            lines.append(f"  …и ещё {len(g) - 15}")
+                await nf.send("\n".join(lines))
+            elif announce:
+                await nf.send(f"🧷 HH-няня: откликов на HH {len(negs)}, новых изменений нет.")
             return {"items": len(negs), "changes": changes, "blocked": False}
         except Exception as e:
             ctx.log.exception("[nanny]")

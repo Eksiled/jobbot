@@ -316,12 +316,6 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
                     entities: list) -> None:
     from datetime import datetime, timedelta, timezone
     cutoff = datetime.now(timezone.utc) - timedelta(hours=_BACKFILL_HOURS)
-    try:
-        await ctx.notifier.send(
-            f"🕓 Досматриваю историю за {_BACKFILL_HOURS} ч "
-            f"по {len(entities)} каналам (догоняю пропущенное)…")
-    except Exception:
-        pass
     scanned = relevant = 0
     for ent in entities:
         if not ctx.monitoring_active:

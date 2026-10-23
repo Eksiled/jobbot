@@ -107,13 +107,6 @@ def _within_hours(ctx: AppContext) -> bool:
 
 async def _screen_loop(ctx: AppContext) -> None:
     await asyncio.sleep(90)   # дать боту подняться и догнать бэкфилл
-    if ctx.app.cfg.hh.screen_enabled:
-        try:
-            await ctx.notifier.send(
-                "🔎 Фоновый скрининг HH активен — работает параллельно с мониторингом "
-                "каналов. Подходящие вакансии буду слать карточкой с кнопкой «Откликнуться».")
-        except Exception:
-            pass
     while True:
         cfg = ctx.app.cfg.hh
         try:

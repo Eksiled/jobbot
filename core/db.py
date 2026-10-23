@@ -80,6 +80,9 @@ SCHEMA: list[str] = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_action_log_ts ON action_log(ts)",
+    # ускоряют воронку /metrics (COUNT с фильтром по created_at)
+    "CREATE INDEX IF NOT EXISTS ix_tg_created ON tg_vacancies(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_hh_created ON hh_applications(created_at)",
     """
     CREATE TABLE IF NOT EXISTS llm_cache (
         key        TEXT PRIMARY KEY,

@@ -132,6 +132,7 @@ async def main() -> None:
     try:
         from aiogram.types import BotCommand
         await notifier.bot.set_my_commands([
+            BotCommand(command="panel", description="🎛 Панель управления (кнопки)"),
             BotCommand(command="settings", description="⚙️ Меню настроек"),
             BotCommand(command="status", description="📊 Состояние бота"),
             BotCommand(command="metrics", description="📈 Метрики: воронка и исходы"),

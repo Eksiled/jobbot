@@ -467,6 +467,26 @@ class DB:
             pass
         return ""
 
+    def mark_applied(self, vac_id: str) -> str:
+        """Отметить ручной отклик (чтобы попал в воронку). -> 'hh'/'tg'/''"""
+        now = utcnow_iso()
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='sent', sent_at=? WHERE vacancy_id=?",
+            (now, vac_id))
+        if cur.rowcount:
+            self.conn.commit()
+            return "hh"
+        try:
+            cur = self.conn.execute(
+                "UPDATE tg_vacancies SET outreach_status='sent', outreach_sent_at=? WHERE id=?",
+                (now, int(vac_id)))
+            if cur.rowcount:
+                self.conn.commit()
+                return "tg"
+        except (ValueError, TypeError):
+            pass
+        return ""
+
     # ---------------- внутреннее ----------------
     def _update(self, table: str, allowed: Iterable[str], key_val: Any,
                 fields: dict[str, Any], key_col: str = "id") -> None:

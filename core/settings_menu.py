@@ -88,9 +88,34 @@ def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str) -> Inl
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _panel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics")],
+        [_btn("🟥 HH ▸", "p_hh"), _btn("🔎 Каналы", "do_channels")],
+        [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
+        [_btn("⚙️ Настройки ▸", "open")],
+        [_btn("✖️ Закрыть", "close")],
+    ])
+
+
+def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    on = ctx.app.cfg.hh.screen_enabled
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("🧪 Тест (dry-run)", "do_hhtest"), _btn("🟥 Реальный прогон", "do_hhreal")],
+        [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if on else 'выкл'}", "p_screen")],
+        [_btn("⬅ В панель", "panel")],
+    ])
+
+
+_PANEL_HEADER = "🎛 Панель управления Jobbot"
+
+
 async def setup(ctx: AppContext) -> None:
     dp = ctx.notifier.dp
     owner = ctx.notifier.owner_id
+
+    async def on_panel(msg: Message) -> None:
+        await msg.answer(_PANEL_HEADER, reply_markup=_panel_kb())
 
     async def on_settings(msg: Message) -> None:
         await msg.answer(_HEADER, reply_markup=_main_kb(ctx))
@@ -119,6 +144,58 @@ async def setup(ctx: AppContext) -> None:
             await cb.message.answer("HH: тестовый прогон (dry-run)…")
             asyncio.create_task(run_hh_cycle(ctx, dry_run=True, max_apply=1, preview=True))
             await cb.answer("Запускаю HH-тест")
+            return
+        if data == "panel":
+            try:
+                await cb.message.edit_text(_PANEL_HEADER, reply_markup=_panel_kb())
+            except Exception:
+                await cb.message.answer(_PANEL_HEADER, reply_markup=_panel_kb())
+            await cb.answer()
+            return
+        if data == "p_hh":
+            try:
+                await cb.message.edit_text("🟥 HH — действия", reply_markup=_hh_kb(ctx))
+            except Exception:
+                await cb.message.answer("🟥 HH — действия", reply_markup=_hh_kb(ctx))
+            await cb.answer()
+            return
+        if data == "p_screen":
+            c.hh.screen_enabled = not c.hh.screen_enabled
+            set_override(["hh", "screen_enabled"], c.hh.screen_enabled)
+            try:
+                await cb.message.edit_reply_markup(reply_markup=_hh_kb(ctx))
+            except Exception:
+                pass
+            await cb.answer("Скрининг " + ("вкл" if c.hh.screen_enabled else "выкл"))
+            return
+        if data == "do_stop":
+            if ctx.do_stop:
+                await ctx.do_stop()
+            await cb.answer("Останавливаю")
+            return
+        if data == "do_resume":
+            if ctx.do_resume:
+                await ctx.do_resume()
+            await cb.answer("Возобновляю")
+            return
+        if data == "do_hhreal":
+            import asyncio
+            from part_hh.runner import run_hh_cycle
+            await cb.message.answer("🟥 HH: реальный прогон — отклики по подтверждению.")
+            asyncio.create_task(run_hh_cycle(ctx, dry_run=False))
+            await cb.answer("Запускаю HH")
+            return
+        if data == "do_metrics":
+            from core.metrics import render_metrics
+            await cb.message.answer(render_metrics(ctx))
+            await cb.answer("Метрики")
+            return
+        if data == "do_channels":
+            import asyncio
+            from core.diagnostics import _run_new_channels
+            await cb.message.answer("🔎 Просвечиваю новых кандидатов-каналов…")
+            asyncio.create_task(_run_new_channels(ctx))
+            await cb.answer()
             return
         if data == "close":
             try:
@@ -202,6 +279,7 @@ async def setup(ctx: AppContext) -> None:
         await cb.answer(toast, show_alert=False)
 
     dp.message.register(on_settings, Command("settings"))
-    dp.message.register(on_settings, Command("menu"))
+    dp.message.register(on_panel, Command("panel"))
+    dp.message.register(on_panel, Command("menu"))
     dp.callback_query.register(on_cb, F.data.startswith("set:"), F.from_user.id == owner)
     ctx.log.info("[settings] меню /settings зарегистрировано")

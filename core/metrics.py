@@ -66,6 +66,28 @@ def snapshot_today(ctx: AppContext) -> None:
     ctx.db.save_daily_metric(date, APP_VERSION, json.dumps(f, ensure_ascii=False))
 
 
+def render_metrics(ctx: AppContext) -> str:
+    """Текстовый срез метрик — для команды /metrics и кнопки панели."""
+    db = ctx.db
+    s, u, today = _local_day_bounds_utc(ctx, 0)
+    parts = [f"📊 Метрики — версия {APP_VERSION}", "", f"Сегодня ({today}):",
+             _fmt_funnel(db.funnel(s, u)), "", "По дням:"]
+    for off in range(-6, 1):
+        ss, uu, d = _local_day_bounds_utc(ctx, off)
+        fd = db.funnel(ss, uu)
+        parts.append(
+            f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
+            f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
+    parts += ["", "Всего за всё время:", _fmt_funnel(db.funnel("0000", "9999"))]
+    vers = db.conn.execute(
+        "SELECT ts, detail FROM action_log WHERE module='core' "
+        "AND action IN ('version','iter') ORDER BY id DESC LIMIT 6").fetchall()
+    if vers:
+        parts.append("\n🏷 Вехи версий/итераций:")
+        parts += [f"  {v['ts'][:16]} — {v['detail']}" for v in vers]
+    return "\n".join(parts)
+
+
 async def setup(ctx: AppContext) -> None:
     dp = ctx.notifier.dp
 
@@ -80,24 +102,20 @@ async def setup(ctx: AppContext) -> None:
         pass
 
     async def on_metrics(msg: Message) -> None:
-        db = ctx.db
-        s, u, today = _local_day_bounds_utc(ctx, 0)
-        parts = [f"📊 Метрики — версия {APP_VERSION}", "", f"Сегодня ({today}):",
-                 _fmt_funnel(db.funnel(s, u)), "", "По дням:"]
-        for off in range(-6, 1):
-            ss, uu, d = _local_day_bounds_utc(ctx, off)
-            fd = db.funnel(ss, uu)
-            parts.append(
-                f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
-                f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
-        parts += ["", "Всего за всё время:", _fmt_funnel(db.funnel("0000", "9999"))]
-        vers = db.conn.execute(
-            "SELECT ts, detail FROM action_log WHERE module='core' "
-            "AND action IN ('version','iter') ORDER BY id DESC LIMIT 6").fetchall()
-        if vers:
-            parts.append("\n🏷 Вехи версий/итераций:")
-            parts += [f"  {v['ts'][:16]} — {v['detail']}" for v in vers]
-        await msg.answer("\n".join(parts))
+        await msg.answer(render_metrics(ctx))
+
+    async def on_applied(msg: Message) -> None:
+        args = (msg.text or "").split()
+        if len(args) < 2:
+            await msg.answer("Формат: /applied <id> — отметить, что ты откликнулся сам "
+                             "(id вакансии HH или id строки TG). Попадёт в воронку откликов.")
+            return
+        where = ctx.db.mark_applied(args[1])
+        if where:
+            await msg.answer(f"✅ {where.upper()} #{args[1]}: отмечен как отклик. "
+                             f"Исход потом — /responded {args[1]} reply|interview|offer|reject")
+        else:
+            await msg.answer(f"Не нашёл вакансию #{args[1]} в базе.")
 
     async def on_responded(msg: Message) -> None:
         args = (msg.text or "").split()
@@ -125,6 +143,7 @@ async def setup(ctx: AppContext) -> None:
         await msg.answer(f"🏷 Веха итерации отмечена: {text}")
 
     dp.message.register(on_metrics, Command("metrics"))
+    dp.message.register(on_applied, Command("applied"))
     dp.message.register(on_responded, Command("responded"))
     dp.message.register(on_iter, Command("iter"))
-    ctx.log.info("[metrics] команды /metrics /responded /iter зарегистрированы")
+    ctx.log.info("[metrics] команды /metrics /applied /responded /iter зарегистрированы")

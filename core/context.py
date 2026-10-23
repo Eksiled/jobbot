@@ -31,6 +31,8 @@ class AppContext:
     tg_resume: Any = None     # callable: вернуть обработчик (возобновить)
     tg_add_channel: Any = None  # async callable(username): подписка + горячее добавление
     tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
+    do_stop: Any = None         # async callable(): логика /stop (для команды и панели-кнопки)
+    do_resume: Any = None       # async callable(): логика /resume
     monitoring_active: bool = True
     # Кооперативная остановка HH-прогона из /stop (part_hh проверяет между вакансиями)
     hh_running: bool = False

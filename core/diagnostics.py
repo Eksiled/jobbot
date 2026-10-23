@@ -61,9 +61,10 @@ async def setup(ctx: AppContext) -> None:
         await msg.answer("Отправляю тестовый черновик…")
         asyncio.create_task(_run_test(ctx))
 
-    async def on_stop(msg: Message) -> None:
+    async def do_stop() -> None:
+        """Логика /stop — переиспользуется командой и кнопкой панели."""
         if not ctx.monitoring_active and not ctx.hh_running:
-            await msg.answer("⏸ Уже остановлено. /resume — возобновить.")
+            await ctx.notifier.send("⏸ Уже остановлено. /resume — возобновить.")
             return
         if ctx.tg_pause:
             ctx.tg_pause()
@@ -75,23 +76,30 @@ async def setup(ctx: AppContext) -> None:
         if ctx.textgen is not None:
             await asyncio.to_thread(ctx.textgen.unload)   # освобождаем VRAM
         ctx.db.log("control", "stop", result="ok")
-        await msg.answer("⏸ Остановлено: парсинг каналов выключен, модель выгружена "
-                         "из GPU (VRAM освобождена)." + hh_note +
-                         "\n/resume — возобновить.")
+        await ctx.notifier.send("⏸ Остановлено: парсинг каналов выключен, модель выгружена "
+                                "из GPU." + hh_note + "\n/resume — возобновить.")
+    ctx.do_stop = do_stop
 
-    async def on_resume(msg: Message) -> None:
+    async def do_resume() -> None:
+        """Логика /resume — переиспользуется командой и кнопкой панели."""
         if ctx.monitoring_active:
-            await msg.answer("▶️ Мониторинг уже работает.")
+            await ctx.notifier.send("▶️ Мониторинг уже работает.")
             return
         if ctx.tg_resume:
             ctx.tg_resume()
         ctx.monitoring_active = True
         ctx.db.log("control", "resume", result="ok")
-        await msg.answer("▶️ Возобновлено: снова слушаю каналы. "
-                         "Переподключаюсь и досматриваю пропущенное за сутки…")
-        # Догнать посты за время паузы/сна (+ переподключить Telethon, если отвалился)
+        await ctx.notifier.send("▶️ Возобновлено: слушаю каналы, переподключаюсь и "
+                                "досматриваю пропущенное за сутки…")
         if ctx.tg_backfill:
             asyncio.create_task(ctx.tg_backfill())
+    ctx.do_resume = do_resume
+
+    async def on_stop(msg: Message) -> None:
+        await do_stop()
+
+    async def on_resume(msg: Message) -> None:
+        await do_resume()
 
     async def on_status(msg: Message) -> None:
         await msg.answer(_status_text(ctx))

@@ -67,6 +67,24 @@ _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмот�
 _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
 
 
+def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
+    """LetterGuard: проверка письма на чужие числа/ссылки/контакты (инъекция из вакансии).
+    Возвращает список нарушений (пусто = чисто). Не блокирует — только предупреждает."""
+    from core.letter_guard import extract_numbers, from_profile
+    try:
+        guard = from_profile(ctx.app.profile)
+        return guard.check(cover, extra_numbers=extract_numbers(salary_text))
+    except Exception:
+        return []
+
+
+def _cover_header(base: str, warns: list[str]) -> str:
+    if not warns:
+        return base
+    return ("⚠️ В письме подозрительное (возможна инъекция из текста вакансии):\n• "
+            + "\n• ".join(warns[:6]) + "\n\n" + base)
+
+
 def _apply_kb(vac_id: str):
     """Инлайн-кнопки карточки из фонового скрининга: отклик или «не интересно»."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -189,8 +207,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
             ctx.db.update_hh(v["id"], cover_letter=cover, status="drafted")
 
+            warns = _guard_cover(ctx, cover, info.get("salary", ""))
             decision = await nf.confirm(
-                cover, header="Сопроводительное — отправляем отклик?",
+                cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
                 send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
             if decision.action != "send":
                 ctx.db.update_hh(v["id"], status="skipped",
@@ -275,8 +294,9 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
         await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
         cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
         ctx.db.update_hh(vac_id, cover_letter=cover, status="drafted")
+        warns = _guard_cover(ctx, cover)
         decision = await nf.confirm(
-            cover, header=f"Отклик на «{title}» — отправляем?",
+            cover, header=_cover_header(f"Отклик на «{title}» — отправляем?", warns),
             send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
         if decision.action != "send":
             ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")

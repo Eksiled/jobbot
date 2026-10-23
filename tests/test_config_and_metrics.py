@@ -1,0 +1,54 @@
+"""Тесты мёржа оверрайдов конфига и форматирования метрик."""
+import types
+
+from core.config import _deep_merge
+from core import metrics
+
+
+def test_deep_merge_nested():
+    base = {"hh": {"min_match_score": 25, "search": {"area": [113]}}, "x": 1}
+    over = {"hh": {"min_match_score": 50, "search": {"schedule": "remote"}}}
+    _deep_merge(base, over)
+    assert base["hh"]["min_match_score"] == 50          # перезаписано
+    assert base["hh"]["search"]["area"] == [113]        # не затёрто
+    assert base["hh"]["search"]["schedule"] == "remote"  # добавлено
+    assert base["x"] == 1                                # не тронуто
+
+
+def test_deep_merge_empty_override():
+    base = {"a": 1}
+    _deep_merge(base, {})
+    assert base == {"a": 1}
+
+
+def _funnel(applied, replied, interview=0):
+    return {
+        "tg": {"seen": 100, "relevant": 5, "duplicate": 1, "rejected": 94, "error": 0},
+        "hh": {"scanned": 10, "below": 5, "matched": 5, "sent": 2, "dry": 1},
+        "applied": applied, "replied": replied,
+        "outcomes": {"reply": 0, "interview": interview, "offer": 0, "reject": 0},
+        "errors": 0,
+    }
+
+
+def test_fmt_funnel_response_rate():
+    txt = metrics._fmt_funnel(_funnel(4, 1, interview=1))
+    assert "25% response" in txt       # 1 из 4
+    assert "увидено 100" in txt
+    assert "интервью 1" in txt
+
+
+def test_fmt_funnel_zero_applied_no_div_error():
+    txt = metrics._fmt_funnel(_funnel(0, 0))
+    assert "0% response" in txt         # не падаем на делении на ноль
+
+
+def test_local_day_bounds_utc():
+    ctx = types.SimpleNamespace(app=types.SimpleNamespace(
+        cfg=types.SimpleNamespace(general=types.SimpleNamespace(timezone="Asia/Yerevan"))))
+    s, u, d = metrics._local_day_bounds_utc(ctx, 0)
+    assert len(d) == 10 and d[4] == "-" and d[7] == "-"   # YYYY-MM-DD
+    assert "T" in s and "T" in u and s < u                 # корректный диапазон
+    # вчера < сегодня
+    s_prev, _, d_prev = metrics._local_day_bounds_utc(ctx, -1)
+    assert s_prev < s and d_prev < d

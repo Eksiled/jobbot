@@ -14,3 +14,5 @@ qrcode[pil]>=7.4           # генерация QR для входа Telethon (p
 ollama>=0.4                # клиент локальной LLM (умный фильтр/генерация без облака)
 google-genai>=0.3          # Gemini API (облачный умный фильтр)
 openai>=1.40               # DeepSeek (OpenAI-совместимый API, платный но дёшев)
+
+pytest>=8.0                # dev: автотесты (pytest.ini, каталог tests/)

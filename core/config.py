@@ -122,6 +122,8 @@ class HhCfg(BaseModel):
     screen_batch: int = 12         # сколько вакансий просматривать за один батч (с джиттером)
     screen_pause_min: int = 30     # базовая пауза между батчами, минут (рандомизируется ×1..1.6)
     screen_hours: IntPair = Field(default_factory=lambda: [9, 23])  # скринить только в эти часы (локально)
+    nanny_enabled: bool = True             # HH-няня: читать статусы откликов (приглашения/отказы)
+    nanny_every_hours: int = 4             # как часто няня проверяет страницу откликов
     selectors_file: str = "part_hh/selectors.yaml"
 
 

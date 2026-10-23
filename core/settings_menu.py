@@ -92,9 +92,12 @@ def _panel_kb() -> InlineKeyboardMarkup:
 
 def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     on = ctx.app.cfg.hh.screen_enabled
+    nanny = ctx.app.cfg.hh.nanny_enabled
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🧪 Тест (dry-run)", "do_hhtest"), _btn("🟥 Реальный прогон", "do_hhreal")],
         [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if on else 'выкл'}", "p_screen")],
+        [_btn(f"🧷 Няня-статусы (фон): {'вкл ✅' if nanny else 'выкл'}", "p_nanny")],
+        [_btn("🧷 Проверить отклики сейчас", "do_nanny")],
         [_btn("⬅ В панель", "panel")],
     ])
 
@@ -159,6 +162,22 @@ async def setup(ctx: AppContext) -> None:
             except Exception:
                 pass
             await cb.answer("Скрининг " + ("вкл" if c.hh.screen_enabled else "выкл"))
+            return
+        if data == "p_nanny":
+            c.hh.nanny_enabled = not c.hh.nanny_enabled
+            set_override(["hh", "nanny_enabled"], c.hh.nanny_enabled)
+            try:
+                await cb.message.edit_reply_markup(reply_markup=_hh_kb(ctx))
+            except Exception:
+                pass
+            await cb.answer("Няня " + ("вкл" if c.hh.nanny_enabled else "выкл"))
+            return
+        if data == "do_nanny":
+            import asyncio
+            from part_hh.nanny import run_nanny
+            await cb.message.answer("🧷 HH-няня: читаю страницу откликов HH…")
+            asyncio.create_task(run_nanny(ctx, announce=True))
+            await cb.answer()
             return
         if data == "do_stop":
             if ctx.do_stop:

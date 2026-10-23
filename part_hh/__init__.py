@@ -23,6 +23,7 @@ from aiogram.types import CallbackQuery, Message
 
 from core.config import set_override
 from core.context import AppContext
+from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import apply_single, run_hh_cycle
 
 
@@ -38,6 +39,10 @@ async def setup(ctx: AppContext) -> None:
     async def on_hh(msg: Message) -> None:
         await msg.answer("HH: реальный прогон — отклики по твоему подтверждению.")
         asyncio.create_task(run_hh_cycle(ctx, dry_run=False))
+
+    async def on_nanny(msg: Message) -> None:
+        await msg.answer("🧷 HH-няня: читаю твою страницу откликов HH…")
+        asyncio.create_task(run_nanny(ctx, announce=True))
 
     async def on_screen(msg: Message) -> None:
         c = ctx.app.cfg.hh
@@ -73,15 +78,17 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_hh_test, Command("hh_test"))
     dp.message.register(on_hh, Command("hh"))
     dp.message.register(on_screen, Command("screen"))
+    dp.message.register(on_nanny, Command("nanny"))
     dp.callback_query.register(on_apply_cb, F.data.startswith("hhapply:"),
                                F.from_user.id == owner)
     dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
                                F.from_user.id == owner)
 
-    # Фоновый цикл скрининга (крутится всегда; работает, только когда включён тумблер).
+    # Фоновые циклы: скрининг + HH-няня (оба крутятся всегда, работают по тумблеру).
     asyncio.create_task(_screen_loop(ctx))
+    asyncio.create_task(nanny_loop(ctx))
 
-    ctx.log.info("[part_hh] команды /hh_test /hh /screen + фоновый скрининг зарегистрированы")
+    ctx.log.info("[part_hh] команды /hh_test /hh /screen /nanny + скрининг + няня зарегистрированы")
 
 
 def _within_hours(ctx: AppContext) -> bool:

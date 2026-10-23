@@ -51,6 +51,12 @@ def test_mark_applied_and_outcome(db):
     assert db.mark_outcome("no-such", "reply") == ""
 
 
+def test_hh_declined_metric(db):
+    db.add_hh("111", "T", "Co", "u", status="matched")
+    db.update_hh("111", status="declined", skip_reason="не интересно (владелец)")
+    assert db.funnel("0000", "9999")["hh"]["declined"] == 1
+
+
 def test_mark_applied_tg(db):
     vid = db.add_tg_vacancy("@c", 5, "вакансия", relevance="relevant")
     assert db.mark_applied(str(vid)) == "tg"

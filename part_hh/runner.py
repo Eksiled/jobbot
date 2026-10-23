@@ -68,10 +68,11 @@ _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за р
 
 
 def _apply_kb(vac_id: str):
-    """Инлайн-кнопка «Откликнуться» на карточке из фонового скрининга."""
+    """Инлайн-кнопки карточки из фонового скрининга: отклик или «не интересно»."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✍️ Откликнуться", callback_data=f"hhapply:{vac_id}")
+        InlineKeyboardButton(text="✍️ Откликнуться", callback_data=f"hhapply:{vac_id}"),
+        InlineKeyboardButton(text="👎 Не интересно", callback_data=f"hhskip:{vac_id}"),
     ]])
 
 

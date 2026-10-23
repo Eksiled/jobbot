@@ -50,7 +50,8 @@ def _fmt_funnel(f: dict) -> str:
         f"📥 TG: увидено {tg['seen']} → релевантно {tg['relevant']} "
         f"(отсев {tg['rejected']}, дубли {tg['duplicate']}, ошибки {tg['error']})",
         f"🟥 HH: просмотрено {hh['scanned']} → мэтч {hh['matched']} "
-        f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry)",
+        f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry), "
+        f"не интересно {hh.get('declined', 0)}",
         f"📨 Отклики {f['applied']} → ответы {f['replied']} ({rate:.0f}% response) · "
         f"интервью {o['interview']}, офферы {o['offer']}, отказы {o['reject']}",
     ]

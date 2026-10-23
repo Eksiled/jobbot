@@ -421,6 +421,7 @@ class DB:
                                    "status IN ('matched','drafted','sent')", s, u),
             "sent": self._count("hh_applications", "status='sent'", s, u),
             "dry": self._count("hh_applications", "status='drafted'", s, u),
+            "declined": self._count("hh_applications", "status='declined'", s, u),
         }
         applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u)
         outcomes = {}

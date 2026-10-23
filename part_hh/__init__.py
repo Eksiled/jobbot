@@ -55,15 +55,27 @@ async def setup(ctx: AppContext) -> None:
         vac_id = cb.data.split(":", 1)[1]
         await cb.answer("Открываю отклик…")
         try:
-            await cb.message.edit_reply_markup(reply_markup=None)   # кнопку убираем
+            await cb.message.edit_reply_markup(reply_markup=None)   # кнопки убираем
         except Exception:
             pass
         asyncio.create_task(apply_single(ctx, vac_id, dry_run=False))
+
+    async def on_skip_cb(cb: CallbackQuery) -> None:
+        vac_id = cb.data.split(":", 1)[1]
+        ctx.db.update_hh(vac_id, status="declined", skip_reason="не интересно (владелец)")
+        ctx.db.log("hh", "declined", target=vac_id, result="ok")
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await cb.answer("👎 Отмечено: не интересно")
 
     dp.message.register(on_hh_test, Command("hh_test"))
     dp.message.register(on_hh, Command("hh"))
     dp.message.register(on_screen, Command("screen"))
     dp.callback_query.register(on_apply_cb, F.data.startswith("hhapply:"),
+                               F.from_user.id == owner)
+    dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
                                F.from_user.id == owner)
 
     # Фоновый цикл скрининга (крутится всегда; работает, только когда включён тумблер).

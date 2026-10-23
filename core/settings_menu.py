@@ -84,8 +84,8 @@ def _panel_kb() -> InlineKeyboardMarkup:
         [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics")],
         [_btn("🟥 HH ▸", "p_hh"), _btn("🔎 Каналы", "do_channels")],
         [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
-        [_btn("⚙️ Настройки ▸", "open")],
-        [_btn("✖️ Закрыть", "close")],
+        [_btn("⚙️ Настройки ▸", "open"), _btn("🏓 Ping", "do_ping")],
+        [_btn("❓ Команды", "do_help"), _btn("✖️ Закрыть", "close")],
     ])
 
 
@@ -186,6 +186,15 @@ async def setup(ctx: AppContext) -> None:
             from core.diagnostics import _run_new_channels
             await cb.message.answer("🔎 Просвечиваю новых кандидатов-каналов…")
             asyncio.create_task(_run_new_channels(ctx))
+            await cb.answer()
+            return
+        if data == "do_ping":
+            await cb.message.answer("pong ✅ на связи")
+            await cb.answer()
+            return
+        if data == "do_help":
+            from core.diagnostics import _HELP
+            await cb.message.answer(_HELP)
             await cb.answer()
             return
         if data == "add_role":

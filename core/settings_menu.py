@@ -16,23 +16,11 @@ from aiogram.types import (
     Message,
 )
 
+from core import catalogs
 from core.config import set_override
 from core.context import AppContext
 
-# Каталоги для чекбоксов (стабильные ID из api.hh.ru).
-ROLES = {
-    118: "Рекрутер / подбор",
-    69: "Менеджер по персоналу",
-    171: "Рук. отдела персонала",
-    38: "Директор по персоналу (HRD)",
-    117: "Специалист по кадрам",
-    153: "Менеджер по C&B",
-}
-AREAS = {
-    113: "Россия", 40: "Казахстан", 16: "Беларусь", 28: "Грузия",
-    9: "Азербайджан", 48: "Киргизия", 97: "Узбекистан", 5: "Украина",
-    1001: "Другие регионы",
-}
+# Роли/страны — из динамического каталога (дефолты + добавленные через /addrole /addarea).
 THRESHOLDS = [0, 25, 40, 50, 70]
 PROVIDERS = ["deepseek", "ollama"]   # gemini не в цикле (лимит 20/день)
 
@@ -81,9 +69,12 @@ def _lim_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     ])
 
 
-def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str) -> InlineKeyboardMarkup:
+def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str,
+                 add_cb: str | None = None) -> InlineKeyboardMarkup:
     rows = [[_btn(f"{'✅' if i in selected else '⬜'} {name}", f"{prefix}:{i}")]
             for i, name in items.items()]
+    if add_cb:
+        rows.append([_btn("➕ Добавить…", add_cb)])
     rows.append([_btn("⬅ Назад", "menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -197,6 +188,46 @@ async def setup(ctx: AppContext) -> None:
             asyncio.create_task(_run_new_channels(ctx))
             await cb.answer()
             return
+        if data == "add_role":
+            await cb.message.answer("Чтобы добавить роль, пришли: /addrole <слово>\n"
+                                    "напр. /addrole подбор  ·  /addrole аналитик")
+            await cb.answer()
+            return
+        if data == "add_area":
+            await cb.message.answer("Чтобы добавить страну/регион, пришли: /addarea <слово>\n"
+                                    "напр. /addarea грузия  ·  /addarea кипр")
+            await cb.answer()
+            return
+        if data.startswith("pickrole:"):
+            rid = int(data.split(":")[1])
+            name = catalogs.all_hh_roles().get(rid, f"роль {rid}")
+            catalogs.add_role(rid, name)
+            lst = list(c.hh.search.professional_role)
+            if rid not in lst:
+                lst.append(rid)
+            c.hh.search.professional_role = lst
+            set_override(["hh", "search", "professional_role"], lst)
+            try:
+                await cb.message.edit_text(f"✅ Роль добавлена в пул и включена: {name}")
+            except Exception:
+                pass
+            await cb.answer("Добавлено")
+            return
+        if data.startswith("pickarea:"):
+            aid = int(data.split(":")[1])
+            name = catalogs.all_hh_areas().get(aid, f"регион {aid}")
+            catalogs.add_area(aid, name)
+            lst = _area_list(c)
+            if aid not in lst:
+                lst.append(aid)
+            c.hh.search.area = lst
+            set_override(["hh", "search", "area"], lst)
+            try:
+                await cb.message.edit_text(f"✅ Страна/регион добавлен в пул и включён: {name}")
+            except Exception:
+                pass
+            await cb.answer("Добавлено")
+            return
         if data == "close":
             try:
                 await cb.message.edit_text("Меню закрыто. /settings — открыть снова.")
@@ -240,7 +271,7 @@ async def setup(ctx: AppContext) -> None:
                      if c.hh.screen_enabled else "Скрининг выкл")
             kb = _main_kb(ctx)
         elif data == "roles":
-            kb = _checkbox_kb(ROLES, c.hh.search.professional_role, "role")
+            kb = _checkbox_kb(catalogs.roles(), c.hh.search.professional_role, "role", "add_role")
         elif data.startswith("role:"):
             rid = int(data.split(":")[1])
             lst = list(c.hh.search.professional_role)
@@ -248,9 +279,9 @@ async def setup(ctx: AppContext) -> None:
             c.hh.search.professional_role = lst
             set_override(["hh", "search", "professional_role"], lst)
             toast = f"Ролей выбрано: {len(lst)}"
-            kb = _checkbox_kb(ROLES, lst, "role")
+            kb = _checkbox_kb(catalogs.roles(), lst, "role", "add_role")
         elif data == "areas":
-            kb = _checkbox_kb(AREAS, _area_list(c), "area")
+            kb = _checkbox_kb(catalogs.areas(), _area_list(c), "area", "add_area")
         elif data.startswith("area:"):
             aid = int(data.split(":")[1])
             lst = _area_list(c)
@@ -258,7 +289,7 @@ async def setup(ctx: AppContext) -> None:
             c.hh.search.area = lst
             set_override(["hh", "search", "area"], lst)
             toast = f"Стран выбрано: {len(lst)}"
-            kb = _checkbox_kb(AREAS, lst, "area")
+            kb = _checkbox_kb(catalogs.areas(), lst, "area", "add_area")
         elif data == "llm":
             cur = c.models.provider
             nxt = PROVIDERS[(PROVIDERS.index(cur) + 1) % len(PROVIDERS)] \
@@ -278,8 +309,44 @@ async def setup(ctx: AppContext) -> None:
                 pass
         await cb.answer(toast, show_alert=False)
 
+    async def on_addrole(msg: Message) -> None:
+        q = (msg.text or "").split(maxsplit=1)
+        if len(q) < 2:
+            await msg.answer("Формат: /addrole <слово>, напр. /addrole обучение")
+            return
+        try:
+            hits = catalogs.search_roles(q[1])
+        except Exception:
+            await msg.answer("Не удалось получить справочник ролей HH (сеть?). Позже.")
+            return
+        if not hits:
+            await msg.answer("Ничего не нашёл по этому слову.")
+            return
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_btn(f"➕ {name}", f"pickrole:{i}")] for i, name in hits.items()])
+        await msg.answer(f"Роли по «{q[1]}» — выбери, что добавить:", reply_markup=kb)
+
+    async def on_addarea(msg: Message) -> None:
+        q = (msg.text or "").split(maxsplit=1)
+        if len(q) < 2:
+            await msg.answer("Формат: /addarea <слово>, напр. /addarea грузия")
+            return
+        try:
+            hits = catalogs.search_areas(q[1])
+        except Exception:
+            await msg.answer("Не удалось получить справочник регионов HH (сеть?). Позже.")
+            return
+        if not hits:
+            await msg.answer("Ничего не нашёл.")
+            return
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_btn(f"➕ {name}", f"pickarea:{i}")] for i, name in hits.items()])
+        await msg.answer(f"Регионы по «{q[1]}» — выбери:", reply_markup=kb)
+
     dp.message.register(on_settings, Command("settings"))
     dp.message.register(on_panel, Command("panel"))
     dp.message.register(on_panel, Command("menu"))
+    dp.message.register(on_addrole, Command("addrole"))
+    dp.message.register(on_addarea, Command("addarea"))
     dp.callback_query.register(on_cb, F.data.startswith("set:"), F.from_user.id == owner)
-    ctx.log.info("[settings] меню /settings зарегистрировано")
+    ctx.log.info("[settings] меню /settings + /addrole /addarea зарегистрированы")

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
+from datetime import datetime, timezone
 
 from telethon.tl.types import Channel, MessageEntityTextUrl
 
@@ -174,7 +176,80 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     rows = ctx.db.get_candidates(status="candidate", limit=limit or dcfg.max_candidates)
     results = []
     for row in rows:
+        if not ctx.monitoring_active:
+            break
         res = await screen_channel(ctx, row["username"])
         results.append(res)
         await asyncio.sleep(random.uniform(lo, hi))   # не долбим Telethon
     return results
+
+
+def _is_good(r, dcfg) -> bool:
+    return (((r["relevance_rate"] or 0) >= dcfg.min_relevance_rate
+             or (r["relevant_posts"] or 0) >= dcfg.min_relevant_posts)
+            and (r["subscribers"] is None or r["subscribers"] >= dcfg.min_subscribers))
+
+
+async def _auto_add_one(ctx: AppContext) -> None:
+    """Авто-добавить ОДИН лучший годный канал (если под дневным лимитом). Анти-флуд:
+    не чаще одного за тик, с дневной шапкой. Подписка может дать алерт о капче."""
+    dcfg = ctx.app.cfg.discovery
+    if ctx.tg_add_channel is None:
+        return
+    try:
+        tz = __import__("zoneinfo").ZoneInfo(ctx.app.cfg.general.timezone)
+    except Exception:
+        tz = timezone.utc
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) \
+        .astimezone(timezone.utc).isoformat()
+    added_today = ctx.db.conn.execute(
+        "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+        "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
+    if added_today >= dcfg.auto_daily_cap:
+        return
+    top = [r for r in ctx.db.get_candidates(status="screened") if _is_good(r, dcfg)]
+    if not top:
+        return
+    r = top[0]   # get_candidates сортирует по relevance_rate desc
+    try:
+        ok = await ctx.tg_add_channel(r["username"])
+    except Exception:
+        ctx.log.exception("[discovery] авто-добавление %s", r["username"])
+        return
+    if ok:
+        from core.config import append_extra_channel
+        try:
+            append_extra_channel(r["username"])
+        except Exception:
+            pass
+        ctx.db.update_candidate(r["username"], status="added")
+        ctx.db.log("discovery", "auto_add", target=r["username"], result="ok")
+        rate = int((r["relevance_rate"] or 0) * 100)
+        await ctx.notifier.send(
+            f"➕ Авто-добавил канал @{r['username']} в пул "
+            f"(релевантность {rate}%, {r['relevant_posts']} HR-постов). "
+            f"/autodiscover — выключить.")
+
+
+async def discovery_loop(ctx: AppContext) -> None:
+    """Фоновое авторасширение: периодически собирает похожие каналы, просвечивает
+    кандидатов и САМ добавляет годные — тихо, медленно, без аппрувов."""
+    await asyncio.sleep(150)   # дать старту/бэкфиллу
+    last_harvest = 0.0
+    while True:
+        dcfg = ctx.app.cfg.discovery
+        try:
+            if dcfg.auto_enabled and ctx.monitoring_active and ctx.tg_client is not None:
+                now = time.monotonic()
+                if now - last_harvest > dcfg.similar_every_hours * 3600:
+                    try:
+                        res = await harvest_similar(ctx)
+                        ctx.log.info("[discovery] похожие: +%d кандидатов", res.get("added", 0))
+                    except Exception:
+                        ctx.log.exception("[discovery] harvest_similar в цикле")
+                    last_harvest = now
+                await screen_candidates(ctx, limit=5)   # просветить немного за тик
+                await _auto_add_one(ctx)
+        except Exception:
+            ctx.log.exception("[discovery] фоновый цикл")
+        await asyncio.sleep(max(1, ctx.app.cfg.discovery.auto_interval_min) * 60)

@@ -46,6 +46,7 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🖥 Формат: {'только remote' if remote else 'любой'}", "fmt")],
         [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
         [_btn(f"🔎 Скрининг HH (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "screen")],
+        [_btn(f"🔗 Авто-поиск каналов (фон): {'вкл ✅' if c.discovery.auto_enabled else 'выкл'}", "autodisc")],
         [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
         [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
         [_btn(f"🌍 Страны ({len(_area_list(c))})", "areas")],
@@ -273,6 +274,11 @@ async def setup(ctx: AppContext) -> None:
             set_override(["general", "autopilot", "hh"], c.general.autopilot.hh)
             toast = f"Автопилот HH: {'вкл' if c.general.autopilot.hh else 'выкл'}"
             kb = _main_kb(ctx)
+        elif data == "autodisc":
+            c.discovery.auto_enabled = not c.discovery.auto_enabled
+            set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
+            toast = f"Авто-поиск каналов: {'вкл' if c.discovery.auto_enabled else 'выкл'}"
+            kb = _main_kb(ctx)
         elif data == "screen":
             c.hh.screen_enabled = not c.hh.screen_enabled
             set_override(["hh", "screen_enabled"], c.hh.screen_enabled)
@@ -356,10 +362,23 @@ async def setup(ctx: AppContext) -> None:
             [_btn(f"➕ {name}", f"pickarea:{i}")] for i, name in hits.items()])
         await msg.answer(f"Регионы по «{q[1]}» — выбери:", reply_markup=kb)
 
+    async def on_autodiscover(msg: Message) -> None:
+        c = ctx.app.cfg
+        c.discovery.auto_enabled = not c.discovery.auto_enabled
+        set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
+        if c.discovery.auto_enabled:
+            await msg.answer(
+                f"🔗 Авто-поиск каналов ВКЛючён: тихо чекаю похожие/кандидатов и сам "
+                f"добавляю годные (до {c.discovery.auto_daily_cap}/день, раз в "
+                f"{c.discovery.auto_interval_min} мин, анти-флуд). Без аппрувов.")
+        else:
+            await msg.answer("🔗 Авто-поиск каналов ВЫКЛючен. /new_channels — ручной режим.")
+
     dp.message.register(on_settings, Command("settings"))
     dp.message.register(on_panel, Command("panel"))
     dp.message.register(on_panel, Command("menu"))
     dp.message.register(on_addrole, Command("addrole"))
     dp.message.register(on_addarea, Command("addarea"))
+    dp.message.register(on_autodiscover, Command("autodiscover"))
     dp.callback_query.register(on_cb, F.data.startswith("set:"), F.from_user.id == owner)
     ctx.log.info("[settings] меню /settings + /addrole /addarea зарегистрированы")

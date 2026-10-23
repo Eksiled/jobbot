@@ -152,6 +152,11 @@ class DiscoveryCfg(BaseModel):
     screen_posts: int = 20                # сколько последних постов анализировать
     min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув (ИЛИ…)
     min_relevant_posts: int = 2           # …ИЛИ ≥N релевантных постов в выборке (абс. сигнал)
+    # Фоновое авторасширение пула: тихо чекает похожие/кандидатов и САМ добавляет годные.
+    auto_enabled: bool = True             # фоновый discovery без аппрувов
+    auto_interval_min: int = 20           # тик цикла, минут (= и пауза между авто-добавлениями)
+    auto_daily_cap: int = 12              # макс. авто-добавлений каналов в день (анти-флуд подписок)
+    similar_every_hours: int = 6          # как часто обновлять «похожие каналы»
     max_candidates: int = 150
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
 

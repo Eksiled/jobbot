@@ -164,6 +164,10 @@ async def setup(ctx: AppContext) -> None:
     # Костыль: при старте догнать посты за последние сутки (фоном, не блокируя бота).
     asyncio.create_task(resume_backfill())
 
+    # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
+    from part_tg_monitor.discovery import discovery_loop
+    asyncio.create_task(discovery_loop(ctx))
+
 
 # --------------------------- обработка сообщений ---------------------------
 def _make_handler(ctx: AppContext, digest, monitored: set[str]):

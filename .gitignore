@@ -24,3 +24,4 @@ venv/
 .mypy_cache/
 .pytest_cache/
 data/catalogs.json
+data/removed_channels.txt

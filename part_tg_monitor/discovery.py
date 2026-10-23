@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from telethon.tl.types import Channel, MessageEntityTextUrl
 
@@ -236,11 +236,50 @@ async def _auto_add_one(ctx: AppContext) -> None:
             f"/autodiscover — выключить.")
 
 
+async def prune_stale_channels(ctx: AppContext) -> dict:
+    """Убрать из пула каналы без HR-постов дольше prune_days (продан/сменил тему/затих).
+    Защита от ложного удаления: канал должен наблюдаться дольше порога (есть посты
+    старше cutoff). Удаляет через ctx.tg_remove_channel (отписка + removed_channels.txt)."""
+    dcfg = ctx.app.cfg.discovery
+    if not dcfg.prune_enabled or ctx.tg_remove_channel is None:
+        return {"pruned": 0}
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=dcfg.prune_days)).isoformat()
+    to_prune: list[str] = []
+    for ch in list(ctx.app.cfg.tg_monitor.channels):
+        src = "@" + ch.lstrip("@")
+        first = ctx.db.conn.execute(
+            "SELECT MIN(created_at) m FROM tg_vacancies WHERE source_channel=?",
+            (src,)).fetchone()["m"]
+        if first is None or first > cutoff:
+            continue   # нет данных или наблюдаем меньше порога — рано судить
+        last_rel = ctx.db.conn.execute(
+            "SELECT MAX(created_at) m FROM tg_vacancies WHERE source_channel=? "
+            "AND (relevance='relevant' OR status='digested')", (src,)).fetchone()["m"]
+        ref = last_rel or first
+        if ref < cutoff:   # последний релевантный (или вообще первый пост) старше порога
+            to_prune.append(ch.lstrip("@"))
+    for u in to_prune:
+        if not ctx.monitoring_active:
+            break
+        try:
+            await ctx.tg_remove_channel(u)
+            ctx.db.log("discovery", "prune", target="@" + u, result="ok")
+            weeks = dcfg.prune_days / 7
+            await ctx.notifier.send(
+                f"➖ Убрал @{u} из пула — нет HR-постов ≥{weeks:.1f} нед "
+                f"(вероятно продан/сменил тему или затих). Вернуть — убери из "
+                f"data/removed_channels.txt.")
+        except Exception:
+            ctx.log.exception("[discovery] пруннинг %s", u)
+    return {"pruned": len(to_prune)}
+
+
 async def discovery_loop(ctx: AppContext) -> None:
-    """Фоновое авторасширение: периодически собирает похожие каналы, просвечивает
-    кандидатов и САМ добавляет годные — тихо, медленно, без аппрувов."""
+    """Фоновое авторасширение + пруннинг: периодически собирает похожие каналы,
+    просвечивает кандидатов, САМ добавляет годные и убирает протухшие — тихо, без аппрувов."""
     await asyncio.sleep(150)   # дать старту/бэкфиллу
     last_harvest = 0.0
+    last_prune = time.monotonic()   # не пруннить сразу на старте
     while True:
         dcfg = ctx.app.cfg.discovery
         try:
@@ -255,6 +294,14 @@ async def discovery_loop(ctx: AppContext) -> None:
                     last_harvest = now
                 await screen_candidates(ctx, limit=5)   # просветить немного за тик
                 await _auto_add_one(ctx)
+                if now - last_prune > dcfg.prune_every_hours * 3600:
+                    try:
+                        pr = await prune_stale_channels(ctx)
+                        if pr["pruned"]:
+                            ctx.log.info("[discovery] пруннинг: убрано %d", pr["pruned"])
+                    except Exception:
+                        ctx.log.exception("[discovery] prune в цикле")
+                    last_prune = now
         except Exception:
             ctx.log.exception("[discovery] фоновый цикл")
         await asyncio.sleep(max(1, ctx.app.cfg.discovery.auto_interval_min) * 60)

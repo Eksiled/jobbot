@@ -83,10 +83,18 @@ async def setup(ctx: AppContext) -> None:
 
     # Горячее добавление канала (discovery): подписка + перерегистрация обработчика.
     async def add_channel(username: str) -> bool:
+        uname = username.lstrip("@")
+        # не возвращаем каналы, убранные пруннингом (removed_channels.txt)
+        from core.config import REMOVED_CHANNELS_PATH
+        if REMOVED_CHANNELS_PATH.exists():
+            removed = {l.strip().lstrip("@").lower()
+                       for l in REMOVED_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
+                       if l.strip()}
+            if uname.lower() in removed:
+                return False
         ent = await _resolve(client, username, ctx)
         if ent is None:
             return False
-        uname = username.lstrip("@")
         try:
             from telethon.tl.functions.channels import JoinChannelRequest
             await client(JoinChannelRequest(ent))
@@ -120,6 +128,31 @@ async def setup(ctx: AppContext) -> None:
         return True
 
     ctx.tg_add_channel = add_channel
+
+    # Убрать канал из пула (авто-пруннинг): снять с прослушки, исключить при старте, отписаться.
+    async def remove_channel(username: str) -> bool:
+        uname = username.lstrip("@").lower()
+        entities_list[:] = [e for e in entities_list
+                            if (getattr(e, "username", "") or "").lower() != uname]
+        _unregister()
+        _register()
+        monitored.discard(uname)
+        cfg.channels[:] = [c for c in cfg.channels if c.lstrip("@").lower() != uname]
+        from core.config import add_removed_channel
+        try:
+            add_removed_channel(username)
+        except Exception:
+            pass
+        try:   # отписаться — освобождаем подписку, меньше шума
+            from telethon.tl.functions.channels import LeaveChannelRequest
+            ent = await _resolve(client, username, ctx)
+            if ent is not None:
+                await client(LeaveChannelRequest(ent))
+        except Exception:
+            pass
+        return True
+
+    ctx.tg_remove_channel = remove_channel
 
     # /resume (и старт): переподключить клиента, если связь отвалилась (напр. после
     # сна компа), и досмотреть пропущенное за сутки.

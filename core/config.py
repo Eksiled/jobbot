@@ -158,6 +158,10 @@ class DiscoveryCfg(BaseModel):
     auto_daily_cap: int = 0               # дневной лимит авто-добавлений (0 = без лимита)
     # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
     similar_every_hours: int = 6          # как часто обновлять «похожие каналы»
+    # Авто-пруннинг: убирать из пула каналы без HR-постов дольше prune_days (продан/затих).
+    prune_enabled: bool = True
+    prune_days: float = 17.5              # 2.5 недели без релевантных постов -> удалить
+    prune_every_hours: int = 24           # как часто проверять пул на пруннинг
     max_candidates: int = 150
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
 
@@ -214,6 +218,8 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 
 # Каналы, добавленные ботом через discovery (чтобы не трогать комментированный yaml).
 EXTRA_CHANNELS_PATH = PROJECT_ROOT / "data" / "extra_channels.txt"
+# Каналы, убранные из пула авто-пруннингом (исключаются при загрузке, переживают рестарт).
+REMOVED_CHANNELS_PATH = PROJECT_ROOT / "data" / "removed_channels.txt"
 
 # Оверрайды параметров, выставленные из меню бота (/settings). Отдельный файл,
 # чтобы не ломать комментарии config.yaml. Мёржится поверх config.yaml в load_app.
@@ -262,6 +268,15 @@ def load_app(
                 cfg.tg_monitor.channels.append(ch)
                 existing.add(ch.lstrip("@").lower())
 
+    # исключаем каналы, убранные авто-пруннингом (data/removed_channels.txt)
+    if REMOVED_CHANNELS_PATH.exists():
+        removed = {l.strip().lstrip("@").lower()
+                   for l in REMOVED_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
+                   if l.strip() and not l.strip().startswith("#")}
+        if removed:
+            cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
+                                       if c.lstrip("@").lower() not in removed]
+
     return App(settings=settings, cfg=cfg, profile=profile)
 
 
@@ -276,6 +291,20 @@ def append_extra_channel(username: str) -> None:
                     if l.strip()}
     if uname.lstrip("@").lower() not in existing:
         with EXTRA_CHANNELS_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(uname + "\n")
+
+
+def add_removed_channel(username: str) -> None:
+    """Пометить канал как убранный из пула (data/removed_channels.txt), идемпотентно."""
+    uname = "@" + username.lstrip("@")
+    REMOVED_CHANNELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = set()
+    if REMOVED_CHANNELS_PATH.exists():
+        existing = {l.strip().lstrip("@").lower()
+                    for l in REMOVED_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
+                    if l.strip()}
+    if uname.lstrip("@").lower() not in existing:
+        with REMOVED_CHANNELS_PATH.open("a", encoding="utf-8") as fh:
             fh.write(uname + "\n")
 
 

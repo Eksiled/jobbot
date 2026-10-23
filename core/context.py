@@ -30,6 +30,7 @@ class AppContext:
     tg_pause: Any = None      # callable: снять обработчик (стоп парсинга)
     tg_resume: Any = None     # callable: вернуть обработчик (возобновить)
     tg_add_channel: Any = None  # async callable(username): подписка + горячее добавление
+    tg_remove_channel: Any = None  # async callable(username): отписка + убрать из пула (пруннинг)
     tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
     do_stop: Any = None         # async callable(): логика /stop (для команды и панели-кнопки)
     do_resume: Any = None       # async callable(): логика /resume

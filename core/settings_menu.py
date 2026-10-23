@@ -367,10 +367,11 @@ async def setup(ctx: AppContext) -> None:
         c.discovery.auto_enabled = not c.discovery.auto_enabled
         set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
         if c.discovery.auto_enabled:
+            lim = f"до {c.discovery.auto_daily_cap}/день, " if c.discovery.auto_daily_cap else ""
             await msg.answer(
                 f"🔗 Авто-поиск каналов ВКЛючён: тихо чекаю похожие/кандидатов и сам "
-                f"добавляю годные (до {c.discovery.auto_daily_cap}/день, раз в "
-                f"{c.discovery.auto_interval_min} мин, анти-флуд). Без аппрувов.")
+                f"добавляю годные (раз в {c.discovery.auto_interval_min} мин, {lim}"
+                f"анти-флуд: авто-пауза на FloodWait). Без аппрувов.")
         else:
             await msg.answer("🔗 Авто-поиск каналов ВЫКЛючен. /new_channels — ручной режим.")
 

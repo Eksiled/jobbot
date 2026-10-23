@@ -37,3 +37,5 @@ class AppContext:
     # Кооперативная остановка HH-прогона из /stop (part_hh проверяет между вакансиями)
     hh_running: bool = False
     hh_stop_requested: bool = False
+    # До этого момента (time.monotonic) авто-подписки на паузе — бэкофф по FloodWait Telegram
+    tg_flood_until: float = 0.0

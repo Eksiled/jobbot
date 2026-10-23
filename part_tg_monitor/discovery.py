@@ -191,22 +191,27 @@ def _is_good(r, dcfg) -> bool:
 
 
 async def _auto_add_one(ctx: AppContext) -> None:
-    """Авто-добавить ОДИН лучший годный канал (если под дневным лимитом). Анти-флуд:
-    не чаще одного за тик, с дневной шапкой. Подписка может дать алерт о капче."""
+    """Авто-добавить ОДИН лучший годный канал. Анти-флуд: не чаще одного за тик
+    (интервал между подписками) + бэкофф, если Telegram прислал FloodWait."""
     dcfg = ctx.app.cfg.discovery
     if ctx.tg_add_channel is None:
         return
-    try:
-        tz = __import__("zoneinfo").ZoneInfo(ctx.app.cfg.general.timezone)
-    except Exception:
-        tz = timezone.utc
-    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) \
-        .astimezone(timezone.utc).isoformat()
-    added_today = ctx.db.conn.execute(
-        "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
-        "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
-    if added_today >= dcfg.auto_daily_cap:
+    # Бэкофф: пока Telegram просил ждать (FloodWait) — не подписываемся.
+    if getattr(ctx, "tg_flood_until", 0.0) and time.monotonic() < ctx.tg_flood_until:
         return
+    # Дневной лимит (0 = без лимита).
+    if dcfg.auto_daily_cap:
+        try:
+            tz = __import__("zoneinfo").ZoneInfo(ctx.app.cfg.general.timezone)
+        except Exception:
+            tz = timezone.utc
+        start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) \
+            .astimezone(timezone.utc).isoformat()
+        added_today = ctx.db.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+            "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
+        if added_today >= dcfg.auto_daily_cap:
+            return
     top = [r for r in ctx.db.get_candidates(status="screened") if _is_good(r, dcfg)]
     if not top:
         return

@@ -97,7 +97,10 @@ async def setup(ctx: AppContext) -> None:
             name = type(e).__name__
             if name != "UserAlreadyParticipantError":
                 secs = getattr(e, "seconds", None)
-                why = (f"FloodWait {secs}s (слишком частые подписки)"
+                if name == "FloodWaitError" and secs:
+                    import time as _t
+                    ctx.tg_flood_until = _t.monotonic() + secs + 30   # пауза авто-подписок
+                why = (f"FloodWait {secs}s (слишком частые подписки) — авто-подписки на паузе"
                        if name == "FloodWaitError"
                        else f"{name} — возможна проверка на бота/капча или закрытый вход")
                 try:

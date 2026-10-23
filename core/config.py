@@ -155,7 +155,8 @@ class DiscoveryCfg(BaseModel):
     # Фоновое авторасширение пула: тихо чекает похожие/кандидатов и САМ добавляет годные.
     auto_enabled: bool = True             # фоновый discovery без аппрувов
     auto_interval_min: int = 20           # тик цикла, минут (= и пауза между авто-добавлениями)
-    auto_daily_cap: int = 12              # макс. авто-добавлений каналов в день (анти-флуд подписок)
+    auto_daily_cap: int = 0               # дневной лимит авто-добавлений (0 = без лимита)
+    # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
     similar_every_hours: int = 6          # как часто обновлять «похожие каналы»
     max_candidates: int = 150
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])

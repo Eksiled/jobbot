@@ -197,8 +197,13 @@ async def setup(ctx: AppContext) -> None:
     ctx.log.info("[part_tg_monitor] слушаю %d канал(ов); вакансии -> в бота",
                  len(entities_list))
 
-    # Костыль: при старте догнать посты за последние сутки (фоном, не блокируя бота).
-    asyncio.create_task(resume_backfill())
+    # Костыль: при старте догнать посты за сутки — НО только если прошло ≥12ч с прошлого
+    # бэкфилла (частые рестарты не гоняют проверку заново; /resume и reconnect — безусловны).
+    if _hours_since_last_backfill(ctx) >= _BACKFILL_MIN_GAP_HOURS:
+        asyncio.create_task(resume_backfill())
+    else:
+        ctx.log.info("[part_tg_monitor] бэкфилл при старте пропущен (<%dч с прошлого)",
+                     _BACKFILL_MIN_GAP_HOURS)
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
     from part_tg_monitor.discovery import discovery_loop
@@ -289,6 +294,22 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
 # сутки, чтобы поймать то, что вышло, пока бот был выключен. Идемпотентно (tg_seen).
 _BACKFILL_HOURS = 24
 _BACKFILL_SCAN_LIMIT = 40   # максимум последних постов на канал для просмотра
+_BACKFILL_MIN_GAP_HOURS = 12   # при старте бэкфилл только если прошло столько с прошлого
+
+
+def _hours_since_last_backfill(ctx: AppContext) -> float:
+    """Часов с последнего завершённого бэкфилла (по маркеру в action_log)."""
+    row = ctx.db.conn.execute(
+        "SELECT ts FROM action_log WHERE module='tg_monitor' AND action='backfill_done' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return 1e9
+    try:
+        from datetime import datetime, timezone
+        t = datetime.fromisoformat(row["ts"])
+        return (datetime.now(timezone.utc) - t).total_seconds() / 3600
+    except Exception:
+        return 1e9
 
 
 async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
@@ -322,6 +343,11 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
         await asyncio.sleep(1)   # лёгкая пауза между каналами (анти-флуд)
     ctx.log.info("[part_tg_monitor] бэкфилл завершён: просмотрено %d, релевантных %d",
                  scanned, relevant)
+    try:
+        ctx.db.log("tg_monitor", "backfill_done", result="ok",
+                   detail=f"scanned={scanned} rel={relevant}")   # маркер для гейта при старте
+    except Exception:
+        pass
     try:
         await ctx.notifier.send(
             f"🕓 История досмотрена: просмотрел {scanned}, релевантных — {relevant}. "

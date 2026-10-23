@@ -320,7 +320,11 @@ async def setup(ctx: AppContext) -> None:
             await msg.answer("Не удалось получить справочник ролей HH (сеть?). Позже.")
             return
         if not hits:
-            await msg.answer("Ничего не нашёл по этому слову.")
+            await msg.answer(
+                "Ничего не нашёл. Справочник ролей HH — на РУССКОМ, ищи русским словом (по части слова): "
+                "/addrole персонал · /addrole подбор · /addrole аналитик · /addrole продаж.\n"
+                "Talent Acquisition / HRBP / Sourcer в HH отдельной роли НЕ имеют — это "
+                "«Рекрутер/подбор» и «Менеджер по персоналу», они у тебя уже включены.")
             return
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [_btn(f"➕ {name}", f"pickrole:{i}")] for i, name in hits.items()])

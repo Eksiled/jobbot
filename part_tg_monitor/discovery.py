@@ -125,6 +125,47 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             "rate": rate}
 
 
+async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dict:
+    """«Похожие каналы» Telegram (channels.getChannelRecommendations) из наших каналов
+    -> в кандидаты (source=similar). Точнее снежного кома: рекомендатель Telegram
+    группирует каналы по теме, поэтому из HR-канала приходят другие HR-каналы."""
+    import random
+
+    from telethon.tl.functions.channels import GetChannelRecommendationsRequest
+
+    client = ctx.tg_client
+    cfg = ctx.app.cfg.tg_monitor
+    monitored = {c.lstrip("@").lower() for c in cfg.channels}
+    sources = cfg.channels[:max_source] if max_source else list(cfg.channels)
+    checked = added = 0
+    for ch in sources:
+        if not ctx.monitoring_active:
+            break
+        try:
+            ent = await client.get_entity(ch)
+            res = await client(GetChannelRecommendationsRequest(channel=ent))
+        except Exception as e:
+            ctx.log.debug("[discovery] similar %s: %s", ch, e)
+            await asyncio.sleep(random.uniform(1.0, 2.5))
+            continue
+        checked += 1
+        for chat in getattr(res, "chats", []) or []:
+            uname = getattr(chat, "username", None)
+            if not uname:
+                continue
+            u = uname.lower()
+            if u in monitored or ctx.db.candidate_exists(u):
+                continue
+            if ctx.db.add_candidate(u, source="similar",
+                                    title=getattr(chat, "title", None),
+                                    subscribers=getattr(chat, "participants_count", None),
+                                    seen_in=ch):
+                added += 1
+                monitored.add(u)   # не дублировать в этом же проходе
+        await asyncio.sleep(random.uniform(1.0, 2.5))   # анти-флуд
+    return {"checked": checked, "added": added}
+
+
 async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[dict]:
     """Просветить непросмотренных кандидатов (status=candidate), с паузами."""
     import random

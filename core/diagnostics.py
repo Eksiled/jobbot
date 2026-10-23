@@ -40,6 +40,7 @@ _HELP = (
     "/stop — остановить парсинг и HH-прогон, выгрузить модель из GPU\n"
     "/resume — возобновить мониторинг\n"
     "/new_channels — просветить новых кандидатов-каналов и показать на добавление\n"
+    "/similar — собрать «похожие каналы» Telegram в кандидаты (целевое расширение)\n"
     "/ping — проверка связи\n"
     "/test — проверка подтверждения (кнопки)\n"
     "/help — этот список"
@@ -112,10 +113,15 @@ async def setup(ctx: AppContext) -> None:
                          "покажу результат.")
         asyncio.create_task(_run_new_channels(ctx))
 
+    async def on_similar(msg: Message) -> None:
+        await msg.answer("🔗 Собираю «похожие каналы» Telegram из текущих — это пара минут…")
+        asyncio.create_task(_run_similar(ctx))
+
     dp.message.register(on_status, Command("status"))
     dp.message.register(on_stop, Command("stop"))
     dp.message.register(on_resume, Command("resume"))
     dp.message.register(on_new_channels, Command("new_channels"))
+    dp.message.register(on_similar, Command("similar"))
     dp.message.register(on_ping, Command("ping"))
     dp.message.register(on_help, Command("help"))
     dp.message.register(on_test, Command("test"))
@@ -188,6 +194,21 @@ async def _run_new_channels(ctx: AppContext) -> None:
         else:
             ctx.db.update_candidate(r["username"], status="rejected")
     await ctx.notifier.send(f"Готово. Добавлено каналов: {added}.")
+
+
+async def _run_similar(ctx: AppContext) -> None:
+    """Собрать «похожие каналы» Telegram в кандидаты, затем подсказать /new_channels."""
+    from part_tg_monitor.discovery import harvest_similar
+    try:
+        res = await harvest_similar(ctx)
+    except Exception as e:
+        ctx.log.exception("[discovery] harvest_similar")
+        await ctx.notifier.send(f"🔗 Похожие каналы: ошибка — {type(e).__name__}. "
+                                f"(нужен Telethon с getChannelRecommendations)")
+        return
+    await ctx.notifier.send(
+        f"🔗 Похожие каналы: проверил {res['checked']} источников, новых кандидатов "
+        f"+{res['added']}. Теперь /new_channels — просвечу и покажу на добавление.")
 
 
 async def _add_approved(ctx: AppContext, username: str) -> bool:

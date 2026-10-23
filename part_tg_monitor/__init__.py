@@ -86,17 +86,32 @@ async def setup(ctx: AppContext) -> None:
         ent = await _resolve(client, username, ctx)
         if ent is None:
             return False
+        uname = username.lstrip("@")
         try:
             from telethon.tl.functions.channels import JoinChannelRequest
             await client(JoinChannelRequest(ent))
-        except Exception:
-            pass   # уже подписан или нельзя — всё равно добавим в прослушку
+        except Exception as e:
+            # Не глотаем молча: алертим, чтобы ты подписался руками (капчу/проверку на
+            # бота мы не обходим). Канал всё равно добавляем в прослушку — как
+            # подпишешься вручную, посты пойдут.
+            name = type(e).__name__
+            if name != "UserAlreadyParticipantError":
+                secs = getattr(e, "seconds", None)
+                why = (f"FloodWait {secs}s (слишком частые подписки)"
+                       if name == "FloodWaitError"
+                       else f"{name} — возможна проверка на бота/капча или закрытый вход")
+                try:
+                    await ctx.notifier.send(
+                        f"⚠️ @{uname}: не удалось подписаться автоматически: {why}.\n"
+                        f"Подпишись вручную → t.me/{uname} (канал уже в прослушке).")
+                except Exception:
+                    pass
         entities_list.append(ent)
         _unregister()
         _register()
-        monitored.add(username.lstrip("@").lower())
+        monitored.add(uname.lower())
         # обновляем и список в конфиге, чтобы /status показывал верное число
-        handle = "@" + username.lstrip("@")
+        handle = "@" + uname
         if handle not in cfg.channels:
             cfg.channels.append(handle)
         return True

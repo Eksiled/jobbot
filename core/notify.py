@@ -14,7 +14,7 @@ import asyncio
 import secrets
 from dataclasses import dataclass
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -23,6 +23,39 @@ from aiogram.types import (
 )
 
 _TG_LIMIT = 4096
+
+# Атрибуты Update, несущие отправителя (для фолбэка, если event_from_user не проставлен).
+_USER_EVENT_ATTRS = (
+    "message", "edited_message", "callback_query", "inline_query",
+    "shipping_query", "pre_checkout_query", "poll_answer",
+    "my_chat_member", "chat_member", "chat_join_request", "message_reaction",
+)
+
+
+def _event_user_id(update) -> int | None:
+    for attr in _USER_EVENT_ATTRS:
+        ev = getattr(update, attr, None)
+        from_user = getattr(ev, "from_user", None) if ev is not None else None
+        if from_user is not None:
+            return from_user.id
+    return None
+
+
+class _OwnerOnlyMiddleware(BaseMiddleware):
+    """Глобальный гейт авторизации: пропускаем апдейты ТОЛЬКО от владельца, чужие — тихо
+    роняем (без ответа). Один choke-point на весь Dispatcher, чтобы не полагаться на то,
+    что каждый хендлер помечен owner-фильтром: иначе команды (/stop /metrics /hh
+    /new_channels…) отвечали бы любому, кто открыл бота по юзернейму."""
+
+    def __init__(self, owner_id: int):
+        self.owner_id = owner_id
+
+    async def __call__(self, handler, event, data):
+        user = data.get("event_from_user")
+        uid = user.id if user is not None else _event_user_id(event)
+        if uid != self.owner_id:
+            return None   # не владелец — апдейт не обрабатываем
+        return await handler(event, data)
 
 
 @dataclass
@@ -38,6 +71,8 @@ class Notifier:
         self.bot = Bot(token=token)
         self.owner_id = owner_id
         self.dp = Dispatcher()
+        # Глобальный гейт: любой апдейт не от владельца роняем до хендлеров/фильтров.
+        self.dp.update.outer_middleware(_OwnerOnlyMiddleware(owner_id))
         # token -> (future, полный текст черновика)
         self._pending: dict[str, tuple[asyncio.Future[Decision], str]] = {}
         self._edit_wait: dict[int, str] = {}   # owner_id -> token, ждём новый текст

@@ -131,6 +131,14 @@ B23 закрыл только авто-цикл (`screen_per_tick`), ручно�
 пачкой `discovery.manual_screen_cap` (25) + честное сообщение «просветил N из M, осталось ~K».
 Тест: 🟢 `test_discovery_screen` (кап + стоп-на-флуде + skip при бэкоффе).
 
+**B26 · Команды бота без авторизации** (security, `/security-review` 24.10). Все `dp.message.register`
+команд (diagnostics/metrics/settings_menu/part_hh) регистрировались БЕЗ owner-фильтра → любой, кто
+открыл бота по юзернейму, мог слать `/stop`, `/new_channels` (резолв → флуд на твоём аккаунте!),
+`/metrics`/`/status` (ответ уходит отправителю → утечка воронки/состояния). Owner-фильтр стоял лишь
+на части callback'ов. → **Глобальный `_OwnerOnlyMiddleware` на Dispatcher** (`core/notify.py`): апдейты
+не от владельца роняются до хендлеров/фильтров — один choke-point вместо пометки каждого хендлера.
+Тест: 🟢 `test_owner_guard`.
+
 ---
 
 ## 🟡 На проверке (после уборки 24.10)
@@ -146,9 +154,10 @@ B23 закрыл только авто-цикл (`screen_per_tick`), ручно�
 
 ---
 
-## Покрытие тестами (pytest, 48 тестов)
+## Покрытие тестами (pytest, 56 тестов)
 
 Есть: парсеры LLM, дедуп, воронка/метрики, `build_search_url`, LetterGuard, классификатор няни
 (отказ/просмотрено), FloodWait-хелпер (`test_flood`), timeutils/границы локального дня
-(`test_timeutils`), ручной скрининг discovery + `_is_good` (`test_discovery_screen`).
+(`test_timeutils`), ручной скрининг discovery + `_is_good` (`test_discovery_screen`), контракт
+teardown браузера (`test_browser_cm`), owner-гейт авторизации (`test_owner_guard`).
 **Нет (дыры):** многое из Части 1/HH — см. ⚠️. При следующем касании кода добавляем тест на баг.

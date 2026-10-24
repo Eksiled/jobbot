@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "if [ -n \"$(git status --porcelain --untracked-files=no 2>/dev/null)\" ]; then echo '{\"systemMessage\":\"📝 Есть незакоммиченные изменения — перед завершением сессии сверься с CLAUDE.md / ROADMAP.md / docs/ и закоммить.\"}'; fi"
+          }
+        ]
+      }
+    ]
+  }
+}

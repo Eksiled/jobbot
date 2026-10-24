@@ -69,6 +69,11 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - **Секреты НЕ в git** (даже в приватную репу): `.env`, `data/jobbot.session` (Telegram-сессия =
   доступ к аккаунту!), `data/hh_token.json`, `data/db.sqlite`, личные `data/*.yaml`. Проверить
   `.gitignore` ПЕРЕД выкладкой онлайн.
+- **GitHub (онлайн с 24–25.10):** приватная репа `github.com/Eksiled/jobbot` (аккаунт Eksiled),
+  remote `origin`, дефолт-ветка `dev`; запушены `dev`/`master`/`hh-api`. `.gitignore` проверен —
+  секреты/сессия/БД не уходят, история чиста; `profile.yaml` осознанно в репе (приватная).
+- **CI:** GitHub Actions `.github/workflows/ci.yml` — pytest на push в `main/master/dev` и на PR.
+  Зелёный CI обязателен перед `dev→master`.
 
 ## Ревью-команды — Claude ДОЛЖЕН проактивно напоминать пользователю
 Claude сам НЕ запускает их (user-triggered) — **пишет пользователю, что пора выполнить команду**, в
@@ -81,5 +86,6 @@ Claude сам НЕ запускает их (user-triggered) — **пишет п�
 
 ## Роадмап / память
 - Задачи: `ROADMAP.md` (приоритет №1 = аудит кода/архитектуры + дисциплина чистого кода).
-- Реестр багов: `docs/BUGS.md`. Обзор проекта: `docs/PROJECT.md`.
+- Реестр багов: `docs/BUGS.md`. Обзор проекта: `docs/PROJECT.md`. Аудит кода/архитектуры: `docs/AUDIT.md`
+  (карта для нового разработчика + «причесать сейчас / отложить»).
 - Кросс-сессионное состояние/решения — в памяти Claude (`MEMORY.md` + файлы).

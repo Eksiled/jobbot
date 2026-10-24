@@ -8,12 +8,15 @@ navigator.webdriver, человеческий slow_mo. Никакого пара
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 
 from core.config import PROJECT_ROOT
+
+_log = logging.getLogger("jobbot")
 
 HH_PROFILE_DIR = PROJECT_ROOT / "part_hh" / ".hh_profile"
 
@@ -61,14 +64,16 @@ async def hh_page(headless: bool = True):
         page = bctx.pages[0] if bctx.pages else await bctx.new_page()
         yield page
     finally:
+        # Ошибки teardown не роняют вызывающий код, но логируем WARN (не молчим):
+        # залипший headless-Chrome виден в логе, а не утекает тихо.
         try:
             await bctx.close()
         except Exception:
-            pass
+            _log.warning("[part_hh] не удалось закрыть контекст браузера", exc_info=True)
         try:
             await pw.stop()
         except Exception:
-            pass
+            _log.warning("[part_hh] не удалось остановить Playwright", exc_info=True)
 
 
 async def is_logged_in(page) -> bool:

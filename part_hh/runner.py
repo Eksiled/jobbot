@@ -107,11 +107,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     # Кооперативная остановка: /stop выставит hh_stop_requested — проверяем в цикле.
     ctx.hh_running = True
     ctx.hh_stop_requested = False
-    await _HH_LOCK.acquire()        # один доступ к профилю HH за раз
     applied = scanned = shown = 0
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
     try:
-        async with hh_page() as page:   # launch + гарантированный teardown браузера
+        # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
+        async with _HH_LOCK, hh_page() as page:
             vacs = await parser.collect_vacancies(page, cfg.base_url, cfg.search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 
@@ -248,7 +248,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     finally:
         ctx.hh_running = False
         ctx.hh_stop_requested = False
-        _HH_LOCK.release()
 
 
 async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:
@@ -263,9 +262,9 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
         await nf.send("HH: LLM недоступна — сопроводительное не написать.")
         return
     url, title = row["url"], row["title"]
-    await _HH_LOCK.acquire()
     try:
-        async with hh_page() as page:   # launch + гарантированный teardown браузера
+        # лок + браузер — оба освобождаются на выходе
+        async with _HH_LOCK, hh_page() as page:
             text = await parser.fetch_vacancy_text(page, url)
             await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
             cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
@@ -295,5 +294,3 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     except Exception as e:
         ctx.log.exception("[part_hh] apply_single")
         await nf.send(f"HH: ошибка отклика — {e}")
-    finally:
-        _HH_LOCK.release()

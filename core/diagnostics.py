@@ -19,6 +19,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from core.config import append_extra_channel
 from core.context import AppContext
+from core.flood import in_flood_backoff
 from part_tg_monitor.discovery import _is_good, screen_candidates
 
 _SAMPLE = (
@@ -157,7 +158,13 @@ async def _run_new_channels(ctx: AppContext) -> None:
     """Просветить кандидатов и показать релевантных на добавление."""
     dcfg = ctx.app.cfg.discovery
     queued = ctx.db.count_candidates("candidate")
-    if queued:
+    if in_flood_backoff(ctx):
+        # Резолв на паузе (FloodWait) — не скринить, иначе продлим флуд. Уже просвеченных
+        # кандидатов всё равно покажем ниже; новых просветим позже.
+        await ctx.notifier.send("⏳ Резолв каналов на паузе (FloodWait Telegram) — скрининг "
+                                "новых кандидатов отложен, чтобы не продлевать флуд. "
+                                "Показываю уже просвеченных.")
+    elif queued:
         # ⚠️ Ограничиваем пачкой: раньше скринили ВЕСЬ пул (до max_candidates) за раз —
         # сотня резолвов юзернеймов подряд вызывала FloodWait ~22ч (инциденты 23–24.10).
         cap = dcfg.manual_screen_cap

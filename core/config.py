@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     tg_bot_token: str = ""
     owner_tg_id: int = 0
 
-    tgstat_token: str = ""   # для авторасширения каналов (discovery), опционально
+    tgstat_token: str = ""   # legacy: TGStat больше не используется (заменён нативным /similar)
 
     @field_validator("tg_api_id", "owner_tg_id", mode="before")
     @classmethod
@@ -80,7 +80,6 @@ class TgFilterCfg(BaseModel):
     use_llm: bool = True
     llm_on_keyword_match_only: bool = True
     require_remote: bool = False       # оставлять только удалёнку
-    keep_unclear_format: bool = True   # если формат не указан — не отсекать
 
 
 class TgMonitorCfg(BaseModel):
@@ -116,7 +115,6 @@ class HhCfg(BaseModel):
     stop_words: list[str] = Field(default_factory=list)
     daily_limit: int = 12
     delay_seconds: IntPair = Field(default_factory=lambda: [15, 90])
-    runs_per_day: int = 3
     min_match_score: int = 0    # вакансии с match-скором ниже — пропускать (0 = показывать все)
     screen_enabled: bool = False   # фоновый скрининг: батчами искать мэтчи и слать карточки
     screen_batch: int = 12         # сколько вакансий просматривать за один батч (с джиттером)
@@ -142,14 +140,9 @@ class LinkedinCfg(BaseModel):
 
 
 class DiscoveryCfg(BaseModel):
-    """Авторасширение пула каналов (снежный ком + TGStat)."""
+    """Авторасширение пула каналов (снежный ком + «похожие каналы» через /similar)."""
     enabled: bool = True
     snowball: bool = True                 # собирать упомянутые/форварднутые каналы из потока
-    tgstat_queries: list[str] = Field(default_factory=lambda: [
-        "рекрутинг", "HR вакансии", "подбор персонала", "recruiter",
-        "talent acquisition", "вакансии IT",
-    ])
-    language: str = "ru"
     min_subscribers: int = 500
     screen_posts: int = 30                # сколько последних постов анализировать (выборка стабильнее)
     min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув (ИЛИ…)
@@ -165,7 +158,8 @@ class DiscoveryCfg(BaseModel):
     prune_enabled: bool = True
     prune_days: float = 17.5              # 2.5 недели без релевантных постов -> удалить
     prune_every_hours: int = 24           # как часто проверять пул на пруннинг
-    max_candidates: int = 150
+    max_candidates: int = 150             # верхняя граница выборки кандидатов из БД
+    manual_screen_cap: int = 25           # /new_channels: предел резолвов за ручной прогон (анти-флуд)
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
 
 

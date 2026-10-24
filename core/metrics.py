@@ -12,35 +12,21 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
 
 from aiogram.filters import Command
 from aiogram.types import Message
 
 from core.context import AppContext
+from core.timeutils import local_day_bounds_utc
 
 APP_VERSION = "0.1 (метрики)"   # ← бампать при заметных правках: это тег итерации
 
 _OUTCOMES = {"reply": "ответ", "interview": "интервью", "offer": "оффер", "reject": "отказ"}
 
 
-def _tz(ctx: AppContext):
-    try:
-        from zoneinfo import ZoneInfo
-        return ZoneInfo(ctx.app.cfg.general.timezone)
-    except Exception:
-        return timezone.utc
-
-
 def _local_day_bounds_utc(ctx: AppContext, day_offset: int = 0) -> tuple[str, str, str]:
-    """(utc_start, utc_end, 'YYYY-MM-DD') для локального дня со сдвигом day_offset."""
-    tz = _tz(ctx)
-    start_local = (datetime.now(tz) + timedelta(days=day_offset)).replace(
-        hour=0, minute=0, second=0, microsecond=0)
-    end_local = start_local + timedelta(days=1)
-    return (start_local.astimezone(timezone.utc).isoformat(),
-            end_local.astimezone(timezone.utc).isoformat(),
-            start_local.strftime("%Y-%m-%d"))
+    """(utc_start, utc_end, 'YYYY-MM-DD') для локального дня — делегирует в core.timeutils."""
+    return local_day_bounds_utc(ctx.app.cfg, day_offset)
 
 
 def _fmt_funnel(f: dict) -> str:

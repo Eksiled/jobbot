@@ -17,6 +17,7 @@ from telethon.tl.types import MessageEntityTextUrl
 
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
+from core.flood import flood_seconds, set_flood_backoff
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -104,12 +105,11 @@ async def setup(ctx: AppContext) -> None:
             # подпишешься вручную, посты пойдут.
             name = type(e).__name__
             if name != "UserAlreadyParticipantError":
-                secs = getattr(e, "seconds", None)
-                if name == "FloodWaitError" and secs:
-                    import time as _t
-                    ctx.tg_flood_until = _t.monotonic() + secs + 30   # пауза авто-подписок
+                secs = flood_seconds(e)
+                if secs is not None:
+                    set_flood_backoff(ctx, secs)   # пауза авто-подписок
                 why = (f"FloodWait {secs}s (слишком частые подписки) — авто-подписки на паузе"
-                       if name == "FloodWaitError"
+                       if secs is not None
                        else f"{name} — возможна проверка на бота/капча или закрытый вход")
                 try:
                     await ctx.notifier.send(

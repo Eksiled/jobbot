@@ -19,7 +19,7 @@ from core.logging_setup import setup_logging
 from core.metrics import setup as metrics_setup, snapshot_today
 from core.notify import Notifier
 from core.settings_menu import setup as settings_setup
-from core.text_gen import TextGen
+from core.text_gen import build_textgen
 
 # части
 from part_hh import setup as hh_setup
@@ -53,41 +53,9 @@ async def main() -> None:
 
     notifier = Notifier(app.settings.tg_bot_token, app.settings.owner_tg_id)
 
-    # Провайдер генерации/фильтра: ollama (локально) или anthropic (облако).
-    m = app.cfg.models
-    textgen = None
-    try:
-        if m.provider == "ollama":
-            textgen = TextGen(provider="ollama", generation_model=m.generation,
-                              relevance_model=m.relevance, ollama_host=m.ollama_host,
-                              db=db)
-            log.info("LLM: ollama (%s), фильтр релевантности включён", m.relevance)
-        elif m.provider in ("gemini", "deepseek") and (
-                app.settings.gemini_api_key if m.provider == "gemini"
-                else app.settings.deepseek_api_key):
-            key = (app.settings.gemini_api_key if m.provider == "gemini"
-                   else app.settings.deepseek_api_key)
-            fb = None
-            try:  # локальный фолбэк на случай сбоя/лимита облака
-                fb = TextGen(provider="ollama", generation_model="qwen2.5:7b",
-                             relevance_model="qwen2.5:7b", ollama_host=m.ollama_host,
-                             db=db)
-            except Exception:
-                fb = None
-            textgen = TextGen(provider=m.provider, generation_model=m.generation,
-                              relevance_model=m.relevance, api_key=key, db=db, fallback=fb)
-            log.info("LLM: %s (%s) + фолбэк ollama(qwen2.5:7b): %s",
-                     m.provider, m.relevance, "да" if fb else "нет")
-        elif m.provider == "anthropic" and app.settings.anthropic_api_key:
-            textgen = TextGen(provider="anthropic", generation_model=m.generation,
-                              relevance_model=m.relevance,
-                              api_key=app.settings.anthropic_api_key, db=db)
-            log.info("LLM: anthropic (%s)", m.relevance)
-        else:
-            log.warning("LLM недоступна (provider=%s, ключ=%s) — только ключевые слова",
-                        m.provider, bool(app.settings.anthropic_api_key))
-    except Exception:
-        log.exception("Не удалось инициализировать LLM — фильтр по ключевым словам")
+    # Провайдер генерации/фильтра: фабрика по config.models + секретам (deepseek боевой
+    # + ollama-фолбэк; поддержаны gemini/anthropic). None -> только keyword-фильтр.
+    textgen = build_textgen(app.cfg.models, app.settings, db=db, log=log)
     scheduler = AsyncIOScheduler(timezone=app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)

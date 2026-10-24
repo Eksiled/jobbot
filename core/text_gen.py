@@ -3,8 +3,9 @@
 Вход:  текст вакансии + профиль кандидата + тип (cover / outreach / relevance)
 Выход: готовый черновик по стилевым правилам ТЗ.
 
-Модель берётся из config.models (по умолчанию claude-opus-5-5 для генерации,
-claude-haiku-5-5 для фильтра релевантности). Релевантность кэшируется в БД.
+Провайдер и модели берутся из config.models (боевой провайдер — deepseek; локальный
+фолбэк — ollama qwen2.5:7b; поддержаны также gemini/anthropic). Фабрика build_textgen
+собирает TextGen по конфигу и секретам. Релевантность кэшируется в БД.
 """
 from __future__ import annotations
 
@@ -495,3 +496,53 @@ class TextGen:
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
         reason = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
         return is_relevant, reason
+
+
+def build_textgen(models_cfg, settings, db=None, log=None) -> "TextGen | None":
+    """Собрать TextGen по config.models + секретам (.env). Возвращает None, если провайдер
+    без ключа/недоступен — тогда работает только keyword-фильтр.
+
+    Для облачных провайдеров (deepseek/gemini) поднимает локальный фолбэк ollama
+    qwen2.5:7b (если доступен), чтобы сбой/лимит облака не ронял фильтр.
+    Вынесено из main.py (была распухшая if/elif-лестница) — фабрику можно тестировать."""
+    import logging
+    m = models_cfg
+    log = log or logging.getLogger("jobbot")
+    try:
+        if m.provider == "ollama":
+            tg = TextGen(provider="ollama", generation_model=m.generation,
+                         relevance_model=m.relevance, ollama_host=m.ollama_host, db=db)
+            log.info("LLM: ollama (%s), фильтр релевантности включён", m.relevance)
+            return tg
+        if m.provider in ("gemini", "deepseek"):
+            key = (settings.gemini_api_key if m.provider == "gemini"
+                   else settings.deepseek_api_key)
+            if not key:
+                log.warning("LLM недоступна (provider=%s, нет ключа) — только ключевые слова",
+                            m.provider)
+                return None
+            fb = None
+            try:   # локальный фолбэк на случай сбоя/лимита облака
+                fb = TextGen(provider="ollama", generation_model="qwen2.5:7b",
+                             relevance_model="qwen2.5:7b", ollama_host=m.ollama_host, db=db)
+            except Exception:
+                fb = None
+            tg = TextGen(provider=m.provider, generation_model=m.generation,
+                         relevance_model=m.relevance, api_key=key, db=db, fallback=fb)
+            log.info("LLM: %s (%s) + фолбэк ollama(qwen2.5:7b): %s",
+                     m.provider, m.relevance, "да" if fb else "нет")
+            return tg
+        if m.provider == "anthropic":
+            if not settings.anthropic_api_key:
+                log.warning("LLM недоступна (anthropic без ключа) — только ключевые слова")
+                return None
+            tg = TextGen(provider="anthropic", generation_model=m.generation,
+                         relevance_model=m.relevance,
+                         api_key=settings.anthropic_api_key, db=db)
+            log.info("LLM: anthropic (%s)", m.relevance)
+            return tg
+        log.warning("LLM недоступна (неизвестный provider=%s) — только ключевые слова", m.provider)
+        return None
+    except Exception:
+        log.exception("Не удалось инициализировать LLM — фильтр по ключевым словам")
+        return None

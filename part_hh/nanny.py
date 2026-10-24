@@ -13,7 +13,7 @@ import asyncio
 import re
 
 from core.context import AppContext
-from part_hh.browser import launch_hh
+from part_hh.browser import hh_page
 from part_hh.parser import is_blocked
 from part_hh.runner import _HH_LOCK
 
@@ -65,62 +65,52 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
     """Открыть страницу откликов HH, прочитать статусы, обновить метрики + алерты."""
     nf = ctx.notifier
     async with _HH_LOCK:
-        pw = bctx = None
         try:
-            pw, bctx = await launch_hh(headless=True)
-            page = bctx.pages[0] if bctx.pages else await bctx.new_page()
-            await page.goto(NEG_URL, wait_until="domcontentloaded", timeout=60000)
-            await page.wait_for_timeout(2500)
-            if await is_blocked(page):
-                await nf.send("🧷 HH-няня: HH просит вход/капчу — зайди на hh.ru в браузере профиля.")
-                return {"items": 0, "changes": 0, "blocked": True}
-            items = await page.evaluate(_EXTRACT_JS)
-            negs = [it for it in items
-                    if any(kw in (it.get("text", "").lower()) for kw in _NEG_MARKERS)]
-            from collections import defaultdict
-            groups: dict[str, list[str]] = defaultdict(list)
-            for it in negs:
-                vid, title = it["id"], it["title"]
-                # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки
-                ctx.db.add_hh(vid, title, "", f"https://hh.ru/vacancy/{vid}", status="sent")
-                ctx.db.mark_applied(vid)
-                outcome, label = _classify(it["text"])
-                if not outcome:
-                    continue
-                row = ctx.db.hh_get(vid)
-                prev = (row["outcome"] if row and "outcome" in row.keys() else None)
-                if outcome != prev:   # только НОВЫЕ изменения статуса
-                    ctx.db.mark_outcome(vid, outcome)
-                    groups[label].append(title)
-            changes = sum(len(v) for v in groups.values())
-            ctx.db.log("hh", "nanny", result="ok", detail=f"negs={len(negs)} changes={changes}")
-            # Одно сгруппированное сообщение (а не по штуке на каждый отказ)
-            if changes:
-                lines = [f"🧷 HH-няня: изменений статуса — {changes} "
-                         f"(всего откликов на HH {len(negs)}):"]
-                for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Просмотрен работодателем (HH)"):
-                    g = groups.get(label)
-                    if g:
-                        lines.append(f"\n{label} ({len(g)}):")
-                        lines += [f"  • {t[:60]}" for t in g[:15]]
-                        if len(g) > 15:
-                            lines.append(f"  …и ещё {len(g) - 15}")
-                await nf.send("\n".join(lines))
-            elif announce:
-                await nf.send(f"🧷 HH-няня: откликов на HH {len(negs)}, новых изменений нет.")
-            return {"items": len(negs), "changes": changes, "blocked": False}
+            async with hh_page() as page:   # launch + гарантированный teardown браузера
+                await page.goto(NEG_URL, wait_until="domcontentloaded", timeout=60000)
+                await page.wait_for_timeout(2500)
+                if await is_blocked(page):
+                    await nf.send("🧷 HH-няня: HH просит вход/капчу — зайди на hh.ru в браузере профиля.")
+                    return {"items": 0, "changes": 0, "blocked": True}
+                items = await page.evaluate(_EXTRACT_JS)
+                negs = [it for it in items
+                        if any(kw in (it.get("text", "").lower()) for kw in _NEG_MARKERS)]
+                from collections import defaultdict
+                groups: dict[str, list[str]] = defaultdict(list)
+                for it in negs:
+                    vid, title = it["id"], it["title"]
+                    # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки
+                    ctx.db.add_hh(vid, title, "", f"https://hh.ru/vacancy/{vid}", status="sent")
+                    ctx.db.mark_applied(vid)
+                    outcome, label = _classify(it["text"])
+                    if not outcome:
+                        continue
+                    row = ctx.db.hh_get(vid)
+                    prev = (row["outcome"] if row and "outcome" in row.keys() else None)
+                    if outcome != prev:   # только НОВЫЕ изменения статуса
+                        ctx.db.mark_outcome(vid, outcome)
+                        groups[label].append(title)
+                changes = sum(len(v) for v in groups.values())
+                ctx.db.log("hh", "nanny", result="ok", detail=f"negs={len(negs)} changes={changes}")
+                # Одно сгруппированное сообщение (а не по штуке на каждый отказ)
+                if changes:
+                    lines = [f"🧷 HH-няня: изменений статуса — {changes} "
+                             f"(всего откликов на HH {len(negs)}):"]
+                    for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Просмотрен работодателем (HH)"):
+                        g = groups.get(label)
+                        if g:
+                            lines.append(f"\n{label} ({len(g)}):")
+                            lines += [f"  • {t[:60]}" for t in g[:15]]
+                            if len(g) > 15:
+                                lines.append(f"  …и ещё {len(g) - 15}")
+                    await nf.send("\n".join(lines))
+                elif announce:
+                    await nf.send(f"🧷 HH-няня: откликов на HH {len(negs)}, новых изменений нет.")
+                return {"items": len(negs), "changes": changes, "blocked": False}
         except Exception as e:
             ctx.log.exception("[nanny]")
             await nf.send(f"🧷 HH-няня: ошибка — {e}")
             return {"items": 0, "changes": 0, "error": str(e)}
-        finally:
-            try:
-                if bctx is not None:
-                    await bctx.close()
-                if pw is not None:
-                    await pw.stop()
-            except Exception:
-                pass
 
 
 async def nanny_loop(ctx: AppContext) -> None:

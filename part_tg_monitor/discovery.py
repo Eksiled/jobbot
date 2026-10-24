@@ -19,6 +19,8 @@ from telethon.tl.types import Channel, MessageEntityTextUrl
 
 from core.context import AppContext
 from core.db import utcnow_iso
+from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.timeutils import local_day_start_utc
 from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
 
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
@@ -73,11 +75,11 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
     try:
         ent = await client.get_entity(username)
     except Exception as e:
-        secs = getattr(e, "seconds", None)
-        if type(e).__name__ == "FloodWaitError" or secs:
+        secs = flood_seconds(e)
+        if secs is not None:
             # Резолв юзернеймов упёрся в FloodWait — НЕ помечаем invalid (канал цел),
             # ставим общий бэкофф и выходим, чтобы не хаммерить резолв (продлевает флуд).
-            ctx.tg_flood_until = time.monotonic() + (secs or 300) + 30
+            set_flood_backoff(ctx, secs)
             ctx.log.warning("[discovery] скрининг на паузе: FloodWait %ss (резолв юзернеймов)", secs)
             return {"username": username, "status": "candidate", "flood": True}
         ctx.log.warning("[discovery] %s -> invalid: сбой резолва get_entity (%s): %s",
@@ -185,7 +187,7 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     dcfg = ctx.app.cfg.discovery
     lo, hi = dcfg.screen_delay_seconds
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
-    if getattr(ctx, "tg_flood_until", 0.0) and time.monotonic() < ctx.tg_flood_until:
+    if in_flood_backoff(ctx):
         return []
     rows = ctx.db.get_candidates(status="candidate", limit=limit or dcfg.max_candidates)
     results = []
@@ -213,16 +215,11 @@ async def _auto_add_one(ctx: AppContext) -> None:
     if ctx.tg_add_channel is None:
         return
     # Бэкофф: пока Telegram просил ждать (FloodWait) — не подписываемся.
-    if getattr(ctx, "tg_flood_until", 0.0) and time.monotonic() < ctx.tg_flood_until:
+    if in_flood_backoff(ctx):
         return
     # Дневной лимит (0 = без лимита).
     if dcfg.auto_daily_cap:
-        try:
-            tz = __import__("zoneinfo").ZoneInfo(ctx.app.cfg.general.timezone)
-        except Exception:
-            tz = timezone.utc
-        start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) \
-            .astimezone(timezone.utc).isoformat()
+        start = local_day_start_utc(ctx.app.cfg)
         added_today = ctx.db.conn.execute(
             "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
             "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]

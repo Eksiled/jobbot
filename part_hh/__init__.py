@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-from datetime import datetime
 
 from aiogram import F
 from aiogram.filters import Command
@@ -23,6 +22,7 @@ from aiogram.types import CallbackQuery, Message
 
 from core.config import set_override
 from core.context import AppContext
+from core.timeutils import local_hour
 from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import apply_single, run_hh_cycle
 
@@ -96,13 +96,7 @@ def _within_hours(ctx: AppContext) -> bool:
     h = ctx.app.cfg.hh.screen_hours
     if not h or len(h) != 2:
         return True
-    try:
-        from zoneinfo import ZoneInfo
-        tz = ZoneInfo(ctx.app.cfg.general.timezone)
-    except Exception:
-        tz = None
-    hour = datetime.now(tz).hour
-    return h[0] <= hour < h[1]
+    return h[0] <= local_hour(ctx.app.cfg) < h[1]
 
 
 async def _screen_loop(ctx: AppContext) -> None:

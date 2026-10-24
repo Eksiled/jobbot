@@ -19,7 +19,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from core.config import append_extra_channel
 from core.context import AppContext
-from part_tg_monitor.discovery import screen_candidates
+from part_tg_monitor.discovery import _is_good, screen_candidates
 
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"
@@ -158,16 +158,23 @@ async def _run_new_channels(ctx: AppContext) -> None:
     dcfg = ctx.app.cfg.discovery
     queued = ctx.db.count_candidates("candidate")
     if queued:
-        await ctx.notifier.send(f"В очереди {queued} кандидат(ов), просвечиваю…")
-        await screen_candidates(ctx)
+        # ⚠️ Ограничиваем пачкой: раньше скринили ВЕСЬ пул (до max_candidates) за раз —
+        # сотня резолвов юзернеймов подряд вызывала FloodWait ~22ч (инциденты 23–24.10).
+        cap = dcfg.manual_screen_cap
+        await ctx.notifier.send(
+            f"В очереди {queued} кандидат(ов), просвечиваю до {min(cap, queued)} за раз "
+            f"(резолв юзернеймов жёстко флуд-лимитится — щадяще)…")
+        screened = await screen_candidates(ctx, limit=cap)
+        if queued > cap:
+            await ctx.notifier.send(
+                f"Просветил пачку ({len(screened)}); в очереди осталось "
+                f"~{max(0, queued - len(screened))}. Запусти /new_channels снова позже "
+                f"(или фоновый авто-поиск сам добьёт).")
 
     # Канал годен, если доля релевантных ≥ порога ИЛИ есть абсолютный сигнал
     # (≥N релевантных постов в выборке) — нишевые каналы с редкими, но HR-постами
     # тоже полезны: добавили → каждый их пост всё равно проходит пост-фильтр.
-    top = [r for r in ctx.db.get_candidates(status="screened")
-           if ((r["relevance_rate"] or 0) >= dcfg.min_relevance_rate
-                or (r["relevant_posts"] or 0) >= dcfg.min_relevant_posts)
-           and (r["subscribers"] is None or r["subscribers"] >= dcfg.min_subscribers)]
+    top = [r for r in ctx.db.get_candidates(status="screened") if _is_good(r, dcfg)]
     if not top:
         await ctx.notifier.send("Новых релевантных каналов не нашёл "
                                 "(или все уже обработаны).")

@@ -8,6 +8,7 @@ navigator.webdriver, человеческий slow_mo. Никакого пара
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from playwright.async_api import BrowserContext, Playwright, async_playwright
@@ -42,6 +43,32 @@ async def launch_hh(headless: bool = True, slow_mo: int = 0
     )
     await ctx.add_init_script(_STEALTH)
     return pw, ctx
+
+
+@asynccontextmanager
+async def hh_page(headless: bool = True):
+    """Открыть HH-страницу под персистентным контекстом и ГАРАНТИРОВАННО закрыть
+    браузер на выходе (в т.ч. при исключении/early-return внутри `async with`).
+
+    Использование:
+        async with hh_page() as page:
+            ... работа со страницей ...
+
+    Единый жизненный цикл launch -> выбор страницы -> teardown (был продублирован
+    в run_hh_cycle/apply_single/run_nanny — источник риска «забыл закрыть»)."""
+    pw, bctx = await launch_hh(headless=headless)
+    try:
+        page = bctx.pages[0] if bctx.pages else await bctx.new_page()
+        yield page
+    finally:
+        try:
+            await bctx.close()
+        except Exception:
+            pass
+        try:
+            await pw.stop()
+        except Exception:
+            pass
 
 
 async def is_logged_in(page) -> bool:

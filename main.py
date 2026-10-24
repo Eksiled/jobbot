@@ -92,6 +92,33 @@ async def main() -> None:
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
 
+    # Глобальный перехват необработанных исключений asyncio-задач: проглоченные
+    # в create_task крэши (класс B — «тихий сбой», баг B11) больше не теряются —
+    # пишутся в лог И прилетают в Telegram (рейт-лимит 30 мин на тип, без спама).
+    _alert_last: dict[str, float] = {}
+
+    def _async_exc_handler(loop, context):
+        import time as _t
+        exc = context.get("exception")
+        where = context.get("message") or "asyncio"
+        log.error("НЕПЕРЕХВАЧЕННОЕ asyncio-исключение (%s): %r", where, exc,
+                  exc_info=exc if exc else None)
+        if exc is None:
+            return
+        key = type(exc).__name__
+        now = _t.monotonic()
+        if now - _alert_last.get(key, 0.0) < 1800:
+            return
+        _alert_last[key] = now
+        short = str(exc)[:200] or key
+        try:
+            asyncio.create_task(notifier.send(
+                f"⚠️ Внутренняя ошибка ({key}): {short}. Подробности в логе."))
+        except Exception:
+            pass
+
+    asyncio.get_running_loop().set_exception_handler(_async_exc_handler)
+
     await diagnostics_setup(ctx)
     await settings_setup(ctx)
     await metrics_setup(ctx)

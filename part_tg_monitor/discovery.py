@@ -80,6 +80,8 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             ctx.tg_flood_until = time.monotonic() + (secs or 300) + 30
             ctx.log.warning("[discovery] скрининг на паузе: FloodWait %ss (резолв юзернеймов)", secs)
             return {"username": username, "status": "candidate", "flood": True}
+        ctx.log.warning("[discovery] %s -> invalid: сбой резолва get_entity (%s): %s",
+                        username, type(e).__name__, str(e)[:120])
         ctx.db.update_candidate(username, status="invalid")
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}
 
@@ -101,6 +103,8 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
     try:
         msgs = await client.get_messages(ent, limit=dcfg.screen_posts)
     except Exception as e:
+        ctx.log.warning("[discovery] %s -> invalid: сбой get_messages (%s): %s",
+                        username, type(e).__name__, str(e)[:120])
         ctx.db.update_candidate(username, title=title, subscribers=subs,
                                 status="invalid")
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}

@@ -161,6 +161,18 @@ class DiscoveryCfg(BaseModel):
     max_candidates: int = 150             # верхняя граница выборки кандидатов из БД
     manual_screen_cap: int = 25           # /new_channels: предел резолвов за ручной прогон (анти-флуд)
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
+    # --- Discovery v2: ценность-за-хит + два тира (auto / review / skip) ---
+    value_relevant_full: int = 5          # столько HR-постов в выборке → полный балл релевантности (0..60)
+    value_domain_full: int = 3            # столько постов целевого домена → полный домен-балл (0..30)
+    value_size_full: int = 50000          # подписчиков на «полный» размер-балл (лог-шкала, 0..10)
+    auto_add_min_score: float = 55.0      # скор ≥ этого → тир 'auto' (авто-добавление)
+    review_min_score: float = 30.0        # скор в [review, auto) → тир 'review' (очередь ревью); ниже → skip
+    # Целевой домен пользователя (крипто/iGaming/web3/affiliate) — ПЛЮС к ценности, не шум.
+    value_domain_keywords: list[str] = Field(default_factory=lambda: [
+        "crypto", "web3", "blockchain", "defi", "nft", "igaming", "gambling",
+        "betting", "casino", "affiliate", "forex", "fintech",
+        "крипт", "блокчейн", "гемблинг", "беттинг", "казино", "аффилиат", "ставки",
+    ])
 
 
 class Config(BaseModel):

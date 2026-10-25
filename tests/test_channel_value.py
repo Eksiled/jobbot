@@ -1,0 +1,53 @@
+"""Discovery v2: ценность-за-хит канала + тиринг (чистые функции)."""
+from core.config import DiscoveryCfg
+from part_tg_monitor.channel_value import (
+    classify_tier, count_domain_posts, value_score,
+)
+
+CFG = DiscoveryCfg()
+
+
+def test_count_domain_posts_word_boundary():
+    posts = [
+        "Крипто-проект ищет HR-менеджера",   # крипт -> домен
+        "better late than never",             # НЕ 'betting' (граница слова, класс A)
+        "web3 recruiter needed",              # web3 -> домен
+        "обычная вакансия рекрутера",         # не домен
+    ]
+    assert count_domain_posts(posts, CFG.value_domain_keywords) == 2
+
+
+def test_count_domain_posts_empty():
+    assert count_domain_posts([], CFG.value_domain_keywords) == 0
+    assert count_domain_posts(["текст"], []) == 0
+
+
+def test_value_score_strong_channel_caps_high():
+    s = value_score(relevant_posts=5, screened_posts=30, relevance_rate=0.17,
+                    subscribers=50000, domain_posts=3, cfg=CFG)
+    assert s == 100.0   # 60 релевантность + 30 домен + 10 размер
+
+
+def test_value_score_domain_bonus_moves_score():
+    base = dict(relevant_posts=3, screened_posts=30, relevance_rate=0.1,
+                subscribers=1000)
+    no_domain = value_score(**base, domain_posts=0, cfg=CFG)
+    with_domain = value_score(**base, domain_posts=3, cfg=CFG)
+    assert round(with_domain - no_domain, 1) == 30.0   # домен-фит добавляет ровно 0..30
+
+
+def test_value_score_counts_absolute_not_density():
+    # маленький, но плотный канал (2 из 3 постов релевантны) НЕ должен бить
+    # крупный с большим АБСОЛЮТНЫМ числом HR-постов (ценность-за-хит, не плотность)
+    dense_small = value_score(relevant_posts=2, screened_posts=3, relevance_rate=0.67,
+                              subscribers=600, domain_posts=0, cfg=CFG)
+    volume_big = value_score(relevant_posts=5, screened_posts=30, relevance_rate=0.17,
+                             subscribers=600, domain_posts=0, cfg=CFG)
+    assert volume_big > dense_small
+
+
+def test_classify_tier_thresholds():
+    assert classify_tier(CFG.auto_add_min_score, CFG) == "auto"
+    assert classify_tier(CFG.auto_add_min_score - 0.1, CFG) == "review"
+    assert classify_tier(CFG.review_min_score, CFG) == "review"
+    assert classify_tier(CFG.review_min_score - 0.1, CFG) == "skip"

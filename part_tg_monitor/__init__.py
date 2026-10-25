@@ -17,6 +17,7 @@ from telethon.tl.types import MessageEntityTextUrl
 
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
+from core.db import utcnow_iso
 from core.flood import flood_seconds, set_flood_backoff
 from part_tg_monitor.filtering import (
     classify_apply,
@@ -174,6 +175,7 @@ async def setup(ctx: AppContext) -> None:
         try:
             if client.is_connected():
                 await asyncio.wait_for(client.get_me(), timeout=15)
+                _touch_last_seen(ctx)   # heartbeat: пока онлайн — двигаем маркер «досмотрено до»
                 return   # связь жива
         except Exception:
             pass
@@ -197,13 +199,10 @@ async def setup(ctx: AppContext) -> None:
     ctx.log.info("[part_tg_monitor] слушаю %d канал(ов); вакансии -> в бота",
                  len(entities_list))
 
-    # Костыль: при старте догнать посты за сутки — НО только если прошло ≥12ч с прошлого
-    # бэкфилла (частые рестарты не гоняют проверку заново; /resume и reconnect — безусловны).
-    if _hours_since_last_backfill(ctx) >= _BACKFILL_MIN_GAP_HOURS:
-        asyncio.create_task(resume_backfill())
-    else:
-        ctx.log.info("[part_tg_monitor] бэкфилл при старте пропущен (<%dч с прошлого)",
-                     _BACKFILL_MIN_GAP_HOURS)
+    # Догнать пропущенное при старте. Окно считает сам _backfill по маркеру last_seen
+    # (ровно время простоя, потолок _BACKFILL_HOURS) — частые рестарты читают по чуть-чуть,
+    # а не сутки заново; при первом запуске (маркера нет) — за сутки.
+    asyncio.create_task(resume_backfill())
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
     from part_tg_monitor.discovery import discovery_loop
@@ -274,15 +273,25 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             return False
         # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
         # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
+        import html
         note = _note(source, matched, reason, contact, apply_method, apply_url)
         link = f"https://t.me/{source.lstrip('@')}/{mid}" if source.startswith("@") else ""
-        parts = [note]
+        # Дата/время публикации поста — жирной строкой в каждой карточке (и live, и догон):
+        # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
+        when = _fmt_published(getattr(msg, "date", None), ctx.app.cfg.general.timezone)
+        parts = []
+        if when:
+            parts.append(when)
+        # parse_mode=HTML -> чужой текст (note/link/вакансия) обязательно экранируем.
+        # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
+        # HTML не парсит &#x27;, апострофы бы ломали карточку.
+        parts.append(html.escape(note, quote=False))
         if link:
-            parts.append(link)
+            parts.append(html.escape(link, quote=False))
         parts.append("")
-        parts.append(text.strip())
+        parts.append(html.escape(text.strip(), quote=False))
         try:
-            await ctx.notifier.send("\n".join(parts))
+            await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
             ctx.db.update_tg_vacancy(vac_id, status="digested")
             return True
         except Exception:
@@ -290,39 +299,75 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     return False
 
 
-# Бэкфилл истории при старте (временный костыль): досмотреть посты за последние
-# сутки, чтобы поймать то, что вышло, пока бот был выключен. Идемпотентно (tg_seen).
+# Бэкфилл истории: догнать посты, вышедшие пока мониторинг был офлайн (стоп/сон/обрыв).
+# Окно = фактический простой (от last_seen до now), с потолком _BACKFILL_HOURS. Безопасно
+# перекрывать (tg_seen + дедуп по content_hash), поэтому досматриваем всегда, но ровно пропуск:
+# даже 2-минутная пауза в прайм-тайм не теряет вакансию, а короткая — читает пару постов.
 _BACKFILL_HOURS = 24
 _BACKFILL_SCAN_LIMIT = 40   # максимум последних постов на канал для просмотра
-_BACKFILL_MIN_GAP_HOURS = 12   # при старте бэкфилл только если прошло столько с прошлого
+_LAST_SEEN_KEY = "tg_last_seen"   # kv-маркер: докуда посты точно обработаны
 
 
-def _hours_since_last_backfill(ctx: AppContext) -> float:
-    """Часов с последнего завершённого бэкфилла (по маркеру в action_log)."""
-    row = ctx.db.conn.execute(
-        "SELECT ts FROM action_log WHERE module='tg_monitor' AND action='backfill_done' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    if not row:
-        return 1e9
+def _get_last_seen(ctx: AppContext):
+    """Момент (UTC), до которого мониторинг точно видел все посты. None — маркера ещё нет."""
+    from datetime import datetime
+    raw = ctx.db.get_meta(_LAST_SEEN_KEY)
+    if not raw:
+        return None
     try:
-        from datetime import datetime, timezone
-        t = datetime.fromisoformat(row["ts"])
-        return (datetime.now(timezone.utc) - t).total_seconds() / 3600
-    except Exception:
-        return 1e9
+        return datetime.fromisoformat(raw)
+    except Exception as e:
+        ctx.log.warning("[part_tg_monitor] битый маркер last_seen %r: %s", raw, e)
+        return None
+
+
+def _touch_last_seen(ctx: AppContext, when: str | None = None) -> None:
+    """Сдвинуть маркер «досмотрено до». when=None -> сейчас (heartbeat онлайн); бэкфилл
+    передаёт момент НАЧАЛА скана (а не конца), чтобы посты, вышедшие во время скана, попали
+    в следующее окно (дедуп по content_hash защитит от повтора)."""
+    try:
+        ctx.db.set_meta(_LAST_SEEN_KEY, when or utcnow_iso())
+    except Exception as e:
+        ctx.log.warning("[part_tg_monitor] не удалось записать last_seen: %s", e)
+
+
+def _backfill_cutoff(now, last_seen, max_hours: int = _BACKFILL_HOURS):
+    """Нижняя граница окна досмотра = max(now-max_hours, last_seen).
+    Привязка к last_seen не теряет посты даже при коротком простое в прайм-тайм,
+    потолок max_hours не даёт читать бесконечность после долгого выключения."""
+    from datetime import timedelta
+    floor = now - timedelta(hours=max_hours)
+    if last_seen is None or last_seen < floor:
+        return floor
+    return last_seen
+
+
+def _fmt_gap(seconds: float) -> str:
+    """Человеческая длительность окна досмотра для сообщения."""
+    m = int(seconds // 60)
+    if m < 1:
+        return "меньше минуты"
+    if m < 60:
+        return f"~{m} мин"
+    return f"~{seconds / 3600:.1f} ч"
 
 
 async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
                     entities: list) -> None:
-    from datetime import datetime, timedelta, timezone
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=_BACKFILL_HOURS)
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    cutoff = _backfill_cutoff(now, _get_last_seen(ctx), _BACKFILL_HOURS)
+    gap_s = (now - cutoff).total_seconds()
     scanned = relevant = 0
+    completed = True   # прошли ВСЕ каналы? если прервали (/stop) — маркер двигать нельзя
     for ent in entities:
         if not ctx.monitoring_active:
+            completed = False
             break
         try:
             async for msg in client.iter_messages(ent, limit=_BACKFILL_SCAN_LIMIT):
                 if not ctx.monitoring_active:
+                    completed = False
                     break
                 if msg.date and msg.date < cutoff:
                     break   # сообщения идут от новых к старым -> дальше только старее
@@ -334,18 +379,29 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
                     relevant += 1
         except Exception:
             ctx.log.exception("[part_tg_monitor] бэкфилл: ошибка по каналу")
+        if not completed:
+            break   # прервали внутри канала — не идём на следующий
         await asyncio.sleep(1)   # лёгкая пауза между каналами (анти-флуд)
-    ctx.log.info("[part_tg_monitor] бэкфилл завершён: просмотрено %d, релевантных %d",
-                 scanned, relevant)
+    # Маркер двигаем ТОЛЬКО при полном проходе и на НАЧАЛО скана (now снят до цикла):
+    # прерванный бэкфилл не помечает недосмотренные каналы обработанными (иначе теряем посты).
+    if completed:
+        _touch_last_seen(ctx, when=now.isoformat())
+    ctx.log.info("[part_tg_monitor] бэкфилл %s за %s: просмотрено %d, релевантных %d",
+                 "завершён" if completed else "прерван", _fmt_gap(gap_s), scanned, relevant)
     try:
-        ctx.db.log("tg_monitor", "backfill_done", result="ok",
-                   detail=f"scanned={scanned} rel={relevant}")   # маркер для гейта при старте
+        ctx.db.log("tg_monitor", "backfill_done", result="ok" if completed else "partial",
+                   detail=f"gap_s={int(gap_s)} scanned={scanned} rel={relevant}")  # лог-событие (история/диагностика)
     except Exception:
         pass
+    if not completed:
+        return   # прерванный досмотр не рапортуем итогом — продолжит при следующем /resume
     try:
-        await ctx.notifier.send(
-            f"🕓 История досмотрена: просмотрел {scanned}, релевантных — {relevant}. "
-            f"Дальше ловлю новые посты онлайн.")
+        if scanned == 0:
+            text = f"🕓 За паузу ({_fmt_gap(gap_s)}) новых постов в каналах не было."
+        else:
+            text = (f"🕓 История досмотрена за {_fmt_gap(gap_s)}: просмотрел {scanned}, "
+                    f"релевантных — {relevant}. Дальше ловлю новые онлайн.")
+        await ctx.notifier.send(text)
     except Exception:
         pass
 
@@ -428,6 +484,22 @@ _APPLY_LABEL = {
     "site": "🌐 отклик: сайт",
     "none": "отклик: не указан",
 }
+
+
+def _fmt_published(dt, tzname: str) -> str:
+    """Жирная (HTML) строка «когда опубликован пост» для карточки. dt=None -> ''.
+    Переводим из UTC (msg.date) в локальную TZ проекта."""
+    if not dt:
+        return ""
+    import html
+    import logging
+    try:
+        from zoneinfo import ZoneInfo
+        dt = dt.astimezone(ZoneInfo(tzname))
+    except Exception as e:
+        logging.getLogger("jobbot").warning(
+            "[part_tg_monitor] TZ %r не зарезолвилась, дата в UTC: %s", tzname, e)
+    return f"📅 <b>Опубликовано: {html.escape(dt.strftime('%d.%m.%Y, %H:%M'), quote=False)}</b>"
 
 
 def _note(source: str, matched: str, reason: str, contact: str | None,

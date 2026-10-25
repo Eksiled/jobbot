@@ -96,7 +96,7 @@ async def setup(ctx: AppContext) -> None:
         ctx.monitoring_active = True
         ctx.db.log("control", "resume", result="ok")
         await ctx.notifier.send("▶️ Возобновлено: слушаю каналы, переподключаюсь и "
-                                "досматриваю пропущенное за сутки…")
+                                "догоняю пропущенное за время паузы…")
         if ctx.tg_backfill:
             asyncio.create_task(ctx.tg_backfill())
     ctx.do_resume = do_resume

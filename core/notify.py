@@ -79,10 +79,13 @@ class Notifier:
         self._register()
 
     # ---------------- публичное API ----------------
-    async def send(self, text: str) -> None:
-        """Одностороннее уведомление владельцу."""
+    async def send(self, text: str, parse_mode: str | None = None) -> None:
+        """Одностороннее уведомление владельцу. parse_mode=None — обычный текст
+        (дефолт, безопасно для произвольных строк); "HTML" — для карточек с разметкой,
+        и тогда вызывающий ОБЯЗАН экранировать динамические вставки (html.escape),
+        иначе спецсимволы из чужого текста сломают сообщение."""
         for chunk in _split(text):
-            await self.bot.send_message(self.owner_id, chunk)
+            await self.bot.send_message(self.owner_id, chunk, parse_mode=parse_mode)
 
     async def confirm(self, draft: str, *, header: str = "Черновик",
                       allow_edit: bool = True, send_label: str = "✅ Отправить",

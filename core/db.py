@@ -116,6 +116,13 @@ SCHEMA: list[str] = [
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS kv (
+        key        TEXT PRIMARY KEY,           -- мелкое durable-состояние (напр. tg_last_seen)
+        value      TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """,
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
@@ -215,6 +222,20 @@ class DB:
             "INSERT INTO action_log(ts, module, action, target, result, detail) "
             "VALUES (?,?,?,?,?,?)",
             (utcnow_iso(), module, action, target, result, detail),
+        )
+        self.conn.commit()
+
+    # ---------------- durable key-value (мелкое состояние между рестартами) ----------------
+    def get_meta(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO kv(key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (key, value, utcnow_iso()),
         )
         self.conn.commit()
 

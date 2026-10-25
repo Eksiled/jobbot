@@ -63,6 +63,68 @@ def test_mark_applied_tg(db):
     assert db.funnel("0000", "9999")["applied"] == 1
 
 
+def test_hh_daily_quota_counts_bot_only(db):
+    """Дневная квота HH считает только отклики бота; ручные — отдельно, не в квоту."""
+    since = "2000-01-01T00:00:00+00:00"   # заведомо в прошлом: ручной sent_at=now попадёт в окно
+    # отклик бота (applied_by='bot')
+    db.add_hh("b1", "T", "Co", "u", status="found")
+    db.update_hh("b1", status="sent", sent_at="2026-10-26T10:00:00+00:00", applied_by="bot")
+    # ручной отклик (детект няни -> applied_by='manual', sent_at=now >= since)
+    db.add_hh("m1", "T", "Co", "u", status="found")
+    db.mark_applied("m1")
+    assert db.hh_sent_since(since) == 1      # только бот идёт в квоту
+    assert db.hh_manual_since(since) == 1    # ручной учтён отдельно
+
+
+def test_mark_applied_does_not_clobber_bot(db):
+    """Повторный проход няни не затирает реальные sent_at/applied_by бота (был баг)."""
+    db.add_hh("b1", "T", "Co", "u", status="found")
+    db.update_hh("b1", status="sent", sent_at="2026-10-26T09:00:00+00:00", applied_by="bot")
+    db.mark_applied("b1")   # няня пробегает повторно (source='manual' по умолчанию)
+    row = db.hh_get("b1")
+    assert row["applied_by"] == "bot"
+    assert row["sent_at"] == "2026-10-26T09:00:00+00:00"
+
+
+def test_migrate_backfills_applied_by(tmp_path):
+    """Старые HH-строки классифицируются: есть сопроводительное -> 'bot', иначе 'manual'."""
+    p = tmp_path / "t.sqlite"
+    d = DB(p)
+    d.add_hh("b1", "T", "Co", "u", status="sent")
+    d.update_hh("b1", cover_letter="сопроводительное письмо")
+    d.add_hh("m1", "T", "Co", "u", status="sent")   # без письма
+    d.conn.execute("UPDATE hh_applications SET applied_by=NULL")   # как в старой БД
+    d.conn.commit()
+    d.close()
+    d2 = DB(p)   # _migrate бэкофиллит applied_by
+    assert d2.hh_get("b1")["applied_by"] == "bot"
+    assert d2.hh_get("m1")["applied_by"] == "manual"
+    d2.close()
+
+
+def test_hh_quota_counts_unknown_origin_as_bot(db):
+    """Fail-safe: sent-строка с неизвестным origin (applied_by=NULL) идёт в квоту бота,
+    а НЕ в ручные — анти-бан-лимит не обходится молча (класс B)."""
+    since = "2000-01-01T00:00:00+00:00"
+    db.add_hh("x1", "T", "Co", "u", status="found")
+    db.update_hh("x1", status="sent", sent_at="2026-10-26T10:00:00+00:00")  # applied_by остаётся NULL
+    assert db.hh_sent_since(since) == 1      # NULL -> в cap бота
+    assert db.hh_manual_since(since) == 0    # не в ручные
+
+
+def test_migrate_does_not_clobber_existing_applied_by(tmp_path):
+    """Бэкофилл помечает только NULL-строки и не перезатирает уже проставленный applied_by."""
+    p = tmp_path / "t.sqlite"
+    d = DB(p)
+    # ручной отклик с (нетипичным) письмом, уже помеченный manual — эвристика сказала бы 'bot'
+    d.add_hh("m1", "T", "Co", "u", status="sent")
+    d.update_hh("m1", cover_letter="письмо", applied_by="manual")
+    d.close()
+    d2 = DB(p)   # _migrate не трогает строки с уже заданным applied_by
+    assert d2.hh_get("m1")["applied_by"] == "manual"
+    d2.close()
+
+
 def test_migration_adds_outcome_columns(db):
     cols_hh = {r["name"] for r in db.conn.execute("PRAGMA table_info(hh_applications)")}
     cols_tg = {r["name"] for r in db.conn.execute("PRAGMA table_info(tg_vacancies)")}

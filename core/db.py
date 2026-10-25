@@ -127,7 +127,7 @@ SCHEMA: list[str] = [
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
-                 "sent_at", "outcome", "outcome_at"}
+                 "sent_at", "outcome", "outcome_at", "applied_by"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
@@ -139,7 +139,8 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
-    "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT"},
+    "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
+                        "applied_by": "TEXT"},   # 'bot' / 'manual' — дневная квота считает только бота
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -197,6 +198,12 @@ class DB:
             for col, coltype in cols.items():
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
+        # Классифицировать уже накопленные HH-отклики на бот/ручной (одноразово, после
+        # ALTER applied_by). Эвристика: бот всегда генерит сопроводительное, ручной/няня — нет.
+        self.conn.execute(
+            "UPDATE hh_applications SET applied_by = "
+            "CASE WHEN cover_letter IS NOT NULL AND cover_letter <> '' THEN 'bot' ELSE 'manual' END "
+            "WHERE applied_by IS NULL")
         # Проставить content_hash строкам без него (одноразово: после первого прохода
         # NULL не останется). Нужно для дедупа репостов против уже накопленной истории.
         need = self.conn.execute(
@@ -346,12 +353,24 @@ class DB:
         self._update("hh_applications", _HH_UPDATABLE, vacancy_id, fields,
                      key_col="vacancy_id")
 
-    def hh_sent_since(self, since_iso: str) -> int:
+    def _hh_sent_count_since(self, since_iso: str, origin_pred: str) -> int:
+        """Счётчик HH-откликов status='sent' с момента, с фикс-предикатом по origin
+        (литерал из кода, без пользовательского ввода — как extra в funnel)."""
         row = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM hh_applications "
-            "WHERE status='sent' AND sent_at >= ?", (since_iso,)
+            f"SELECT COUNT(*) AS c FROM hh_applications "
+            f"WHERE status='sent' AND sent_at >= ? AND {origin_pred}", (since_iso,)
         ).fetchone()
         return row["c"]
+
+    def hh_sent_since(self, since_iso: str) -> int:
+        """Отклики БОТА с момента (для дневной квоты). Ручные (applied_by='manual') НЕ в квоте.
+        Fail-safe: неизвестное origin (NULL) считаем за бота — анти-бан-лимит не должен
+        обходиться молча (класс B: ambiguous → в сторону безопасности, не fail-open)."""
+        return self._hh_sent_count_since(since_iso, "(applied_by='bot' OR applied_by IS NULL)")
+
+    def hh_manual_since(self, since_iso: str) -> int:
+        """Ручные отклики пользователя на HH с момента (учитываются отдельно, не в квоту)."""
+        return self._hh_sent_count_since(since_iso, "applied_by='manual'")
 
     # ---------------- Часть 4: linkedin_actions ----------------
     def li_seen(self, kind: str, target_id: str) -> bool:
@@ -492,12 +511,16 @@ class DB:
             pass
         return ""
 
-    def mark_applied(self, vac_id: str) -> str:
-        """Отметить ручной отклик (чтобы попал в воронку). -> 'hh'/'tg'/''"""
+    def mark_applied(self, vac_id: str, source: str = "manual") -> str:
+        """Отметить отклик (чтобы попал в воронку). -> 'hh'/'tg'/''.
+        НЕ перезатирает уже проставленные sent_at/applied_by: бот ставит их при реальной
+        отправке, а няня пробегает повторно — раньше затирала реальное время детектом (баг)."""
         now = utcnow_iso()
         cur = self.conn.execute(
-            "UPDATE hh_applications SET status='sent', sent_at=? WHERE vacancy_id=?",
-            (now, vac_id))
+            "UPDATE hh_applications SET status='sent', "
+            "sent_at = COALESCE(sent_at, ?), applied_by = COALESCE(applied_by, ?) "
+            "WHERE vacancy_id=?",
+            (now, source, vac_id))
         if cur.rowcount:
             self.conn.commit()
             return "hh"

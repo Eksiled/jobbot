@@ -113,7 +113,7 @@ class HhCfg(BaseModel):
     base_url: str = "https://hh.ru"
     search: HhSearchCfg = Field(default_factory=HhSearchCfg)
     stop_words: list[str] = Field(default_factory=list)
-    daily_limit: int = 12
+    daily_limit: int = 20    # дневная квота АВТО-откликов бота (ручные на HH считаются отдельно)
     delay_seconds: IntPair = Field(default_factory=lambda: [15, 90])
     min_match_score: int = 0    # вакансии с match-скором ниже — пропускать (0 = показывать все)
     screen_enabled: bool = False   # фоновый скрининг: батчами искать мэтчи и слать карточки

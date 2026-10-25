@@ -97,13 +97,16 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     remaining = 10 ** 9   # в скрининге лимит откликов не действует (мы не отправляем)
     if not screen_only:
         since = local_day_start_utc(ctx.app.cfg)
-        sent_today = ctx.db.hh_sent_since(since)
+        sent_today = ctx.db.hh_sent_since(since)       # только отклики бота
+        manual_today = ctx.db.hh_manual_since(since)   # твои ручные — отдельно, не в квоту
         remaining = cfg.daily_limit - sent_today
         if remaining <= 0:
-            await nf.send(f"HH: дневной лимит исчерпан ({sent_today}/{cfg.daily_limit}).")
+            await nf.send(f"HH: дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}). "
+                          f"Твоих ручных сегодня: {manual_today} (в квоту не идут).")
             return
         await nf.send(f"HH: запускаю прогон ({'DRY-RUN' if dry_run else 'РЕАЛЬНЫЙ'}). "
-                      f"Лимит на сегодня: {remaining}.")
+                      f"Лимит бота на сегодня: {remaining} из {cfg.daily_limit} "
+                      f"(твоих ручных сегодня: {manual_today}).")
     # Кооперативная остановка: /stop выставит hh_stop_requested — проверяем в цикле.
     ctx.hh_running = True
     ctx.hh_stop_requested = False
@@ -205,7 +208,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                              dry_run=dry_run)
                 st = res["status"]
                 if st == "sent":
-                    ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso())
+                    ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso(),
+                                     applied_by="bot")
                     applied += 1
                     await nf.send(f"✅ Откликнулся: {v['title']}")
                 elif st == "dry_run":
@@ -279,7 +283,8 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             res = await apply_to_vacancy(page, url, decision.text, SCREENSHOTS, dry_run=dry_run)
             st = res["status"]
             if st == "sent":
-                ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso())
+                ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
+                                 applied_by="bot")
                 await nf.send(f"✅ Откликнулся: {title}")
             elif st == "dry_run":
                 await nf.send(f"🧪 DRY-RUN «{title}»: {res['detail']}")

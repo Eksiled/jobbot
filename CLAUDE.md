@@ -20,7 +20,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на сейчас 33 теста на ядро).
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на сейчас 56 тестов на ядро).
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (локальные, не в git; двойной клик;
   задача Планировщика «Jobbot»). `/stop` в Telegram — только мониторинг, процесс живёт.
@@ -54,6 +54,11 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
   Full-pool ручной скрининг кандидатов — опасен (вызывал флуды 23 и 24.10); скрининг ограничивать пачкой.
 - Классификаторы (няня, фильтр) — точные формулировки, не подстроки (класс A).
 - Миграции БД: индексы создавать в `_migrate` ПОСЛЕ `ALTER`, не в `SCHEMA` (иначе падает на старой БД).
+- **ДВА процесса `pythonw.exe main.py` — это НОРМА, не два бота (не расследовать каждый раз).** venv на
+  Windows использует редиректор: `.venv\Scripts\pythonw.exe` (родитель) запускает базовый
+  `Python312\pythonw.exe` (ребёнок) с тем же `main.py` — ОДИН логический бот. Признак нормы:
+  `ParentProcessId` ребёнка = PID родителя (оба стартуют в одну секунду). Реальный дубль-инстанс был бы
+  с разными родителями / разным временем старта.
 
 ## Решения
 - **HH — браузерный путь A** (Playwright + логин пользователя), API-путь отброшен (соискательское API HH

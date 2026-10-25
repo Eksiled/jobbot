@@ -47,7 +47,17 @@ def test_value_score_counts_absolute_not_density():
 
 
 def test_classify_tier_thresholds():
-    assert classify_tier(CFG.auto_add_min_score, CFG) == "auto"
-    assert classify_tier(CFG.auto_add_min_score - 0.1, CFG) == "review"
-    assert classify_tier(CFG.review_min_score, CFG) == "review"
-    assert classify_tier(CFG.review_min_score - 0.1, CFG) == "skip"
+    big = 10000   # достаточно подписчиков, чтобы флор не вмешивался
+    assert classify_tier(CFG.auto_add_min_score, big, CFG) == "auto"
+    assert classify_tier(CFG.auto_add_min_score - 0.1, big, CFG) == "review"
+    assert classify_tier(CFG.review_min_score, big, CFG) == "review"
+    assert classify_tier(CFG.review_min_score - 0.1, big, CFG) == "skip"
+
+
+def test_classify_tier_tiny_channel_floored_to_review():
+    # score тянет на 'auto', но подписчиков < min_subscribers -> 'review' (не авто-добавляем мусор)
+    assert classify_tier(90.0, CFG.min_subscribers - 1, CFG) == "review"
+    # подписчики неизвестны (None) -> по флору не режем
+    assert classify_tier(90.0, None, CFG) == "auto"
+    # ровно на флоре -> 'auto'
+    assert classify_tier(90.0, CFG.min_subscribers, CFG) == "auto"

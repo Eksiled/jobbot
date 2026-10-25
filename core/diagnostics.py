@@ -14,13 +14,17 @@ from __future__ import annotations
 
 import asyncio
 
+from aiogram import F
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message)
 
 from core.config import append_extra_channel
 from core.context import AppContext
 from core.flood import in_flood_backoff
-from part_tg_monitor.discovery import _is_good, screen_candidates
+from part_tg_monitor.discovery import (add_auto_tier, auto_tier_candidates,
+                                       harvest_similar_from, review_candidates,
+                                       screen_candidates)
 
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"
@@ -41,7 +45,8 @@ _HELP = (
     "/iter <label> — веха итерации на таймлайне метрик\n"
     "/stop — остановить парсинг и HH-прогон, выгрузить модель из GPU\n"
     "/resume — возобновить мониторинг\n"
-    "/new_channels — просветить новых кандидатов-каналов и показать на добавление\n"
+    "/new_channels — просветить кандидатов: годные добавляю сам, пограничные → /review\n"
+    "/review — очередь ревью: пограничные по ценности каналы, добавить кнопкой\n"
     "/similar — собрать «похожие каналы» Telegram в кандидаты (целевое расширение)\n"
     "/ping — проверка связи\n"
     "/test — проверка подтверждения (кнопки)\n"
@@ -119,16 +124,41 @@ async def setup(ctx: AppContext) -> None:
         await msg.answer("🔗 Собираю «похожие каналы» Telegram из текущих — это пара минут…")
         asyncio.create_task(_run_similar(ctx))
 
+    async def on_review(msg: Message) -> None:
+        asyncio.create_task(_run_review(ctx))
+
+    owner = ctx.notifier.owner_id
+
+    async def on_review_cb(cb: CallbackQuery) -> None:
+        _, action, username = cb.data.split(":", 2)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)   # кнопки убираем
+        except Exception:
+            pass
+        if action == "add":
+            await cb.answer("Добавляю…")
+            if await _add_approved(ctx, username):
+                await ctx.notifier.send(f"✅ @{username} добавлен в прослушку.")
+                asyncio.create_task(harvest_similar_from(ctx, username))  # растущая сеть
+            else:
+                await ctx.notifier.send(f"⚠️ @{username} не удалось добавить.")
+        else:
+            ctx.db.update_candidate(username, status="rejected")
+            await cb.answer("⏭ Пропущено")
+
     dp.message.register(on_status, Command("status"))
     dp.message.register(on_stop, Command("stop"))
     dp.message.register(on_resume, Command("resume"))
     dp.message.register(on_new_channels, Command("new_channels"))
     dp.message.register(on_similar, Command("similar"))
+    dp.message.register(on_review, Command("review"))
+    dp.callback_query.register(on_review_cb, F.data.startswith("dcrev:"),
+                               F.from_user.id == owner)
     dp.message.register(on_ping, Command("ping"))
     dp.message.register(on_help, Command("help"))
     dp.message.register(on_test, Command("test"))
-    ctx.log.info("[diagnostics] команды /status /stop /resume /new_channels /ping "
-                 "/test /help зарегистрированы")
+    ctx.log.info("[diagnostics] команды /status /stop /resume /new_channels /similar "
+                 "/review /ping /test /help зарегистрированы")
 
 
 def _status_text(ctx: AppContext) -> str:
@@ -144,13 +174,15 @@ def _status_text(ctx: AppContext) -> str:
     llm = f"{m.provider} ({m.relevance})" if ctx.textgen is not None else "выключена"
     cand = ctx.db.count_candidates("candidate")
     added = ctx.db.count_candidates("added")
+    review = ctx.db.count_candidates_by_tier("review")
     return (
         f"Мониторинг: {state}\n"
         f"Каналов: {channels}\n"
         f"LLM-фильтр: {llm}\n"
         f"Вакансий обработано: {total}, переслано в дайджест: {digested}\n"
-        f"Каналы-кандидаты: {cand} в очереди на скрининг, добавлено ботом: {added}\n"
-        f"(/new_channels — просветить и добавить)"
+        f"Каналы-кандидаты: {cand} в очереди на скрининг, добавлено ботом: {added}, "
+        f"на ревью: {review}\n"
+        f"(/new_channels — просветить; /review — пограничные на добавление)"
     )
 
 
@@ -178,37 +210,52 @@ async def _run_new_channels(ctx: AppContext) -> None:
                 f"~{max(0, queued - len(screened))}. Запусти /new_channels снова позже "
                 f"(или фоновый авто-поиск сам добьёт).")
 
-    # Канал годен, если доля релевантных ≥ порога ИЛИ есть абсолютный сигнал
-    # (≥N релевантных постов в выборке) — нишевые каналы с редкими, но HR-постами
-    # тоже полезны: добавили → каждый их пост всё равно проходит пост-фильтр.
-    top = [r for r in ctx.db.get_candidates(status="screened") if _is_good(r, dcfg)]
-    if not top:
-        await ctx.notifier.send("Новых релевантных каналов не нашёл "
-                                "(или все уже обработаны).")
+    # Discovery v2: без confirm-each. Точно годные (тир 'auto') добавляем сами
+    # (по одному + пауза + FloodWait-бэкофф); «на грани» (тир 'review') — в очередь /review.
+    auto_q = auto_tier_candidates(ctx)
+    review_q = review_candidates(ctx)
+    if not auto_q and not review_q:
+        await ctx.notifier.send("Новых годных каналов не нашёл (или все уже обработаны).")
         return
+    added = await add_auto_tier(ctx, dcfg.manual_add_cap)
+    left_auto = max(0, len(auto_q) - added)
+    parts = [f"Готово. Авто-добавил каналов: {added}."]
+    if left_auto:
+        parts.append(f"Ещё {left_auto} годных в очереди — добавлю фоном по одному "
+                     f"(или запусти /new_channels снова).")
+    if review_q:
+        parts.append(f"На грани по ценности — {len(review_q)}: /review (посмотреть и добавить).")
+    await ctx.notifier.send(" ".join(parts))
 
-    await ctx.notifier.send(f"Нашёл {len(top)} релевантн(ых) канал(ов). "
-                            f"Показываю по одному на подтверждение:")
-    added = 0
-    for r in top:
+
+def _review_kb(username: str):
+    """Кнопки карточки ревью: добавить канал или отклонить."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="➕ Добавить", callback_data=f"dcrev:add:{username}"),
+        InlineKeyboardButton(text="⏭ Пропустить", callback_data=f"dcrev:skip:{username}"),
+    ]])
+
+
+async def _run_review(ctx: AppContext) -> None:
+    """Pull-дайджест каналов на ревью (тир 'review', пограничные по ценности): один вызов,
+    карточки с кнопками — НЕ блокирующий confirm-each, добавляешь выборочно."""
+    rows = review_candidates(ctx)
+    if not rows:
+        await ctx.notifier.send("🗂 На ревью пусто — пограничных каналов нет.")
+        return
+    shown = rows[:20]   # топ-20 по ценности, чтобы не заваливать
+    await ctx.notifier.send(
+        f"🗂 На ревью {len(rows)} канал(ов) (пограничные по ценности), показываю "
+        f"{len(shown)} лучших — добавляй кнопкой:")
+    for r in shown:
         subs = r["subscribers"] or "?"
+        score = int(r["value_score"] or 0)
         card = (f"@{r['username']}\n{r['title'] or ''}\n"
-                f"Подписчиков: {subs}\n"
+                f"Ценность: {score}/100 · подписчиков: {subs}\n"
                 f"Релевантность: {r['relevance_rate']:.0%} "
                 f"({r['relevant_posts']}/{r['screened_posts']} постов)")
-        decision = await ctx.notifier.confirm(
-            card, header="➕ Добавить канал-источник?", allow_edit=False,
-            send_label="➕ Добавить", skip_label="⏭ Пропустить",
-        )
-        if decision.action == "send":
-            if await _add_approved(ctx, r["username"]):
-                added += 1
-                await ctx.notifier.send(f"✅ @{r['username']} добавлен в прослушку.")
-            else:
-                await ctx.notifier.send(f"⚠️ @{r['username']} не удалось добавить.")
-        else:
-            ctx.db.update_candidate(r["username"], status="rejected")
-    await ctx.notifier.send(f"Готово. Добавлено каналов: {added}.")
+        await ctx.notifier.bot.send_message(ctx.notifier.owner_id, card,
+                                            reply_markup=_review_kb(r["username"]))
 
 
 async def _run_similar(ctx: AppContext) -> None:

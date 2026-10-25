@@ -47,10 +47,16 @@ def value_score(*, relevant_posts: int, screened_posts: int, relevance_rate: flo
     return round(relevance_pts + domain_pts + size_pts, 1)
 
 
-def classify_tier(score: float, cfg) -> str:
-    """score -> 'auto' / 'review' / 'skip' по порогам конфига."""
+def classify_tier(score: float, subscribers: int | None, cfg) -> str:
+    """score + размер -> 'auto' / 'review' / 'skip'. Крошечные каналы (мусор/мёртвые)
+    не авто-добавляем: при известных подписчиках ниже min_subscribers тир 'auto'
+    понижается до 'review' (на глаз пользователя), а не уходит в пул без спроса."""
     if score >= cfg.auto_add_min_score:
-        return "auto"
-    if score >= cfg.review_min_score:
+        tier = "auto"
+    elif score >= cfg.review_min_score:
+        tier = "review"
+    else:
+        return "skip"
+    if tier == "auto" and subscribers is not None and subscribers < cfg.min_subscribers:
         return "review"
-    return "skip"
+    return tier

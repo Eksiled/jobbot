@@ -21,6 +21,7 @@ from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
+from part_tg_monitor import channel_value
 from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
 
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
@@ -131,13 +132,41 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
 
     screened = len(posts)
     rate = (relevant / screened) if screened else 0.0
+    # Discovery v2: ценность-за-хит (релевантность + домен-фит + размер) -> тир.
+    domain_posts = channel_value.count_domain_posts(posts, dcfg.value_domain_keywords)
+    vscore = channel_value.value_score(
+        relevant_posts=relevant, screened_posts=screened, relevance_rate=rate,
+        subscribers=subs, domain_posts=domain_posts, cfg=dcfg)
+    tier = channel_value.classify_tier(vscore, subs, dcfg)
     ctx.db.update_candidate(username, title=title, subscribers=subs,
                             screened_posts=screened, relevant_posts=relevant,
-                            relevance_rate=round(rate, 3), status="screened",
-                            screened_at=utcnow_iso())
+                            relevance_rate=round(rate, 3), value_score=vscore,
+                            tier=tier, status="screened", screened_at=utcnow_iso())
     return {"username": username, "status": "screened", "title": title,
             "subscribers": subs, "screened": screened, "relevant": relevant,
-            "rate": rate}
+            "rate": rate, "value_score": vscore, "tier": tier,
+            "domain_posts": domain_posts}
+
+
+def _ingest_recommendations(ctx: AppContext, res, monitored: set[str], seen_in: str) -> int:
+    """Каналы из channels.getChannelRecommendations -> в кандидаты (source=similar).
+    Общий инжест для harvest_similar (по всему пулу) и harvest_similar_from (от одного
+    канала). monitored пополняется, чтобы не дублировать в одном проходе. -> +новых."""
+    added = 0
+    for chat in getattr(res, "chats", []) or []:
+        uname = getattr(chat, "username", None)
+        if not uname:
+            continue
+        u = uname.lower()
+        if u in monitored or ctx.db.candidate_exists(u):
+            continue
+        if ctx.db.add_candidate(u, source="similar",
+                                title=getattr(chat, "title", None),
+                                subscribers=getattr(chat, "participants_count", None),
+                                seen_in=seen_in):
+            added += 1
+            monitored.add(u)
+    return added
 
 
 async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dict:
@@ -164,21 +193,36 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
             await asyncio.sleep(random.uniform(1.0, 2.5))
             continue
         checked += 1
-        for chat in getattr(res, "chats", []) or []:
-            uname = getattr(chat, "username", None)
-            if not uname:
-                continue
-            u = uname.lower()
-            if u in monitored or ctx.db.candidate_exists(u):
-                continue
-            if ctx.db.add_candidate(u, source="similar",
-                                    title=getattr(chat, "title", None),
-                                    subscribers=getattr(chat, "participants_count", None),
-                                    seen_in=ch):
-                added += 1
-                monitored.add(u)   # не дублировать в этом же проходе
+        added += _ingest_recommendations(ctx, res, monitored, ch)
         await asyncio.sleep(random.uniform(1.0, 2.5))   # анти-флуд
     return {"checked": checked, "added": added}
+
+
+async def harvest_similar_from(ctx: AppContext, channel: str) -> int:
+    """Триггерный similar: собрать похожие каналы от ОДНОГО (только что добавленного)
+    канала -> в кандидаты (растущая сеть: добавил → похожие от него → снова скрининг).
+    Один резолв + один рекоменд-запрос, с паузой. Под FloodWait — не ходим. -> +кандидатов."""
+    import random
+
+    from telethon.tl.functions.channels import GetChannelRecommendationsRequest
+
+    if ctx.tg_client is None or in_flood_backoff(ctx):
+        return 0
+    monitored = {c.lstrip("@").lower() for c in ctx.app.cfg.tg_monitor.channels}
+    try:
+        ent = await ctx.tg_client.get_entity(channel)
+        res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+    except Exception as e:
+        secs = flood_seconds(e)
+        if secs is not None:   # резолв упёрся в FloodWait — ставим общий бэкофф, не хаммерим
+            set_flood_backoff(ctx, secs)
+            ctx.log.warning("[discovery] similar_from %s на паузе: FloodWait %ss", channel, secs)
+        else:
+            ctx.log.debug("[discovery] similar_from %s: %s", channel, e)
+        return 0
+    added = _ingest_recommendations(ctx, res, monitored, channel)
+    await asyncio.sleep(random.uniform(1.0, 2.5))   # анти-флуд
+    return added
 
 
 async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[dict]:
@@ -202,39 +246,68 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     return results
 
 
-def _is_good(r, dcfg) -> bool:
-    return (((r["relevance_rate"] or 0) >= dcfg.min_relevance_rate
-             or (r["relevant_posts"] or 0) >= dcfg.min_relevant_posts)
-            and (r["subscribers"] is None or r["subscribers"] >= dcfg.min_subscribers))
+def auto_tier_candidates(ctx: AppContext) -> list:
+    """Кандидаты тира 'auto' (точно годные → авто-добавление), лучшие по ценности первыми."""
+    return ctx.db.get_candidates_by_tier("auto")
 
 
-async def _auto_add_one(ctx: AppContext) -> None:
-    """Авто-добавить ОДИН лучший годный канал. Анти-флуд: не чаще одного за тик
-    (интервал между подписками) + бэкофф, если Telegram прислал FloodWait."""
+def review_candidates(ctx: AppContext) -> list:
+    """Кандидаты тира 'review' (на грани → очередь ручного ревью, pull-дайджест)."""
+    return ctx.db.get_candidates_by_tier("review")
+
+
+def backfill_tiers(ctx: AppContext) -> int:
+    """Одноразово: проставить value_score+tier уже просвеченным до v2 каналам (tier IS NULL).
+    Чистая переоценка по сохранённым метрикам (домен-сигнал — из названия, постов уже нет);
+    БЕЗ резолвов/сети. -> сколько строк переоценено."""
     dcfg = ctx.app.cfg.discovery
-    if ctx.tg_add_channel is None:
-        return
-    # Бэкофф: пока Telegram просил ждать (FloodWait) — не подписываемся.
-    if in_flood_backoff(ctx):
-        return
-    # Дневной лимит (0 = без лимита).
-    if dcfg.auto_daily_cap:
-        start = local_day_start_utc(ctx.app.cfg)
-        added_today = ctx.db.conn.execute(
-            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
-            "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
-        if added_today >= dcfg.auto_daily_cap:
-            return
-    top = [r for r in ctx.db.get_candidates(status="screened") if _is_good(r, dcfg)]
-    if not top:
-        return
-    r = top[0]   # get_candidates сортирует по relevance_rate desc
-    try:
-        ok = await ctx.tg_add_channel(r["username"])
-    except Exception:
-        ctx.log.exception("[discovery] авто-добавление %s", r["username"])
-        return
-    if ok:
+    rows = ctx.db.conn.execute(
+        "SELECT username, title, relevant_posts, screened_posts, relevance_rate, subscribers "
+        "FROM discovered_channels WHERE status='screened' AND tier IS NULL").fetchall()
+    for r in rows:
+        dp = channel_value.count_domain_posts([r["title"] or ""], dcfg.value_domain_keywords)
+        vs = channel_value.value_score(
+            relevant_posts=r["relevant_posts"] or 0, screened_posts=r["screened_posts"] or 0,
+            relevance_rate=r["relevance_rate"] or 0.0, subscribers=r["subscribers"],
+            domain_posts=dp, cfg=dcfg)
+        ctx.db.update_candidate(r["username"], value_score=vs,
+                                tier=channel_value.classify_tier(vs, r["subscribers"], dcfg))
+    return len(rows)
+
+
+async def add_auto_tier(ctx: AppContext, limit: int = 1) -> int:
+    """Авто-добавить до `limit` каналов тира 'auto' (лучшие по ценности), ПО ОДНОМУ
+    с паузой + FloodWait-бэкоффом. subscribe/join — самое бан-чувствительное место,
+    поэтому задержка между подписками критична. -> сколько добавлено."""
+    import random
+    dcfg = ctx.app.cfg.discovery
+    if ctx.tg_add_channel is None or limit <= 0:
+        return 0
+    lo, hi = dcfg.auto_add_delay_seconds
+    added = tried = 0
+    max_tries = limit + 3   # терпим пару неудачных подписок (приват/удалён), но не churn-им весь список
+    for r in auto_tier_candidates(ctx):
+        if added >= limit or tried >= max_tries or not ctx.monitoring_active:
+            break
+        if in_flood_backoff(ctx):   # Telegram просил ждать — не подписываемся
+            break
+        if dcfg.auto_daily_cap:      # дневной лимит авто-добавлений (0 = без лимита)
+            start = local_day_start_utc(ctx.app.cfg)
+            added_today = ctx.db.conn.execute(
+                "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+                "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
+            if added_today >= dcfg.auto_daily_cap:
+                break
+        if tried:   # пауза ПЕРЕД каждой подпиской кроме первой — независимо от исхода прошлой
+            await asyncio.sleep(random.uniform(lo, hi))   # join бан-чувствителен (анти-флуд)
+        tried += 1
+        try:
+            ok = await ctx.tg_add_channel(r["username"])
+        except Exception:
+            ctx.log.exception("[discovery] авто-добавление %s", r["username"])
+            break
+        if not ok:
+            continue
         from core.config import append_extra_channel
         try:
             append_extra_channel(r["username"])
@@ -242,11 +315,14 @@ async def _auto_add_one(ctx: AppContext) -> None:
             pass
         ctx.db.update_candidate(r["username"], status="added")
         ctx.db.log("discovery", "auto_add", target=r["username"], result="ok")
+        added += 1
         rate = int((r["relevance_rate"] or 0) * 100)
+        score = int(r["value_score"] or 0)
         await ctx.notifier.send(
-            f"➕ Авто-добавил канал @{r['username']} в пул "
-            f"(релевантность {rate}%, {r['relevant_posts']} HR-постов). "
-            f"/autodiscover — выключить.")
+            f"➕ Авто-добавил @{r['username']} в пул (ценность {score}/100, "
+            f"релевантность {rate}%, {r['relevant_posts']} HR-постов). /autodiscover — выкл.")
+        await harvest_similar_from(ctx, r["username"])   # растущая сеть: похожие от нового канала
+    return added
 
 
 async def prune_stale_channels(ctx: AppContext) -> dict:
@@ -291,6 +367,12 @@ async def discovery_loop(ctx: AppContext) -> None:
     """Фоновое авторасширение + пруннинг: периодически собирает похожие каналы,
     просвечивает кандидатов, САМ добавляет годные и убирает протухшие — тихо, без аппрувов."""
     await asyncio.sleep(150)   # дать старту/бэкфиллу
+    try:   # одноразовый тиринг ранее просвеченных (до v2) каналов — чистая переоценка, без резолвов
+        n = backfill_tiers(ctx)
+        if n:
+            ctx.log.info("[discovery] тир проставлен %d ранее просвеченным каналам", n)
+    except Exception:
+        ctx.log.exception("[discovery] backfill_tiers")
     last_harvest = 0.0
     last_prune = time.monotonic()   # не пруннить сразу на старте
     while True:
@@ -306,7 +388,7 @@ async def discovery_loop(ctx: AppContext) -> None:
                         ctx.log.exception("[discovery] harvest_similar в цикле")
                     last_harvest = now
                 await screen_candidates(ctx, limit=dcfg.screen_per_tick)   # просветить пачку за тик
-                await _auto_add_one(ctx)
+                await add_auto_tier(ctx, 1)   # добавить один лучший тира 'auto' (по одному + пауза)
                 if now - last_prune > dcfg.prune_every_hours * 3600:
                     try:
                         pr = await prune_stale_channels(ctx)

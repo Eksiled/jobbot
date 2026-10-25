@@ -141,10 +141,12 @@ _MIGRATIONS = {
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT"},   # 'bot' / 'manual' — дневная квота считает только бота
+    "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
-                 "relevant_posts", "relevance_rate", "seen_in", "screened_at"}
+                 "relevant_posts", "relevance_rate", "seen_in", "screened_at",
+                 "value_score", "tier"}
 
 
 def utcnow_iso() -> str:
@@ -435,6 +437,22 @@ class DB:
     def count_candidates(self, status: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status=?", (status,)
+        ).fetchone()
+        return row["c"]
+
+    def get_candidates_by_tier(self, tier: str, limit: int = 500) -> list:
+        """Просвеченные кандидаты заданного тира (Discovery v2), лучшие по ценности первыми.
+        По value_score (не по relevance_rate) и без жёсткого cap top-200 — чтобы ценные
+        каналы с низкой плотностью не терялись за границей выборки."""
+        return self.conn.execute(
+            "SELECT * FROM discovered_channels WHERE status='screened' AND tier=? "
+            "ORDER BY value_score DESC LIMIT ?", (tier, limit)
+        ).fetchall()
+
+    def count_candidates_by_tier(self, tier: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM discovered_channels WHERE status='screened' AND tier=?",
+            (tier,)
         ).fetchone()
         return row["c"]
 

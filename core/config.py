@@ -143,10 +143,8 @@ class DiscoveryCfg(BaseModel):
     """Авторасширение пула каналов (снежный ком + «похожие каналы» через /similar)."""
     enabled: bool = True
     snowball: bool = True                 # собирать упомянутые/форварднутые каналы из потока
-    min_subscribers: int = 500
+    min_subscribers: int = 500            # флор авто-добавления: мельче — не 'auto', а в 'review'
     screen_posts: int = 30                # сколько последних постов анализировать (выборка стабильнее)
-    min_relevance_rate: float = 0.15      # порог попадания в топ на аппрув (ИЛИ…)
-    min_relevant_posts: int = 2           # …ИЛИ ≥N релевантных постов в выборке (абс. сигнал)
     # Фоновое авторасширение пула: тихо чекает похожие/кандидатов и САМ добавляет годные.
     auto_enabled: bool = True             # фоновый discovery без аппрувов
     auto_interval_min: int = 20           # тик цикла, минут (= и пауза между авто-добавлениями)
@@ -167,6 +165,8 @@ class DiscoveryCfg(BaseModel):
     value_size_full: int = 50000          # подписчиков на «полный» размер-балл (лог-шкала, 0..10)
     auto_add_min_score: float = 55.0      # скор ≥ этого → тир 'auto' (авто-добавление)
     review_min_score: float = 30.0        # скор в [review, auto) → тир 'review' (очередь ревью); ниже → skip
+    auto_add_delay_seconds: IntPair = Field(default_factory=lambda: [8, 20])  # пауза между подписками (join бан-чувствителен)
+    manual_add_cap: int = 5               # /new_channels: сколько 'auto'-каналов добавить за ручной прогон
     # Целевой домен пользователя (крипто/iGaming/web3/affiliate) — ПЛЮС к ценности, не шум.
     value_domain_keywords: list[str] = Field(default_factory=lambda: [
         "crypto", "web3", "blockchain", "defi", "nft", "igaming", "gambling",

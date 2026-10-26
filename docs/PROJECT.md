@@ -1,7 +1,7 @@
 # Jobbot — проектная документация
 
-Один документ по разделам. Обновляется после заливки в прод (dev → master).
-Дата последней правки: 2026-10-23.
+Один документ по разделам. Обновляется по мере изменения поведения модулей (не копить до dev → master).
+Дата последней правки: 2026-10-26.
 
 Оглавление:
 1. [Что это и для кого](#1-что-это-и-для-кого)
@@ -49,8 +49,10 @@ Telegram и ждёт подтверждения кнопкой.
   `data/extra_channels.txt`, исключает `data/removed_channels.txt`.
   `set_override()`/`append_extra_channel()`/`add_removed_channel()` — запись.
 - `db.py` — SQLite (raw sqlite3). Таблицы вакансий (tg/hh), откликов, журнала
-  действий, кэша LLM, `metrics_daily`. Дедуп: HH по `vacancy_id` (hh_seen),
-  TG по `content_hash` (нормализация текста → sha256). Воронка `funnel()`.
+  действий, кэша LLM, `metrics_daily`, `discovered_channels` (value_score/tier),
+  `kv` (durable-маркеры, напр. `last_seen`). Дедуп: HH по `vacancy_id` (hh_seen),
+  TG по `content_hash` (нормализация текста → sha256). Квота HH считает только
+  авто-отклики бота (`applied_by='bot'`), ручные — отдельно. Воронка `funnel()`.
 - `text_gen.py` — генерация сопроводительных/аутрича + двухгейтовый фильтр
   релевантности. Провайдеры: deepseek (основной) / gemini / anthropic / ollama (фолбэк).
 - `notify.py` — `Notifier`: отправка владельцу + подтверждение кнопками (HITL-примитив).
@@ -68,9 +70,13 @@ Telegram и ждёт подтверждения кнопкой.
   `_backfill` (догон истории, маркер `backfill_done`), `resume_backfill`,
   `_health_check` (пинг get_me раз в 3 мин, авто-reconnect), `add_channel`/`remove_channel`.
   При старте: бэкфилл только если прошло ≥12ч с прошлого; запускает `discovery_loop`.
-- `discovery.py` — `harvest_similar` (getChannelRecommendations), `screen_channel`
-  (keyword+LLM по выборке `screen_posts`), `_auto_add_one` (анти-флуд: интервал +
-  FloodWait-бэкофф), `prune_stale_channels`, `discovery_loop`.
+- `discovery.py` (v2 — ценность-за-хит + тиры) — `harvest_similar`/`harvest_similar_from`
+  (getChannelRecommendations: похожие по пулу и триггерно от нового канала),
+  `screen_candidates`/`screen_channel` (keyword+LLM по выборке `screen_posts`),
+  `add_auto_tier` (авто-добавление тира `auto` по одному + пауза + FloodWait-бэкофф),
+  `prune_stale_channels`, `discovery_loop`. Все резолвы под `DISCOVERY_LOCK` (не параллелятся).
+- `channel_value.py` (чистый модуль, тестируемый) — `value_score` (релевантность + домен-фит
+  крипто/iGaming/web3 + размер → 0..100) и `classify_tier` (→ `auto`/`review`/`skip`).
 
 ### part_hh/
 - `__init__.py` — `/hh_test /hh /screen /nanny`, кнопки `✍️ Откликнуться`/`👎 Не интересно`,
@@ -106,7 +112,10 @@ HH-прогона) → `run_hh_cycle(screen_only)` под `_HH_LOCK` → для 
 ## 4. Команды и панель бота
 
 Единая точка входа — кнопка **Menu** в Telegram → `/panel` (всё остальное кнопками).
-Нативное меню команд свёрнуто до одной `/panel`; остальные команды рабочие, видны в «❓ Команды».
+`/panel` разбит по платформам: **📱 Telegram ▸ / 💼 HH ▸ / 🔗 LinkedIn ▸**; внутри каждой —
+мониторинг/поиск/настройки своей платформы. Раздел «Каналы» (Discovery-статус: пул/кандидаты/
+добавлено/на ревью + тумблер авто-поиска + очередь ревью) — внутри Telegram. Нативное меню команд
+свёрнуто до одной `/panel`; остальные команды рабочие, видны в «❓ Команды».
 
 | Команда | Что делает |
 |---|---|
@@ -114,7 +123,8 @@ HH-прогона) → `run_hh_cycle(screen_only)` под `_HH_LOCK` → для 
 | `/status` | состояние: мониторинг, HH, каналы, флаги |
 | `/stop`, `/resume` | остановить/возобновить все процессы (стоп гасит и HH-прогон) |
 | `/ping`, `/test` | проверка живости / тестовый прогон фильтра |
-| `/new_channels`, `/similar` | discovery: кандидаты / похожие каналы |
+| `/new_channels`, `/similar` | discovery: ручной скрининг кандидатов (кап 25/прогон) / похожие каналы |
+| `/review` | дайджест кандидатов тира `review` — добавить в пул кнопкой |
 | `/addrole <...>`, `/addarea <...>` | расширить пул ролей/стран HH (поиск по справочнику) |
 | `/autodiscover` | тумблер фонового авторасширения каналов |
 | `/hh_test`, `/hh` | HH: dry-run / реальный прогон откликов |
@@ -133,18 +143,20 @@ HH-прогона) → `run_hh_cycle(screen_only)` под `_HH_LOCK` → для 
 мёржится поверх). Значения ниже — текущие дефолты (`core/config.py`).
 
 **hh:**
-- `min_match_score: 25` — порог мэтча; ниже — пропускать.
+- `min_match_score: 25` (дефолт; сейчас в бою **40** через оверрайд меню) — порог мэтча; ниже — пропускать.
 - `screen_enabled`, `screen_batch: 12`, `screen_pause_min: 30`, `screen_hours: [9,23]` — фоновый скрининг.
 - `nanny_enabled: true`, `nanny_every_hours: 4` — HH-няня.
 - `search.professional_role` (список ID ролей), `search.area` (int|список|None) — ТОЧНЫЙ фильтр HH.
-- `daily_limit: 12`, `delay_seconds: [15,90]` — лимиты/задержки откликов.
+- `daily_limit: 20` — квота **авто**-откликов бота в день (ручные на HH считаются отдельно, не в квоту); `delay_seconds: [15,90]`.
 
-**discovery:**
+**discovery (v2 — ценность-за-хит + тиры):**
 - `screen_posts: 30` — сколько последних постов анализировать при скрининге канала.
-- `min_relevance_rate: 0.15` **ИЛИ** `min_relevant_posts: 2` — критерий «годный канал».
-- `auto_enabled: true`, `auto_interval_min: 20`, `auto_daily_cap: 0` (без лимита) — авторасширение.
-- `similar_every_hours: 6`, `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`.
-- `min_subscribers: 500`.
+- Ценность 0..100: `value_relevant_full: 5` (HR-посты → 60б), `value_domain_full: 3` (домен → 30б),
+  `value_size_full: 50000` (размер → 10б); тир: `auto_add_min_score: 55` (→ авто-добавление),
+  `review_min_score: 30` (→ очередь `/review`); ниже — skip. `value_domain_keywords` — целевой домен.
+- `auto_enabled` (сейчас **false**), `auto_interval_min: 20`, `auto_daily_cap: 0` (без лимита).
+- Анти-флуд: `manual_screen_cap: 25`, `startup_resolve_cap: 10` (точечные резолвы НЕ-из-диалогов на старте), `manual_add_cap: 5`, `screen_per_tick: 8`, `auto_add_delay_seconds: [8,20]`.
+- `similar_every_hours: 6`, `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
 **models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`.
 **tg_monitor.filter:** `use_llm`, `require_remote`, `keywords`, `stop_words`.
@@ -184,8 +196,8 @@ HH-прогона) → `run_hh_cycle(screen_only)` под `_HH_LOCK` → для 
 - `hh-api` — запаркованный PoC HH-API (развилка, см. §10).
 - `tests` — pytest-набор (влит в dev).
 
-**Правило документации:** обновлять этот документ после заливки в прод (dev → master),
-а не на каждый коммит в dev.
+**Правило документации:** обновлять этот документ по мере изменения поведения модулей
+(в тот же заход, не копить до dev → master); перед dev → master — финальная сверка с кодом.
 
 **Правило промоушена dev → master.** НЕ по «прошли сутки» в чистом виде (время само по
 себе ничего не гарантирует). Критерий — все три:
@@ -235,7 +247,7 @@ ToS), и защитный механизм Claude заблокировал на�
 
 **Бэклог (приоритет сверху):**
 - CV-варианты (EN/RU) + использование в автооткликах (пока только TG). Нужны файлы CV.
-- GitHub Actions CI (гонять pytest на коммит) — нужен GitHub-репо.
+- ✅ GitHub Actions CI + приватная репа github.com/Eksiled/jobbot — СДЕЛАНО 24.10 (pytest на push/PR).
 - Часть 3 — TG-аутрич (сообщения рекрутерам по подтверждению, лимиты, паузы, дедуп).
 - Семантический дедуп вакансий (сейчас только точный хэш — репосты; «та же вакансия,
   другой текст» не ловится).

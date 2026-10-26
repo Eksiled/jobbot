@@ -18,7 +18,7 @@ from telethon.tl.types import MessageEntityTextUrl
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
-from core.flood import flood_seconds, set_flood_backoff
+from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -51,19 +51,60 @@ async def setup(ctx: AppContext) -> None:
         await client.disconnect()
         return
 
-    digest = await _resolve(client, cfg.digest_chat, ctx) if cfg.digest_chat else None
-    if digest is None:
-        ctx.log.warning("[part_tg_monitor] дайджест-чат не настроен/не резолвится — "
-                        "релевантные вакансии не будут пересылаться (только в БД)")
+    # Entity каналов берём из УЖЕ загруженных диалогов: get_dialogs() — ОДИН вызов
+    # (messages.getDialogs), это НЕ ResolveUsername и он НЕ ловит resolve-FloodWait.
+    # Так убираем пачку get_entity по всему пулу на старте — корень рецидивных FloodWait
+    # (B29) — и мониторинг поднимается ДАЖЕ во время активного resolve-флуда.
+    by_username: dict = {}
+    try:
+        by_username = _index_dialogs_by_username(await client.get_dialogs())
+    except Exception as e:
+        secs = flood_seconds(e)
+        if secs is not None:   # getDialogs тоже бывает flood-лимитится → общий бэкофф, не долбим резолв
+            set_flood_backoff(ctx, secs)
+        ctx.log.warning("[part_tg_monitor] get_dialogs не удался (%s) — точечный резолв", e)
 
-    entities = []
-    for ch in cfg.channels:
-        ent = await _resolve(client, ch, ctx)
-        if ent is not None:
-            entities.append(ent)
+    digest = None
+    if cfg.digest_chat:
+        digest = by_username.get(cfg.digest_chat.lstrip("@").lower())
+        if digest is None and not in_flood_backoff(ctx):   # резолв digest — не во время флуда
+            digest = await _resolve(client, cfg.digest_chat, ctx)
+        if digest is None:
+            ctx.log.warning("[part_tg_monitor] дайджест-чат не резолвится (или флуд) — "
+                            "релевантные вакансии не будут пересылаться (только в БД)")
+
+    entities, missing = _match_channels(cfg.channels, by_username)
+
+    # Каналы, которых нет в диалогах (не подписаны/приват/переименован) — точечный резолв,
+    # но щадяще: только вне флуд-бэкоффа, не более discovery.startup_resolve_cap, и на первом
+    # же FloodWait стоп (бэкофф ставит сам _resolve) — НЕ пачкой по всему пулу.
+    if missing and not in_flood_backoff(ctx):
+        for ch in _plan_startup_resolves(missing, ctx.app.cfg.discovery.startup_resolve_cap):
+            ent = await _resolve(client, ch, ctx)
+            if ent is not None:
+                entities.append(ent)
+            if in_flood_backoff(ctx):
+                break
+
+    not_up = len(cfg.channels) - len(entities)
+    if not_up > 0:
+        ctx.log.warning("[part_tg_monitor] %d канал(ов) не поднято (нет в диалогах/флуд) — "
+                        "подхватятся при следующем старте после подписки/спада флуда", not_up)
+    # Не молча: заметно урезанный пул (обычно get_dialogs не дал entity) → алерт в Telegram.
+    # «set and forget» не должен тихо деградировать (урок B29 — тихий бейл мониторинга).
+    if not_up and (not by_username or not_up >= max(5, len(cfg.channels) // 3)):
+        try:
+            await ctx.notifier.send(
+                f"⚠️ TG-мониторинг поднялся урезанным: {len(entities)}/{len(cfg.channels)} "
+                f"каналов ({not_up} не поднято). Вероятно get_dialogs не дал entity или активен "
+                f"resolve-флуд. Проверь подписки/флуд и перезапусти после спада.")
+        except Exception:
+            ctx.log.exception("[part_tg_monitor] не смог отправить алерт о деградации пула")
+
     if not entities:
-        ctx.log.warning("[part_tg_monitor] не удалось резолвить ни одного канала — "
-                        "проверь, что аккаунт подписан на них")
+        ctx.log.warning("[part_tg_monitor] ни одного канала не поднято "
+                        "(get_dialogs пуст и точечный резолв не дал результата) — "
+                        "проверь, что аккаунт подписан на каналы")
         await client.disconnect()
         return
 
@@ -458,8 +499,54 @@ async def _resolve(client: TelegramClient, ref: str, ctx: AppContext):
         target = int(r) if r.lstrip("-").isdigit() else r
         return await client.get_entity(target)
     except Exception as e:
-        ctx.log.warning("[part_tg_monitor] не удалось резолвить %r: %s", ref, e)
+        secs = flood_seconds(e)
+        if secs is not None:
+            # resolve-FloodWait: общий бэкофф (резолв/подписки на паузе), канал НЕ «плохой» (класс B)
+            set_flood_backoff(ctx, secs)
+            ctx.log.warning("[part_tg_monitor] резолв %r упёрся в FloodWait %ss — ставлю бэкофф",
+                            ref, secs)
+        else:
+            ctx.log.warning("[part_tg_monitor] не удалось резолвить %r: %s", ref, e)
         return None
+
+
+def _index_dialogs_by_username(dialogs) -> dict:
+    """username (lower, без @) -> entity из уже загруженных диалогов. Чистая функция.
+    get_dialogs() — один вызов (messages.getDialogs), НЕ ResolveUsername: берём entity
+    подписанных каналов отсюда вместо пачки get_entity на старте (корень флудов, B29)."""
+    out: dict = {}
+    for d in (dialogs or []):
+        ent = getattr(d, "entity", None)
+        if ent is None:
+            continue
+        uname = getattr(ent, "username", None)
+        if uname:
+            out[str(uname).lower()] = ent
+        for u in (getattr(ent, "usernames", None) or []):   # доп. (collectible) usernames
+            if not getattr(u, "active", True):              # пропускаем неактивные (reserved)
+                continue
+            un = getattr(u, "username", None)
+            if un:
+                out[str(un).lower()] = ent
+    return out
+
+
+def _match_channels(channels, by_username: dict):
+    """Сопоставить каналы конфига с индексом диалогов по нормализованному username.
+    -> (entities: list[entity подписанных], missing: list[handle не найденных]). Чистая функция."""
+    entities, missing = [], []
+    for ch in channels:
+        ent = by_username.get(ch.lstrip("@").lower())
+        if ent is not None:
+            entities.append(ent)
+        else:
+            missing.append(ch)
+    return entities, missing
+
+
+def _plan_startup_resolves(missing, cap: int) -> list:
+    """Сколько НЕ-из-диалогов каналов резолвить на старте: не более cap (анти-флуд). Чистая."""
+    return list(missing[:max(0, cap)])
 
 
 def _chat_key(chat) -> str:

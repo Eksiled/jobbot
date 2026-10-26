@@ -158,6 +158,7 @@ class DiscoveryCfg(BaseModel):
     prune_every_hours: int = 24           # как часто проверять пул на пруннинг
     max_candidates: int = 150             # верхняя граница выборки кандидатов из БД
     manual_screen_cap: int = 25           # /new_channels: предел резолвов за ручной прогон (анти-флуд)
+    startup_resolve_cap: int = 10         # старт: предел точечных резолвов каналов НЕ из диалогов (анти-флуд)
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
     # --- Discovery v2: ценность-за-хит + два тира (auto / review / skip) ---
     value_relevant_full: int = 5          # столько HR-постов в выборке → полный балл релевантности (0..60)

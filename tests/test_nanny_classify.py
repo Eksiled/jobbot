@@ -4,7 +4,7 @@
 кнопку «Отказаться от отклика» (отзыв СВОЕГО отклика, есть почти на каждом активном).
 Тут фиксируем, что отзыв != отказ работодателя, а реальные статусы распознаются.
 """
-from part_hh.nanny import _classify, _is_application
+from part_hh.nanny import _classify, _is_application, _origin_tag
 
 
 def _out(text):
@@ -68,3 +68,10 @@ def test_is_application_vs_recommendation():
            "4.1 • 2483 отзыва Москва Откликнитесь среди первых")
     assert _is_application(app) is True
     assert _is_application(rec) is False
+
+
+def test_origin_tag_marks_bot():
+    # Отказ/статус по отклику БОТА должен быть явно помечен (пользователь просил 26.10).
+    assert _origin_tag("bot") == " — 🤖 отклик бота"
+    assert _origin_tag("manual") == " — ручной"
+    assert _origin_tag(None) == " — ручной"

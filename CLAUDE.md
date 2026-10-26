@@ -20,7 +20,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на сейчас 86 тестов на ядро).
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на сейчас 87 тестов на ядро).
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (локальные, не в git; двойной клик;
   задача Планировщика «Jobbot»). `/stop` в Telegram — только мониторинг, процесс живёт.

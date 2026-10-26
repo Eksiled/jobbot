@@ -43,6 +43,11 @@ def _is_application(text: str) -> bool:
     low = (text or "").lower()
     return any(m in low for m in _NEG_MARKERS)
 
+
+def _origin_tag(applied_by: str | None) -> str:
+    """Пометка происхождения отклика в сводке няни — отклики бота видны особо. Чистая."""
+    return " — 🤖 отклик бота" if applied_by == "bot" else " — ручной"
+
 # Карточка целиком = МАКСИМАЛЬНЫЙ предок ссылки вакансии, всё ещё содержащий ровно ОДНУ
 # ссылку на вакансию. Статус-бейдж («Отказ»/«Приглашение») — отдельный <span>-сосед
 # контент-блока, присоединяется только на уровне корня карточки; порог по длине его
@@ -101,7 +106,8 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     prev = (row["outcome"] if row and "outcome" in row.keys() else None)
                     if outcome != prev:   # только НОВЫЕ изменения статуса
                         ctx.db.mark_outcome(vid, outcome)
-                        groups[label].append(title)
+                        origin = row["applied_by"] if row and "applied_by" in row.keys() else None
+                        groups[label].append((title, origin))
                 changes = sum(len(v) for v in groups.values())
                 ctx.db.log("hh", "nanny", result="ok", detail=f"negs={len(negs)} changes={changes}")
                 # Одно сгруппированное сообщение (а не по штуке на каждый отказ)
@@ -112,7 +118,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                         g = groups.get(label)
                         if g:
                             lines.append(f"\n{label} ({len(g)}):")
-                            lines += [f"  • {t[:60]}" for t in g[:15]]
+                            lines += [f"  • {t[:55]}{_origin_tag(o)}" for t, o in g[:15]]
                             if len(g) > 15:
                                 lines.append(f"  …и ещё {len(g) - 15}")
                     await nf.send("\n".join(lines))

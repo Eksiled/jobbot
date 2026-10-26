@@ -24,6 +24,11 @@ from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
 
+# Один доступ к резолвам discovery за раз (анти-флуд): фон-цикл и ручные триггеры
+# (/new_channels, /similar, кнопки, добавление из ревью) НЕ гоняют get_entity параллельно —
+# как _HH_LOCK у HH. Параллельные ResolveUsername = усиление FloodWait-риска (инциденты 23–24.10).
+DISCOVERY_LOCK = asyncio.Lock()
+
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
 _SKIP = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks",
@@ -379,24 +384,25 @@ async def discovery_loop(ctx: AppContext) -> None:
         dcfg = ctx.app.cfg.discovery
         try:
             if dcfg.auto_enabled and ctx.monitoring_active and ctx.tg_client is not None:
-                now = time.monotonic()
-                if now - last_harvest > dcfg.similar_every_hours * 3600:
-                    try:
-                        res = await harvest_similar(ctx)
-                        ctx.log.info("[discovery] похожие: +%d кандидатов", res.get("added", 0))
-                    except Exception:
-                        ctx.log.exception("[discovery] harvest_similar в цикле")
-                    last_harvest = now
-                await screen_candidates(ctx, limit=dcfg.screen_per_tick)   # просветить пачку за тик
-                await add_auto_tier(ctx, 1)   # добавить один лучший тира 'auto' (по одному + пауза)
-                if now - last_prune > dcfg.prune_every_hours * 3600:
-                    try:
-                        pr = await prune_stale_channels(ctx)
-                        if pr["pruned"]:
-                            ctx.log.info("[discovery] пруннинг: убрано %d", pr["pruned"])
-                    except Exception:
-                        ctx.log.exception("[discovery] prune в цикле")
-                    last_prune = now
+                async with DISCOVERY_LOCK:   # не пересекаться с ручными триггерами (анти-флуд)
+                    now = time.monotonic()
+                    if now - last_harvest > dcfg.similar_every_hours * 3600:
+                        try:
+                            res = await harvest_similar(ctx)
+                            ctx.log.info("[discovery] похожие: +%d кандидатов", res.get("added", 0))
+                        except Exception:
+                            ctx.log.exception("[discovery] harvest_similar в цикле")
+                        last_harvest = now
+                    await screen_candidates(ctx, limit=dcfg.screen_per_tick)   # пачку за тик
+                    await add_auto_tier(ctx, 1)   # один лучший тира 'auto' (по одному + пауза)
+                    if now - last_prune > dcfg.prune_every_hours * 3600:
+                        try:
+                            pr = await prune_stale_channels(ctx)
+                            if pr["pruned"]:
+                                ctx.log.info("[discovery] пруннинг: убрано %d", pr["pruned"])
+                        except Exception:
+                            ctx.log.exception("[discovery] prune в цикле")
+                        last_prune = now
         except Exception:
             ctx.log.exception("[discovery] фоновый цикл")
         await asyncio.sleep(max(1, ctx.app.cfg.discovery.auto_interval_min) * 60)

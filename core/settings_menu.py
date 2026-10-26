@@ -31,6 +31,14 @@ def _btn(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=f"set:{data}")
 
 
+async def _edit_or_send(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup) -> None:
+    """Показать экран: правим текущее сообщение, а если не вышло (старое/без текста) — шлём новое."""
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
+
+
 def _area_list(cfg) -> list[int]:
     a = cfg.hh.search.area
     if a is None:
@@ -46,7 +54,6 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🖥 Формат: {'только remote' if remote else 'любой'}", "fmt")],
         [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
         [_btn(f"🔎 Скрининг HH (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "screen")],
-        [_btn(f"🔗 Авто-поиск каналов (фон): {'вкл ✅' if c.discovery.auto_enabled else 'выкл'}", "autodisc")],
         [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
         [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
         [_btn(f"🌍 Страны ({len(_area_list(c))})", "areas")],
@@ -81,13 +88,50 @@ def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str,
 
 
 def _panel_kb() -> InlineKeyboardMarkup:
+    """Верхний уровень — по платформам (масштабируемо: новые кнопки идут в свой раздел)."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics")],
-        [_btn("🟥 HH ▸", "p_hh"), _btn("🔎 Каналы", "do_channels")],
+        [_btn("📱 Telegram ▸", "p_tg"), _btn("💼 HH ▸", "p_hh")],
+        [_btn("🔗 LinkedIn ▸", "p_li")],
         [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
         [_btn("⚙️ Настройки ▸", "open"), _btn("🏓 Ping", "do_ping")],
         [_btn("❓ Команды", "do_help"), _btn("✖️ Закрыть", "close")],
     ])
+
+
+def _tg_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
+    """Раздел «Каналы» (Discovery): шапка-статус + кнопки. Счётчики считаем ОДИН раз."""
+    c = ctx.app.cfg
+    pool = len(c.tg_monitor.channels)
+    cand = ctx.db.count_candidates("candidate")
+    added = ctx.db.count_candidates("added")
+    review = ctx.db.count_candidates_by_tier("review")
+    header = (f"📱 Telegram — каналы\n"
+              f"Пул: {pool} · кандидаты: {cand} · добавлено ботом: {added} · на ревью: {review}")
+    auto = c.discovery.auto_enabled
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f"🔗 Авто-поиск каналов (фон): {'вкл ✅' if auto else 'выкл'}", "p_autodisc")],
+        [_btn("🔎 Просветить кандидатов", "do_channels")],
+        [_btn("🧲 Собрать похожие", "do_similar")],
+        [_btn(f"🗂 На ревью ({review})", "do_review")],
+        [_btn("❓ Как работает", "do_tg_help")],
+        [_btn("⬅ В панель", "panel")],
+    ])
+    return header, kb
+
+
+_TG_HELP = (
+    "📱 Как работает авторасширение каналов (Discovery v2)\n\n"
+    "• Снежный ком: из постов, что и так читаем, собираем упомянутые/форварднутые каналы "
+    "и «похожие» (рекомендации Telegram) — в кандидаты.\n"
+    "• Скрининг кандидата: тянем последние посты, считаем ценность-за-хит = релевантные "
+    "HR-вакансии + домен-фит (крипто/iGaming/web3 = плюс) + размер.\n"
+    "• Два тира: «точно годный» бот добавляет сам (по одному, с паузами — анти-флуд); "
+    "«на грани» → в /review (добавляешь кнопкой); слабые — мимо.\n"
+    "• Добавил канал → собираем похожие уже от него (сеть растёт).\n\n"
+    "🔗 Авто-поиск (фон) — делает это непрерывно и тихо. Выкл — только по кнопкам "
+    "(🔎 Просветить / 🧲 Похожие)."
+)
 
 
 def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
@@ -141,17 +185,43 @@ async def setup(ctx: AppContext) -> None:
             await cb.answer("Запускаю HH-тест")
             return
         if data == "panel":
-            try:
-                await cb.message.edit_text(_PANEL_HEADER, reply_markup=_panel_kb())
-            except Exception:
-                await cb.message.answer(_PANEL_HEADER, reply_markup=_panel_kb())
+            await _edit_or_send(cb, _PANEL_HEADER, _panel_kb())
             await cb.answer()
             return
         if data == "p_hh":
-            try:
-                await cb.message.edit_text("🟥 HH — действия", reply_markup=_hh_kb(ctx))
-            except Exception:
-                await cb.message.answer("🟥 HH — действия", reply_markup=_hh_kb(ctx))
+            await _edit_or_send(cb, "🟥 HH — действия", _hh_kb(ctx))
+            await cb.answer()
+            return
+        if data == "p_tg":
+            header, kb = _tg_view(ctx)
+            await _edit_or_send(cb, header, kb)
+            await cb.answer()
+            return
+        if data == "p_li":
+            await cb.answer("🔗 LinkedIn — скоро (заглушка)", show_alert=True)
+            return
+        if data == "p_autodisc":
+            c.discovery.auto_enabled = not c.discovery.auto_enabled
+            set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
+            header, kb = _tg_view(ctx)   # обновляем и шапку (статус), и кнопки
+            await _edit_or_send(cb, header, kb)
+            await cb.answer("Авто-поиск " + ("вкл" if c.discovery.auto_enabled else "выкл"))
+            return
+        if data == "do_similar":
+            import asyncio
+            from core.diagnostics import _run_similar
+            await cb.message.answer("🧲 Собираю «похожие каналы» Telegram из текущих…")
+            asyncio.create_task(_run_similar(ctx))
+            await cb.answer()
+            return
+        if data == "do_review":
+            import asyncio
+            from core.diagnostics import _run_review
+            asyncio.create_task(_run_review(ctx))
+            await cb.answer("Открываю ревью")
+            return
+        if data == "do_tg_help":
+            await cb.message.answer(_TG_HELP)
             await cb.answer()
             return
         if data == "p_screen":
@@ -292,11 +362,6 @@ async def setup(ctx: AppContext) -> None:
             c.general.autopilot.hh = not c.general.autopilot.hh
             set_override(["general", "autopilot", "hh"], c.general.autopilot.hh)
             toast = f"Автопилот HH: {'вкл' if c.general.autopilot.hh else 'выкл'}"
-            kb = _main_kb(ctx)
-        elif data == "autodisc":
-            c.discovery.auto_enabled = not c.discovery.auto_enabled
-            set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
-            toast = f"Авто-поиск каналов: {'вкл' if c.discovery.auto_enabled else 'выкл'}"
             kb = _main_kb(ctx)
         elif data == "screen":
             c.hh.screen_enabled = not c.hh.screen_enabled

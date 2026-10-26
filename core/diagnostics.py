@@ -22,9 +22,9 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton,
 from core.config import append_extra_channel
 from core.context import AppContext
 from core.flood import in_flood_backoff
-from part_tg_monitor.discovery import (add_auto_tier, auto_tier_candidates,
-                                       harvest_similar_from, review_candidates,
-                                       screen_candidates)
+from part_tg_monitor.discovery import (DISCOVERY_LOCK, add_auto_tier,
+                                       auto_tier_candidates, harvest_similar_from,
+                                       review_candidates, screen_candidates)
 
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"
@@ -131,16 +131,22 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_review_cb(cb: CallbackQuery) -> None:
         _, action, username = cb.data.split(":", 2)
+        if action == "add" and DISCOVERY_LOCK.locked():
+            # Discovery занят (скрининг/сбор) — кнопку НЕ убираем, можно нажать позже.
+            await cb.answer("⏳ Discovery занят, повтори чуть позже", show_alert=True)
+            return
         try:
             await cb.message.edit_reply_markup(reply_markup=None)   # кнопки убираем
         except Exception:
             pass
         if action == "add":
             await cb.answer("Добавляю…")
-            if await _add_approved(ctx, username):
-                await ctx.notifier.send(f"✅ @{username} добавлен в прослушку.")
-                asyncio.create_task(harvest_similar_from(ctx, username))  # растущая сеть
-            else:
+            async with DISCOVERY_LOCK:   # join + триггерный similar — под локом (анти-флуд)
+                added = await _add_approved(ctx, username)
+                if added:
+                    await ctx.notifier.send(f"✅ @{username} добавлен в прослушку.")
+                    await harvest_similar_from(ctx, username)   # растущая сеть
+            if not added:
                 await ctx.notifier.send(f"⚠️ @{username} не удалось добавить.")
         else:
             ctx.db.update_candidate(username, status="rejected")
@@ -187,7 +193,17 @@ def _status_text(ctx: AppContext) -> str:
 
 
 async def _run_new_channels(ctx: AppContext) -> None:
-    """Просветить кандидатов и показать релевантных на добавление."""
+    """Просветить кандидатов: годные авто-добавить, пограничные → /review.
+    Под DISCOVERY_LOCK — не пересекаться с фон-циклом/similar (анти-флуд резолва)."""
+    if DISCOVERY_LOCK.locked():
+        await ctx.notifier.send("⏳ Discovery сейчас занят (идёт скрининг/сбор каналов) — "
+                                "повтори чуть позже.")
+        return
+    async with DISCOVERY_LOCK:
+        await _new_channels_body(ctx)
+
+
+async def _new_channels_body(ctx: AppContext) -> None:
     dcfg = ctx.app.cfg.discovery
     queued = ctx.db.count_candidates("candidate")
     if in_flood_backoff(ctx):
@@ -259,15 +275,21 @@ async def _run_review(ctx: AppContext) -> None:
 
 
 async def _run_similar(ctx: AppContext) -> None:
-    """Собрать «похожие каналы» Telegram в кандидаты, затем подсказать /new_channels."""
+    """Собрать «похожие каналы» Telegram в кандидаты, затем подсказать /new_channels.
+    Под DISCOVERY_LOCK — не пересекаться с фон-циклом/скринингом (анти-флуд резолва)."""
     from part_tg_monitor.discovery import harvest_similar
-    try:
-        res = await harvest_similar(ctx)
-    except Exception as e:
-        ctx.log.exception("[discovery] harvest_similar")
-        await ctx.notifier.send(f"🔗 Похожие каналы: ошибка — {type(e).__name__}. "
-                                f"(нужен Telethon с getChannelRecommendations)")
+    if DISCOVERY_LOCK.locked():
+        await ctx.notifier.send("⏳ Discovery сейчас занят (идёт скрининг/сбор каналов) — "
+                                "повтори чуть позже.")
         return
+    async with DISCOVERY_LOCK:
+        try:
+            res = await harvest_similar(ctx)
+        except Exception as e:
+            ctx.log.exception("[discovery] harvest_similar")
+            await ctx.notifier.send(f"🔗 Похожие каналы: ошибка — {type(e).__name__}. "
+                                    f"(нужен Telethon с getChannelRecommendations)")
+            return
     await ctx.notifier.send(
         f"🔗 Похожие каналы: проверил {res['checked']} источников, новых кандидатов "
         f"+{res['added']}. Теперь /new_channels — просвечу и покажу на добавление.")

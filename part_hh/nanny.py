@@ -36,18 +36,26 @@ _STATUS = [("interview", _INVITE_RE, "📞 Приглашение/интервь
 # признак, что элемент — именно отклик (а не рекомендованная вакансия на странице)
 _NEG_MARKERS = ("отклик", "приглаш", "отказ", "просмотр", "рассмотр", "сообщени", "резюме")
 
+# Поднимаемся до КАРТОЧКИ целиком: статус-бейдж («Отказ»/«Приглашение») в новом UI HH —
+# в шапке карточки, ВЫШЕ заголовка; низкий порог (60) обрезал его → няня не видела отказы (B30).
+# Защита от склейки: как только в box попадает >1 ссылки на вакансию — шаг назад к prev.
 _EXTRACT_JS = r"""() => {
   const seen = {}; const out = [];
+  const nlinks = el => el ? el.querySelectorAll('a[href*="/vacancy/"]').length : 0;
   document.querySelectorAll('a[href*="/vacancy/"]').forEach(a => {
     const m = a.href.match(/\/vacancy\/(\d+)/); if(!m) return;
     const id = m[1]; if (seen[id]) return;
     let box = a.closest('[data-qa]') || a.parentElement;
-    for (let i=0;i<5 && box && box.parentElement; i++){
-      if ((box.innerText||'').length > 60) break; box = box.parentElement;
+    let prev = box;
+    for (let i=0;i<7 && box && box.parentElement; i++){
+      if (nlinks(box) > 1) { box = prev; break; }       // захватили соседа -> назад
+      if ((box.innerText||'').length > 220) break;      // хватает на статус-бейдж + заголовок
+      prev = box; box = box.parentElement;
     }
+    if (nlinks(box) > 1) box = prev;                    // финальная защита от склейки
     seen[id] = 1;
     out.push({id, title:(a.innerText||'').trim().slice(0,100),
-              text:(box ? box.innerText : '').slice(0,500)});
+              text:(box ? box.innerText : '').slice(0,800)});
   });
   return out;
 }"""
@@ -84,6 +92,10 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     ctx.db.mark_applied(vid)
                     outcome, label = _classify(it["text"])
                     if not outcome:
+                        # B30-диагностика: какой текст карточки не распознался (видно, не обрезан
+                        # ли статус-бейдж). Снять лог, когда фикс подтверждён в бою.
+                        ctx.log.info("[nanny] статус не распознан vid=%s «%s»: %r",
+                                     vid, title[:40], (it.get("text") or "")[:200])
                         continue
                     row = ctx.db.hh_get(vid)
                     prev = (row["outcome"] if row and "outcome" in row.keys() else None)

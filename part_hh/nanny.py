@@ -34,8 +34,9 @@ _STATUS = [("interview", _INVITE_RE, "📞 Приглашение/интервь
            ("reject", _REJECT_RE, "❌ Отказ"),
            ("reply", _REPLY_RE, "👁 Просмотрен работодателем (HH)")]
 # Карточка = ТВОЙ отклик (а не рекомендованная вакансия на той же странице), если есть
-# кнопки отклика: у рекомендации — «Откликнуться», у отклика — чат/усилить/отзыв.
-_NEG_MARKERS = ("перейти в чат", "усилить отклик", "оставить отзыв")
+# кнопки отклика: у рекомендации — «Откликнуться», у отклика — чат/усилить/отзыв/удалить
+# («Удалить» есть на КАЖДОЙ карточке отклика, в т.ч. по закрытой вакансии без чата/усиления).
+_NEG_MARKERS = ("перейти в чат", "усилить отклик", "оставить отзыв", "удалить")
 
 
 def _is_application(text: str) -> bool:
@@ -65,7 +66,7 @@ _EXTRACT_JS = r"""() => {
     }
     seen[id] = 1;
     out.push({id, title:(a.innerText||'').trim().slice(0,100),
-              text:(box ? box.innerText : '').slice(0,800)});
+              text:(box.innerText||'').slice(0,800)});
   });
   return out;
 }"""
@@ -93,7 +94,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 items = await page.evaluate(_EXTRACT_JS)
                 negs = [it for it in items if _is_application(it.get("text", ""))]
                 from collections import defaultdict
-                groups: dict[str, list[str]] = defaultdict(list)
+                groups: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
                 for it in negs:
                     vid, title = it["id"], it["title"]
                     # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки

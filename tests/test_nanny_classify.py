@@ -70,6 +70,13 @@ def test_is_application_vs_recommendation():
     assert _is_application(rec) is False
 
 
+def test_is_application_closed_vacancy_has_delete():
+    # Отклик на закрытую вакансию может не иметь чата/усиления, но «Удалить» есть всегда.
+    # И «Можно удалённо» НЕ должно ложно матчить «удалить».
+    assert _is_application("Отказ Senior Recruiter Был онлайн вчера Удалить") is True
+    assert _is_application("Recruiter Опыт 3-6 лет Можно удалённо Откликнуться") is False
+
+
 def test_origin_tag_marks_bot():
     # Отказ/статус по отклику БОТА должен быть явно помечен (пользователь просил 26.10).
     assert _origin_tag("bot") == " — 🤖 отклик бота"

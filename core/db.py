@@ -458,6 +458,17 @@ class DB:
             "ORDER BY value_score DESC LIMIT ?", (tier, limit)
         ).fetchall()
 
+    def hr_productive_sources(self, min_posts: int) -> set[str]:
+        """Каналы пула, давшие ≥min_posts HR-вакансий (relevant/digested) — seed для similar.
+        Крипто-канал без HR-постов сюда не попадёт → не кольцует рекомендации на крипто-мусор.
+        -> username без @, в нижнем регистре."""
+        rows = self.conn.execute(
+            "SELECT source_channel, COUNT(*) AS c FROM tg_vacancies "
+            "WHERE relevance='relevant' OR status='digested' "
+            "GROUP BY source_channel HAVING c >= ?", (min_posts,)).fetchall()
+        return {(r["source_channel"] or "").lstrip("@").lower()
+                for r in rows if r["source_channel"]}
+
     def count_candidates_by_tier(self, tier: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status='screened' AND tier=?",

@@ -33,26 +33,31 @@ _REPLY_RE = re.compile(r"(?<!не )просмотрен|ваш\s+отклик\s+
 _STATUS = [("interview", _INVITE_RE, "📞 Приглашение/интервью"),
            ("reject", _REJECT_RE, "❌ Отказ"),
            ("reply", _REPLY_RE, "👁 Просмотрен работодателем (HH)")]
-# признак, что элемент — именно отклик (а не рекомендованная вакансия на странице)
-_NEG_MARKERS = ("отклик", "приглаш", "отказ", "просмотр", "рассмотр", "сообщени", "резюме")
+# Карточка = ТВОЙ отклик (а не рекомендованная вакансия на той же странице), если есть
+# кнопки отклика: у рекомендации — «Откликнуться», у отклика — чат/усилить/отзыв.
+_NEG_MARKERS = ("перейти в чат", "усилить отклик", "оставить отзыв")
 
-# Поднимаемся до КАРТОЧКИ целиком: статус-бейдж («Отказ»/«Приглашение») в новом UI HH —
-# в шапке карточки, ВЫШЕ заголовка; низкий порог (60) обрезал его → няня не видела отказы (B30).
-# Защита от склейки: как только в box попадает >1 ссылки на вакансию — шаг назад к prev.
+
+def _is_application(text: str) -> bool:
+    """True, если карточка — твой отклик (кнопки чат/усилить/отзыв), а не рекомендация. Чистая."""
+    low = (text or "").lower()
+    return any(m in low for m in _NEG_MARKERS)
+
+# Карточка целиком = МАКСИМАЛЬНЫЙ предок ссылки вакансии, всё ещё содержащий ровно ОДНУ
+# ссылку на вакансию. Статус-бейдж («Отказ»/«Приглашение») — отдельный <span>-сосед
+# контент-блока, присоединяется только на уровне корня карточки; порог по длине его
+# обрезал (контент-блок сам >220) → няня не видела «Отказ» (B30). Рост до корня его включает,
+# но НЕ склеивает соседей (на их уровне ссылок уже >1 — останавливаемся).
 _EXTRACT_JS = r"""() => {
-  const seen = {}; const out = [];
   const nlinks = el => el ? el.querySelectorAll('a[href*="/vacancy/"]').length : 0;
+  const seen = {}; const out = [];
   document.querySelectorAll('a[href*="/vacancy/"]').forEach(a => {
     const m = a.href.match(/\/vacancy\/(\d+)/); if(!m) return;
     const id = m[1]; if (seen[id]) return;
-    let box = a.closest('[data-qa]') || a.parentElement;
-    let prev = box;
-    for (let i=0;i<7 && box && box.parentElement; i++){
-      if (nlinks(box) > 1) { box = prev; break; }       // захватили соседа -> назад
-      if ((box.innerText||'').length > 220) break;      // хватает на статус-бейдж + заголовок
-      prev = box; box = box.parentElement;
+    let box = a;
+    for (let i=0;i<12 && box.parentElement && nlinks(box.parentElement) <= 1; i++){
+      box = box.parentElement;
     }
-    if (nlinks(box) > 1) box = prev;                    // финальная защита от склейки
     seen[id] = 1;
     out.push({id, title:(a.innerText||'').trim().slice(0,100),
               text:(box ? box.innerText : '').slice(0,800)});
@@ -81,8 +86,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     await nf.send("🧷 HH-няня: HH просит вход/капчу — зайди на hh.ru в браузере профиля.")
                     return {"items": 0, "changes": 0, "blocked": True}
                 items = await page.evaluate(_EXTRACT_JS)
-                negs = [it for it in items
-                        if any(kw in (it.get("text", "").lower()) for kw in _NEG_MARKERS)]
+                negs = [it for it in items if _is_application(it.get("text", ""))]
                 from collections import defaultdict
                 groups: dict[str, list[str]] = defaultdict(list)
                 for it in negs:
@@ -92,10 +96,6 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     ctx.db.mark_applied(vid)
                     outcome, label = _classify(it["text"])
                     if not outcome:
-                        # B30-диагностика: какой текст карточки не распознался (видно, не обрезан
-                        # ли статус-бейдж). Снять лог, когда фикс подтверждён в бою.
-                        ctx.log.info("[nanny] статус не распознан vid=%s «%s»: %r",
-                                     vid, title[:40], (it.get("text") or "")[:200])
                         continue
                     row = ctx.db.hh_get(vid)
                     prev = (row["outcome"] if row and "outcome" in row.keys() else None)

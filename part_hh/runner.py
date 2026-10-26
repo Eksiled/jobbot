@@ -220,6 +220,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 elif st == "blocked":
                     await nf.send("⚠️ HH показал капчу — останавливаю HH. Зайди в HH вручную.")
                     break
+                elif st == "questionnaire":
+                    ctx.db.update_hh(v["id"], status="needs_manual",
+                                     skip_reason="анкета работодателя")
+                    await nf.send(f"📋 У «{v['title']}» анкета работодателя — авто-отклик не "
+                                  f"шлю, ответь вручную:\n{v['url']}")
                 else:
                     ctx.db.update_hh(v["id"], status="failed", skip_reason=res.get("detail", ""))
                     await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
@@ -293,6 +298,11 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 await nf.send(f"Уже откликались: {title}")
             elif st == "blocked":
                 await nf.send("⚠️ HH показал капчу — зайди в HH вручную.")
+            elif st == "questionnaire":
+                ctx.db.update_hh(vac_id, status="needs_manual",
+                                 skip_reason="анкета работодателя")
+                await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
+                              f"ответь вручную:\n{url}")
             else:
                 ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
                 await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")

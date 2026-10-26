@@ -22,6 +22,24 @@ SEL_SUBMIT = ("[data-qa='vacancy-response-submit-popup'], "
               "[data-qa='vacancy-response-letter-submit'], "
               "button[data-qa*='response-submit']")
 
+# Анкета работодателя (тестовые/скрининговые вопросы) блокирует авто-отклик: после submit
+# HH не подтверждает отклик, а просит ответить на вопросы. Авто-заполнять их не беремся
+# (HITL: риск налажать) — детектим и роутим на ручной отклик. Маркеры устойчивее вёрстки.
+_QUESTIONNAIRE_URL = "/applicant/vacancy_response"
+_QUESTIONNAIRE_MARKERS = (
+    "ответьте на вопросы работодателя",
+    "ответьте на вопрос работодателя",
+    "обязательный вопрос работодателя",
+    "перейдите к вопросам работодателя",
+)
+
+
+def has_questionnaire(url: str | None, body_lower: str) -> bool:
+    """Чистый детект анкеты работодателя по URL/тексту (тестируемо, без браузера)."""
+    if _QUESTIONNAIRE_URL in (url or "").lower():
+        return True
+    return any(m in body_lower for m in _QUESTIONNAIRE_MARKERS)
+
 
 async def _shot(page, screenshots_dir: Path, tag: str) -> str:
     try:
@@ -93,5 +111,11 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     body2 = (await page.locator("body").inner_text()).lower()
     applied = "вы откликнулись" in body2 or "отклик доставлен" in body2 or "отклик отправлен" in body2
     shot2 = await _shot(page, screenshots_dir, "after_submit")
-    return {"status": "sent" if applied else "unknown",
-            "detail": f"письмо: {letter_filled}", "screenshot": shot2}
+    if applied:
+        return {"status": "sent", "detail": f"письмо: {letter_filled}", "screenshot": shot2}
+    # Не подтвердилось — частый случай: анкета работодателя (доп. вопросы). Это не ошибка,
+    # а повод ответить вручную: отдельный статус, чтобы не слать ложное «Не вышло».
+    if has_questionnaire(page.url, body2):
+        return {"status": "questionnaire",
+                "detail": "анкета работодателя — ответь вручную", "screenshot": shot2}
+    return {"status": "unknown", "detail": f"письмо: {letter_filled}", "screenshot": shot2}

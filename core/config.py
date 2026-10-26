@@ -96,6 +96,7 @@ class HhSearchCfg(BaseModel):
     experience: str | None = None
     employment: str | None = None
     schedule: str | None = None
+    order_by: str = "publication_time"    # сортировка выдачи HH: свежие сверху (дефицит квоты — на свежие)
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -116,6 +117,12 @@ class HhCfg(BaseModel):
     daily_limit: int = 20    # дневная квота АВТО-откликов бота (ручные на HH считаются отдельно)
     delay_seconds: IntPair = Field(default_factory=lambda: [15, 90])
     min_match_score: int = 0    # вакансии с match-скором ниже — пропускать (0 = показывать все)
+    # --- Приоритет откликов при дневной квоте: ранжирование свежесть×мэтч + «горящая» ---
+    vacancy_max_age_days: int = 14        # горизонт свежести: старше → freshness 0 (НЕ отсекаем жёстко, просто в конце)
+    priority_match_weight: float = 0.6    # вес мэтча в приоритете показа
+    priority_freshness_weight: float = 0.4  # вес свежести в приоритете показа
+    hot_max_age_hours: int = 24           # «горящая»: не старше стольких часов
+    hot_min_match: int = 70               # «горящая»: мэтч не ниже — мгновенный пинг в обход батча
     screen_enabled: bool = False   # фоновый скрининг: батчами искать мэтчи и слать карточки
     screen_batch: int = 12         # сколько вакансий просматривать за один батч (с джиттером)
     screen_pause_min: int = 30     # базовая пауза между батчами, минут (рандомизируется ×1..1.6)

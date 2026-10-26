@@ -33,11 +33,11 @@ def build_search_url(base_url: str, search) -> str:
     roles = getattr(search, "professional_role", None) or []
     if roles:
         params["professional_role"] = list(roles)
-    for key in ("salary", "experience", "employment", "schedule"):
+    for key in ("salary", "experience", "employment", "schedule", "order_by"):
         val = getattr(search, key, None)
         if val:
             params[key] = val
-    params.update(search.extra_params or {})
+    params.update(search.extra_params or {})   # extra_params может переопределить order_by
     # doseq=True -> список раскрывается в повторяющиеся &professional_role=...
     return base_url.rstrip("/") + "/search/vacancy?" + urlencode(params, doseq=True)
 
@@ -102,3 +102,31 @@ async def fetch_vacancy_text(page, url: str) -> str:
         return (await page.locator("main, body").first.inner_text()).strip()[:6000]
     except Exception:
         return ""
+
+
+async def parse_published_at(page) -> str | None:
+    """Дата публикации с УЖЕ открытой страницы вакансии → ISO-строка (UTC) или None.
+    Источники по надёжности: JSON-LD datePosted → <time datetime> → видимый текст
+    «Вакансия опубликована …». Разбор строк — чистый parse_hh_date (тестируемо)."""
+    from datetime import datetime, timezone
+    from part_hh.ranking import parse_hh_date
+    try:
+        data = await page.evaluate(
+            r"""() => {
+                const out = {ld: null, time: null, text: null};
+                for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+                    try { const j = JSON.parse(s.textContent);
+                          if (j && j.datePosted) { out.ld = j.datePosted; break; } } catch(e) {}
+                }
+                const t = document.querySelector('time[datetime]');
+                if (t) out.time = t.getAttribute('datetime');
+                const m = (document.body.innerText || '').match(/Вакансия опубликована[^\n]{0,60}/);
+                if (m) out.text = m[0];
+                return out;
+            }""")
+    except Exception:
+        return None
+    dt = parse_hh_date(data.get("ld"), data.get("time"), data.get("text"))
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).isoformat()

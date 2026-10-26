@@ -127,7 +127,7 @@ SCHEMA: list[str] = [
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
-                 "sent_at", "outcome", "outcome_at", "applied_by"}
+                 "sent_at", "outcome", "outcome_at", "applied_by", "published_at"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
@@ -140,7 +140,8 @@ _MIGRATIONS = {
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
-                        "applied_by": "TEXT"},   # 'bot' / 'manual' — дневная квота считает только бота
+                        "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
+                        "published_at": "TEXT"},  # дата публикации вакансии (ранжирование свежесть×мэтч)
     "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}

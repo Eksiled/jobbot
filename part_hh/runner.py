@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import random
+from datetime import datetime, timezone
 
 from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.timeutils import local_day_start_utc
-from part_hh import parser
+from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
 from part_hh.browser import hh_page
 
@@ -25,7 +26,18 @@ async def _human_delay(pair) -> None:
     await asyncio.sleep(random.uniform(lo, hi))
 
 
-def _format_card(v: dict, info: dict) -> str:
+def _fmt_pub(published_iso: str | None) -> str | None:
+    """ISO-дату публикации → 'DD.MM.YYYY' для карточки (или None, если нет/битая)."""
+    if not published_iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(published_iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.strftime("%d.%m.%Y")
+
+
+def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
     """Карточка вакансии для подтверждения: ссылка + краткое описание (п.3/4).
     Формат/домен/зарплата/компания — из analyze_vacancy. Без сопроводительного."""
     lines = [f"🟥 HH: {v['title']} — мэтч {info['score']}%",
@@ -46,6 +58,9 @@ def _format_card(v: dict, info: dict) -> str:
         lines.append(f"ℹ️ о компании: {company}")
     if info.get("reason"):
         lines.append(f"💡 {info['reason']}")
+    pub = _fmt_pub(published_at)
+    if pub:
+        lines.append(f"📅 опубликовано {pub}")
     lines.append(v["url"])
     return "\n".join(lines)
 
@@ -81,6 +96,34 @@ def _apply_kb(vac_id: str):
     ]])
 
 
+async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> None:
+    """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
+    мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
+    как блокатор показа — только для пометки «сверх лимита» у горящих."""
+    nf = ctx.notifier
+    hot, rest = ranking.split_and_sort(cards)
+
+    over_quota = False
+    sent_today = 0
+    if hot:
+        sent_today = ctx.db.hh_sent_since(local_day_start_utc(ctx.app.cfg))
+        over_quota = sent_today >= cfg.daily_limit
+
+    for _prio, _hot, v, info, pub in hot:
+        note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
+                f"это отклик сверх лимита." if over_quota else "")
+        # Префикс несёт 🔥; hot=True в _format_card НЕ ставим — иначе двойной огонь.
+        await nf.bot.send_message(
+            nf.owner_id,
+            "🔥 Горящая вакансия (свежая + высокий мэтч):\n"
+            + _format_card(v, info, pub) + note,
+            reply_markup=_apply_kb(v["id"]))
+
+    for _prio, _hot, v, info, pub in rest:
+        await nf.bot.send_message(nf.owner_id, _format_card(v, info, pub),
+                                  reply_markup=_apply_kb(v["id"]))
+
+
 async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        max_apply: int | None = None, preview: bool = False,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
@@ -112,6 +155,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     ctx.hh_stop_requested = False
     applied = scanned = shown = 0
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
+    now = datetime.now(timezone.utc)   # один момент для расчёта свежести батча
+    matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _HH_LOCK, hh_page() as page:
@@ -148,6 +193,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
 
                 text = await parser.fetch_vacancy_text(page, v["url"])
+                published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
                 # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
                 # только после реального отклика, не между простым скорингом.
                 await asyncio.sleep(random.uniform(2, 6))
@@ -171,14 +217,17 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 
                 shown += 1
                 if screen_only:
-                    # фон: не блокируем — шлём карточку с кнопкой «Откликнуться» и идём дальше
-                    ctx.db.update_hh(v["id"], status="matched")
-                    await nf.bot.send_message(nf.owner_id, _format_card(v, info),
-                                              reply_markup=_apply_kb(v["id"]))
+                    # фон: не блокируем и не шлём сразу — копим, чтобы разослать карточки
+                    # отсортированными по свежесть×мэтч (горящие первыми) в конце батча.
+                    ctx.db.update_hh(v["id"], status="matched", published_at=published_at)
+                    fresh = ranking.freshness(published_at, now, cfg.vacancy_max_age_days)
+                    prio = ranking.priority(score, fresh, cfg)
+                    hot = ranking.is_hot(score, published_at, now, cfg)
+                    matched_cards.append((prio, hot, v, info, published_at))
                     continue
                 # Шаг 1: показываем карточку БЕЗ сопроводительного и ждём согласия.
                 # Сопроводительное генерим только если владелец решил откликаться (п.2).
-                card = _format_card(v, info)
+                card = _format_card(v, info, published_at)
                 decision = await nf.confirm(
                     card, header="Откликнуться на эту вакансию?", allow_edit=False,
                     send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
@@ -230,26 +279,30 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
                 await _human_delay(cfg.delay_seconds)
 
-            # Итог
-            if screen_only:
-                if shown:
-                    await nf.send(f"🔎 Скрининг HH: показал {shown} подходящих "
-                                  f"(просмотрено {scanned}).")
-                # 0 мэтчей — молчим, это фоновый проход
-            elif shown == 0 and applied == 0:
-                msg = (f"HH: просмотрел {scanned} вакансий — ни одной с мэтчем "
-                       f"≥ {cfg.min_match_score}%.")
-                if best is not None:
-                    msg += f"\nЛучшая: «{best[1]['title']}» — {best[0]}%."
-                await nf.send(msg)
-                if preview and best is not None:
-                    await nf.send("👀 Показываю лучшую для примера — как теперь выглядит "
-                                  "карточка (она ниже порога, отклик не предлагаю):")
-                    await nf.send(_format_card(best[1], best[2]))
-            else:
-                await nf.send(f"HH: прогон завершён. "
-                              f"{'Откликов' if not dry_run else 'DRY-RUN проб'}: {applied}. "
-                              f"Показано карточек: {shown}, просмотрено: {scanned}.")
+            # Итог полуавтомата — внутри with (браузер/карточка-пример под рукой).
+            # Рассылка результатов скрининга вынесена ЗА with (ниже): карточкам браузер
+            # не нужен, а send_message под _HH_LOCK/hh_page зря держал бы Chrome и профиль.
+            if not screen_only:
+                if shown == 0 and applied == 0:
+                    msg = (f"HH: просмотрел {scanned} вакансий — ни одной с мэтчем "
+                           f"≥ {cfg.min_match_score}%.")
+                    if best is not None:
+                        msg += f"\nЛучшая: «{best[1]['title']}» — {best[0]}%."
+                    await nf.send(msg)
+                    if preview and best is not None:
+                        await nf.send("👀 Показываю лучшую для примера — как теперь выглядит "
+                                      "карточка (она ниже порога, отклик не предлагаю):")
+                        await nf.send(_format_card(best[1], best[2]))
+                else:
+                    await nf.send(f"HH: прогон завершён. "
+                                  f"{'Откликов' if not dry_run else 'DRY-RUN проб'}: {applied}. "
+                                  f"Показано карточек: {shown}, просмотрено: {scanned}.")
+
+        # Браузер и лок уже освобождены — теперь шлём отсортированные карточки скрининга.
+        if screen_only and matched_cards:
+            await _send_screen_results(ctx, matched_cards, cfg)
+            await nf.send(f"🔎 Скрининг HH: показал {shown} подходящих "
+                          f"(просмотрено {scanned}), отсортировано по свежесть×мэтч.")
     except Exception as e:
         ctx.log.exception("[part_hh] ошибка цикла")
         if not screen_only:

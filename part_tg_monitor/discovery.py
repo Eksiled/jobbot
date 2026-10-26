@@ -65,14 +65,6 @@ def harvest_usernames(msg) -> set[str]:
             if u not in _SKIP and not u.startswith("+") and not u.endswith("bot")}
 
 
-def select_similar_seeds(channels: list[str], productive: set[str]) -> list[str]:
-    """Из каналов пула оставить только HR-продуктивные (seed для similar) — чтобы крипто-каналы
-    в пуле не кольцевали рекомендации Telegram на крипто-мусор. Fallback: если ни один не
-    продуктивен (свежая БД / мало данных) — вернуть все, чтобы discovery не заглох."""
-    seeds = [ch for ch in channels if ch.lstrip("@").lower() in productive]
-    return seeds if seeds else list(channels)
-
-
 def harvest(ctx: AppContext, msg, monitored: set[str], seen_in: str) -> None:
     """Снежный ком: новые каналы из сообщения -> в кандидаты (source=snowball)."""
     for u in harvest_usernames(msg):
@@ -192,15 +184,8 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
 
     client = ctx.tg_client
     cfg = ctx.app.cfg.tg_monitor
-    dcfg = ctx.app.cfg.discovery
     monitored = {c.lstrip("@").lower() for c in cfg.channels}
-    all_sources = cfg.channels[:max_source] if max_source else list(cfg.channels)
-    # seed similar ТОЛЬКО от HR-продуктивных каналов пула — иначе крипто-каналы в пуле
-    # рекомендуют крипто-игры (0 HR-постов), очередь кандидатов пухнет мусором впустую.
-    productive = ctx.db.hr_productive_sources(dcfg.similar_seed_min_hr_posts)
-    sources = select_similar_seeds(all_sources, productive)
-    ctx.log.info("[discovery] similar seed: %d из %d каналов (HR-продуктивные)",
-                 len(sources), len(all_sources))
+    sources = cfg.channels[:max_source] if max_source else list(cfg.channels)
     checked = added = 0
     for ch in sources:
         if not ctx.monitoring_active:

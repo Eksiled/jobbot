@@ -7,23 +7,7 @@ import time
 from types import SimpleNamespace
 
 import part_tg_monitor.discovery as discovery
-from part_tg_monitor.discovery import screen_candidates, select_similar_seeds
-
-
-def test_seed_keeps_only_hr_productive():
-    # крипто-каналы в пуле (без HR-постов) не должны быть seed для similar
-    channels = ["@job_in_hr", "@hamster_kombat", "@HR_remote", "@tapswapai"]
-    productive = {"job_in_hr", "hr_remote"}
-    assert select_similar_seeds(channels, productive) == ["@job_in_hr", "@HR_remote"]
-
-
-def test_seed_fallback_when_none_productive():
-    # свежая БД / нет продуктивных — не глохнем, берём все
-    assert select_similar_seeds(["@a", "@b"], set()) == ["@a", "@b"]
-
-
-def test_seed_case_insensitive():
-    assert select_similar_seeds(["@JobInHR"], {"jobinhr"}) == ["@JobInHR"]
+from part_tg_monitor.discovery import screen_candidates
 
 
 def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0):

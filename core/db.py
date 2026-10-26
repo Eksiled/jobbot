@@ -220,6 +220,14 @@ class DB:
         # иначе на старой БД колонки ещё нет на момент выполнения SCHEMA
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_tg_content ON tg_vacancies(content_hash)")
+        # Discovery: убрать из очереди ревью каналы без HR-постов (relevant_posts=0 -> ценности
+        # нет; домен-фит/размер больше не тащат крипто-мусор в 'review'). Одноразово и идемпотентно:
+        # новый value_score такие каналы уже скипает, повторный старт ничего не меняет.
+        # Порог захардкожен как <1 НАМЕРЕННО: чистим только текущий мусор с нулём HR-постов,
+        # не привязываясь к cfg.value_relevant_min (миграция не читает конфиг).
+        self.conn.execute(
+            "UPDATE discovered_channels SET tier='skip', value_score=0 "
+            "WHERE tier='review' AND COALESCE(relevant_posts, 0) < 1")
 
     def close(self) -> None:
         self.conn.close()

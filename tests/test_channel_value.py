@@ -46,6 +46,23 @@ def test_value_score_counts_absolute_not_density():
     assert volume_big > dense_small
 
 
+def test_value_score_zero_relevance_is_worthless():
+    # Крипто-игра (Hamster/CATS/TapSwap): 0 HR-постов, но домен-слов полно + миллионы
+    # подписчиков. Домен(30)+размер(10)=40 НЕ должны тащить её в ревью — нет хитов, нет ценности.
+    s = value_score(relevant_posts=0, screened_posts=30, relevance_rate=0.0,
+                    subscribers=5_000_000, domain_posts=10, cfg=CFG)
+    assert s == 0.0
+    assert classify_tier(s, 5_000_000, CFG) == "skip"
+
+
+def test_value_score_one_hr_post_passes_gate():
+    # Контроль: 1 HR-пост + целевой домен -> гейт пройден, канал оценивается (не 0, в ревью)
+    s = value_score(relevant_posts=1, screened_posts=30, relevance_rate=0.03,
+                    subscribers=5000, domain_posts=3, cfg=CFG)
+    assert s > 0
+    assert classify_tier(s, 5000, CFG) in ("review", "auto")
+
+
 def test_classify_tier_thresholds():
     big = 10000   # достаточно подписчиков, чтобы флор не вмешивался
     assert classify_tier(CFG.auto_add_min_score, big, CFG) == "auto"

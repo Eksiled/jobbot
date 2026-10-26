@@ -161,6 +161,7 @@ class DiscoveryCfg(BaseModel):
     startup_resolve_cap: int = 10         # старт: предел точечных резолвов каналов НЕ из диалогов (анти-флуд)
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
     # --- Discovery v2: ценность-за-хит + два тира (auto / review / skip) ---
+    value_relevant_min: int = 1           # МИНИМУМ HR-постов, чтобы канал вообще имел ценность (нет хитов → нет ценности, домен/размер не спасают)
     value_relevant_full: int = 5          # столько HR-постов в выборке → полный балл релевантности (0..60)
     value_domain_full: int = 3            # столько постов целевого домена → полный домен-балл (0..30)
     value_size_full: int = 50000          # подписчиков на «полный» размер-балл (лог-шкала, 0..10)

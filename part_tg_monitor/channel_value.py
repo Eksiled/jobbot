@@ -33,7 +33,13 @@ def value_score(*, relevant_posts: int, screened_posts: int, relevance_rate: flo
 
     Релевантность — по АБСОЛЮТНОМУ числу HR-постов в выборке (ценность-за-хит), не по
     плотности: `value_relevant_full` релевантных постов → полный балл. Домен-фит —
-    целевой домен добавляет ценности. Размер — лог-шкала подписчиков (мягкий бонус)."""
+    целевой домен добавляет ценности. Размер — лог-шкала подписчиков (мягкий бонус).
+
+    ГЕЙТ: нет HR-хитов (relevant_posts < value_relevant_min) → ценность 0, сколько бы ни
+    было домен-фита/размера. Иначе крипто-игра (Hamster/CATS/TapSwap) без единого HR-поста
+    набирает домен(30)+размер(10)=40 и лезет в ревью — домен усиливает HR-каналы, не заменяет их."""
+    if (relevant_posts or 0) < cfg.value_relevant_min:
+        return 0.0
     rel = min(1.0, (relevant_posts or 0) / max(1, cfg.value_relevant_full))
     relevance_pts = 60.0 * rel
 

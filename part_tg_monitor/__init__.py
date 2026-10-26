@@ -135,7 +135,17 @@ async def setup(ctx: AppContext) -> None:
                        if l.strip()}
             if uname.lower() in removed:
                 return False
-        ent = await _resolve(client, username, ctx)
+        # Канал мог быть подписан вручную → взять entity из диалогов (один get_dialogs,
+        # НЕ ResolveUsername: не ловит resolve-FloodWait, как B29 на старте). Резолв — только
+        # fallback для НЕподписанных каналов (при активном FloodWait вернёт None → не добавим).
+        ent = None
+        try:
+            by_username = _index_dialogs_by_username(await client.get_dialogs())
+            ent = by_username.get(uname.lower())
+        except Exception as e:
+            ctx.log.warning("[part_tg_monitor] add_channel: get_dialogs не удался (%s)", e)
+        if ent is None:
+            ent = await _resolve(client, username, ctx)
         if ent is None:
             return False
         try:

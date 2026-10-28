@@ -10,18 +10,29 @@ import part_tg_monitor.discovery as discovery
 from part_tg_monitor.discovery import screen_candidates
 
 
-def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0):
-    db = SimpleNamespace(asked_limit=None)
+def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
+         daily_budget: int = 20):
+    db = SimpleNamespace(asked_limit=None, resolves_used=0)
 
     def get_candidates(status=None, limit=200):
         db.asked_limit = limit
         return [{"username": f"c{i}"} for i in range(min(pool_n, limit))]
 
     db.get_candidates = get_candidates
-    dcfg = SimpleNamespace(max_candidates=150, screen_delay_seconds=[0, 0])
-    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg))
+    def reserve_resolve(_since, daily_cap, _username):
+        if db.resolves_used >= min(daily_cap, daily_budget):
+            return False, db.resolves_used
+        db.resolves_used += 1
+        return True, db.resolves_used
+
+    db.reserve_discovery_screen_resolve = reserve_resolve
+    dcfg = SimpleNamespace(max_candidates=150, screen_delay_seconds=[0, 0],
+                           screen_resolve_daily_cap=daily_budget)
+    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
+                                              general=SimpleNamespace(timezone="UTC")))
     return SimpleNamespace(app=app, db=db, monitoring_active=monitoring,
-                           tg_flood_until=flood_until)
+                           tg_flood_until=flood_until,
+                           log=SimpleNamespace(info=lambda *args: None))
 
 
 def test_manual_screen_respects_limit(monkeypatch):
@@ -55,6 +66,21 @@ def test_screen_stops_on_flood(monkeypatch):
     res = asyncio.run(screen_candidates(ctx, limit=10))
     assert len(calls) == 3        # остановились на флуде
     assert len(res) == 2          # flood-результат в выдачу не попадает
+
+
+def test_screen_candidates_share_daily_resolve_budget(monkeypatch):
+    calls = []
+
+    async def fake_screen(ctx, username):
+        calls.append(username)
+        return {"username": username, "status": "screened"}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake_screen)
+    ctx = _ctx(pool_n=50, daily_budget=3)
+    res = asyncio.run(screen_candidates(ctx, limit=10))
+    assert len(calls) == 3
+    assert len(res) == 3
+    assert ctx.db.resolves_used == 3
 
 
 def test_screen_skipped_during_active_backoff():

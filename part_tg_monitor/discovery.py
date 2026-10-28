@@ -267,17 +267,25 @@ async def harvest_similar_from(ctx: AppContext, channel: str) -> int:
 
 
 async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[dict]:
-    """Просветить непросмотренных кандидатов (status=candidate), с паузами."""
+    """Просветить кандидатов в пределах общего дневного бюджета резолвов."""
     import random
     dcfg = ctx.app.cfg.discovery
     lo, hi = dcfg.screen_delay_seconds
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
     if in_flood_backoff(ctx):
         return []
-    rows = ctx.db.get_candidates(status="candidate", limit=limit or dcfg.max_candidates)
+    rows = ctx.db.get_candidates(
+        status="candidate", limit=dcfg.max_candidates if limit is None else max(0, limit))
+    day_start = local_day_start_utc(ctx.app.cfg)
     results = []
     for row in rows:
         if not ctx.monitoring_active:
+            break
+        reserved, used = ctx.db.reserve_discovery_screen_resolve(
+            day_start, dcfg.screen_resolve_daily_cap, row["username"])
+        if not reserved:
+            ctx.log.info("[discovery] дневной бюджет скрининга исчерпан: %d/%d резолвов",
+                         used, dcfg.screen_resolve_daily_cap)
             break
         res = await screen_channel(ctx, row["username"])
         if res.get("flood") or res.get("retry"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
@@ -302,9 +310,7 @@ def backfill_tiers(ctx: AppContext) -> int:
     Чистая переоценка по сохранённым метрикам (домен-сигнал — из названия, постов уже нет);
     БЕЗ резолвов/сети. -> сколько строк переоценено."""
     dcfg = ctx.app.cfg.discovery
-    rows = ctx.db.conn.execute(
-        "SELECT username, title, relevant_posts, screened_posts, relevance_rate, subscribers "
-        "FROM discovered_channels WHERE status='screened' AND tier IS NULL").fetchall()
+    rows = ctx.db.discovery_untyped_screened()
     for r in rows:
         dp = channel_value.count_domain_posts([r["title"] or ""], dcfg.value_domain_keywords)
         vs = channel_value.value_score(
@@ -334,9 +340,7 @@ async def add_auto_tier(ctx: AppContext, limit: int = 1) -> int:
             break
         if dcfg.auto_daily_cap:      # дневной лимит авто-добавлений (0 = без лимита)
             start = local_day_start_utc(ctx.app.cfg)
-            added_today = ctx.db.conn.execute(
-                "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
-                "AND action='auto_add' AND ts>=?", (start,)).fetchone()["c"]
+            added_today = ctx.db.discovery_auto_add_count_since(start)
             if added_today >= dcfg.auto_daily_cap:
                 break
         if tried:   # пауза ПЕРЕД каждой подпиской кроме первой — независимо от исхода прошлой
@@ -377,14 +381,9 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
     to_prune: list[str] = []
     for ch in list(ctx.app.cfg.tg_monitor.channels):
         src = "@" + ch.lstrip("@")
-        first = ctx.db.conn.execute(
-            "SELECT MIN(created_at) m FROM tg_vacancies WHERE source_channel=?",
-            (src,)).fetchone()["m"]
+        first, last_rel = ctx.db.tg_channel_activity(src)
         if first is None or first > cutoff:
             continue   # нет данных или наблюдаем меньше порога — рано судить
-        last_rel = ctx.db.conn.execute(
-            "SELECT MAX(created_at) m FROM tg_vacancies WHERE source_channel=? "
-            "AND (relevance='relevant' OR status='digested')", (src,)).fetchone()["m"]
         ref = last_rel or first
         if ref < cutoff:   # последний релевантный (или вообще первый пост) старше порога
             to_prune.append(ch.lstrip("@"))

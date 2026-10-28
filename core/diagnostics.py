@@ -22,6 +22,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton,
 from core.config import append_extra_channel
 from core.context import AppContext
 from core.flood import in_flood_backoff
+from core.timeutils import local_day_start_utc
 from part_tg_monitor.discovery import (DISCOVERY_LOCK, add_auto_tier,
                                        auto_tier_candidates, harvest_similar_from,
                                        review_candidates, screen_candidates)
@@ -171,12 +172,7 @@ def _status_text(ctx: AppContext) -> str:
     state = "▶️ работает" if ctx.monitoring_active else "⏸ остановлен"
     m = ctx.app.cfg.models
     channels = len(ctx.app.cfg.tg_monitor.channels)
-    digested = ctx.db.conn.execute(
-        "SELECT COUNT(*) AS c FROM tg_vacancies WHERE status='digested'"
-    ).fetchone()["c"]
-    total = ctx.db.conn.execute(
-        "SELECT COUNT(*) AS c FROM tg_vacancies"
-    ).fetchone()["c"]
+    total, digested = ctx.db.tg_status_counts()
     llm = f"{m.provider} ({m.relevance})" if ctx.textgen is not None else "выключена"
     cand = ctx.db.count_candidates("candidate")
     added = ctx.db.count_candidates("added")
@@ -220,16 +216,29 @@ async def _new_channels_body(ctx: AppContext) -> None:
     elif queued:
         # ⚠️ Ограничиваем пачкой: раньше скринили ВЕСЬ пул (до max_candidates) за раз —
         # сотня резолвов юзернеймов подряд вызывала FloodWait ~22ч (инциденты 23–24.10).
-        cap = dcfg.manual_screen_cap
-        await ctx.notifier.send(
-            f"В очереди {queued} кандидат(ов), просвечиваю до {min(cap, queued)} за раз "
-            f"(резолв юзернеймов жёстко флуд-лимитится — щадяще)…")
-        screened = await screen_candidates(ctx, limit=cap)
-        if queued > cap:
+        day_start = local_day_start_utc(ctx.app.cfg)
+        used_today = ctx.db.discovery_screen_resolves_since(day_start)
+        remaining_today = max(0, dcfg.screen_resolve_daily_cap - used_today)
+        if remaining_today <= 0:
             await ctx.notifier.send(
-                f"Просветил пачку ({len(screened)}); в очереди осталось "
-                f"~{max(0, queued - len(screened))}. Запусти /new_channels снова позже "
-                f"(или фоновый авто-поиск сам добьёт).")
+                f"Дневной лимит Discovery исчерпан ({used_today}/{dcfg.screen_resolve_daily_cap} "
+                "резолвов кандидатов). Продолжу скрининг завтра.")
+        else:
+            cap = min(dcfg.manual_screen_cap, remaining_today)
+            await ctx.notifier.send(
+                f"В очереди {queued} кандидат(ов), сегодня осталось {remaining_today}/"
+                f"{dcfg.screen_resolve_daily_cap} резолвов; просвечиваю до {min(cap, queued)}…")
+            screened = await screen_candidates(ctx, limit=min(cap, queued))
+            if queued > len(screened):
+                await ctx.notifier.send(
+                    f"Просветил пачку ({len(screened)}); в очереди осталось "
+                    f"~{max(0, queued - len(screened))}. Новые резолвы продолжатся "
+                    "позже с учётом дневного бюджета.")
+            used_after = ctx.db.discovery_screen_resolves_since(day_start)
+            if used_after >= dcfg.screen_resolve_daily_cap:
+                await ctx.notifier.send(
+                    f"Дневной лимит Discovery исчерпан ({used_after}/"
+                    f"{dcfg.screen_resolve_daily_cap}); продолжу скрининг завтра.")
 
     # Discovery v2: без confirm-each. Точно годные (тир 'auto') добавляем сами
     # (по одному + пауза + FloodWait-бэкофф); «на грани» (тир 'review') — в очередь /review.

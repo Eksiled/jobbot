@@ -10,11 +10,15 @@ dry_run=True — открывает вакансию и делает скрин�
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 from part_hh.parser import is_blocked
+
+_log = logging.getLogger("jobbot")
 
 SEL_RESPOND = "[data-qa='vacancy-response-link-top']"
 SEL_LETTER_TOGGLE = ("[data-qa='vacancy-response-letter-toggle'], "
@@ -47,10 +51,13 @@ _POSTED_LETTER_TIMEOUT_MS = 10_000
 _POSTED_LETTER_ACTION = re.compile(
     r"(?:добавить|приложить)\s+(?:сопроводительное(?:\s+письмо)?|письмо)|"
     r"добавить\s+сопровод", re.I)
-_POSTED_LETTER_SUCCESS_MARKERS = (
-    "сопроводительное письмо добавлено",
-    "сопроводительное письмо прикреплено",
-    "письмо добавлено",
+_CHAT_ACTION = re.compile(r"^(?:чат|чат с работодателем|перейти в чат|написать работодателю)$", re.I)
+_CHAT_COMPOSER = (
+    "textarea[data-qa*='message'], textarea[data-qa*='chat'], "
+    "textarea[placeholder*='сообщ' i], textarea[name*='message' i], "
+    "[contenteditable='true'][data-qa*='message'], "
+    "[contenteditable='true'][data-qa*='chat'], "
+    "[contenteditable='true'][role='textbox']"
 )
 
 
@@ -94,27 +101,98 @@ async def _wait_for_response_state(page, timeout_ms: int = _RESPONSE_FORM_TIMEOU
         await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
 
-async def _add_letter_after_sent(page, cover_letter: str) -> bool:
-    """Attach a cover letter to an already-sent HH response from its response page."""
-    async def find_action():
-        # HH varies between a button on the response card and a link/action in chat.
-        # Prefer semantic controls; get_by_text is a fallback for markup changes.
-        for locator in (
-            page.get_by_role("button", name=_POSTED_LETTER_ACTION),
-            page.get_by_role("link", name=_POSTED_LETTER_ACTION),
-            page.locator("[data-qa*='letter'], [data-qa*='cover-letter']")
-                .filter(has_text=re.compile(r"сопроводительное|добавить письмо", re.I)),
-            page.get_by_text(_POSTED_LETTER_ACTION),
-        ):
-            match = await _visible_match(locator)
-            if match:
-                return match
+async def _unique_visible(locator):
+    matches = []
+    for index in range(await locator.count()):
+        item = locator.nth(index)
+        if await item.is_visible():
+            matches.append(item)
+    if len(matches) > 1:
+        raise ValueError("Несколько видимых элементов: выбор адресата/действия неоднозначен")
+    return matches[0] if matches else None
+
+
+def _same_origin(expected_url: str, actual_url: str) -> bool:
+    try:
+        expected, actual = urlsplit(expected_url), urlsplit(actual_url)
+        return (expected.scheme == actual.scheme == "https"
+                and bool(expected.hostname) and expected.hostname == actual.hostname
+                and (expected.port or 443) == (actual.port or 443)
+                and not expected.username and not expected.password
+                and not actual.username and not actual.password)
+    except ValueError:
+        return False
+
+
+async def _send_posted_letter(page, letter, cover_letter: str, *, in_chat: bool,
+                              expected_url: str | None = None) -> bool | None:
+    """False before submit; None if delivery is ambiguous; True with visible proof."""
+    try:
+        expected_url = expected_url or page.url
+        if not _same_origin(expected_url, page.url):
+            _log.warning("[part_hh] письмо: переход за пределы исходного HTTPS origin")
+            return False
+        await letter.fill(cover_letter)
+        scope = letter.locator("xpath=ancestor::form[1]")
+        if not await scope.count():
+            scope = letter.locator("xpath=ancestor::*[@role='dialog' or @aria-modal='true'][1]")
+        if not await scope.count():
+            _log.warning("[part_hh] письмо: нет локального контейнера кнопки отправки")
+            return False
+        submit = await _unique_visible(scope.get_by_role(
+            "button", name=re.compile(r"^(добавить|отправить(?:\s+сообщение)?|сохранить)$", re.I)))
+        if not submit:
+            submit = await _unique_visible(scope.locator(
+                "button[type='submit'], input[type='submit'], button[data-qa*='send']"))
+        if not submit or not await submit.is_enabled():
+            _log.warning("[part_hh] письмо: нет единственной доступной кнопки отправки в форме")
+            return False
+        if not _same_origin(expected_url, page.url):
+            _log.warning("[part_hh] письмо: origin изменился перед отправкой")
+            return False
+    except Exception:
+        _log.warning("[part_hh] письмо: подготовка формы не удалась", exc_info=True)
+        return False
+    try:
+        await submit.click()
+        deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
+        while True:
+            body = _normalized_body(await page.locator("body").inner_text())
+            if _normalized_body(cover_letter) in body:
+                if not await letter.is_visible():
+                    return True
+                if in_chat:
+                    if await letter.get_attribute("contenteditable") == "true":
+                        remaining_text = await letter.inner_text()
+                    else:
+                        remaining_text = await letter.input_value()
+                    if not remaining_text.strip():
+                        return True
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                _log.warning("[part_hh] письмо: HH не подтвердил доставку после submit")
+                return None
+            await page.wait_for_timeout(min(500, int(remaining * 1000)))
+    except Exception:
+        _log.warning("[part_hh] письмо: результат после submit неизвестен", exc_info=True)
         return None
 
-    async def wait_action(timeout_ms: int):
+
+async def _add_letter_after_sent(page, cover_letter: str, *,
+                                 expected_url: str | None = None) -> bool | None:
+    """Send the cover letter after instant apply, preferably in the employer chat."""
+    expected_url = expected_url or page.url
+    if not _same_origin(expected_url, page.url):
+        _log.warning("[part_hh] письмо: страница ответа вне исходного HTTPS origin")
+        return False
+    async def find_letter_action():
+        return await _unique_visible(page.get_by_role("button", name=_POSTED_LETTER_ACTION)
+            .or_(page.get_by_role("link", name=_POSTED_LETTER_ACTION)))
+
+    async def wait_letter_action(timeout_ms: int):
         deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
         while True:
-            match = await find_action()
+            match = await find_letter_action()
             if match:
                 return match
             remaining = deadline - asyncio.get_running_loop().time()
@@ -122,65 +200,74 @@ async def _add_letter_after_sent(page, cover_letter: str) -> bool:
                 return None
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
-    trigger = await wait_action(_POSTED_LETTER_TIMEOUT_MS)
-    if not trigger:
-        # HH also exposes the action inside the employer chat on some response pages.
-        chat = await _visible_match(page.get_by_role(
-            "link", name=re.compile(r"перейти в чат", re.I)))
-        if not chat:
-            chat = await _visible_match(page.get_by_text(re.compile(r"перейти в чат", re.I)))
-        if chat:
-            try:
-                await chat.click()
-            except Exception:
+    async def find_chat_action():
+        return await _unique_visible(page.get_by_role("button", name=_CHAT_ACTION)
+            .or_(page.get_by_role("link", name=_CHAT_ACTION)))
+
+    async def add_via_action(timeout_ms: int, *, in_chat: bool) -> bool | None:
+        action = await wait_letter_action(timeout_ms)
+        if not action:
+            return False
+        try:
+            await action.click()
+        except Exception:
+            _log.warning("[part_hh] письмо: не удалось открыть форму добавления", exc_info=True)
+            return False
+
+        deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
+        while True:
+            # Prefer a dedicated letter editor even when chat and letter dialogs coexist.
+            letter = await _unique_visible(page.locator(
+                "[data-qa='vacancy-response-popup-form-letter-input'], "
+                "textarea[data-qa*='letter'], textarea[placeholder*='сопровод' i], "
+                "[contenteditable='true'][data-qa*='letter']"))
+            if not letter:
+                letter = await _unique_visible(page.get_by_role("dialog").locator(SEL_LETTER_INPUT))
+            if letter:
+                return await _send_posted_letter(page, letter, cover_letter,
+                                               in_chat=in_chat, expected_url=expected_url)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
                 return False
-            trigger = await wait_action(_POSTED_LETTER_TIMEOUT_MS)
-    if not trigger:
-        return False
+            await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
-    try:
-        await trigger.click()
-    except Exception:
-        return False
-
+    # HH may expose the action on the response card; opening chat first also handles
+    # accounts where the post-view attachment form is rejected by HH.
     deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
-    letter = None
-    while letter is None:
-        letter = await _visible_match(page.locator(f"{SEL_LETTER_INPUT}, textarea:visible"))
-        if letter:
-            break
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
+    chat = await find_chat_action()
+    while chat is None and asyncio.get_running_loop().time() < deadline:
+        await page.wait_for_timeout(250)
+        chat = await find_chat_action()
+    if chat:
+        try:
+            await chat.click()
+        except Exception:
+            _log.warning("[part_hh] письмо: не удалось открыть чат", exc_info=True)
             return False
-        await page.wait_for_timeout(min(500, int(remaining * 1000)))
-
-    try:
-        await letter.fill(cover_letter)
-        dialog = page.get_by_role("dialog").last
-        buttons = dialog.get_by_role("button", name=re.compile(r"^(добавить|отправить|сохранить)$", re.I))
-        submit = await _visible_match(buttons)
-        if not submit:
-            submit = await _visible_match(
-                page.get_by_role("button", name=re.compile(r"^(добавить|отправить|сохранить)$", re.I)))
-        if not submit:
+        if not _same_origin(expected_url, page.url):
+            _log.warning("[part_hh] письмо: чат открылся вне исходного HTTPS origin")
             return False
-        await submit.click()
-    except Exception:
-        return False
 
-    # Verify that the form closed and HH retained the text before claiming attachment.
-    deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
-    while True:
-        body = await page.locator("body").inner_text()
-        normalized = _normalized_body(body)
-        letter_visible = _normalized_body(cover_letter) in normalized
-        success_notice = any(marker in normalized for marker in _POSTED_LETTER_SUCCESS_MARKERS)
-        if not await letter.is_visible() and (letter_visible or success_notice):
+        # Prefer HH's dedicated attachment action inside the employer conversation.
+        attached = await add_via_action(_POSTED_LETTER_TIMEOUT_MS, in_chat=True)
+        if attached is True:
             return True
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            return False
-        await page.wait_for_timeout(min(500, int(remaining * 1000)))
+        if attached is None:
+            return None  # submit result is ambiguous; avoid a duplicate chat message
+
+        deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
+        while True:
+            composer = await _unique_visible(page.locator(_CHAT_COMPOSER))
+            if composer:
+                return await _send_posted_letter(page, composer, cover_letter,
+                                               in_chat=True, expected_url=expected_url)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            await page.wait_for_timeout(min(500, int(remaining * 1000)))
+
+    # Fallback for HH layouts without a chat action: use the response-card attachment.
+    return await add_via_action(_POSTED_LETTER_TIMEOUT_MS, in_chat=False)
 
 
 def has_questionnaire(url: str | None, body_lower: str) -> bool:
@@ -205,6 +292,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                            on_status=None) -> dict:
     """Откликнуться. -> {status, detail, screenshot}.
     status: sent / already / blocked / failed / dry_run / questionnaire / unknown."""
+    if not dry_run and not cover_letter.strip():
+        return {"status": "failed", "detail": "пустое сопроводительное; отклик не отправлен",
+                "screenshot": ""}
     await page.goto(vacancy_url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(2000)
 
@@ -236,9 +326,16 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "questionnaire", "detail": "анкета работодателя — ответь вручную",
                 "screenshot": await _shot(page, screenshots_dir, "questionnaire")}
     if state == "sent":
-        attached = await _add_letter_after_sent(page, cover_letter) if cover_letter else False
-        return {"status": "sent", "detail": "отклик отправлен сразу",
-                "letter_attached": attached,
+        try:
+            delivery = await _add_letter_after_sent(
+                page, cover_letter, expected_url=vacancy_url) if cover_letter else False
+        except Exception:
+            # The application is already confirmed; a chat/DOM error cannot undo it.
+            _log.warning("[part_hh] отклик отправлен, но досылка письма прервана", exc_info=True)
+            delivery = None
+        return {"status": "sent", "detail": f"отклик отправлен сразу; письмо: {delivery}",
+                "letter_attached": delivery is True,
+                "letter_delivery_uncertain": delivery is None,
                 "screenshot": await _shot(page, screenshots_dir, "sent_response")}
     if state is None:
         return {

@@ -20,3 +20,14 @@
 ## Limits
 
 This is a source and dependency review, not a penetration test of HH, Telegram, Windows, or the logged-in browser profile. Runtime Playwright behavior still needs confirmation on the user's HH account.
+
+## Follow-up: HH chat cover letter
+
+Reviewed the pending apply/runner changes after code review. Fixed two boundaries:
+
+- P1: selecting the first of several visible chats/editors could address the wrong conversation. The combined button/link lookup and editor lookup now require a single visible match. Ambiguity stops delivery before a click or fill; it does not pick a fallback recipient.
+- P2: navigation to another site could expose approved cover text. The expected HTTPS origin comes from the vacancy URL; it is checked on the response page, after opening chat, before filling and before submitting. External hosts, non-HTTPS pages and credential-bearing URLs fail closed.
+
+Owner-only callback authorization and confirmation of the actual outgoing draft remain enforced. A submit exception/timeout does not trigger a second message. The confirmed application remains `sent` if attachment delivery is uncertain.
+
+Validation: full pytest, 130 passed (including ambiguous controls and hostile origin navigation); `git diff --check` passed. No dependency changes since the successful dependency audit above. The checked session/token/database/browser-profile paths remain ignored and untracked. No actual employer messages were sent during this review. A live HH UI check is still needed; a legitimate redirect to a different origin will be stopped for manual review.

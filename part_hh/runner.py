@@ -301,9 +301,14 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso(),
                                      applied_by="bot")
                     applied += 1
-                    if res.get("letter_attached") is False:
+                    if res.get("letter_delivery_uncertain"):
+                        await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
+                                      f"сопроводительного не подтверждён. Сначала проверь чат "
+                                      f"с работодателем, не отправляй письмо повторно, если оно "
+                                      f"уже появилось:\n{v['url']}")
+                    elif res.get("letter_attached") is False:
                         await nf.send(f"✅ Отклик отправлен: {v['title']}, но HH не подтвердил "
-                                      f"добавление сопроводительного. Проверь отклик и приложи "
+                                      f"добавление сопроводительного. Открой чат и добавь "
                                       f"письмо вручную:\n{v['url']}")
                     else:
                         await nf.send(f"✅ Откликнулся: {v['title']}")
@@ -410,9 +415,14 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             if st == "sent":
                 ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
                                  applied_by="bot")
-                if res.get("letter_attached") is False:
+                if res.get("letter_delivery_uncertain"):
+                    await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
+                                  f"сопроводительного не подтверждён. Сначала проверь чат "
+                                  f"с работодателем, не отправляй письмо повторно, если оно "
+                                  f"уже появилось:\n{url}")
+                elif res.get("letter_attached") is False:
                     await nf.send(f"✅ Отклик отправлен: {title}, но HH не подтвердил "
-                                  f"добавление сопроводительного. Проверь отклик и приложи "
+                                  f"добавление сопроводительного. Открой чат и добавь "
                                   f"письмо вручную:\n{url}")
                 else:
                     await nf.send(f"✅ Откликнулся: {title}")

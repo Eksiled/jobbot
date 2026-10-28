@@ -21,7 +21,7 @@ py -m venv .venv
 .\.venv\Scripts\Activate.ps1        # PowerShell. Bash: source .venv/bin/activate
 
 # 2. Зависимости
-pip install -r requirements.txt
+pip install -r requirements.lock
 
 # 3. Браузеры для Playwright (нужны для Части 2 и 4)
 python -m playwright install chromium

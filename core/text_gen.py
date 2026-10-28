@@ -14,8 +14,6 @@ from typing import Any
 import json
 import re
 
-import anthropic
-
 from core.config import Profile
 
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
@@ -216,6 +214,8 @@ class TextGen:
         if provider == "anthropic":
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
+            import anthropic
+            self._anthropic = anthropic
             self.client = anthropic.Anthropic(api_key=api_key)
         elif provider == "ollama":
             import ollama
@@ -288,10 +288,10 @@ class TextGen:
             kwargs["output_config"] = {"effort": effort}
         try:
             msg = self.client.messages.create(**kwargs)
-        except anthropic.APIStatusError as e:
+        except self._anthropic.APIStatusError as e:
             code = getattr(e, "status_code", "?")
             raise RuntimeError(f"Claude API ошибка {code}: {e}") from e
-        except anthropic.APIConnectionError as e:
+        except self._anthropic.APIConnectionError as e:
             raise RuntimeError(f"Claude API недоступен: {e}") from e
         return self._extract_text(msg)
 

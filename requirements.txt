@@ -1,4 +1,5 @@
-# Jobbot — зависимости (Python 3.11+)
+# Jobbot — direct dependency ranges (Python 3.11+).
+# Повторяемая установка: pip install -r requirements.lock (Python 3.12).
 # Фикс floor-версий; верхние границы только там, где важна стабильность API.
 
 anthropic>=0.40            # Claude API (генерация текста, фильтр релевантности)

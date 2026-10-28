@@ -1,5 +1,6 @@
 # секреты и данные
 .env
+data/hh_token.json
 data/*.sqlite
 data/*.sqlite-*
 *.session

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -40,3 +40,6 @@ class AppContext:
     hh_stop_requested: bool = False
     # До этого момента (time.monotonic) авто-подписки на паузе — бэкофф по FloodWait Telegram
     tg_flood_until: float = 0.0
+    # Long-running loops are named, tracked and restarted after uncaught failures.
+    background_tasks: dict[str, Any] = field(default_factory=dict)
+    background_status: dict[str, dict[str, Any]] = field(default_factory=dict)

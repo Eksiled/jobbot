@@ -85,8 +85,9 @@ async def setup(ctx: AppContext) -> None:
                                F.from_user.id == owner)
 
     # Фоновые циклы: скрининг + HH-няня (оба крутятся всегда, работают по тумблеру).
-    asyncio.create_task(_screen_loop(ctx))
-    asyncio.create_task(nanny_loop(ctx))
+    from core.background import start_background_loop
+    start_background_loop(ctx, "hh_screen", lambda: _screen_loop(ctx))
+    start_background_loop(ctx, "hh_nanny", lambda: nanny_loop(ctx))
 
     ctx.log.info("[part_hh] команды /hh_test /hh /screen /nanny + скрининг + няня зарегистрированы")
 

@@ -256,8 +256,9 @@ async def setup(ctx: AppContext) -> None:
     asyncio.create_task(resume_backfill())
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
+    from core.background import start_background_loop
     from part_tg_monitor.discovery import discovery_loop
-    asyncio.create_task(discovery_loop(ctx))
+    start_background_loop(ctx, "discovery", lambda: discovery_loop(ctx))
 
 
 # --------------------------- обработка сообщений ---------------------------

@@ -143,6 +143,8 @@ async def main() -> None:
         await notifier.start_polling()  # блокирует до останова
     finally:
         scheduler.shutdown(wait=False)
+        from core.background import stop_background_loops
+        await stop_background_loops(ctx)
         if ctx.tg_client is not None:
             try:
                 await ctx.tg_client.disconnect()

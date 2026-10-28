@@ -181,6 +181,10 @@ def _status_text(ctx: AppContext) -> str:
     cand = ctx.db.count_candidates("candidate")
     added = ctx.db.count_candidates("added")
     review = ctx.db.count_candidates_by_tier("review")
+    bg = ctx.background_status
+    bg_line = ("Фоновые задачи: " + ", ".join(
+        f"{name}={item['state']}" for name, item in sorted(bg.items()))
+        if bg else "Фоновые задачи: состояние не зарегистрировано")
     return (
         f"Мониторинг: {state}\n"
         f"Каналов: {channels}\n"
@@ -188,6 +192,7 @@ def _status_text(ctx: AppContext) -> str:
         f"Вакансий обработано: {total}, переслано в дайджест: {digested}\n"
         f"Каналы-кандидаты: {cand} в очереди на скрининг, добавлено ботом: {added}, "
         f"на ревью: {review}\n"
+        f"{bg_line}\n"
         f"(/new_channels — просветить; /review — пограничные на добавление)"
     )
 

@@ -62,3 +62,138 @@ def test_screen_skipped_during_active_backoff():
     ctx = _ctx(pool_n=50, flood_until=time.monotonic() + 1000)
     res = asyncio.run(screen_candidates(ctx, limit=10))
     assert res == []
+
+
+def test_similar_halts_and_sets_backoff_on_flood(monkeypatch):
+    class FloodWaitError(Exception):
+        seconds = 120
+
+    class Client:
+        calls = 0
+
+        async def get_entity(self, channel):
+            self.calls += 1
+            raise FloodWaitError()
+
+    async def no_sleep(_):
+        return None
+    monkeypatch.setattr(discovery.asyncio, "sleep", no_sleep)
+    client = Client()
+    ctx = SimpleNamespace(
+        tg_client=client,
+        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(
+            channels=["@one", "@two", "@three"]))),
+        monitoring_active=True,
+        tg_flood_until=0.0,
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+
+    result = asyncio.run(discovery.harvest_similar(ctx))
+
+    assert result == {"checked": 0, "added": 0}
+    assert client.calls == 1
+    assert ctx.tg_flood_until > time.monotonic()
+
+
+def test_llm_error_leaves_candidate_for_retry(monkeypatch):
+    class FakeChannel:
+        broadcast = True
+        title = "Test"
+        participants_count = 1000
+
+    class Client:
+        async def get_entity(self, _):
+            return FakeChannel()
+
+        async def get_messages(self, *_args, **_kwargs):
+            return [SimpleNamespace(message="HR remote recruiter"),
+                    SimpleNamespace(message="Recruiter remote")]
+
+    class BrokenLLM:
+        calls = 0
+
+        def relevance(self, *_args):
+            self.calls += 1
+            raise TimeoutError("LLM unavailable")
+
+    saved = {}
+    monkeypatch.setattr(discovery, "Channel", FakeChannel)
+    monkeypatch.setattr(discovery, "keyword_match", lambda *_: ("pass", ["hr"], []))
+    monkeypatch.setattr(discovery, "work_format", lambda _: "remote")
+    monkeypatch.setattr(discovery, "has_relocation", lambda _: False)
+    monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
+    monkeypatch.setattr(discovery.channel_value, "value_score",
+                        lambda **kw: float(kw["relevant_posts"]))
+    monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "skip")
+    dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[])
+    filt = SimpleNamespace(keywords=[], stop_words=[], require_remote=True)
+    db = SimpleNamespace(update_candidate=lambda _u, **kw: saved.update(kw))
+    llm = BrokenLLM()
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg), profile={}),
+        tg_client=Client(), textgen=llm, db=db,
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert saved == {}
+    assert llm.calls == 1
+
+
+def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
+    class FloodWaitError(Exception):
+        seconds = 300
+
+    class FakeChannel:
+        broadcast = True
+        title = "Test"
+        participants_count = 1000
+
+    class Client:
+        async def get_entity(self, _):
+            return FakeChannel()
+
+        async def get_messages(self, *_args, **_kwargs):
+            raise FloodWaitError()
+
+    updates = []
+    monkeypatch.setattr(discovery, "Channel", FakeChannel)
+    dcfg = SimpleNamespace(screen_posts=10)
+    filt = SimpleNamespace()
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
+        tg_client=Client(), tg_flood_until=0.0,
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+
+    assert result == {"username": "test_channel", "status": "candidate", "flood": True}
+    assert updates == []
+    assert ctx.tg_flood_until > time.monotonic()
+
+
+def test_transient_resolve_error_keeps_candidate(monkeypatch):
+    class Client:
+        async def get_entity(self, _):
+            raise TimeoutError("temporary network issue")
+
+    updates = []
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace()),
+            discovery=SimpleNamespace(screen_posts=10))),
+        tg_client=Client(),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert updates == []

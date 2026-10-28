@@ -33,6 +33,10 @@ _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
 _SKIP = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks",
          "iv", "c", "bg", "setlanguage", "addlist", "list", "boost", "m"}
+_PERMANENT_CHANNEL_ERRORS = {
+    "UsernameInvalidError", "UsernameNotOccupiedError", "ChannelPrivateError",
+    "ChannelInvalidError",
+}
 
 
 def harvest_usernames(msg) -> set[str]:
@@ -88,6 +92,10 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             set_flood_backoff(ctx, secs)
             ctx.log.warning("[discovery] скрининг на паузе: FloodWait %ss (резолв юзернеймов)", secs)
             return {"username": username, "status": "candidate", "flood": True}
+        if type(e).__name__ not in _PERMANENT_CHANNEL_ERRORS:
+            ctx.log.warning("[discovery] %s resolve deferred after %s", username,
+                            type(e).__name__)
+            return {"username": username, "status": "candidate", "retry": True}
         ctx.log.warning("[discovery] %s -> invalid: сбой резолва get_entity (%s): %s",
                         username, type(e).__name__, str(e)[:120])
         ctx.db.update_candidate(username, status="invalid")
@@ -105,12 +113,27 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             from telethon.tl.functions.channels import GetFullChannelRequest
             full = await client(GetFullChannelRequest(ent))
             subs = full.full_chat.participants_count
-        except Exception:
+        except Exception as e:
+            secs = flood_seconds(e)
+            if secs is not None:
+                set_flood_backoff(ctx, secs)
+                ctx.log.warning("[discovery] %s subscriber lookup paused: FloodWait %ss",
+                                username, secs)
+                return {"username": username, "status": "candidate", "flood": True}
             subs = None
 
     try:
         msgs = await client.get_messages(ent, limit=dcfg.screen_posts)
     except Exception as e:
+        secs = flood_seconds(e)
+        if secs is not None:
+            set_flood_backoff(ctx, secs)
+            ctx.log.warning("[discovery] %s post scan paused: FloodWait %ss", username, secs)
+            return {"username": username, "status": "candidate", "flood": True}
+        if type(e).__name__ not in _PERMANENT_CHANNEL_ERRORS:
+            ctx.log.warning("[discovery] %s post scan deferred after %s", username,
+                            type(e).__name__)
+            return {"username": username, "status": "candidate", "retry": True}
         ctx.log.warning("[discovery] %s -> invalid: сбой get_messages (%s): %s",
                         username, type(e).__name__, str(e)[:120])
         ctx.db.update_candidate(username, title=title, subscribers=subs,
@@ -119,6 +142,7 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
 
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
+    relevance_failed = False
     for text in posts:
         decision, matched, _ = keyword_match(text, f.keywords, f.stop_words)
         if decision != "pass" or not matched:
@@ -130,10 +154,17 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
                 rel, _ = await asyncio.to_thread(ctx.textgen.relevance, text, ctx.app.profile)
                 if rel:
                     relevant += 1
-            except Exception:
-                relevant += 1   # LLM недоступен — засчитываем прошедшего по ключам
+            except Exception as e:
+                # Ошибка модели не является вердиктом: оставляем канал кандидатом для повтора.
+                relevance_failed = True
+                ctx.log.warning("[discovery] LLM relevance failed for %s: %s", username,
+                                type(e).__name__)
+                break
         else:
             relevant += 1
+
+    if relevance_failed:
+        return {"username": username, "status": "candidate", "retry": True}
 
     screened = len(posts)
     rate = (relevant / screened) if screened else 0.0
@@ -194,7 +225,12 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
             ent = await client.get_entity(ch)
             res = await client(GetChannelRecommendationsRequest(channel=ent))
         except Exception as e:
-            ctx.log.debug("[discovery] similar %s: %s", ch, e)
+            secs = flood_seconds(e)
+            if secs is not None:
+                set_flood_backoff(ctx, secs)
+                ctx.log.warning("[discovery] similar halted at %s: FloodWait %ss", ch, secs)
+                break
+            ctx.log.warning("[discovery] similar failed for %s: %s", ch, type(e).__name__)
             await asyncio.sleep(random.uniform(1.0, 2.5))
             continue
         checked += 1
@@ -244,7 +280,7 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
         if not ctx.monitoring_active:
             break
         res = await screen_channel(ctx, row["username"])
-        if res.get("flood"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
+        if res.get("flood") or res.get("retry"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
             break
         results.append(res)
         await asyncio.sleep(random.uniform(lo, hi))   # не долбим Telethon

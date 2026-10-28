@@ -17,6 +17,8 @@ import hashlib
 import re
 import sqlite3
 from datetime import datetime, timezone
+from functools import wraps
+from threading import RLock
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -127,7 +129,8 @@ SCHEMA: list[str] = [
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
-                 "sent_at", "outcome", "outcome_at", "applied_by", "published_at"}
+                 "sent_at", "outcome", "outcome_at", "applied_by", "published_at",
+                 "last_attempt_run", "last_recommended_run", "recommendation_data"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
@@ -141,7 +144,9 @@ _MIGRATIONS = {
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
-                        "published_at": "TEXT"},  # дата публикации вакансии (ранжирование свежесть×мэтч)
+                        "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
+                        "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
+                        "recommendation_data": "TEXT"},
     "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
@@ -176,8 +181,18 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(t.encode("utf-8")).hexdigest()
 
 
+def _db_locked(method):
+    """Serialize access to the shared SQLite connection across worker threads."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class DB:
     def __init__(self, path: str | Path):
+        self._lock = RLock()
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
@@ -186,12 +201,14 @@ class DB:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.init()
 
+    @_db_locked
     def init(self) -> None:
         for stmt in SCHEMA:
             self.conn.execute(stmt)
         self._migrate()
         self.conn.commit()
 
+    @_db_locked
     def _migrate(self) -> None:
         """Идемпотентно доустанавливает недостающие колонки (SQLite не умеет
         ADD COLUMN IF NOT EXISTS)."""
@@ -230,10 +247,12 @@ class DB:
             "UPDATE discovered_channels SET tier='skip', value_score=0 "
             "WHERE tier='review' AND COALESCE(relevant_posts, 0) < 1")
 
+    @_db_locked
     def close(self) -> None:
         self.conn.close()
 
     # ---------------- журнал ----------------
+    @_db_locked
     def log(self, module: str, action: str, target: str | None = None,
             result: str | None = None, detail: str | None = None) -> None:
         self.conn.execute(
@@ -244,10 +263,12 @@ class DB:
         self.conn.commit()
 
     # ---------------- durable key-value (мелкое состояние между рестартами) ----------------
+    @_db_locked
     def get_meta(self, key: str) -> str | None:
         row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
         return row["value"] if row else None
 
+    @_db_locked
     def set_meta(self, key: str, value: str) -> None:
         self.conn.execute(
             "INSERT INTO kv(key, value, updated_at) VALUES (?,?,?) "
@@ -258,12 +279,14 @@ class DB:
         self.conn.commit()
 
     # ---------------- кэш LLM ----------------
+    @_db_locked
     def cache_get(self, key: str) -> str | None:
         row = self.conn.execute(
             "SELECT response FROM llm_cache WHERE key=?", (key,)
         ).fetchone()
         return row["response"] if row else None
 
+    @_db_locked
     def cache_set(self, key: str, kind: str, response: str) -> None:
         self.conn.execute(
             "INSERT OR REPLACE INTO llm_cache(key, kind, response, created_at) "
@@ -273,6 +296,7 @@ class DB:
         self.conn.commit()
 
     # ---------------- Часть 1/3: tg_vacancies ----------------
+    @_db_locked
     def tg_seen(self, source_channel: str, message_id: int) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM tg_vacancies WHERE source_channel=? AND message_id=?",
@@ -280,6 +304,7 @@ class DB:
         ).fetchone()
         return row is not None
 
+    @_db_locked
     def add_tg_vacancy(self, source_channel: str, message_id: int, text: str,
                        matched_keywords: str = "", relevance: str = "maybe",
                        recruiter_contact: str | None = None,
@@ -303,6 +328,7 @@ class DB:
         ).fetchone()
         return row["id"]
 
+    @_db_locked
     def tg_content_digested(self, content_hash_val: str) -> bool:
         """Был ли уже переслан в дайджест пост с таким же содержимым (из любого
         канала)? Для дедупа кросс-канальных репостов. Пустой хэш -> False."""
@@ -314,9 +340,11 @@ class DB:
         ).fetchone()
         return row is not None
 
+    @_db_locked
     def update_tg_vacancy(self, vac_id: int, **fields: Any) -> None:
         self._update("tg_vacancies", _TG_UPDATABLE, vac_id, fields)
 
+    @_db_locked
     def tg_pending_outreach(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies "
@@ -325,6 +353,7 @@ class DB:
             "ORDER BY created_at"
         ).fetchall()
 
+    @_db_locked
     def tg_without_contact(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies "
@@ -332,18 +361,60 @@ class DB:
             "ORDER BY created_at DESC"
         ).fetchall()
 
+    @_db_locked
+    def tg_status_counts(self) -> tuple[int, int]:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN status='digested' THEN 1 ELSE 0 END) AS digested "
+            "FROM tg_vacancies"
+        ).fetchone()
+        return row["total"], row["digested"] or 0
+
     # ---------------- Часть 2: hh_applications ----------------
+    @_db_locked
     def hh_get(self, vacancy_id: str):
         return self.conn.execute(
             "SELECT * FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)
         ).fetchone()
 
+    @_db_locked
     def hh_seen(self, vacancy_id: str) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)
         ).fetchone()
         return row is not None
 
+    @_db_locked
+    def hh_recovery_candidates(self, run_id: str) -> list[sqlite3.Row]:
+        """Get pre-send HH work that was interrupted or left awaiting a user decision.
+
+        A found row is retried once per process run. Matched/drafted rows are surfaced
+        once per run. Sent and ambiguous in-flight sends are deliberately excluded.
+        """
+        return self.conn.execute(
+            "SELECT * FROM hh_applications WHERE "
+            "(status IN ('found','failed') AND COALESCE(last_attempt_run, '')<>?) OR "
+            "(status IN ('matched','drafted') AND COALESCE(last_recommended_run, '')<>?) "
+            "ORDER BY created_at ASC", (run_id, run_id)
+        ).fetchall()
+
+    @_db_locked
+    def recover_interrupted_outbound(self) -> dict[str, int]:
+        """Move ambiguous sends to manual reconciliation; never blindly resend them."""
+        hh = self.conn.execute(
+            "UPDATE hh_applications SET status='needs_manual', skip_reason=? "
+            "WHERE status='submitting'",
+            ("Процесс остановился во время отклика; проверь HH перед повтором",),
+        ).rowcount
+        tg = self.conn.execute(
+            "UPDATE tg_vacancies SET outreach_status='needs_manual' "
+            "WHERE outreach_status='sending'"
+        ).rowcount
+        if hh or tg:
+            self.conn.commit()
+        return {"hh": hh, "tg": tg}
+
+    @_db_locked
     def add_hh(self, vacancy_id: str, title: str = "", company: str = "",
                url: str = "", status: str = "found") -> int:
         cur = self.conn.execute(
@@ -360,10 +431,50 @@ class DB:
         ).fetchone()
         return row["id"]
 
+    @_db_locked
     def update_hh(self, vacancy_id: str, **fields: Any) -> None:
         self._update("hh_applications", _HH_UPDATABLE, vacancy_id, fields,
                      key_col="vacancy_id")
 
+    @_db_locked
+    def hh_set_apply_status(self, vacancy_id: str, status: str) -> bool:
+        """Perform a legal conditional HH apply transition; return whether it won the race."""
+        if status == "submitting":
+            allowed = ("matched", "drafted")
+        elif status == "drafted":
+            allowed = ("submitting",)
+        else:
+            raise ValueError(f"Unsupported HH apply transition: {status}")
+        marks = ",".join("?" for _ in allowed)
+        cur = self.conn.execute(
+            f"UPDATE hh_applications SET status=? WHERE vacancy_id=? AND status IN ({marks})",
+            (status, vacancy_id, *allowed),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET cover_letter=?, status='drafted' "
+            "WHERE vacancy_id=? AND status IN ('matched','drafted')",
+            (cover_letter, vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_decline_if_pre_send(self, vacancy_id: str) -> bool:
+        """Decline only if no external submission has started or completed."""
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='declined', skip_reason=? "
+            "WHERE vacancy_id=? AND status IN ('found','failed','matched','drafted')",
+            ("не интересно (владелец)", vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
     def _hh_sent_count_since(self, since_iso: str, origin_pred: str) -> int:
         """Счётчик HH-откликов status='sent' с момента, с фикс-предикатом по origin
         (литерал из кода, без пользовательского ввода — как extra в funnel)."""
@@ -373,17 +484,20 @@ class DB:
         ).fetchone()
         return row["c"]
 
+    @_db_locked
     def hh_sent_since(self, since_iso: str) -> int:
         """Отклики БОТА с момента (для дневной квоты). Ручные (applied_by='manual') НЕ в квоте.
         Fail-safe: неизвестное origin (NULL) считаем за бота — анти-бан-лимит не должен
         обходиться молча (класс B: ambiguous → в сторону безопасности, не fail-open)."""
         return self._hh_sent_count_since(since_iso, "(applied_by='bot' OR applied_by IS NULL)")
 
+    @_db_locked
     def hh_manual_since(self, since_iso: str) -> int:
         """Ручные отклики пользователя на HH с момента (учитываются отдельно, не в квоту)."""
         return self._hh_sent_count_since(since_iso, "applied_by='manual'")
 
     # ---------------- Часть 4: linkedin_actions ----------------
+    @_db_locked
     def li_seen(self, kind: str, target_id: str) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM linkedin_actions WHERE kind=? AND target_id=?",
@@ -391,6 +505,7 @@ class DB:
         ).fetchone()
         return row is not None
 
+    @_db_locked
     def add_li(self, kind: str, target_id: str, text: str = "",
                status: str = "drafted") -> int:
         cur = self.conn.execute(
@@ -401,6 +516,7 @@ class DB:
         self.conn.commit()
         return cur.lastrowid or 0
 
+    @_db_locked
     def li_sent_since(self, kind: str, since_iso: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM linkedin_actions "
@@ -409,12 +525,70 @@ class DB:
         return row["c"]
 
     # ---------------- Discovery: discovered_channels ----------------
+    @_db_locked
     def candidate_exists(self, username: str) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM discovered_channels WHERE username=?", (username.lower(),)
         ).fetchone()
         return row is not None
 
+    @_db_locked
+    def discovery_screen_resolves_since(self, since_iso: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+            "AND action='screen_resolve' AND ts>=?", (since_iso,)
+        ).fetchone()
+        return row["c"]
+
+    @_db_locked
+    def reserve_discovery_screen_resolve(self, since_iso: str, daily_cap: int,
+                                         username: str) -> tuple[bool, int]:
+        """Atomically reserve one persistent candidate-screen resolve from today's budget."""
+        used = self.discovery_screen_resolves_since(since_iso)
+        if used >= daily_cap:
+            return False, used
+        self.conn.execute(
+            "INSERT INTO action_log(ts, module, action, target, result, detail) "
+            "VALUES (?,?,?,?,?,?)",
+            (utcnow_iso(), "discovery", "screen_resolve", username, "started", "daily budget"),
+        )
+        self.conn.commit()
+        return True, used + 1
+
+    @_db_locked
+    def discovery_auto_add_count_since(self, since_iso: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+            "AND action='auto_add' AND ts>=?", (since_iso,)
+        ).fetchone()
+        return row["c"]
+
+    @_db_locked
+    def tg_channel_activity(self, source_channel: str) -> tuple[str | None, str | None]:
+        row = self.conn.execute(
+            "SELECT MIN(created_at) AS first_seen, "
+            "MAX(CASE WHEN relevance='relevant' OR status='digested' "
+            "THEN created_at END) AS last_relevant "
+            "FROM tg_vacancies WHERE source_channel=?", (source_channel,)
+        ).fetchone()
+        return row["first_seen"], row["last_relevant"]
+
+    @_db_locked
+    def action_log_milestones(self, limit: int = 6) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT ts, detail FROM action_log WHERE module='core' "
+            "AND action IN ('version','iter') ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+
+    @_db_locked
+    def last_version_milestone(self) -> str | None:
+        row = self.conn.execute(
+            "SELECT detail FROM action_log WHERE module='core' AND action='version' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row["detail"] if row else None
+
+    @_db_locked
     def add_candidate(self, username: str, source: str, title: str | None = None,
                       subscribers: int | None = None, seen_in: str | None = None) -> bool:
         """Добавить кандидата. Возвращает True, если это новый (не дубль)."""
@@ -427,10 +601,12 @@ class DB:
         self.conn.commit()
         return cur.rowcount > 0
 
+    @_db_locked
     def update_candidate(self, username: str, **fields: Any) -> None:
         self._update("discovered_channels", _DC_UPDATABLE, username.lower(), fields,
                      key_col="username")
 
+    @_db_locked
     def get_candidates(self, status: str | None = None, limit: int = 200) -> list:
         if status:
             return self.conn.execute(
@@ -443,12 +619,14 @@ class DB:
             "ORDER BY relevance_rate DESC LIMIT ?", (limit,),
         ).fetchall()
 
+    @_db_locked
     def count_candidates(self, status: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status=?", (status,)
         ).fetchone()
         return row["c"]
 
+    @_db_locked
     def get_candidates_by_tier(self, tier: str, limit: int = 500) -> list:
         """Просвеченные кандидаты заданного тира (Discovery v2), лучшие по ценности первыми.
         По value_score (не по relevance_rate) и без жёсткого cap top-200 — чтобы ценные
@@ -458,6 +636,7 @@ class DB:
             "ORDER BY value_score DESC LIMIT ?", (tier, limit)
         ).fetchall()
 
+    @_db_locked
     def count_candidates_by_tier(self, tier: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status='screened' AND tier=?",
@@ -465,13 +644,22 @@ class DB:
         ).fetchone()
         return row["c"]
 
+    @_db_locked
+    def discovery_untyped_screened(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT username, title, relevant_posts, screened_posts, relevance_rate, subscribers "
+            "FROM discovered_channels WHERE status='screened' AND tier IS NULL"
+        ).fetchall()
+
     # ---------------- метрики ----------------
+    @_db_locked
     def _count(self, table: str, extra: str, since: str, until: str) -> int:
         sql = f"SELECT COUNT(*) AS c FROM {table} WHERE created_at>=? AND created_at<?"
         if extra:
             sql += " AND " + extra
         return self.conn.execute(sql, (since, until)).fetchone()["c"]
 
+    @_db_locked
     def funnel(self, since_iso: str, until_iso: str) -> dict:
         """Воронка TG+HH и исходы за [since, until) по UTC-времени создания записей.
         extra-условия — фиксированные литералы из кода (без пользовательского ввода)."""
@@ -505,6 +693,7 @@ class DB:
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors}
 
+    @_db_locked
     def save_daily_metric(self, date: str, version: str, data_json: str) -> None:
         self.conn.execute(
             "INSERT INTO metrics_daily(date, version, data, created_at) VALUES(?,?,?,?) "
@@ -513,11 +702,13 @@ class DB:
             (date, version, data_json, utcnow_iso()))
         self.conn.commit()
 
+    @_db_locked
     def get_daily_metrics(self, limit: int = 14) -> list:
         return self.conn.execute(
             "SELECT date, version, data FROM metrics_daily ORDER BY date DESC LIMIT ?",
             (limit,)).fetchall()
 
+    @_db_locked
     def mark_outcome(self, vac_id: str, outcome: str) -> str:
         """Отметить исход по id (HH vacancy_id или числовой id строки TG). -> 'hh'/'tg'/''"""
         now = utcnow_iso()
@@ -538,6 +729,18 @@ class DB:
             pass
         return ""
 
+    @_db_locked
+    def clear_hh_outcome(self, vacancy_id: str) -> bool:
+        """Clear a stale outcome when HH explicitly shows that a response is pending."""
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET outcome=NULL, outcome_at=? WHERE vacancy_id=?",
+            (utcnow_iso(), vacancy_id))
+        if cur.rowcount:
+            self.conn.commit()
+            return True
+        return False
+
+    @_db_locked
     def mark_applied(self, vac_id: str, source: str = "manual") -> str:
         """Отметить отклик (чтобы попал в воронку). -> 'hh'/'tg'/''.
         НЕ перезатирает уже проставленные sent_at/applied_by: бот ставит их при реальной
@@ -563,6 +766,7 @@ class DB:
         return ""
 
     # ---------------- внутреннее ----------------
+    @_db_locked
     def _update(self, table: str, allowed: Iterable[str], key_val: Any,
                 fields: dict[str, Any], key_col: str = "id") -> None:
         cols = [c for c in fields if c in set(allowed)]

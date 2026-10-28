@@ -1,8 +1,8 @@
 """ЧАСТЬ 2 — HH: автоотклик + сопроводительные (режим Б, Playwright).
 
 Команды бота:
-  /hh_test — тестовый прогон (dry-run: сбор, сопроводительное, подтверждение,
-             клик «Откликнуться» и скриншот, но БЕЗ финальной отправки).
+  /hh_test — безопасный тестовый прогон без нажатия «Откликнуться» (на HH первый клик
+             иногда сразу отправляет отклик, поэтому полностью проверить отправку можно только /hh).
   /hh      — реальный прогон (отклики по подтверждению владельца).
   /screen  — вкл/выкл фоновый скрининг (батчами ищет мэтчи и шлёт карточки).
 
@@ -32,8 +32,8 @@ async def setup(ctx: AppContext) -> None:
     owner = ctx.notifier.owner_id
 
     async def on_hh_test(msg: Message) -> None:
-        await msg.answer("HH: тестовый прогон (dry-run, без реальной отправки). "
-                         "Соберу вакансии и покажу карточку…")
+        await msg.answer("HH: безопасный dry-run. Покажу подходящую вакансию и письмо, "
+                         "но не нажму «Откликнуться»: HH иногда отправляет отклик сразу.")
         asyncio.create_task(run_hh_cycle(ctx, dry_run=True, max_apply=1, preview=True))
 
     async def on_hh(msg: Message) -> None:
@@ -67,7 +67,9 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_skip_cb(cb: CallbackQuery) -> None:
         vac_id = cb.data.split(":", 1)[1]
-        ctx.db.update_hh(vac_id, status="declined", skip_reason="не интересно (владелец)")
+        if not ctx.db.hh_decline_if_pre_send(vac_id):
+            await cb.answer("Статус уже изменился; отклик не менял.", show_alert=True)
+            return
         ctx.db.log("hh", "declined", target=vac_id, result="ok")
         try:
             await cb.message.edit_reply_markup(reply_markup=None)

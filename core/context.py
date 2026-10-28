@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +26,7 @@ class AppContext:
     textgen: TextGen | None   # None, если не задан ANTHROPIC_API_KEY
     scheduler: AsyncIOScheduler
     log: logging.Logger
+    run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     tg_client: Any = None     # Telethon-клиент (Часть 1/3); ставит part_tg_monitor
     # Управление мониторингом из бота (/stop /resume): ставит part_tg_monitor
     tg_pause: Any = None      # callable: снять обработчик (стоп парсинга)

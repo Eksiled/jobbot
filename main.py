@@ -60,6 +60,14 @@ async def main() -> None:
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
 
+    recovered = db.recover_interrupted_outbound()
+    if recovered["hh"] or recovered["tg"]:
+        message = ("⚠️ После предыдущего завершения остались отклики с неоднозначным исходом. "
+                   f"HH: {recovered['hh']}, TG: {recovered['tg']}. "
+                   "Автоматически не повторяю — проверь отправленные отклики вручную.")
+        log.warning("[recovery] ambiguous outbound marked for manual check: %s", recovered)
+        await notifier.send(message)
+
     # Глобальный перехват необработанных исключений asyncio-задач: проглоченные
     # в create_task крэши (класс B — «тихий сбой», баг B11) больше не теряются —
     # пишутся в лог И прилетают в Telegram (рейт-лимит 30 мин на тип, без спама).

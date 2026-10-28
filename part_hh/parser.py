@@ -84,7 +84,9 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
         emp = card.locator(SEL_EMPLOYER)
         company = (await emp.first.inner_text()).strip() if await emp.count() else ""
         out.append({"id": vid, "title": title, "company": company,
-                    "url": (href or "").split("?")[0]})
+                    # Use a canonical HH URL; never navigate to an arbitrary href
+                    # found in page content, even if it happens to contain /vacancy/<id>.
+                    "url": f"{base_url.rstrip('/')}/vacancy/{vid}"})
     return out
 
 

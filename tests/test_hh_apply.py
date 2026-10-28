@@ -3,10 +3,18 @@ import json
 from html.parser import HTMLParser
 from pathlib import Path
 
-from part_hh.apply import has_questionnaire
+from part_hh.apply import application_confirmed, has_questionnaire
 from part_hh.ranking import parse_hh_date
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_application_confirmation_requires_positive_hh_marker():
+    assert application_confirmed("Вы откликнулись на вакансию")
+    assert application_confirmed("Отклик\u00a0доставлен работодателю")
+    assert application_confirmed("ОТКЛИК ОТПРАВЛЕН")
+    assert not application_confirmed("Заявка отправляется…")
+    assert not application_confirmed("Письмо: True")
 
 
 class _HHFixtureParser(HTMLParser):

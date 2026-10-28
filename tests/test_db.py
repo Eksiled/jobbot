@@ -1,4 +1,6 @@
 """Тесты БД: дедуп по содержимому, воронка, учёт откликов/исходов (на temp-БД)."""
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from core.db import DB, content_hash
@@ -20,6 +22,27 @@ def test_tg_content_dedup(db):
     assert db.tg_content_digested(content_hash("📢 Рекрутер в фирму!")) is True
     assert db.tg_content_digested(content_hash("другой текст")) is False
     assert db.tg_content_digested("") is False
+
+
+def test_shared_connection_serializes_worker_thread_access(db):
+    def write_batch(worker):
+        for index in range(20):
+            db.cache_set(f"{worker}-{index}", "test", "cached")
+            db.add_tg_vacancy(f"@worker{worker}", index, "job", relevance="relevant")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(write_batch, range(4)))
+
+    assert db.conn.execute("SELECT count(*) FROM tg_vacancies").fetchone()[0] == 80
+
+
+def test_discovery_screen_resolve_budget_persists_in_action_log(db):
+    since = "2000-01-01T00:00:00+00:00"
+    assert db.discovery_screen_resolves_since(since) == 0
+    assert db.reserve_discovery_screen_resolve(since, 2, "channel_a") == (True, 1)
+    assert db.reserve_discovery_screen_resolve(since, 2, "channel_b") == (True, 2)
+    assert db.reserve_discovery_screen_resolve(since, 2, "channel_c") == (False, 2)
+    assert db.discovery_screen_resolves_since(since) == 2
 
 
 def test_funnel_counts(db):
@@ -49,6 +72,14 @@ def test_mark_applied_and_outcome(db):
     # несуществующая вакансия
     assert db.mark_applied("no-such") == ""
     assert db.mark_outcome("no-such", "reply") == ""
+
+
+def test_clear_hh_outcome_when_status_returns_to_pending(db):
+    db.add_hh("111", "T", "Co", "u", status="matched")
+    db.mark_outcome("111", "interview")
+    assert db.clear_hh_outcome("111") is True
+    assert db.hh_get("111")["outcome"] is None
+    assert db.clear_hh_outcome("missing") is False
 
 
 def test_hh_declined_metric(db):

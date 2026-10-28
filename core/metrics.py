@@ -66,9 +66,7 @@ def render_metrics(ctx: AppContext) -> str:
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
     parts += ["", "Всего за всё время:", _fmt_funnel(db.funnel("0000", "9999"))]
-    vers = db.conn.execute(
-        "SELECT ts, detail FROM action_log WHERE module='core' "
-        "AND action IN ('version','iter') ORDER BY id DESC LIMIT 6").fetchall()
+    vers = db.action_log_milestones(6)
     if vers:
         parts.append("\n🏷 Вехи версий/итераций:")
         parts += [f"  {v['ts'][:16]} — {v['detail']}" for v in vers]
@@ -80,13 +78,10 @@ async def setup(ctx: AppContext) -> None:
 
     # Версия на старте -> в журнал: маркер итерации на таймлайне /metrics.
     try:
-        last = ctx.db.conn.execute(
-            "SELECT detail FROM action_log WHERE module='core' AND action='version' "
-            "ORDER BY id DESC LIMIT 1").fetchone()
-        if not last or last["detail"] != APP_VERSION:
+        if ctx.db.last_version_milestone() != APP_VERSION:
             ctx.db.log("core", "version", detail=APP_VERSION)
     except Exception:
-        pass
+        ctx.log.exception("[metrics] не удалось записать версию в action_log")
 
     async def on_metrics(msg: Message) -> None:
         await msg.answer(render_metrics(ctx))

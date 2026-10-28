@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 
 from core.context import AppContext
 from part_hh.browser import hh_page
@@ -19,20 +18,33 @@ from part_hh.runner import _HH_LOCK
 
 NEG_URL = "https://hh.ru/applicant/negotiations"
 
-# Статусы читаем точными регэкспами, а не голой подстрокой.
-# КРИТИЧНО: не путать «Отказаться от отклика» (кнопка отзыва СВОЕГО отклика, есть
-# почти на каждом активном) с «Отказ» работодателя. Поэтому reject требует либо
-# явного адресата («вам/работодатель отказал»), либо отдельного слова «Отказ»
-# (\b-границы: в «Отказаться» границы нет → не матчит).
-_INVITE_RE = re.compile(r"приглашени|пригласил|собеседовани|\bинтервью\b|назначен[оа]\s+встреч", re.I)
-_REJECT_RE = re.compile(r"вам\s+отказал|вам\s+отказано|отказ\s+работодател|"
-                        r"работодатель\s+отказал|ваш\s+отклик\s+отклон|\bотказ\b", re.I)
-# reply требует «Просмотрено», но НЕ «Не просмотрено» (тоже содержит подстроку).
-_REPLY_RE = re.compile(r"(?<!не )просмотрен|ваш\s+отклик\s+рассмотрен|"
-                       r"ответ\s+работодател|новое\s+сообщени", re.I)
-_STATUS = [("interview", _INVITE_RE, "📞 Приглашение/интервью"),
-           ("reject", _REJECT_RE, "❌ Отказ"),
-           ("reply", _REPLY_RE, "👁 Просмотрен работодателем (HH)")]
+# HH outcome is derived from an exact status badge extracted from one response card.
+# Кнопка «Отказаться от отклика» не является бейджем и не классифицируется.
+_STATUS_LABELS = {
+    "interview": "📞 Приглашение/интервью",
+    "reject": "❌ Отказ",
+    "reply": "👁 Просмотрен работодателем (HH)",
+    "offer": "✅ Выход на работу",
+    "pending": "⏳ Ожидание / не просмотрен",
+}
+_EXPLICIT_STATUSES = {
+    "приглашение": "interview",
+    "приглашение на собеседование": "interview",
+    "собеседование": "interview",
+    "выход на работу": "offer",
+    "отказ": "reject",
+    "работодатель отказал": "reject",
+    "работодатель отказал вам": "reject",
+    "вам отказали": "reject",
+    "вам отказано": "reject",
+    "просмотрен": "reply",
+    "просмотрено": "reply",
+    "просмотрен работодателем": "reply",
+    "просмотрено работодателем": "reply",
+    "не просмотрен": "pending",
+    "не просмотрено": "pending",
+    "ожидание": "pending",
+}
 # Карточка = ТВОЙ отклик (а не рекомендованная вакансия на той же странице), если есть
 # кнопки отклика: у рекомендации — «Откликнуться», у отклика — чат/усилить/отзыв/удалить
 # («Удалить» есть на КАЖДОЙ карточке отклика, в т.ч. по закрытой вакансии без чата/усиления).
@@ -41,42 +53,58 @@ _NEG_MARKERS = ("перейти в чат", "усилить отклик", "ос
 
 def _is_application(text: str) -> bool:
     """True, если карточка — твой отклик (кнопки чат/усилить/отзыв), а не рекомендация. Чистая."""
-    low = (text or "").lower()
+    low = _normalize_text(text)
     return any(m in low for m in _NEG_MARKERS)
+
+
+def _normalize_text(text: str) -> str:
+    """Normalize HH whitespace, including NBSP and narrow NBSP, before matching."""
+    return " ".join((text or "").replace("\u00a0", " ").replace("\u202f", " ").split()).casefold()
 
 
 def _origin_tag(applied_by: str | None) -> str:
     """Пометка происхождения отклика в сводке няни — отклики бота видны особо. Чистая."""
     return " — 🤖 отклик бота" if applied_by == "bot" else " — ручной"
 
-# Карточка целиком = МАКСИМАЛЬНЫЙ предок ссылки вакансии, всё ещё содержащий ровно ОДНУ
-# ссылку на вакансию. Статус-бейдж («Отказ»/«Приглашение») — отдельный <span>-сосед
-# контент-блока, присоединяется только на уровне корня карточки; порог по длине его
-# обрезал (контент-блок сам >220) → няня не видела «Отказ» (B30). Рост до корня его включает,
-# но НЕ склеивает соседей (на их уровне ссылок уже >1 — останавливаемся).
+# Locate the nearest response card using its response actions, then extract an exact
+# status badge from that card only. Page navigation and neighboring cards must never
+# participate in outcome classification.
 _EXTRACT_JS = r"""() => {
-  const nlinks = el => el ? el.querySelectorAll('a[href*="/vacancy/"]').length : 0;
+  const norm = value => (value || '').replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim().toLocaleLowerCase('ru');
+  const ids = el => new Set([...el.querySelectorAll('a[href*="/vacancy/"]')]
+    .map(link => (link.href.match(/\/vacancy\/(\d+)/) || [])[1]).filter(Boolean));
+  const actions = ['перейти в чат', 'усилить отклик', 'оставить отзыв', 'удалить'];
+  const hasActions = el => actions.some(label => norm(el.innerText).includes(label));
+  const statusLabels = new Set([
+    'приглашение', 'приглашение на собеседование', 'собеседование', 'выход на работу', 'отказ',
+    'работодатель отказал', 'работодатель отказал вам', 'вам отказали', 'вам отказано',
+    'просмотрен', 'просмотрено', 'просмотрен работодателем', 'просмотрено работодателем', 'не просмотрен',
+    'не просмотрено', 'ожидание'
+  ]);
   const seen = {}; const out = [];
   document.querySelectorAll('a[href*="/vacancy/"]').forEach(a => {
     const m = a.href.match(/\/vacancy\/(\d+)/); if(!m) return;
     const id = m[1]; if (seen[id]) return;
-    let box = a;
-    for (let i=0;i<12 && box.parentElement && nlinks(box.parentElement) <= 1; i++){
-      box = box.parentElement;
+    let box = null, node = a;
+    for (let i=0;i<12 && node; i++, node=node.parentElement) {
+      if (ids(node).size === 1 && hasActions(node)) { box = node; break; }
     }
+    if (!box) return;
     seen[id] = 1;
+    const status = [...box.querySelectorAll('*')]
+      .map(node => norm(node.innerText)).find(value => statusLabels.has(value)) || null;
     out.push({id, title:(a.innerText||'').trim().slice(0,100),
-              text:(box.innerText||'').slice(0,800)});
+              text:(box.innerText||'').slice(0,1200), status});
   });
   return out;
 }"""
 
 
 def _classify(text: str):
-    t = text or ""
-    for outcome, rx, label in _STATUS:
-        if rx.search(t):
-            return outcome, label
+    """Classify one explicit HH status badge, never arbitrary card/page text."""
+    outcome = _EXPLICIT_STATUSES.get(_normalize_text(text))
+    if outcome:
+        return outcome, _STATUS_LABELS[outcome]
     return None, None
 
 
@@ -100,13 +128,17 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки
                     ctx.db.add_hh(vid, title, "", f"https://hh.ru/vacancy/{vid}", status="sent")
                     ctx.db.mark_applied(vid)
-                    outcome, label = _classify(it["text"])
+                    outcome, label = _classify(it.get("status") or "")
                     if not outcome:
                         continue
                     row = ctx.db.hh_get(vid)
                     prev = (row["outcome"] if row and "outcome" in row.keys() else None)
-                    if outcome != prev:   # только НОВЫЕ изменения статуса
-                        ctx.db.mark_outcome(vid, outcome)
+                    stored_outcome = None if outcome == "pending" else outcome
+                    if stored_outcome != prev:   # только изменения, подтверждённые бейджем карточки
+                        if stored_outcome is None:
+                            ctx.db.clear_hh_outcome(vid)
+                        else:
+                            ctx.db.mark_outcome(vid, stored_outcome)
                         origin = row["applied_by"] if row and "applied_by" in row.keys() else None
                         groups[label].append((title, origin))
                 changes = sum(len(v) for v in groups.values())
@@ -115,7 +147,8 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 if changes:
                     lines = [f"🧷 HH-няня: изменений статуса — {changes} "
                              f"(всего откликов на HH {len(negs)}):"]
-                    for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Просмотрен работодателем (HH)"):
+                    for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Просмотрен работодателем (HH)",
+                                  "✅ Выход на работу", "⏳ Ожидание / не просмотрен"):
                         g = groups.get(label)
                         if g:
                             lines.append(f"\n{label} ({len(g)}):")

@@ -1,12 +1,12 @@
 """Цикл HH: сбор выдачи -> фильтр новых -> сопроводительное -> подтверждение
-владельцем -> отклик. С дневным лимитом, рандомными задержками, стопом на капче.
-
-По умолчанию dry_run=True (первый тест без реальной отправки). Реальные отклики —
-когда убедимся, что механика верная.
+владельцем -> обработка одной из трёх веток HH. С дневным лимитом, рандомными
+задержками и стопом на капче. /hh_test не нажимает «Откликнуться», так как на HH
+первый клик в некоторых случаях сразу отправляет отклик.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from datetime import datetime, timezone
 
@@ -76,8 +76,9 @@ def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
     try:
         guard = from_profile(ctx.app.profile)
         return guard.check(cover, extra_numbers=extract_numbers(salary_text))
-    except Exception:
-        return []
+    except Exception as exc:
+        ctx.log.exception("[part_hh] LetterGuard check failed")
+        return [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
 
 
 def _cover_header(base: str, warns: list[str]) -> str:
@@ -163,16 +164,29 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             vacs = await parser.collect_vacancies(page, cfg.base_url, cfg.search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 
+            recovery_rows = ctx.db.hh_recovery_candidates(ctx.run_id)
+            recover_by_id = {row["vacancy_id"]: row for row in recovery_rows}
             new = []
             for v in vacs:
-                if ctx.db.hh_seen(v["id"]):
-                    continue
+                existing = ctx.db.hh_get(v["id"])
+                if existing:
+                    if v["id"] not in recover_by_id:
+                        continue
+                    v = dict(v)
+                    v["_recovery"] = dict(existing)
+                    recover_by_id.pop(v["id"], None)
                 hay = (v["title"] + " " + v["company"]).lower()
-                if any(sw and sw.lower() in hay for sw in cfg.stop_words):
+                if not v.get("_recovery") and any(sw and sw.lower() in hay for sw in cfg.stop_words):
                     ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="skipped")
                     ctx.db.update_hh(v["id"], skip_reason="стоп-слово")
                     continue
                 new.append(v)
+            # Reissue pre-send work even when HH no longer returns the vacancy in the
+            # current search page. It still requires a fresh user confirmation.
+            for row in recover_by_id.values():
+                new.append({"id": row["vacancy_id"], "title": row["title"] or "",
+                            "company": row["company"] or "", "url": row["url"] or "",
+                            "_recovery": dict(row)})
 
             scan_cap = max_scan or (_PREVIEW_SCAN if preview else len(new))
             if screen_only and not new:
@@ -190,21 +204,39 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     break
                 if scanned >= scan_cap:
                     break
+                recovery = v.get("_recovery")
+                if recovery and recovery["status"] in ("matched", "drafted"):
+                    try:
+                        info = json.loads(recovery.get("recommendation_data") or "")
+                    except (TypeError, json.JSONDecodeError):
+                        info = None
+                else:
+                    info = None
                 ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
+                if recovery and recovery["status"] in ("found", "failed"):
+                    ctx.db.update_hh(v["id"], status="found")
+                if not recovery or recovery["status"] in ("found", "failed"):
+                    ctx.db.update_hh(v["id"], last_attempt_run=ctx.run_id)
 
-                text = await parser.fetch_vacancy_text(page, v["url"])
-                published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
+                if info is not None:
+                    text = ""
+                    published_at = recovery.get("published_at")
+                else:
+                    text = await parser.fetch_vacancy_text(page, v["url"])
+                    published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
                 # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
                 # только после реального отклика, не между простым скорингом.
-                await asyncio.sleep(random.uniform(2, 6))
+                if info is None:
+                    await asyncio.sleep(random.uniform(2, 6))
                 if ctx.hh_stop_requested:
                     await nf.send("⏸ HH: прогон остановлен по /stop.")
                     break
 
                 # единый анализ: match-скор (с учётом з/п) + краткое описание (формат,
                 # домен, компания, зарплата). Один LLM-вызов.
-                info = await asyncio.to_thread(
-                    ctx.textgen.analyze_vacancy, text, ctx.app.profile)
+                if info is None:
+                    info = await asyncio.to_thread(
+                        ctx.textgen.analyze_vacancy, text, ctx.app.profile)
                 score = info["score"]
                 scanned += 1
                 if best is None or score > best[0]:
@@ -216,10 +248,12 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     continue
 
                 shown += 1
+                ctx.db.update_hh(v["id"], status="matched", published_at=published_at,
+                                 recommendation_data=json.dumps(info, ensure_ascii=False),
+                                 last_recommended_run=ctx.run_id)
                 if screen_only:
                     # фон: не блокируем и не шлём сразу — копим, чтобы разослать карточки
                     # отсортированными по свежесть×мэтч (горящие первыми) в конце батча.
-                    ctx.db.update_hh(v["id"], status="matched", published_at=published_at)
                     fresh = ranking.freshness(published_at, now, cfg.vacancy_max_age_days)
                     prio = ranking.priority(score, fresh, cfg)
                     hot = ranking.is_hot(score, published_at, now, cfg)
@@ -240,9 +274,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     break
 
                 # Шаг 2: теперь (и только теперь) пишем сопроводительное и показываем его.
+                if not text:
+                    text = await parser.fetch_vacancy_text(page, v["url"])
                 await nf.send("✍️ Пишу сопроводительное…")
                 cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
-                ctx.db.update_hh(v["id"], cover_letter=cover, status="drafted")
+                if not ctx.db.hh_save_cover_draft(v["id"], cover):
+                    await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
+                    continue
 
                 warns = _guard_cover(ctx, cover, info.get("salary", ""))
                 decision = await nf.confirm(
@@ -253,14 +291,24 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                      skip_reason="отклонил сопроводительное")
                     continue
 
-                res = await apply_to_vacancy(page, v["url"], decision.text, SCREENSHOTS,
-                                             dry_run=dry_run)
+                res = await apply_to_vacancy(
+                    page, v["url"], decision.text, SCREENSHOTS, dry_run=dry_run,
+                    on_status=lambda status: ctx.db.hh_set_apply_status(v["id"], status))
                 st = res["status"]
+                ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
+                             v["id"], st, res.get("detail", ""))
                 if st == "sent":
                     ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso(),
                                      applied_by="bot")
                     applied += 1
-                    await nf.send(f"✅ Откликнулся: {v['title']}")
+                    if res.get("letter_attached") is False:
+                        await nf.send(f"✅ Отклик отправлен: {v['title']}, но HH не подтвердил "
+                                      f"добавление сопроводительного. Проверь отклик и приложи "
+                                      f"письмо вручную:\n{v['url']}")
+                    else:
+                        await nf.send(f"✅ Откликнулся: {v['title']}")
+                elif st == "cancelled":
+                    await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
                 elif st == "dry_run":
                     ctx.db.update_hh(v["id"], status="drafted")
                     await nf.send(f"🧪 DRY-RUN «{v['title']}»: {res['detail']}")
@@ -274,6 +322,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                      skip_reason="анкета работодателя")
                     await nf.send(f"📋 У «{v['title']}» анкета работодателя — авто-отклик не "
                                   f"шлю, ответь вручную:\n{v['url']}")
+                elif st == "unknown":
+                    detail = res.get("detail", "HH не подтвердил результат отправки")
+                    ctx.db.update_hh(v["id"], status="needs_manual", skip_reason=detail)
+                    await nf.send(f"⚠️ Проверь отклик вручную: {v['title']} — {detail}\n{v['url']}")
                 else:
                     ctx.db.update_hh(v["id"], status="failed", skip_reason=res.get("detail", ""))
                     await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
@@ -320,17 +372,28 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     if not row:
         await nf.send("Вакансия не найдена в базе.")
         return
+    if row["status"] in {"sent", "skipped", "declined", "needs_manual", "submitting"}:
+        await nf.send("Этот отклик уже обработан или требует ручной проверки; повторно не отправляю.")
+        return
     if ctx.textgen is None:
         await nf.send("HH: LLM недоступна — сопроводительное не написать.")
         return
-    url, title = row["url"], row["title"]
+    url = f"{ctx.app.cfg.hh.base_url.rstrip('/')}/vacancy/{vac_id}"
+    title = row["title"]
     try:
         # лок + браузер — оба освобождаются на выходе
         async with _HH_LOCK, hh_page() as page:
+            current = ctx.db.hh_get(vac_id)
+            if not current or current["status"] in {
+                    "sent", "skipped", "declined", "needs_manual", "submitting"}:
+                await nf.send("Этот отклик уже обработан или требует ручной проверки; повторно не отправляю.")
+                return
             text = await parser.fetch_vacancy_text(page, url)
             await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
             cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
-            ctx.db.update_hh(vac_id, cover_letter=cover, status="drafted")
+            if not ctx.db.hh_save_cover_draft(vac_id, cover):
+                await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
+                return
             warns = _guard_cover(ctx, cover)
             decision = await nf.confirm(
                 cover, header=_cover_header(f"Отклик на «{title}» — отправляем?", warns),
@@ -338,12 +401,23 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             if decision.action != "send":
                 ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")
                 return
-            res = await apply_to_vacancy(page, url, decision.text, SCREENSHOTS, dry_run=dry_run)
+            res = await apply_to_vacancy(
+                page, url, decision.text, SCREENSHOTS, dry_run=dry_run,
+                on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
             st = res["status"]
+            ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
+                         vac_id, st, res.get("detail", ""))
             if st == "sent":
                 ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
                                  applied_by="bot")
-                await nf.send(f"✅ Откликнулся: {title}")
+                if res.get("letter_attached") is False:
+                    await nf.send(f"✅ Отклик отправлен: {title}, но HH не подтвердил "
+                                  f"добавление сопроводительного. Проверь отклик и приложи "
+                                  f"письмо вручную:\n{url}")
+                else:
+                    await nf.send(f"✅ Откликнулся: {title}")
+            elif st == "cancelled":
+                await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
             elif st == "dry_run":
                 await nf.send(f"🧪 DRY-RUN «{title}»: {res['detail']}")
             elif st == "already":
@@ -356,6 +430,10 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                                  skip_reason="анкета работодателя")
                 await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
                               f"ответь вручную:\n{url}")
+            elif st == "unknown":
+                detail = res.get("detail", "HH не подтвердил результат отправки")
+                ctx.db.update_hh(vac_id, status="needs_manual", skip_reason=detail)
+                await nf.send(f"⚠️ Проверь отклик вручную: {title} — {detail}\n{url}")
             else:
                 ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
                 await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")

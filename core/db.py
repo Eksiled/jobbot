@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+from difflib import SequenceMatcher
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -130,7 +131,8 @@ SCHEMA: list[str] = [
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
                  "sent_at", "outcome", "outcome_at", "applied_by", "published_at",
-                 "last_attempt_run", "last_recommended_run", "recommendation_data"}
+                 "last_attempt_run", "last_recommended_run", "recommendation_data",
+                 "recommendation_delivered_at"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
@@ -146,7 +148,7 @@ _MIGRATIONS = {
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
                         "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
-                        "recommendation_data": "TEXT"},
+                        "recommendation_data": "TEXT", "recommendation_delivered_at": "TEXT"},
     "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
@@ -179,6 +181,24 @@ def content_hash(text: str) -> str:
     if not t:
         return ""
     return hashlib.sha256(t.encode("utf-8")).hexdigest()
+
+
+def nearly_same_vacancy(first: str, second: str) -> bool:
+    """Conservative comparison of long posts from the same source and contact."""
+    # A tiny change to salary, working hours, experience or a link can describe a
+    # different offer even when almost all surrounding text is identical.
+    if re.findall(r"\d+(?:[.,]\d+)?", first or "") != re.findall(r"\d+(?:[.,]\d+)?", second or ""):
+        return False
+    if _URL_RE.findall(first or "") != _URL_RE.findall(second or ""):
+        return False
+    def normalize(text: str) -> str:
+        text = _URL_RE.sub("", (text or "").lower().replace("ё", "е"))
+        return re.sub(r"\s+", " ", text).strip()
+
+    a, b = normalize(first), normalize(second)
+    if min(len(a), len(b)) < 400 or min(len(a), len(b)) / max(len(a), len(b)) < 0.98:
+        return False
+    return SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.98
 
 
 def _db_locked(method):
@@ -218,6 +238,11 @@ class DB:
             for col, coltype in cols.items():
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
+                    if table == "hh_applications" and col == "recommendation_delivered_at":
+                        # Legacy matched rows cannot distinguish delivered vs queued.
+                        # Conservatively avoid re-sending old cards after upgrade.
+                        self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
+                                          "WHERE status='matched'")
         # Классифицировать уже накопленные HH-отклики на бот/ручной (одноразово, после
         # ALTER applied_by). Эвристика: бот всегда генерит сопроводительное, ручной/няня — нет.
         self.conn.execute(
@@ -329,16 +354,32 @@ class DB:
         return row["id"]
 
     @_db_locked
-    def tg_content_digested(self, content_hash_val: str) -> bool:
+    def tg_content_digested(self, content_hash_val: str, apply_url: str | None = None) -> bool:
         """Был ли уже переслан в дайджест пост с таким же содержимым (из любого
         канала)? Для дедупа кросс-канальных репостов. Пустой хэш -> False."""
         if not content_hash_val:
             return False
         row = self.conn.execute(
-            "SELECT 1 FROM tg_vacancies WHERE content_hash=? AND status='digested' LIMIT 1",
-            (content_hash_val,),
+            "SELECT 1 FROM tg_vacancies WHERE content_hash=? AND status='digested' "
+            "AND apply_url IS ? LIMIT 1",
+            (content_hash_val, apply_url),
         ).fetchone()
         return row is not None
+
+    @_db_locked
+    def tg_similar_digested(self, source: str, contact: str | None, text: str,
+                            apply_url: str | None = None) -> bool:
+        """Only compare already delivered long posts with the same source and contact."""
+        if not contact or len(text or "") < 400:
+            return False
+        rows = self.conn.execute(
+            "SELECT text, apply_url FROM tg_vacancies WHERE source_channel=? COLLATE NOCASE "
+            "AND recruiter_contact=? COLLATE NOCASE AND status='digested' "
+            "AND created_at >= datetime('now', '-90 days') ORDER BY id DESC LIMIT 100",
+            (source, contact),
+        ).fetchall()
+        return any(row["apply_url"] == apply_url and nearly_same_vacancy(text, row["text"])
+                   for row in rows)
 
     @_db_locked
     def update_tg_vacancy(self, vac_id: int, **fields: Any) -> None:
@@ -394,9 +435,21 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM hh_applications WHERE "
             "(status IN ('found','failed') AND COALESCE(last_attempt_run, '')<>?) OR "
-            "(status IN ('matched','drafted') AND COALESCE(last_recommended_run, '')<>?) "
-            "ORDER BY created_at ASC", (run_id, run_id)
+            "(status='matched' AND recommendation_delivered_at IS NULL "
+            "AND COALESCE(last_recommended_run, '')<>?) OR "
+            "(status='drafted' AND COALESCE(last_recommended_run, '')<>?) "
+            "ORDER BY created_at ASC", (run_id, run_id, run_id)
         ).fetchall()
+
+    @_db_locked
+    def hh_release_unsent_batch(self, run_id: str) -> int:
+        """Retry cards prepared in a batch that failed before delivery began."""
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET last_recommended_run=NULL "
+            "WHERE status='matched' AND recommendation_delivered_at IS NULL "
+            "AND last_recommended_run=?", (run_id,))
+        self.conn.commit()
+        return cur.rowcount
 
     @_db_locked
     def recover_interrupted_outbound(self) -> dict[str, int]:
@@ -437,6 +490,21 @@ class DB:
                      key_col="vacancy_id")
 
     @_db_locked
+    def hh_update_pre_send(self, vacancy_id: str, **fields: Any) -> bool:
+        """Do not overwrite a user's decision or a started/completed application."""
+        values = {k: v for k, v in fields.items() if k in _HH_UPDATABLE}
+        if not values:
+            return False
+        columns = ", ".join(f"{col}=?" for col in values)
+        cur = self.conn.execute(
+            f"UPDATE hh_applications SET {columns} WHERE vacancy_id=? "
+            "AND status IN ('found','failed','matched','drafted')",
+            (*values.values(), vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
     def hh_set_apply_status(self, vacancy_id: str, status: str) -> bool:
         """Perform a legal conditional HH apply transition; return whether it won the race."""
         if status == "submitting":
@@ -460,6 +528,15 @@ class DB:
             "WHERE vacancy_id=? AND status IN ('matched','drafted')",
             (cover_letter, vacancy_id),
         )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_begin_apply(self, vacancy_id: str, run_id: str) -> bool:
+        """Durably record the owner's pre-send intent before removing the card buttons."""
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='drafted', last_recommended_run=? "
+            "WHERE vacancy_id=? AND status='matched'", (run_id, vacancy_id))
         self.conn.commit()
         return cur.rowcount == 1
 
@@ -562,6 +639,22 @@ class DB:
             "AND action='auto_add' AND ts>=?", (since_iso,)
         ).fetchone()
         return row["c"]
+
+    @_db_locked
+    def discovery_health_counts(self, since: str, until: str) -> dict:
+        """Bounded daily aggregates; an add event is listener registration, not a join proof."""
+        actions = {r["action"]: r["n"] for r in self.conn.execute(
+            "SELECT action, COUNT(*) n FROM action_log WHERE module='discovery' "
+            "AND ts>=? AND ts<? GROUP BY action", (since, until))}
+        new = self.conn.execute("SELECT COUNT(*) FROM discovered_channels "
+                                "WHERE first_seen>=? AND first_seen<?", (since, until)).fetchone()[0]
+        screened = self.conn.execute("SELECT COUNT(*) FROM discovered_channels "
+            "WHERE screened_at>=? AND screened_at<?", (since, until)).fetchone()[0]
+        return {"new": new, "screened": screened, "resolves": actions.get("screen_resolve", 0),
+                "auto_added": actions.get("auto_add", 0), "manual_added": actions.get("add_channel", 0),
+                "queued": self.count_candidates("candidate"),
+                "ready": self.count_candidates_by_tier("auto"),
+                "review": self.count_candidates_by_tier("review")}
 
     @_db_locked
     def tg_channel_activity(self, source_channel: str) -> tuple[str | None, str | None]:

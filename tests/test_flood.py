@@ -50,3 +50,30 @@ def test_set_flood_backoff_default_when_none():
     ctx = SimpleNamespace(tg_flood_until=0.0)
     set_flood_backoff(ctx, None)
     assert in_flood_backoff(ctx)
+
+
+def test_shorter_wait_does_not_shorten_existing_cooldown():
+    ctx = SimpleNamespace(tg_flood_until=0.0)
+    set_flood_backoff(ctx, 1000)
+    deadline = ctx.tg_flood_until
+    set_flood_backoff(ctx, 1)
+    assert ctx.tg_flood_until == deadline
+
+
+def test_flood_survives_restart(tmp_path):
+    from core.db import DB
+    from core.flood import restore_flood_backoff
+    db = DB(tmp_path / "flood.sqlite")
+    try:
+        ctx = SimpleNamespace(db=db, tg_flood_until=0.0)
+        set_flood_backoff(ctx, 1000)
+        restarted = SimpleNamespace(db=db, tg_flood_until=0.0)
+        restore_flood_backoff(restarted)
+        assert in_flood_backoff(restarted)
+        assert restarted.tg_flood_until > time.monotonic() + 900
+        db.set_meta("tg_flood_until_utc", "2000-01-01T00:00:00+00:00")
+        expired = SimpleNamespace(db=db, tg_flood_until=0.0)
+        restore_flood_backoff(expired)
+        assert not in_flood_backoff(expired)
+    finally:
+        db.close()

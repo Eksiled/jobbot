@@ -50,7 +50,7 @@ def _backfill_ctx(monitoring: bool, meta: dict, sent: list):
     )
     log = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None,
                           exception=lambda *a, **k: None)
-    return SimpleNamespace(db=db, log=log, monitoring_active=monitoring,
+    return SimpleNamespace(db=db, log=log, monitoring_active=monitoring, background_status={},
                            notifier=SimpleNamespace(send=fake_send))
 
 

@@ -91,6 +91,7 @@ def _panel_kb() -> InlineKeyboardMarkup:
     """Верхний уровень — по платформам (масштабируемо: новые кнопки идут в свой раздел)."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics")],
+        [_btn("🩺 Диагностика", "do_health")],
         [_btn("📱 Telegram ▸", "p_tg"), _btn("💼 HH ▸", "p_hh")],
         [_btn("🔗 LinkedIn ▸", "p_li")],
         [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
@@ -176,6 +177,11 @@ async def setup(ctx: AppContext) -> None:
             from core.diagnostics import _status_text
             await cb.message.answer(_status_text(ctx))
             await cb.answer("Статус")
+            return
+        if data == "do_health":
+            await cb.answer("Проверяю локальное состояние")
+            from core.health import health_report
+            await ctx.notifier.send(await health_report(ctx))
             return
         if data == "do_hhtest":                 # из /help — запустить HH-тест
             import asyncio

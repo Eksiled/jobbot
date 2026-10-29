@@ -1,0 +1,106 @@
+"""Explicit local browser regressions: pytest tests/browser_hh_cover.py -q.
+
+Uses installed Chrome, ephemeral profile, and intercepted fixture URLs only.
+Kept separate from the browser-free CI suite. DOM follows HH observed 2026-10-28.
+"""
+import asyncio
+import os
+
+import pytest
+from playwright.async_api import async_playwright
+
+from part_hh import apply as hh
+
+
+VACANCY = "https://hh.ru/vacancy/123"
+CHAT = "https://chatik.hh.ru/chat/456?dest=iframe"
+LETTER = "Approved test cover letter"
+
+
+@pytest.mark.parametrize("scenario, expected, sends", [
+    ("disabled_with_button", True, 1),
+    ("enabled_with_button", True, 1),
+    ("enabled_without_button", True, 1),
+    ("disabled_without_button", False, 0),
+    ("wrong_vacancy", False, 0),
+    ("ambiguous_delivery", None, 1),
+    ("letter_mode_missing", False, 0),
+    ("delayed_send_button", True, 1),
+    ("slow_chat_load", True, 1),
+])
+def test_post_apply_letter_in_real_dom(monkeypatch, scenario, expected, sends):
+    monkeypatch.setattr(hh, "_POSTED_LETTER_TIMEOUT_MS", 600)
+    monkeypatch.setattr(hh, "_CHAT_READY_TIMEOUT_MS", 1800 if scenario == 'slow_chat_load' else 600,
+                        raising=False)
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                channel=os.environ.get("JOBBOT_BROWSER_CHANNEL", "chrome"), headless=True)
+            try:
+                page = await browser.new_page()
+                page.set_default_timeout(1500)
+                disabled = scenario.startswith("disabled")
+                has_button = "without_button" not in scenario
+                vacancy_id = "999" if scenario == "wrong_vacancy" else "123"
+                action = '<button id="attach">Добавить сопроводительное</button>' if has_button else ''
+                chat_html = f'''<!doctype html><meta charset="utf-8">
+                    <a data-qa="chatik-header-vacancy-link" href="https://hh.ru/vacancy/{vacancy_id}?hhtmFrom=chat">Вакансия</a>
+                    <div id="messages" data-sends="0">Отклик на вакансию. Без сопроводительного письма</div>
+                    {action}
+                    <p>{'Работодатель отключил переписку по данной вакансии' if disabled else ''}</p>
+                    <div data-qa="chatik-message-input">
+                      <div id="preview"></div>
+                      <textarea placeholder="Сообщение" data-qa="text-input" {'disabled hidden' if disabled else ''}></textarea>
+                      <button data-qa="chatik-send-message" aria-label="Отправить сообщение" type="button" {'disabled' if scenario == 'delayed_send_button' else ''}>➤</button>
+                    </div>
+                    <script>
+                    const editor = document.querySelector('textarea');
+                    editor.addEventListener('input', () => {{
+                      if ({str(scenario == 'delayed_send_button').lower()})
+                        setTimeout(() => document.querySelector('[data-qa="chatik-send-message"]').disabled = false, 200);
+                    }});
+                    document.querySelector('#attach')?.addEventListener('click', () => {{
+                      if ({str(scenario == 'letter_mode_missing').lower()}) return;
+                      document.querySelector('#preview').textContent = 'Сопроводительное письмо';
+                      editor.hidden = false; editor.disabled = false;
+                    }});
+                    document.querySelector('[data-qa="chatik-send-message"]').onclick = () => {{
+                      const messages = document.querySelector('#messages');
+                      messages.dataset.sends = String(Number(messages.dataset.sends) + 1);
+                      if ({str(scenario == 'ambiguous_delivery').lower()}) return;
+                      messages.textContent = editor.value; editor.value = '';
+                      document.querySelector('#preview').textContent = '';
+                      document.querySelector('#attach')?.remove();
+                    }};
+                    </script>'''
+                main_html = f'''<!doctype html><meta charset="utf-8">
+                    <div class="vacancy-actions_magritte-vacancy-top">
+                      <button data-qa="vacancy-response-link-view-topic" onclick="document.querySelector('iframe').src='{CHAT}'">Чат</button>
+                    </div>
+                    <button data-qa="vacancy-response-link-view-topic" onclick="document.body.dataset.wrong='true'">Чат</button>
+                    <iframe style="width:600px;height:500px"></iframe>'''
+
+                async def fixture_route(route):
+                    if route.request.url == VACANCY:
+                        await route.fulfill(body=main_html, content_type="text/html; charset=utf-8")
+                    elif route.request.url == CHAT:
+                        if scenario == 'slow_chat_load':
+                            await asyncio.sleep(0.9)
+                        await route.fulfill(body=chat_html, content_type="text/html; charset=utf-8")
+                    else:
+                        await route.abort()
+
+                await page.route("**/*", fixture_route)
+                await page.goto(VACANCY)
+                result = await hh._add_letter_after_sent(page, LETTER, expected_url=VACANCY)
+                assert result is expected
+                assert await page.locator('body').get_attribute('data-wrong') is None
+                frame = next(f for f in page.frames if f.url == CHAT)
+                assert await frame.locator('#messages').get_attribute('data-sends') == str(sends)
+                if sends == 0:
+                    assert await frame.locator('textarea').input_value() == ''
+            finally:
+                await browser.close()
+
+    asyncio.run(run())

@@ -121,6 +121,30 @@ def test_similar_halts_and_sets_backoff_on_flood(monkeypatch):
     assert ctx.tg_flood_until > time.monotonic()
 
 
+def test_similar_makes_no_requests_during_existing_flood():
+    class Client:
+        async def get_entity(self, _channel):
+            raise AssertionError("must not resolve during FloodWait")
+
+    ctx = SimpleNamespace(tg_client=Client(), monitoring_active=True,
+        tg_flood_until=time.monotonic() + 1000,
+        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(channels=["@one"]))))
+    assert asyncio.run(discovery.harvest_similar(ctx)) == {"checked": 0, "added": 0}
+
+
+def test_similar_stops_if_backoff_starts_during_resolve():
+    class Client:
+        async def get_entity(self, _channel):
+            ctx.tg_flood_until = time.monotonic() + 1000
+            return object()
+        async def __call__(self, _request):
+            raise AssertionError("must not request recommendations during FloodWait")
+
+    ctx = SimpleNamespace(tg_client=Client(), monitoring_active=True, tg_flood_until=0,
+        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(channels=["@one"]))))
+    assert asyncio.run(discovery.harvest_similar(ctx)) == {"checked": 0, "added": 0}
+
+
 def test_llm_error_leaves_candidate_for_retry(monkeypatch):
     class FakeChannel:
         broadcast = True

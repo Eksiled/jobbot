@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 
 from telethon import TelegramClient, events
-from telethon.tl.types import MessageEntityTextUrl
+from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl
 
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
@@ -28,6 +28,7 @@ from part_tg_monitor.filtering import (
 )
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
+_delivery_lock = asyncio.Lock()  # live and backfill must check and deliver atomically
 
 
 async def setup(ctx: AppContext) -> None:
@@ -66,7 +67,7 @@ async def setup(ctx: AppContext) -> None:
 
     digest = None
     if cfg.digest_chat:
-        digest = by_username.get(cfg.digest_chat.lstrip("@").lower())
+        digest = _local_digest_target(cfg.digest_chat, by_username)
         if digest is None and not in_flood_backoff(ctx):   # резолв digest — не во время флуда
             digest = await _resolve(client, cfg.digest_chat, ctx)
         if digest is None:
@@ -209,13 +210,20 @@ async def setup(ctx: AppContext) -> None:
     # /resume (и старт): переподключить клиента, если связь отвалилась (напр. после
     # сна компа), и досмотреть пропущенное за сутки.
     async def resume_backfill() -> None:
+        from core.background import mark_progress
+        mark_progress(ctx, "tg_backfill", "переподключение/догон истории")
         try:
             if not client.is_connected():
                 ctx.log.info("[part_tg_monitor] Telethon переподключается…")
                 await client.connect()
         except Exception:
             ctx.log.exception("[part_tg_monitor] переподключение не удалось")
-        await _backfill(ctx, client, digest, monitored, list(entities_list))
+        try:
+            await _backfill(ctx, client, digest, monitored, list(entities_list))
+            mark_progress(ctx, "tg_backfill", "проход закончен")
+        except Exception as exc:
+            mark_progress(ctx, "tg_backfill", "ошибка", error=type(exc).__name__)
+            raise
     ctx.tg_backfill = resume_backfill
 
     # Health-check: раз в N минут пингуем связь; мертва (напр. после сна компа) ->
@@ -307,48 +315,53 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
     apply_method, apply_url = classify_apply(apply_text, contact)
-    vac_id = ctx.db.add_tg_vacancy(
-        source, mid, text, matched_keywords=matched,
-        relevance=relevance, recruiter_contact=contact,
-        apply_method=apply_method, apply_url=apply_url, status="new",
-    )
-    ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
-               target=f"{source}/{mid}", result=relevance,
-               detail=(reason or matched or "")[:500])
-
-    if relevance in ("relevant", "maybe"):
-        # дедуп по содержимому: тот же пост из другого канала уже пересылали
-        from core.db import content_hash
-        if ctx.db.tg_content_digested(content_hash(text)):
-            ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-            ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+    async with _delivery_lock:
+        # Another task may have processed this same message while we classified it.
+        if ctx.db.tg_seen(source, mid):
             return False
-        # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
-        # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
-        import html
-        note = _note(source, matched, reason, contact, apply_method, apply_url)
-        link = f"https://t.me/{source.lstrip('@')}/{mid}" if source.startswith("@") else ""
-        # Дата/время публикации поста — жирной строкой в каждой карточке (и live, и догон):
-        # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
-        when = _fmt_published(getattr(msg, "date", None), ctx.app.cfg.general.timezone)
-        parts = []
-        if when:
-            parts.append(when)
-        # parse_mode=HTML -> чужой текст (note/link/вакансия) обязательно экранируем.
-        # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
-        # HTML не парсит &#x27;, апострофы бы ломали карточку.
-        parts.append(html.escape(note, quote=False))
-        if link:
-            parts.append(html.escape(link, quote=False))
-        parts.append("")
-        parts.append(html.escape(text.strip(), quote=False))
-        try:
-            await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
-            ctx.db.update_tg_vacancy(vac_id, status="digested")
-            return True
-        except Exception:
-            ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
-    return False
+        vac_id = ctx.db.add_tg_vacancy(
+            source, mid, text, matched_keywords=matched,
+            relevance=relevance, recruiter_contact=contact,
+            apply_method=apply_method, apply_url=apply_url, status="new",
+        )
+        ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
+                   target=f"{source}/{mid}", result=relevance,
+                   detail=(reason or matched or "")[:500])
+
+        if relevance in ("relevant", "maybe"):
+            # дедуп по содержимому: тот же пост из другого канала уже пересылали
+            from core.db import content_hash
+            if (ctx.db.tg_content_digested(content_hash(text), apply_url)
+                    or ctx.db.tg_similar_digested(source, contact, text, apply_url)):
+                ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+                ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+                return False
+            # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
+            # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
+            import html
+            note = _note(source, matched, reason, contact, apply_method, apply_url)
+            link = f"https://t.me/{source.lstrip('@')}/{mid}" if source.startswith("@") else ""
+            # Дата/время публикации поста — жирной строкой в каждой карточке (и live, и догон):
+            # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
+            when = _fmt_published(getattr(msg, "date", None), ctx.app.cfg.general.timezone)
+            parts = []
+            if when:
+                parts.append(when)
+            # parse_mode=HTML -> чужой текст (note/link/вакансия) обязательно экранируем.
+            # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
+            # HTML не парсит &#x27;, апострофы бы ломали карточку.
+            parts.append(html.escape(note, quote=False))
+            if link:
+                parts.append(html.escape(link, quote=False))
+            parts.append("")
+            parts.append(html.escape(text.strip(), quote=False))
+            try:
+                await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
+                ctx.db.update_tg_vacancy(vac_id, status="digested")
+                return True
+            except Exception:
+                ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
+        return False
 
 
 # Бэкфилл истории: догнать посты, вышедшие пока мониторинг был офлайн (стоп/сон/обрыв).
@@ -406,6 +419,7 @@ def _fmt_gap(seconds: float) -> str:
 
 async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
                     entities: list) -> None:
+    from core.background import mark_progress
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     cutoff = _backfill_cutoff(now, _get_last_seen(ctx), _BACKFILL_HOURS)
@@ -413,6 +427,7 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
     scanned = relevant = 0
     completed = True   # прошли ВСЕ каналы? если прервали (/stop) — маркер двигать нельзя
     for ent in entities:
+        mark_progress(ctx, "tg_backfill", "чтение истории каналов")
         if not ctx.monitoring_active:
             completed = False
             break
@@ -502,6 +517,14 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
 
 
 # --------------------------- вспомогательное ---------------------------
+def _local_digest_target(ref: str, by_username: dict):
+    """Saved Messages needs no username resolution, even during FloodWait."""
+    normalized = ref.strip().lower()
+    if normalized in {"me", "self"}:
+        return InputPeerSelf()
+    return by_username.get(normalized.lstrip("@"))
+
+
 async def _resolve(client: TelegramClient, ref: str, ctx: AppContext):
     try:
         r = ref.strip()

@@ -6,6 +6,28 @@ import pytest
 from core.db import DB, content_hash
 
 
+def test_near_duplicate_requires_same_source_contact_and_long_similar_text(tmp_path):
+    db = DB(tmp_path / "near.sqlite")
+    original = "Executive Search recruiter remote " + "experience hiring candidates details. " * 22
+    changed = original.replace("Executive Search", "Executive search") + " #vacancy"
+    db.add_tg_vacancy("@cyprusithr", 1, original, recruiter_contact="@recruiter", status="digested")
+    assert db.tg_similar_digested("@cyprusithr", "@recruiter", changed)
+    assert not db.tg_similar_digested("@other", "@recruiter", changed)
+    assert not db.tg_similar_digested("@cyprusithr", "@other", changed)
+    assert not db.tg_similar_digested("@cyprusithr", None, changed)
+    assert not db.tg_similar_digested("@cyprusithr", "@recruiter", "short post")
+    assert not db.tg_similar_digested("@cyprusithr", "@recruiter", "Different vacancy " * 45)
+    assert not db.tg_similar_digested("@cyprusithr", "@recruiter", changed, "https://hh.ru/vacancy/123")
+
+
+def test_near_duplicate_preserves_changed_salary_and_links():
+    from core.db import nearly_same_vacancy
+    base = "Remote recruiter responsibilities " * 30 + " Salary: 1000 USD https://example.org/job/123"
+    assert nearly_same_vacancy(base, base.replace("responsibilities", "Responsibilities", 1))
+    assert not nearly_same_vacancy(base, base.replace("1000", "2000"))
+    assert not nearly_same_vacancy(base, base.replace("example.org", "example.net"))
+
+
 @pytest.fixture
 def db(tmp_path):
     d = DB(tmp_path / "t.sqlite")
@@ -22,6 +44,13 @@ def test_tg_content_dedup(db):
     assert db.tg_content_digested(content_hash("📢 Рекрутер в фирму!")) is True
     assert db.tg_content_digested(content_hash("другой текст")) is False
     assert db.tg_content_digested("") is False
+
+
+def test_exact_dedup_does_not_hide_different_hidden_apply_links(db):
+    body = "Recruiter remote opening"
+    db.add_tg_vacancy("@c1", 1, body, apply_url="https://hh.ru/vacancy/123", status="digested")
+    assert db.tg_content_digested(content_hash(body), "https://hh.ru/vacancy/123")
+    assert not db.tg_content_digested(content_hash(body), "https://hh.ru/vacancy/456")
 
 
 def test_shared_connection_serializes_worker_thread_access(db):

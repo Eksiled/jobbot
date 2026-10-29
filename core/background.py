@@ -2,7 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
+
+
+def mark_progress(ctx, name: str, phase: str, *, delay: float | None = None,
+                  error: str | None = None) -> None:
+    """Record real work/checkpoints, not a timer pretending a stuck task is healthy."""
+    status = ctx.background_status.setdefault(name, {})
+    status.update(phase=phase, last_progress=time.monotonic(),
+                  next_run=time.monotonic() + delay if delay is not None else None)
+    if error:
+        status["last_error"] = error
+
+
+async def background_sleep(ctx, name: str, seconds: float, phase: str = "ожидание") -> None:
+    mark_progress(ctx, name, phase, delay=seconds)
+    await asyncio.sleep(seconds)
 
 
 async def _run_supervised(ctx, name: str, factory: Callable[[], Awaitable[None]],

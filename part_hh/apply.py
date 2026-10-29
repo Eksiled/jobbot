@@ -14,7 +14,9 @@ import logging
 from datetime import datetime
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+
+from playwright.async_api import Error as BrowserError
 
 from part_hh.parser import is_blocked
 
@@ -48,11 +50,16 @@ _APPLICATION_SUCCESS_MARKERS = (
 _RESPONSE_FORM_TIMEOUT_MS = 30_000
 _SUBMIT_CONFIRM_TIMEOUT_MS = 30_000
 _POSTED_LETTER_TIMEOUT_MS = 10_000
+_CHAT_READY_TIMEOUT_MS = 30_000
 _POSTED_LETTER_ACTION = re.compile(
     r"(?:добавить|приложить)\s+(?:сопроводительное(?:\s+письмо)?|письмо)|"
     r"добавить\s+сопровод", re.I)
 _CHAT_ACTION = re.compile(r"^(?:чат|чат с работодателем|перейти в чат|написать работодателю)$", re.I)
+_VACANCY_CHAT_TOP = ".vacancy-actions_magritte-vacancy-top [data-qa='vacancy-response-link-view-topic']"
+_CHAT_VACANCY_LINK = "a[data-qa='chatik-header-vacancy-link']"
+_CHAT_DISABLED = re.compile(r"работодатель отключил переписку по\s+данной вакансии", re.I)
 _CHAT_COMPOSER = (
+    "textarea[data-qa='text-input'], "
     "textarea[data-qa*='message'], textarea[data-qa*='chat'], "
     "textarea[placeholder*='сообщ' i], textarea[name*='message' i], "
     "[contenteditable='true'][data-qa*='message'], "
@@ -124,39 +131,135 @@ def _same_origin(expected_url: str, actual_url: str) -> bool:
         return False
 
 
+def _same_vacancy(expected_url: str, actual_url: str) -> bool:
+    expected = urlsplit(expected_url).path.rstrip("/")
+    return (bool(re.fullmatch(r"/vacancy/\d+", expected))
+            and _same_origin(expected_url, actual_url)
+            and urlsplit(actual_url).path.rstrip("/") == expected)
+
+
+def _trusted_chat_url(url: str) -> bool:
+    return (_same_origin("https://chatik.hh.ru", url)
+            and bool(re.fullmatch(r"/chat/\d+", urlsplit(url).path)))
+
+
+async def _chat_matches_vacancy(frame, vacancy_url: str) -> bool:
+    if not _trusted_chat_url(frame.url):
+        return False
+    link = await _unique_visible(frame.locator(_CHAT_VACANCY_LINK))
+    if link is None:
+        return False
+    href = await link.get_attribute("href")
+    return bool(href and _same_vacancy(vacancy_url, urljoin(frame.url, href)))
+
+
+async def _find_vacancy_chat(page, vacancy_url: str):
+    """Prefer the main vacancy's action over its repeated footer button."""
+    if not _same_vacancy(vacancy_url, page.url):
+        raise ValueError("Страница больше не соответствует вакансии отклика")
+    chat = await _unique_visible(page.locator(_VACANCY_CHAT_TOP))
+    if chat is not None:
+        return chat
+    return await _unique_visible(page.get_by_role("button", name=_CHAT_ACTION)
+        .or_(page.get_by_role("link", name=_CHAT_ACTION)))
+
+
+async def _wait_vacancy_chat_frame(page, vacancy_url: str):
+    deadline = asyncio.get_running_loop().time() + _CHAT_READY_TIMEOUT_MS / 1000
+    last_stage = None
+    while True:
+        if not _same_vacancy(vacancy_url, page.url):
+            return None
+        matches = []
+        trusted = visible = reloading = 0
+        for frame in page.frames:
+            if not _trusted_chat_url(frame.url):
+                continue
+            trusted += 1
+            try:
+                element = await frame.frame_element()
+                if await element.is_visible():
+                    visible += 1
+                    if await _chat_matches_vacancy(frame, vacancy_url):
+                        matches.append(frame)
+            except BrowserError:
+                # A frame can navigate/detach during chat boot. This is before any
+                # fill/submit; wait for a fresh, fully verified frame, within budget.
+                reloading += 1
+        if len(matches) > 1:
+            raise ValueError("Несколько чатов текущей вакансии: отправка остановлена")
+        if matches:
+            _log.info("[part_hh] письмо: iframe чата готов, вакансия подтверждена")
+            return matches[0]
+        stage = (trusted, visible, reloading)
+        if stage != last_stage:
+            _log.info("[part_hh] письмо: ожидание чата (iframe=%d, видимых=%d, перезагружаются=%d)",
+                      *stage)
+            last_stage = stage
+        if asyncio.get_running_loop().time() >= deadline:
+            _log.warning("[part_hh] письмо: чат не подтвердил готовность за %d мс "
+                         "(iframe=%d, видимых=%d, перезагружаются=%d)",
+                         _CHAT_READY_TIMEOUT_MS, *stage)
+            return None
+        await page.wait_for_timeout(250)
+
+
 async def _send_posted_letter(page, letter, cover_letter: str, *, in_chat: bool,
-                              expected_url: str | None = None) -> bool | None:
+                              expected_url: str | None = None, recipient_guard=None) -> bool | None:
     """False before submit; None if delivery is ambiguous; True with visible proof."""
     try:
         expected_url = expected_url or page.url
         if not _same_origin(expected_url, page.url):
             _log.warning("[part_hh] письмо: переход за пределы исходного HTTPS origin")
             return False
+        if recipient_guard is not None and not await recipient_guard():
+            _log.warning("[part_hh] письмо: адресат не подтверждён до ввода")
+            return False
         await letter.fill(cover_letter)
         scope = letter.locator("xpath=ancestor::form[1]")
         if not await scope.count():
             scope = letter.locator("xpath=ancestor::*[@role='dialog' or @aria-modal='true'][1]")
+        if not await scope.count() and in_chat:
+            scope = letter.locator("xpath=ancestor::*[@data-qa='chatik-message-input'][1]")
         if not await scope.count():
             _log.warning("[part_hh] письмо: нет локального контейнера кнопки отправки")
             return False
-        submit = await _unique_visible(scope.get_by_role(
-            "button", name=re.compile(r"^(добавить|отправить(?:\s+сообщение)?|сохранить)$", re.I)))
-        if not submit:
-            submit = await _unique_visible(scope.locator(
-                "button[type='submit'], input[type='submit'], button[data-qa*='send']"))
-        if not submit or not await submit.is_enabled():
-            _log.warning("[part_hh] письмо: нет единственной доступной кнопки отправки в форме")
-            return False
+        deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
+        while True:
+            submit = await _unique_visible(scope.get_by_role(
+                "button", name=re.compile(r"^(добавить|отправить(?:\s+сообщение)?|сохранить)$", re.I)))
+            if not submit:
+                submit = await _unique_visible(scope.locator(
+                    "button[type='submit'], input[type='submit'], button[data-qa*='send']"))
+            if submit is not None and await submit.is_enabled():
+                break
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                _log.warning("[part_hh] письмо: нет единственной доступной кнопки отправки в форме")
+                return False
+            if not _same_origin(expected_url, page.url):
+                return False
+            if recipient_guard is not None and not await recipient_guard():
+                return False
+            await page.wait_for_timeout(min(100, max(1, int(remaining * 1000))))
         if not _same_origin(expected_url, page.url):
             _log.warning("[part_hh] письмо: origin изменился перед отправкой")
             return False
-    except Exception:
-        _log.warning("[part_hh] письмо: подготовка формы не удалась", exc_info=True)
+        if recipient_guard is not None and not await recipient_guard():
+            _log.warning("[part_hh] письмо: адресат изменился перед отправкой")
+            return False
+    except Exception as exc:
+        # Playwright call logs can include fill(value), hence personal cover text.
+        _log.warning("[part_hh] письмо: подготовка формы не удалась (%s)", type(exc).__name__)
         return False
     try:
         await submit.click()
         deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
         while True:
+            if not _same_origin(expected_url, page.url):
+                return None
+            if recipient_guard is not None and not await recipient_guard():
+                return None
             body = _normalized_body(await page.locator("body").inner_text())
             if _normalized_body(cover_letter) in body:
                 if not await letter.is_visible():
@@ -173,8 +276,8 @@ async def _send_posted_letter(page, letter, cover_letter: str, *, in_chat: bool,
                 _log.warning("[part_hh] письмо: HH не подтвердил доставку после submit")
                 return None
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
-    except Exception:
-        _log.warning("[part_hh] письмо: результат после submit неизвестен", exc_info=True)
+    except Exception as exc:
+        _log.warning("[part_hh] письмо: результат после submit неизвестен (%s)", type(exc).__name__)
         return None
 
 
@@ -185,9 +288,17 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
     if not _same_origin(expected_url, page.url):
         _log.warning("[part_hh] письмо: страница ответа вне исходного HTTPS origin")
         return False
+    target = page
+    target_url = expected_url
+    async def recipient_guard():
+        if not _same_vacancy(expected_url, page.url):
+            return False
+        return target is page or (target.url == target_url
+                                  and await _chat_matches_vacancy(target, expected_url))
+
     async def find_letter_action():
-        return await _unique_visible(page.get_by_role("button", name=_POSTED_LETTER_ACTION)
-            .or_(page.get_by_role("link", name=_POSTED_LETTER_ACTION)))
+        return await _unique_visible(target.get_by_role("button", name=_POSTED_LETTER_ACTION)
+            .or_(target.get_by_role("link", name=_POSTED_LETTER_ACTION)))
 
     async def wait_letter_action(timeout_ms: int):
         deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
@@ -200,32 +311,34 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
                 return None
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
-    async def find_chat_action():
-        return await _unique_visible(page.get_by_role("button", name=_CHAT_ACTION)
-            .or_(page.get_by_role("link", name=_CHAT_ACTION)))
-
-    async def add_via_action(timeout_ms: int, *, in_chat: bool) -> bool | None:
-        action = await wait_letter_action(timeout_ms)
-        if not action:
-            return False
+    async def add_via_action(action, *, in_chat: bool) -> bool | None:
         try:
+            if not await recipient_guard():
+                return False
             await action.click()
-        except Exception:
-            _log.warning("[part_hh] письмо: не удалось открыть форму добавления", exc_info=True)
+        except Exception as exc:
+            _log.warning("[part_hh] письмо: не удалось открыть форму добавления (%s)", type(exc).__name__)
             return False
 
-        deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
+        deadline = asyncio.get_running_loop().time() + _CHAT_READY_TIMEOUT_MS / 1000
         while True:
             # Prefer a dedicated letter editor even when chat and letter dialogs coexist.
-            letter = await _unique_visible(page.locator(
+            letter = await _unique_visible(target.locator(
                 "[data-qa='vacancy-response-popup-form-letter-input'], "
                 "textarea[data-qa*='letter'], textarea[placeholder*='сопровод' i], "
                 "[contenteditable='true'][data-qa*='letter']"))
             if not letter:
-                letter = await _unique_visible(page.get_by_role("dialog").locator(SEL_LETTER_INPUT))
+                letter = await _unique_visible(target.get_by_role("dialog").locator(SEL_LETTER_INPUT))
+            if letter is None and in_chat:
+                # Chatik reuses its message input in a dedicated cover-letter mode,
+                # including when ordinary employer correspondence is disabled.
+                editor = target.locator("[data-qa='chatik-message-input']").filter(
+                    has=target.get_by_text("Сопроводительное письмо", exact=True))
+                letter = await _unique_visible(editor.locator(_CHAT_COMPOSER))
             if letter:
-                return await _send_posted_letter(page, letter, cover_letter,
-                                               in_chat=in_chat, expected_url=expected_url)
+                _log.info("[part_hh] письмо: редактор сопровода готов")
+                return await _send_posted_letter(target, letter, cover_letter,
+                    in_chat=in_chat, expected_url=target_url, recipient_guard=recipient_guard)
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 return False
@@ -233,41 +346,53 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
 
     # HH may expose the action on the response card; opening chat first also handles
     # accounts where the post-view attachment form is rejected by HH.
-    deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
-    chat = await find_chat_action()
+    deadline = asyncio.get_running_loop().time() + _CHAT_READY_TIMEOUT_MS / 1000
+    chat = await _find_vacancy_chat(page, expected_url)
     while chat is None and asyncio.get_running_loop().time() < deadline:
         await page.wait_for_timeout(250)
-        chat = await find_chat_action()
+        chat = await _find_vacancy_chat(page, expected_url)
     if chat:
         try:
             await chat.click()
-        except Exception:
-            _log.warning("[part_hh] письмо: не удалось открыть чат", exc_info=True)
+        except Exception as exc:
+            _log.warning("[part_hh] письмо: не удалось открыть чат (%s)", type(exc).__name__)
             return False
         if not _same_origin(expected_url, page.url):
             _log.warning("[part_hh] письмо: чат открылся вне исходного HTTPS origin")
             return False
 
+        target = await _wait_vacancy_chat_frame(page, expected_url)
+        if target is None:
+            return False
+        target_url = target.url
+
         # Prefer HH's dedicated attachment action inside the employer conversation.
-        attached = await add_via_action(_POSTED_LETTER_TIMEOUT_MS, in_chat=True)
-        if attached is True:
-            return True
-        if attached is None:
-            return None  # submit result is ambiguous; avoid a duplicate chat message
+        action = await wait_letter_action(_CHAT_READY_TIMEOUT_MS)
+        if action is not None:
+            # Once letter mode has been requested, never fall through to an ordinary
+            # message: the mode may still be loading, or submission may be ambiguous.
+            return await add_via_action(action, in_chat=True)
 
         deadline = asyncio.get_running_loop().time() + _POSTED_LETTER_TIMEOUT_MS / 1000
         while True:
-            composer = await _unique_visible(page.locator(_CHAT_COMPOSER))
-            if composer:
-                return await _send_posted_letter(page, composer, cover_letter,
-                                               in_chat=True, expected_url=expected_url)
+            if not await recipient_guard():
+                return False
+            if _CHAT_DISABLED.search(_normalized_body(await target.locator("body").inner_text())):
+                _log.warning("[part_hh] письмо: переписка отключена, кнопки добавления нет")
+                return False
+            composer = await _unique_visible(target.locator(
+                "[data-qa='chatik-message-input']").locator(_CHAT_COMPOSER))
+            if composer and await composer.is_enabled():
+                return await _send_posted_letter(target, composer, cover_letter,
+                    in_chat=True, expected_url=target_url, recipient_guard=recipient_guard)
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 return False
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
     # Fallback for HH layouts without a chat action: use the response-card attachment.
-    return await add_via_action(_POSTED_LETTER_TIMEOUT_MS, in_chat=False)
+    action = await wait_letter_action(_CHAT_READY_TIMEOUT_MS)
+    return await add_via_action(action, in_chat=False) if action is not None else False
 
 
 def has_questionnaire(url: str | None, body_lower: str) -> bool:
@@ -298,6 +423,10 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     await page.goto(vacancy_url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(2000)
 
+    if not _same_vacancy(vacancy_url, page.url):
+        return {"status": "failed", "detail": "страница не соответствует выбранной вакансии; отклик не отправлен",
+                "screenshot": ""}
+
     if await is_blocked(page):
         return {"status": "blocked", "detail": "капча/логин", "screenshot": ""}
 
@@ -317,6 +446,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                 "detail": "страница проверена; кнопку не нажимал, так как HH может сразу отправить отклик",
                 "screenshot": await _shot(page, screenshots_dir, "dry_run_before_apply")}
 
+    if not _same_vacancy(vacancy_url, page.url):
+        return {"status": "failed", "detail": "вакансия изменилась до отклика; отправка отменена",
+                "screenshot": ""}
     if on_status and on_status("submitting") is False:
         return {"status": "cancelled", "detail": "статус уже изменился; отправка отменена",
                 "screenshot": ""}
@@ -325,13 +457,16 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     if state == "questionnaire":
         return {"status": "questionnaire", "detail": "анкета работодателя — ответь вручную",
                 "screenshot": await _shot(page, screenshots_dir, "questionnaire")}
+    if not _same_vacancy(vacancy_url, page.url):
+        return {"status": "unknown", "detail": "страница изменилась после отклика; проверь HH перед повтором",
+                "screenshot": ""}
     if state == "sent":
         try:
             delivery = await _add_letter_after_sent(
                 page, cover_letter, expected_url=vacancy_url) if cover_letter else False
-        except Exception:
+        except Exception as exc:
             # The application is already confirmed; a chat/DOM error cannot undo it.
-            _log.warning("[part_hh] отклик отправлен, но досылка письма прервана", exc_info=True)
+            _log.warning("[part_hh] отклик отправлен, но досылка письма прервана (%s)", type(exc).__name__)
             delivery = None
         return {"status": "sent", "detail": f"отклик отправлен сразу; письмо: {delivery}",
                 "letter_attached": delivery is True,
@@ -370,12 +505,16 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                 "screenshot": shot}
     if cover_letter:
         try:
+            if not _same_vacancy(vacancy_url, page.url):
+                return {"status": "unknown", "detail": "страница изменилась до ввода письма; проверь HH",
+                        "screenshot": ""}
             await letter.fill(cover_letter)
             letter_filled = True
             await page.wait_for_timeout(500)
         except Exception as exc:
+            _log.warning("[part_hh] не удалось заполнить модальное письмо (%s)", type(exc).__name__)
             return {"status": "failed",
-                    "detail": f"не удалось вставить сопроводительное; отклик не отправлен: {exc}",
+                    "detail": f"не удалось вставить сопроводительное; отклик не отправлен ({type(exc).__name__})",
                     "screenshot": shot}
 
     shot = await _shot(page, screenshots_dir, "before_submit")
@@ -385,6 +524,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "unknown",
                 "detail": "форма отклика закрылась до подтверждения; проверь «Мои отклики» перед повтором",
                 "screenshot": shot}
+    if not _same_vacancy(vacancy_url, page.url):
+        return {"status": "unknown", "detail": "страница изменилась до отправки письма; проверь HH",
+                "screenshot": ""}
     if on_status and on_status("submitting") is False:
         return {"status": "cancelled", "detail": "отклик отменён до отправки HH",
                 "screenshot": shot}

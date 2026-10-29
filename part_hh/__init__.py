@@ -21,10 +21,11 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 from core.config import set_override
+from core.background import background_sleep, mark_progress
 from core.context import AppContext
 from core.timeutils import local_hour
 from part_hh.nanny import nanny_loop, run_nanny
-from part_hh.runner import apply_single, run_hh_cycle
+from part_hh.runner import _HH_CARD_LOCK, apply_single, run_hh_cycle
 
 
 async def setup(ctx: AppContext) -> None:
@@ -58,6 +59,10 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_apply_cb(cb: CallbackQuery) -> None:
         vac_id = cb.data.split(":", 1)[1]
+        async with _HH_CARD_LOCK:
+            if not ctx.db.hh_begin_apply(vac_id, ctx.run_id):
+                await cb.answer("Статус уже изменился; отклик не запускаю.", show_alert=True)
+                return
         await cb.answer("Открываю отклик…")
         try:
             await cb.message.edit_reply_markup(reply_markup=None)   # кнопки убираем
@@ -67,9 +72,10 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_skip_cb(cb: CallbackQuery) -> None:
         vac_id = cb.data.split(":", 1)[1]
-        if not ctx.db.hh_decline_if_pre_send(vac_id):
-            await cb.answer("Статус уже изменился; отклик не менял.", show_alert=True)
-            return
+        async with _HH_CARD_LOCK:
+            if not ctx.db.hh_decline_if_pre_send(vac_id):
+                await cb.answer("Статус уже изменился; отклик не менял.", show_alert=True)
+                return
         ctx.db.log("hh", "declined", target=vac_id, result="ok")
         try:
             await cb.message.edit_reply_markup(reply_markup=None)
@@ -103,16 +109,23 @@ def _within_hours(ctx: AppContext) -> bool:
 
 
 async def _screen_loop(ctx: AppContext) -> None:
-    await asyncio.sleep(90)   # дать боту подняться и догнать бэкфилл
+    await background_sleep(ctx, "hh_screen", 90, "стартовая пауза")
     while True:
         cfg = ctx.app.cfg.hh
+        reason = ("выключен" if not cfg.screen_enabled else "мониторинг на паузе"
+                  if not ctx.monitoring_active else "HH занят" if ctx.hh_running
+                  else "вне рабочих часов" if not _within_hours(ctx) else "интервал между батчами")
         try:
+            mark_progress(ctx, "hh_screen", "проверка условий")
             if (cfg.screen_enabled and ctx.monitoring_active
                     and not ctx.hh_running and _within_hours(ctx)):
                 # джиттер размера батча (не всегда ровно screen_batch) — анти-паттерн
                 batch = max(1, cfg.screen_batch - random.randint(0, 4))
+                mark_progress(ctx, "hh_screen", "поиск и скрининг вакансий")
                 await run_hh_cycle(ctx, dry_run=True, screen_only=True, max_scan=batch)
-        except Exception:
+        except Exception as exc:
+            mark_progress(ctx, "hh_screen", "ошибка цикла", error=type(exc).__name__)
+            reason = "пауза после ошибки"
             ctx.log.exception("[part_hh] ошибка фонового скрининга")
         cfg = ctx.app.cfg.hh   # перечитать (мог измениться тумблер/часы/пауза)
         if not cfg.screen_enabled:
@@ -122,4 +135,4 @@ async def _screen_loop(ctx: AppContext) -> None:
         else:
             # рандомизированная пауза вокруг базовой (ровный интервал = робо-паттерн)
             pause = random.uniform(cfg.screen_pause_min, cfg.screen_pause_min * 1.6)
-        await asyncio.sleep(max(1.0, pause) * 60)
+        await background_sleep(ctx, "hh_screen", max(1.0, pause) * 60, reason)

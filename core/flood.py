@@ -11,6 +11,7 @@ ctx.tg_flood_until (monotonic-дедлайн) читают discovery (скрин
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone, timedelta
 
 _FLOOD_PAD_SECONDS = 30      # запас поверх запрошенного ожидания
 _FLOOD_DEFAULT_SECONDS = 300  # если Telegram не сообщил длительность — пауза по умолчанию
@@ -34,7 +35,31 @@ def flood_seconds(exc: Exception) -> int | None:
 def set_flood_backoff(ctx, secs: int | None) -> None:
     """Поставить общий бэкофф резолва/подписок до monotonic + secs + запас.
     secs=None/0 -> пауза по умолчанию (не оставляем аккаунт без бэкоффа)."""
-    ctx.tg_flood_until = time.monotonic() + (secs or _FLOOD_DEFAULT_SECONDS) + _FLOOD_PAD_SECONDS
+    duration = (secs or _FLOOD_DEFAULT_SECONDS) + _FLOOD_PAD_SECONDS
+    now = time.monotonic()
+    ctx.tg_flood_until = max(getattr(ctx, "tg_flood_until", 0), now + duration)
+    db = getattr(ctx, "db", None)
+    if db is not None and callable(getattr(db, "set_meta", None)):
+        until = datetime.now(timezone.utc) + timedelta(seconds=ctx.tg_flood_until - now)
+        try:
+            db.set_meta("tg_flood_until_utc", until.isoformat())
+        except Exception:
+            ctx.log.warning("[flood] не удалось сохранить бэкофф; действует в памяти", exc_info=True)
+
+
+def restore_flood_backoff(ctx) -> None:
+    """Keep a Telegram cooldown across bot restarts; never make a probe to test it."""
+    value = ctx.db.get_meta("tg_flood_until_utc")
+    if not value:
+        return
+    try:
+        deadline = datetime.fromisoformat(value)
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+    except (ValueError, TypeError):
+        ctx.log.warning("[flood] некорректный сохранённый срок бэкоффа")
+        return
+    if remaining > 0:
+        ctx.tg_flood_until = max(getattr(ctx, "tg_flood_until", 0), time.monotonic() + remaining)
 
 
 def in_flood_backoff(ctx) -> bool:

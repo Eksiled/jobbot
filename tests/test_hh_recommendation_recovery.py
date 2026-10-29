@@ -1,0 +1,160 @@
+import asyncio
+import sqlite3
+import logging
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from core.config import Config
+from core.db import DB
+from part_hh import runner
+
+
+def test_only_undelivered_and_unfinished_items_recover_after_restart(tmp_path):
+    db = DB(tmp_path / "db.sqlite")
+    try:
+        for vacancy_id, status in [("1", "matched"), ("2", "matched"),
+                                   ("3", "declined"), ("4", "drafted"),
+                                   ("5", "needs_manual"), ("6", "sent"),
+                                   ("7", "found")]:
+            db.add_hh(vacancy_id, status=status)
+        db.update_hh("1", recommendation_delivered_at="2026-10-29T00:00:00+00:00")
+        assert {r["vacancy_id"] for r in db.hh_recovery_candidates("new-run")} == {"2", "4", "7"}
+        assert not db.hh_update_pre_send("3", status="matched")
+        assert db.hh_get("3")["status"] == "declined"
+    finally:
+        db.close()
+
+
+def test_clicked_apply_is_recoverable_and_cannot_start_twice(tmp_path):
+    db = DB(tmp_path / "intent.sqlite")
+    try:
+        db.add_hh("1", status="matched")
+        db.update_hh("1", recommendation_delivered_at="2026-10-29T00:00:00+00:00")
+        assert db.hh_begin_apply("1", "run-a")
+        assert not db.hh_begin_apply("1", "run-a")
+        assert db.hh_recovery_candidates("run-a") == []
+        assert [r["vacancy_id"] for r in db.hh_recovery_candidates("run-b")] == ["1"]
+        assert db.hh_decline_if_pre_send("1")
+        assert not db.hh_begin_apply("1", "run-b")
+        assert db.hh_recovery_candidates("run-b") == []
+    finally:
+        db.close()
+
+
+def test_legacy_matched_rows_are_not_reissued_on_migration(tmp_path):
+    path = tmp_path / "legacy.sqlite"
+    db = DB(path)
+    db.add_hh("legacy", status="matched")
+    db.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE hh_applications DROP COLUMN recommendation_delivered_at")
+    db = DB(path)
+    try:
+        assert db.hh_get("legacy")["recommendation_delivered_at"]
+        assert db.hh_recovery_candidates("new-run") == []
+    finally:
+        db.close()
+
+
+def test_screen_delivery_recorded_and_repeated_or_declined_cards_skipped(tmp_path, monkeypatch):
+    db = DB(tmp_path / "db.sqlite")
+    cfg = Config()
+    send = AsyncMock()
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+                          notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send)))
+    info = {"score": 80}
+    vac = {"id": "1", "title": "Recruiter", "company": "Example", "url": "https://hh.ru/vacancy/1"}
+    cards = [(0.7, False, vac, info, None)]
+    db.add_hh("1", status="matched")
+    monkeypatch.setattr(runner, "_HH_CARD_LOCK", asyncio.Lock())
+    try:
+        assert asyncio.run(runner._send_screen_results(ctx, cards, cfg.hh)) == 1
+        assert db.hh_get("1")["recommendation_delivered_at"]
+        assert db.hh_recovery_candidates("restart") == []
+        assert asyncio.run(runner._send_screen_results(ctx, cards, cfg.hh)) == 0
+        assert send.await_count == 1
+        db.hh_decline_if_pre_send("1")
+        assert asyncio.run(runner._send_screen_results(ctx, cards, cfg.hh)) == 0
+        assert send.await_count == 1
+        assert db.hh_get("1")["status"] == "declined"
+    finally:
+        db.close()
+
+
+def test_screen_delivery_failure_keeps_undelivered_for_restart(tmp_path, monkeypatch):
+    db = DB(tmp_path / "db.sqlite")
+    cfg = Config()
+    send = AsyncMock(side_effect=RuntimeError("temporary failure"))
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+                          notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send)))
+    vac = {"id": "1", "title": "Recruiter", "company": "Example", "url": "https://hh.ru/vacancy/1"}
+    db.add_hh("1", status="matched")
+    monkeypatch.setattr(runner, "_HH_CARD_LOCK", asyncio.Lock())
+    try:
+        with pytest.raises(RuntimeError):
+            asyncio.run(runner._send_screen_results(ctx, [(0.7, False, vac, {"score": 80}, None)], cfg.hh))
+        assert not db.hh_get("1")["recommendation_delivered_at"]
+        assert [r["vacancy_id"] for r in db.hh_recovery_candidates("restart")] == ["1"]
+    finally:
+        db.close()
+
+
+def test_success_notice_contains_vacancy_url():
+    assert "https://hh.ru/vacancy/123" in runner._success_notice("Recruiter", "https://hh.ru/vacancy/123")
+
+
+def test_recovery_url_uses_only_configured_host_and_numeric_id():
+    assert runner._vacancy_url("https://hh.ru/", "123") == "https://hh.ru/vacancy/123"
+    for base, vacancy_id in [("https://hh.ru", "123/../../other"),
+                             ("https://hh.ru", "１２３"),
+                             ("http://hh.ru", "123"),
+                             ("https://user@hh.ru", "123"),
+                             ("https://hh.ru:444", "123"),
+                             ("https://hh.ru/path", "123")]:
+        with pytest.raises(ValueError):
+            runner._vacancy_url(base, vacancy_id)
+
+
+def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, monkeypatch):
+    db = DB(tmp_path / "db.sqlite")
+    cfg = Config()
+    vacancies = [{"id": "1", "title": "Recruiter", "company": "Example",
+                  "url": "https://hh.ru/vacancy/1"},
+                 {"id": "2", "title": "Recruiter", "company": "Example",
+                  "url": "https://hh.ru/vacancy/2"}]
+    calls = []
+
+    def analyze(_text, _profile):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("LLM unavailable")
+        return {"score": 80}
+
+    @asynccontextmanager
+    async def page_context():
+        yield object()
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(runner, "hh_page", page_context)
+    monkeypatch.setattr(runner, "_HH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(runner.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(runner.parser, "collect_vacancies", AsyncMock(return_value=vacancies))
+    monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="description"))
+    monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
+    send = AsyncMock()
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+        notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
+        textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
+        hh_running=False, hh_stop_requested=False, log=logging.getLogger("test"))
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        assert db.hh_get("1")["status"] == "matched"
+        assert "1" in {r["vacancy_id"] for r in db.hh_recovery_candidates("current-run")}
+        send.assert_not_awaited()
+    finally:
+        db.close()

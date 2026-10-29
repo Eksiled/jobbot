@@ -74,3 +74,17 @@ def test_plan_startup_resolves_caps():
     assert _plan_startup_resolves(["a"], 10) == ["a"]
     assert _plan_startup_resolves(["a", "b"], 0) == []
     assert _plan_startup_resolves([], 5) == []
+
+
+def test_saved_messages_digest_needs_no_resolve_or_dialog_entry():
+    from telethon.tl.types import InputPeerSelf
+    from part_tg_monitor import _local_digest_target
+    assert isinstance(_local_digest_target("me", {}), InputPeerSelf)
+    assert isinstance(_local_digest_target(" SELF ", {}), InputPeerSelf)
+
+
+def test_named_digest_uses_only_supplied_dialogs():
+    from part_tg_monitor import _local_digest_target
+    entity = object()
+    assert _local_digest_target("@DIGEST", {"digest": entity}) is entity
+    assert _local_digest_target("@missing", {}) is None

@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from core.config import PROJECT_ROOT
 from core.context import AppContext
@@ -67,6 +69,7 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
 
 _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
 _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
+_HH_CARD_LOCK = asyncio.Lock()  # не отправлять карточку параллельно с решением владельца
 
 
 def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
@@ -97,7 +100,26 @@ def _apply_kb(vac_id: str):
     ]])
 
 
-async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> None:
+def _success_notice(title: str, url: str) -> str:
+    return f"✅ Откликнулся: {title}\n{url}"
+
+
+def _vacancy_url(base_url: str, vacancy_id: str) -> str:
+    """Build recovery/callback links from the configured HTTPS host and numeric ID."""
+    if not isinstance(vacancy_id, str) or not re.fullmatch(r"[0-9]+", vacancy_id):
+        raise ValueError("Некорректный ID вакансии HH")
+    try:
+        base = urlsplit(base_url)
+        if (base.scheme != "https" or not base.hostname or base.username or base.password
+                or (base.port or 443) != 443 or base.path not in ("", "/")
+                or base.query or base.fragment):
+            raise ValueError("Некорректный адрес HH")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Некорректный адрес HH") from exc
+    return f"{base_url.rstrip('/')}/vacancy/{vacancy_id}"
+
+
+async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
     """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
     мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
     как блокатор показа — только для пометки «сверх лимита» у горящих."""
@@ -110,19 +132,20 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> None:
         sent_today = ctx.db.hh_sent_since(local_day_start_utc(ctx.app.cfg))
         over_quota = sent_today >= cfg.daily_limit
 
-    for _prio, _hot, v, info, pub in hot:
-        note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
-                f"это отклик сверх лимита." if over_quota else "")
-        # Префикс несёт 🔥; hot=True в _format_card НЕ ставим — иначе двойной огонь.
-        await nf.bot.send_message(
-            nf.owner_id,
-            "🔥 Горящая вакансия (свежая + высокий мэтч):\n"
-            + _format_card(v, info, pub) + note,
-            reply_markup=_apply_kb(v["id"]))
-
-    for _prio, _hot, v, info, pub in rest:
-        await nf.bot.send_message(nf.owner_id, _format_card(v, info, pub),
-                                  reply_markup=_apply_kb(v["id"]))
+    delivered = 0
+    for _prio, is_hot, v, info, pub in hot + rest:
+        async with _HH_CARD_LOCK:
+            row = ctx.db.hh_get(v["id"])
+            if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
+                continue
+            note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
+                    f"это отклик сверх лимита." if is_hot and over_quota else "")
+            prefix = "🔥 Горящая вакансия (свежая + высокий мэтч):\n" if is_hot else ""
+            await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub) + note,
+                                      reply_markup=_apply_kb(v["id"]))
+            ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
+            delivered += 1
+    return delivered
 
 
 async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
@@ -158,6 +181,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
     now = datetime.now(timezone.utc)   # один момент для расчёта свежести батча
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
+    delivery_started = False
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _HH_LOCK, hh_page() as page:
@@ -184,8 +208,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             # Reissue pre-send work even when HH no longer returns the vacancy in the
             # current search page. It still requires a fresh user confirmation.
             for row in recover_by_id.values():
+                try:
+                    url = _vacancy_url(cfg.base_url, row["vacancy_id"])
+                except ValueError:
+                    ctx.log.warning("[part_hh] восстановление пропущено: некорректный ID/адрес HH")
+                    continue
                 new.append({"id": row["vacancy_id"], "title": row["title"] or "",
-                            "company": row["company"] or "", "url": row["url"] or "",
+                            "company": row["company"] or "", "url": url,
                             "_recovery": dict(row)})
 
             scan_cap = max_scan or (_PREVIEW_SCAN if preview else len(new))
@@ -205,6 +234,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if scanned >= scan_cap:
                     break
                 recovery = v.get("_recovery")
+                current = ctx.db.hh_get(v["id"])
+                if recovery and (not current or current["status"] != recovery["status"]):
+                    continue
                 if recovery and recovery["status"] in ("matched", "drafted"):
                     try:
                         info = json.loads(recovery.get("recommendation_data") or "")
@@ -214,9 +246,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     info = None
                 ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
                 if recovery and recovery["status"] in ("found", "failed"):
-                    ctx.db.update_hh(v["id"], status="found")
+                    if not ctx.db.hh_update_pre_send(v["id"], status="found"):
+                        continue
                 if not recovery or recovery["status"] in ("found", "failed"):
-                    ctx.db.update_hh(v["id"], last_attempt_run=ctx.run_id)
+                    if not ctx.db.hh_update_pre_send(v["id"], last_attempt_run=ctx.run_id):
+                        continue
 
                 if info is not None:
                     text = ""
@@ -242,15 +276,18 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if best is None or score > best[0]:
                     best = (score, v, info)
                 if score < cfg.min_match_score:
-                    ctx.db.update_hh(v["id"], status="skipped",
-                                     skip_reason=f"match {score}% < {cfg.min_match_score}%")
+                    if not ctx.db.hh_update_pre_send(v["id"], status="skipped",
+                                     skip_reason=f"match {score}% < {cfg.min_match_score}%"):
+                        continue
                     ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
                     continue
 
                 shown += 1
-                ctx.db.update_hh(v["id"], status="matched", published_at=published_at,
+                if not ctx.db.hh_update_pre_send(v["id"], status="matched", published_at=published_at,
                                  recommendation_data=json.dumps(info, ensure_ascii=False),
-                                 last_recommended_run=ctx.run_id)
+                                 last_recommended_run=ctx.run_id,
+                                 recommendation_delivered_at=None):
+                    continue
                 if screen_only:
                     # фон: не блокируем и не шлём сразу — копим, чтобы разослать карточки
                     # отсортированными по свежесть×мэтч (горящие первыми) в конце батча.
@@ -311,7 +348,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                       f"добавление сопроводительного. Открой чат и добавь "
                                       f"письмо вручную:\n{v['url']}")
                     else:
-                        await nf.send(f"✅ Откликнулся: {v['title']}")
+                        await nf.send(_success_notice(v['title'], v['url']))
                 elif st == "cancelled":
                     await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
                 elif st == "dry_run":
@@ -357,10 +394,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 
         # Браузер и лок уже освобождены — теперь шлём отсортированные карточки скрининга.
         if screen_only and matched_cards:
-            await _send_screen_results(ctx, matched_cards, cfg)
-            await nf.send(f"🔎 Скрининг HH: показал {shown} подходящих "
+            delivery_started = True
+            delivered = await _send_screen_results(ctx, matched_cards, cfg)
+            await nf.send(f"🔎 Скрининг HH: показал {delivered} подходящих "
                           f"(просмотрено {scanned}), отсортировано по свежесть×мэтч.")
     except Exception as e:
+        if screen_only and not delivery_started:
+            ctx.db.hh_release_unsent_batch(ctx.run_id)
         ctx.log.exception("[part_hh] ошибка цикла")
         if not screen_only:
             await nf.send(f"HH: ошибка прогона — {e}")
@@ -383,7 +423,12 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     if ctx.textgen is None:
         await nf.send("HH: LLM недоступна — сопроводительное не написать.")
         return
-    url = f"{ctx.app.cfg.hh.base_url.rstrip('/')}/vacancy/{vac_id}"
+    try:
+        url = _vacancy_url(ctx.app.cfg.hh.base_url, vac_id)
+    except ValueError:
+        ctx.log.warning("[part_hh] отклик остановлен: некорректный ID/адрес HH")
+        await nf.send("Некорректный адрес вакансии HH; отклик остановлен.")
+        return
     title = row["title"]
     try:
         # лок + браузер — оба освобождаются на выходе
@@ -425,7 +470,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                                   f"добавление сопроводительного. Открой чат и добавь "
                                   f"письмо вручную:\n{url}")
                 else:
-                    await nf.send(f"✅ Откликнулся: {title}")
+                    await nf.send(_success_notice(title, url))
             elif st == "cancelled":
                 await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
             elif st == "dry_run":

@@ -37,6 +37,51 @@ def test_empty_cover_stops_before_opening_or_clicking_vacancy(tmp_path):
     page.locator.assert_not_called()
 
 
+def test_redirect_to_other_vacancy_stops_before_initial_click(tmp_path):
+    page = MagicMock(url="https://hh.ru/vacancy/456", goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, "https://hh.ru/vacancy/123", "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    page.locator.assert_not_called()
+
+
+def test_redirect_after_initial_click_is_uncertain_and_never_fills(monkeypatch, tmp_path):
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value="description")
+    async def navigate():
+        page.url = "https://evil.example/vacancy/123"
+    respond = MagicMock(click=AsyncMock(side_effect=navigate))
+    visible = AsyncMock(return_value=respond)
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", visible)
+    monkeypatch.setattr(hh_apply, "_wait_for_response_state", AsyncMock(return_value="letter_form"))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, "https://hh.ru/vacancy/123", "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "unknown"
+    assert visible.await_count == 1
+
+
+def test_navigation_after_modal_fill_never_submits(monkeypatch, tmp_path):
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value="description")
+    page.locator.return_value.first.count = AsyncMock(return_value=0)
+    respond, submit = MagicMock(click=AsyncMock()), MagicMock(click=AsyncMock())
+    async def fill(_text):
+        page.url = "https://hh.ru/vacancy/456"
+    letter = MagicMock(fill=AsyncMock(side_effect=fill))
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(side_effect=[respond, letter, submit]))
+    monkeypatch.setattr(hh_apply, "_wait_for_response_state", AsyncMock(return_value="letter_form"))
+    monkeypatch.setattr(hh_apply, "_shot", AsyncMock(return_value=""))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, "https://hh.ru/vacancy/123", "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "unknown"
+    submit.click.assert_not_awaited()
+
+
 def _delivery_form():
     page, letter, scope, matches, button = [MagicMock() for _ in range(5)]
     page.url = "https://hh.ru/vacancy/123"
@@ -64,6 +109,50 @@ def test_chat_letter_confirmed_after_message_appears_and_composer_clears():
     button.click.assert_awaited_once()
 
 
+def test_recipient_change_blocks_submit_after_fill():
+    page, letter, _, button = _delivery_form()
+    guard = AsyncMock(side_effect=[True, False])
+    assert asyncio.run(hh_apply._send_posted_letter(
+        page, letter, "Approved letter", in_chat=True, recipient_guard=guard)) is False
+    letter.fill.assert_awaited_once()
+    button.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["fill", "submit"])
+def test_cover_text_in_browser_errors_is_not_logged(stage, caplog):
+    from playwright.async_api import TimeoutError as BrowserTimeout
+    page, letter, _, button = _delivery_form()
+    secret = "PRIVATE_COVER_TEXT_SENTINEL"
+    error = BrowserTimeout(f'Call log: fill("{secret}")')
+    if stage == "fill":
+        letter.fill.side_effect = error
+    else:
+        button.click.side_effect = error
+    result = asyncio.run(hh_apply._send_posted_letter(page, letter, secret, in_chat=True))
+    assert result is (False if stage == "fill" else None)
+    assert secret not in caplog.text
+    assert "TimeoutError" in caplog.text
+
+
+def test_modal_fill_error_does_not_expose_cover_in_result(monkeypatch, tmp_path, caplog):
+    page = MagicMock(goto=AsyncMock(), wait_for_timeout=AsyncMock())
+    page.url = "https://hh.ru/vacancy/123"
+    page.locator.return_value.inner_text = AsyncMock(return_value="vacancy description")
+    page.locator.return_value.first.count = AsyncMock(return_value=0)
+    respond = MagicMock(click=AsyncMock())
+    secret = "PRIVATE_MODAL_COVER_SENTINEL"
+    letter = MagicMock(fill=AsyncMock(side_effect=RuntimeError(secret)))
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(side_effect=[respond, letter]))
+    monkeypatch.setattr(hh_apply, "_wait_for_response_state", AsyncMock(return_value="letter_form"))
+    monkeypatch.setattr(hh_apply, "_shot", AsyncMock(return_value=""))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, "https://hh.ru/vacancy/123", secret, tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    assert secret not in result["detail"]
+    assert secret not in caplog.text
+
+
 def test_chat_letter_read_failure_never_becomes_success():
     page, letter, _, button = _delivery_form()
     letter.is_visible.side_effect = RuntimeError("DOM disappeared")
@@ -81,7 +170,8 @@ def test_chat_draft_text_is_not_delivery_confirmation(monkeypatch):
     button.click.assert_awaited_once()
 
 
-def test_missing_local_send_button_never_clicks_another_page_button():
+def test_missing_local_send_button_never_clicks_another_page_button(monkeypatch):
+    monkeypatch.setattr(hh_apply, "_POSTED_LETTER_TIMEOUT_MS", 0)
     page, letter, matches, button = _delivery_form()
     matches.count.return_value = 0
     assert asyncio.run(hh_apply._send_posted_letter(
@@ -100,6 +190,7 @@ def test_letter_submit_timeout_is_uncertain_and_not_retried():
 
 def test_chat_failure_preserves_already_confirmed_application(monkeypatch, tmp_path):
     page = MagicMock()
+    page.url = "https://hh.ru/vacancy/123"
     page.goto = AsyncMock()
     page.wait_for_timeout = AsyncMock()
     page.locator.return_value.inner_text = AsyncMock(return_value="vacancy description")
@@ -123,16 +214,20 @@ def test_delayed_chat_opens_and_uncertain_attachment_does_not_send_again(monkeyp
     page.url = "https://hh.ru/vacancy/123"
     chat.click = AsyncMock()
     action.click = AsyncMock()
-    # Chat isn't rendered on the first combined button/link probe, then appears.
-    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(
-        side_effect=[None, chat, action, letter]))
+    # Chat isn't rendered on the first probe, then its verified frame loads.
+    monkeypatch.setattr(hh_apply, "_find_vacancy_chat", AsyncMock(side_effect=[None, chat]))
+    frame = MagicMock(url="https://chatik.hh.ru/chat/456")
+    monkeypatch.setattr(hh_apply, "_wait_vacancy_chat_frame", AsyncMock(return_value=frame))
+    monkeypatch.setattr(hh_apply, "_chat_matches_vacancy", AsyncMock(return_value=True))
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(side_effect=[action, letter]))
     sender = AsyncMock(return_value=None)
     monkeypatch.setattr(hh_apply, "_send_posted_letter", sender)
     assert asyncio.run(hh_apply._add_letter_after_sent(page, "Approved cover letter")) is None
     chat.click.assert_awaited_once()
     action.click.assert_awaited_once()
-    sender.assert_awaited_once_with(page, letter, "Approved cover letter", in_chat=True,
-                                   expected_url=page.url)
+    sender.assert_awaited_once()
+    assert sender.await_args.args == (frame, letter, "Approved cover letter")
+    assert sender.await_args.kwargs["expected_url"] == frame.url
     page.wait_for_timeout.assert_awaited_once_with(250)
 
 
@@ -168,6 +263,7 @@ def test_multiple_visible_chats_never_select_first_recipient():
     page, chats, chat = [MagicMock() for _ in range(3)]
     page.url = "https://hh.ru/vacancy/123"
     page.get_by_role.return_value.or_.return_value = chats
+    page.locator.return_value.count = AsyncMock(return_value=0)
     chats.count = AsyncMock(return_value=2)
     chats.nth.return_value = chat
     chat.is_visible = AsyncMock(return_value=True)

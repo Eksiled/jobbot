@@ -1,7 +1,7 @@
 name: CI
 
 # Автопрогон тестов ядра на каждый push в рабочие ветки и на PR.
-# Страховка от регрессий: сейчас тесты гоняются только локально вручную.
+# Основные тесты и изолированные браузерные регрессии без реального аккаунта HH.
 on:
   push:
     branches: [main, master, dev]
@@ -33,6 +33,14 @@ jobs:
       # `playwright install` не нужен — хватает pip-пакета playwright.
       - name: Run tests
         run: pytest -q
+
+      - name: Install browser for isolated HH regressions
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run isolated HH browser regressions
+        env:
+          JOBBOT_BROWSER_CHANNEL: chromium
+        run: pytest tests/browser_hh_cover.py -q
 
   dependency-audit:
     runs-on: ubuntu-latest

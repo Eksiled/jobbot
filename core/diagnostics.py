@@ -35,6 +35,7 @@ _SAMPLE = (
 _HELP = (
     "Команды:\n"
     "/status — состояние бота\n"
+    "/health — фоновые задачи, Discovery, FloodWait и наблюдавшиеся ограничения\n"
     "/settings — меню настроек (порог, роли, страны, лимит, LLM)\n"
     "/panel — панель управления кнопками\n"
     "/addrole <слово> — добавить роль HH в пул (поиск по справочнику)\n"
@@ -116,6 +117,10 @@ async def setup(ctx: AppContext) -> None:
     async def on_status(msg: Message) -> None:
         await msg.answer(_status_text(ctx))
 
+    async def on_health(msg: Message) -> None:
+        from core.health import health_report
+        await ctx.notifier.send(await health_report(ctx))
+
     async def on_new_channels(msg: Message) -> None:
         await msg.answer("🔎 Просвечиваю новых кандидатов-каналов… это займёт время, "
                          "покажу результат.")
@@ -154,6 +159,7 @@ async def setup(ctx: AppContext) -> None:
             await cb.answer("⏭ Пропущено")
 
     dp.message.register(on_status, Command("status"))
+    dp.message.register(on_health, Command("health"))
     dp.message.register(on_stop, Command("stop"))
     dp.message.register(on_resume, Command("resume"))
     dp.message.register(on_new_channels, Command("new_channels"))
@@ -164,7 +170,7 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_ping, Command("ping"))
     dp.message.register(on_help, Command("help"))
     dp.message.register(on_test, Command("test"))
-    ctx.log.info("[diagnostics] команды /status /stop /resume /new_channels /similar "
+    ctx.log.info("[diagnostics] команды /status /health /stop /resume /new_channels /similar "
                  "/review /ping /test /help зарегистрированы")
 
 
@@ -179,7 +185,8 @@ def _status_text(ctx: AppContext) -> str:
     review = ctx.db.count_candidates_by_tier("review")
     bg = ctx.background_status
     bg_line = ("Фоновые задачи: " + ", ".join(
-        f"{name}={item['state']}" for name, item in sorted(bg.items()))
+        f"{name}={item.get('state', item.get('phase', 'нет данных'))}"
+        for name, item in sorted(bg.items()))
         if bg else "Фоновые задачи: состояние не зарегистрировано")
     return (
         f"Мониторинг: {state}\n"

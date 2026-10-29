@@ -59,6 +59,10 @@ async def main() -> None:
     scheduler = AsyncIOScheduler(timezone=app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
+    from core.flood import restore_flood_backoff
+    restore_flood_backoff(ctx)
+    from core.health import track_scheduler
+    track_scheduler(ctx)
 
     recovered = db.recover_interrupted_outbound()
     if recovered["hh"] or recovered["tg"]:

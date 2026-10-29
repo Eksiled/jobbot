@@ -117,9 +117,13 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 await page.goto(NEG_URL, wait_until="domcontentloaded", timeout=60000)
                 await page.wait_for_timeout(2500)
                 if await is_blocked(page):
+                    from core.background import mark_progress
+                    mark_progress(ctx, "hh_access", "няня: HH просит вход/капчу")
                     await nf.send("🧷 HH-няня: HH просит вход/капчу — зайди на hh.ru в браузере профиля.")
                     return {"items": 0, "changes": 0, "blocked": True}
                 items = await page.evaluate(_EXTRACT_JS)
+                from core.background import mark_progress
+                mark_progress(ctx, "hh_access", "няня: страница откликов доступна")
                 negs = [it for it in items if _is_application(it.get("text", ""))]
                 from collections import defaultdict
                 groups: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
@@ -167,14 +171,26 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
 
 async def nanny_loop(ctx: AppContext) -> None:
     """Фоновая HH-няня: раз в nanny_every_hours читает статусы откликов."""
-    await asyncio.sleep(300)   # дать старту устояться
+    from core.background import background_sleep, mark_progress
+    await background_sleep(ctx, "hh_nanny", 300, "стартовая пауза")
     while True:
         cfg = ctx.app.cfg.hh
+        reason = ("выключена" if not getattr(cfg, "nanny_enabled", False) else
+                  "мониторинг на паузе" if not ctx.monitoring_active else
+                  "HH занят" if ctx.hh_running else "интервал между проверками")
         try:
+            mark_progress(ctx, "hh_nanny", "проверка условий")
             if getattr(cfg, "nanny_enabled", False) and ctx.monitoring_active \
                     and not ctx.hh_running:
-                await run_nanny(ctx)
-        except Exception:
+                mark_progress(ctx, "hh_nanny", "чтение статусов HH")
+                result = await run_nanny(ctx)
+                if result.get("blocked"):
+                    reason = "HH просит вход/капчу"
+                elif result.get("error"):
+                    reason = "ошибка последней проверки HH"
+        except Exception as exc:
+            mark_progress(ctx, "hh_nanny", "ошибка цикла", error=type(exc).__name__)
+            reason = "пауза после ошибки"
             ctx.log.exception("[nanny] loop")
         hours = max(1, getattr(ctx.app.cfg.hh, "nanny_every_hours", 4))
-        await asyncio.sleep(hours * 3600)
+        await background_sleep(ctx, "hh_nanny", hours * 3600, reason)

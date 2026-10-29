@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from telethon.tl.types import Channel, MessageEntityTextUrl
 
 from core.context import AppContext
+from core.background import background_sleep, mark_progress
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
@@ -219,10 +220,12 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
     sources = cfg.channels[:max_source] if max_source else list(cfg.channels)
     checked = added = 0
     for ch in sources:
-        if not ctx.monitoring_active:
+        if not ctx.monitoring_active or in_flood_backoff(ctx):
             break
         try:
             ent = await client.get_entity(ch)
+            if in_flood_backoff(ctx):
+                break
             res = await client(GetChannelRecommendationsRequest(channel=ent))
         except Exception as e:
             secs = flood_seconds(e)
@@ -252,6 +255,8 @@ async def harvest_similar_from(ctx: AppContext, channel: str) -> int:
     monitored = {c.lstrip("@").lower() for c in ctx.app.cfg.tg_monitor.channels}
     try:
         ent = await ctx.tg_client.get_entity(channel)
+        if in_flood_backoff(ctx):
+            return 0
         res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
     except Exception as e:
         secs = flood_seconds(e)
@@ -406,7 +411,7 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
 async def discovery_loop(ctx: AppContext) -> None:
     """Фоновое авторасширение + пруннинг: периодически собирает похожие каналы,
     просвечивает кандидатов, САМ добавляет годные и убирает протухшие — тихо, без аппрувов."""
-    await asyncio.sleep(150)   # дать старту/бэкфиллу
+    await background_sleep(ctx, "discovery", 150, "стартовая пауза")
     try:   # одноразовый тиринг ранее просвеченных (до v2) каналов — чистая переоценка, без резолвов
         n = backfill_tiers(ctx)
         if n:
@@ -417,27 +422,44 @@ async def discovery_loop(ctx: AppContext) -> None:
     last_prune = time.monotonic()   # не пруннить сразу на старте
     while True:
         dcfg = ctx.app.cfg.discovery
+        reason = "интервал между циклами"
         try:
+            mark_progress(ctx, "discovery", "проверка условий")
             if dcfg.auto_enabled and ctx.monitoring_active and ctx.tg_client is not None:
+                mark_progress(ctx, "discovery", "ожидание Discovery-lock")
                 async with DISCOVERY_LOCK:   # не пересекаться с ручными триггерами (анти-флуд)
                     now = time.monotonic()
-                    if now - last_harvest > dcfg.similar_every_hours * 3600:
+                    if not in_flood_backoff(ctx) and now - last_harvest > dcfg.similar_every_hours * 3600:
                         try:
+                            mark_progress(ctx, "discovery", "сбор похожих каналов")
                             res = await harvest_similar(ctx)
                             ctx.log.info("[discovery] похожие: +%d кандидатов", res.get("added", 0))
-                        except Exception:
+                        except Exception as exc:
+                            mark_progress(ctx, "discovery", "ошибка сбора похожих", error=type(exc).__name__)
                             ctx.log.exception("[discovery] harvest_similar в цикле")
                         last_harvest = now
+                    mark_progress(ctx, "discovery", "скрининг кандидатов")
                     await screen_candidates(ctx, limit=dcfg.screen_per_tick)   # пачку за тик
+                    mark_progress(ctx, "discovery", "добавление готовых каналов")
                     await add_auto_tier(ctx, 1)   # один лучший тира 'auto' (по одному + пауза)
                     if now - last_prune > dcfg.prune_every_hours * 3600:
                         try:
+                            mark_progress(ctx, "discovery", "проверка неактивных каналов")
                             pr = await prune_stale_channels(ctx)
                             if pr["pruned"]:
                                 ctx.log.info("[discovery] пруннинг: убрано %d", pr["pruned"])
-                        except Exception:
+                        except Exception as exc:
+                            mark_progress(ctx, "discovery", "ошибка пруннинга", error=type(exc).__name__)
                             ctx.log.exception("[discovery] prune в цикле")
                         last_prune = now
-        except Exception:
+                if in_flood_backoff(ctx):
+                    reason = "FloodWait-бэкофф"
+                elif ctx.db.discovery_screen_resolves_since(local_day_start_utc(ctx.app.cfg)) >= dcfg.screen_resolve_daily_cap:
+                    reason = "бюджет скрининга исчерпан"
+            else:
+                reason = "выключен / мониторинг на паузе / нет TG-клиента"
+        except Exception as exc:
+            mark_progress(ctx, "discovery", "ошибка цикла", error=type(exc).__name__)
+            reason = "пауза после ошибки"
             ctx.log.exception("[discovery] фоновый цикл")
-        await asyncio.sleep(max(1, ctx.app.cfg.discovery.auto_interval_min) * 60)
+        await background_sleep(ctx, "discovery", max(1, ctx.app.cfg.discovery.auto_interval_min) * 60, reason)

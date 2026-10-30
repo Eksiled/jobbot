@@ -11,6 +11,7 @@ Telethon под user-аккаунтом слушает каналы из config.
 from __future__ import annotations
 
 import asyncio
+import re
 
 from telethon import TelegramClient, events
 from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl
@@ -315,6 +316,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
     apply_method, apply_url = classify_apply(apply_text, contact)
+    sender_id, sender_username, origin_kind, origin_label = _message_origin(msg)
     async with _delivery_lock:
         # Another task may have processed this same message while we classified it.
         if ctx.db.tg_seen(source, mid):
@@ -323,6 +325,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             source, mid, text, matched_keywords=matched,
             relevance=relevance, recruiter_contact=contact,
             apply_method=apply_method, apply_url=apply_url, status="new",
+            sender_id=sender_id, sender_username=sender_username,
+            origin_kind=origin_kind, origin_label=origin_label,
         )
         ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
                    target=f"{source}/{mid}", result=relevance,
@@ -351,6 +355,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
             # HTML не парсит &#x27;, апострофы бы ломали карточку.
             parts.append(html.escape(note, quote=False))
+            label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"
+            parts.append(html.escape(f"{label}: {origin_label}", quote=False))
             if link:
                 parts.append(html.escape(link, quote=False))
             parts.append("")
@@ -586,6 +592,51 @@ def _plan_startup_resolves(missing, cap: int) -> list:
 def _chat_key(chat) -> str:
     uname = getattr(chat, "username", None)
     return f"@{uname}" if uname else str(getattr(chat, "id", "unknown"))
+
+
+def _entity_username(entity) -> str | None:
+    username = getattr(entity, "username", None) if entity is not None else None
+    if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username):
+        return f"@{username}"
+    return None
+
+
+def _entity_label(entity) -> str | None:
+    """Use only information already present in the message; never resolve usernames."""
+    if entity is None:
+        return None
+    username = _entity_username(entity)
+    if username:
+        return username
+    name = getattr(entity, "title", None) or " ".join(
+        str(part) for part in (getattr(entity, "first_name", None),
+                               getattr(entity, "last_name", None)) if part)
+    return " ".join(str(name).split())[:150] or None
+
+
+def _message_origin(msg) -> tuple[int | None, str | None, str, str]:
+    """Identify the sender and the original forward source using cached message data."""
+    sender = getattr(msg, "sender", None)
+    sender_id = getattr(msg, "sender_id", None)
+    sender_id = sender_id if isinstance(sender_id, int) else None
+    sender_label = _entity_label(sender)
+    sender_username = _entity_username(sender)
+    forward = getattr(msg, "forward", None)
+    if forward is None and getattr(msg, "fwd_from", None) is None:
+        return sender_id, sender_username, "original", sender_label or "неизвестен"
+
+    header = forward or getattr(msg, "fwd_from", None)
+    source_chat = _entity_label(getattr(header, "chat", None))
+    source = source_chat or _entity_label(getattr(header, "sender", None))
+    if not source:
+        name = getattr(header, "from_name", None)
+        source = " ".join(str(name).split())[:150] if name else None
+    source = source or "скрыт или недоступен"
+    post_id = getattr(header, "channel_post", None)
+    channel_username = _entity_username(getattr(header, "chat", None))
+    if channel_username and isinstance(post_id, int) and post_id > 0:
+        source += f" — https://t.me/{channel_username[1:]}/{post_id}"
+    return sender_id, sender_username, "forward", source
 
 
 def _entity_urls(msg) -> list[str]:

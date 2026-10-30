@@ -143,7 +143,9 @@ _TG_UPDATABLE = {
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
-                     "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT"},
+                     "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
+                     "sender_id": "INTEGER", "sender_username": "TEXT",
+                     "origin_kind": "TEXT", "origin_label": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
@@ -335,14 +337,18 @@ class DB:
                        recruiter_contact: str | None = None,
                        apply_method: str | None = None,
                        apply_url: str | None = None,
-                       status: str = "new") -> int:
+                       status: str = "new", sender_id: int | None = None,
+                       sender_username: str | None = None,
+                       origin_kind: str | None = None, origin_label: str | None = None) -> int:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO tg_vacancies"
             "(source_channel, message_id, text, content_hash, matched_keywords, relevance, "
-            " recruiter_contact, apply_method, apply_url, status, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " recruiter_contact, apply_method, apply_url, status, created_at, "
+            " sender_id, sender_username, origin_kind, origin_label) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source_channel, message_id, text, content_hash(text), matched_keywords,
-             relevance, recruiter_contact, apply_method, apply_url, status, utcnow_iso()),
+             relevance, recruiter_contact, apply_method, apply_url, status, utcnow_iso(),
+             sender_id, sender_username, origin_kind, origin_label),
         )
         self.conn.commit()
         if cur.lastrowid:

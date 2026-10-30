@@ -29,7 +29,7 @@ from part_tg_monitor.filtering import (
 )
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
-_delivery_lock = asyncio.Lock()  # live and backfill must check and deliver atomically
+from core.hh_delivery import delivery_lock as _delivery_lock, extract_hh_ids, delivery_decision
 
 
 async def setup(ctx: AppContext) -> None:
@@ -333,6 +333,13 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                    detail=(reason or matched or "")[:500])
 
         if relevance in ("relevant", "maybe"):
+            hh_ids = extract_hh_ids(apply_text)
+            rows = [ctx.db.hh_get(i) for i in hh_ids]
+            show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
+                                               [row["status"] for row in rows if row])
+            if not show:
+                ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+                return False
             # дедуп по содержимому: тот же пост из другого канала уже пересылали
             from core.db import content_hash
             if (ctx.db.tg_content_digested(content_hash(text), apply_url)
@@ -355,6 +362,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
             # HTML не парсит &#x27;, апострофы бы ломали карточку.
             parts.append(html.escape(note, quote=False))
+            for status in statuses:
+                parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
             label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"
             parts.append(html.escape(f"{label}: {origin_label}", quote=False))
             if link:
@@ -363,6 +372,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             parts.append(html.escape(text.strip(), quote=False))
             try:
                 await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
+                for hh_id in hh_ids:
+                    ctx.db.mark_hh_delivered(hh_id)
                 ctx.db.update_tg_vacancy(vac_id, status="digested")
                 return True
             except Exception:

@@ -1,0 +1,15 @@
+﻿import asyncio
+import re
+
+# Shared by HH and Telegram delivery paths.
+delivery_lock = asyncio.Lock()
+_HH_URL = re.compile(r'(?<![\w.@-])(?:https?://)?(?:www\.)?hh\.ru/vacancy/([0-9]+)(?![\w-])', re.I)
+_STATUS = {'skipped': 'отсеяна', 'sent': 'отклик отправлен', 'matched': 'подобрана', 'found': 'найдена', 'drafted': 'черновик', 'failed': 'ошибка обработки'}
+
+def extract_hh_ids(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_HH_URL.findall(text or '')))
+
+def delivery_decision(ids, shown, statuses):
+    if any(v in shown for v in ids):
+        return False, []
+    return True, [_STATUS.get(status, status) for status in statuses if status]

@@ -27,7 +27,11 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 {style}
 - Язык письма = язык ВАКАНСИИ ниже (англ. вакансия → письмо на английском; приветствие и закрытие тоже).
 - Приветствие нейтральное без имени ("Здравствуйте" / "Hello"); имя адресата не выдумывай.
-- Только то, что есть в профиле; факты, действия и детали не придумывай.
+- Только опыт и факты из профиля; никогда не придумывай опыт, действия или детали.
+- Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
+- Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
+- Разбей письмо на 3–4 коротких абзаца с пустой строкой между ними.
+- Выдели сильные стороны из профиля и свяжи конкретные факты с требованиями этой вакансии.
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
 
 ПРОФИЛЬ КАНДИДАТА:
@@ -37,6 +41,15 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 {vacancy_text}
 
 Верни только текст письма, без пояснений и заголовков."""
+
+def cover_style_warning(text: str) -> bool:
+    """Flag common stock contrast and explicit experience gaps without inspecting content."""
+    return bool(re.search(
+        r'\bне\s+[^,\n.!?]{1,80},\s*а\s+\w|\bнет\s+опыта\b|\bнаверста\w*'
+        r'|\bnot\s+(?:(?:just|only)\s+)?[^,\n.!?]{1,80},\s*but\b'
+        r'|\bno\s+experience\b'
+        r"|\b(?:don't|do\s+not|haven't|have\s+not)\s+have\s+(?:any\s+)?experience\b"
+        r'|\b(?:catch|ramp)\s+up\b', text, re.I))
 
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - 3-5 строк максимум, живой тон мессенджера, без формальностей.
@@ -359,8 +372,12 @@ class TextGen:
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         try:
-            return self._call(self.generation_model, prompt, max_tokens=2000,
-                              temperature=0.6)
+            result = self._call(self.generation_model, prompt, max_tokens=2000,
+                                temperature=0.6)
+            if cover_style_warning(result):
+                import logging
+                logging.getLogger("jobbot").warning("[cover] обнаружен шаблон или упоминание пробела в опыте")
+            return result
         except RuntimeError:
             if self.fallback is None:
                 raise

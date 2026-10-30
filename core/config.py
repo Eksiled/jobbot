@@ -68,6 +68,7 @@ class GeneralCfg(BaseModel):
 
 
 class ModelsCfg(BaseModel):
+    deepseek_low_balance_usd: float = Field(default=2.0, ge=0)
     provider: str = "ollama"              # ollama (локально) | anthropic (облако)
     generation: str = "qwen2.5:7b"        # для провайдера: модель генерации
     relevance: str = "qwen2.5:7b"         # модель фильтра релевантности
@@ -159,6 +160,7 @@ class DiscoveryCfg(BaseModel):
     screen_per_tick: int = 8              # сколько кандидатов просвечивать за тик (резолв юзернеймов flood-лимитится — щадяще)
     screen_resolve_daily_cap: int = Field(default=20, ge=1)  # общий бюджет резолвов кандидатов/сутки
     # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
+    similar_source_cap: int = Field(default=5, ge=1)
     similar_every_hours: int = 6          # как часто обновлять «похожие каналы»
     # Авто-пруннинг: убирать из пула каналы без HR-постов дольше prune_days (продан/затих).
     prune_enabled: bool = True

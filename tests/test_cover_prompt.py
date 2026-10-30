@@ -1,0 +1,23 @@
+﻿from core.text_gen import COVER_PROMPT, cover_style_warning
+
+def test_cover_prompt_constraints():
+    assert 'не X, а Y' in COVER_PROMPT
+    assert '3–4 коротких абзаца' in COVER_PROMPT
+    assert 'Язык письма = язык ВАКАНСИИ' in COVER_PROMPT
+    assert 'не придумывай опыт' in COVER_PROMPT
+    assert 'Не упоминай отсутствующий опыт' in COVER_PROMPT
+
+def test_cover_style_warning():
+    assert cover_style_warning('Не просто подбор, а построение команды.')
+    assert cover_style_warning('У меня нет опыта в этой сфере.')
+    assert not cover_style_warning('Я подбирал специалистов для международных команд.')
+
+def test_cover_style_warning_english():
+    for text in ("Not just a recruiter, but a builder.",
+                 "I have no experience in iGaming.", "I will catch up quickly.",
+                 "I don't have experience.", "I do not have any experience.",
+                 "I haven't have experience.", "I have not have any experience.",
+                 "I will ramp up."):
+        assert cover_style_warning(text)
+    assert not cover_style_warning('I built hiring from scratch for remote teams.')
+    assert not cover_style_warning('A catch upskilling program has notable benefits.')

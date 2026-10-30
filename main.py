@@ -99,6 +99,10 @@ async def main() -> None:
 
     asyncio.get_running_loop().set_exception_handler(_async_exc_handler)
 
+    from core.balance import setup as balance_setup, check_balance
+    balance_setup(ctx)
+    asyncio.create_task(check_balance(ctx))
+
     await diagnostics_setup(ctx)
     await settings_setup(ctx)
     await metrics_setup(ctx)

@@ -311,6 +311,9 @@ async def _run_similar(ctx: AppContext) -> None:
             await ctx.notifier.send(f"🔗 Похожие каналы: ошибка — {type(e).__name__}. "
                                     f"(нужен Telethon с getChannelRecommendations)")
             return
+    if res.get("skipped") or res.get("flood") or res.get("error"):
+        await ctx.notifier.send("⏳ Сбор похожих каналов на паузе; повторите позже.")
+        return
     await ctx.notifier.send(
         f"🔗 Похожие каналы: проверил {res['checked']} источников, новых кандидатов "
         f"+{res['added']}. Теперь /new_channels — просвечу и покажу на добавление.")

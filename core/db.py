@@ -245,6 +245,8 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS hh_delivered (vacancy_id TEXT PRIMARY KEY, delivered_at TEXT NOT NULL)")
+        self.conn.execute("INSERT OR IGNORE INTO hh_delivered SELECT vacancy_id, recommendation_delivered_at FROM hh_applications WHERE recommendation_delivered_at IS NOT NULL")
         # Классифицировать уже накопленные HH-отклики на бот/ручной (одноразово, после
         # ALTER applied_by). Эвристика: бот всегда генерит сопроводительное, ручной/няня — нет.
         self.conn.execute(
@@ -423,6 +425,15 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)
         ).fetchone()
+
+    @_db_locked
+    def hh_delivered(self, vacancy_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM hh_delivered WHERE vacancy_id=?", (vacancy_id,)).fetchone() is not None
+
+    @_db_locked
+    def mark_hh_delivered(self, vacancy_id: str) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO hh_delivered VALUES (?, ?)", (vacancy_id, utcnow_iso()))
+        self.conn.commit()
 
     @_db_locked
     def hh_seen(self, vacancy_id: str) -> bool:

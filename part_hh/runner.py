@@ -69,7 +69,7 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
 
 _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
 _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
-_HH_CARD_LOCK = asyncio.Lock()  # не отправлять карточку параллельно с решением владельца
+from core.hh_delivery import delivery_lock as _HH_CARD_LOCK
 
 
 def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
@@ -138,11 +138,15 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             row = ctx.db.hh_get(v["id"])
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
                 continue
+            if ctx.db.hh_delivered(v["id"]):
+                ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
+                continue
             note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
                     f"это отклик сверх лимита." if is_hot and over_quota else "")
             prefix = "🔥 Горящая вакансия (свежая + высокий мэтч):\n" if is_hot else ""
             await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub) + note,
                                       reply_markup=_apply_kb(v["id"]))
+            ctx.db.mark_hh_delivered(v["id"])
             ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
             delivered += 1
     return delivered

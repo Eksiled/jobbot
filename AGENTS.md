@@ -15,9 +15,13 @@ Codex; Claude не читает файлы целиком и не пишет п�
 
 **Механика (из окна Claude, без беготни между окнами)**
 Claude запускает Codex headless:
-`codex exec -s workspace-write --approve-for-me -C "C:/Users/1/Desktop/jobbot" "ультракороткая задача"`
-(проверка без правок — `-s read-only`; запуск в фоне). Codex правит общее дерево → Claude
-ревьюит дифф. Окно Codex пользователь открывает только для ручного интерактива.
+`codex exec --approve-for-me -C "C:/Users/1/Desktop/jobbot" "ультракороткая задача"`
+(`--approve-for-me` сам использует workspace-write sandbox — отдельный `-s workspace-write`
+НЕЛЬЗЯ, они конфликтуют и падают ещё до старта; проверка без правок — `-s read-only` БЕЗ
+`--approve-for-me`; запуск в фоне). Codex правит общее дерево → Claude ревьюит дифф.
+**ВАЖНО: в этой sandbox Codex НЕ может запускать Python/pytest** (venv-лончер зовёт базовый
+интерпретатор вне воркспейса → «Unable to create process»), поэтому Codex пишет код + тесты,
+а `pytest` гоняет Claude на ревью-гейте. Окно Codex пользователь открывает только для ручного интерактива.
 
 **Экономия токенов (обязательно)**
 - Claude не перечитывает файлы пошагово за Codex — верит нарративу на коротких дистанциях,

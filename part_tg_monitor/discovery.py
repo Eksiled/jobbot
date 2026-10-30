@@ -206,70 +206,85 @@ def _ingest_recommendations(ctx: AppContext, res, monitored: set[str], seen_in: 
     return added
 
 
-async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dict:
-    """«Похожие каналы» Telegram (channels.getChannelRecommendations) из наших каналов
-    -> в кандидаты (source=similar). Точнее снежного кома: рекомендатель Telegram
-    группирует каналы по теме, поэтому из HR-канала приходят другие HR-каналы."""
-    import random
+def _similar_begin(ctx) -> bool:
+    """Persist the start time so restarts and manual triggers respect the interval."""
+    now = time.time()
+    last = float(ctx.db.get_meta("similar_last_started") or 0)
+    if (not getattr(ctx, "monitoring_active", True) or in_flood_backoff(ctx)
+            or now - last < ctx.app.cfg.discovery.similar_every_hours * 3600):
+        return False
+    ctx.db.set_meta("similar_last_started", str(now))
+    return True
 
+
+def _similar_flood(ctx, seconds):
+    count = min(int(ctx.db.get_meta("similar_flood_count") or 0) + 1, 8)
+    ctx.db.set_meta("similar_flood_count", str(count))
+    set_flood_backoff(ctx, max(seconds, 300 * 2 ** (count - 1)))
+
+async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dict:
+    """Collect a bounded, rotating batch, with durable interval and FloodWait."""
+    import random
     from telethon.tl.functions.channels import GetChannelRecommendationsRequest
 
-    client = ctx.tg_client
-    cfg = ctx.app.cfg.tg_monitor
-    monitored = {c.lstrip("@").lower() for c in cfg.channels}
-    sources = cfg.channels[:max_source] if max_source else list(cfg.channels)
+    if ctx.tg_client is None or not _similar_begin(ctx):
+        return {"checked": 0, "added": 0, "skipped": True}
+    channels = list(ctx.app.cfg.tg_monitor.channels)
+    monitored = {c.lstrip("@").lower() for c in channels}
+    cap = min(max_source if max_source is not None else ctx.app.cfg.discovery.similar_source_cap,
+              ctx.app.cfg.discovery.similar_source_cap)
+    offset = int(ctx.db.get_meta("similar_cursor") or 0) % max(len(channels), 1)
+    sources = (channels[offset:] + channels[:offset])[:max(0, cap)]
     checked = added = 0
-    for ch in sources:
+    for index, ch in enumerate(sources):
         if not ctx.monitoring_active or in_flood_backoff(ctx):
-            break
+            return {"checked": checked, "added": added, "skipped": True}
         try:
-            ent = await client.get_entity(ch)
+            ent = await ctx.tg_client.get_entity(ch)
             if in_flood_backoff(ctx):
-                break
-            res = await client(GetChannelRecommendationsRequest(channel=ent))
-        except Exception as e:
-            secs = flood_seconds(e)
+                return {"checked": checked, "added": added, "skipped": True}
+            res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+        except Exception as exc:
+            secs = flood_seconds(exc)
             if secs is not None:
-                set_flood_backoff(ctx, secs)
+                _similar_flood(ctx, secs)
                 ctx.log.warning("[discovery] similar halted at %s: FloodWait %ss", ch, secs)
-                break
-            ctx.log.warning("[discovery] similar failed for %s: %s", ch, type(e).__name__)
-            await asyncio.sleep(random.uniform(1.0, 2.5))
-            continue
+                return {"checked": checked, "added": added, "flood": True}
+            ctx.log.warning("[discovery] similar failed for %s: %s", ch, type(exc).__name__)
+            return {"checked": checked, "added": added, "error": True}
         checked += 1
         added += _ingest_recommendations(ctx, res, monitored, ch)
-        await asyncio.sleep(random.uniform(1.0, 2.5))   # анти-флуд
+        ctx.db.set_meta("similar_cursor", str((offset + index + 1) % max(len(channels), 1)))
+        await asyncio.sleep(random.uniform(1.0, 2.5))
+    ctx.db.set_meta("similar_flood_count", "0")
     return {"checked": checked, "added": added}
 
 
-async def harvest_similar_from(ctx: AppContext, channel: str) -> int:
-    """Триггерный similar: собрать похожие каналы от ОДНОГО (только что добавленного)
-    канала -> в кандидаты (растущая сеть: добавил → похожие от него → снова скрининг).
-    Один резолв + один рекоменд-запрос, с паузой. Под FloodWait — не ходим. -> +кандидатов."""
+async def harvest_similar_from(ctx: AppContext, channel: str) -> int | None:
+    """Collect recommendations for a newly added channel, respecting FloodWait."""
     import random
-
     from telethon.tl.functions.channels import GetChannelRecommendationsRequest
 
     if ctx.tg_client is None or in_flood_backoff(ctx):
-        return 0
+        return None
     monitored = {c.lstrip("@").lower() for c in ctx.app.cfg.tg_monitor.channels}
     try:
         ent = await ctx.tg_client.get_entity(channel)
         if in_flood_backoff(ctx):
-            return 0
+            return None
         res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
-    except Exception as e:
-        secs = flood_seconds(e)
-        if secs is not None:   # резолв упёрся в FloodWait — ставим общий бэкофф, не хаммерим
-            set_flood_backoff(ctx, secs)
-            ctx.log.warning("[discovery] similar_from %s на паузе: FloodWait %ss", channel, secs)
+    except Exception as exc:
+        secs = flood_seconds(exc)
+        if secs is not None:
+            _similar_flood(ctx, secs)
+            ctx.log.warning("[discovery] similar_from %s: FloodWait %ss", channel, secs)
         else:
-            ctx.log.debug("[discovery] similar_from %s: %s", channel, e)
-        return 0
+            ctx.log.warning("[discovery] similar_from %s: %s", channel, type(exc).__name__)
+        return None
+    ctx.db.set_meta("similar_flood_count", "0")
     added = _ingest_recommendations(ctx, res, monitored, channel)
-    await asyncio.sleep(random.uniform(1.0, 2.5))   # анти-флуд
+    await asyncio.sleep(random.uniform(1.0, 2.5))
     return added
-
 
 async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[dict]:
     """Просветить кандидатов в пределах общего дневного бюджета резолвов."""
@@ -433,7 +448,8 @@ async def discovery_loop(ctx: AppContext) -> None:
                         try:
                             mark_progress(ctx, "discovery", "сбор похожих каналов")
                             res = await harvest_similar(ctx)
-                            ctx.log.info("[discovery] похожие: +%d кандидатов", res.get("added", 0))
+                            if not res.get("skipped") and not res.get("flood") and not res.get("error"):
+                                ctx.log.info("[discovery] похожие: +%d кандидатов", res["added"])
                         except Exception as exc:
                             mark_progress(ctx, "discovery", "ошибка сбора похожих", error=type(exc).__name__)
                             ctx.log.exception("[discovery] harvest_similar в цикле")

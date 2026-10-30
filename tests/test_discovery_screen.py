@@ -90,6 +90,27 @@ def test_screen_skipped_during_active_backoff():
     assert res == []
 
 
+class _MetaDB:
+    """In-memory заглушка meta-таблицы (similar-троттл персистит сюда)."""
+    def __init__(self):
+        self._m = {}
+
+    def get_meta(self, key):
+        return self._m.get(key)
+
+    def set_meta(self, key, value):
+        self._m[key] = value
+
+
+def _similar_ctx(client, channels, flood_until=0.0):
+    dcfg = SimpleNamespace(similar_source_cap=10, similar_every_hours=6)
+    app = SimpleNamespace(cfg=SimpleNamespace(
+        discovery=dcfg, tg_monitor=SimpleNamespace(channels=channels)))
+    return SimpleNamespace(tg_client=client, db=_MetaDB(), app=app,
+                           monitoring_active=True, tg_flood_until=flood_until,
+                           log=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None))
+
+
 def test_similar_halts_and_sets_backoff_on_flood(monkeypatch):
     class FloodWaitError(Exception):
         seconds = 120
@@ -105,18 +126,11 @@ def test_similar_halts_and_sets_backoff_on_flood(monkeypatch):
         return None
     monkeypatch.setattr(discovery.asyncio, "sleep", no_sleep)
     client = Client()
-    ctx = SimpleNamespace(
-        tg_client=client,
-        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(
-            channels=["@one", "@two", "@three"]))),
-        monitoring_active=True,
-        tg_flood_until=0.0,
-        log=SimpleNamespace(warning=lambda *args: None),
-    )
+    ctx = _similar_ctx(client, ["@one", "@two", "@three"])
 
     result = asyncio.run(discovery.harvest_similar(ctx))
 
-    assert result == {"checked": 0, "added": 0}
+    assert result == {"checked": 0, "added": 0, "flood": True}
     assert client.calls == 1
     assert ctx.tg_flood_until > time.monotonic()
 
@@ -126,10 +140,9 @@ def test_similar_makes_no_requests_during_existing_flood():
         async def get_entity(self, _channel):
             raise AssertionError("must not resolve during FloodWait")
 
-    ctx = SimpleNamespace(tg_client=Client(), monitoring_active=True,
-        tg_flood_until=time.monotonic() + 1000,
-        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(channels=["@one"]))))
-    assert asyncio.run(discovery.harvest_similar(ctx)) == {"checked": 0, "added": 0}
+    ctx = _similar_ctx(Client(), ["@one"], flood_until=time.monotonic() + 1000)
+    assert asyncio.run(discovery.harvest_similar(ctx)) == {
+        "checked": 0, "added": 0, "skipped": True}
 
 
 def test_similar_stops_if_backoff_starts_during_resolve():
@@ -140,9 +153,9 @@ def test_similar_stops_if_backoff_starts_during_resolve():
         async def __call__(self, _request):
             raise AssertionError("must not request recommendations during FloodWait")
 
-    ctx = SimpleNamespace(tg_client=Client(), monitoring_active=True, tg_flood_until=0,
-        app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(channels=["@one"]))))
-    assert asyncio.run(discovery.harvest_similar(ctx)) == {"checked": 0, "added": 0}
+    ctx = _similar_ctx(Client(), ["@one"])
+    assert asyncio.run(discovery.harvest_similar(ctx)) == {
+        "checked": 0, "added": 0, "skipped": True}
 
 
 def test_llm_error_leaves_candidate_for_retry(monkeypatch):

@@ -344,6 +344,10 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
                 return False
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
+    async def card_fallback():
+        action = await wait_letter_action(_CHAT_READY_TIMEOUT_MS)
+        return await add_via_action(action, in_chat=False) if action is not None else False
+
     # HH may expose the action on the response card; opening chat first also handles
     # accounts where the post-view attachment form is rejected by HH.
     deadline = asyncio.get_running_loop().time() + _CHAT_READY_TIMEOUT_MS / 1000
@@ -353,17 +357,19 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
         chat = await _find_vacancy_chat(page, expected_url)
     if chat:
         try:
-            await chat.click()
+            await chat.click(timeout=8000)
         except Exception as exc:
             _log.warning("[part_hh] письмо: не удалось открыть чат (%s)", type(exc).__name__)
-            return False
+            return await card_fallback()
         if not _same_origin(expected_url, page.url):
             _log.warning("[part_hh] письмо: чат открылся вне исходного HTTPS origin")
             return False
 
         target = await _wait_vacancy_chat_frame(page, expected_url)
         if target is None:
-            return False
+            # target_url is still expected_url here (reassigned to the frame url only below).
+            target = page
+            return await card_fallback()
         target_url = target.url
 
         # Prefer HH's dedicated attachment action inside the employer conversation.
@@ -391,8 +397,7 @@ async def _add_letter_after_sent(page, cover_letter: str, *,
             await page.wait_for_timeout(min(500, int(remaining * 1000)))
 
     # Fallback for HH layouts without a chat action: use the response-card attachment.
-    action = await wait_letter_action(_CHAT_READY_TIMEOUT_MS)
-    return await add_via_action(action, in_chat=False) if action is not None else False
+    return await card_fallback()
 
 
 def has_questionnaire(url: str | None, body_lower: str) -> bool:

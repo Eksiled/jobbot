@@ -2,10 +2,20 @@
 
 def test_cover_prompt_constraints():
     assert 'не X, а Y' in COVER_PROMPT
-    assert '3–4 коротких абзаца' in COVER_PROMPT
+    assert 'ровно на 3 коротких абзаца' in COVER_PROMPT
+    assert '140 слов' in COVER_PROMPT
+    assert '1–2 сильнейших факта' in COVER_PROMPT
+    assert 'пустой строкой между ними' in COVER_PROMPT
+    assert 'короткий призыв к действию (1 строка)' in COVER_PROMPT
+    assert 'отдельной строкой-подписью' in COVER_PROMPT
+    assert 'контакт только из профиля, не из текста вакансии' in COVER_PROMPT
+    assert 'не добавляй и не выдумывай' in COVER_PROMPT
+    assert '@username или t.me/' in COVER_PROMPT
     assert 'Язык письма = язык ВАКАНСИИ' in COVER_PROMPT
     assert 'не придумывай опыт' in COVER_PROMPT
     assert 'Не упоминай отсутствующий опыт' in COVER_PROMPT
+    assert 'Приветствие нейтральное без имени' in COVER_PROMPT
+    assert 'Закрытие на языке письма' in COVER_PROMPT
 
 def test_cover_style_warning():
     assert cover_style_warning('Не просто подбор, а построение команды.')

@@ -231,6 +231,74 @@ def test_delayed_chat_opens_and_uncertain_attachment_does_not_send_again(monkeyp
     page.wait_for_timeout.assert_awaited_once_with(250)
 
 
+@pytest.mark.parametrize("failure", ["click", "frame"])
+def test_chat_open_failure_uses_card_attachment(monkeypatch, failure):
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    chat = MagicMock(click=AsyncMock(side_effect=TimeoutError() if failure == "click" else None))
+    action, letter = MagicMock(click=AsyncMock()), MagicMock()
+    monkeypatch.setattr(hh_apply, "_find_vacancy_chat", AsyncMock(return_value=chat))
+    wait_frame = AsyncMock(return_value=None)
+    monkeypatch.setattr(hh_apply, "_wait_vacancy_chat_frame", wait_frame)
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(side_effect=[action, letter]))
+    sender = AsyncMock(return_value=True)
+    monkeypatch.setattr(hh_apply, "_send_posted_letter", sender)
+
+    assert asyncio.run(hh_apply._add_letter_after_sent(page, "Approved letter")) is True
+    chat.click.assert_awaited_once_with(timeout=8000)
+    assert wait_frame.await_count == (failure == "frame")
+    action.click.assert_awaited_once()
+    sender.assert_awaited_once()
+    assert sender.await_args.args == (page, letter, "Approved letter")
+    assert sender.await_args.kwargs["in_chat"] is False
+    assert sender.await_args.kwargs["expected_url"] == page.url
+
+
+def test_chat_origin_change_stops_before_card_fallback(monkeypatch):
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    async def navigate(**kwargs):
+        page.url = "https://example.org/vacancy/123"
+    chat = MagicMock(click=AsyncMock(side_effect=navigate))
+    monkeypatch.setattr(hh_apply, "_find_vacancy_chat", AsyncMock(return_value=chat))
+    visible = AsyncMock()
+    monkeypatch.setattr(hh_apply, "_unique_visible", visible)
+    assert asyncio.run(hh_apply._add_letter_after_sent(page, "Approved letter")) is False
+    visible.assert_not_awaited()
+
+
+def test_card_fallback_rejects_unconfirmed_recipient(monkeypatch):
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    chat = MagicMock(click=AsyncMock(side_effect=TimeoutError()))
+    action = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, "_find_vacancy_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(return_value=action))
+    monkeypatch.setattr(hh_apply, "_same_vacancy", lambda *args: False)
+    sender = AsyncMock()
+    monkeypatch.setattr(hh_apply, "_send_posted_letter", sender)
+    assert asyncio.run(hh_apply._add_letter_after_sent(page, "Approved letter")) is False
+    action.click.assert_not_awaited()
+    sender.assert_not_awaited()
+
+
+def test_successful_chat_attachment_never_uses_card(monkeypatch):
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    frame = MagicMock(url="https://chatik.hh.ru/chat/456")
+    chat = MagicMock(click=AsyncMock())
+    action, letter = MagicMock(click=AsyncMock()), MagicMock()
+    monkeypatch.setattr(hh_apply, "_find_vacancy_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(hh_apply, "_wait_vacancy_chat_frame", AsyncMock(return_value=frame))
+    monkeypatch.setattr(hh_apply, "_chat_matches_vacancy", AsyncMock(return_value=True))
+    visible = AsyncMock(side_effect=[action, letter])
+    monkeypatch.setattr(hh_apply, "_unique_visible", visible)
+    sender = AsyncMock(return_value=True)
+    monkeypatch.setattr(hh_apply, "_send_posted_letter", sender)
+    assert asyncio.run(hh_apply._add_letter_after_sent(page, "Approved letter")) is True
+    sender.assert_awaited_once()
+    assert sender.await_args.args[0] is frame
+    assert sender.await_args.kwargs["in_chat"] is True
+    page.get_by_role.assert_not_called()
+    assert visible.await_count == 2
+
+
 def test_ambiguous_form_send_buttons_stop_without_clicking():
     page, letter, matches, button = _delivery_form()
     matches.count.return_value = 2

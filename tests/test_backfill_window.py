@@ -4,27 +4,21 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from core.db import DB
 from part_tg_monitor import _backfill, _backfill_cutoff, _fmt_gap, _fmt_published
 
 _NOW = datetime(2026, 10, 25, 18, 0, 0, tzinfo=timezone.utc)
 
 
-def test_cutoff_uses_last_seen_when_recent():
-    # короткий простой (прайм-тайм) -> окно = ровно с момента last_seen, не сутки
-    ls = _NOW - timedelta(minutes=2)
-    assert _backfill_cutoff(_NOW, ls, 24) == ls
-
-
-def test_cutoff_capped_at_max_hours():
-    # давно не видели (дольше потолка) -> читаем максимум max_hours, не бесконечность
-    old = _NOW - timedelta(hours=30)
-    assert _backfill_cutoff(_NOW, old, 24) == _NOW - timedelta(hours=24)
-
-
-def test_cutoff_no_marker_falls_back_to_cap():
-    # первый запуск (маркера нет) -> дефолтное окно = потолок
-    assert _backfill_cutoff(_NOW, None, 24) == _NOW - timedelta(hours=24)
+@pytest.mark.parametrize("last_seen, expected", [
+    pytest.param(_NOW - timedelta(minutes=2), _NOW - timedelta(minutes=2), id="recent-outage"),
+    pytest.param(_NOW - timedelta(hours=30), _NOW - timedelta(hours=24), id="capped-outage"),
+    pytest.param(None, _NOW - timedelta(hours=24), id="no-marker"),
+])
+def test_backfill_cutoff(last_seen, expected):
+    assert _backfill_cutoff(_NOW, last_seen, 24) == expected
 
 
 def test_fmt_gap():

@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 
 
@@ -14,27 +16,20 @@ class FloodWaitError(Exception):
         self.seconds = seconds
 
 
-def test_flood_seconds_detects_floodwait_with_seconds():
-    assert flood_seconds(FloodWaitError(78802)) == 78802
+class Wrapped(Exception):
+    def __init__(self):
+        self.seconds = 42
 
 
-def test_flood_seconds_zero_when_floodwait_without_seconds():
-    # имя класса FloodWaitError, но длительность не проставлена
-    e = type("FloodWaitError", (Exception,), {})()
-    assert flood_seconds(e) == 0
-
-
-def test_flood_seconds_by_seconds_attr_even_if_other_name():
-    # обёрнутая/смежная ошибка резолва с .seconds — тоже трактуем как флуд
-    class Wrapped(Exception):
-        def __init__(self):
-            self.seconds = 42
-    assert flood_seconds(Wrapped()) == 42
-
-
-def test_flood_seconds_none_for_plain_error():
-    assert flood_seconds(ValueError("нет сети")) is None
-    assert flood_seconds(RuntimeError("что-то")) is None
+@pytest.mark.parametrize("error, expected", [
+    pytest.param(FloodWaitError(78802), 78802, id="flood-with-seconds"),
+    pytest.param(type("FloodWaitError", (Exception,), {})(), 0, id="flood-without-seconds"),
+    pytest.param(Wrapped(), 42, id="wrapped-seconds"),
+    pytest.param(ValueError("нет сети"), None, id="network-error"),
+    pytest.param(RuntimeError("что-то"), None, id="plain-error"),
+])
+def test_flood_seconds(error, expected):
+    assert flood_seconds(error) == expected
 
 
 def test_set_and_in_flood_backoff():

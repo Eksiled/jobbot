@@ -35,6 +35,20 @@ def db(tmp_path):
     d.close()
 
 
+def test_tg_no_contact_list_filters_and_limits(db):
+    missing = db.add_tg_vacancy('@source', 1, 'missing', relevance='relevant')
+    marked = db.add_tg_vacancy('@source', 2, 'hidden', relevance='relevant', recruiter_contact='hidden')
+    db.update_tg_vacancy(marked, outreach_status='no_contact')
+    sent = db.add_tg_vacancy('@source', 3, 'sent', relevance='relevant')
+    db.update_tg_vacancy(sent, outreach_status='sent')
+    skipped = db.add_tg_vacancy('@source', 4, 'skipped', relevance='relevant')
+    db.update_tg_vacancy(skipped, outreach_status='skipped')
+    db.add_tg_vacancy('@source', 5, 'irrelevant', relevance='rejected')
+    db.add_tg_vacancy('@source', 6, 'contact', relevance='relevant', recruiter_contact='@recruiter')
+    assert [row['id'] for row in db.tg_no_contact_list()] == [marked, missing]
+    assert [row['id'] for row in db.tg_no_contact_list(limit=1)] == [marked]
+
+
 def test_tg_content_dedup(db):
     db.add_tg_vacancy("@c1", 1, "рекрутер в фирму", relevance="relevant")
     # до пересылки (status new) — ещё не дубль

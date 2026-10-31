@@ -14,6 +14,7 @@ import asyncio
 from core.context import AppContext
 from part_hh.browser import hh_page
 from part_hh.parser import is_blocked
+from part_hh.block import paused, report_block
 from part_hh.runner import _HH_LOCK
 
 NEG_URL = "https://hh.ru/applicant/negotiations"
@@ -110,8 +111,12 @@ def _classify(text: str):
 
 async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
     """Открыть страницу откликов HH, прочитать статусы, обновить метрики + алерты."""
+    if paused(ctx):
+        return {"items": 0, "changes": 0, "blocked": True}
     nf = ctx.notifier
     async with _HH_LOCK:
+        if paused(ctx):
+            return {"items": 0, "changes": 0, "blocked": True}
         try:
             async with hh_page() as page:   # launch + гарантированный teardown браузера
                 await page.goto(NEG_URL, wait_until="domcontentloaded", timeout=60000)
@@ -119,7 +124,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 if await is_blocked(page):
                     from core.background import mark_progress
                     mark_progress(ctx, "hh_access", "няня: HH просит вход/капчу")
-                    await nf.send("🧷 HH-няня: HH просит вход/капчу — зайди на hh.ru в браузере профиля.")
+                    await report_block(ctx)
                     return {"items": 0, "changes": 0, "blocked": True}
                 items = await page.evaluate(_EXTRACT_JS)
                 from core.background import mark_progress
@@ -180,7 +185,7 @@ async def nanny_loop(ctx: AppContext) -> None:
                   "HH занят" if ctx.hh_running else "интервал между проверками")
         try:
             mark_progress(ctx, "hh_nanny", "проверка условий")
-            if getattr(cfg, "nanny_enabled", False) and ctx.monitoring_active \
+            if not paused(ctx) and getattr(cfg, "nanny_enabled", False) and ctx.monitoring_active \
                     and not ctx.hh_running:
                 mark_progress(ctx, "hh_nanny", "чтение статусов HH")
                 result = await run_nanny(ctx)

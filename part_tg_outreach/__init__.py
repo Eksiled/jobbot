@@ -11,7 +11,7 @@ from telethon.tl.types import User
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_bounds_utc
-from part_tg_outreach.routing import entity_route, target_username
+from part_tg_outreach.routing import contact_key, entity_route, target_username
 
 _resolve_lock = asyncio.Lock()
 _send_lock = asyncio.Lock()
@@ -88,8 +88,13 @@ async def outreach_task(ctx, vac_id):
                     bool(getattr(ent, "megagroup", False) or getattr(ent, "broadcast", False))) != "send":
         await ctx.notifier.send(f"Это бот, канал или группа; откройте вручную: https://t.me/{username[1:]}")
         return
+    contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
+    prev = ctx.db.get_meta(contact_meta_key)
+    header = f"Аутрич рекрутёру {username}"
+    if prev is not None:
+        header = f"⚠️ Контакту {username} уже писали (вакансия #{prev}). {header}"
     draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile)
-    decision = await ctx.notifier.confirm(draft, header=f"Аутрич рекрутёру {username}")
+    decision = await ctx.notifier.confirm(draft, header=header)
     if decision.action == "skip":
         ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
         return
@@ -125,6 +130,7 @@ async def outreach_task(ctx, vac_id):
         # Record the sent status before notifying: notification failure must not cause a resend.
         ctx.db.update_tg_vacancy(vac_id, outreach_text=decision.text,
                                  outreach_status="sent", outreach_sent_at=utcnow_iso())
+        ctx.db.set_meta(contact_meta_key, str(vac_id))
         ctx.db.set_meta(key, str(_count(ctx, key) + 1))
     await ctx.notifier.send(f"Отправлено {username}.")
 
@@ -181,3 +187,19 @@ async def setup(ctx):
         await ctx.notifier.send("Аутрич включён.")
 
     ctx.notifier.dp.message.register(enable_outreach, Command("outreach_on"))
+
+    async def no_contact(message):
+        rows = ctx.db.tg_no_contact_list()
+        if not rows:
+            await message.answer("Вакансий без контакта нет", parse_mode=None)
+            return
+        entries = []
+        for row in rows:
+            snippet = " ".join((row["text"] or "").split())[:80]
+            entry = f"#{row['id']} · {row['source_channel'] or 'источник неизвестен'}\n{snippet}"
+            if row["apply_url"]:
+                entry += f"\n{row['apply_url']}"
+            entries.append(entry)
+        await ctx.notifier.send("\n\n".join(entries))
+
+    ctx.notifier.dp.message.register(no_contact, Command("no_contact"))

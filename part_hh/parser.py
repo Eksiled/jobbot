@@ -18,8 +18,23 @@ SEL_DESCRIPTION = "[data-qa='vacancy-description']"
 SEL_VAC_TITLE = "[data-qa='vacancy-title']"
 SEL_VAC_COMPANY = "[data-qa='vacancy-company-name']"
 
-_CAPTCHA_MARKERS = ("captcha", "подтвердите, что вы не робот", "/account/login",
-                    "необычную активность", "are you a robot")
+_CAPTCHA_MARKERS = ("подтвердите, что вы не робот", "вы не робот",
+                    "подозрительная активность", "необычную активность",
+                    "доступ ограничен", "ошибка доступа", "are you a robot")
+
+
+class HHBlocked(RuntimeError):
+    """HH явно запросил проверку или вход."""
+
+
+def blocked_content(url: str, body: str) -> bool:
+    url, body = (url or "").lower(), (body or "").lower()
+    if re.search(r"(?:^|[/_.?=&-])(?:captcha|challenge)(?:$|[/_.?=&-])", url):
+        return True
+    if "/account/login" in url:
+        return True
+    return (any(marker in body for marker in _CAPTCHA_MARKERS)
+            or bool(re.search(r"(?m)^[^\S\n]*(?:ошибка\s+|error\s+)?403\b[^\n]*\b(?:forbidden\b|доступ\w*|запрещ\w*)", body)))
 
 
 def build_search_url(base_url: str, search) -> str:
@@ -51,10 +66,10 @@ async def is_blocked(page) -> bool:
     """Капча/челлендж/разлогин — признак, что надо остановиться."""
     try:
         url = (page.url or "").lower()
-        if "captcha" in url or "/account/login" in url:
+        if blocked_content(url, ""):
             return True
         body = (await page.locator("body").inner_text(timeout=5000)).lower()
-        return any(m in body for m in _CAPTCHA_MARKERS)
+        return blocked_content(url, body)
     except Exception:
         return False
 
@@ -66,7 +81,7 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
     await page.wait_for_timeout(2500)
 
     if await is_blocked(page):
-        raise RuntimeError("HH показал капчу/логин — остановка")
+        raise HHBlocked("HH показал капчу/логин — остановка")
 
     out: list[dict] = []
     cards = page.locator(SEL_CARD)
@@ -95,7 +110,7 @@ async def fetch_vacancy_text(page, url: str) -> str:
     await page.goto(url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(1800)
     if await is_blocked(page):
-        raise RuntimeError("HH показал капчу на странице вакансии — остановка")
+        raise HHBlocked("HH показал капчу на странице вакансии — остановка")
     desc = page.locator(SEL_DESCRIPTION)
     if await desc.count():
         return (await desc.first.inner_text()).strip()

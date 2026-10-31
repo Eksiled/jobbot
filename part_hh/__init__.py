@@ -26,11 +26,16 @@ from core.context import AppContext
 from core.timeutils import local_hour
 from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import _HH_CARD_LOCK, apply_single, run_hh_cycle
+from part_hh.block import paused
 
 
 async def setup(ctx: AppContext) -> None:
     dp = ctx.notifier.dp
     owner = ctx.notifier.owner_id
+
+    async def on_hh_on(msg: Message) -> None:
+        ctx.db.set_meta("hh_blocked", "")
+        await msg.answer("HH-операции возобновлены")
 
     async def on_hh_test(msg: Message) -> None:
         await msg.answer("HH: безопасный dry-run. Покажу подходящую вакансию и письмо, "
@@ -58,6 +63,9 @@ async def setup(ctx: AppContext) -> None:
             await msg.answer("🔎 Фоновый скрининг ВЫКЛЮЧЕН. /screen — включить снова.")
 
     async def on_apply_cb(cb: CallbackQuery) -> None:
+        if paused(ctx):
+            await cb.answer("HH на паузе из-за блока. Реши капчу и введи /hh_on.", show_alert=True)
+            return
         vac_id = cb.data.split(":", 1)[1]
         async with _HH_CARD_LOCK:
             if not ctx.db.hh_begin_apply(vac_id, ctx.run_id):
@@ -84,6 +92,7 @@ async def setup(ctx: AppContext) -> None:
         await cb.answer("👎 Отмечено: не интересно")
 
     dp.message.register(on_hh_test, Command("hh_test"))
+    dp.message.register(on_hh_on, Command("hh_on"))
     dp.message.register(on_hh, Command("hh"))
     dp.message.register(on_screen, Command("screen"))
     dp.message.register(on_nanny, Command("nanny"))
@@ -117,7 +126,7 @@ async def _screen_loop(ctx: AppContext) -> None:
                   else "вне рабочих часов" if not _within_hours(ctx) else "интервал между батчами")
         try:
             mark_progress(ctx, "hh_screen", "проверка условий")
-            if (cfg.screen_enabled and ctx.monitoring_active
+            if (not paused(ctx) and cfg.screen_enabled and ctx.monitoring_active
                     and not ctx.hh_running and _within_hours(ctx)):
                 # джиттер размера батча (не всегда ровно screen_batch) — анти-паттерн
                 batch = max(1, cfg.screen_batch - random.randint(0, 4))

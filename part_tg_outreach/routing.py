@@ -5,6 +5,10 @@ from urllib.parse import urlsplit
 _USERNAME = r"[A-Za-z][A-Za-z0-9_]{4,31}"
 
 
+def contact_key(username):
+    return username.lstrip("@").lower()
+
+
 def target_username(contact, sender_username):
     match = re.search(r"(?<![\w@])@(" + _USERNAME + r")(?![\w])", contact or "")
     if match:

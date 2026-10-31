@@ -416,6 +416,15 @@ class DB:
         ).fetchall()
 
     @_db_locked
+    def tg_no_contact_list(self, limit: int = 20) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM tg_vacancies WHERE relevance='relevant' "
+            "AND (outreach_status='no_contact' OR recruiter_contact IS NULL) "
+            "AND (outreach_status IS NULL OR outreach_status NOT IN ('sent', 'skipped')) "
+            "ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
+        ).fetchall()
+
+    @_db_locked
     def tg_status_counts(self) -> tuple[int, int]:
         row = self.conn.execute(
             "SELECT COUNT(*) AS total, "

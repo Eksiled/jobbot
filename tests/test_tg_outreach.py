@@ -8,13 +8,17 @@ from telethon.tl.types import User, Channel
 
 from core.notify import Decision
 from part_tg_outreach import outreach_task
-from part_tg_outreach.routing import button_route, entity_route, target_username
+from part_tg_outreach.routing import button_route, contact_key, entity_route, target_username
 
 
 def test_target_selection():
     assert target_username('Контакт @recruiter_name', '@author_name') == '@recruiter_name'
     assert target_username('', 'author_name') == '@author_name'
     assert target_username('email@example.com', '<no username>') is None
+
+
+def test_contact_key_normalizes_username():
+    assert contact_key('@Recruiter') == contact_key('recruiter') == 'recruiter'
 
 
 @pytest.mark.parametrize('flags,result', [((True, False, False), 'send'), ((True, True, False), 'open'), ((False, False, True), 'open'), ((False, False, False), 'open')])
@@ -69,10 +73,26 @@ def test_happy_and_duplicate(monkeypatch):
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.row['outreach_text'] == 'edited'
+    assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
+    assert '⚠️' not in ctx.notifier.confirm.await_args.kwargs['header']
     assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1
     ctx.tg_client.send_message.assert_awaited_once()
     run(ctx)
     ctx.tg_client.send_message.assert_awaited_once()
+
+
+def test_repeat_contact_warns_but_can_send(monkeypatch):
+    import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx = context()
+    ctx.db.row['recruiter_contact'] = '@Recruiter'
+    run(ctx)
+    ctx.db.row.update(id=2, recruiter_contact='@recruiter', outreach_status=None)
+    asyncio.run(outreach_task(ctx, 2))
+    assert 'уже писали' in ctx.notifier.confirm.await_args.kwargs['header']
+    assert '#1' in ctx.notifier.confirm.await_args.kwargs['header']
+    assert ctx.tg_client.send_message.await_count == 2
+    assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '2'
 
 
 def test_skip(monkeypatch):
@@ -135,3 +155,26 @@ def test_nonhuman(entity, monkeypatch):
     run(ctx)
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.notifier.confirm.assert_not_awaited()
+
+
+def test_no_contact_long_list_uses_notifier():
+    from part_tg_outreach import setup
+
+    ctx = context()
+    message_register = Mock()
+    ctx.notifier.dp = SimpleNamespace(
+        message=SimpleNamespace(register=message_register),
+        callback_query=SimpleNamespace(register=Mock()),
+    )
+    ctx.db.tg_no_contact_list = lambda: [
+        dict(id=i, source_channel="channel", text="vacancy", apply_url="https://example.com/" + "x" * 300)
+        for i in range(20)
+    ]
+    asyncio.run(setup(ctx))
+    handler = next(call.args[0] for call in message_register.call_args_list
+                   if call.args[0].__name__ == "no_contact")
+    message = SimpleNamespace(answer=AsyncMock())
+    asyncio.run(handler(message))
+    ctx.notifier.send.assert_awaited_once()
+    assert len(ctx.notifier.send.await_args.args[0]) > 4096
+    message.answer.assert_not_awaited()

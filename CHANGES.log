@@ -288,3 +288,28 @@
   Оставлены осознанно: reuse regex username (routing по дизайну без зависимостей), тест на
   confirm-не-в-колбэке (хрупкий, impl-деталь). pytest: 242 passed. Нужен /security-review (внешние сенды).
 - Доки: /outreach_on добавлен в /help; ROADMAP Часть 3 = первый круг сделан; PROJECT — part_tg_outreach не заглушка.
+
+2026-10-31 — батч 3 высоких пунктов (делал подряд, ревью/пуш скопом).
+A) TG-аутрич: дедуп контактов + /no_contact.
+- Дедуп: при успешной отправке ставим kv-маркер tg_outreach_contacted:<contact_key> (contact_key =
+  lower, без '@' — routing.py, единый канонический ключ). Перед confirm проверяем маркер: если контакту
+  уже писали — ⚠️ предупреждение в хедере подтверждения (с номером прошлой вакансии), отправка всё ещё
+  возможна по решению владельца (HITL сохранён).
+- /no_contact: команда + db.tg_no_contact_list (релевантные без контакта/со статусом no_contact, не
+  sent/skipped); добавлена в /help.
+B) HH: реактивный детект капчи/блока + durable-пауза + /hh_on.
+- parser.py: расширен детект блока (чистый классификатор; транзиент/таймаут → False, класс B) +
+  отдельное исключение при явном блоке. block.py: paused()/report_block() (durable-флаг hh_blocked в kv
+  + дедуп алерта — второй раз не шлём).
+- runner.py/nanny.py: в начале HH-тиков проверяют paused() → пропуск без обращений к HH; на status=blocked
+  зовут report_block (алерт владельцу + стоп цикла). apply.py: блок-проверка в флоу отклика.
+- /hh_on (part_hh): снимает hh_blocked, «HH возобновлены»; в /help. Мониторинг TG паузой не затронут.
+- РЕГРЕССИЯ (внёс B, починил Claude): B поставил is_blocked (читает body) ПЕРЕД _same_vacancy в
+  apply_to_vacancy → тест redirect-to-other-vacancy падал (body читался до бейла). Вернул порядок
+  _same_vacancy → is_blocked (детект блока не потерян: флаг ставит runner по статусу blocked).
+- Исполнитель — Codex (2 прогона); регресс-фикс и оркестрация — Claude. pytest: 258 passed.
+- Впереди (перед коммитом): /code-review high + /security-review скопом по всем трём пунктам.
+- code-review high (5 находок): F1 (ложный блок по голому «403» → требует контекст forbidden/доступ/запрещ),
+  F2 (/no_contact через notifier.send — чанкинг >4096), F3 (двойной report_block → один источник),
+  F5 (тест на ложный 403) ИСПРАВЛЕНЫ Codex; F4 (двойная URL-проверка в is_blocked) оставлена осознанно
+  (дешёвый pre-check до чтения body). security-review чисто. pytest: 265 passed.

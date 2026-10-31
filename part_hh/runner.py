@@ -10,6 +10,7 @@ import json
 import random
 import re
 from datetime import datetime, timezone
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from core.config import PROJECT_ROOT
@@ -19,6 +20,7 @@ from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
 from part_hh.browser import hh_page
+from part_hh.block import paused, report_block
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 
@@ -69,6 +71,20 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
 
 _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
 _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
+
+
+class HHPaused(Exception):
+    pass
+
+
+@asynccontextmanager
+async def _guarded_page(ctx):
+    async with _HH_LOCK:
+        if paused(ctx):
+            raise HHPaused
+        async with hh_page() as page:
+            yield page
+
 from core.hh_delivery import delivery_lock as _HH_CARD_LOCK
 
 
@@ -157,6 +173,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
+    if paused(ctx):
+        return
     cfg = ctx.app.cfg.hh
     nf = ctx.notifier
 
@@ -188,7 +206,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     delivery_started = False
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
-        async with _HH_LOCK, hh_page() as page:
+        async with _guarded_page(ctx) as page:
             vacs = await parser.collect_vacancies(page, cfg.base_url, cfg.search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 
@@ -361,7 +379,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 elif st == "already":
                     ctx.db.update_hh(v["id"], status="skipped", skip_reason="уже откликались")
                 elif st == "blocked":
-                    await nf.send("⚠️ HH показал капчу — останавливаю HH. Зайди в HH вручную.")
+                    await report_block(ctx)
                     break
                 elif st == "questionnaire":
                     ctx.db.update_hh(v["id"], status="needs_manual",
@@ -402,6 +420,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             delivered = await _send_screen_results(ctx, matched_cards, cfg)
             await nf.send(f"🔎 Скрининг HH: показал {delivered} подходящих "
                           f"(просмотрено {scanned}), отсортировано по свежесть×мэтч.")
+    except HHPaused:
+        if screen_only and not delivery_started:
+            ctx.db.hh_release_unsent_batch(ctx.run_id)
+    except parser.HHBlocked:
+        if screen_only and not delivery_started:
+            ctx.db.hh_release_unsent_batch(ctx.run_id)
+        await report_block(ctx)
     except Exception as e:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)
@@ -416,6 +441,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:
     """Отклик на одну вакансию по кнопке из фонового скрининга: открыть, написать
     сопроводительное, показать на подтверждение, отправить. Сериализовано через лок."""
+    if paused(ctx):
+        return
     nf = ctx.notifier
     row = ctx.db.hh_get(vac_id)
     if not row:
@@ -436,7 +463,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     title = row["title"]
     try:
         # лок + браузер — оба освобождаются на выходе
-        async with _HH_LOCK, hh_page() as page:
+        async with _guarded_page(ctx) as page:
             current = ctx.db.hh_get(vac_id)
             if not current or current["status"] in {
                     "sent", "skipped", "declined", "needs_manual", "submitting"}:
@@ -483,7 +510,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 ctx.db.update_hh(vac_id, status="skipped", skip_reason="уже откликались")
                 await nf.send(f"Уже откликались: {title}")
             elif st == "blocked":
-                await nf.send("⚠️ HH показал капчу — зайди в HH вручную.")
+                await report_block(ctx)
             elif st == "questionnaire":
                 ctx.db.update_hh(vac_id, status="needs_manual",
                                  skip_reason="анкета работодателя")
@@ -496,6 +523,10 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             else:
                 ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
                 await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
+    except HHPaused:
+        return
+    except parser.HHBlocked:
+        await report_block(ctx)
     except Exception as e:
         ctx.log.exception("[part_hh] apply_single")
         await nf.send(f"HH: ошибка отклика — {e}")

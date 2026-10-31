@@ -1,0 +1,90 @@
+import asyncio
+import logging
+import sqlite3
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+
+from core.config import TgMonitorCfg
+from core.db import DB, SCHEMA
+import part_tg_monitor as monitor
+
+
+@pytest.mark.parametrize("score,threshold,delivered", [(85, 0, True), (50, 0, True),
+                                                     (50, 70, False), (0, 0, True)])
+def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, threshold, delivered):
+    db = DB(tmp_path / "match.sqlite")
+    sent = []
+    profile = object()
+    scorer = Mock(return_value=(score, "reason"))
+
+    async def classify(*args):
+        return "relevant", "hr", ""
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, "_classify", classify)
+    monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
+    cfg = NS(general=NS(timezone="UTC"), discovery=NS(enabled=False),
+             tg_monitor=TgMonitorCfg(min_match_score=threshold))
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=profile))
+    msg = NS(id=1, message="Recruiter remote", entities=[], date=None)
+    try:
+        assert asyncio.run(monitor._process_message(ctx, None, None, set(),
+                                                   NS(username="channel"), msg)) is delivered
+        row = db.conn.execute("SELECT match_score, match_reason, status FROM tg_vacancies").fetchone()
+        assert tuple(row) == (score, "reason", "digested" if delivered else "low_match")
+        assert bool(sent) is delivered
+        if delivered:
+            assert f"🎯 Мэтч с CV: {score}%" in sent[0]
+            assert "reason" not in sent[0]
+        scorer.assert_called_once_with(msg.message, profile)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_missing_or_failing_scorer_still_delivers(tmp_path, monkeypatch, caplog, failure):
+    db = DB(tmp_path / "failure.sqlite")
+    sent = []
+
+    async def classify(*args):
+        return "maybe", "hr", ""
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, "_classify", classify)
+    monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
+    cfg = NS(general=NS(timezone="UTC"), discovery=NS(enabled=False),
+             tg_monitor=TgMonitorCfg(min_match_score=70))
+    textgen = NS(match_score=Mock(side_effect=RuntimeError("unavailable"))) if failure else None
+    ctx = NS(db=db, textgen=textgen, notifier=NS(send=send),
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=object()))
+    msg = NS(id=1, message="Recruiter remote", entities=[], date=None)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert asyncio.run(monitor._process_message(ctx, None, None, set(),
+                                                       NS(username="channel"), msg))
+        assert "Мэтч с CV" not in sent[0]
+        assert tuple(db.conn.execute("SELECT match_score, match_reason, status FROM tg_vacancies").fetchone()) == (None, None, "digested")
+        assert ("не удалось оценить мэтч" in caplog.text) is failure
+    finally:
+        db.close()
+
+
+def test_existing_database_gets_match_columns(tmp_path):
+    path = tmp_path / "legacy.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(SCHEMA[0])
+    conn.execute("INSERT INTO tg_vacancies (source_channel, message_id, created_at) VALUES ('@old', 1, 'old')")
+    conn.commit()
+    conn.close()
+    db = DB(path)
+    try:
+        assert tuple(db.conn.execute("SELECT match_score, match_reason FROM tg_vacancies").fetchone()) == (None, None)
+    finally:
+        db.close()

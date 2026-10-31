@@ -87,6 +87,7 @@ class TgMonitorCfg(BaseModel):
     channels: list[str] = Field(default_factory=list)
     digest_chat: str = ""
     filter: TgFilterCfg = Field(default_factory=TgFilterCfg)
+    min_match_score: int = 0
 
 
 class HhSearchCfg(BaseModel):

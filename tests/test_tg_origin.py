@@ -59,7 +59,7 @@ def test_origin_is_saved_and_escaped_in_delivered_card(tmp_path, monkeypatch):
 
     monkeypatch.setattr(monitor, "_classify", classify)
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
-    ctx = NS(db=db, notifier=NS(send=send), log=NS(info=lambda *a: None),
+    ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=NS(info=lambda *a: None),
              app=NS(cfg=NS(general=NS(timezone="UTC"), discovery=NS(enabled=False))))
     msg = NS(id=1, message="Recruiter remote", entities=[], date=None,
              sender=NS(username="reposter"), sender_id=123,

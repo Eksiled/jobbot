@@ -347,6 +347,20 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                 ctx.db.update_tg_vacancy(vac_id, status="duplicate")
                 ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
                 return False
+            score = None
+            match_reason = None
+            if ctx.textgen is not None:
+                try:
+                    score, match_reason = await asyncio.to_thread(
+                        ctx.textgen.match_score, apply_text, ctx.app.profile)
+                except Exception:
+                    ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
+            if score is not None:
+                if score < ctx.app.cfg.tg_monitor.min_match_score:
+                    ctx.db.update_tg_vacancy(vac_id, match_score=score,
+                                             match_reason=match_reason, status="low_match")
+                    return False
+                ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason)
             # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
             # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
             import html
@@ -362,6 +376,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
             # HTML не парсит &#x27;, апострофы бы ломали карточку.
             parts.append(html.escape(note, quote=False))
+            if score is not None:
+                parts.append(html.escape(f"🎯 Мэтч с CV: {score}%", quote=False))
             for status in statuses:
                 parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
             label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"

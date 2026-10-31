@@ -1,7 +1,7 @@
 # Jobbot — проектная документация
 
 Один документ по разделам. Обновляется по мере изменения поведения модулей (не копить до dev → master).
-Дата последней правки: 2026-10-28.
+Дата последней правки: 2026-10-31.
 
 Оглавление:
 1. [Что это и для кого](#1-что-это-и-для-кого)
@@ -65,6 +65,10 @@ Telegram и ждёт подтверждения кнопкой.
 - `metrics.py` — `/metrics /applied /responded /iter`, `APP_VERSION` (тег итерации), снапшоты.
 - `letter_guard.py` — `LetterGuard`: защита письма от чужих чисел/ссылок/контактов (инъекция из вакансии).
 - `catalogs.py` — расширяемый справочник ролей/стран HH (defaults + `data/catalogs.json`).
+- `balance.py` — `/balance` + авто-алерт низкого остатка DeepSeek (`GET /user/balance`, Bearer;
+  порог `models.deepseek_low_balance_usd`; ключ не логируется; transient-ошибка ≠ ложный алерт).
+- `hh_delivery.py` — чистая логика дедупа доставки HH↔TG (B56): извлечение HH-ID по границе слова,
+  `delivery_decision`, общий `delivery_lock` для HH и TG путей (атомарность показа/пометки).
 
 ### part_tg_monitor/
 - `__init__.py` — Telethon-листенер: `_process_message` (фильтр → бот),
@@ -103,8 +107,10 @@ Telegram и ждёт подтверждения кнопкой.
 ## 3. Поток данных (что за чем)
 
 **TG-канал → бот.** Telethon ловит новый пост → keyword-гейт → (если прошёл) LLM-фильтр
-релевантности → дедуп по content_hash → карточка в бот владельцу. Параллельно discovery
-собирает похожие каналы и сам добавляет годные.
+релевантности → дедуп по content_hash + дедуп HH-ID (B56) → **% мэтча с CV** (`TextGen.match_score`,
+«как у HH»; строка `🎯 Мэтч с CV: N%` на карточке; опц. порог `tg_monitor.min_match_score`, дефолт 0) →
+карточка в бот владельцу. Параллельно discovery собирает похожие каналы (кап + интервал + FloodWait-
+бэкофф) и сам добавляет годные.
 
 **HH-скрининг → отклик.** Фоновый `_screen_loop` (в рабочие часы, не во время другого
 HH-прогона) → `run_hh_cycle(screen_only)` под `_HH_LOCK` → для каждой вакансии
@@ -185,6 +191,7 @@ headless с временным профилем и перехватом всех
 | `/hh_test`, `/hh` | HH: dry-run / реальный прогон откликов |
 | `/screen` | тумблер фонового скрининга HH |
 | `/nanny` | HH-няня вручную (прочитать статусы откликов) |
+| `/balance` | остаток DeepSeek (+ авто-алерт раз/сутки при низком остатке) |
 | `/metrics` | воронка TG+HH (сегодня/7д/всего) + response-rate + вехи версий |
 | `/applied <id>` | отметить ручной отклик в воронку |
 | `/responded <id> [reply\|interview\|offer\|reject]` | записать исход |
@@ -202,7 +209,7 @@ headless с временным профилем и перехватом всех
 - `screen_enabled`, `screen_batch: 12`, `screen_pause_min: 30`, `screen_hours: [9,23]` — фоновый скрининг.
 - `nanny_enabled: true`, `nanny_every_hours: 4` — HH-няня.
 - `search.professional_role` (список ID ролей), `search.area` (int|список|None) — ТОЧНЫЙ фильтр HH.
-- `daily_limit: 20` — квота **авто**-откликов бота в день (ручные на HH считаются отдельно, не в квоту); `delay_seconds: [15,90]`.
+- `daily_limit: 20` (дефолт; сейчас в бою **25** через оверрайд) — квота **авто**-откликов бота в день (ручные на HH считаются отдельно, не в квоту); `delay_seconds: [15,90]`. Квота считается из БД (`hh_sent_since`) → рестартом НЕ обнуляется.
 
 **discovery (v2 — ценность-за-хит + тиры):**
 - `screen_posts: 30` — сколько последних постов анализировать при скрининге канала.
@@ -211,10 +218,10 @@ headless с временным профилем и перехватом всех
   `review_min_score: 30` (→ очередь `/review`); ниже — skip. `value_domain_keywords` — целевой домен.
 - `auto_enabled` (сейчас **false**), `auto_interval_min: 20`, `auto_daily_cap: 0` (без лимита).
 - Анти-флуд: `manual_screen_cap: 25`, `startup_resolve_cap: 10` (точечные резолвы НЕ-из-диалогов на старте), `manual_add_cap: 5`, `screen_per_tick: 8`, `auto_add_delay_seconds: [8,20]`.
-- `similar_every_hours: 6`, `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
+- `similar_every_hours: 6`, `similar_source_cap: 5` (кап источников bulk similar-harvest за тик, троттл FloodWait), `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
-**models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`.
-**tg_monitor.filter:** `use_llm`, `require_remote`, `keywords`, `stop_words`.
+**models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`, `deepseek_low_balance_usd: 2` (порог авто-алерта `/balance`).
+**tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`), `min_match_score: 0` (порог % мэтча TG-вакансии с CV; 0 = показывать все).
 
 ---
 
@@ -287,7 +294,13 @@ headless с временным профилем и перехватом всех
 - **TG анти-флуд** — авторасширение через интервал + авто-бэкофф по FloodWait; капча подписки → алерт, не пробиваем.
 - **HH** — браузер под залогиненным профилем (вход владельца), НЕ заимствуем API-креды.
 - **Рабочие часы** скрининга + рандомизация пауз/размера батча — не робо-паттерн.
-- Капча/антибот — бот **останавливается и зовёт владельца**, не пытается пробить.
+- Капча/антибот — бот **останавливается и зовёт владельца**, не пытается пробить (в рамках попытки
+  отклика). Системного реактивного предохранителя HH (пауза откликов при блоке, как FloodWait у TG)
+  пока НЕТ — в бэклоге (ROADMAP).
+- **Дневная квота HH считается из БД** (`hh_sent_since` с начала локального дня) — рестарт её НЕ
+  обнуляет, обойти лимит перезапуском нельзя. FloodWait/бюджеты резолвов тоже персистятся.
+- **Зазор (B65, бэклог):** нет синглтон-гварда — два одновременных инстанса (грязный рестарт) могли бы
+  дублировать карточки; `delivery_lock` внутрипроцессный. Дубли карточек закрыты дедупом; гвард — защита корня.
 - Dependency review 28.10: `pip-audit -r requirements.lock` — известных уязвимостей не найдено.
   GitHub Actions в CI закреплены по commit SHA и имеют только `contents: read`.
 

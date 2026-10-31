@@ -391,6 +391,10 @@ class DB:
                    for row in rows)
 
     @_db_locked
+    def get_tg_vacancy(self, vac_id: int):
+        return self.conn.execute("SELECT * FROM tg_vacancies WHERE id=?", (vac_id,)).fetchone()
+
+    @_db_locked
     def update_tg_vacancy(self, vac_id: int, **fields: Any) -> None:
         self._update("tg_vacancies", _TG_UPDATABLE, vac_id, fields)
 

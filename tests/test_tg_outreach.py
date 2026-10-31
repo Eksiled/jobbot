@@ -1,0 +1,137 @@
+﻿import asyncio
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from telethon.tl.types import User, Channel
+
+from core.notify import Decision
+from part_tg_outreach import outreach_task
+from part_tg_outreach.routing import button_route, entity_route, target_username
+
+
+def test_target_selection():
+    assert target_username('Контакт @recruiter_name', '@author_name') == '@recruiter_name'
+    assert target_username('', 'author_name') == '@author_name'
+    assert target_username('email@example.com', '<no username>') is None
+
+
+@pytest.mark.parametrize('flags,result', [((True, False, False), 'send'), ((True, True, False), 'open'), ((False, False, True), 'open'), ((False, False, False), 'open')])
+def test_entity_gate(flags, result):
+    assert entity_route(*flags) == result
+
+
+@pytest.mark.parametrize('method,url,kind', [('telegram', None, 'callback'), ('email', None, 'callback'), ('hh', 'https://hh.ru/a', 'url'), ('linkedin', 'https://linkedin.com/a', 'url'), ('site', 'https://example.com', 'url'), ('none', None, None)])
+def test_button_routes(method, url, kind):
+    route = button_route(method, url, 7)
+    assert (route[1] if route else None) == kind
+    if method == 'email':
+        assert route[2] == 'tgmail:7'
+    if method == 'telegram':
+        assert route[2] == 'tgout:7'
+        assert button_route(method, url, 7, 'forward') is None
+
+
+class DB:
+    def __init__(self):
+        self.row = dict(id=1, apply_method='telegram', origin_kind='user', outreach_status=None,
+                        recruiter_contact='@recruiter', sender_username=None, apply_url=None, text='vacancy')
+        self.meta = {}
+    def get_tg_vacancy(self, _):
+        return self.row.copy()
+    def update_tg_vacancy(self, _, **fields):
+        self.row.update(fields)
+    def get_meta(self, key):
+        return self.meta.get(key)
+    def set_meta(self, key, value):
+        self.meta[key] = value
+
+
+def context():
+    db = DB()
+    cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC'), tg_outreach=SimpleNamespace(daily_limit=15))
+    return SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}), log=logging.getLogger('test'),
+                           notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited'))),
+                           textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
+                           tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
+                           tg_flood_until=0)
+
+
+def run(ctx):
+    asyncio.run(outreach_task(ctx, 1))
+
+
+def test_happy_and_duplicate(monkeypatch):
+    import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
+    ctx = context()
+    run(ctx)
+    assert ctx.db.row['outreach_status'] == 'sent'
+    assert ctx.db.row['outreach_text'] == 'edited'
+    assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1
+    ctx.tg_client.send_message.assert_awaited_once()
+    run(ctx)
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+def test_skip(monkeypatch):
+    import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
+    ctx = context()
+    ctx.notifier.confirm.return_value = Decision('skip', '')
+    run(ctx)
+    assert ctx.db.row['outreach_status'] == 'skipped'
+    assert not ctx.db.meta
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize('reason', ['limit', 'flood', 'no_contact', 'disabled'])
+def test_block_before_resolve(reason, monkeypatch):
+    import part_tg_outreach as outreach
+    ctx = context()
+    if reason == 'limit':
+        ctx.db.set_meta(outreach._day_key(ctx), '15')
+    elif reason == 'flood':
+        monkeypatch.setattr(outreach, 'in_flood_backoff', lambda _: True)
+    elif reason == 'disabled':
+        ctx.db.set_meta('tg_outreach_disabled', '1')
+    else:
+        ctx.db.row.update(recruiter_contact=None, sender_username=None)
+    run(ctx)
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == ('no_contact' if reason == 'no_contact' else None)
+
+
+@pytest.mark.parametrize('name,status,pause,disabled', [
+    ('FloodWaitError', 'pending', True, False),
+    ('PeerFloodError', 'needs_manual', False, True),
+    ('UserPrivacyRestrictedError', 'needs_manual', False, False),
+    ('UserIsBlockedError', 'needs_manual', False, False)])
+def test_send_errors(name, status, pause, disabled, monkeypatch):
+    import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
+    backoff = Mock()
+    monkeypatch.setattr(outreach, 'set_flood_backoff', backoff)
+    ctx = context()
+    ctx.tg_client.send_message.side_effect = type(name, (Exception,), {})()
+    run(ctx)
+    assert ctx.db.row['outreach_status'] == status
+    # Ошибка отправки НЕ инкрементит дневной кап:
+    assert not any(k.startswith('tg_outreach_sent:') for k in ctx.db.meta)
+    # PeerFlood durable-отключает аутрич (нужно ручное /outreach_on), остальные — нет:
+    assert ('tg_outreach_disabled' in ctx.db.meta) == disabled
+    assert backoff.called == pause
+    ctx.notifier.send.assert_awaited()
+
+
+@pytest.mark.parametrize('entity', [User(id=1, bot=True), Channel(id=1, title='channel', photo=None, date=None)])
+def test_nonhuman(entity, monkeypatch):
+    import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
+    ctx = context()
+    ctx.tg_client.get_entity.return_value = entity
+    run(ctx)
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.notifier.confirm.assert_not_awaited()

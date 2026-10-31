@@ -267,3 +267,24 @@
   даёт до 8с на таймаут click перед карточным фолбэком — намеренно, покрывает аккаунты, где HH отклоняет
   карточную форму; trade-off); F4 (нет теста на деградированный кейс «click-timeout + только chatik-composer» —
   отказ безопасный: тихий False без отправки, пре-существующая семантика). pytest: 219 passed.
+
+2026-10-31 — Часть 3: кнопка «Откликнуться» для TG-вакансий (ЛС-аутрич + маршрутизация).
+- Кнопка на карточке по apply_method (резолв entity ЛЕНИВЫЙ, при клике, не на карточке — анти-бан):
+  telegram→callback «Откликнуться в TG»; hh/linkedin/site→URL-кнопка «Открыть»; email→callback
+  «Черновик письма»; forward/none→без кнопки. Чистая маршрутизация в part_tg_outreach/routing.py
+  (target_username/entity_route/button_route), тестируемо без Telethon.
+- ЛС-флоу (part_tg_outreach): таргет (контакт из текста > автор поста) → гейт типа (User и не бот →
+  слать; бот/канал/группа/ник скрыт → «открыть») → outreach-черновик (OUTREACH_PROMPT, ужесточён:
+  только факты, запрет штампов) → confirm() (в ТАСКЕ, не в колбэке — дедлок) → Telethon send_message.
+  Анти-бан: 2с-троттл резолва + лок, дневной кап tg_outreach.daily_limit=15 (kv, check-and-increment
+  под _send_lock, инкремент только после успеха), in_flood_backoff/FloodWait-гарды.
+- Класс B на отправке: FloodWait→pending+backoff; privacy/blocked→needs_manual «открой вручную»;
+  прочее→needs_manual. Статус пишется ДО уведомления (сбой нотификации не вызовет повторную отправку).
+- HH-ссылка в этом круге = URL «Открыть на HH» (полная передача в HH-флоу — отдельная задача).
+- Codex написал код+тесты; pytest прогнал Claude.
+- code-review high (5 находок): F1 (PeerFlood → durable-отключение аутрича + команда /outreach_on
+  вместо 24ч-автовозобновления — не будим спам-флаг) ИСПРАВЛЕНО; F2 (inline-импорт монитора →
+  module-level) ИСПРАВЛЕНО; F3 (двойное уведомление _available → убрано из _resolve) ИСПРАВЛЕНО.
+  Оставлены осознанно: reuse regex username (routing по дизайну без зависимостей), тест на
+  confirm-не-в-колбэке (хрупкий, impl-деталь). pytest: 242 passed. Нужен /security-review (внешние сенды).
+- Доки: /outreach_on добавлен в /help; ROADMAP Часть 3 = первый круг сделан; PROJECT — part_tg_outreach не заглушка.

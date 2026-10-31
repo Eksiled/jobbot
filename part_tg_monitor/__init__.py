@@ -30,6 +30,8 @@ from part_tg_monitor.filtering import (
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
 from core.hh_delivery import delivery_lock as _delivery_lock, extract_hh_ids, delivery_decision
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from part_tg_outreach.routing import button_route
 
 
 async def setup(ctx: AppContext) -> None:
@@ -393,7 +395,23 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             parts.append("")
             parts.append(html.escape(text.strip(), quote=False))
             try:
-                await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
+                markup = None
+                try:
+                    route = button_route(apply_method, apply_url, vac_id, origin_kind)
+                    if route:
+                        label, kind, value = route
+                        button = InlineKeyboardButton(text=label, **{("url" if kind == "url" else "callback_data"): value})
+                        markup = InlineKeyboardMarkup(inline_keyboard=[[button]])
+                except (ValueError, TypeError):
+                    ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
+                    markup = None
+                try:
+                    await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
+                except Exception:
+                    if markup is None:
+                        raise
+                    ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
+                    await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
                 for hh_id in hh_ids:
                     ctx.db.mark_hh_delivered(hh_id)
                 ctx.db.update_tg_vacancy(vac_id, status="digested")

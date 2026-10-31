@@ -88,6 +88,7 @@ class TgMonitorCfg(BaseModel):
     digest_chat: str = ""
     filter: TgFilterCfg = Field(default_factory=TgFilterCfg)
     min_match_score: int = 0
+    sender_resolve_daily_cap: int = Field(default=20, ge=0)
 
 
 class HhSearchCfg(BaseModel):

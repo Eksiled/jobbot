@@ -137,7 +137,7 @@ _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at",
-    "outcome", "outcome_at", "match_score", "match_reason",
+    "outcome", "outcome_at", "match_score", "match_reason", "sender_username",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.

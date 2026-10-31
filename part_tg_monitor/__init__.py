@@ -14,7 +14,7 @@ import asyncio
 import re
 
 from telethon import TelegramClient, events
-from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl
+from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl, PeerUser, User
 
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
@@ -361,6 +361,12 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                                              match_reason=match_reason, status="low_match")
                     return False
                 ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason)
+            if origin_kind == "original":
+                resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
+                if resolved_username and resolved_username != sender_username:
+                    sender_username = resolved_username
+                    origin_label = sender_username
+                    ctx.db.update_tg_vacancy(vac_id, sender_username=sender_username)
             # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
             # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
             import html
@@ -626,6 +632,65 @@ def _entity_username(entity) -> str | None:
     if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username):
         return f"@{username}"
     return None
+
+
+async def _sender_username(ctx, msg, sender_id, username):
+    """Resolve a direct user only after delivery deduplication, under _delivery_lock."""
+    if username:
+        return username
+    sender = getattr(msg, "sender", None)
+    peer = getattr(msg, "from_id", None)
+    if not isinstance(sender_id, int) or sender_id <= 0:
+        return None
+    if not (isinstance(sender, User) or (sender is None and isinstance(peer, PeerUser))):
+        return None
+    if isinstance(sender, User) and sender.id != sender_id:
+        return None
+    if peer is not None and not isinstance(peer, PeerUser):
+        return None
+    if isinstance(peer, PeerUser) and peer.user_id != sender_id:
+        return None
+    fail_key = None
+    resolving = False
+    try:
+        key = f"tg_user_uname:{sender_id}"
+        cached = ctx.db.get_meta(key)
+        if cached is not None:
+            return cached if cached.startswith("@") else None
+        client = getattr(ctx, "tg_client", None)
+        if client is None or in_flood_backoff(ctx):
+            return None
+        from core.timeutils import local_day_start_utc
+        day = local_day_start_utc(ctx.app.cfg)
+        fail_key = f"tg_user_uname_fail:{sender_id}:{day}"
+        if ctx.db.get_meta(fail_key) is not None:
+            return None
+        budget_key = f"tg_sender_resolves:{day}"
+        used = int(ctx.db.get_meta(budget_key) or 0)
+        if used >= ctx.app.cfg.tg_monitor.sender_resolve_daily_cap:
+            return None
+        # Reserve before the call, including failed attempts; delivery lock serializes it.
+        ctx.db.set_meta(budget_key, str(used + 1))
+        resolving = True
+        ent = await client.get_entity(sender_id)
+        if not isinstance(ent, User) or ent.id != sender_id:
+            raise ValueError("sender resolve returned a different entity")
+        resolving = False
+        username = _entity_username(ent)
+        ctx.db.set_meta(key, username or "<no username>")
+        return username
+    except Exception as exc:
+        secs = flood_seconds(exc)
+        if secs is not None:
+            set_flood_backoff(ctx, secs)
+        elif resolving and fail_key is not None:
+            try:
+                ctx.db.set_meta(fail_key, "1")
+            except Exception:
+                ctx.log.warning("[part_tg_monitor] не удалось сохранить маркер ошибки резолва", exc_info=True)
+        ctx.log.warning("[part_tg_monitor] не удалось получить username отправителя %s: %s",
+                        sender_id, exc)
+        return None
 
 
 def _entity_label(entity) -> str | None:

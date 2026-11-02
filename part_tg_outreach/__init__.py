@@ -32,6 +32,8 @@ def _limited(ctx, key):
 
 
 async def _available(ctx):
+    if _can_send(ctx):
+        return True
     if ctx.db.get_meta("tg_outreach_disabled"):
         await ctx.notifier.send("Аутрич отключён после спам-флага. Разберись с аккаунтом и включи: /outreach_on")
         return False
@@ -42,6 +44,11 @@ async def _available(ctx):
         await ctx.notifier.send("Дневной лимит аутрича исчерпан.")
         return False
     return True
+
+
+def _can_send(ctx):
+    return (not ctx.db.get_meta("tg_outreach_disabled") and not in_flood_backoff(ctx)
+            and not _limited(ctx, _day_key(ctx)))
 
 
 def _manual_link(vacancy):
@@ -58,20 +65,23 @@ async def _resolve(ctx, username):
         return await ctx.tg_client.get_entity(username)
 
 
-async def outreach_task(ctx, vac_id):
-    vacancy = ctx.db.get_tg_vacancy(vac_id)
+async def _prepare(ctx, vacancy, *, silent=False):
+    async def notice(message):
+        if not silent:
+            await ctx.notifier.send(message)
+
     if vacancy is None or vacancy["apply_method"] != "telegram" or vacancy["origin_kind"] == "forward":
-        await ctx.notifier.send("Вакансия недоступна для TG-аутрича.")
+        await notice("Вакансия недоступна для TG-аутрича.")
         return
     if vacancy["outreach_status"] in ("sent", "needs_manual"):
-        await ctx.notifier.send("Вакансия уже обработана; проверьте её вручную.")
+        await notice("Вакансия уже обработана; проверьте её вручную.")
         return
     username = target_username(vacancy["recruiter_contact"], vacancy["sender_username"])
     if not username:
-        ctx.db.update_tg_vacancy(vac_id, outreach_status="no_contact")
-        await ctx.notifier.send("Юзернейма нет — откройте вакансию вручную." + _manual_link(vacancy))
+        ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="no_contact")
+        await notice("Юзернейма нет — откройте вакансию вручную." + _manual_link(vacancy))
         return
-    if not await _available(ctx):
+    if not (_can_send(ctx) if silent else await _available(ctx)):
         return
     try:
         ent = await _resolve(ctx, username)
@@ -80,14 +90,27 @@ async def outreach_task(ctx, vac_id):
         ctx.log.warning("[tg_outreach] ошибка резолва %s", username, exc_info=True)
         if secs is not None:
             set_flood_backoff(ctx, secs)
-            await ctx.notifier.send("Telegram FloodWait, аутрич на паузе.")
+            await notice("Telegram FloodWait, аутрич на паузе.")
         else:
-            await ctx.notifier.send(f"Не удалось найти {username}, откройте вручную." + _manual_link(vacancy))
+            if silent:
+                ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            await notice(f"Не удалось найти {username}, откройте вручную." + _manual_link(vacancy))
         return
     if entity_route(isinstance(ent, User), bool(getattr(ent, "bot", False)),
                     bool(getattr(ent, "megagroup", False) or getattr(ent, "broadcast", False))) != "send":
-        await ctx.notifier.send(f"Это бот, канал или группа; откройте вручную: https://t.me/{username[1:]}")
+        if silent:
+            ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+        await notice(f"Это бот, канал или группа; откройте вручную: https://t.me/{username[1:]}")
         return
+    return ent, username
+
+
+async def outreach_task(ctx, vac_id):
+    vacancy = ctx.db.get_tg_vacancy(vac_id)
+    prepared = await _prepare(ctx, vacancy)
+    if not prepared:
+        return
+    ent, username = prepared
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     prev = ctx.db.get_meta(contact_meta_key)
     header = f"Аутрич рекрутёру {username}"
@@ -101,12 +124,31 @@ async def outreach_task(ctx, vac_id):
     if decision.action != "send" or not decision.text.strip():
         await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
         return
+    await _deliver(ctx, vac_id, ent, username, decision.text)
+
+
+async def _deliver(ctx, vac_id, ent, username, text, *, auto=False):
+    contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
-        if not await _available(ctx):
+        if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
             return
+        if not (_can_send(ctx) if auto else await _available(ctx)):
+            return
+        if not auto:
+            current = ctx.db.get_tg_vacancy(vac_id)
+            if current is None or current["outreach_status"] in ("sent", "needs_manual"):
+                await ctx.notifier.send("Вакансия уже обработана; проверьте её вручную.")
+                return
+        if auto:
+            vacancy = ctx.db.get_tg_vacancy(vac_id)
+            if vacancy is None or vacancy["outreach_status"] not in (None, "pending"):
+                return
+            if ctx.db.get_meta(contact_meta_key) is not None:
+                ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
+                return
         key = _day_key(ctx)
         try:
-            await ctx.tg_client.send_message(ent, decision.text)
+            await ctx.tg_client.send_message(ent, text)
         except Exception as exc:
             ctx.log.warning("[tg_outreach] ошибка отправки %s", username, exc_info=True)
             name = type(exc).__name__
@@ -128,11 +170,48 @@ async def outreach_task(ctx, vac_id):
                 await ctx.notifier.send("Отправка не удалась, проверьте вручную.")
             return
         # Record the sent status before notifying: notification failure must not cause a resend.
-        ctx.db.update_tg_vacancy(vac_id, outreach_text=decision.text,
+        ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
                                  outreach_status="sent", outreach_sent_at=utcnow_iso())
         ctx.db.set_meta(contact_meta_key, str(vac_id))
         ctx.db.set_meta(key, str(_count(ctx, key) + 1))
+        if auto:
+            ctx.db.set_meta("tg_outreach_auto_attempts:" + str(vac_id), "0")
     await ctx.notifier.send(f"Отправлено {username}.")
+
+
+async def autopilot_tick(ctx):
+    try:
+        if not ctx.app.cfg.general.autopilot.tg_outreach or not _can_send(ctx):
+            return
+        rows = ctx.db.tg_outreach_autopilot_candidates(ctx.app.cfg.tg_outreach.autopilot_min_match, limit=1)
+        if not rows:
+            return
+        vacancy = rows[0]
+        prepared = await _prepare(ctx, vacancy, silent=True)
+        if not prepared:
+            return
+        ent, username = prepared
+        current = ctx.db.get_tg_vacancy(vacancy["id"])
+        if current is None or current["outreach_status"] not in (None, "pending"):
+            return
+        if ctx.db.get_meta("tg_outreach_contacted:" + contact_key(username)) is not None:
+            ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
+            return
+        draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile)
+        if not draft or not draft.strip():
+            ctx.log.warning("[tg_outreach] пустой черновик автопилота")
+            current = ctx.db.get_tg_vacancy(vacancy["id"])
+            if current is None or current["outreach_status"] not in (None, "pending"):
+                return
+            attempts_key = "tg_outreach_auto_attempts:" + str(vacancy["id"])
+            attempts = _count(ctx, attempts_key) + 1
+            ctx.db.set_meta(attempts_key, str(attempts))
+            if attempts >= 3:
+                ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            return
+        await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True)
+    except Exception:
+        ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 
 
 async def mail_task(ctx, vac_id):
@@ -158,6 +237,9 @@ async def _run(ctx, vac_id, kind):
 
 
 async def setup(ctx):
+    ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
+                          minutes=ctx.app.cfg.tg_outreach.autopilot_interval_min,
+                          id="tg_outreach_autopilot")
     async def callback(cb):
         try:
             kind, raw_id = cb.data.split(":", 1)

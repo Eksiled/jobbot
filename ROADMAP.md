@@ -309,8 +309,17 @@ API-кредов), берём только НЕ-API выигрыши донор�
   дневной кап `tg_outreach.daily_limit`, FloodWait/in_flood_backoff-гарды, PeerFlood → durable-пауза +
   `/outreach_on`). Маршруты: hh/linkedin/site → URL-кнопка «Открыть»; email → черновик текстом; forward/none
   → без кнопки. Чистая логика в `part_tg_outreach/routing.py`. Прошло `/code-review high` + `/security-review`.
-  **Осталось (след. круги):** полная передача HH-ссылки в HH-флоу (не просто «Открыть»); автопилот-режим
-  (рассылка по `delay_seconds` без ручного клика); дедуп уже-написанных контактов; `/no_contact`-список.
+  **✅ Автопилот — СДЕЛАНО 02.11:** флаг `general.autopilot.tg_outreach` (дефолт ВЫКЛ, тумблер в `/settings`)
+  + порог `tg_outreach.autopilot_min_match` (дефолт 70%, настройка в боте, ТОЛЬКО на автоотправку) + джоб
+  `autopilot_tick` (раз в `autopilot_interval_min`=20, 1 вакансия за тик, уважает daily_limit/flood/PeerFlood/
+  контакт-дедуп). Рефактор на общие `_prepare`/`_deliver`. При повторяемом сбое вакансия → `needs_manual`
+  (не застревает). `/code-review high` (4 fixed, 1 skipped), 294 passed. ⚠️ Перед dev→master — `/security-review`.
+  **Осталось (след. круги):** полная передача HH-ссылки в HH-флоу (не просто «Открыть»).
+- ⬜ **HH: автоотклик (автопилот) — В БЭКЛОГЕ, пока НЕ нужен (решение 02.11).** ⚠️ Тумблер «🤖 Автопилот HH»
+  в `/settings` сейчас **ВИСЯЧИЙ**: `general.autopilot.hh` читается только в `settings_menu`, а `part_hh/runner.py`
+  отклик ВСЕГДА шлёт через `nf.confirm(...)` — авто-отправки нет. При реализации (аккаунт-чувствительно,
+  Playwright, внешние сенды → `/code-review high`+`/security-review`) снять «висячесть»; до тех пор тумблер
+  может создавать ложное ожидание. Переиспользовать паттерн TG-автопилота (`_prepare`/`_deliver`, порог, джоб).
 - 🟡 **Расширение пула: HR Tech / Recruitment Automation (запрос 31.10, прио ВЫСОКИЙ).** Роли согласованы
   с пользователем 02.11: **IN** — автоматизация рекрутмента/сорсинга + проджект-менеджмент в HR Tech;
   **OUT** — внутренние HR-процессы (People Ops), HRIS/ATS/HR-системы, разработка/продажа продукта.

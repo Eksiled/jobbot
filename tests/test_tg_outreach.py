@@ -54,12 +54,13 @@ class DB:
 
 def context():
     db = DB()
-    cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC'), tg_outreach=SimpleNamespace(daily_limit=15))
+    cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False)),
+                          tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20))
     return SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}), log=logging.getLogger('test'),
                            notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited'))),
                            textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
                            tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
-                           tg_flood_until=0)
+                           tg_flood_until=0, scheduler=SimpleNamespace(add_job=Mock()))
 
 
 def run(ctx):

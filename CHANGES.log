@@ -347,3 +347,20 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - /code-review medium: 4 находки → 3 fixed (промпт «people», _kw_hit \s+, негативные тесты), 1 skipped
   осознанно (широкий ключ «hr tech» → двухгейтовая архитектура by design, LLM отсеивает tech-шум).
 - HH professional_role и Discovery-сорсинг новых каналов НЕ трогали — отдельный заход.
+
+2026-11-02 — Часть 3: АВТОПИЛОТ TG-аутрича (авто-отправка рекрутёру без ручного подтверждения).
+- Флаг general.autopilot.tg_outreach (дефолт ВЫКЛ, тумблер в /settings) + порог tg_outreach.autopilot_min_match
+  (дефолт 70%, настройка в /settings) + интервал autopilot_interval_min (20 мин). Порог — ТОЛЬКО на
+  автоотправку; ручной клик «Откликнуться» и показ TG-вакансий — при любом мэтче, не трогали.
+- Рефактор part_tg_outreach: общие _prepare (гейты до отправки) и _deliver (send+ошибки+статусы+дедуп),
+  ручной путь (с confirm) и авто (без confirm) зовут одно, без дублирования. Поведение ручного пути цело.
+- Джоб autopilot_tick (APScheduler, раз в interval_min): берёт 1 вакансию match_score≥порог и статус
+  pending/NULL → шлёт через общий путь. Уважает daily_limit (общий с ручным), FloodWait-backoff,
+  tg_outreach_disabled (PeerFlood), контакт-дедуп, гейт «не бот/канал/группа». По одной за тик = пауза.
+- db.tg_outreach_autopilot_candidates (параметризованный SELECT). Это ПЕРВЫЙ реально работающий автопилот
+  в проекте (у HH тумблер «Автопилот HH» пока ВИСЯЧИЙ — автоотклика нет, в бэклоге).
+- Тесты tests/test_tg_outreach_autopilot.py. 294 passed.
+- /code-review high: 5 находок → 4 fixed, 1 skipped осознанно. Главный фикс (класс B-adjacent): автопилот
+  не застревал на вакансии при повторяемом сбое — мёртвый резолв (не-flood) → needs_manual; пустой draft →
+  счётчик попыток, ≥3 → needs_manual (разовый transient не вердикт); flood не метит (backoff/pending).
+- ⚠️ ПЕРЕД dev→master — /security-review (внешние отправки без HITL).

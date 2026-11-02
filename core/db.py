@@ -416,6 +416,16 @@ class DB:
         ).fetchall()
 
     @_db_locked
+    def tg_outreach_autopilot_candidates(self, min_score: int, limit: int = 1) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM tg_vacancies WHERE apply_method='telegram' "
+            "AND (origin_kind IS NULL OR origin_kind!='forward') "
+            "AND match_score IS NOT NULL AND match_score>=? "
+            "AND (outreach_status IS NULL OR outreach_status='pending') "
+            "ORDER BY match_score DESC, created_at ASC LIMIT ?", (min_score, limit)
+        ).fetchall()
+
+    @_db_locked
     def tg_no_contact_list(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies WHERE relevance='relevant' "

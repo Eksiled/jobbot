@@ -55,6 +55,8 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
         [_btn(f"🔎 Скрининг HH (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "screen")],
         [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
+        [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
+        [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
         [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
         [_btn(f"🌍 Страны ({len(_area_list(c))})", "areas")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
@@ -63,10 +65,18 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _preset_thr_kb(cur, prefix, presets, back='menu') -> InlineKeyboardMarkup:
+    row = [_btn(f"{'• ' if t == cur else ''}{t}%", f"{prefix}:{t}") for t in presets]
+    return InlineKeyboardMarkup(inline_keyboard=[row, [_btn("⬅ Назад", back)]])
+
+
 def _thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
-    cur = ctx.app.cfg.hh.min_match_score
-    row = [_btn(f"{'• ' if t == cur else ''}{t}%", f"thr:{t}") for t in THRESHOLDS]
-    return InlineKeyboardMarkup(inline_keyboard=[row, [_btn("⬅ Назад", "menu")]])
+    return _preset_thr_kb(ctx.app.cfg.hh.min_match_score, "thr", THRESHOLDS)
+
+
+def _tg_thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    return _preset_thr_kb(ctx.app.cfg.tg_outreach.autopilot_min_match,
+                          "tg_thr", [0, 50, 70, 80, 90, 100])
 
 
 def _lim_kb(ctx: AppContext) -> InlineKeyboardMarkup:
@@ -350,6 +360,22 @@ async def setup(ctx: AppContext) -> None:
             set_override(["hh", "min_match_score"], v)
             toast = f"Порог: {v}%"
             kb = _thr_kb(ctx)
+        elif data == "tg_thr_menu":
+            kb = _tg_thr_kb(ctx)
+        elif data.startswith("tg_thr:"):
+            v = int(data.split(":")[1])
+            if v not in (0, 50, 70, 80, 90, 100):
+                await cb.answer("Некорректный порог")
+                return
+            c.tg_outreach.autopilot_min_match = v
+            set_override(["tg_outreach", "autopilot_min_match"], v)
+            toast = f"Порог TG: {v}%"
+            kb = _tg_thr_kb(ctx)
+        elif data == "auto_tgout":
+            c.general.autopilot.tg_outreach = not c.general.autopilot.tg_outreach
+            set_override(["general", "autopilot", "tg_outreach"], c.general.autopilot.tg_outreach)
+            toast = f"Автопилот TG: {'вкл' if c.general.autopilot.tg_outreach else 'выкл'}"
+            kb = _main_kb(ctx)
         elif data == "fmt":
             remote = c.hh.search.schedule == "remote"
             c.hh.search.schedule = None if remote else "remote"

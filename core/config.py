@@ -138,6 +138,8 @@ class HhCfg(BaseModel):
 class TgOutreachCfg(BaseModel):
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
+    autopilot_min_match: int = Field(default=70, ge=0, le=100)
+    autopilot_interval_min: int = Field(default=20, ge=1)
 
 
 class LinkedinCfg(BaseModel):

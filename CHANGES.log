@@ -403,3 +403,16 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   312 passed. hh_id проджект-резюме: cd779ec7ff11583a420039ed1f766d324d3763.
 - Очередь мульти-резюме: Б (раздельный скоринг каждым профилем + БД), В (UX-карточки оба скора +
   кнопки выбора резюме + TG-аутрич), Г (HH Playwright выбор резюме в поповере по hh_title).
+
+## 2026-11-02 (мульти-резюме, слой Б — раздельный скоринг)
+- Слой Б «профиль-на-резюме» (писал Codex интерактивно, ревью+фиксы Claude): core/scoring.py — чистый
+  score_profiles(score_fn, text, profiles) -> {scores, best_key/score/reason} (best=max, ничья→первый,
+  пустой→ValueError). core/db.py: столбец match_scores TEXT (JSON per-resume) в tg_vacancies И hh (+ hh
+  впервые персистит match_score/reason); миграция ALTER в _migrate идемпотентна.
+- TG (part_tg_monitor): скоринг всеми app.profiles, порог min_match по best_score, match_scores JSON.
+  HH (part_hh/runner): analyze каждым профилем, info лучшего профиля (dict(zip)→best_key), match_scores JSON.
+  Обратная совместимость: пустые profiles → {"default": app.profile}.
+- Регрессия поймана Claude: обёртка analyze_profile брала analysis["reason"] жёстко → KeyError на неполном
+  dict (тест-мок {"score":80}); фикс .get. /code-review high: 4 находки → 1 fixed (info по dict(zip) вместо
+  positional index), 1 no_change_needed (info["score"]), 2 skipped (N LLM-вызовов by-design; end-to-end тест).
+- Кэш релевантности УЖЕ per-profile (промпт включает render_profile) — N профилей = N ключей, не трогали.

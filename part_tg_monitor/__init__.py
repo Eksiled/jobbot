@@ -11,6 +11,7 @@ Telethon под user-аккаунтом слушает каналы из config.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 from telethon import TelegramClient, events
@@ -20,6 +21,7 @@ from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.scoring import score_profiles
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -395,16 +397,21 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             match_reason = None
             if ctx.textgen is not None:
                 try:
-                    score, match_reason = await asyncio.to_thread(
-                        ctx.textgen.match_score, apply_text, ctx.app.profile)
+                    profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+                    result = await asyncio.to_thread(
+                        score_profiles, ctx.textgen.match_score, apply_text, profiles)
+                    match_scores = json.dumps(result.scores, ensure_ascii=False)
+                    score, match_reason = result.best_score, result.best_reason
                 except Exception:
                     ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
             if score is not None:
                 if score < ctx.app.cfg.tg_monitor.min_match_score:
                     ctx.db.update_tg_vacancy(vac_id, match_score=score,
-                                             match_reason=match_reason, status="low_match")
+                                             match_reason=match_reason, match_scores=match_scores,
+                                             status="low_match")
                     return False
-                ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason)
+                ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
+                                         match_scores=match_scores)
             if origin_kind == "original":
                 resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
                 if resolved_username and resolved_username != sender_username:

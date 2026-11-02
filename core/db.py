@@ -132,12 +132,12 @@ SCHEMA: list[str] = [
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
                  "sent_at", "outcome", "outcome_at", "applied_by", "published_at",
                  "last_attempt_run", "last_recommended_run", "recommendation_data",
-                 "recommendation_delivered_at"}
+                 "recommendation_delivered_at", "match_score", "match_reason", "match_scores"}
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at",
-    "outcome", "outcome_at", "match_score", "match_reason", "sender_username",
+    "outcome", "outcome_at", "match_score", "match_reason", "match_scores", "sender_username",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
@@ -146,12 +146,13 @@ _MIGRATIONS = {
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
-                     "match_score": "INTEGER", "match_reason": "TEXT"},
+                     "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
                         "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
-                        "recommendation_data": "TEXT", "recommendation_delivered_at": "TEXT"},
+                        "recommendation_data": "TEXT", "recommendation_delivered_at": "TEXT",
+                        "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
     "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
+from core.scoring import score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -301,10 +302,26 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     break
 
                 # единый анализ: match-скор (с учётом з/п) + краткое описание (формат,
-                # домен, компания, зарплата). Один LLM-вызов.
+                # домен, компания, зарплата). По одному LLM-вызову на профиль.
                 if info is None:
-                    info = await asyncio.to_thread(
-                        ctx.textgen.analyze_vacancy, text, ctx.app.profile)
+                    profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+                    analyses = []
+
+                    def analyze_profile(vacancy_text, profile):
+                        analysis = ctx.textgen.analyze_vacancy(vacancy_text, profile)
+                        analyses.append(analysis)
+                        # устойчиво к неполному dict (напр. мок без reason) — не падаем
+                        return analysis.get("score", 0), analysis.get("reason", "")
+
+                    result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
+                    # analyses собран в порядке profiles (score_profiles зовёт score_fn по порядку
+                    # profiles.items()); явно сопоставляем ключ->анализ и берём лучший профиль.
+                    info = dict(zip(profiles, analyses))[result.best_key]
+                    if not ctx.db.hh_update_pre_send(
+                        v["id"], match_scores=json.dumps(result.scores, ensure_ascii=False),
+                        match_score=result.best_score, match_reason=result.best_reason,
+                    ):
+                        continue
                 score = info["score"]
                 scanned += 1
                 if best is None or score > best[0]:

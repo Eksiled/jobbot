@@ -1,0 +1,105 @@
+# ====================================================================
+# Профиль кандидата — РЕЗЮМЕ «ПРОДЖЕКТ HR-tech» (key: project).
+# Пара к HH-резюме «Project manager/HR-tech» (hh_id cd779ec7ff11583a420039ed1f766d324d3763).
+# Собран из CV (My CV/My/Viktor_Safonov_HRTech_PM_CV.docx). Правь при необходимости.
+# Матчинг/письма проджект-резюме строятся из ФАКТОВ ИМЕННО этого профиля.
+# ====================================================================
+
+name: "Виктор Сафонов"
+headline: "HR Tech Project Manager / Recruitment Automation Lead — delivery в B2B SaaS + автоматизация рекрутмента, 6 лет"
+summary: >-
+  Project Manager в HR Tech с 6-летним опытом в IT-рекрутменте: от full-cycle
+  подбора и Executive Search до управления hiring-функциями и проектирования
+  автоматизации. Веду delivery кросс-функциональных команд (backend, frontend,
+  QA, L2), выстраиваю backlog/roadmap/KPI, внедряю ATS и AI-сорсинг; развиваю
+  собственный HR Tech AI-продукт (Match Engine, LLM-агенты, Playwright).
+
+location: "Ереван; готов к переезду: Грузия, Кипр, Дубай, ЕС, Вьетнам"
+
+# Ожидания по зарплате — учитывается в match-скоринге HH (вакансии ниже штрафуются).
+salary_expectation: "от 2500 USD/мес"
+
+# Целевые роли поиска — на что откликаемся проджект-резюме.
+target_roles:
+  - "HR Tech Project Manager"
+  - "Project Manager (HR Tech / B2B SaaS)"
+  - "Recruitment Automation Lead"
+  - "Recruitment Operations Manager / Lead"
+  - "Delivery Manager"
+  - "HR Tech Product Owner"
+
+contacts:
+  telegram: "@it_is_Eksi"
+  email: "wasexiled@gmail.com"   # email проджект-резюме (подтверждён пользователем)
+  phone: ""
+  linkedin: ""
+
+domains:
+  - "HR Tech / автоматизация рекрутмента"
+  - "Recruitment Operations"
+  - "Project / Delivery Management (B2B SaaS)"
+  - "IT-рекрутмент / Executive Search"
+  - "финтех / крипта / HFT / iGaming"
+  - "AI / LLM-агенты в подборе"
+
+skills:
+  - "Project / Delivery Management: backlog, roadmap, приоритизация, story points, capacity и workload planning, статусная отчётность"
+  - "Фасилитация ритуалов (daily/weekly), работа со стейкхолдерами и бизнес-оунерами"
+  - "HR Tech & Recruitment Operations: аудит AS-IS, проектирование процессов, миграция и настройка ATS, ClickUp, Airtable, сквозные KPI"
+  - "AI / Automation: сценарии LLM-агентов, AI-сорсинг и скоринг, Match Engine, Python, Playwright, human-in-the-loop"
+  - "Построение аналитики и отчётности, развитие компетенций рекрутеров"
+  - "Executive search и управление командами рекрутеров до 5 человек"
+
+# Измеримые достижения — главный материал для писем проджект-резюме (акцент на
+# delivery / автоматизацию / процессы, а не только на найм).
+metrics:
+  - "BUZZ.io (SaaS-платформа автоматизации лидогенерации для LinkedIn): с нуля выстроил delivery кросс-функциональной команды (4 backend, 2 frontend, 3 QA, 4 L2) — backlog в ClickUp, daily/weekly, estimation в story points, capacity/workload"
+  - "Codex Optimus / RaaS: адаптировал ClickUp и Airtable под внешних заказчиков, внедрил AI-агента ранжирования кандидатов — первая выборка в день запроса вместо ~2 дней; еженедельный отчёт с ~2 часов до нескольких минут"
+  - "Forex-брокер (аудит рекрутмента, 3 мес): переезд на новую ATS + AI-автоматизация первичного сорсинга — time-to-first-candidate с недели+ до 1–2 дней"
+  - "Собственный HR Tech AI-продукт (Match Engine, Job Seeker Agent): Telegram — 22 742 обработанных публикации / 128 релевантных; HH — 586 проверенных / 52 мэтча; 49 откликов, 20 ответов (~41%)"
+  - "Codex Optimus — Recruitment Team Lead: команда 4, IT-кластер необанка вырос вдвое до 200 человек; 12 офферов/мес, 86% acceptance, 88% прошли испытательный срок"
+  - "Executive search: 6 из 6 закрытых C-level мандатов; через нетворк перевёл 13 из 20 ключевых инженеров/руководителей из крупной криптобиржи"
+
+experience:
+  - company: "Codex Optimus (IT-кластер необанка Yangi)"
+    role: "Recruitment Team Lead"
+    period: "2025–2026"
+    highlights:
+      - "Возглавил команду из 4 рекрутеров, 40% поиск / 60% менеджмент; прямой репортинг C-level, до 35 вакансий одновременно"
+      - "Еженедельная C-level отчётность: воронка, прогнозы найма, риски; 90% годового плана, 12 офферов/мес, 86% acceptance"
+      - "Ранее RaaS-направление: ClickUp/Airtable под клиентов, AI-агент ранжирования кандидатов, команда 5, 6/6 C-level мандатов"
+  - company: "BUZZ.io (SaaS-платформа автоматизации для LinkedIn)"
+    role: "Project Manager"
+    period: "2023–2024"
+    highlights:
+      - "Координировал delivery кросс-функциональной команды (4 backend, 2 frontend, 3 QA, 4 L2)"
+      - "С нуля: backlog в ClickUp, daily/weekly-синхронизации, еженедельная отчётность, estimation в story points, capacity/workload planning"
+      - "Взаимодействие с бизнес-оунерами: сбор и согласование приоритетов, roadmap, декомпозиция инициатив в backlog"
+  - company: "SoftConstruct (крипто-продукт Fastex)"
+    role: "Lead Technical Recruiter"
+    period: "Сентябрь 2022 — Декабрь 2023"
+    highlights:
+      - "Руководил командой 2 рекрутера, до 20 вакансий; через нетворк перевёл 13 из 20 ключевых инженеров из крупной криптобиржи"
+      - "Закрывал Smart Contract (Solidity/Solana), Backend (Go/Node.js), C#/.NET, DevOps, ML/DL, Lead Frontend, архитекторов, PM; Executive search: CEO, CTO, Treasury"
+  - company: "Intella (IT-агентство)"
+    role: "IT Recruiter"
+    period: "Сентябрь 2020 — Сентябрь 2022"
+    highlights:
+      - "Полный цикл подбора Python/Golang, Data-специалистов; проект по 500 Data Science контактам выполнен вдвое быстрее плана"
+      - "Топ-5 акселерационной программы, личный вклад ~18% в выручку команды из 12 человек"
+
+education:
+  - "LCC International University, Литва — Bachelor of Business and Management, 2012–2016"
+
+languages:
+  - "Английский — C1"
+  - "Русский — родной"
+
+# Стилевые правила генерации (жёсткие запреты зашиты в промпт text_gen).
+style:
+  tone: "деловой, живой, без канцелярита"
+  max_len_cover: 1200
+  max_len_outreach: 400
+  anglicism_max_ratio: 0.4
+  extra_ban_phrases: []
+  closing_cover: "Буду рад созвону, если мой профиль подойдёт."

@@ -13,6 +13,24 @@ general:
     tg_outreach: false
     linkedin: false
 
+# Профили резюме и соответствующие названия на HH; первое — профиль по умолчанию.
+# ---------------------- Резюме (мульти-профиль) ---------------------------
+# Каждое HH-резюме ↔ свой profile-файл (письма и match-скоринг строятся из фактов
+# ИМЕННО того резюме). key — идентификатор для кнопок/биндинга; profile — YAML-файл
+# профиля; hh_title — точное название резюме в поповере отклика HH (выбор через
+# Playwright); hh_id — id резюме на HH. Первое резюме = дефолтный профиль (legacy).
+resumes:
+  - key: lead
+    title: "Лид рекрутмента"
+    profile: profile.yaml
+    hh_title: "Executive Search / Recruitment Lead"
+    hh_id: ""
+  - key: project
+    title: "Проджект HR-tech"
+    profile: profile.project.yaml
+    hh_title: "Project manager/HR-tech"
+    hh_id: "cd779ec7ff11583a420039ed1f766d324d3763"
+
 # Модели. provider: deepseek (облако, платно-дёшево) / ollama (локально) / gemini / anthropic.
 models:
   provider: "deepseek"             # основной: DeepSeek (без суточного лимита); фолбэк — ollama

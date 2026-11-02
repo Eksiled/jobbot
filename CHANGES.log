@@ -390,3 +390,16 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   iGaming_work, helloworldagencyfaq); пользователь подписан → поднимутся из get_dialogs, 0 резолвов.
 - ROADMAP.md: внешние бот-агрегаторы (Hirify @hirifyme_bot + Hirihi) как доп-источник Discovery, 3 фазы
   (дизайн в памяти Claude hirify-source). Контакт за пейволлом → read-only поток. Вступает при рестарте.
+
+## 2026-11-02 (мульти-резюме, слой А — фундамент)
+- Мульти-резюме «профиль-на-резюме», слой А (писал Codex интерактивно, ревью+фиксы Claude):
+  core/config.py — модель ResumeBinding (key/title/profile/hh_title/hh_id), Config.resumes,
+  App.profiles: dict + profile_for(key) (legacy app.profile = первое резюме, обратная совместимость).
+  load_app грузит профили из файлов, дедуп ключей + проверка файла (fail-closed). config.yaml:
+  секция resumes (lead→profile.yaml / project→profile.project.yaml, hh_title из поповера HH).
+  profile.project.yaml собран из CV (Project manager/HR-tech, з/п от 2500 USD).
+- /code-review medium: 3 находки → 2 fixed (коммент секции resumes; Field(min_length=1) на key/profile
+  — fail-closed на пустой ключ), 1 skipped (resume-пути через глобал PROJECT_ROOT — в проде не влияет).
+  312 passed. hh_id проджект-резюме: cd779ec7ff11583a420039ed1f766d324d3763.
+- Очередь мульти-резюме: Б (раздельный скоринг каждым профилем + БД), В (UX-карточки оба скора +
+  кнопки выбора резюме + TG-аутрич), Г (HH Playwright выбор резюме в поповере по hh_title).

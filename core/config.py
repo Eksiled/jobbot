@@ -191,6 +191,15 @@ class DiscoveryCfg(BaseModel):
     ])
 
 
+class ResumeBinding(BaseModel):
+    """Привязка одного HH-резюме к profile-файлу (вариант «профиль-на-резюме»)."""
+    key: str = Field(min_length=1)       # идентификатор резюме (lead/project), непустой
+    title: str                           # имя для кнопок бота
+    profile: str = Field(min_length=1)   # YAML-файл профиля относительно корня проекта
+    hh_title: str = ""                   # точное название в поповере отклика HH (для Playwright)
+    hh_id: str = ""                      # id резюме на HH (опционально)
+
+
 class Config(BaseModel):
     general: GeneralCfg = Field(default_factory=GeneralCfg)
     models: ModelsCfg = Field(default_factory=ModelsCfg)
@@ -199,6 +208,7 @@ class Config(BaseModel):
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
+    resumes: list[ResumeBinding] = Field(default_factory=list)
 
 
 # --------------------------- Профиль (profile.yaml) ---------------------------
@@ -230,8 +240,13 @@ class App(BaseModel):
     settings: Settings
     cfg: Config
     profile: Profile
+    profiles: dict[str, Profile] = Field(default_factory=dict)
     root: Path = PROJECT_ROOT
     db_path: Path = DB_PATH
+
+    def profile_for(self, resume_key: str | None) -> Profile:
+        """Профиль выбранного резюме или прежний профиль по умолчанию."""
+        return self.profiles.get(resume_key, self.profile) if resume_key is not None else self.profile
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -282,7 +297,18 @@ def load_app(
     raw = _read_yaml(config_path)
     _deep_merge(raw, _read_yaml(OVERRIDES_PATH))   # оверрайды из меню бота поверх yaml
     cfg = Config.model_validate(raw)
-    profile = Profile.model_validate(_read_yaml(profile_path))
+    profiles: dict[str, Profile] = {}
+    if cfg.resumes:
+        for binding in cfg.resumes:
+            if binding.key in profiles:
+                raise ValueError(f"Повторяющийся ключ резюме: {binding.key!r}")
+            path = PROJECT_ROOT / binding.profile
+            if not path.is_file():
+                raise FileNotFoundError(f"Профиль резюме {binding.key!r} не найден: {path}")
+            profiles[binding.key] = Profile.model_validate(_read_yaml(path))
+        profile = profiles[cfg.resumes[0].key]
+    else:
+        profile = Profile.model_validate(_read_yaml(profile_path))
 
     # домёрживаем каналы, добавленные ботом (data/extra_channels.txt)
     if EXTRA_CHANNELS_PATH.exists():
@@ -302,7 +328,7 @@ def load_app(
             cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
                                        if c.lstrip("@").lower() not in removed]
 
-    return App(settings=settings, cfg=cfg, profile=profile)
+    return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles)
 
 
 def append_extra_channel(username: str) -> None:

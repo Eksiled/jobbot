@@ -376,3 +376,17 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   НЕ добавлен (шум). Остаточный риск — редкая вакансия «автоматизации подбора» без др. HR-слов — принят.
 - /code-review medium: 4 находки → 3 fixed (stop_words=[], падежи, тесты), 1 skipped (part_hh импортирует
   filtering из part_tg_monitor — техдолг, перенос в core/, см. ROADMAP). Тесты test_filtering_hrtech. 304 passed.
+
+## 2026-11-02 (B68 + конфиг + Hirify в бэклог)
+- B68: part_tg_monitor/__init__.py — _connect_with_retry: ретрай Telethon connect с бэкоффом
+  (5,10,20,30,30) на старте. Корень: голый connect() сдавался за ~5с → после ребута (DNS не готов)
+  TG-мониторинг молча не поднимался на всю сессию (класс B, fail-closed на старте). Ретраит OSError;
+  FloodWait → set_flood_backoff + raise; исчерпав → raise. Тест test_tg_monitor_connect_retry (3).
+- /code-review medium: 4 находки → 2 fixed (FloodWait теперь ставит общий бэкофф; except (ConnectionError,
+  OSError)→except OSError), 2 skipped (блокирующий старт до ~2.5мин — осознанный trade-off; голые connect
+  в resume_backfill/_health_check — runtime-пути с собственным повтором). 307 passed.
+- config.yaml: hh.nanny_every_hours 4→1 (няня чаще, >=1ч из-за HH-лока/анти-бана) + явный nanny_enabled.
+- data/extra_channels.txt: +6 каналов в прослушку (jobs_it, tutvacancy, distantsiya, fintechvacancies,
+  iGaming_work, helloworldagencyfaq); пользователь подписан → поднимутся из get_dialogs, 0 резолвов.
+- ROADMAP.md: внешние бот-агрегаторы (Hirify @hirifyme_bot + Hirihi) как доп-источник Discovery, 3 фазы
+  (дизайн в памяти Claude hirify-source). Контакт за пейволлом → read-only поток. Вступает при рестарте.

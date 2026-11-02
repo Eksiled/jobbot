@@ -33,6 +33,48 @@ from core.hh_delivery import delivery_lock as _delivery_lock, extract_hh_ids, de
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from part_tg_outreach.routing import button_route
 
+# Паузы (сек) между попытками connect на старте. Переживаем кратковременную
+# неготовность сети после ребута ПК (DNS/сетевой стек поднимаются не мгновенно):
+# голый client.connect() сдаётся за ~5 быстрых попыток (~5 сек) и бросает
+# ConnectionError -> регистрация части падает и TG-мониторинг (ядро продукта)
+# молча не поднимается на ВСЮ сессию, до ручного рестарта (ломает set-and-forget).
+_CONNECT_RETRY_BACKOFF = (5, 10, 20, 30, 30)
+
+
+async def _connect_with_retry(
+    client,
+    ctx,
+    backoff: tuple[int, ...] = _CONNECT_RETRY_BACKOFF,
+    sleep=asyncio.sleep,
+) -> None:
+    """Подключить Telethon с ретраями на транзиентные сетевые сбои.
+
+    Делает len(backoff)+1 попыток: между i-й и следующей ждём backoff[i] секунд.
+    Ретраим ТОЛЬКО сетевые ошибки (OSError, включая ConnectionError). FloodWait НЕ
+    ретраим (connect обычно не флудит, но перестраховка — не долбим аккаунт): ставим
+    общий бэкофф резолва (set_flood_backoff) и пробрасываем. Прочие исключения
+    пробрасываем сразу. Исчерпав попытки — пробрасываем последнюю сетевую ошибку
+    наружу (main.py залогирует «Ошибка регистрации части part_tg_monitor»).
+    """
+    attempts = len(backoff) + 1
+    for i in range(attempts):
+        try:
+            await client.connect()
+            return
+        except OSError as e:                   # ConnectionError ⊂ OSError
+            secs = flood_seconds(e)
+            if secs is not None:               # FloodWait — общий бэкофф + не ретраим
+                set_flood_backoff(ctx, secs)
+                raise
+            if i >= attempts - 1:              # последняя попытка — пробрасываем наружу
+                raise
+            pause = backoff[i]
+            ctx.log.warning(
+                "[part_tg_monitor] connect не удался (попытка %d/%d): %s — ретрай через %dс",
+                i + 1, attempts, e, pause,
+            )
+            await sleep(pause)
+
 
 async def setup(ctx: AppContext) -> None:
     cfg = ctx.app.cfg.tg_monitor
@@ -46,7 +88,7 @@ async def setup(ctx: AppContext) -> None:
         return
 
     client = TelegramClient(str(TG_SESSION_PATH), s.tg_api_id, s.tg_api_hash)
-    await client.connect()
+    await _connect_with_retry(client, ctx)
     if not await client.is_user_authorized():
         ctx.log.warning(
             "[part_tg_monitor] Telethon не авторизован. Выполни один раз: "

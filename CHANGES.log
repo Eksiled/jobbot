@@ -333,3 +333,17 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - ROADMAP: добавлен пункт «Расширение пула: HR Tech / Recruitment Automation» (новые ключи+LLM-гейт+
   Discovery; роли уточняет пользователь перед реализацией).
 - Только документация, кода не трогали. Итог docs/: BUGS.md, PROJECT.md, MANUAL.md, donors-analysis.md.
+
+2026-11-02 — TG-фильтр: расширение пула на HR Tech / Recruitment Automation (прио высокий, запрос 31.10).
+- Роли (согласовано с пользователем): IN — автоматизация рекрутмента/сорсинга + проджект-менеджмент в
+  HR Tech; OUT — внутренние HR-процессы (People Ops), HRIS/ATS/HR-системы, разработка/продажа продукта.
+- config.yaml: +14 ключей HR Tech (recruitment/sourcing/hr automation, hr tech, ta/recruiting operations,
+  автоматизация подбора, hr-технологии…); УБРАНЫ ключи «people ops»/«people program» (People Ops теперь OUT).
+- core/text_gen.py RELEVANCE_PROMPT: расширена зона RELEVANT (автоматизация рекрутмента/сорсинга + HR-tech
+  проекты) + явные REJECT (HRIS/ATS/People Ops/Talent Systems) + граница IN/OUT + примеры обеих сторон.
+- part_tg_monitor/filtering.py _kw_hit: разделители внутри фраз теперь \s+ (ловит перенос строки/двойной
+  пробел: «Talent Acquisition\nOperations»), однословные ключи без изменений, граница слова (класс A) цела.
+- Тесты: tests/test_filtering_hrtech.py (ключи pass/reject, удаление People Ops, перенос строки). 287 passed.
+- /code-review medium: 4 находки → 3 fixed (промпт «people», _kw_hit \s+, негативные тесты), 1 skipped
+  осознанно (широкий ключ «hr tech» → двухгейтовая архитектура by design, LLM отсеивает tech-шум).
+- HH professional_role и Discovery-сорсинг новых каналов НЕ трогали — отдельный заход.

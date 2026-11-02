@@ -18,8 +18,8 @@ _RE_PHONE = re.compile(r"(?<!\w)\+?\d[\d\-\s()]{7,}\d(?!\w)")
 def _kw_hit(text: str, kw: str) -> bool:
     r"""Ключевое слово как префикс слова: \bрекрут\w* ловит рекрутер/рекрутинг,
     \bhr\w* ловит HR/HRBP/HRD, но НЕ 'through'/'hryvnia' (нет границы слова перед
-    'hr'). Для фраз ('talent acquisition') пробел внутри — литеральный."""
-    pattern = r"\b" + re.escape(kw) + r"\w*"
+    'hr'). Для фраз ('talent acquisition') разделитель — один или более пробельных символов."""
+    pattern = r"\b" + r"\s+".join(re.escape(token) for token in kw.split()) + r"\w*"
     return re.search(pattern, text, re.IGNORECASE | re.UNICODE) is not None
 
 

@@ -82,17 +82,27 @@ RELEVANCE_PROMPT = """Ты классифицируешь публикации �
    Если это приглашение пройти анкету, записаться на обучение или послушать
    подкаст — это НЕ вакансия, ответь REJECT, даже если тема про работу и HR.
 
-2) СФЕРА — должность в HR / рекрутинге / подборе / talent acquisition / people
+2) СФЕРА — должность в HR / рекрутинге / подборе / talent acquisition
    (рекрутер, IT-рекрутер, HR-менеджер, HRBP, HR Generalist, HR-директор, Head of HR,
    Head of Recruitment, Recruitment Lead, Talent Acquisition, Talent Sourcer,
-   People Partner; любой грейд от junior до C-level).
-   ДРУГАЯ сфера, ответь REJECT: маркетинг, медиабаинг, таргетинг, дизайн,
-   разработка, продажи, продукт, аналитика, финансы, поддержка и любые
-   нерекрутинговые роли — даже если это настоящая вакансия и даже если в тексте
-   есть слова «HR» или «рекрутер».
+   People Partner; любой грейд от junior до C-level), автоматизация рекрутмента
+   или сорсинга (Recruitment/Sourcing/HR Automation Specialist/Engineer, Talent
+   Acquisition Operations, Recruiting Operations) и управление HR-tech проектами.
+   Примеры RELEVANT: Recruitment Automation Specialist; HR Tech Project Manager;
+   Sourcing Automation Engineer.
+   Граница: релевантна роль по автоматизации рекрутмента/сорсинга или управлению
+   HR-tech проектами. НЕ релевантны поддержка, аналитика и администрирование HR-
+   и ATS-систем, внутренние HR-процессы (People Ops), разработка или продажа продукта.
+   Ответь REJECT: HRIS-аналитик/менеджер, специалист по HR-системам,
+   администратор/специалист ATS, People Ops, автоматизация внутренних HR-процессов,
+   Talent Systems / Recruitment Systems специалист; разработка, data, devops, qa,
+   продукт-менеджер вне рекрутмента, продажи/CS в HR-tech вендоре, обычный Project
+   Manager без рекрутинг-контекста, маркетинг, медиабаинг, таргетинг, дизайн,
+   финансы и другие нерелевантные роли — даже если в тексте есть «HR» или «рекрутер».
+   Примеры REJECT: HRIS Analyst; ATS Administrator; People Ops Manager.
    (Примеры REJECT: «Media Buyer / медиабайер», «Marketing Manager», «Таргетолог»,
    «Motion Designer», «Backend-разработчик».)
-   ВАЖНО про роль: релевантна только если НАНИМАЮТ рекрутера/HR-специалиста.
+   ВАЖНО про роль: оценивай должность, на которую НАНИМАЮТ.
    Если нанимают Media Buyer, маркетолога и т.п. — это REJECT, ДАЖЕ если подбором
    занимается HR-агентство или вакансия висит в HR-канале. Смотри, КОГО нанимают,
    а не кто разместил.

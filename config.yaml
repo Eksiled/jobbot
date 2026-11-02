@@ -125,8 +125,21 @@ tg_monitor:
       - "hr-менеджер"
       - "эйчар"
       - "people partner"
-      - "people ops"
-      - "people program"
+      # HR Tech / автоматизация рекрутмента
+      - "recruitment automation"
+      - "recruiting automation"
+      - "sourcing automation"
+      - "hr automation"
+      - "hr tech"
+      - "hrtech"
+      - "hr-tech"
+      - "ta operations"
+      - "talent acquisition operations"
+      - "recruiting operations"
+      - "recruitment operations"
+      - "автоматизация подбора"
+      - "автоматизация рекрут"
+      - "hr-технологии"
     # Стоп-слова: моментально отсекают.
     stop_words:
       - "unpaid"

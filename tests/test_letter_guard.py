@@ -2,6 +2,7 @@
 import types
 
 from core.letter_guard import LetterGuard, from_profile
+from core.text_gen import render_profile
 
 
 def test_clean_letter_no_violations():
@@ -57,3 +58,26 @@ def test_from_profile_allows_profile_numbers_and_links():
     assert g.check("Код: https://github.com/me/x") == []
     # чужое число — ловится
     assert any("99999" in x for x in g.check("Код 99999"))
+
+
+def test_profile_contacts_are_rendered_and_allowed():
+    profile = _profile()
+    profile.contacts.update(telegram="@it_is_Eksi", email="viktor.safonov1223@gmail.com")
+    rendered = render_profile(profile)
+    assert "@it_is_Eksi" in rendered
+    assert "viktor.safonov1223@gmail.com" in rendered
+    guard = from_profile(profile)
+    assert guard.check("Telegram: @it_is_Eksi, email: viktor.safonov1223@gmail.com") == []
+    assert guard.check("Telegram: @IT_IS_EKSI, email: VIKTOR.SAFONOV1223@GMAIL.COM") == []
+    violations = guard.check("Telegram: @viktor_safonov, email: hr@randomcorp.com")
+    assert any("@viktor_safonov" in v for v in violations)
+    assert any("hr@randomcorp.com" in v for v in violations)
+
+
+def test_telegram_url_allows_exact_url_and_handle_only():
+    profile = _profile()
+    profile.contacts["telegram"] = "https://t.me/it_is_Eksi"
+    guard = from_profile(profile)
+    assert guard.check("Telegram: https://t.me/it_is_Eksi") == []
+    assert guard.check("Telegram: @it_is_Eksi") == []
+    assert guard.check("Telegram: https://t.me/it_is_Eksi_other")

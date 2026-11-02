@@ -211,6 +211,14 @@ def render_profile(profile: Profile) -> str:
         lines.append("Образование: " + "; ".join(p.education))
     if p.languages:
         lines.append("Языки: " + ", ".join(p.languages))
+    contacts = getattr(p, "contacts", {}) or {}
+    parts = []
+    if contacts.get("telegram"):
+        parts.append(f"Telegram {contacts['telegram']}")
+    if contacts.get("email"):
+        parts.append(f"email {contacts['email']}")
+    if parts:
+        lines.append("Контакты: " + ", ".join(parts))
     return "\n".join(lines) if lines else "(профиль не заполнен)"
 
 

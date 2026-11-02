@@ -23,7 +23,7 @@ EMAIL_RE = re.compile(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
 PHONE_RE = re.compile(
     r"(?<!\d)(?:\+7|8)[\s(-]?\d{3}[\s)-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
 )
-TG_RE = re.compile(r"(?<![а-яёa-z0-9_])@[a-zа-яё0-9_]{3,}(?![а-яёa-z0-9_])")
+TG_RE = re.compile(r"(?<![a-zA-Zа-яёА-ЯЁ0-9_])@[a-zA-Zа-яёА-ЯЁ0-9_]{3,}(?![a-zA-Zа-яёА-ЯЁ0-9_])")
 NUM_RE = re.compile(r"\d+")
 
 
@@ -42,8 +42,10 @@ def _normalize_url(url: str) -> str:
 class LetterGuard:
     def __init__(self, allowed_numbers: set[str] | None = None,
                  allowed_url_prefixes: set[str] | None = None,
-                 max_length: int = MAX_LETTER_LENGTH):
+                 max_length: int = MAX_LETTER_LENGTH,
+                 allowed_contacts: set[str] | None = None):
         self.allowed_numbers = allowed_numbers or set()
+        self.allowed_contacts = {c.lower() for c in (allowed_contacts or set())}
         self.allowed_url_prefixes = {
             _normalize_url(p).rstrip("/") + "/" for p in (allowed_url_prefixes or set())
         }
@@ -65,18 +67,30 @@ class LetterGuard:
         if len(text) > self.max_length:
             violations.append(f"объём {len(text)} знаков > {self.max_length}")
         allowed_url_spans: list[tuple[int, int]] = []
+        allowed_contact_spans = [
+            (m.start(), m.end()) for m in EMAIL_RE.finditer(text)
+            if m.group(0).lower() in self.allowed_contacts
+        ]
         for m in URL_RE.finditer(text):
+            if (m.group(0).lower() in self.allowed_contacts
+                    or any(s <= m.start() and m.end() <= e for s, e in allowed_contact_spans)):
+                allowed_url_spans.append((m.start(), m.end()))
+                continue
             vi = self._url_violation(m.group(0))
             if vi:
                 violations.append(vi)
             else:
                 allowed_url_spans.append((m.start(), m.end()))
         for m in EMAIL_RE.finditer(text):
+            if m.group(0).lower() in self.allowed_contacts:
+                continue
             violations.append(f"email: {m.group(0)[:60]}")
         for m in PHONE_RE.finditer(text):
             violations.append(f"телефон: {m.group(0)[:60]}")
         for m in TG_RE.finditer(text):
             frag = m.group(0)
+            if frag.lower() in self.allowed_contacts:
+                continue
             if "@" in frag and EMAIL_RE.search(frag) is None:
                 violations.append(f"контакт @: {frag[:60]}")
         for m in NUM_RE.finditer(text):
@@ -96,6 +110,16 @@ def from_profile(profile, extra_url_prefixes: list[str] | None = None) -> Letter
     allowed_numbers = extract_numbers(render_profile(profile))
     prefixes: set[str] = set(extra_url_prefixes or [])
     contacts = getattr(profile, "contacts", {}) or {}
+    allowed_contacts: set[str] = set()
+    for key in ("telegram", "email"):
+        value = contacts.get(key)
+        if isinstance(value, str) and value.strip():
+            value = value.strip().lower()
+            allowed_contacts.add(value)
+            if key == "telegram":
+                normalized = _normalize_url(value).rstrip("/")
+                if normalized.startswith("t.me/") and re.fullmatch(r"[a-z0-9_]+", normalized[5:]):
+                    allowed_contacts.add("@" + normalized[5:])
     for key in ("linkedin", "github", "portfolio", "site", "habr", "website"):
         val = contacts.get(key)
         if isinstance(val, str) and val.strip():
@@ -104,4 +128,5 @@ def from_profile(profile, extra_url_prefixes: list[str] | None = None) -> Letter
     for p in style.get("allowed_url_prefixes", []) or []:
         if isinstance(p, str) and p.strip():
             prefixes.add(p.strip())
-    return LetterGuard(allowed_numbers=allowed_numbers, allowed_url_prefixes=prefixes)
+    return LetterGuard(allowed_numbers=allowed_numbers, allowed_url_prefixes=prefixes,
+                       allowed_contacts=allowed_contacts)

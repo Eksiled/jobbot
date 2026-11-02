@@ -364,3 +364,15 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   не застревал на вакансии при повторяемом сбое — мёртвый резолв (не-flood) → needs_manual; пустой draft →
   счётчик попыток, ≥3 → needs_manual (разовый transient не вердикт); flood не метит (backoff/pending).
 - ⚠️ ПЕРЕД dev→master — /security-review (внешние отправки без HITL).
+
+2026-11-02 — HH: роль 107 + keyword-гейт HR/recruitment (отсев generic-PM шума от роли 107).
+- config: +professional_role 107 «Руководитель проектов» (под проджект в HR-tech). В справочнике HH нет
+  точной HR-tech роли; 107 ловит и generic-PM → нужен фильтр. Полную пользу даст с проджект-профилем.
+- part_hh/runner.py: keyword-гейт перед analyze_vacancy (свежий скрининг, info is None и text непустой):
+  keyword_match(text, tg_monitor.filter.keywords, []) — если нет HR/recruitment-ключа → skipped, БЕЗ LLM
+  (экономия). Отсекает generic-PM (стройка/IT) и чисто-кадровые; пропускает рекрутинг/HR/HR-tech. HH в
+  выдаче не различает роль-источник → гейт на весь поток, набор широкий.
+- Фикс падежей (решение пользователя): +ключи «найм» (рус-основа, падежи) и «sourcing». Голый «подбор»
+  НЕ добавлен (шум). Остаточный риск — редкая вакансия «автоматизации подбора» без др. HR-слов — принят.
+- /code-review medium: 4 находки → 3 fixed (stop_words=[], падежи, тесты), 1 skipped (part_hh импортирует
+  filtering из part_tg_monitor — техдолг, перенос в core/, см. ROADMAP). Тесты test_filtering_hrtech. 304 passed.

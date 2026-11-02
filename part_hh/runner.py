@@ -21,6 +21,7 @@ from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
 from part_hh.browser import hh_page
 from part_hh.block import paused, report_block
+from part_tg_monitor.filtering import keyword_match
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 
@@ -280,6 +281,17 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 else:
                     text = await parser.fetch_vacancy_text(page, v["url"])
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
+                if info is None and text:
+                    kw = ctx.app.cfg.tg_monitor.filter
+                    # TG stop_words не валидны для HH-контекста; гейт только по наличию HR/recruitment-ключа.
+                    decision, _, _ = keyword_match(text, kw.keywords, [])
+                    if decision != "pass":
+                        if not ctx.db.hh_update_pre_send(
+                            v["id"], status="skipped", skip_reason="нет HR/recruitment контекста"
+                        ):
+                            continue
+                        ctx.log.info("[part_hh] пропуск «%s» (нет HR/recruitment контекста)", v["title"])
+                        continue
                 # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
                 # только после реального отклика, не между простым скорингом.
                 if info is None:

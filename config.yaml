@@ -108,6 +108,9 @@ tg_monitor:
       - "talent partner"
       - "talent sourcer"
       - "sourcer"
+      # падежно-устойчивые основы (02.11): найм/найма/найме; sourcing
+      - "найм"       # рус-основа: ловит найм/найма/найме/найму/наймом (падежи)
+      - "sourcing"   # англ: sourcing / sourcing automation (sourcer уже есть)
       - "headhunt"             # headhunter, headhunting
       - "хедхантер"
       - "ресечер"

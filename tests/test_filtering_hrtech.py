@@ -17,9 +17,17 @@ def tg_filter():
     ("text", "expected"),
     [
         ("Recruitment Automation Specialist", "pass"),
+        ("Менеджер по найму", "pass"),
+        ("Специалист по найму персонала", "pass"),
+        ("Sourcing Specialist", "pass"),
         ("HR Tech Project Manager", "pass"),
         ("автоматизация подбора", "pass"),
         ("Backend Developer", "reject"),
+        ("Руководитель проектов строительства жилых домов", "reject"),
+        ("Project Manager, логистика", "reject"),
+        ("Специалист по кадровому учёту", "reject"),
+        ("Recruitment Lead", "pass"),
+        ("Руководитель проектов: автоматизация подбора", "pass"),
     ],
 )
 def test_hrtech_keyword_match(tg_filter, text, expected):

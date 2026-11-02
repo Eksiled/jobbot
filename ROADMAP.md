@@ -329,8 +329,11 @@ API-кредов), берём только НЕ-API выигрыши донор�
   - ✅ **LLM-гейт (RELEVANCE_PROMPT, text_gen.py) — СДЕЛАНО 02.11.** Расширена зона RELEVANT (автоматизация
     рекрутмента/сорсинга + HR-tech проекты); явные REJECT (HRIS/ATS/People Ops/Talent Systems); граница
     IN/OUT + примеры обеих сторон. Прошло `/code-review medium` (3 fixed, 1 skipped осознанно), 287 passed.
+  - ✅ **HH (роли + гейт) — СДЕЛАНО 02.11.** +`professional_role` 107 «Руководитель проектов» (под проджект
+    в HR-tech). В справочнике HH нет точной HR-tech роли → 107 ловит и generic-PM, поэтому добавлен
+    **HH keyword-гейт** (`part_hh/runner.py`, перед `analyze_vacancy`): `keyword_match` по HR/recruitment-
+    набору отсекает generic-PM и чисто-кадровые до LLM. Фикс падежей: +ключи `найм`/`sourcing`. 304 passed.
   - ⬜ **Discovery:** целевой сорсинг новых TG-каналов по HR Tech / recruitment automation (similar + ключи).
-  - ⬜ **config:** добавить роли в target_roles / professional_role (HH), если на HH тоже ловим.
   - Пользователь может руками дополнить `data/extra_channels.txt` (прослушиваемый пул).
   Риск: 0 ToS (чтение/фильтр). Гейт точности важнее охвата — чтобы не разбавить HR-поток tech-шумом.
 - ⬜ **Часть 4 — LinkedIn** (заглушка): коннекты/сообщения/Easy Apply через Playwright, прокси гео,
@@ -398,6 +401,9 @@ API-кредов), берём только НЕ-API выигрыши донор�
   `{data: handler}` (M, косметика). Трогать при добавлении разделов меню (UI «Каналы» из Discovery v2).
 - **D4.** Инлайн-импорты по хендлерам (особенно `settings_menu`) — часть оправдана (ленивая загрузка
   опциональных SDK), часть нет. Подчистить ЗАОДНО с правками рядом (S, низкая ценность).
+- **D5.** `part_hh` импортирует `keyword_match` из `part_tg_monitor.filtering` (HH keyword-гейт, 02.11) —
+  связь между «частями». Чистая фильтр-логика (`keyword_match`/`_kw_hit`) и общий HR/recruitment-набор
+  должны жить в `core/` (откуда их берут обе части), а не в TG-части (S-M, при следующей правке фильтра).
 
 Дыры в тестах (к «тест на каждый баг»): `discovery._is_good`/подсчёт `relevance_rate`, `funnel()`
 агрегация, `content_hash`. Общий принцип: не запускать широкий рефакторинг без конкретной нужды;

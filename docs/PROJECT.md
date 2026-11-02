@@ -226,7 +226,7 @@ headless с временным профилем и перехватом всех
 - `similar_every_hours: 6`, `similar_source_cap: 5` (кап источников bulk similar-harvest за тик, троттл FloodWait), `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
 **models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`, `deepseek_low_balance_usd: 2` (порог авто-алерта `/balance`).
-**tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`), `min_match_score: 0` (порог % мэтча TG-вакансии с CV; 0 = показывать все).
+**tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`), `min_match_score: 40` (порог % мэтча TG-вакансии с CV; ниже → `low_match`, карточка не шлётся; 0 = показывать все; настраивается в `/settings`; транзиентный сбой LLM порог не режет).
 
 ---
 

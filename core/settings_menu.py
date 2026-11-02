@@ -50,7 +50,8 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
     remote = (c.hh.search.schedule == "remote")
     rows = [
-        [_btn(f"🎯 Порог мэтча: {c.hh.min_match_score}%", "thr_menu")],
+        [_btn(f"🎯 Порог мэтча HH: {c.hh.min_match_score}%", "thr_menu")],
+        [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
         [_btn(f"🖥 Формат: {'только remote' if remote else 'любой'}", "fmt")],
         [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
         [_btn(f"🔎 Скрининг HH (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "screen")],
@@ -77,6 +78,10 @@ def _thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
 def _tg_thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     return _preset_thr_kb(ctx.app.cfg.tg_outreach.autopilot_min_match,
                           "tg_thr", [0, 50, 70, 80, 90, 100])
+
+
+def _tg_vac_thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    return _preset_thr_kb(ctx.app.cfg.tg_monitor.min_match_score, "tg_vac_thr", THRESHOLDS)
 
 
 def _lim_kb(ctx: AppContext) -> InlineKeyboardMarkup:
@@ -360,6 +365,17 @@ async def setup(ctx: AppContext) -> None:
             set_override(["hh", "min_match_score"], v)
             toast = f"Порог: {v}%"
             kb = _thr_kb(ctx)
+        elif data == "tg_vac_thr_menu":
+            kb = _tg_vac_thr_kb(ctx)
+        elif data.startswith("tg_vac_thr:"):
+            v = int(data.split(":")[1])
+            if v not in THRESHOLDS:
+                await cb.answer("Некорректный порог")
+                return
+            c.tg_monitor.min_match_score = v
+            set_override(["tg_monitor", "min_match_score"], v)
+            toast = f"Порог TG-вакансий: {v}%"
+            kb = _tg_vac_thr_kb(ctx)
         elif data == "tg_thr_menu":
             kb = _tg_thr_kb(ctx)
         elif data.startswith("tg_thr:"):

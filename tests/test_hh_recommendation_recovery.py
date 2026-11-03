@@ -3,7 +3,7 @@ import sqlite3
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -123,7 +123,7 @@ def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, mo
     cfg = Config()
     vacancies = [{"id": "1", "title": "Recruiter", "company": "Example",
                   "url": "https://hh.ru/vacancy/1"},
-                 {"id": "2", "title": "Recruiter", "company": "Example",
+                 {"id": "2", "title": "Recruiter", "company": "Other",
                   "url": "https://hh.ru/vacancy/2"}]
     calls = []
 
@@ -156,5 +156,41 @@ def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, mo
         assert db.hh_get("1")["status"] == "matched"
         assert "1" in {r["vacancy_id"] for r in db.hh_recovery_candidates("current-run")}
         send.assert_not_awaited()
+    finally:
+        db.close()
+
+
+def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
+    db = DB(tmp_path / "db.sqlite")
+    cfg = Config()
+    vacancies = [
+        {"id": "1", "title": "Recruiter", "company": "ООО\xa0Example", "url": "https://hh.ru/vacancy/1"},
+        {"id": "2", "title": "RECRUITER", "company": "example", "url": "https://hh.ru/vacancy/2"},
+    ]
+    analyze = Mock(return_value={"score": 80})
+
+    @asynccontextmanager
+    async def page_context():
+        yield object()
+
+    monkeypatch.setattr(runner, "hh_page", page_context)
+    monkeypatch.setattr(runner, "_HH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(runner, "_HH_CARD_LOCK", asyncio.Lock())
+    monkeypatch.setattr(runner.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(runner.parser, "collect_vacancies", AsyncMock(return_value=vacancies))
+    monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="recruiter"))
+    monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
+    send = AsyncMock()
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+        notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
+        textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
+        hh_running=False, hh_stop_requested=False, log=logging.getLogger("test"))
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        assert analyze.call_count == 1
+        assert send.await_count == 1
+        assert db.hh_get("2")["status"] == "skipped"
+        assert db.hh_get("2")["skip_reason"] == "дубль вакансии (другой регион)"
+        assert not db.hh_delivered("2")
     finally:
         db.close()

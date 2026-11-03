@@ -17,7 +17,7 @@ import hashlib
 from difflib import SequenceMatcher
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from functools import wraps
 from threading import RLock
 from pathlib import Path
@@ -126,6 +126,10 @@ SCHEMA: list[str] = [
         updated_at TEXT NOT NULL
     )
     """,
+    # Дедуп HH-вакансий, раскатанных по регионам (канон-ключ компания+тайтл, окно N дней).
+    """CREATE TABLE IF NOT EXISTS hh_canonical_delivered (
+        key TEXT PRIMARY KEY, delivered_at TEXT NOT NULL
+    )""",
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
@@ -460,6 +464,20 @@ class DB:
     @_db_locked
     def mark_hh_delivered(self, vacancy_id: str) -> None:
         self.conn.execute("INSERT OR IGNORE INTO hh_delivered VALUES (?, ?)", (vacancy_id, utcnow_iso()))
+        self.conn.commit()
+
+    @_db_locked
+    def hh_canonical_seen(self, key: str, within_days: int) -> bool:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).isoformat()
+        return self.conn.execute(
+            "SELECT 1 FROM hh_canonical_delivered WHERE key=? AND delivered_at >= ?",
+            (key, cutoff),
+        ).fetchone() is not None
+
+    @_db_locked
+    def mark_hh_canonical_delivered(self, key: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO hh_canonical_delivered VALUES (?, ?)",
+                          (key, utcnow_iso()))
         self.conn.commit()
 
     @_db_locked

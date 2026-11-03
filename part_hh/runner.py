@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
+from core.hh_dedup import hh_canonical_key
 from core.scoring import score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
@@ -159,12 +160,18 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             if ctx.db.hh_delivered(v["id"]):
                 ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
                 continue
+            key = hh_canonical_key(v["company"], v["title"])
+            if ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
+                ctx.db.hh_update_pre_send(v["id"], status="skipped",
+                                          skip_reason="дубль вакансии (другой регион)")
+                continue
             note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
                     f"это отклик сверх лимита." if is_hot and over_quota else "")
             prefix = "🔥 Горящая вакансия (свежая + высокий мэтч):\n" if is_hot else ""
             await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub) + note,
                                       reply_markup=_apply_kb(v["id"]))
             ctx.db.mark_hh_delivered(v["id"])
+            ctx.db.mark_hh_canonical_delivered(key)
             ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
             delivered += 1
     return delivered
@@ -205,6 +212,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
     now = datetime.now(timezone.utc)   # один момент для расчёта свежести батча
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
+    batch_keys: set = set()         # канон-ключи уже накопленных карточек (дедуп регион-дублей в батче)
     delivery_started = False
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
@@ -260,6 +268,15 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 recovery = v.get("_recovery")
                 current = ctx.db.hh_get(v["id"])
                 if recovery and (not current or current["status"] != recovery["status"]):
+                    continue
+                # Пред-скоринг дедуп регион-дублей (до LLM): batch_keys ловит дубль внутри текущего
+                # батча (ещё не доставленного), hh_canonical_seen — доставленный в прошлом батче/скане.
+                # Не дробим глобальную сортировку свежесть×мэтч (в отличие от раннего флуша).
+                key = hh_canonical_key(v["company"], v["title"])
+                if key in batch_keys or ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
+                    ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
+                    ctx.db.hh_update_pre_send(v["id"], status="skipped",
+                                              skip_reason="дубль вакансии (другой регион)")
                     continue
                 if recovery and recovery["status"] in ("matched", "drafted"):
                     try:
@@ -346,6 +363,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     prio = ranking.priority(score, fresh, cfg)
                     hot = ranking.is_hot(score, published_at, now, cfg)
                     matched_cards.append((prio, hot, v, info, published_at))
+                    batch_keys.add(key)   # регион-дубли дальше по батчу отсекутся до скоринга
                     continue
                 # Шаг 1: показываем карточку БЕЗ сопроводительного и ждём согласия.
                 # Сопроводительное генерим только если владелец решил откликаться (п.2).
@@ -353,6 +371,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 decision = await nf.confirm(
                     card, header="Откликнуться на эту вакансию?", allow_edit=False,
                     send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
+                ctx.db.mark_hh_canonical_delivered(key)
                 if decision.action != "send":
                     ctx.db.update_hh(v["id"], status="skipped",
                                      skip_reason=f"владелец пропустил (match {score}%)")
@@ -448,7 +467,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             delivery_started = True
             delivered = await _send_screen_results(ctx, matched_cards, cfg)
             await nf.send(f"🔎 Скрининг HH: показал {delivered} подходящих "
-                          f"(просмотрено {scanned}), отсортировано по свежесть×мэтч.")
+                          f"(просмотрено {scanned}).")
     except HHPaused:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)

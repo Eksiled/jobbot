@@ -114,6 +114,7 @@ IntPair = Annotated[list[int], AfterValidator(_validate_pair)]
 
 
 class HhCfg(BaseModel):
+    dedup_region_days: int = Field(default=14, ge=0)
     base_url: str = "https://hh.ru"
     search: HhSearchCfg = Field(default_factory=HhSearchCfg)
     stop_words: list[str] = Field(default_factory=list)

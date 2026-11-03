@@ -131,6 +131,14 @@ def test_hh_declined_metric(db):
     assert db.funnel("0000", "9999")["hh"]["declined"] == 1
 
 
+def test_tg_feedback_metric_uses_feedback_time(db):
+    vid = db.add_tg_vacancy("@c", 1, "job")
+    db.update_tg_vacancy(vid, user_feedback="disliked", feedback_at="2026-01-02")
+    assert db.get_tg_vacancy(vid)["feedback_at"] == "2026-01-02"
+    assert db.funnel("2026-01-02", "2026-01-03")["tg"]["declined"] == 1
+    assert db.funnel("2026-01-03", "2026-01-04")["tg"]["declined"] == 0
+
+
 def test_mark_applied_tg(db):
     vid = db.add_tg_vacancy("@c", 5, "вакансия", relevance="relevant")
     assert db.mark_applied(str(vid)) == "tg"

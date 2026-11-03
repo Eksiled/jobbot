@@ -138,6 +138,7 @@ _TG_UPDATABLE = {
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at",
     "outcome", "outcome_at", "match_score", "match_reason", "match_scores", "sender_username",
+    "user_feedback", "feedback_at",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
@@ -146,6 +147,7 @@ _MIGRATIONS = {
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
+                     "user_feedback": "TEXT", "feedback_at": "TEXT",
                      "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
@@ -797,6 +799,7 @@ class DB:
     @_db_locked
     def funnel(self, since_iso: str, until_iso: str) -> dict:
         """Воронка TG+HH и исходы за [since, until) по UTC-времени создания записей.
+        TG declined считается по времени обратной связи.
         extra-условия — фиксированные литералы из кода (без пользовательского ввода)."""
         s, u = since_iso, until_iso
         tg = {
@@ -805,6 +808,9 @@ class DB:
             "duplicate": self._count("tg_vacancies", "status='duplicate'", s, u),
             "rejected": self._count("tg_vacancies", "relevance='rejected'", s, u),
             "error": self._count("tg_vacancies", "relevance='error'", s, u),
+            "declined": self.conn.execute(
+                "SELECT COUNT(*) FROM tg_vacancies WHERE user_feedback='disliked' "
+                "AND feedback_at>=? AND feedback_at<?", (s, u)).fetchone()[0],
         }
         hh = {
             "scanned": self._count("hh_applications", "", s, u),

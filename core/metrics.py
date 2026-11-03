@@ -34,7 +34,8 @@ def _fmt_funnel(f: dict) -> str:
     rate = (100 * f["replied"] / f["applied"]) if f["applied"] else 0
     lines = [
         f"📥 TG: увидено {tg['seen']} → релевантно {tg['relevant']} "
-        f"(отсев {tg['rejected']}, дубли {tg['duplicate']}, ошибки {tg['error']})",
+        f"(отсев {tg['rejected']}, дубли {tg['duplicate']}, ошибки {tg['error']}), "
+        f"не интересно {tg.get('declined', 0)}",
         f"🟥 HH: просмотрено {hh['scanned']} → мэтч {hh['matched']} "
         f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry), "
         f"не интересно {hh.get('declined', 0)}",

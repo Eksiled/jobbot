@@ -23,7 +23,7 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
         return "relevant", "hr", ""
 
     async def send(text, **kwargs):
-        sent.append(text)
+        sent.append((text, kwargs))
 
     monkeypatch.setattr(monitor, "_classify", classify)
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
@@ -39,8 +39,11 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
         assert tuple(row) == (score, "reason", "digested" if delivered else "low_match")
         assert bool(sent) is delivered
         if delivered:
-            assert f"🎯 Мэтч с CV: {score}%" in sent[0]
-            assert "reason" not in sent[0]
+            assert f"🎯 Мэтч с CV: {score}%" in sent[0][0]
+            assert "reason" not in sent[0][0]
+            rows = sent[0][1]["reply_markup"].inline_keyboard
+            assert len(rows) == 1
+            assert rows[0][0].callback_data == "tgskip:1"
         scorer.assert_called_once_with(msg.message, profile)
     finally:
         db.close()
@@ -85,6 +88,8 @@ def test_existing_database_gets_match_columns(tmp_path):
     conn.close()
     db = DB(path)
     try:
+        # DB(path) уже выполнил init()->_migrate в __init__ — миграция доустановила все новые колонки.
         assert tuple(db.conn.execute("SELECT match_score, match_reason FROM tg_vacancies").fetchone()) == (None, None)
+        assert tuple(db.conn.execute("SELECT user_feedback, feedback_at FROM tg_vacancies").fetchone()) == (None, None)
     finally:
         db.close()

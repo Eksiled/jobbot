@@ -444,21 +444,22 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             parts.append("")
             parts.append(html.escape(text.strip(), quote=False))
             try:
-                markup = None
+                rows = []
                 try:
                     route = button_route(apply_method, apply_url, vac_id, origin_kind)
                     if route:
                         label, kind, value = route
                         button = InlineKeyboardButton(text=label, **{("url" if kind == "url" else "callback_data"): value})
-                        markup = InlineKeyboardMarkup(inline_keyboard=[[button]])
+                        rows.append([button])
                 except (ValueError, TypeError):
                     ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
-                    markup = None
+                rows.append([InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
+                markup = InlineKeyboardMarkup(inline_keyboard=rows)
                 try:
                     await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
                 except Exception:
-                    if markup is None:
-                        raise
+                    # markup всегда непустой (кнопка «не интересно» есть на каждой карточке) —
+                    # при сбое доставки с кнопкой повторяем без неё.
                     ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
                     await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
                 for hh_id in hh_ids:

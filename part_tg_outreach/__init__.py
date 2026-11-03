@@ -261,6 +261,50 @@ async def setup(ctx):
         except Exception:
             ctx.log.warning("[tg_outreach] не удалось убрать кнопку", exc_info=True)
 
+    async def on_skip_cb(cb):
+        # Парсим id ДО общего try (как в callback) — битый payload ≠ сбой сохранения.
+        try:
+            _, raw_id = cb.data.split(":", 1)
+            vac_id = int(raw_id)
+            if vac_id <= 0:
+                raise ValueError("invalid id")
+        except (ValueError, AttributeError):
+            await cb.answer("Некорректная вакансия")
+            return
+        # Гард от параллельного дабл-клика (как у tgout: один вердикт на вакансию, без двойного declined).
+        key = ("tgskip", vac_id)
+        if key in _active:
+            await cb.answer("Уже обрабатывается")
+            return
+        _active.add(key)
+        try:
+            try:
+                vacancy = ctx.db.get_tg_vacancy(vac_id)
+                if vacancy is None:
+                    await cb.answer("Вакансия не найдена")
+                    return
+                if vacancy["user_feedback"] is not None:
+                    await cb.answer("Уже отмечено", show_alert=False)
+                    return
+                ctx.db.update_tg_vacancy(vac_id, user_feedback="disliked", feedback_at=utcnow_iso())
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось сохранить отзыв", exc_info=True)
+                await cb.answer("Не удалось сохранить отметку, попробуйте ещё раз")
+                return
+            try:
+                ctx.db.log("tg", "declined", target=str(vac_id), result="ok")
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось записать метрику отказа", exc_info=True)
+            try:
+                await cb.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось убрать кнопку", exc_info=True)
+            await cb.answer("👎 Отмечено: не интересно")
+        finally:
+            _active.discard(key)
+
+    # owner-гейт глобальный (_OwnerOnlyMiddleware в notify.py) — как и у tgout/tgmail ниже
+    ctx.notifier.dp.callback_query.register(on_skip_cb, F.data.startswith("tgskip:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgout:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgmail:"))
 

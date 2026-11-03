@@ -17,6 +17,7 @@ from core.db import DB
 from core.diagnostics import setup as diagnostics_setup
 from core.logging_setup import setup_logging
 from core.metrics import setup as metrics_setup, snapshot_today
+from core.anomaly_job import check_anomalies
 from core.notify import Notifier
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
@@ -134,6 +135,7 @@ async def main() -> None:
         except Exception:
             log.exception("Снапшот метрик не удался")
     scheduler.add_job(_metrics_snapshot, "interval", minutes=60, id="metrics_snapshot")
+    scheduler.add_job(check_anomalies, "cron", hour=23, minute=55, args=[ctx], id="funnel_anomalies")
     asyncio.create_task(_metrics_snapshot())
 
     scheduler.start()

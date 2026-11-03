@@ -258,3 +258,8 @@ linkedin:
   easy_apply_daily_limit: 5
   work_hours: [9, 20]         # активность только в эти часы (локальное время)
   selectors_file: "part_linkedin/selectors.yaml"
+
+anomalies:
+  enabled: true
+  min_scanned: 10
+  consecutive_days: 2

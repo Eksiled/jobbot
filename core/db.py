@@ -844,6 +844,13 @@ class DB:
         self.conn.commit()
 
     @_db_locked
+    def alert_active(self, code: str) -> bool:
+        row = self.conn.execute(
+            "SELECT action FROM action_log WHERE module='alerts' AND target=? "
+            "ORDER BY id DESC LIMIT 1", (code,)).fetchone()
+        return bool(row and row["action"] == "sent")
+
+    @_db_locked
     def get_daily_metrics(self, limit: int = 14) -> list:
         return self.conn.execute(
             "SELECT date, version, data FROM metrics_daily ORDER BY date DESC LIMIT ?",

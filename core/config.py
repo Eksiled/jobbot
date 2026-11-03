@@ -200,7 +200,14 @@ class ResumeBinding(BaseModel):
     hh_id: str = ""                      # id резюме на HH (опционально)
 
 
+class AnomaliesCfg(BaseModel):
+    enabled: bool = True
+    min_scanned: int = Field(default=10, ge=1)
+    consecutive_days: int = Field(default=2, ge=1)
+
+
 class Config(BaseModel):
+    anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
     general: GeneralCfg = Field(default_factory=GeneralCfg)
     models: ModelsCfg = Field(default_factory=ModelsCfg)
     tg_monitor: TgMonitorCfg = Field(default_factory=TgMonitorCfg)

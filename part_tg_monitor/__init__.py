@@ -583,7 +583,7 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
 async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     """-> (relevance, matched_str, reason). relevance: relevant/rejected/maybe."""
     f = ctx.app.cfg.tg_monitor.filter
-    decision, matched, reason = keyword_match(text, f.keywords, f.stop_words)
+    decision, matched, reason = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
     matched_str = ", ".join(matched)
 
     # стоп-слово — всегда финальный отказ

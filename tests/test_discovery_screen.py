@@ -189,7 +189,7 @@ def test_llm_error_leaves_candidate_for_retry(monkeypatch):
                         lambda **kw: float(kw["relevant_posts"]))
     monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "skip")
     dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[])
-    filt = SimpleNamespace(keywords=[], stop_words=[], require_remote=True)
+    filt = SimpleNamespace(keywords=[], stop_words=[], role_exclude=[], require_remote=True)
     db = SimpleNamespace(update_candidate=lambda _u, **kw: saved.update(kw))
     llm = BrokenLLM()
     ctx = SimpleNamespace(
@@ -249,7 +249,8 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
     updates = []
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=SimpleNamespace()),
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace(
+                keywords=[], stop_words=[], role_exclude=[])),
             discovery=SimpleNamespace(screen_posts=10))),
         tg_client=Client(),
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),

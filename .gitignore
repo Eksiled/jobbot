@@ -3,6 +3,7 @@
 data/hh_token.json
 data/*.sqlite
 data/*.sqlite-*
+data/backups/
 *.session
 *.session-journal
 data/*.log

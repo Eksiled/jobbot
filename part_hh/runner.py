@@ -301,8 +301,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
                 if info is None and text:
                     kw = ctx.app.cfg.tg_monitor.filter
-                    # TG stop_words не валидны для HH-контекста; гейт только по наличию HR/recruitment-ключа.
-                    decision, _, _ = keyword_match(text, kw.keywords, [])
+                    # HR-ключ в заголовке или описании и отсев нецелевых ролей.
+                    decision, _, _ = keyword_match(f"{v.get('title', '')}\n{text}", kw.keywords, kw.role_exclude)
                     if decision != "pass":
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason="нет HR/recruitment контекста"

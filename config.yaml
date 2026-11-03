@@ -123,6 +123,24 @@ tg_monitor:
       - "recruit"              # recruiter, recruitment, recruiting, recruitment lead, head of recruitment
       - "рекрут"               # рекрутер, рекрутинг, рекрутмент, рекрутёр
       - "talent acquisition"
+      - "hr менеджер"
+      - "hr специалист"
+      - "hr-специалист"
+      - "менеджер по персоналу"
+      - "менеджер по подбору"
+      - "специалист по подбору"
+      - "специалист по персоналу"
+      - "подбор сотрудник"
+      - "поиск персонала"
+      - "поиск кандидатов"
+      - "хайринг"
+      - "наём"
+      - "ресёчер"
+      - "hiring"
+      - "staffing"
+      - "ta manager"
+      - "ta lead"
+      - "ta specialist"
       - "talent partner"
       - "talent sourcer"
       - "sourcer"
@@ -136,9 +154,7 @@ tg_monitor:
       - "подбор кадров"
       # HR-роли (конкретные, не голое 'hr' — иначе ловит любое упоминание HR)
       - "hrbp"
-      - "hrd"
       - "hr manager"
-      - "hr director"
       - "hr generalist"
       - "hr business partner"
       - "hr lead"
@@ -161,6 +177,12 @@ tg_monitor:
       - "автоматизация подбора"
       - "автоматизация рекрут"
       - "hr-технологии"
+    # Нецелевые роли: массовый и объёмный подбор.
+    role_exclude:
+      - "массов"
+      - "mass hiring"
+      - "volume hiring"
+      - "mass recruit"
     # Стоп-слова: моментально отсекают.
     stop_words:
       - "unpaid"

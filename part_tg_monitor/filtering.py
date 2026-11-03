@@ -18,8 +18,16 @@ _RE_PHONE = re.compile(r"(?<!\w)\+?\d[\d\-\s()]{7,}\d(?!\w)")
 def _kw_hit(text: str, kw: str) -> bool:
     r"""Ключевое слово как префикс слова: \bрекрут\w* ловит рекрутер/рекрутинг,
     \bhr\w* ловит HR/HRBP/HRD, но НЕ 'through'/'hryvnia' (нет границы слова перед
-    'hr'). Для фраз ('talent acquisition') разделитель — один или более пробельных символов."""
-    pattern = r"\b" + r"\s+".join(re.escape(token) for token in kw.split()) + r"\w*"
+    'hr'). В фразах суффикс допускается у последнего слова и у нефинальных
+    кириллических слов для склонений. Английские нефинальные слова (ta, of)
+    совпадают точно: например, 'ta manager' не ловит 'task manager'."""
+    tokens = kw.split()
+    parts = []
+    for i, token in enumerate(tokens):
+        is_last = i == len(tokens) - 1
+        suffix = r"\w*" if is_last or re.search(r"[а-яё]", token, re.IGNORECASE) else ""
+        parts.append(re.escape(token) + suffix)
+    pattern = r"\b" + r"\s+".join(parts)
     return re.search(pattern, text, re.IGNORECASE | re.UNICODE) is not None
 
 

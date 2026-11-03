@@ -145,7 +145,7 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
     relevant = 0
     relevance_failed = False
     for text in posts:
-        decision, matched, _ = keyword_match(text, f.keywords, f.stop_words)
+        decision, matched, _ = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
         if decision != "pass" or not matched:
             continue
         if f.require_remote and work_format(text) == "onsite" and not has_relocation(text):

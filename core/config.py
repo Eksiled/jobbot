@@ -78,6 +78,7 @@ class ModelsCfg(BaseModel):
 class TgFilterCfg(BaseModel):
     keywords: list[str] = Field(default_factory=list)
     stop_words: list[str] = Field(default_factory=list)
+    role_exclude: list[str] = Field(default_factory=list)
     use_llm: bool = True
     llm_on_keyword_match_only: bool = True
     require_remote: bool = False       # оставлять только удалёнку

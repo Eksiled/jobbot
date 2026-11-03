@@ -226,7 +226,7 @@ headless с временным профилем и перехватом всех
 - `similar_every_hours: 6`, `similar_source_cap: 5` (кап источников bulk similar-harvest за тик, троттл FloodWait), `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
 **models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`, `deepseek_low_balance_usd: 2` (порог авто-алерта `/balance`).
-**tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`), `min_match_score: 40` (порог % мэтча TG-вакансии с CV; ниже → `low_match`, карточка не шлётся; 0 = показывать все; настраивается в `/settings`; транзиентный сбой LLM порог не режет).
+**tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`, `role_exclude` — негативные сигналы роли: массовый/объёмный подбор, отсекаются и в HH-гейте, и в TG, и в discovery), `min_match_score: 40` (порог % мэтча TG-вакансии с CV; ниже → `low_match`, карточка не шлётся; 0 = показывать все; настраивается в `/settings`; транзиентный сбой LLM порог не режет).
 
 ---
 
@@ -252,6 +252,11 @@ headless с временным профилем и перехватом всех
   (без консоли → не ловит Ctrl+C при teardown), рестарт при сбое, старт при входе.
 - `powercfg` — системный сон выключен при питании от сети (иначе процесс убивался сном).
 - Health-check (APScheduler, раз в 3 мин) — пинг `get_me()`, авто-reconnect при обрыве.
+
+**Бэкап БД** (БД вне git = единственный невосстановимый актив):
+- Windows Scheduled Task «Jobbot DB Backup» — `scripts/backup_db.ps1` ежедневно 03:00 (StartWhenAvailable —
+  догон пропущенных). Копия через **SQLite backup API** (WAL-consistent; простой copy терял бы `db.sqlite-wal`),
+  в `data/backups/` (в `.gitignore`), ротация 14 последних. Запуск вручную: `powershell -File scripts/backup_db.ps1`.
 
 ---
 

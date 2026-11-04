@@ -32,3 +32,6 @@ venv/
 .pytest_cache/
 data/catalogs.json
 data/removed_channels.txt
+
+# TGStat собранные пулы (большие дампы постов, не в git)
+data/tgstat_pool/

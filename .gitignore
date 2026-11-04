@@ -1,5 +1,8 @@
 # секреты и данные
 .env
+profile.local.yaml
+config.local.yaml
+profile.project.local.yaml
 data/hh_token.json
 data/*.sqlite
 data/*.sqlite-*

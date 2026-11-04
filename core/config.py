@@ -274,6 +274,8 @@ REMOVED_CHANNELS_PATH = PROJECT_ROOT / "data" / "removed_channels.txt"
 # Оверрайды параметров, выставленные из меню бота (/settings). Отдельный файл,
 # чтобы не ломать комментарии config.yaml. Мёржится поверх config.yaml в load_app.
 OVERRIDES_PATH = PROJECT_ROOT / "data" / "overrides.yaml"
+CONFIG_LOCAL_PATH = PROJECT_ROOT / "config.local.yaml"
+PROFILE_LOCAL_PATH = PROJECT_ROOT / "profile.local.yaml"
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
@@ -302,13 +304,24 @@ def set_override(keys: list[str], value: Any) -> None:
 def load_app(
     config_path: Path = CONFIG_PATH,
     profile_path: Path = PROFILE_PATH,
+    config_local_path: Path = CONFIG_LOCAL_PATH,
+    profile_local_path: Path = PROFILE_LOCAL_PATH,
 ) -> App:
     settings = Settings()
     raw = _read_yaml(config_path)
+    if config_local_path.is_file():
+        _deep_merge(raw, _read_yaml(config_local_path))
     _deep_merge(raw, _read_yaml(OVERRIDES_PATH))   # оверрайды из меню бота поверх yaml
     cfg = Config.model_validate(raw)
     profiles: dict[str, Profile] = {}
-    if cfg.resumes:
+    if profile_local_path.is_file():
+        # Локальный профиль оператора — АВТОРИТЕТНЫЙ single-profile режим: перекрывает
+        # resumes-биндинги из config.yaml. Иначе второй оператор, забыв про `resumes: []`
+        # в config.local.yaml, молча работал бы на профиле владельца (resumes ведут на
+        # profile.yaml/profile.project.yaml, которые присутствуют в его клоне). profiles
+        # остаётся пустым — потребители (HH/TG score_profiles) падают на {"default": profile}.
+        profile = Profile.model_validate(_read_yaml(profile_local_path))
+    elif cfg.resumes:
         for binding in cfg.resumes:
             if binding.key in profiles:
                 raise ValueError(f"Повторяющийся ключ резюме: {binding.key!r}")

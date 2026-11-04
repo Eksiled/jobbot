@@ -21,7 +21,7 @@ from core.scoring import score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
-from part_hh.block import paused, report_block
+from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
 from part_tg_monitor.filtering import keyword_match
 
@@ -445,6 +445,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     await nf.send(f"🧪 DRY-RUN «{v['title']}»: {res['detail']}")
                 elif st == "already":
                     ctx.db.update_hh(v["id"], status="skipped", skip_reason="уже откликались")
+                elif st == "relogin":
+                    await report_relogin(ctx)
+                    break
                 elif st == "blocked":
                     await report_block(ctx)
                     break
@@ -490,6 +493,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     except HHPaused:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)
+    except parser.HHLoggedOut:
+        if screen_only and not delivery_started:
+            ctx.db.hh_release_unsent_batch(ctx.run_id)
+        await report_relogin(ctx)
     except parser.HHBlocked:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)
@@ -576,6 +583,8 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             elif st == "already":
                 ctx.db.update_hh(vac_id, status="skipped", skip_reason="уже откликались")
                 await nf.send(f"Уже откликались: {title}")
+            elif st == "relogin":
+                await report_relogin(ctx)
             elif st == "blocked":
                 await report_block(ctx)
             elif st == "questionnaire":
@@ -592,6 +601,8 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
     except HHPaused:
         return
+    except parser.HHLoggedOut:
+        await report_relogin(ctx)
     except parser.HHBlocked:
         await report_block(ctx)
     except Exception as e:

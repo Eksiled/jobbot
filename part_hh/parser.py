@@ -28,6 +28,17 @@ class HHBlocked(RuntimeError):
     """HH явно запросил проверку или вход."""
 
 
+class HHLoggedOut(HHBlocked):
+    """Частный случай: сессия разлогинена (редирект на вход) — нужен перелогин, а не капча.
+    Подкласс HHBlocked: существующие `except HHBlocked` ловят как фолбэк, но специфичный
+    `except HHLoggedOut` (раньше в цепочке) роутит на report_relogin."""
+
+
+def is_login_redirect(url: str | None) -> bool:
+    """URL указывает на страницу входа HH (редирект разлогиненного). Единая точка истины."""
+    return "/account/login" in (url or "").lower()
+
+
 def blocked_content(url: str, body: str) -> bool:
     url, body = (url or "").lower(), (body or "").lower()
     if re.search(r"(?:^|[/_.?=&-])(?:captcha|challenge)(?:$|[/_.?=&-])", url):
@@ -81,6 +92,8 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
     await page.goto(url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(2500)
 
+    if is_login_redirect(page.url):
+        raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
     if await is_blocked(page):
         raise HHBlocked("HH показал капчу/логин — остановка")
 
@@ -110,6 +123,8 @@ async def fetch_vacancy_text(page, url: str) -> str:
     """Открыть страницу вакансии и вернуть текст описания."""
     await page.goto(url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(1800)
+    if is_login_redirect(page.url):
+        raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
     if await is_blocked(page):
         raise HHBlocked("HH показал капчу на странице вакансии — остановка")
     desc = page.locator(SEL_DESCRIPTION)

@@ -83,3 +83,30 @@ async def is_logged_in(page) -> bool:
         return await page.locator(sel).count() > 0
     except Exception:
         return False
+
+
+async def is_logged_out(page) -> bool:
+    """True только при ЯВНОМ признаке разлогина: нет меню соискателя И есть кнопка входа.
+    Консервативно: на переходной/грузящейся странице (ни того, ни другого) НЕ срабатывает —
+    чтобы транзиентная недогрузка не трактовалась как разлогин (класс B)."""
+    try:
+        if await is_logged_in(page):
+            return False
+        # Реальная кнопка входа HH: data-qa="login mainmenu_loginButton" (список токенов,
+        # поэтому ~= по токену, а не точное =). Плюс фолбэки на страницу/ссылку логина.
+        # ВАЖНО: требуем ВИДИМУЮ кнопку — count() учитывает скрытые варианты (мобильное меню
+        # и т.п.), и скрытая кнопка при ещё не прогрузившемся меню дала бы ложный разлогин.
+        login = page.locator("[data-qa~='mainmenu_loginButton'], [data-qa='account-login'], "
+                             "a[href*='/account/login']")
+        for i in range(await login.count()):
+            try:
+                if await login.nth(i).is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
+    except Exception:
+        # fail-safe: при ошибке НЕ трактуем как разлогин (не ставим ложную паузу),
+        # но не молча — WARN в лог (CLAUDE.md, класс B).
+        _log.warning("[part_hh] проверка разлогина не удалась", exc_info=True)
+        return False

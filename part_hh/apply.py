@@ -19,7 +19,8 @@ from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import Error as BrowserError
 
-from part_hh.parser import is_blocked
+from part_hh.browser import is_logged_out
+from part_hh.parser import is_blocked, is_login_redirect
 
 _log = logging.getLogger("jobbot")
 
@@ -433,12 +434,21 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     await page.goto(vacancy_url, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(2000)
 
+    # Редирект на страницу входа = разлогин (а не «вакансия не та»): ловим ДО same_vacancy,
+    # иначе вернули бы failed без паузы/алерта о перелогине.
+    if is_login_redirect(page.url):
+        return {"status": "relogin", "detail": "HH разлогинен — перелогинься", "screenshot": ""}
+
     if not _same_vacancy(vacancy_url, page.url):
         return {"status": "failed", "detail": "страница не соответствует выбранной вакансии; отклик не отправлен",
                 "screenshot": ""}
 
     if await is_blocked(page):
         return {"status": "blocked", "detail": "капча/логин", "screenshot": ""}
+    if await is_logged_out(page):
+        # Страница вакансии разлогиненному отдаётся как есть (is_blocked её не ловит):
+        # клик «Откликнуться» привёл бы к логин-модалке, а не к отправке.
+        return {"status": "relogin", "detail": "HH разлогинен — перелогинься", "screenshot": ""}
 
     body = (await page.locator("body").inner_text()).lower()
     if application_confirmed(body):

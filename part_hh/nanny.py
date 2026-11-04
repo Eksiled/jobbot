@@ -10,9 +10,9 @@
 from __future__ import annotations
 
 from core.context import AppContext
-from part_hh.block import paused, report_block
-from part_hh.browser import hh_page
-from part_hh.parser import is_blocked
+from part_hh.block import paused, report_block, report_relogin
+from part_hh.browser import hh_page, is_logged_out
+from part_hh.parser import is_blocked, is_login_redirect
 from part_hh.runner import _HH_LOCK
 
 NEG_URL = "https://hh.ru/applicant/negotiations"
@@ -119,10 +119,22 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
             async with hh_page() as page:   # launch + гарантированный teardown браузера
                 await page.goto(NEG_URL, wait_until="domcontentloaded", timeout=60000)
                 await page.wait_for_timeout(2500)
+                if is_login_redirect(page.url):
+                    # Редирект откликов на вход = разлогин (не капча): ловим ДО is_blocked,
+                    # иначе ушёл бы совет «реши капчу» вместо «перелогинься».
+                    from core.background import mark_progress
+                    mark_progress(ctx, "hh_access", "няня: HH разлогинен (редирект на вход)")
+                    await report_relogin(ctx)
+                    return {"items": 0, "changes": 0, "blocked": True}
                 if await is_blocked(page):
                     from core.background import mark_progress
                     mark_progress(ctx, "hh_access", "няня: HH просит вход/капчу")
                     await report_block(ctx)
+                    return {"items": 0, "changes": 0, "blocked": True}
+                if await is_logged_out(page):
+                    from core.background import mark_progress
+                    mark_progress(ctx, "hh_access", "няня: HH разлогинен")
+                    await report_relogin(ctx)
                     return {"items": 0, "changes": 0, "blocked": True}
                 items = await page.evaluate(_EXTRACT_JS)
                 from core.background import mark_progress

@@ -33,6 +33,20 @@ async def _human_delay(pair) -> None:
     await asyncio.sleep(random.uniform(lo, hi))
 
 
+def gate_skip_reason(kw_reason: str) -> str:
+    """Человекочитаемая причина среза HH-гейта из reason от keyword_match.
+
+    В HH-контексте role_exclude передаётся в слот stop_words, поэтому вердикт
+    'стоп-слово: X' здесь — это всегда role_exclude (нецелевая роль, напр.
+    массовый подбор). Разделяем два разных исхода, чтобы перескрин был
+    самодиагностируемым и 'правильно выкинули массовку' не путалось с
+    'потеряли HR-роль' (класс B: не схлопывать разные вердикты в один)."""
+    if kw_reason.startswith("стоп-слово"):
+        token = kw_reason.split(":", 1)[1].strip() if ":" in kw_reason else ""
+        return f"role_exclude: {token}".strip().rstrip(":")
+    return "не HR-роль (нет ключа)"
+
+
 def _fmt_pub(published_iso: str | None) -> str | None:
     """ISO-дату публикации → 'DD.MM.YYYY' для карточки (или None, если нет/битая)."""
     if not published_iso:
@@ -302,13 +316,16 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if info is None and text:
                     kw = ctx.app.cfg.tg_monitor.filter
                     # HR-ключ в заголовке или описании и отсев нецелевых ролей.
-                    decision, _, _ = keyword_match(f"{v.get('title', '')}\n{text}", kw.keywords, kw.role_exclude)
+                    decision, _, kw_reason = keyword_match(
+                        f"{v.get('title', '')}\n{text}", kw.keywords, kw.role_exclude
+                    )
                     if decision != "pass":
+                        skip = gate_skip_reason(kw_reason)
                         if not ctx.db.hh_update_pre_send(
-                            v["id"], status="skipped", skip_reason="нет HR/recruitment контекста"
+                            v["id"], status="skipped", skip_reason=skip
                         ):
                             continue
-                        ctx.log.info("[part_hh] пропуск «%s» (нет HR/recruitment контекста)", v["title"])
+                        ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
                 # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
                 # только после реального отклика, не между простым скорингом.
@@ -405,8 +422,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
                              v["id"], st, res.get("detail", ""))
                 if st == "sent":
+                    # skip_reason=None: инвариант «у отправленного отклика нет
+                    # метки среза» (не тащить до-send заметки в воронку).
                     ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso(),
-                                     applied_by="bot")
+                                     applied_by="bot", skip_reason=None)
                     applied += 1
                     if res.get("letter_delivery_uncertain"):
                         await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
@@ -538,7 +557,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                          vac_id, st, res.get("detail", ""))
             if st == "sent":
                 ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
-                                 applied_by="bot")
+                                 applied_by="bot", skip_reason=None)
                 if res.get("letter_delivery_uncertain"):
                     await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
                                   f"сопроводительного не подтверждён. Сначала проверь чат "

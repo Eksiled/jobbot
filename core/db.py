@@ -912,8 +912,11 @@ class DB:
         НЕ перезатирает уже проставленные sent_at/applied_by: бот ставит их при реальной
         отправке, а няня пробегает повторно — раньше затирала реальное время детектом (баг)."""
         now = utcnow_iso()
+        # skip_reason=NULL: ручной отклик по вакансии, которую бот ранее срезал,
+        # не должен тащить устаревшую метку среза в позитивный статус (иначе
+        # 'sent' со skip_reason='нет HR-ключа' — ложный след в воронке).
         cur = self.conn.execute(
-            "UPDATE hh_applications SET status='sent', "
+            "UPDATE hh_applications SET status='sent', skip_reason=NULL, "
             "sent_at = COALESCE(sent_at, ?), applied_by = COALESCE(applied_by, ?) "
             "WHERE vacancy_id=?",
             (now, source, vac_id))

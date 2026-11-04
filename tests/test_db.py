@@ -168,6 +168,17 @@ def test_mark_applied_does_not_clobber_bot(db):
     assert row["sent_at"] == "2026-10-26T09:00:00+00:00"
 
 
+def test_mark_applied_clears_stale_skip_reason(db):
+    """Ручной отклик по ранее срезанной вакансии не тащит метку среза в 'sent'
+    (иначе 'sent' со skip_reason='нет HR-ключа' — ложный след в воронке)."""
+    db.add_hh("x1", "Recruiter", "Co", "u", status="found")
+    db.hh_update_pre_send("x1", status="skipped", skip_reason="не HR-роль (нет ключа)")
+    db.mark_applied("x1")            # няня детектит ручной отклик
+    row = db.hh_get("x1")
+    assert row["status"] == "sent"
+    assert row["skip_reason"] is None
+
+
 def test_migrate_backfills_applied_by(tmp_path):
     """Старые HH-строки классифицируются: есть сопроводительное -> 'bot', иначе 'manual'."""
     p = tmp_path / "t.sqlite"

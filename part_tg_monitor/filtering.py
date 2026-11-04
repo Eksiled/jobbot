@@ -15,7 +15,7 @@ _RE_TME = re.compile(r"(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_+/]+)", re.I
 _RE_PHONE = re.compile(r"(?<!\w)\+?\d[\d\-\s()]{7,}\d(?!\w)")
 
 
-def _kw_hit(text: str, kw: str) -> bool:
+def kw_pattern(kw: str) -> re.Pattern[str]:
     r"""Ключевое слово как префикс слова: \bрекрут\w* ловит рекрутер/рекрутинг,
     \bhr\w* ловит HR/HRBP/HRD, но НЕ 'through'/'hryvnia' (нет границы слова перед
     'hr'). В фразах суффикс допускается у последнего слова и у нефинальных
@@ -28,7 +28,11 @@ def _kw_hit(text: str, kw: str) -> bool:
         suffix = r"\w*" if is_last or re.search(r"[а-яё]", token, re.IGNORECASE) else ""
         parts.append(re.escape(token) + suffix)
     pattern = r"\b" + r"\s+".join(parts)
-    return re.search(pattern, text, re.IGNORECASE | re.UNICODE) is not None
+    return re.compile(pattern, re.IGNORECASE | re.UNICODE)
+
+
+def _kw_hit(text: str, kw: str) -> bool:
+    return kw_pattern(kw).search(text) is not None
 
 
 def keyword_match(

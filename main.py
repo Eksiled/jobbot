@@ -25,10 +25,12 @@ from core.text_gen import build_textgen
 # части
 from part_hh import setup as hh_setup
 from part_linkedin import setup as linkedin_setup
+from part_onboard import setup as onboard_setup
 from part_tg_monitor import setup as tg_monitor_setup
 from part_tg_outreach import setup as tg_outreach_setup
 
 PARTS = [
+    ("part_onboard", onboard_setup),
     ("part_tg_monitor", tg_monitor_setup),
     ("part_hh", hh_setup),
     ("part_tg_outreach", tg_outreach_setup),
@@ -148,6 +150,7 @@ async def main() -> None:
         # Остальные команды остаются рабочими (их можно набрать) и видны в панели «❓ Команды».
         await notifier.bot.set_my_commands([
             BotCommand(command="panel", description="🎛 Панель управления (все кнопки)"),
+            BotCommand(command="onboard", description="Настройка профиля по резюме (CV)"),
         ])
     except Exception:
         log.exception("Не удалось выставить меню команд (set_my_commands)")

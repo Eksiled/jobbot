@@ -1,0 +1,65 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import yaml
+
+import part_onboard as module
+
+
+def test_apply_and_summary(tmp_path):
+    result = {"profile": {"target_sphere": "HR", "target_roles": ["Рекрутер"], "target_domains": []},
+              "config": {"tg_monitor": {"filter": {"keywords": ["подбор"]}}},
+              "hh_roles": [{"query": "Рекрутер", "candidates": [{"name": "Подбор", "id": "1"}]}]}
+    paths = module.apply_onboard(result, tmp_path)
+    assert paths == [tmp_path / "profile.local.yaml", tmp_path / "config.local.yaml"]
+    assert [yaml.safe_load(p.read_text(encoding="utf-8")) for p in paths] == [result["profile"], result["config"]]
+    text = module.summary_text(result)
+    assert all(value in text for value in ("HR", "Рекрутер", "подбор", "Подбор", "ID: 1"))
+    assert module.summary_text({"profile": {"target_sphere": "", "target_roles": []}, "hh_roles": []})
+
+
+def test_handlers_guard_cancel_and_ignore_documents(tmp_path, monkeypatch):
+    asyncio.run(_check_handlers(tmp_path, monkeypatch))
+
+
+async def _check_handlers(tmp_path, monkeypatch):
+    class Registry:
+        def __init__(self): self.handlers = []
+        def register(self, handler, *filters): self.handlers.append(handler)
+    messages, callbacks = Registry(), Registry()
+    ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=messages, callback_query=callbacks),
+                          owner_id=123, bot=SimpleNamespace(download=AsyncMock())), textgen=None,
+                          app=SimpleNamespace(cfg=SimpleNamespace(resumes=[])))
+    monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
+    module._awaiting.clear()
+    module._pending.clear()
+    await module.setup(ctx)
+    start, cancel, document = messages.handlers
+    apply, _ = callbacks.handlers
+    msg = SimpleNamespace(answer=AsyncMock(), document=SimpleNamespace(file_name="cv.txt", file_size=10))
+    await document(msg)
+    msg.answer.assert_not_called()
+    await start(msg)
+    await cancel(msg)
+    assert 123 not in module._awaiting
+    (tmp_path / "profile.local.yaml").write_text("old", encoding="utf-8")
+    module._pending[123] = {"profile": {"name": "new"}, "config": {}}
+    cb = SimpleNamespace(data="onb:apply_force", answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
+    await apply(cb)
+    assert (tmp_path / "profile.local.yaml").read_text(encoding="utf-8") == "old"
+    cb.data = "onb:apply"
+    await apply(cb)
+    assert (tmp_path / "profile.local.yaml").read_text(encoding="utf-8") == "old"
+    cb.data = "onb:apply_force"
+    await apply(cb)
+    assert yaml.safe_load((tmp_path / "profile.local.yaml").read_text(encoding="utf-8")) == {"name": "new"}
+    assert 123 not in module._pending
+    # resumes-гард: нет local-файлов, но активны resumes → apply предупреждает, НЕ пишет
+    (tmp_path / "profile.local.yaml").unlink()
+    (tmp_path / "config.local.yaml").unlink()
+    ctx.app.cfg.resumes = [{"key": "lead"}]
+    module._pending[123] = {"profile": {"name": "x"}, "config": {}}
+    cb.data = "onb:apply"
+    await apply(cb)
+    assert not (tmp_path / "profile.local.yaml").exists()

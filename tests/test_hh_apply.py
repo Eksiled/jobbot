@@ -71,7 +71,8 @@ def test_navigation_after_modal_fill_never_submits(monkeypatch, tmp_path):
     respond, submit = MagicMock(click=AsyncMock()), MagicMock(click=AsyncMock())
     async def fill(_text):
         page.url = "https://hh.ru/vacancy/456"
-    letter = MagicMock(fill=AsyncMock(side_effect=fill))
+    letter = MagicMock(fill=AsyncMock(side_effect=fill),
+                       input_value=AsyncMock(return_value="Approved letter"))
     monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
     monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(side_effect=[respond, letter, submit]))
     monkeypatch.setattr(hh_apply, "_wait_for_response_state", AsyncMock(return_value="letter_form"))
@@ -80,6 +81,97 @@ def test_navigation_after_modal_fill_never_submits(monkeypatch, tmp_path):
         page, "https://hh.ru/vacancy/123", "Approved letter", tmp_path, dry_run=False))
     assert result["status"] == "unknown"
     submit.click.assert_not_awaited()
+
+
+def _modal_form(monkeypatch, *, warning=False, value="Approved letter", field=True):
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(side_effect=["description", "вы откликнулись"])
+    page.locator.return_value.first.count = AsyncMock(return_value=0)
+    warn = MagicMock(count=AsyncMock(return_value=int(warning)),
+                     is_visible=AsyncMock(return_value=warning))
+    default_locator = page.locator.return_value
+    def locate(selector):
+        if selector == hh_apply.SEL_HIDDEN_RESUME:
+            return MagicMock(first=warn)
+        return default_locator
+    page.locator.side_effect = locate
+    respond = MagicMock(click=AsyncMock())
+    letter = MagicMock(fill=AsyncMock(), input_value=AsyncMock(return_value=value))
+    submit = MagicMock(click=AsyncMock())
+    visible = AsyncMock(side_effect=[respond, letter if field else None, submit])
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", visible)
+    monkeypatch.setattr(hh_apply, "_wait_for_response_state", AsyncMock(return_value="letter_form"))
+    monkeypatch.setattr(hh_apply, "_shot", AsyncMock(return_value="shot"))
+    return page, respond, letter, submit, visible
+
+
+def test_hidden_resume_stops_modal_before_fill_and_submit(monkeypatch, tmp_path):
+    page, _, letter, submit, _ = _modal_form(monkeypatch, warning=True)
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    assert "резюме скрыто" in result["detail"]
+    letter.fill.assert_not_awaited()
+    submit.click.assert_not_awaited()
+
+
+def test_missing_letter_field_never_submits(monkeypatch, tmp_path):
+    page, _, letter, submit, visible = _modal_form(monkeypatch, field=False)
+    monkeypatch.setattr(hh_apply, "_LETTER_FIELD_TIMEOUT_MS", 0)
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    assert "не раскрылось" in result["detail"]
+    assert visible.await_count == 2
+    letter.fill.assert_not_awaited()
+    submit.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", ["", "  \n "])
+def test_empty_filled_letter_never_submits(monkeypatch, tmp_path, value):
+    page, _, letter, submit, _ = _modal_form(monkeypatch, value=value)
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    assert "не вставилось" in result["detail"]
+    letter.fill.assert_awaited_once_with("Approved letter")
+    submit.click.assert_not_awaited()
+
+
+def test_modal_letter_is_filled_and_confirmed_before_sent(monkeypatch, tmp_path):
+    page, _, letter, submit, _ = _modal_form(monkeypatch)
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "sent"
+    assert result["letter_attached"] is True
+    letter.fill.assert_awaited_once_with("Approved letter")
+    letter.input_value.assert_awaited_once()
+    submit.click.assert_awaited_once()
+
+
+def test_letter_toggle_prefers_actual_hh_selector():
+    assert hh_apply.SEL_LETTER_TOGGLE.startswith("[data-qa='add-cover-letter']")
+
+
+def test_page_navigates_during_antibot_pause_never_clicks(monkeypatch, tmp_path):
+    # За анти-бот паузу (перед кликом) страница ушла на другую вакансию → отправки нет.
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value="description")
+    async def waited(ms=0):
+        if ms == 9999:  # метим именно анти-бот паузу
+            page.url = "https://hh.ru/vacancy/999"
+    page.wait_for_timeout = AsyncMock(side_effect=waited)
+    respond = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(return_value=respond))
+    monkeypatch.setattr(hh_apply.random, "randint", lambda a, b: 9999)
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, "https://hh.ru/vacancy/123", "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "failed"
+    assert "вакансия изменилась" in result["detail"]
+    respond.click.assert_not_awaited()
 
 
 def _delivery_form():

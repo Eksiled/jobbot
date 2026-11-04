@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from datetime import datetime
 from pathlib import Path
 import re
@@ -23,8 +24,10 @@ from part_hh.parser import is_blocked
 _log = logging.getLogger("jobbot")
 
 SEL_RESPOND = "[data-qa='vacancy-response-link-top']"
-SEL_LETTER_TOGGLE = ("[data-qa='vacancy-response-letter-toggle'], "
+SEL_LETTER_TOGGLE = ("[data-qa='add-cover-letter'], "
+                     "[data-qa='vacancy-response-letter-toggle'], "
                      "button:has-text('Сопроводительное')")
+SEL_HIDDEN_RESUME = "[data-qa='hidden-resume-warning']"
 SEL_LETTER_INPUT = ("[data-qa='vacancy-response-popup-form-letter-input'], "
                     "textarea[data-qa*='letter'], textarea[name='text']")
 SEL_SUBMIT = ("[data-qa='vacancy-response-submit-popup'], "
@@ -48,6 +51,8 @@ _APPLICATION_SUCCESS_MARKERS = (
     "резюме доставлено",
 )
 _RESPONSE_FORM_TIMEOUT_MS = 30_000
+_LETTER_FIELD_TIMEOUT_MS = 8_000
+_PRE_APPLY_DELAY_MS = (1500, 4500)  # рандомная пауза перед откликом (анти-бот на свежих вакансиях)
 _SUBMIT_CONFIRM_TIMEOUT_MS = 30_000
 _POSTED_LETTER_TIMEOUT_MS = 10_000
 _CHAT_READY_TIMEOUT_MS = 30_000
@@ -457,6 +462,11 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     if on_status and on_status("submitting") is False:
         return {"status": "cancelled", "detail": "статус уже изменился; отправка отменена",
                 "screenshot": ""}
+    await page.wait_for_timeout(random.randint(*_PRE_APPLY_DELAY_MS))
+    # Пауза анти-бота: за это время страница могла уйти — перепроверяем до клика.
+    if not _same_vacancy(vacancy_url, page.url):
+        return {"status": "failed", "detail": "вакансия изменилась до отклика; отправка отменена",
+                "screenshot": ""}
     await respond.click()
     state = await _wait_for_response_state(page)
     if state == "questionnaire":
@@ -473,6 +483,8 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
             # The application is already confirmed; a chat/DOM error cannot undo it.
             _log.warning("[part_hh] отклик отправлен, но досылка письма прервана (%s)", type(exc).__name__)
             delivery = None
+        if delivery is not True:
+            _log.warning("[part_hh] АНОМАЛИЯ: отклик ушёл сразу, письмо не подтверждено (delivery=%s)", delivery)
         return {"status": "sent", "detail": f"отклик отправлен сразу; письмо: {delivery}",
                 "letter_attached": delivery is True,
                 "letter_delivery_uncertain": delivery is None,
@@ -487,6 +499,16 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         }
 
     # A modal was positively detected, so no application has been sent yet.
+    warn = page.locator(SEL_HIDDEN_RESUME).first
+    try:
+        if await warn.count() > 0 and await warn.is_visible():
+            return {"status": "failed",
+                    "detail": "резюме скрыто от работодателей (поменяй видимость на «Видно всем») — отклик не отправлен",
+                    "screenshot": await _shot(page, screenshots_dir, "hidden_resume")}
+    except Exception as exc:
+        # fail-open (отсутствие предупреждения — норма), но не молча: WARN в лог (CLAUDE.md, класс B).
+        _log.warning("[part_hh] проверка скрытого резюме не удалась (%s)", type(exc).__name__)
+
     if on_status and on_status("drafted") is False:
         return {"status": "cancelled", "detail": "отклик отменён до подтверждения HH",
                 "screenshot": ""}
@@ -504,9 +526,17 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
 
     # вставить сопроводительное, если есть поле
     letter_filled = False
-    letter = await _visible_match(page.locator(SEL_LETTER_INPUT))
+    deadline = asyncio.get_running_loop().time() + _LETTER_FIELD_TIMEOUT_MS / 1000
+    while True:
+        letter = await _visible_match(page.locator(SEL_LETTER_INPUT))
+        if letter is not None or not cover_letter:
+            break
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            break
+        await page.wait_for_timeout(min(250, max(1, int(remaining * 1000))))
     if cover_letter and letter is None:
-        return {"status": "failed", "detail": "поле сопроводительного не найдено; отклик не отправлен",
+        return {"status": "failed", "detail": "поле сопроводительного не раскрылось; отклик не отправлен",
                 "screenshot": shot}
     if cover_letter:
         try:
@@ -514,13 +544,22 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                 return {"status": "unknown", "detail": "страница изменилась до ввода письма; проверь HH",
                         "screenshot": ""}
             await letter.fill(cover_letter)
-            letter_filled = True
             await page.wait_for_timeout(500)
         except Exception as exc:
             _log.warning("[part_hh] не удалось заполнить модальное письмо (%s)", type(exc).__name__)
             return {"status": "failed",
                     "detail": f"не удалось вставить сопроводительное; отклик не отправлен ({type(exc).__name__})",
                     "screenshot": shot}
+        try:
+            filled_value = await letter.input_value()
+        except Exception as exc:
+            _log.warning("[part_hh] не удалось перечитать поле письма (%s)", type(exc).__name__)
+            filled_value = ""
+        if not filled_value.strip():
+            return {"status": "failed",
+                    "detail": "сопроводительное не вставилось в поле; отклик не отправлен",
+                    "screenshot": shot}
+        letter_filled = True
 
     shot = await _shot(page, screenshots_dir, "before_submit")
 

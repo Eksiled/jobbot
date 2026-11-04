@@ -106,6 +106,17 @@ Telegram и ждёт подтверждения кнопкой.
   Кнопка «Откликнуться» на TG-карточке; ЛС рекрутёру по подтверждению владельца. HH/LinkedIn/site →
   URL «Открыть»; email → черновик. Полная передача HH-ссылки в HH-флоу и автопилот — в бэклоге.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
+- **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
+  `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
+  → сводка + inline-ревью → запись `profile.local.yaml`/`config.local.yaml` (гард перезаписи). CLI-режим:
+  `python -m core.onboard <cv>`.
+
+### Мультиюзер (per-operator локальный конфиг)
+Движок **profile-driven**: что искать, задаётся полями профиля (`target_sphere`/`relevant_examples`/
+`reject_examples`/`seniority`/`target_domains` — см. `core/text_gen.py`, промпты-шаблоны), а не хардкодом.
+Каждый оператор держит СВОИ `profile.local.yaml`/`config.local.yaml`/`.env`/сессии локально (gitignore):
+`load_app` берёт `config.local.yaml` (deep-merge поверх `config.yaml`, до `overrides.yaml`) и `profile.local.yaml`
+(авторитетен — перекрывает `resumes`-биндинги). Онбординг второго оператора — `docs/SETUP.md`.
 
 ---
 

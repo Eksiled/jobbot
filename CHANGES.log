@@ -472,3 +472,15 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Перескрин: удалено 97 строк hh_applications (skipped + «нет HR/recruitment контекста») для переоценки
   новым гейтом при следующем прогоне HH; лог в `data/backups/rescreen_deleted_*.json`; БД забэкаплена до операции.
 - Тесты прогнаны Claude вне песочницы: **357 passed**. Коммит f857194 запушен в `dev`.
+
+## 2026-11-04 (TG: username автора и кнопка отклика)
+- `_entity_username` теперь читает активные collectible (Fragment) username (список `usernames[]`), а не только
+  легаси-поле `.username` → @хэндл автора берётся из сообщения без резолва (общий хелпер `_iter_active_usernames`
+  с `_index_dialogs_by_username`).
+- Для оригинального поста от автора-юзера (`sender_id>0`) без явной цели отклика в тексте («напишите в ЛС»)
+  метод отклика поднимается до `telegram` → появляется кнопка «✍️ Откликнуться в TG». `apply_url` НЕ трогается
+  (остаётся None, входит в ключ контент-дедупа `tg_content_digested`); адресат — из `sender_username`.
+- Реальный кейс: @job_in_hr/309992 (Милана Ковкель, @hirix_milana — collectible) показывался без @ и без кнопки.
+- Codex писал код+тесты; Claude на ревью снял баг: промоушен записывал `apply_url=@handle` → ломался контент-дедуп
+  (упал `test_channel_missing_id_forward_and_duplicate_skip_resolve`); исправлено на «только apply_method».
+- Тесты прогнаны Claude вне песочницы: **366 passed**. `/code-review medium` — 4 находки низкой тяжести (3 снято, 1 skipped).

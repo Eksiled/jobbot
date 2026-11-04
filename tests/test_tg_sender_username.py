@@ -24,6 +24,7 @@ def env(tmp_path, monkeypatch):
 
     async def send(text, **kwargs):
         sent.append(text)
+        ctx.markup = kwargs.get("reply_markup")
 
     monkeypatch.setattr(monitor, "_classify", classify)
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
@@ -41,6 +42,38 @@ def env(tmp_path, monkeypatch):
 
     yield ctx, client, sent, deliver
     db.close()
+
+
+def test_entity_collectible_username_selection():
+    active = NS(username="hirix_milana", active=True)
+    assert monitor._entity_username(NS(username=None, usernames=[active])) == "@hirix_milana"
+    assert monitor._entity_username(NS(username=None, usernames=[NS(username="inactive", active=False)])) is None
+    assert monitor._entity_username(NS(username="legacy", usernames=[active])) == "@legacy"
+    assert monitor._entity_username(NS(username="bad-name", usernames=[NS(username="bad-name", active=True), active])) == "@hirix_milana"
+
+
+def test_collectible_author_promotes_telegram_response(env):
+    ctx, client, sent, deliver = env
+    sender = NS(username=None, usernames=[NS(username="hirix_milana", active=True)])
+    assert deliver(1, sender, text="Recruiter remote vacancy: напишите в ЛС")
+    assert "👤 Опубликовал: @hirix_milana" in sent[-1]
+    assert "📨 отклик: Telegram" in sent[-1]
+    row = ctx.db.conn.execute("SELECT apply_method, apply_url FROM tg_vacancies").fetchone()
+    # apply_url остаётся None (входит в ключ контент-дедупа); адресат — из sender_username
+    assert row[0] == "telegram" and row[1] is None
+    assert any(button.text == "✍️ Откликнуться в TG" for row in ctx.markup.inline_keyboard for button in row)
+    client.get_entity.assert_not_awaited()
+
+
+@pytest.mark.parametrize("sender_id,peer,forward", [
+    (-100123, PeerChannel(123), None),
+    (123, PeerUser(123), NS(chat=None, sender=None, from_name="Original")),
+])
+def test_channel_and_forward_do_not_promote_response(env, sender_id, peer, forward):
+    ctx, _, _, deliver = env
+    assert deliver(1, NS(username="channel_name"), sender_id=sender_id, peer=peer, forward=forward)
+    assert ctx.db.conn.execute("SELECT apply_method FROM tg_vacancies").fetchone()[0] == "none"
+    assert all(button.text != "✍️ Откликнуться в TG" for row in ctx.markup.inline_keyboard for button in row)
 
 
 def test_message_username_needs_no_resolve(env):

@@ -33,7 +33,7 @@ from part_tg_monitor.filtering import (
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
 from core.hh_delivery import delivery_lock as _delivery_lock, extract_hh_ids, delivery_decision
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from part_tg_outreach.routing import button_route
+from part_tg_outreach.routing import button_route, target_username
 
 # Паузы (сек) между попытками connect на старте. Переживаем кратковременную
 # неготовность сети после ребута ПК (DNS/сетевой стек поднимаются не мгновенно):
@@ -418,6 +418,15 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                     sender_username = resolved_username
                     origin_label = sender_username
                     ctx.db.update_tg_vacancy(vac_id, sender_username=sender_username)
+            # Автор-юзер оригинального поста без явной цели отклика в тексте («напишите в ЛС»):
+            # поднимаем метод до telegram, чтобы появилась кнопка. apply_url НЕ трогаем — он
+            # None и входит в ключ контент-дедупа (tg_content_digested); аутрич берёт адресата
+            # из sender_username, кнопка telegram — callback (url не нужен), _note — из contact.
+            if (apply_method == "none" and origin_kind == "original"
+                    and isinstance(sender_id, int) and sender_id > 0 and sender_username):
+                if target_username(None, sender_username):
+                    apply_method = "telegram"
+                    ctx.db.update_tg_vacancy(vac_id, apply_method=apply_method)
             # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
             # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
             import html
@@ -651,6 +660,17 @@ async def _resolve(client: TelegramClient, ref: str, ctx: AppContext):
         return None
 
 
+def _iter_active_usernames(entity):
+    """Активные collectible-юзернеймы (Fragment) из entity.usernames, в порядке объявления.
+    Неактивные (reserved) пропускаем. Общий источник для индекса диалогов и _entity_username."""
+    for item in (getattr(entity, "usernames", None) or []):
+        if not getattr(item, "active", True):
+            continue
+        un = getattr(item, "username", None)
+        if un:
+            yield str(un)
+
+
 def _index_dialogs_by_username(dialogs) -> dict:
     """username (lower, без @) -> entity из уже загруженных диалогов. Чистая функция.
     get_dialogs() — один вызов (messages.getDialogs), НЕ ResolveUsername: берём entity
@@ -663,12 +683,8 @@ def _index_dialogs_by_username(dialogs) -> dict:
         uname = getattr(ent, "username", None)
         if uname:
             out[str(uname).lower()] = ent
-        for u in (getattr(ent, "usernames", None) or []):   # доп. (collectible) usernames
-            if not getattr(u, "active", True):              # пропускаем неактивные (reserved)
-                continue
-            un = getattr(u, "username", None)
-            if un:
-                out[str(un).lower()] = ent
+        for un in _iter_active_usernames(ent):   # доп. (collectible) usernames
+            out[un.lower()] = ent
     return out
 
 
@@ -699,6 +715,9 @@ def _entity_username(entity) -> str | None:
     username = getattr(entity, "username", None) if entity is not None else None
     if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username):
         return f"@{username}"
+    for un in _iter_active_usernames(entity):
+        if re.fullmatch(r"[A-Za-z0-9_]{1,32}", un):
+            return f"@{un}"
     return None
 
 

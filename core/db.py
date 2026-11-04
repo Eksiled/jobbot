@@ -131,6 +131,33 @@ SCHEMA: list[str] = [
     """CREATE TABLE IF NOT EXISTS hh_canonical_delivered (
         key TEXT PRIMARY KEY, delivered_at TEXT NOT NULL
     )""",
+    # Каталог каналов: ЖАНРОВАЯ оценка («постит ли вакансии вообще»), независимая от
+    # направления и от профиля пользователя. Отдельно от discovered_channels, который
+    # оценивает кандидата под ОДИН профиль (HR) и потому выбрасывал job-каналы других
+    # направлений. Каталог — продуктовый актив: из него при онборде берётся выборка
+    # под профиль (PM/dev/HR...). См. core/catalog.py.
+    """
+    CREATE TABLE IF NOT EXISTS channel_catalog (
+        username       TEXT PRIMARY KEY,       -- без @, в нижнем регистре
+        channel_id     TEXT,                   -- платформенный id (TGStat), если известен
+        title          TEXT,
+        source         TEXT,                   -- tgstat / discovery / monitored / manual
+        posts_seen     INTEGER NOT NULL DEFAULT 0,
+        job_posts      INTEGER NOT NULL DEFAULT 0,
+        job_rate       REAL NOT NULL DEFAULT 0,
+        avg_views      REAL,
+        posts_per_day  REAL,
+        first_post_ts  TEXT,
+        last_post_ts   TEXT,
+        direction      TEXT,                   -- метка направления (hr/pm/dev/...), NULL пока не размечен
+        quality_score  REAL NOT NULL DEFAULT 0,
+        tier           TEXT,                   -- shortlist / keep / drop
+        status         TEXT NOT NULL DEFAULT 'candidate',
+                       -- candidate / shortlisted / subscribed / rejected
+        first_seen     TEXT NOT NULL,
+        updated_at     TEXT NOT NULL
+    )
+    """,
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
@@ -161,11 +188,20 @@ _MIGRATIONS = {
                         "recommendation_data": "TEXT", "recommendation_delivered_at": "TEXT",
                         "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
     "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
+    # Метаданные канала из TGStat extended=1. Через миграцию, а не в SCHEMA: таблица
+    # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
+    "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
+                        "category": "TEXT", "language": "TEXT", "country": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
                  "relevant_posts", "relevance_rate", "seen_in", "screened_at",
                  "value_score", "tier"}
+# Каталог: 'first_seen' и 'updated_at' не здесь — их ведёт сам upsert.
+_CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts",
+                      "job_rate", "avg_views", "posts_per_day", "first_post_ts",
+                      "last_post_ts", "direction", "quality_score", "tier", "status",
+                      "subscribers", "peer_type", "category", "language", "country"}
 
 
 def utcnow_iso() -> str:
@@ -284,6 +320,14 @@ class DB:
         self.conn.execute(
             "UPDATE discovered_channels SET tier='skip', value_score=0 "
             "WHERE tier='review' AND COALESCE(relevant_posts, 0) < 1")
+        # Каталог каналов: индексы здесь (а не в SCHEMA) по той же причине, что выше —
+        # на старой БД таблицы/колонок могло ещё не быть на момент выполнения SCHEMA.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_catalog_tier ON channel_catalog(tier)")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_catalog_direction ON channel_catalog(direction)")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_catalog_score ON channel_catalog(quality_score)")
 
     @_db_locked
     def close(self) -> None:
@@ -936,6 +980,96 @@ class DB:
         return ""
 
     # ---------------- внутреннее ----------------
+    # ---------------- Каталог каналов (channel_catalog) ----------------
+
+    @_db_locked
+    def upsert_catalog_channel(self, username: str, **fields: Any) -> bool:
+        """Вставить/обновить запись каталога. True — если запись НОВАЯ.
+
+        Идемпотентно: повторный прогон наполнения пересчитывает метрики, но не плодит
+        дубли и не трогает поля, которые наполнение не считает (direction/status —
+        их ставят другие шаги: разметка направлений и онбординг).
+        """
+        uname = (username or "").lstrip("@").strip().lower()
+        if not uname:
+            # username — PRIMARY KEY; пустая строка создала бы «канал без имени»,
+            # который попадёт в выборки и статистику, но подписаться по нему нельзя.
+            raise ValueError("upsert_catalog_channel: пустой username")
+        now = utcnow_iso()
+        self.conn.execute("SAVEPOINT catalog_upsert")
+        try:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO channel_catalog(username, first_seen, updated_at) "
+                "VALUES (?,?,?)", (uname, now, now))
+            is_new = cur.rowcount > 0
+            cols = [c for c in fields if c in _CATALOG_UPDATABLE]
+            if cols:
+                set_clause = ", ".join(f"{c}=?" for c in cols)
+                values = [fields[c] for c in cols]
+                values.append(now)
+                values.append(uname)
+                self.conn.execute(
+                    f"UPDATE channel_catalog SET {set_clause}, updated_at=? WHERE username=?",
+                    values)
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT catalog_upsert")
+            self.conn.execute("RELEASE SAVEPOINT catalog_upsert")
+            raise
+        self.conn.execute("RELEASE SAVEPOINT catalog_upsert")
+        self.conn.commit()
+        return is_new
+
+    @_db_locked
+    def get_catalog(self, tier: str | None = None, direction: str | None = None,
+                    status: str | None = None, limit: int = 500,
+                    exclude_chats: bool = False, known_type_only: bool = False) -> list:
+        """Выборка из каталога, отсортированная по качеству (лучшие первыми).
+
+        `exclude_chats` убирает группы (`peer_type='chat'`): в чате постит кто угодно,
+        для мониторинга это шум и дубли. Фильтром, а не штрафом в скоринге, НАМЕРЕННО —
+        чат объявлений объективно богат вакансиями, вопрос лишь в том, нужен ли он
+        конкретному профилю. Решение принимает выборка, а не оценка канала.
+
+        ВАЖНО про неизвестный тип: `peer_type IS NULL` значит «мы не знаем», а не
+        «это канал» — метаданные есть только у записей из TGStat-пулов, у пришедших
+        из discovery их нет. Сам по себе `exclude_chats` такие записи ОСТАВЛЯЕТ (иначе
+        потеряли бы ~1930 кандидатов, среди которых целевые), поэтому среди них могут
+        оказаться непомеченные группы. `known_type_only=True` — строгий режим: только
+        записи с подтверждённым типом; его и надо включать там, где нельзя трактовать
+        отсутствие данных как вердикт (класс B из CLAUDE.md).
+        """
+        where, params = [], []
+        if exclude_chats:
+            where.append("(peer_type IS NULL OR peer_type <> 'chat')")
+        if known_type_only:
+            where.append("peer_type IS NOT NULL")
+        if tier:
+            where.append("tier=?")
+            params.append(tier)
+        if direction:
+            where.append("direction=?")
+            params.append(direction)
+        if status:
+            where.append("status=?")
+            params.append(status)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        params.append(limit)
+        return self.conn.execute(
+            f"SELECT * FROM channel_catalog{clause} "
+            "ORDER BY quality_score DESC, job_posts DESC LIMIT ?", params).fetchall()
+
+    @_db_locked
+    def catalog_stats(self) -> dict:
+        """Сводка по каталогу: сколько в каком тире/статусе (для отчёта и /health)."""
+        rows = self.conn.execute(
+            "SELECT COALESCE(tier,'?') AS tier, COUNT(*) AS n "
+            "FROM channel_catalog GROUP BY tier").fetchall()
+        total = self.conn.execute("SELECT COUNT(*) AS n FROM channel_catalog").fetchone()["n"]
+        labeled = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM channel_catalog WHERE direction IS NOT NULL").fetchone()["n"]
+        return {"total": total, "labeled": labeled,
+                "by_tier": {r["tier"]: r["n"] for r in rows}}
+
     @_db_locked
     def _update(self, table: str, allowed: Iterable[str], key_val: Any,
                 fields: dict[str, Any], key_col: str = "id") -> None:

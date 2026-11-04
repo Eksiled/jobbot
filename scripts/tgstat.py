@@ -82,51 +82,76 @@ def cmd_search(args) -> None:
 
     seen_ids: set = set()
     channels: set = set()
+    # Справочник каналов из extended=1. Раньше ВЫБРАСЫВАЛСЯ — и каталог оставался без
+    # размера/категории/типа канала (замер 05.11: views есть лишь у 7% постов, 53%
+    # каналов приходят одним постом ⇒ оценить канал по постам нечем). Метаданные
+    # приходят в том же ответе бесплатно, поэтому сохраняем их рядом с пулом.
+    chan_meta: dict[str, dict] = {}
     kept = 0
     with_text = 0
     requests_made = 0
-    with out_path.open("w", encoding="utf-8") as fh:
-        for page in range(args.pages):
-            params = {
-                "q": args.keyword,
-                "limit": 50,
-                "offset": page * 50,
-            }
-            if args.extended:
-                params["extended"] = 1          # инфо о канале в ОТВЕТЕ (не язык запроса)
-            if args.minus:
-                params["minusWords"] = args.minus  # через ПРОБЕЛ; взаимоискл. с extendedSyntax
-            if args.lang:
-                params["language"] = args.lang
-            if args.hide_forwards:
-                params["hideForwards"] = 1
-            if args.strong:
-                params["strongSearch"] = 1
-            resp = _get("posts/search", params)
-            requests_made += 1
-            items = resp.get("items") or []
-            if not items:
-                break
-            new_on_page = 0
-            for it in items:
-                pid = str(it.get("id") or it.get("post_id") or "")
-                if pid and pid in seen_ids:
-                    continue
-                if pid:
-                    seen_ids.add(pid)
-                new_on_page += 1
-                kept += 1
-                text = it.get("text") or ""
-                if text.strip():
-                    with_text += 1
-                ch = it.get("channel") or {}
-                ch_id = ch.get("id") or it.get("channel_id")
-                if ch_id is not None:
-                    channels.add(str(ch_id))
-                fh.write(json.dumps(it, ensure_ascii=False) + "\n")
-            print(f"  стр {page} (offset {page*50}): items={len(items)}, новых={new_on_page}")
-            if len(items) < 50:
-                break
+    meta_path = out_path.with_name(out_path.stem + "_channels.json")
+
+    def _dump_meta() -> None:
+        """Сохранить справочник каналов. Вызывается и при нормальном конце, и при
+        обрыве: `_get` на сетевой/HTTP-ошибке поднимает SystemExit, а посты к этому
+        моменту уже записаны в jsonl — без этого метаданные уже оплаченных запросов
+        терялись, и их пришлось бы выкупать заново из месячной квоты."""
+        if chan_meta:
+            meta_path.write_text(
+                json.dumps(chan_meta, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    try:
+        with out_path.open("w", encoding="utf-8") as fh:
+            for page in range(args.pages):
+                params = {
+                    "q": args.keyword,
+                    "limit": 50,
+                    "offset": page * 50,
+                }
+                if args.extended:
+                    params["extended"] = 1          # инфо о канале в ОТВЕТЕ (не язык запроса)
+                if args.minus:
+                    params["minusWords"] = args.minus  # через ПРОБЕЛ; взаимоискл. с extendedSyntax
+                if args.lang:
+                    params["language"] = args.lang
+                if args.hide_forwards:
+                    params["hideForwards"] = 1
+                if args.strong:
+                    params["strongSearch"] = 1
+                resp = _get("posts/search", params)
+                requests_made += 1
+                for ch in (resp.get("channels") or []):
+                    cid = str(ch.get("id") or "")
+                    if cid:
+                        chan_meta[cid] = ch
+                items = resp.get("items") or []
+                if not items:
+                    break
+                new_on_page = 0
+                for it in items:
+                    pid = str(it.get("id") or it.get("post_id") or "")
+                    if pid and pid in seen_ids:
+                        continue
+                    if pid:
+                        seen_ids.add(pid)
+                    new_on_page += 1
+                    kept += 1
+                    text = it.get("text") or ""
+                    if text.strip():
+                        with_text += 1
+                    ch = it.get("channel") or {}
+                    ch_id = ch.get("id") or it.get("channel_id")
+                    if ch_id is not None:
+                        channels.add(str(ch_id))
+                    fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+                print(f"  стр {page} (offset {page*50}): items={len(items)}, новых={new_on_page}")
+                if len(items) < 50:
+                    break
+
+    finally:
+        _dump_meta()
+
 
     print("\n=== ИТОГ ===")
     print(f"ключ:            {args.keyword!r}")
@@ -135,6 +160,12 @@ def cmd_search(args) -> None:
     print(f"уник. каналов:   {len(channels)}")
     print(f"с непустым text: {with_text}/{kept}")
     print(f"файл пула:       {out_path}")
+    if chan_meta:
+        print(f"метаданные:      {meta_path}  ({len(chan_meta)} каналов)")
+    elif not args.extended:
+        print("метаданные:      НЕ собраны (запущено с --no-extended)")
+    else:
+        print("метаданные:      НЕ собраны (API не вернул массив channels)")
 
 
 def main() -> None:
@@ -144,8 +175,11 @@ def main() -> None:
     sp = sub.add_parser("search", help="posts/search по ключу с пагинацией, сохранить пул")
     sp.add_argument("keyword")
     sp.add_argument("--pages", type=int, default=20, help="страниц по 50 постов (default 20 = до 1000)")
-    sp.add_argument("--extended", action="store_true", default=True,
-                    help="extended=1 (инфо о канале); включено по умолчанию")
+    # store_true + default=True делало флаг невыключаемым. Справочник каналов нужен
+    # почти всегда (без него каталог слеп), поэтому он включён по умолчанию, а отключить
+    # можно явным --no-extended (например, чтобы не тянуть лишний трафик на большом прогоне).
+    sp.add_argument("--no-extended", dest="extended", action="store_false", default=True,
+                    help="НЕ запрашивать extended=1 (инфо о канале); по умолчанию запрашиваем")
     sp.add_argument("--out", default=str(DEFAULT_OUT), help="папка для jsonl-пула")
     sp.add_argument("--minus", default="", help="minusWords: слова-исключения через ПРОБЕЛ")
     sp.add_argument("--lang", default="", help="language фильтр, напр. ru")

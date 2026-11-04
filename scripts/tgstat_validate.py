@@ -21,10 +21,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import load_app
-from core.db import content_hash
-from core.text_gen import build_textgen
-from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
+# Вывод содержит русский текст/emoji: при редиректе в файл Windows берёт cp1251
+# и печать падает (UnicodeEncodeError). Форсим utf-8, не падаем на экзотике.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):  # не TextIOWrapper / закрытый поток
+        pass
+
+from core.config import load_app  # noqa: E402
+from core.db import content_hash  # noqa: E402
+from core.text_gen import build_textgen  # noqa: E402
+from part_tg_monitor.filtering import has_relocation, keyword_match, work_format  # noqa: E402
 
 _TAGS = re.compile(r"<[^>]+>")
 
@@ -113,7 +121,7 @@ def main() -> None:
     print("\n================= ВОРОНКА TGStat-пула =================")
     print(f"файлов:                 {len(files)}")
     print(f"сырых постов:           {raw}")
-    print(f"уникальных (дедуп):     {uniq}  (−{raw - uniq} дублей)")
+    print(f"уникальных (дедуп):     {uniq}  (-{raw - uniq} дублей)")
     print(f"  стоп-слово:           {cnt['stop']}")
     print(f"  нет ключей:           {cnt['no_kw']}")
     print(f"  офис без релокации:   {cnt['onsite']}")

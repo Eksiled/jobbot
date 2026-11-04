@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+r"""Наполнение каталога каналов из УЖЕ СОБРАННЫХ данных (0 запросов к TGStat, 0 LLM).
+
+Источники:
+  1. `data/tgstat_pool/*.jsonl` — посты из TGStat-поиска. Есть тексты ⇒ канал можно
+     оценить ЖАНРОВО (постит ли вакансии вообще, независимо от направления).
+  2. `discovered_channels` — кандидаты автодискавери. Текстов нет, только агрегаты.
+     Канал с relevant_posts>0 точно постит вакансии (HR-релевантные — подмножество
+     job-постов) ⇒ оцениваем по нижней границе. У кого relevant_posts=0, жанровость
+     НЕИЗВЕСТНА (не ноль!) — заносим без тира, в очередь на дочитывание.
+     Именно так не теряются ~212 job-каналов других направлений.
+
+Запуск (из корня проекта):
+  .\.venv\Scripts\python.exe scripts\catalog_build.py
+  .\.venv\Scripts\python.exe scripts\catalog_build.py --report-only --top 50
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import logging
+import re
+import sys
+from collections import defaultdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+for _s in (sys.stdout, sys.stderr):           # см. ловушку кодировки в tgstat_validate
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
+from core.catalog import (  # noqa: E402
+    catalog_tier,
+    channel_quality,
+    job_rate,
+    looks_like_job_post,
+    name_suggests_job,
+)
+from core.config import DB_PATH  # noqa: E402
+from core.db import DB  # noqa: E402
+
+_TAGS = re.compile(r"<[^>]+>")
+POOL_GLOB = str(ROOT / "data" / "tgstat_pool" / "*.jsonl")
+log = logging.getLogger(__name__)
+
+
+def _clean(text: str) -> str:
+    return _TAGS.sub(" ", text or "")
+
+
+def _iso(ts: int | None) -> str | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
+def _integer(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError("ожидалось целое число")
+    return int(value)
+
+
+def collect_from_pools(pattern: str) -> dict[str, dict]:
+    """jsonl-пулы → агрегаты по каналу. Дедуп постов по id (пулы пересекаются)."""
+    seen_posts: set[str] = set()
+    agg: dict[str, dict] = defaultdict(
+        lambda: {"texts": [], "views": [], "dates": [], "channel_id": None})
+    for path in glob.glob(pattern):
+        with open(path, encoding="utf-8") as fh:
+            for line_no, line in enumerate(fh, 1):
+                try:
+                    it = json.loads(line)
+                    if not isinstance(it, dict):
+                        raise ValueError("ожидался JSON-объект")
+                    link = it.get("link") or ""
+                    text = it.get("text") or ""
+                    if not isinstance(link, str) or not isinstance(text, str):
+                        raise ValueError("link и text должны быть строками")
+                    views = _integer(it.get("views"))
+                    date = _integer(it.get("date"))
+                except (ValueError, TypeError, OverflowError) as exc:
+                    log.warning("Некорректная строка %s:%d: %s", path, line_no, exc)
+                    continue
+                pid = str(it.get("id") or "")
+                if pid and pid in seen_posts:
+                    continue
+                parts = link.split("/")
+                if len(parts) < 2 or not parts[1]:
+                    continue
+                uname = parts[1].lower()
+                # t.me/c/<id>/<post> — ссылка на ПРИВАТНЫЙ канал: публичного username
+                # нет, подписаться по нему нельзя. Иначе в каталог попадает мусорный
+                # «канал @c», склеенный из всех приватных разом.
+                if uname == "c" or uname.isdigit() or uname.startswith("+"):
+                    continue
+                if pid:
+                    seen_posts.add(pid)
+                rec = agg[uname]
+                cleaned = _clean(text).strip()
+                if cleaned:
+                    rec["texts"].append(cleaned)
+                if views is not None:
+                    rec["views"].append(views)
+                if date is not None:
+                    rec["dates"].append(date)
+                rec["channel_id"] = rec["channel_id"] or str(it.get("channel_id") or "")
+    return agg
+
+
+def load_channel_meta(pattern: str) -> dict[str, dict]:
+    """Справочники каналов `*_channels.json`, если их сохранил tgstat.py (extended=1).
+
+    Ключ — username в нижнем регистре. У старых пулов (до фикса 05.11) файлов нет,
+    и это не ошибка: каталог просто строится без размера/типа канала.
+    """
+    meta: dict[str, dict] = {}
+    base = Path(pattern).parent
+    for path in glob.glob(str(base / "*_channels.json")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for ch in json.load(fh).values():
+                    uname = (ch.get("username") or "").lstrip("@").lower()
+                    if uname:
+                        meta[uname] = ch
+        except (OSError, json.JSONDecodeError, AttributeError) as e:
+            print(f"  ! справочник {path} не прочитан: {e}")
+    return meta
+
+
+_MIN_SPAN_DAYS = 1.0
+
+
+def _posts_per_day(dates: list[int], posts: int) -> float | None:
+    """Темп постинга канала — ТОЛЬКО если наблюдаемое окно не меньше суток.
+
+    Выдача `posts/search` — узкий срез по времени (для широкого ключа буквально минуты:
+    у `crypto` окно 3.4 мин). Делить число виденных постов на такой интервал нельзя —
+    получаются сотни постов в день на ровном месте, и компонент активности в скоринге
+    вырождается в константу: замер 05.11 дал ppd 167–260 у 35 из 46 каналов shortlist,
+    что систематически поднимало чаты из широких ключей над каналами из узких.
+
+    Возвращаем None (нет данных), когда окно короче суток. None честнее выдумки:
+    `channel_quality` просто не начислит баллы за активность.
+    """
+    if len(dates) < 2:
+        return None
+    span_days = (max(dates) - min(dates)) / 86400
+    if span_days < _MIN_SPAN_DAYS:
+        return None
+    return round(posts / span_days, 2)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Наполнить каталог каналов из собранных данных")
+    ap.add_argument("--pools", default=POOL_GLOB, help="маска jsonl-пулов TGStat")
+    ap.add_argument("--top", type=int, default=40, help="сколько показать в отчёте")
+    ap.add_argument("--report-only", action="store_true", help="не писать в БД, только отчёт")
+    args = ap.parse_args()
+
+    db = DB(DB_PATH)
+    pools = collect_from_pools(args.pools)
+    meta = load_channel_meta(args.pools)
+    rows = db.get_candidates(limit=100000)
+    candidates = {(r["username"] or "").lower(): r for r in rows if r["username"]}
+    existing = {r["username"]: r for r in db.get_catalog(limit=100000)}
+    print(f"пулы TGStat: {len(pools)} уникальных каналов "
+          f"(метаданные есть у {sum(1 for u in pools if u in meta)})")
+
+    new_cnt = upd_cnt = 0
+    tiers: dict[str, int] = defaultdict(int)
+
+    # --- 1. каналы с текстами: полноценная жанровая оценка ---
+    for uname, rec in pools.items():
+        texts = rec["texts"]
+        candidate = candidates.get(uname)
+        if candidate and (candidate["screened_posts"] or 0) > len(texts):
+            continue
+        jobs = sum(1 for t in texts if looks_like_job_post(t))
+        avg_views = (sum(rec["views"]) / len(rec["views"])) if rec["views"] else None
+        ppd = _posts_per_day(rec["dates"], len(texts))
+        m = dict(meta.get(uname) or {})
+        old = existing.get(uname)
+        for field, old_field in (("participants_count", "subscribers"), ("peer_type", "peer_type")):
+            if m.get(field) is None and old:
+                m[field] = old[old_field]
+        score = channel_quality(job_posts=jobs, posts_seen=len(texts),
+                                avg_views=avg_views, posts_per_day=ppd,
+                                subscribers=m.get("participants_count"),
+                                is_chat=(m.get("peer_type") == "chat"))
+        tier = catalog_tier(score) if texts else None
+        tiers[tier or "не оценён"] += 1
+        if args.report_only:
+            continue
+        metadata = {key: value for key, value in {
+            "channel_id": rec["channel_id"] or None, "title": m.get("title"),
+            "subscribers": m.get("participants_count"), "peer_type": m.get("peer_type"),
+            "category": m.get("category"), "language": m.get("language"),
+            "country": m.get("country")}.items() if value is not None}
+        is_new = db.upsert_catalog_channel(
+            uname, source="tgstat", **metadata,
+            posts_seen=len(texts), job_posts=jobs,
+            job_rate=round(job_rate(texts), 3), avg_views=avg_views, posts_per_day=ppd,
+            first_post_ts=_iso(min(rec["dates"])) if rec["dates"] else None,
+            last_post_ts=_iso(max(rec["dates"])) if rec["dates"] else None,
+            quality_score=score, tier=tier)
+        new_cnt += is_new
+        upd_cnt += (not is_new)
+
+    # --- 2. кандидаты discovery: текстов нет, оцениваем по нижней границе ---
+    unrated = 0
+    for r in rows:
+        uname = (r["username"] or "").lower()
+        if not uname or (uname in pools and len(pools[uname]["texts"]) >= (r["screened_posts"] or 0)):
+            continue
+        screened = r["screened_posts"] or 0
+        relevant = r["relevant_posts"] or 0
+        old = existing.get(uname)
+        pool_meta = meta.get(uname) or {}
+        subscribers = r["subscribers"]
+        if subscribers is None:
+            subscribers = pool_meta.get("participants_count")
+        if subscribers is None and old:
+            subscribers = old["subscribers"]
+        if relevant > 0:
+            # HR-релевантные посты — это заведомо job-посты ⇒ нижняя граница жанровости.
+            score = channel_quality(job_posts=relevant, posts_seen=screened or relevant,
+                                    avg_views=None, posts_per_day=None,
+                                    subscribers=subscribers)
+            tier = catalog_tier(score)
+        else:
+            # Жанровость НЕИЗВЕСТНА (relevant=0 значит «нет HR», а не «нет вакансий»).
+            # Не ставим тир — канал ждёт дочитывания, а не выбрасывается.
+            score, tier = 0.0, None
+            unrated += 1
+        tiers[tier or "не оценён"] += 1
+        if args.report_only:
+            continue
+        metadata = {key: value for key, value in {
+            "title": r["title"] or pool_meta.get("title"), "subscribers": subscribers,
+            "peer_type": pool_meta.get("peer_type"), "category": pool_meta.get("category"),
+            "language": pool_meta.get("language"), "country": pool_meta.get("country"),
+            "channel_id": pools.get(uname, {}).get("channel_id") or None,
+        }.items() if value is not None}
+        is_new = db.upsert_catalog_channel(
+            uname, source="discovery", **metadata,
+            posts_seen=screened, job_posts=relevant,
+            job_rate=round(relevant / screened, 3) if screened else 0.0,
+            quality_score=score, tier=tier)
+        new_cnt += is_new
+        upd_cnt += (not is_new)
+
+    print(f"кандидаты discovery: {len(rows)} (без жанровой оценки: {unrated})")
+    print(f"\nзаписей: новых {new_cnt}, обновлено {upd_cnt}")
+    print("по тирам: " + ", ".join(f"{k}={v}" for k, v in sorted(tiers.items())))
+
+    if not args.report_only:
+        stats = db.catalog_stats()
+        print(f"\nВСЕГО В КАТАЛОГЕ: {stats['total']} (размечено по направлению: {stats['labeled']})")
+
+        print(f"\n=== ТОП-{args.top} НА ПОДПИСКУ (tier=shortlist) ===")
+        print(f"  {'score':>5}  {'канал':<26} {'job':>8}  {'подп':>7}  {'тип':<8} категория")
+        for row in db.get_catalog(tier="shortlist", limit=args.top):
+            subs = f"{row['subscribers']:,}" if row["subscribers"] else "-"
+            print(f"  {row['quality_score']:>5.1f}  @{row['username']:<25} "
+                  f"{row['job_posts']:>3}/{row['posts_seen']:<4}  {subs:>7}  "
+                  f"{(row['peer_type'] or '-'):<8} {(row['category'] or '-')[:22]}")
+
+        print(f"\n=== ТОП-{args.top} КАНАЛОВ БЕЗ ЧАТОВ (то, что реально в пул) ===")
+        print(f"  {'score':>5}  {'канал':<26} {'job':>8}  {'подп':>7}  категория")
+        for row in db.get_catalog(limit=args.top, exclude_chats=True):
+            if (row["tier"] or "") not in ("shortlist", "keep"):
+                continue
+            subs = f"{row['subscribers']:,}" if row["subscribers"] else "-"
+            print(f"  {row['quality_score']:>5.1f}  @{row['username']:<25} "
+                  f"{row['job_posts']:>3}/{row['posts_seen']:<4}  {subs:>7}  "
+                  f"{(row['category'] or '-')[:26]}")
+
+        # Очередь на дочитывание: имя намекает на работу, но текстов не было.
+        pending = [r for r in db.get_catalog(limit=100000)
+                   if r["tier"] is None and name_suggests_job(r["username"], r["title"])]
+        print(f"\n=== ОЧЕРЕДЬ НА ДОЧИТЫВАНИЕ: {len(pending)} каналов ===")
+        print("  (имя намекает на job-канал, но постов не видели — читать через t.me/s/<name>)")
+        for row in pending[:15]:
+            print(f"  @{row['username']:<28} {(row['title'] or '')[:40]}")
+
+    db.close()
+
+
+if __name__ == "__main__":
+    main()

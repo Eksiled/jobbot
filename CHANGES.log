@@ -484,3 +484,19 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Codex писал код+тесты; Claude на ревью снял баг: промоушен записывал `apply_url=@handle` → ломался контент-дедуп
   (упал `test_channel_missing_id_forward_and_duplicate_skip_resolve`); исправлено на «только apply_method».
 - Тесты прогнаны Claude вне песочницы: **366 passed**. `/code-review medium` — 4 находки низкой тяжести (3 снято, 1 skipped).
+
+## 2026-11-04 (калибровка домена: iGaming/affiliate → нейтрально; целевые = Crypto/Fintech/HFT)
+- Владелец уточнил целевые домены: **Crypto / Fintech / HFT** (HFT>Fintech≈Crypto). iGaming/gambling/betting/
+  casino и affiliate/forex — его РАБОЧАЯ сфера/опыт, НЕ цель поиска → из ПЛЮС-сигнала убраны (нейтральны, не штраф).
+- `core/config.py` `value_domain_keywords`: убраны igaming/gambling/betting/casino/affiliate/forex (+рус.);
+  добавлены `hft`/`high-frequency`/`финтех` (HFT раньше вообще не бустился). Правка проливается в
+  `channel_value.count_domain_posts` (берёт список параметром).
+- `core/text_gen.py` (оба промпта скоринга): тир домена переписан — целевые крипта/финтех/HFT (выше),
+  web3/IT смежные; iGaming/gambling/affiliate НЕЙТРАЛЬНО (опыт ≠ цель, не бустить score за такой домен).
+- Косметика: `settings_menu.py`, `channel_value.py` докстринги, `CLAUDE.md` (строка про домен).
+- Codex писал код+тесты; Claude на ревью снял баг: Codex завёл ложный тест границы слова (`bet` якобы не ловит
+  `better` — но `_kw_hit`=`\bКЛЮЧ\w*` его ловит); переписан на корректный класс-A пример (`крипт` ловит `Крипто`,
+  не `скрипт`). Поправлен и вводящий в заблуждение докстринг `count_domain_posts`.
+- profile.yaml/profile.project.yaml НЕ трогали (iGaming там = реальный опыт кандидата). Эффект: iGaming-вакансии
+  больше не получают домен-буст (напр. HR PM в iGaming-компании 72% → будет чуть ниже); HFT теперь учитывается.
+- **367 passed** (прогнан Claude вне песочницы). Правится ядро скоринга → рекомендовано `/code-review medium`.

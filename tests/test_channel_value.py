@@ -9,12 +9,21 @@ CFG = DiscoveryCfg()
 
 def test_count_domain_posts_word_boundary():
     posts = [
-        "Крипто-проект ищет HR-менеджера",   # крипт -> домен
-        "better late than never",             # НЕ 'betting' (граница слова, класс A)
+        "Крипто-проект ищет HR-менеджера",   # 'крипт' в начале слова + суффикс -> домен
+        "скрипт для рекрутера",               # 'крипт' ВНУТРИ 'скрипт' -> НЕ домен (граница \b, класс A)
         "web3 recruiter needed",              # web3 -> домен
         "обычная вакансия рекрутера",         # не домен
     ]
-    assert count_domain_posts(posts, CFG.value_domain_keywords) == 2
+    assert count_domain_posts(posts, ["крипт", "web3"]) == 2
+
+
+def test_default_domain_keywords_target_only():
+    keywords = set(CFG.value_domain_keywords)
+    assert {"crypto", "fintech", "hft"} <= keywords
+    assert not {"igaming", "gambling", "betting", "casino", "affiliate", "forex",
+                "гемблинг", "беттинг", "казино", "аффилиат", "ставки"} & keywords
+    assert count_domain_posts(["iGaming gambling affiliate casino betting forex"],
+                              CFG.value_domain_keywords) == 0
 
 
 def test_count_domain_posts_empty():

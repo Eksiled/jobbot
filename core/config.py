@@ -185,11 +185,12 @@ class DiscoveryCfg(BaseModel):
     review_min_score: float = 30.0        # скор в [review, auto) → тир 'review' (очередь ревью); ниже → skip
     auto_add_delay_seconds: IntPair = Field(default_factory=lambda: [8, 20])  # пауза между подписками (join бан-чувствителен)
     manual_add_cap: int = 5               # /new_channels: сколько 'auto'-каналов добавить за ручной прогон
-    # Целевой домен пользователя (крипто/iGaming/web3/affiliate) — ПЛЮС к ценности, не шум.
+    # Целевые домены (крипто/финтех/HFT и web3) повышают ценность;
+    # iGaming/gambling/affiliate нейтральны.
     value_domain_keywords: list[str] = Field(default_factory=lambda: [
-        "crypto", "web3", "blockchain", "defi", "nft", "igaming", "gambling",
-        "betting", "casino", "affiliate", "forex", "fintech",
-        "крипт", "блокчейн", "гемблинг", "беттинг", "казино", "аффилиат", "ставки",
+        "crypto", "web3", "blockchain", "defi", "nft", "fintech", "hft",
+        "high-frequency", "high frequency",   # обе формы: дефисная и пробельная (HFT — топ-цель)
+        "крипт", "блокчейн", "финтех",
     ])
 
 

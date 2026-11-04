@@ -531,3 +531,19 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   нюанс «смотри КОГО нанимают»; `target_*` поля сгруппированы в profile.yaml; `reject_examples` разбиты
   на одиночные роли. (+`import logging` вверху text_gen.py.) **375 тестов** (прогнан Claude вне песочницы).
 - Следующее: Фаза 3 — CV-онбординг наполняет профиль (парс CV → поля → review-экран). См. план мультиюзера.
+
+## 2026-11-04 (Фаза 3a мультиюзера: CV-онбординг — ядро + CLI)
+- `core/cv_read.py` — чтение CV: .docx (python-docx, параграфы+таблицы в порядке), .pdf (pypdf), .txt/.md
+  (utf-8/cp1251), нормализация пробелов, гард на пустой/битый. Деп `python-docx`/`pypdf` в requirements.
+- `core/onboard.py` — LLM-экстракция по CV: поля профиля (target_sphere/relevant/reject/seniority/
+  target_domains/target_roles/domains(=опыт)/skills) + подсказки config (keyword-гейт, role_exclude,
+  HH-роли-кандидаты из `api.hh.ru/professional_roles`, schedule=remote, `resumes: []`). Пишет
+  `*.proposed.yaml` на РЕВЬЮ (HITL — реальные local-файлы не трогает; proposed в gitignore). CLI
+  `python -m core.onboard <cv>`. Промпт учит разделять ЦЕЛЬ и ОПЫТ.
+- ВАЛИДАЦИЯ (round-trip на 2 реальных CV владельца): рекрутерское → профиль ≈ profile.yaml;
+  HRTech-PM → ≈ profile.project.yaml (HH-роль «Руководитель проектов»→107). Разделение цель/опыт работает.
+- Codex писал; Claude `/code-review medium` (3 снято: HH-матчер только точное/подстрочное совпадение;
+  max_tokens 1500→2800 от обрезки JSON; убран избыточный PermissionError; 2 skipped) + `/security-review`
+  (чисто: json/safe_dump безопасны, HH-URL фиксирован=не SSRF, CV→LLM=осознанный поток своих данных). **387 тестов**.
+- Следующее (3b): обёртка в боте — загрузка CV в TG + inline-ревью. Профиль-driven движок (Фаза 2) уже готов.
+

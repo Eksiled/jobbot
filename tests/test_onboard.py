@@ -1,0 +1,112 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from docx import Document
+import pytest
+import yaml
+
+from core.cv_read import read_cv
+from core.onboard import (ONBOARD_PROMPT, build_config_suggestions, build_profile_yaml,
+                          extract_from_cv, onboard, resolve_hh_roles)
+
+
+def textgen(response):
+    return SimpleNamespace(relevance_model="model", _call=Mock(return_value=response))
+
+
+def test_read_text_encodings_and_whitespace(tmp_path):
+    path = tmp_path / "cv.txt"
+    path.write_bytes(("Опыт работы  специалистом\n\n" * 5).encode("cp1251"))
+    assert read_cv(path) == "\n".join(["Опыт работы специалистом"] * 5)
+    path.write_text("A " * 50, encoding="utf-8")
+    assert read_cv(path).count("A") == 50
+
+
+def test_read_docx_order_and_table(tmp_path):
+    doc = Document()
+    doc.add_paragraph("First paragraph " * 3)
+    table = doc.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Table content " * 3
+    doc.add_paragraph("Final paragraph " * 3)
+    path = tmp_path / "cv.docx"
+    doc.save(path)
+    text = read_cv(path)
+    assert text.index("First") < text.index("Table") < text.index("Final")
+
+
+def test_read_pdf_all_pages(tmp_path, monkeypatch):
+    path = tmp_path / "cv.pdf"
+    path.touch()
+    pages = [SimpleNamespace(extract_text=lambda: "First page " * 5),
+             SimpleNamespace(extract_text=lambda: "Second page " * 5)]
+    monkeypatch.setattr("core.cv_read.PdfReader", lambda _: SimpleNamespace(pages=pages))
+    assert "First page" in read_cv(path) and "Second page" in read_cv(path)
+
+
+def test_invalid_cv(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        read_cv(tmp_path / "missing.txt")
+    path = tmp_path / "cv.txt"
+    path.write_text("  ", encoding="utf-8")
+    with pytest.raises(ValueError, match="пустой"):
+        read_cv(path)
+    path = tmp_path / "broken.docx"
+    path.write_bytes(b"invalid")
+    with pytest.raises(ValueError):
+        read_cv(path)
+    path = tmp_path / "cv.jpg"
+    path.touch()
+    with pytest.raises(ValueError):
+        read_cv(path)
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+def test_extract(fenced):
+    raw = json.dumps({"name": "Test", "target_roles": ["Recruiter"]})
+    generator = textgen(f"```json\n{raw}\n```" if fenced else raw)
+    result = extract_from_cv("CV {text}", generator)
+    assert result["name"] == "Test"
+    assert result["target_roles"] == ["Recruiter"]
+    assert result["skills"] == [] and result["summary"] == ""
+    generator._call.assert_called_once_with("model", ONBOARD_PROMPT.format(cv_text="CV {text}"),
+                                            max_tokens=2800, effort="low", temperature=0.2)
+
+
+@pytest.mark.parametrize("raw", ["bad answer", "[]", '{"skills": "bad"}'])
+def test_extract_rejects_bad_response(raw):
+    with pytest.raises(ValueError, match="Некорректный ответ"):
+        extract_from_cv("CV", textgen(raw))
+
+
+def test_build_and_onboard(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.onboard.resolve_hh_roles", lambda names: [])
+    cv = tmp_path / "cv.md"
+    cv.write_text("Experience " * 10, encoding="utf-8")
+    real_profile = tmp_path / "profile.local.yaml"
+    real_config = tmp_path / "config.local.yaml"
+    real_profile.write_text("original", encoding="utf-8")
+    real_config.write_text("original", encoding="utf-8")
+    data = {"experience_domains": ["crypto"], "filter_keywords": ["hr"], "role_exclude": ["sales"]}
+    result = onboard(cv, tmp_path, textgen(json.dumps(data)))
+    assert result["profile"] == build_profile_yaml(data)
+    assert result["profile"]["domains"] == ["crypto"]
+    assert result["config"] == build_config_suggestions(data)
+    assert result["config"]["resumes"] == []
+    assert result["config"]["hh"]["search"] == {"professional_role": [], "schedule": "remote"}
+    assert yaml.safe_load(result["proposed_paths"][0].read_text(encoding="utf-8")) == result["profile"]
+    assert real_profile.read_text() == real_config.read_text() == "original"
+
+
+def test_roles_offline(monkeypatch):
+    monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=AssertionError("network")))
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Руководитель проектов"},
+                                           {"id": "2", "name": "Менеджер проектов"}]}]}
+    result = resolve_hh_roles(["Руководитель проектов", "Несуществующая роль"], catalog)
+    assert result[0]["candidates"][0] == {"id": "1", "name": "Руководитель проектов"}
+    assert result[1]["candidates"] == []
+
+
+def test_network_error(monkeypatch):
+    monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=OSError("offline")))
+    assert resolve_hh_roles(["role"]) == []

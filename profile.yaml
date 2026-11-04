@@ -26,6 +26,46 @@ target_roles:
   - "Talent Acquisition Lead / Manager"
   - "Head of Talent Acquisition"
 
+# Целевая СФЕРА / грейд / домены для движка матчинга (profile-driven гейт и скоринг).
+target_sphere: >-
+  HR / рекрутинг / подбор / talent acquisition (рекрутер, IT-рекрутер, HR-менеджер, HRBP, HR Generalist,
+  HR-директор, Head of HR, Head of Recruitment, Recruitment Lead, Talent Acquisition, Talent Sourcer,
+  People Partner; любой грейд от junior до C-level), автоматизация рекрутмента/сорсинга
+  (Recruitment/Sourcing/HR Automation Specialist/Engineer, Talent Acquisition/Recruiting Operations)
+  и управление HR-tech проектами
+relevant_examples:
+  - "Recruitment Automation Specialist"
+  - "HR Tech Project Manager"
+  - "Sourcing Automation Engineer"
+reject_examples:
+  - "HRIS-аналитик/менеджер"
+  - "специалист по HR-системам"
+  - "администратор/специалист ATS"
+  - "People Ops"
+  - "Talent Systems / Recruitment Systems специалист"
+  - "автоматизация внутренних HR-процессов"
+  - "разработчик / data / devops / qa"
+  - "продукт-менеджер вне рекрутмента"
+  - "продажи / CS в HR-tech вендоре"
+  - "обычный Project Manager без рекрутинг-контекста"
+  - "Media Buyer / медиабайер"
+  - "Marketing Manager"
+  - "Таргетолог"
+  - "Motion Designer"
+  - "Backend-разработчик"
+seniority: >-
+  Кандидат уровня Lead / Head / Executive Search (6 лет), ОТКРЫТ и к мидловым HR/рекрутинг-ролям
+  (Recruiter, HRBP, HR Generalist, Talent Acquisition) от среднего грейда и выше — это нормальный match
+  (обычно 40-75, для Lead/Head в целевом домене — выше). НИЗКИЙ скор (0-20) ТОЛЬКО: стажёрским/джуновским;
+  массовому/линейному подбору (кафе, ритейл, колл-центр, продавцы, курьеры, массовый найм линейного
+  персонала); ролям с очень низкой зарплатой
+target_domains:
+  - "крипта"
+  - "финтех"
+  - "HFT"
+  - "web3"
+  - "IT"
+
 contacts:
   telegram: "@it_is_Eksi"
   email: "viktor.safonov1223@gmail.com"

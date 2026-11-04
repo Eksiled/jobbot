@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import json
+import logging
 import re
 
 from core.config import Profile
@@ -66,7 +67,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 Верни только текст сообщения."""
 
 RELEVANCE_PROMPT = """Ты классифицируешь публикации из Telegram-каналов для
-соискателя, который ищет РАБОТУ в сфере HR и рекрутинга.
+соискателя по профилю: {target_sphere}.
 
 ТЕКСТ ПУБЛИКАЦИИ:
 {vacancy_text}
@@ -82,30 +83,12 @@ RELEVANCE_PROMPT = """Ты классифицируешь публикации �
    Если это приглашение пройти анкету, записаться на обучение или послушать
    подкаст — это НЕ вакансия, ответь REJECT, даже если тема про работу и HR.
 
-2) СФЕРА — должность в HR / рекрутинге / подборе / talent acquisition
-   (рекрутер, IT-рекрутер, HR-менеджер, HRBP, HR Generalist, HR-директор, Head of HR,
-   Head of Recruitment, Recruitment Lead, Talent Acquisition, Talent Sourcer,
-   People Partner; любой грейд от junior до C-level), автоматизация рекрутмента
-   или сорсинга (Recruitment/Sourcing/HR Automation Specialist/Engineer, Talent
-   Acquisition Operations, Recruiting Operations) и управление HR-tech проектами.
-   Примеры RELEVANT: Recruitment Automation Specialist; HR Tech Project Manager;
-   Sourcing Automation Engineer.
-   Граница: релевантна роль по автоматизации рекрутмента/сорсинга или управлению
-   HR-tech проектами. НЕ релевантны поддержка, аналитика и администрирование HR-
-   и ATS-систем, внутренние HR-процессы (People Ops), разработка или продажа продукта.
-   Ответь REJECT: HRIS-аналитик/менеджер, специалист по HR-системам,
-   администратор/специалист ATS, People Ops, автоматизация внутренних HR-процессов,
-   Talent Systems / Recruitment Systems специалист; разработка, data, devops, qa,
-   продукт-менеджер вне рекрутмента, продажи/CS в HR-tech вендоре, обычный Project
-   Manager без рекрутинг-контекста, маркетинг, медиабаинг, таргетинг, дизайн,
-   финансы и другие нерелевантные роли — даже если в тексте есть «HR» или «рекрутер».
-   Примеры REJECT: HRIS Analyst; ATS Administrator; People Ops Manager.
-   (Примеры REJECT: «Media Buyer / медиабайер», «Marketing Manager», «Таргетолог»,
-   «Motion Designer», «Backend-разработчик».)
-   ВАЖНО про роль: оценивай должность, на которую НАНИМАЮТ.
-   Если нанимают Media Buyer, маркетолога и т.п. — это REJECT, ДАЖЕ если подбором
-   занимается HR-агентство или вакансия висит в HR-канале. Смотри, КОГО нанимают,
-   а не кто разместил.
+2) СФЕРА — должность в целевой сфере кандидата: {target_sphere}.
+   Примеры RELEVANT: {relevant_examples}.
+   НЕ релевантно (REJECT): {reject_examples}.
+   Оценивай должность, на которую НАНИМАЮТ (не кто разместил).
+   Даже если в тексте встречаются слова из целевой сферы кандидата — смотри, КОГО реально
+   нанимают (должность найма), а не тему поста или канала.
 
 Если ХОТЯ БЫ ОДНО условие не выполнено — ответь REJECT.
 
@@ -123,13 +106,10 @@ match-скор для приоритизации откликов.
 {vacancy_text}
 
 Учитывай:
-- совпадение роли и направления (рекрутинг/HR/подбор/TA);
-- УРОВЕНЬ/грейд: кандидат уровня Lead / Head / Executive Search. Линейные,
-  стажёрские и массовые позиции (подбор в кафе, ритейл, колл-центр) подходят ХУЖЕ
-  и должны получать низкий скор;
-- домен: целевые — крипта / финтех / HFT (выше), web3 / IT — смежные (чуть выше);
-  iGaming / gambling / affiliate — НЕЙТРАЛЬНО: опыт кандидата в этих сферах не делает
-  их целевыми, НЕ повышай score только за такой домен; далёкие отрасли — ниже;
+- совпадение роли и направления: {target_sphere};
+- УРОВЕНЬ/грейд: {seniority};
+- домен: целевые — {target_domains} (выше); далёкие отрасли — ниже,
+  но не обнуляй, если роль и грейд подходят;
 - соответствие ключевым требованиям вакансии.
 
 Ответь СТРОГО:
@@ -146,17 +126,9 @@ JSON-объект — без пояснений, без markdown, без ```.
 {vacancy_text}
 
 Оцени соответствие (score) и собери краткую сводку. При оценке score учитывай:
-- совпадение роли и направления (рекрутинг/HR/подбор/talent acquisition);
-- УРОВЕНЬ/грейд: кандидат — опытный рекрутер (6 лет, уровень Lead/Executive), но
-  ОТКРЫТ и к мидловым HR/рекрутинг-ролям (Recruiter, HRBP, HR Generalist, Talent
-  Acquisition) от среднего грейда и выше — это нормальный match (score обычно 40-75,
-  для Lead/Head в целевом домене — выше). НИЗКИЙ score (0-20) давай ТОЛЬКО:
-  стажёрским/джуновским позициям; массовому/линейному подбору (кафе, ритейл,
-  колл-центр, продавцы, курьеры, массовый найм линейного персонала); ролям с очень
-  низкой зарплатой;
-- домен: целевые — крипта / финтех / HFT (выше), web3 / IT — смежные (чуть выше);
-  iGaming / gambling / affiliate — НЕЙТРАЛЬНО: опыт кандидата в этих сферах не делает
-  их целевыми, НЕ повышай score только за такой домен; далёкие отрасли — чуть ниже,
+- совпадение роли и направления: {target_sphere};
+- УРОВЕНЬ/грейд: {seniority};
+- домен: целевые — {target_domains} (выше); далёкие отрасли — ниже,
   но не обнуляй, если роль и грейд подходят;
 - соответствие ключевым требованиям вакансии;
 - ЗАРПЛАТУ: если в вакансии указана вилка и она заметно НИЖЕ ожиданий кандидата —
@@ -176,6 +148,32 @@ JSON-объект — без пояснений, без markdown, без ```.
 }}"""
 
 
+_warned_underfilled: set[str] = set()
+
+
+def _matching_fields(profile: Profile) -> dict[str, str]:
+    """Критерии поиска без смешения целевых доменов с опытом кандидата."""
+    # Недозаполненный профиль (задан target_sphere, но пусты примеры/грейд) → гейт/скоринг
+    # опираются на фолбеки «не указаны» и теряют точность. Предупреждаем один раз.
+    if profile.target_sphere and not (profile.relevant_examples and profile.reject_examples
+                                      and profile.seniority):
+        if profile.target_sphere not in _warned_underfilled:
+            _warned_underfilled.add(profile.target_sphere)
+            missing = [n for n, v in (("relevant_examples", profile.relevant_examples),
+                                      ("reject_examples", profile.reject_examples),
+                                      ("seniority", profile.seniority)) if not v]
+            logging.getLogger("jobbot").warning(
+                "[text_gen] профиль недозаполнен (target_sphere задан, пусто: %s) — "
+                "гейт/скоринг будут менее точными", ", ".join(missing))
+    return {
+        "target_sphere": profile.target_sphere or "указана в профиле кандидата",
+        "relevant_examples": "; ".join(profile.relevant_examples) or "не указаны",
+        "reject_examples": "; ".join(profile.reject_examples) or "не указаны",
+        "seniority": profile.seniority or "учитывай профиль кандидата",
+        "target_domains": ", ".join(profile.target_domains) or "не указаны",
+    }
+
+
 def render_profile(profile: Profile) -> str:
     """Профиль -> читаемый текстовый блок для промпта."""
     p = profile
@@ -193,7 +191,7 @@ def render_profile(profile: Profile) -> str:
     if p.summary:
         lines.append(f"О себе: {p.summary}")
     if p.domains:
-        lines.append("Домены: " + ", ".join(p.domains))
+        lines.append("Домены (опыт): " + ", ".join(p.domains))
     if p.skills:
         lines.append("Навыки/инструменты: " + ", ".join(p.skills))
     if p.metrics:
@@ -422,9 +420,9 @@ class TextGen:
             return self.fallback.outreach(vacancy_text, profile)
 
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
-        """(релевантна?, причина). Категориальный фильтр HR/рекрутинг — профиль
-        намеренно НЕ передаём (иначе модель режет по сениорности). Кэшируется."""
-        prompt = RELEVANCE_PROMPT.format(vacancy_text=vacancy_text)
+        """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""
+        prompt = RELEVANCE_PROMPT.format(vacancy_text=vacancy_text,
+                                         **_matching_fields(profile))
         key = None
         if self.db is not None:
             from core.db import cache_key
@@ -448,7 +446,8 @@ class TextGen:
         """0-100: насколько вакансия подходит кандидату (роль+уровень+домен).
         Использует ПОЛНЫЙ профиль (в отличие от relevance) — для приоритизации."""
         prompt = MATCH_PROMPT.format(profile=render_profile(profile),
-                                     vacancy_text=vacancy_text)
+                                     vacancy_text=vacancy_text,
+                                     **_matching_fields(profile))
         try:
             raw = self._call(self.relevance_model, prompt, max_tokens=300,
                              effort="low", temperature=0.2)
@@ -464,7 +463,8 @@ class TextGen:
         score/reason/summary/format/domain/company/salary/salary_fit.
         Один LLM-вызов вместо отдельного match + описание."""
         prompt = ANALYZE_PROMPT.format(profile=render_profile(profile),
-                                       vacancy_text=vacancy_text)
+                                       vacancy_text=vacancy_text,
+                                       **_matching_fields(profile))
         try:
             raw = self._call(self.relevance_model, prompt, max_tokens=700,
                              effort="low", temperature=0.2)

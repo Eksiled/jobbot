@@ -232,6 +232,11 @@ class Profile(BaseModel):
     location: str = ""
     salary_expectation: str = ""     # учитывается в match-скоринге HH
     target_roles: list[str] = Field(default_factory=list)
+    target_sphere: str = ""
+    relevant_examples: list[str] = Field(default_factory=list)
+    reject_examples: list[str] = Field(default_factory=list)
+    seniority: str = ""
+    target_domains: list[str] = Field(default_factory=list)
     contacts: dict[str, Any] = Field(default_factory=dict)
     domains: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)

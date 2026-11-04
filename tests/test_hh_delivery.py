@@ -1,5 +1,6 @@
-﻿from core.hh_delivery import extract_hh_ids, delivery_decision
-from core.db import DB
+﻿from core.db import DB
+from core.hh_delivery import delivery_decision, extract_hh_ids
+
 
 def test_hh_link_and_decision(tmp_path):
     db = DB(tmp_path / 'db.sqlite')

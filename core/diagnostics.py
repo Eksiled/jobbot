@@ -16,16 +16,20 @@ import asyncio
 
 from aiogram import F
 from aiogram.filters import Command
-from aiogram.types import (CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from core.config import append_extra_channel
 from core.context import AppContext
 from core.flood import in_flood_backoff
 from core.timeutils import local_day_start_utc
-from part_tg_monitor.discovery import (DISCOVERY_LOCK, add_auto_tier,
-                                       auto_tier_candidates, harvest_similar_from,
-                                       review_candidates, screen_candidates)
+from part_tg_monitor.discovery import (
+    DISCOVERY_LOCK,
+    add_auto_tier,
+    auto_tier_candidates,
+    harvest_similar_from,
+    review_candidates,
+    screen_candidates,
+)
 
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"

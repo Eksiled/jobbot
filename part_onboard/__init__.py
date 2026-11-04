@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 import yaml
 from aiogram import F
@@ -23,7 +23,7 @@ _LOG = logging.getLogger(__name__)
 
 def apply_onboard(result: dict, out_dir) -> list[Path]:
     paths = [Path(out_dir) / "profile.local.yaml", Path(out_dir) / "config.local.yaml"]
-    for path, content in zip(paths, (result["profile"], result["config"])):
+    for path, content in zip(paths, (result["profile"], result["config"]), strict=False):
         with path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
     return paths

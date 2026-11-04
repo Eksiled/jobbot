@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from telethon.tl.types import User, Channel
+from telethon.tl.types import Channel, User
 
 from core.notify import Decision
 from part_tg_outreach import outreach_task

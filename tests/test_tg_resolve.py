@@ -78,6 +78,7 @@ def test_plan_startup_resolves_caps():
 
 def test_saved_messages_digest_needs_no_resolve_or_dialog_entry():
     from telethon.tl.types import InputPeerSelf
+
     from part_tg_monitor import _local_digest_target
     assert isinstance(_local_digest_target("me", {}), InputPeerSelf)
     assert isinstance(_local_digest_target(" SELF ", {}), InputPeerSelf)

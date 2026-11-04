@@ -6,9 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
+import part_tg_monitor as monitor
 from core.config import TgMonitorCfg
 from core.db import DB, SCHEMA
-import part_tg_monitor as monitor
 
 
 @pytest.mark.parametrize("score,threshold,delivered", [(85, 0, True), (50, 0, True),

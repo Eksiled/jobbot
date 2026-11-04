@@ -11,13 +11,14 @@ import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from core.anomaly_job import check_anomalies
 from core.config import load_app
 from core.context import AppContext
 from core.db import DB
 from core.diagnostics import setup as diagnostics_setup
 from core.logging_setup import setup_logging
-from core.metrics import setup as metrics_setup, snapshot_today
-from core.anomaly_job import check_anomalies
+from core.metrics import setup as metrics_setup
+from core.metrics import snapshot_today
 from core.notify import Notifier
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
@@ -102,7 +103,8 @@ async def main() -> None:
 
     asyncio.get_running_loop().set_exception_handler(_async_exc_handler)
 
-    from core.balance import setup as balance_setup, check_balance
+    from core.balance import check_balance
+    from core.balance import setup as balance_setup
     balance_setup(ctx)
     asyncio.create_task(check_balance(ctx))
 

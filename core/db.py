@@ -14,14 +14,15 @@
 from __future__ import annotations
 
 import hashlib
-from difflib import SequenceMatcher
 import re
 import sqlite3
-from datetime import datetime, timezone, timedelta
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 from functools import wraps
-from threading import RLock
 from pathlib import Path
-from typing import Any, Iterable
+from threading import RLock
+from typing import Any
 
 SCHEMA: list[str] = [
     """
@@ -168,7 +169,7 @@ _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
 
 
 def utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def cache_key(*parts: str) -> str:
@@ -468,7 +469,7 @@ class DB:
 
     @_db_locked
     def hh_canonical_seen(self, key: str, within_days: int) -> bool:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(days=within_days)).isoformat()
         return self.conn.execute(
             "SELECT 1 FROM hh_canonical_delivered WHERE key=? AND delivered_at >= ?",
             (key, cutoff),

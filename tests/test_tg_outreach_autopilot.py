@@ -2,10 +2,10 @@ import asyncio
 from unittest.mock import AsyncMock
 
 from telethon.tl.types import User
+from test_tg_outreach import context
 
 from core.db import DB
 from part_tg_outreach import autopilot_tick
-from test_tg_outreach import context
 
 
 def test_candidates(tmp_path):

@@ -1,7 +1,7 @@
 """Окно бэкфилла привязано к факту простоя (баг: /resume гонял досмотр за сутки
 при 2-минутной паузе). Проверяем чистый расчёт окна, формат длительности и kv-маркер."""
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +9,7 @@ import pytest
 from core.db import DB
 from part_tg_monitor import _backfill, _backfill_cutoff, _fmt_gap, _fmt_published
 
-_NOW = datetime(2026, 10, 25, 18, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 25, 18, 0, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("last_seen, expected", [
@@ -28,7 +28,7 @@ def test_fmt_gap():
 
 
 def test_fmt_published_local_tz_bold():
-    dt = datetime(2026, 10, 25, 14, 30, tzinfo=timezone.utc)
+    dt = datetime(2026, 10, 25, 14, 30, tzinfo=UTC)
     # Asia/Yerevan = UTC+4 -> 18:30, жирная HTML-строка для карточки
     assert _fmt_published(dt, "Asia/Yerevan") == "📅 <b>Опубликовано: 25.10.2026, 18:30</b>"
     assert _fmt_published(None, "Asia/Yerevan") == ""

@@ -9,12 +9,10 @@
 """
 from __future__ import annotations
 
-import asyncio
-
 from core.context import AppContext
+from part_hh.block import paused, report_block
 from part_hh.browser import hh_page
 from part_hh.parser import is_blocked
-from part_hh.block import paused, report_block
 from part_hh.runner import _HH_LOCK
 
 NEG_URL = "https://hh.ru/applicant/negotiations"

@@ -3,8 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from core.db import DB
+
 import part_tg_monitor as monitor
+from core.db import DB
 
 
 @pytest.mark.parametrize("second_id", [1, 2])

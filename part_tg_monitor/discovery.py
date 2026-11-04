@@ -13,12 +13,12 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from telethon.tl.types import Channel, MessageEntityTextUrl
 
-from core.context import AppContext
 from core.background import background_sleep, mark_progress
+from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
@@ -225,6 +225,7 @@ def _similar_flood(ctx, seconds):
 async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dict:
     """Collect a bounded, rotating batch, with durable interval and FloodWait."""
     import random
+
     from telethon.tl.functions.channels import GetChannelRecommendationsRequest
 
     if ctx.tg_client is None or not _similar_begin(ctx):
@@ -263,6 +264,7 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
 async def harvest_similar_from(ctx: AppContext, channel: str) -> int | None:
     """Collect recommendations for a newly added channel, respecting FloodWait."""
     import random
+
     from telethon.tl.functions.channels import GetChannelRecommendationsRequest
 
     if ctx.tg_client is None or in_flood_backoff(ctx):
@@ -397,7 +399,7 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
     dcfg = ctx.app.cfg.discovery
     if not dcfg.prune_enabled or ctx.tg_remove_channel is None:
         return {"pruned": 0}
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=dcfg.prune_days)).isoformat()
+    cutoff = (datetime.now(UTC) - timedelta(days=dcfg.prune_days)).isoformat()
     to_prune: list[str] = []
     for ch in list(ctx.app.cfg.tg_monitor.channels):
         src = "@" + ch.lstrip("@")

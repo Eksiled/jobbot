@@ -1,8 +1,8 @@
 """Тесты мёржа оверрайдов конфига и форматирования метрик."""
 import types
 
-from core.config import _deep_merge
 from core import metrics
+from core.config import _deep_merge
 
 
 def test_deep_merge_nested():

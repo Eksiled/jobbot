@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC
 from types import SimpleNamespace as NS
 
 import part_tg_monitor as monitor
@@ -31,15 +32,16 @@ def test_forward_source_is_not_confused_with_sender():
 
 
 def test_real_telethon_forward_channel_metadata():
-    from datetime import datetime, timezone
+    from datetime import datetime
+
+    from telethon import utils
     from telethon.tl.custom.forward import Forward
     from telethon.tl.types import Channel, MessageFwdHeader, PeerChannel
-    from telethon import utils
 
     peer = PeerChannel(123)
-    channel = Channel(id=123, title="Original", photo=None, date=datetime.now(timezone.utc),
+    channel = Channel(id=123, title="Original", photo=None, date=datetime.now(UTC),
                       username="original_channel")
-    header = MessageFwdHeader(date=datetime.now(timezone.utc), from_id=peer, channel_post=42)
+    header = MessageFwdHeader(date=datetime.now(UTC), from_id=peer, channel_post=42)
     client = NS(_mb_entity_cache=NS())
     forward = Forward(client, header, {utils.get_peer_id(peer): channel})
     msg = NS(sender=NS(username="reposter"), sender_id=456, forward=forward)

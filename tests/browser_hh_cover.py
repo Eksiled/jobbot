@@ -11,7 +11,6 @@ from playwright.async_api import async_playwright
 
 from part_hh import apply as hh
 
-
 VACANCY = "https://hh.ru/vacancy/123"
 CHAT = "https://chatik.hh.ru/chat/456?dest=iframe"
 LETTER = "Approved test cover letter"

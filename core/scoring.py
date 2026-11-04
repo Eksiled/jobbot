@@ -1,8 +1,9 @@
 """Выбор лучшего результата оценки вакансии по нескольким профилям."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, TypeVar, TypedDict
+from typing import TypedDict, TypeVar
 
 ProfileT = TypeVar("ProfileT")
 

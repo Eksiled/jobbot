@@ -2,13 +2,19 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from docx import Document
 import pytest
 import yaml
+from docx import Document
 
 from core.cv_read import read_cv
-from core.onboard import (ONBOARD_PROMPT, build_config_suggestions, build_profile_yaml,
-                          extract_from_cv, onboard, resolve_hh_roles)
+from core.onboard import (
+    ONBOARD_PROMPT,
+    build_config_suggestions,
+    build_profile_yaml,
+    extract_from_cv,
+    onboard,
+    resolve_hh_roles,
+)
 
 
 def textgen(response):

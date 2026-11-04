@@ -200,6 +200,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_hhtest":                 # из /help — запустить HH-тест
             import asyncio
+
             from part_hh.runner import run_hh_cycle
             await cb.message.answer("HH: тестовый прогон (dry-run)…")
             asyncio.create_task(run_hh_cycle(ctx, dry_run=True, max_apply=1, preview=True))
@@ -230,6 +231,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_similar":
             import asyncio
+
             from core.diagnostics import _run_similar
             await cb.message.answer("🧲 Собираю «похожие каналы» Telegram из текущих…")
             asyncio.create_task(_run_similar(ctx))
@@ -237,6 +239,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_review":
             import asyncio
+
             from core.diagnostics import _run_review
             asyncio.create_task(_run_review(ctx))
             await cb.answer("Открываю ревью")
@@ -265,6 +268,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_nanny":
             import asyncio
+
             from part_hh.nanny import run_nanny
             await cb.message.answer("🧷 HH-няня: читаю страницу откликов HH…")
             asyncio.create_task(run_nanny(ctx, announce=True))
@@ -282,6 +286,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_hhreal":
             import asyncio
+
             from part_hh.runner import run_hh_cycle
             await cb.message.answer("🟥 HH: реальный прогон — отклики по подтверждению.")
             asyncio.create_task(run_hh_cycle(ctx, dry_run=False))
@@ -294,6 +299,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_channels":
             import asyncio
+
             from core.diagnostics import _run_new_channels
             await cb.message.answer("🔎 Просвечиваю новых кандидатов-каналов…")
             asyncio.create_task(_run_new_channels(ctx))

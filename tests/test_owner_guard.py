@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from core.notify import _OwnerOnlyMiddleware, _event_user_id
+from core.notify import _event_user_id, _OwnerOnlyMiddleware
 
 OWNER = 42
 

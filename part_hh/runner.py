@@ -9,8 +9,8 @@ import asyncio
 import json
 import random
 import re
-from datetime import datetime, timezone
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from core.config import PROJECT_ROOT
@@ -21,8 +21,8 @@ from core.scoring import score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
-from part_hh.browser import hh_page
 from part_hh.block import paused, report_block
+from part_hh.browser import hh_page
 from part_tg_monitor.filtering import keyword_match
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
@@ -102,7 +102,7 @@ async def _guarded_page(ctx):
         async with hh_page() as page:
             yield page
 
-from core.hh_delivery import delivery_lock as _HH_CARD_LOCK
+from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (поздний импорт против циклической зависимости)
 
 
 def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
@@ -224,7 +224,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     ctx.hh_stop_requested = False
     applied = scanned = shown = 0
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
-    now = datetime.now(timezone.utc)   # один момент для расчёта свежести батча
+    now = datetime.now(UTC)   # один момент для расчёта свежести батча
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
     batch_keys: set = set()         # канон-ключи уже накопленных карточек (дедуп регион-дублей в батче)
     delivery_started = False
@@ -343,14 +343,14 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 
                     def analyze_profile(vacancy_text, profile):
                         analysis = ctx.textgen.analyze_vacancy(vacancy_text, profile)
-                        analyses.append(analysis)
+                        analyses.append(analysis)  # noqa: B023 (замыкание зовётся синхронно в этой же итерации)
                         # устойчиво к неполному dict (напр. мок без reason) — не падаем
                         return analysis.get("score", 0), analysis.get("reason", "")
 
                     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
                     # analyses собран в порядке profiles (score_profiles зовёт score_fn по порядку
                     # profiles.items()); явно сопоставляем ключ->анализ и берём лучший профиль.
-                    info = dict(zip(profiles, analyses))[result.best_key]
+                    info = dict(zip(profiles, analyses, strict=False))[result.best_key]
                     if not ctx.db.hh_update_pre_send(
                         v["id"], match_scores=json.dumps(result.scores, ensure_ascii=False),
                         match_score=result.best_score, match_reason=result.best_reason,
@@ -417,7 +417,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 
                 res = await apply_to_vacancy(
                     page, v["url"], decision.text, SCREENSHOTS, dry_run=dry_run,
-                    on_status=lambda status: ctx.db.hh_set_apply_status(v["id"], status))
+                    on_status=lambda status: ctx.db.hh_set_apply_status(v["id"], status))  # noqa: B023 (колбэк зовётся синхронно в этой итерации)
                 st = res["status"]
                 ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
                              v["id"], st, res.get("detail", ""))

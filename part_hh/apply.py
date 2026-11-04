@@ -12,9 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 from datetime import datetime
 from pathlib import Path
-import re
 from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import Error as BrowserError

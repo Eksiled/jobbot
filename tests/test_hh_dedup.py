@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from core.db import DB
 from core.hh_dedup import hh_canonical_key
@@ -20,7 +20,7 @@ def test_canonical_delivery_window_and_replace(tmp_path):
         key = "company|title"
         db.mark_hh_canonical_delivered(key)
         assert db.hh_canonical_seen(key, 14)
-        old = (datetime.now(timezone.utc) - timedelta(days=15)).isoformat()
+        old = (datetime.now(UTC) - timedelta(days=15)).isoformat()
         db.conn.execute("UPDATE hh_canonical_delivered SET delivered_at=? WHERE key=?", (old, key))
         db.conn.commit()
         assert not db.hh_canonical_seen(key, 14)

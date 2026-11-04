@@ -74,7 +74,7 @@ def test_hh_page_tears_down_on_exception(monkeypatch):
 
     try:
         asyncio.run(run())
-        assert False, "исключение должно пробрасываться наружу"
+        raise AssertionError("исключение должно пробрасываться наружу")
     except RuntimeError:
         pass
     assert bctx.closed and pw.stopped   # teardown случился несмотря на исключение

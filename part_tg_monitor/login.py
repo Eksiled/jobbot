@@ -66,7 +66,7 @@ async def main() -> None:
         try:
             await qr_login.wait(timeout=40)
             authorized = True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await qr_login.recreate()  # токен QR истёк — показываем новый
         except SessionPasswordNeededError:
             # QR уже принят, нужен только облачный пароль 2FA. Повторяем, пока не верный.

@@ -1,6 +1,6 @@
 """Извлечение текста резюме из локальных файлов."""
-from pathlib import Path
 import re
+from pathlib import Path
 
 from docx import Document
 from docx.table import Table

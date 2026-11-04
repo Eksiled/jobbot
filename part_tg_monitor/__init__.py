@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import UTC
 
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon import TelegramClient, events
 from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl, PeerUser, User
 
@@ -21,6 +23,8 @@ from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.hh_delivery import delivery_decision, extract_hh_ids
+from core.hh_delivery import delivery_lock as _delivery_lock
 from core.scoring import score_profiles
 from part_tg_monitor.filtering import (
     classify_apply,
@@ -29,11 +33,9 @@ from part_tg_monitor.filtering import (
     keyword_match,
     work_format,
 )
+from part_tg_outreach.routing import button_route, target_username
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
-from core.hh_delivery import delivery_lock as _delivery_lock, extract_hh_ids, delivery_decision
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from part_tg_outreach.routing import button_route, target_username
 
 # Паузы (сек) между попытками connect на старте. Переживаем кратковременную
 # неготовность сети после ребута ПК (DNS/сетевой стек поднимаются не мгновенно):
@@ -535,9 +537,10 @@ def _fmt_gap(seconds: float) -> str:
 
 async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
                     entities: list) -> None:
+    from datetime import datetime
+
     from core.background import mark_progress
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cutoff = _backfill_cutoff(now, _get_last_seen(ctx), _BACKFILL_HOURS)
     gap_s = (now - cutoff).total_seconds()
     scanned = relevant = 0

@@ -1,7 +1,9 @@
 ﻿from types import SimpleNamespace
 from unittest.mock import Mock
+
 from core.db import DB
 from part_tg_monitor.discovery import _similar_begin, _similar_flood
+
 
 def test_similar_interval_and_persisted_flood(tmp_path, monkeypatch):
     db = DB(tmp_path / 'db.sqlite')
@@ -20,6 +22,7 @@ def test_similar_interval_and_persisted_flood(tmp_path, monkeypatch):
 def test_harvest_cap_interval_and_flood(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
+
     from part_tg_monitor.discovery import harvest_similar
     class Client:
         def __init__(self):
@@ -50,6 +53,7 @@ def test_harvest_cap_interval_and_flood(tmp_path, monkeypatch):
 def test_triggered_similar_ignores_bulk_interval_and_persists_flood(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
+
     from part_tg_monitor.discovery import harvest_similar_from
 
     class Client:
@@ -93,6 +97,7 @@ def test_triggered_similar_ignores_bulk_interval_and_persists_flood(tmp_path, mo
 def test_bulk_similar_paused_does_not_consume_interval(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
+
     from part_tg_monitor.discovery import harvest_similar
 
     class Client:

@@ -1,6 +1,6 @@
 """Тесты парсеров ответов LLM и нормализации хэша (чистая логика, без сети)."""
-from core.text_gen import TextGen
 from core.db import content_hash
+from core.text_gen import TextGen
 
 
 def test_parse_score_basic():

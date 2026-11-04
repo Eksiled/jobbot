@@ -24,8 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from part_hh.browser import hh_page, is_logged_in
 from part_hh.apply import SEL_RESPOND
+from part_hh.browser import hh_page, is_logged_in
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "data" / "popup_inspect"
 

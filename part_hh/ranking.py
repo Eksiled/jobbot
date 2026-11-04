@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 # Русские месяцы в родительном падеже («26 октября 2026»).
 _RU_MONTHS = {
@@ -30,8 +30,8 @@ def _iso(s) -> datetime | None:
     except (ValueError, TypeError):
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _ru_text_date(text: str | None) -> datetime | None:
@@ -46,7 +46,7 @@ def _ru_text_date(text: str | None) -> datetime | None:
     if not month:
         return None
     try:
-        return datetime(int(year), month, int(day), tzinfo=timezone.utc)
+        return datetime(int(year), month, int(day), tzinfo=UTC)
     except ValueError:
         return None
 

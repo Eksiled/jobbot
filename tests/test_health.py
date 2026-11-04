@@ -1,14 +1,14 @@
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from core.background import mark_progress
 from core.config import Config
 from core.db import DB
 from core.health import health_text, parse_restrictions, read_recent_logs, track_scheduler
-from core.background import mark_progress
 from core.timeutils import local_day_bounds_utc
 
 
@@ -114,8 +114,8 @@ def test_scheduler_events_and_real_progress_are_tracked():
 
 
 def test_health_command_is_registered_and_calls_report(monkeypatch):
-    from core.diagnostics import setup
     import core.health as health
+    from core.diagnostics import setup
     report = AsyncMock(return_value="local health report")
     monkeypatch.setattr(health, "health_report", report)
     ctx = SimpleNamespace(notifier=SimpleNamespace(dp=MagicMock(), owner_id=1, send=AsyncMock()),

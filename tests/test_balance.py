@@ -2,8 +2,10 @@
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from core.balance import parse_balance, check_balance, fetch_balance
+
+from core.balance import check_balance, fetch_balance, parse_balance
 from core.db import DB
+
 
 def test_parse_balance():
     assert parse_balance({'balance_infos': [{'currency': 'USD', 'total_balance': '1.25'}]}) == {'USD': Decimal('1.25')}

@@ -1,14 +1,15 @@
 """HH-отклик: детект анкеты работодателя (чистая функция, без браузера)."""
 import asyncio
 import json
-from unittest.mock import AsyncMock, MagicMock
-import pytest
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+import part_hh.apply as hh_apply
 from part_hh.apply import _CHAT_ACTION, application_confirmed, has_questionnaire
 from part_hh.ranking import parse_hh_date
-import part_hh.apply as hh_apply
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

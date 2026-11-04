@@ -1,7 +1,7 @@
 """Единые функции времени/таймзоны (core/timeutils.py)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from core.timeutils import (
@@ -17,7 +17,7 @@ def _cfg(tz: str = "Europe/Moscow"):
 
 
 def test_tz_of_fallback_utc_on_bad_name():
-    assert tz_of(_cfg("Not/AZone")) == timezone.utc
+    assert tz_of(_cfg("Not/AZone")) == UTC
 
 
 def test_bounds_ordered_and_valid_iso():

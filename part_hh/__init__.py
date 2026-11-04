@@ -20,13 +20,13 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from core.config import set_override
 from core.background import background_sleep, mark_progress
+from core.config import set_override
 from core.context import AppContext
 from core.timeutils import local_hour
+from part_hh.block import paused
 from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import _HH_CARD_LOCK, apply_single, run_hh_cycle
-from part_hh.block import paused
 
 
 async def setup(ctx: AppContext) -> None:

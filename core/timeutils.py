@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 
 def tz_of(cfg) -> tzinfo:
@@ -18,7 +18,7 @@ def tz_of(cfg) -> tzinfo:
         from zoneinfo import ZoneInfo
         return ZoneInfo(cfg.general.timezone)
     except Exception:
-        return timezone.utc
+        return UTC
 
 
 def local_day_bounds_utc(cfg, day_offset: int = 0) -> tuple[str, str, str]:
@@ -30,8 +30,8 @@ def local_day_bounds_utc(cfg, day_offset: int = 0) -> tuple[str, str, str]:
     start_local = (datetime.now(tz) + timedelta(days=day_offset)).replace(
         hour=0, minute=0, second=0, microsecond=0)
     end_local = start_local + timedelta(days=1)
-    return (start_local.astimezone(timezone.utc).isoformat(),
-            end_local.astimezone(timezone.utc).isoformat(),
+    return (start_local.astimezone(UTC).isoformat(),
+            end_local.astimezone(UTC).isoformat(),
             start_local.strftime("%Y-%m-%d"))
 
 

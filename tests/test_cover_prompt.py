@@ -1,5 +1,6 @@
 ﻿from core.text_gen import COVER_PROMPT, cover_style_warning
 
+
 def test_cover_prompt_constraints():
     assert 'не X, а Y' in COVER_PROMPT
     assert 'ровно на 3 коротких абзаца' in COVER_PROMPT

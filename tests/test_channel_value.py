@@ -1,7 +1,9 @@
 """Discovery v2: ценность-за-хит канала + тиринг (чистые функции)."""
 from core.config import DiscoveryCfg
 from part_tg_monitor.channel_value import (
-    classify_tier, count_domain_posts, value_score,
+    classify_tier,
+    count_domain_posts,
+    value_score,
 )
 
 CFG = DiscoveryCfg()

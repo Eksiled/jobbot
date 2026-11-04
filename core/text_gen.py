@@ -9,11 +9,10 @@
 """
 from __future__ import annotations
 
-from typing import Any
-
 import json
 import logging
 import re
+from typing import Any
 
 from core.config import Profile
 
@@ -241,7 +240,7 @@ def render_profile_short(profile: Profile) -> str:
 class TextGen:
     def __init__(self, provider: str, generation_model: str, relevance_model: str,
                  api_key: str = "", ollama_host: str = "http://localhost:11434",
-                 db: Any | None = None, fallback: "TextGen | None" = None):
+                 db: Any | None = None, fallback: TextGen | None = None):
         self.provider = provider
         self.generation_model = generation_model
         self.relevance_model = relevance_model
@@ -485,7 +484,7 @@ class TextGen:
             except Exception:
                 data = {}
 
-        score = data.get("score", None)
+        score = data.get("score")
         try:
             score = min(100, max(0, int(score)))
         except Exception:
@@ -536,7 +535,7 @@ class TextGen:
         return is_relevant, reason
 
 
-def build_textgen(models_cfg, settings, db=None, log=None) -> "TextGen | None":
+def build_textgen(models_cfg, settings, db=None, log=None) -> TextGen | None:
     """Собрать TextGen по config.models + секретам (.env). Возвращает None, если провайдер
     без ключа/недоступен — тогда работает только keyword-фильтр.
 

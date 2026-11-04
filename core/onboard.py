@@ -2,8 +2,8 @@
 import argparse
 import json
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 from urllib.request import urlopen
 
 import yaml
@@ -11,7 +11,6 @@ import yaml
 from core.config import PROJECT_ROOT, load_app
 from core.cv_read import read_cv
 from core.text_gen import build_textgen
-
 
 ONBOARD_PROMPT = '''Ты помогаешь кандидату настроить ассистента поиска работы по его РЕЗЮМЕ.
 Из текста CV извлеки структуру и верни СТРОГО один JSON-объект — без markdown, без пояснений.
@@ -139,7 +138,7 @@ def onboard(cv_path, out_dir=PROJECT_ROOT, textgen=None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = [out_dir / "profile.local.proposed.yaml", out_dir / "config.local.proposed.yaml"]
-    for path, content in zip(paths, (profile, config)):
+    for path, content in zip(paths, (profile, config), strict=False):
         with path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
     return {"profile": profile, "config": config,

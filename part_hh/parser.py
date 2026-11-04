@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC
 from urllib.parse import urlencode
 
 _RE_VAC_ID = re.compile(r"/vacancy/(\d+)")
@@ -125,7 +126,6 @@ async def parse_published_at(page) -> str | None:
     """Дата публикации с УЖЕ открытой страницы вакансии → ISO-строка (UTC) или None.
     Источники по надёжности: JSON-LD datePosted → <time datetime> → видимый текст
     «Вакансия опубликована …». Разбор строк — чистый parse_hh_date (тестируемо)."""
-    from datetime import datetime, timezone
     from part_hh.ranking import parse_hh_date
     try:
         data = await page.evaluate(
@@ -146,4 +146,4 @@ async def parse_published_at(page) -> str | None:
     dt = parse_hh_date(data.get("ld"), data.get("time"), data.get("text"))
     if dt is None:
         return None
-    return dt.astimezone(timezone.utc).isoformat()
+    return dt.astimezone(UTC).isoformat()

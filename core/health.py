@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core.background import mark_progress
@@ -27,7 +27,7 @@ def parse_restrictions(text: str) -> list[dict]:
         match = _STAMP.match(line)
         if match:
             try:
-                stamp = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").astimezone(timezone.utc)
+                stamp = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").astimezone(UTC)
             except ValueError:
                 stamp = None
                 continue
@@ -62,8 +62,13 @@ def read_recent_logs(root: Path) -> str:
 
 
 def track_scheduler(ctx) -> None:
-    from apscheduler.events import (EVENT_JOB_SUBMITTED, EVENT_JOB_EXECUTED,
-                                    EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES)
+    from apscheduler.events import (
+        EVENT_JOB_ERROR,
+        EVENT_JOB_EXECUTED,
+        EVENT_JOB_MAX_INSTANCES,
+        EVENT_JOB_MISSED,
+        EVENT_JOB_SUBMITTED,
+    )
 
     def event_received(event):
         phase = {EVENT_JOB_SUBMITTED: "выполняется", EVENT_JOB_EXECUTED: "завершено",
@@ -83,7 +88,7 @@ def _age(now: float, stamp: float | None) -> str:
 
 def health_text(ctx, log_text: str, *, now: datetime | None = None,
                 monotonic: float | None = None, log_error: bool = False) -> str:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     mono = time.monotonic() if monotonic is None else monotonic
     cfg = ctx.app.cfg
     tz = tz_of(cfg)

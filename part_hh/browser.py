@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 

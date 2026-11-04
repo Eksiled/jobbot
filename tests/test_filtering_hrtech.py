@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from part_tg_monitor.filtering import keyword_match, _kw_hit
+from part_tg_monitor.filtering import _kw_hit, keyword_match
 
 
 @pytest.fixture

@@ -1,11 +1,11 @@
 """HH: разбор даты публикации + ранжирование свежесть×мэтч + «горящая» (чистые функции)."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from core.config import HhCfg
 from part_hh import ranking
 
 CFG = HhCfg()
-NOW = datetime(2026, 10, 26, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 26, 12, 0, 0, tzinfo=UTC)
 
 
 # ---------- parse_hh_date ----------

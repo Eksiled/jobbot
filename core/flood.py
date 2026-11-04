@@ -11,7 +11,7 @@ ctx.tg_flood_until (monotonic-дедлайн) читают discovery (скрин
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 
 _FLOOD_PAD_SECONDS = 30      # запас поверх запрошенного ожидания
 _FLOOD_DEFAULT_SECONDS = 300  # если Telegram не сообщил длительность — пауза по умолчанию
@@ -40,7 +40,7 @@ def set_flood_backoff(ctx, secs: int | None) -> None:
     ctx.tg_flood_until = max(getattr(ctx, "tg_flood_until", 0), now + duration)
     db = getattr(ctx, "db", None)
     if db is not None and callable(getattr(db, "set_meta", None)):
-        until = datetime.now(timezone.utc) + timedelta(seconds=ctx.tg_flood_until - now)
+        until = datetime.now(UTC) + timedelta(seconds=ctx.tg_flood_until - now)
         try:
             db.set_meta("tg_flood_until_utc", until.isoformat())
         except Exception:
@@ -54,7 +54,7 @@ def restore_flood_backoff(ctx) -> None:
         return
     try:
         deadline = datetime.fromisoformat(value)
-        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        remaining = (deadline - datetime.now(UTC)).total_seconds()
     except (ValueError, TypeError):
         ctx.log.warning("[flood] некорректный сохранённый срок бэкоффа")
         return

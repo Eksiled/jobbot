@@ -1,0 +1,26 @@
+# Конфиг инструментов проекта. Пока только Ruff (линтер; форматтер НЕ включаем —
+# массовый реформат отложен). Тесты — pytest.ini.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = [
+    ".venv",
+    "part_hh/.hh_profile",
+    "data",
+]
+
+[tool.ruff.lint]
+# Набор: pyflakes(F), pycodestyle(E,W), isort(I), bugbear(B), pyupgrade(UP),
+# flake8-simplify(SIM), ошибки pylint(PLE). Шумные стилевые наборы (ANN/D/...) не берём.
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "PLE"]
+ignore = [
+    "E501",    # длина строк: массовый реформат отложен (включим с `ruff format` отдельно)
+    "SIM105",  # contextlib.suppress всё равно молчит; у нас дисциплина — логировать WARN, не глушить
+    "SIM102",  # вложенные if местами читаемее явным образом
+    "SIM117",  # вложенные with — косметика
+    "E741",    # имена l/O/I — точечно, не массово переименовываем
+    "E702",    # `;` в одну строку — косметика
+    "UP047",   # PEP695-generics — модернизация синтаксиса, не сейчас
+    "SIM118",  # `key in row.keys()`: для sqlite3.Row это ВЕРНО (in row проверяет значения, не ключи)
+]

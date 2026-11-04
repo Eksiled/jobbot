@@ -1,6 +1,6 @@
 import asyncio
-import sqlite3
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock

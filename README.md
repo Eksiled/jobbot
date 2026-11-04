@@ -24,8 +24,10 @@ py -m venv .venv
 # 2. Зависимости
 pip install -r requirements.lock
 
-# 3. Браузеры для Playwright (нужны для Части 2 и 4)
-python -m playwright install chromium
+# 3. Браузер для Части 2 (HH): бот использует СИСТЕМНЫЙ Google Chrome (channel=chrome),
+#    НЕ bundled-Chromium. Установите Google Chrome, либо скачайте его через Playwright:
+python -m playwright install chrome
+#    (Chromium нужен только для CI.)
 
 # 4. Секреты
 copy .env.example .env               # PowerShell: Copy-Item .env.example .env
@@ -46,7 +48,7 @@ python -m core.db          # создаст data/db.sqlite и покажет т�
 ## Логин источников (один раз)
 
 ```bash
-python -m part_tg_monitor.login   # Telethon: введёшь код из Telegram
+python -m part_tg_monitor.login   # Telethon: вход по QR (data/qr_login.png → Telegram: Настройки → Устройства → Подключить устройство)
 python -m part_hh.login           # HH: залогинься в открывшемся браузере (.hh_profile)
 ```
 

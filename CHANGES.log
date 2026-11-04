@@ -500,3 +500,17 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - profile.yaml/profile.project.yaml НЕ трогали (iGaming там = реальный опыт кандидата). Эффект: iGaming-вакансии
   больше не получают домен-буст (напр. HR PM в iGaming-компании 72% → будет чуть ниже); HFT теперь учитывается.
 - **367 passed** (прогнан Claude вне песочницы). Правится ядро скоринга → рекомендовано `/code-review medium`.
+
+## 2026-11-04 (мультиюзер фаза 1 + онбординг-фиксы по замечаниям партнёрского Claude)
+- Фаза 1 (коммит a9d1ba0): per-user `profile.local.yaml`/`config.local.yaml` (load_app мёржит/подменяет;
+  profile.local АВТОРИТЕТЕН над resumes), `.env.example` +DEEPSEEK_API_KEY, `docs/SETUP.md`, .gitignore. 370 тестов.
+- Онбординг-фиксы (замечания партнёра, он — технический PM, разворачивает бота у себя):
+  - `scripts/backup_db.ps1`: хардкод пути `C:\Users\1\Desktop\jobbot` → `Split-Path -Parent $PSScriptRoot` (портабельно).
+  - `README.md`: Playwright Chromium → системный Google Chrome (`channel=chrome`; `playwright install chrome`;
+    Chromium только для CI); TG-логин «введёшь код» → вход по QR.
+  - `docs/SETUP.md`: то же про Chrome; добавлена заметка про автозапуск (задача Планировщика «Jobbot» + bat).
+  - `CLAUDE.md`: 88 → 370 тестов; `part_tg_outreach` больше не «заглушка» (Часть 3 первый круг готов); bat-файлы
+    теперь в репе (портабельны), задача Планировщика — под свои пути.
+  - `docs/PROJECT.md`: 160 → 370 тестов.
+  - `start_bot.bat` / `stop_bot.bat` добавлены в репу (портабельны — обёртки `schtasks` над задачей «Jobbot»).
+  - `.env.example` +DEEPSEEK_API_KEY — уже закрыто фазой 1 (его Claude видел дофиксовое состояние).

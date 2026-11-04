@@ -5,7 +5,7 @@
 # Uses the SQLite backup API (via venv python), NOT a raw file copy: the DB runs in WAL mode, so a
 # plain copy of db.sqlite would miss committed changes still sitting in db.sqlite-wal (inconsistent backup).
 $ErrorActionPreference = 'Stop'
-$proj = 'C:\Users\1\Desktop\jobbot'
+$proj = Split-Path -Parent $PSScriptRoot   # корень проекта = родитель каталога scripts/ (портабельно, без хардкода пути)
 $src  = Join-Path $proj 'data\db.sqlite'
 $dir  = Join-Path $proj 'data\backups'
 $py   = Join-Path $proj '.venv\Scripts\python.exe'

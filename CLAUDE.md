@@ -20,17 +20,19 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на сейчас 88 тестов на ядро).
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 04.11.26 — 370 тестов на ядро).
 - Playwright: `python -m playwright install chromium`.
-- Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (локальные, не в git; двойной клик;
-  задача Планировщика «Jobbot»). `/stop` в Telegram — только мониторинг, процесс живёт.
+- Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки `schtasks`
+  над задачей «Jobbot», двойной клик; саму задачу Планировщика «Jobbot» под свои пути создаёт каждый оператор,
+  см. `docs/PROJECT.md §7` и `docs/SETUP.md`). `/stop` в Telegram — только мониторинг, процесс живёт.
 
 ## Архитектура
 - `core/` — ядро: `config`, `db`, `context` (AppContext), `notify`, `text_gen`, `metrics`,
   `diagnostics`, `settings_menu`, `logging_setup`, `letter_guard`, `catalogs`.
 - `part_tg_monitor/` — Часть 1: мониторинг TG-каналов + `discovery` (авторасширение пула).
 - `part_hh/` — Часть 2: HH через Playwright (режим Б, залогиненный профиль `.hh_profile`) + няня.
-- `part_tg_outreach/` (Часть 3) и `part_linkedin/` (Часть 4) — заглушки.
+- `part_tg_outreach/` (Часть 3 — первый круг готов: кнопка отклика + ЛС рекрутёру по подтверждению) и
+  `part_linkedin/` (Часть 4) — заглушка.
 - Каждая часть: `setup(ctx)`. Общий `AppContext` несёт зависимости + рантайм-состояние.
 
 ## Правила / конвенции

@@ -10,12 +10,14 @@
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.lock
-   python -m playwright install chromium
+   python -m playwright install chrome   # бот использует системный Google Chrome (channel=chrome), НЕ Chromium
    ```
 
 6. Создайте свою Telegram-сессию: `python -m part_tg_monitor.login` и войдите через QR. Для HH запустите `python -m part_hh.login` и войдите в своём браузерном профиле.
 7. Запустите `python main.py`.
 
 `.env`, локальные `profile.local.yaml`, `config.local.yaml`, `profile.project.local.yaml`, файлы `*.session`, `data/*.sqlite` и `.hh_profile` хранятся отдельно у каждого оператора и исключены из git. Не переносите чужие сессии или логины.
+
+**Автозапуск (опц., Windows).** `start_bot.bat` / `stop_bot.bat` в репе — это обёртки `schtasks` над задачей Планировщика «Jobbot». Саму задачу нужно создать один раз под СВОИ пути (`pythonw.exe` + путь к `main.py`) — см. [docs/PROJECT.md §7](PROJECT.md). Там же — устойчивость к сну ОС. Бэкап БД: задача «Jobbot DB Backup» → `scripts/backup_db.ps1` (путь к проекту определяется автоматически, хардкода нет).
 
 Двухгейтовый фильтр и промпты скоринга пока ориентированы на HR/рекрутинг (см. `core/text_gen.py`); обобщение для PM запланировано на фазу 2. В фазе 1 конфиг и профиль уже можно разделить.

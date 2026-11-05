@@ -29,6 +29,7 @@ from core.scoring import score_profiles
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
+    first_telegram_contact,
     has_relocation,
     keyword_match,
     work_format,
@@ -357,13 +358,18 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         return False
 
     relevance, matched, reason = await _classify(ctx, text)
-    contact = extract_contact(text)
     # ссылки отклика бывают спрятаны за гиперссылкой (entities), не в тексте
-    apply_text = text
+    contact = extract_contact(text)
     hidden = _entity_urls(msg)
+    apply_text = text
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
     apply_method, apply_url = classify_apply(apply_text, contact)
+    if apply_method == "none":
+        tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
+        if tg:
+            contact = tg
+            apply_method = "telegram"
     sender_id, sender_username, origin_kind, origin_label = _message_origin(msg)
     async with _delivery_lock:
         # Another task may have processed this same message while we classified it.
@@ -450,6 +456,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                 parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
             label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"
             parts.append(html.escape(f"{label}: {origin_label}", quote=False))
+            if apply_method == "none":
+                parts.append(html.escape("⚠️ Способ отклика не распознан — проверьте пост вручную.", quote=False))
             if link:
                 parts.append(html.escape(link, quote=False))
             parts.append("")

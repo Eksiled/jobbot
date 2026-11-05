@@ -6,6 +6,7 @@ extract_contact — извлечение контакта рекрутера (д
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qs, urlsplit
 
 # @username (Telegram: 5-32 символа, начинается с буквы)
 _RE_USERNAME = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{3,31})")
@@ -94,6 +95,33 @@ def work_format(text: str) -> str:
 def has_relocation(text: str) -> bool:
     """Предлагается ли релокация/переезд (рескью-сигнал для офисных вакансий)."""
     return _RE_RELOC.search(text) is not None
+
+
+def _telegram_url_contact(url: str) -> str | None:
+    # Контакт может находиться только в URL скрытой гиперссылки.
+    try:
+        parsed = urlsplit(url if "://" in url else "https://" + url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() == "tg" and parsed.netloc.lower() == "resolve":
+        handle = parse_qs(parsed.query).get("domain", [""])[0]
+    elif parsed.scheme.lower() in {"http", "https"} and parsed.netloc.lower() in {"t.me", "telegram.me"}:
+        handle = parsed.path.lstrip("/").split("/", 1)[0]
+    else:
+        return None
+    reserved = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks", "iv", "bg", "c"}
+    if handle.lower() in reserved or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", handle):
+        return None
+    return "@" + handle
+
+
+def first_telegram_contact(urls: list[str], exclude: str | None = None) -> str | None:
+    # fallback-контакт из скрытой гиперссылки, когда обычный контакт не найден.
+    for url in urls:
+        contact = _telegram_url_contact(url)
+        if contact and (exclude is None or contact[1:].lower() != exclude.lower()):
+            return contact
+    return None
 
 
 def extract_contact(text: str) -> str | None:

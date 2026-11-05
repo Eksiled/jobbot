@@ -701,3 +701,32 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Двойное ревью (Codex + Claude `/code-review medium`) на каждый кусок; все находки (class-B spam_share,
   design-маркер, discovery-ветка без spam_share, t.me-ссылки в нормализации, 4 cleanup) — пофикшены.
   Полный pytest зелёный, ruff чистый. НЕ закоммичено на момент записи (ждёт команды).
+
+2026-11-05 — B74: контакт рекрутёра за masked-гиперссылкой → нет кнопки отклика
+- Нашёл владелец: пост @iGamingoffice/396 (relevant, доставлен) без кнопки «Откликнуться».
+  Контакт HR спрятан за гиперссылкой «Контакт для связи» (entity), в plain-тексте пусто; пост от
+  лица канала (sender_id<0), поэтому фолбэк B71 (sender_username, только sender_id>0) не спасал.
+- Корень (класс B): extract_contact сканировал только plain-text; URL masked-ссылок лежат в
+  entities (MessageEntityTextUrl, их собирает _entity_urls), а classify_apply исключает t.me из
+  «site» и не маппит telegram-URL в контакт → достижимый @username молча терялся.
+- Фикс — МОДЕЛЬ ФОЛБЭКА (masked-ссылка смотрится только когда обычный путь отклика не распознан,
+  чтобы промо-ссылки «подпишись на канал» не конкурировали с контактом):
+  * filtering.py — хелпер _telegram_url_contact(url) достаёт @username из t.me/<user>,
+    telegram.me/<user>, tg://resolve?domain=<user> (первый сегмент пути, валидация username-шаблоном +
+    reserved-набор, отсев invite/joinchat, netloc-whitelist, битый URL→None); first_telegram_contact(
+    urls, exclude) берёт первый валидный @username, пропуская хэндл канала-источника. extract_contact
+    остаётся plain-only.
+  * __init__.py — фолбэк срабатывает ТОЛЬКО при apply_method=='none': first_telegram_contact(hidden,
+    exclude=source) → telegram, apply_url не трогаем (инвариант content-dedup, как B71). Сайт/LinkedIn/
+    HH/email из masked-ссылок детектятся раньше и дают свои кнопки — фолбэк их не перехватывает.
+  * __init__.py — для оставшегося 'none' в карточке строка «⚠️ Способ отклика не распознан — проверьте
+    пост вручную» (дохлых карточек без действия больше нет).
+- Авто-DM в канал невозможен: даже при подхвате промо-ссылки аутрич резолвит адресата лениво на отправке,
+  гард entity_route (бот/канал/группа) уводит в needs_manual, а не шлёт.
+- Вне объёма (будущий шаг): tg://user?id=<число>/MentionName (числовой id без юзернейма) — ЛС без резолва
+  невозможна (B71), остаётся ссылка на оригинал; полное различение типов отклика (сайт-форма/LinkedIn/прочее).
+- Тесты: tests/test_tg_entity_contact.py (схемы, отсев, первый-валидный+исключение источника, plain-only,
+  приоритет LinkedIn над фолбэком). 495 passed, ruff чист.
+- Двойное ревью: Codex (написал) + Claude /code-review medium (4 находки: промо-ссылка как контакт /
+  избыточный _RE_TME.match / пробел в тестах — исправлены; floor {4,31} vs {3,31} — skip, Telegram min 5).
+- НЕ закоммичено на момент записи (ждёт команды владельца).

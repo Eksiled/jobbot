@@ -36,8 +36,10 @@ for _s in (sys.stdout, sys.stderr):           # см. ловушку кодир�
         pass
 
 from core.catalog import (  # noqa: E402
+    broadcast_texts,
     catalog_tier,
     channel_quality,
+    channel_spam_share,
     job_rate,
     looks_like_job_post,
     name_suggests_job,
@@ -170,6 +172,9 @@ def main() -> None:
 
     db = DB(DB_PATH)
     pools = collect_from_pools(args.pools)
+    pool_jobs = {uname: [text for text in rec["texts"] if looks_like_job_post(text)]
+                 for uname, rec in pools.items()}
+    broadcasts = broadcast_texts(pool_jobs, min_channels=3)
     meta = load_channel_meta(args.pools)
     rows = db.get_candidates(limit=100000)
     candidates = {(r["username"] or "").lower(): r for r in rows if r["username"]}
@@ -186,7 +191,9 @@ def main() -> None:
         candidate = candidates.get(uname)
         if candidate and (candidate["screened_posts"] or 0) > len(texts):
             continue
-        jobs = sum(1 for t in texts if looks_like_job_post(t))
+        job_posts = pool_jobs[uname]
+        jobs = len(job_posts)
+        spam = channel_spam_share(job_posts, broadcasts) if job_posts else None
         avg_views = (sum(rec["views"]) / len(rec["views"])) if rec["views"] else None
         ppd = _posts_per_day(rec["dates"], len(texts))
         m = dict(meta.get(uname) or {})
@@ -198,7 +205,7 @@ def main() -> None:
                                 avg_views=avg_views, posts_per_day=ppd,
                                 subscribers=m.get("participants_count"),
                                 is_chat=(m.get("peer_type") == "chat"))
-        tier = catalog_tier(score) if texts else None
+        tier = catalog_tier(score, spam_share=spam or 0.0) if texts else None
         tiers[tier or "не оценён"] += 1
         if args.report_only:
             continue
@@ -213,7 +220,7 @@ def main() -> None:
             job_rate=round(job_rate(texts), 3), avg_views=avg_views, posts_per_day=ppd,
             first_post_ts=_iso(min(rec["dates"])) if rec["dates"] else None,
             last_post_ts=_iso(max(rec["dates"])) if rec["dates"] else None,
-            quality_score=score, tier=tier)
+            quality_score=score, tier=tier, **({"spam_share": spam} if spam is not None else {}))
         new_cnt += is_new
         upd_cnt += (not is_new)
 
@@ -225,6 +232,8 @@ def main() -> None:
             continue
         screened = r["screened_posts"] or 0
         relevant = r["relevant_posts"] or 0
+        job_posts = pool_jobs.get(uname, [])
+        spam = channel_spam_share(job_posts, broadcasts) if job_posts else None
         old = existing.get(uname)
         pool_meta = meta.get(uname) or {}
         subscribers = r["subscribers"]
@@ -237,7 +246,7 @@ def main() -> None:
             score = channel_quality(job_posts=relevant, posts_seen=screened or relevant,
                                     avg_views=None, posts_per_day=None,
                                     subscribers=subscribers)
-            tier = catalog_tier(score)
+            tier = catalog_tier(score, spam_share=spam or 0.0)
         else:
             # Жанровость НЕИЗВЕСТНА (relevant=0 значит «нет HR», а не «нет вакансий»).
             # Не ставим тир — канал ждёт дочитывания, а не выбрасывается.
@@ -251,6 +260,7 @@ def main() -> None:
             "peer_type": pool_meta.get("peer_type"), "category": pool_meta.get("category"),
             "language": pool_meta.get("language"), "country": pool_meta.get("country"),
             "channel_id": pools.get(uname, {}).get("channel_id") or None,
+            "spam_share": spam,
         }.items() if value is not None}
         is_new = db.upsert_catalog_channel(
             uname, source="discovery", **metadata,

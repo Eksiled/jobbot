@@ -682,3 +682,22 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Факт про Codex: серверная защита **блокирует брифы с перечислением приёмов обхода** защиты
   («Potentially unintended activity»), при этом `codex exec` возвращает **exit 0** и не трогает
   файлы. Отчёт и код выхода Codex — не доказательство: проверять `mtime` / `git status`.
+
+2026-11-05 — шаг 2 (метки направлений) + бродкаст-спам-сигнал + дочитка discovery
+- `core/direction.py` (новый): чистый классификатор 10 направлений (hr/engineering/data/product/
+  design/marketing/sales/finance/support_ops/other), RU+EN маркеры по границе слова (класс A, reuse
+  `kw_pattern`), гейт неоднозначности → other. Тесты.
+- `scripts/catalog_label_directions.py` (новый): разметка shortlist+keep по постам из пула; keyword +
+  LLM-уточнение shortlist (DeepSeek, с кэшем через `cache_key('direction',…)`); пропуск спам-релеев
+  (`spam_share>=0.5`) и каналов без job-постов (класс B: unknown ≠ вердикт). 44 канала размечены в БД.
+- Бродкаст-спам-сигнал в `core/catalog.py`: `normalize_post`/`broadcast_texts(min_channels=3)`/
+  `channel_spam_share`; колонка `spam_share` (`core/db.py`: схема + миграция + updatable + хелпер
+  `connect_readonly`); `catalog_tier(spam_share, spam_cutoff=0.5)` капает спам-релеи из shortlist в keep.
+  ПРИЧИНА: dry-run разметки вскрыл TGStat-пулы `рекрутер`/`TA` как ~93% MLM/скам-бродкаст (один пост в
+  87 каналах; 147/198 — релеи). Кап вычистил shortlist.
+- `scripts/fetch_channel_preview.py` (новый): дочитка discovery-каналов через `t.me/s/` превью
+  (бесплатно, без резолва/FloodWait) → пул-формат jsonl (temp+os.replace, стабильное имя). Дочитано 40
+  каналов → `catalog_build` пересчитал spam_share/tier. Вытащило целевые домены @careers_crypto/@web30job.
+- Двойное ревью (Codex + Claude `/code-review medium`) на каждый кусок; все находки (class-B spam_share,
+  design-маркер, discovery-ветка без spam_share, t.me-ссылки в нормализации, 4 cleanup) — пофикшены.
+  Полный pytest зелёный, ruff чистый. НЕ закоммичено на момент записи (ждёт команды).

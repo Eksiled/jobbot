@@ -145,6 +145,7 @@ SCHEMA: list[str] = [
         posts_seen     INTEGER NOT NULL DEFAULT 0,
         job_posts      INTEGER NOT NULL DEFAULT 0,
         job_rate       REAL NOT NULL DEFAULT 0,
+        spam_share     REAL,
         avg_views      REAL,
         posts_per_day  REAL,
         first_post_ts  TEXT,
@@ -191,7 +192,8 @@ _MIGRATIONS = {
     # Метаданные канала из TGStat extended=1. Через миграцию, а не в SCHEMA: таблица
     # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
-                        "category": "TEXT", "language": "TEXT", "country": "TEXT"},
+                        "category": "TEXT", "language": "TEXT", "country": "TEXT",
+                        "spam_share": "REAL"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -201,11 +203,18 @@ _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
 _CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts",
                       "job_rate", "avg_views", "posts_per_day", "first_post_ts",
                       "last_post_ts", "direction", "quality_score", "tier", "status",
-                      "subscribers", "peer_type", "category", "language", "country"}
+                      "subscribers", "peer_type", "category", "language", "country", "spam_share"}
 
 
 def utcnow_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def connect_readonly(path: str | Path) -> sqlite3.Connection:
+    """Открыть существующую БД только для чтения."""
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def cache_key(*parts: str) -> str:

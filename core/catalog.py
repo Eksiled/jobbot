@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 
 from part_tg_monitor.filtering import _kw_hit, kw_pattern
 
@@ -92,6 +94,32 @@ def looks_like_job_post(text: str, *, min_signals: int = 2) -> bool:
     if any(_kw_hit(text, kw) for kw in NOT_JOB_MARKERS):
         return False
     return job_signal(text) >= min_signals
+
+
+def normalize_post(text: str) -> str:
+    """Стабильный ключ шаблона: одинаковые копии должны сводиться к одному тексту."""
+    text = re.sub(r"(?:https?://|www\.)\S+", " ", text.lower())
+    text = re.sub(r"(?:https?://)?(?:t|telegram)\.me/\S+", " ", text)
+    text = re.sub(r"@\w+", " ", text)
+    text = re.sub(r"[^\w\s]+", " ", text)
+    words = (word for word in text.split() if not word.isdecimal())
+    return " ".join(words)[:400].strip()
+
+
+def broadcast_texts(channel_posts: dict[str, list[str]], *, min_channels: int = 3) -> set[str]:
+    """Тексты вакансий, встречающиеся не менее чем в min_channels разных каналах."""
+    counts: Counter[str] = Counter()
+    for posts in channel_posts.values():
+        normalized = {normalize_post(post) for post in posts}
+        counts.update(normalized - {""})
+    return {text for text, count in counts.items() if count >= min_channels}
+
+
+def channel_spam_share(posts: list[str], broadcast_set: set[str]) -> float:
+    """Доля вакансий канала, входящих в набор массовых рассылок."""
+    if not posts:
+        return 0.0
+    return sum(1 for post in posts if normalize_post(post) in broadcast_set) / len(posts)
 
 
 def job_rate(posts: list[str], *, min_signals: int = 2) -> float:
@@ -185,14 +213,15 @@ def name_suggests_job(username: str | None, title: str | None) -> bool:
 
 
 def catalog_tier(score: float, *, shortlist_min: float = 35.0,
-                 keep_min: float = 12.0) -> str:
+                 keep_min: float = 12.0, spam_share: float = 0.0,
+                 spam_cutoff: float = 0.5) -> str:
     """score → 'shortlist' (кандидат на подписку) / 'keep' (в каталоге) / 'drop'.
 
     'keep' существует НАМЕРЕННО: канал другого направления или со слабой выборкой
     держим в каталоге (он пригодится другому профилю или дозреет, когда увидим больше
     его постов), но в список на подписку не предлагаем.
     """
-    if score >= shortlist_min:
+    if score >= shortlist_min and spam_share < spam_cutoff:
         return "shortlist"
     if score >= keep_min:
         return "keep"

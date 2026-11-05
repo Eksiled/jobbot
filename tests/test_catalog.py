@@ -5,12 +5,15 @@ import pytest
 
 import core.catalog as catalog
 from core.catalog import (
+    broadcast_texts,
     catalog_tier,
     channel_quality,
+    channel_spam_share,
     confidence,
     job_rate,
     job_signal,
     looks_like_job_post,
+    normalize_post,
 )
 from part_tg_monitor.filtering import _kw_hit
 
@@ -193,6 +196,39 @@ def test_tier_thresholds():
     assert catalog_tier(80.0) == "shortlist"
     assert catalog_tier(20.0) == "keep"
     assert catalog_tier(1.0) == "drop"
+
+
+def test_normalize_broadcast_template():
+    first = "🔥 Вакансия: рекрутер, зарплата 100 000 ₽! https://example.com/a @first"
+    second = "💼 ВАКАНСИЯ — рекрутер; зарплата 250000 $ www.example.org/b @second"
+    assert normalize_post(first) == normalize_post(second) == "вакансия рекрутер зарплата"
+    assert normalize_post(first) != normalize_post("Вакансия: разработчик, удалённо")
+
+
+def test_normalize_bare_telegram_links():
+    assert normalize_post("Вакансия рекрутер t.me/first") == normalize_post(
+        "Вакансия рекрутер telegram.me/second"
+    ) == "вакансия рекрутер"
+
+
+def test_broadcast_requires_distinct_channels():
+    posts = {"a": ["Общая вакансия", "Общая вакансия", "Редкая вакансия"],
+             "b": ["Общая вакансия", "Редкая вакансия"],
+             "c": ["Общая вакансия", "🔥 123"]}
+    assert broadcast_texts(posts) == {normalize_post("Общая вакансия")}
+
+
+def test_channel_spam_share():
+    broadcasts = {normalize_post("Общая вакансия")}
+    assert channel_spam_share(["Общая вакансия", "ОБЩАЯ вакансия!"], broadcasts) == 1.0
+    assert channel_spam_share(["Другая вакансия"], broadcasts) == 0.0
+    assert channel_spam_share([], broadcasts) == 0.0
+
+
+def test_tier_caps_broadcast_channels_without_changing_drop():
+    assert catalog_tier(80.0, spam_share=0.5) == "keep"
+    assert catalog_tier(80.0, spam_share=0.49) == "shortlist"
+    assert catalog_tier(1.0, spam_share=1.0) == "drop"
 
 
 def test_tier_keep_preserves_other_direction_channels():

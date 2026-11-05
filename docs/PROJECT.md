@@ -99,8 +99,18 @@ Telegram и ждёт подтверждения кнопкой.
   **Зачем отдельно от `channel_value.py`:** тот судит под один профиль и потому выбрасывал job-каналы
   других направлений (замер 05.11: 212 таких). Каталог — продуктовый актив, из него при онборде
   берётся выборка под профиль юзера.
+  **Бродкаст-спам-сигнал (05.11):** `normalize_post`/`broadcast_texts(min_channels=3)`/
+  `channel_spam_share` — пост дословно в ≥3 каналах = рассылка; канал, где таких ≥50% job-постов —
+  спам-релей, `catalog_tier` капает его из shortlist в keep (колонка `spam_share`). Нашли: TGStat-пулы
+  `рекрутер`/`TA` ~93% MLM/скам-бродкаст (один пост в 87 каналах).
+- `direction.py` (чистый, тестируемый) — метка НАПРАВЛЕНИЯ канала (role-family его вакансий):
+  10 меток (hr/engineering/data/product/design/marketing/sales/finance/support_ops/other), RU+EN маркеры
+  по границе слова, гейт неоднозначности → other. Используется `scripts/catalog_label_directions.py`
+  (keyword + LLM-уточнение shortlist через DeepSeek с кэшем; пропуск спам-релеев и каналов без job-постов).
 - Наполняется скриптом `scripts/catalog_build.py` из `data/tgstat_pool/*.jsonl` и `discovered_channels`
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.
+  `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью
+  (бесплатно, без резолва/FloodWait) в пул-формат, после чего `catalog_build` пересчитывает их штатно.
 
 ### part_hh/
 - `__init__.py` — `/hh_test /hh /screen /nanny`, кнопки `✍️ Откликнуться`/`👎 Не интересно`,

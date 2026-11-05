@@ -1,11 +1,13 @@
 ﻿import asyncio
 import logging
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.types import Channel, User
 
+from core.config import App, Profile
 from core.notify import Decision
 from part_tg_outreach import outreach_task
 from part_tg_outreach.routing import button_route, contact_key, entity_route, target_username
@@ -40,7 +42,8 @@ def test_button_routes(method, url, kind):
 class DB:
     def __init__(self):
         self.row = dict(id=1, apply_method='telegram', origin_kind='user', outreach_status=None,
-                        recruiter_contact='@recruiter', sender_username=None, apply_url=None, text='vacancy')
+                        recruiter_contact='@recruiter', sender_username=None, apply_url=None, text='vacancy',
+                        match_scores=None)
         self.meta = {}
     def get_tg_vacancy(self, _):
         return self.row.copy()
@@ -56,7 +59,9 @@ def context():
     db = DB()
     cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False)),
                           tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20))
-    return SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}), log=logging.getLogger('test'),
+    app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
+    app.profile_for = lambda key: App.profile_for(app, key)
+    return SimpleNamespace(db=db, app=app, log=logging.getLogger('test'),
                            notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited'))),
                            textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
                            tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
@@ -65,6 +70,52 @@ def context():
 
 def run(ctx):
     asyncio.run(outreach_task(ctx, 1))
+
+
+@pytest.mark.parametrize('scores,expected_key', [
+    ('{"lead":{"score":40},"project":{"score":72}}', 'project'),
+    ('{broken', 'lead'),
+    ('null', 'lead'),
+])
+def test_outreach_uses_best_profile(scores, expected_key, monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    lead, project = Profile(name='lead'), Profile(name='project')
+    ctx.app.profile = lead
+    ctx.app.profiles = {'lead': lead, 'project': project}
+    ctx.db.row['match_scores'] = scores
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.notifier.confirm.return_value = Decision('skip', '')
+    run(ctx)
+    assert ctx.textgen.outreach.call_args.args[1] is ctx.app.profiles[expected_key]
+
+
+def test_profile_for_vacancy_accepts_sqlite_row():
+    from core.scoring import profile_for_vacancy
+
+    ctx = context()
+    lead, project = Profile(name='lead'), Profile(name='project')
+    ctx.app.profile = lead
+    ctx.app.profiles = {'lead': lead, 'project': project}
+    with sqlite3.connect(':memory:') as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            'SELECT ? AS id, ? AS match_scores',
+            (1, '{"lead":{"score":40},"project":{"score":72}}'),
+        ).fetchone()
+        assert profile_for_vacancy(ctx, row, '[tg_outreach]') is project
+
+
+def test_profile_for_vacancy_missing_match_scores_uses_default():
+    from core.scoring import profile_for_vacancy
+
+    ctx = context()
+    with sqlite3.connect(':memory:') as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute('SELECT ? AS id', (1,)).fetchone()
+        for vacancy in ({'id': 1}, row):
+            assert profile_for_vacancy(ctx, vacancy) is ctx.app.profile
 
 
 def test_happy_and_duplicate(monkeypatch):

@@ -17,7 +17,7 @@ from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
-from core.scoring import score_profiles
+from core.scoring import profile_for_vacancy, score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -401,7 +401,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if not text:
                     text = await parser.fetch_vacancy_text(page, v["url"])
                 await nf.send("✍️ Пишу сопроводительное…")
-                cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
+                scored = ctx.db.hh_get(v["id"])
+                profile = profile_for_vacancy(ctx, scored, "[hh]")
+                cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
                 if not ctx.db.hh_save_cover_draft(v["id"], cover):
                     await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
                     continue
@@ -545,7 +547,8 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 return
             text = await parser.fetch_vacancy_text(page, url)
             await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
-            cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, ctx.app.profile)
+            profile = profile_for_vacancy(ctx, current, "[hh]")
+            cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
             if not ctx.db.hh_save_cover_draft(vac_id, cover):
                 await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
                 return

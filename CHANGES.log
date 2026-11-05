@@ -730,3 +730,48 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Двойное ревью: Codex (написал) + Claude /code-review medium (4 находки: промо-ссылка как контакт /
   избыточный _RE_TME.match / пробел в тестах — исправлены; floor {4,31} vs {3,31} — skip, Telegram min 5).
 - НЕ закоммичено на момент записи (ждёт команды владельца).
+
+2026-11-05 — шаг 6a, часть 1: сопроводительное/аутрич из профиля-победителя по скору
+- Дефект: HH `cover_letter` (runner.py:404 и :548) и TG `outreach` (part_tg_outreach:119/200/222) всегда
+  генерили текст из дефолтного профиля (lead), игнорируя мультипрофильный скоринг → на проджектовую (PM)
+  вакансию уходило lead-письмо. Мультипрофили (lead/project) и биндинги резюме уже были, скоринг писал
+  `match_scores`, но выбор профиля для текста не был подключён.
+- Фикс: `core/scoring.py` — чистый `best_key_from_scores(scores)` (argmax по ['score'], класс B: None/битьё/
+  не-int score → пропуск, не падаем). HH-runner (оба cover-сайта) и TG-outreach (общий хелпер
+  `_profile_for_vacancy`) выводят лучший профиль из `match_scores` и зовут `cover_letter`/`outreach` с
+  `ctx.app.profile_for(best_key)`. Неизвестный/`default`/None ключ → `profile_for` падает на дефолт
+  (обратная совместимость single-profile). UI/выбор HH-резюме/кнопки НЕ трогали — это п.2/п.3 (шаг 6a).
+- Поймано на ревью Claude (до прогона): Codex читал `row.get("match_scores")`, но `hh_get`/`get_tg_vacancy`
+  отдают `sqlite3.Row` (у него нет `.get()`) → `AttributeError` в проде; тесты проходили только потому, что
+  использовали dict-фейки. Отправлен баг-репорт Codex → индексация `row["match_scores"]` в 3 местах +
+  регресс-тест на РЕАЛЬНОМ `sqlite3.Row` (`test_profile_for_vacancy_accepts_sqlite_row`).
+- Тесты: `tests/test_best_key_from_scores.py` (новый, 11 кейсов вкл. bool/float/float-only + различающий
+  `{True}`→None, ловящий регресс `type is int`→`isinstance`) +
+  `tests/test_tg_outreach.py` (+2: выбор лучшего профиля с фолбэком на битый JSON, реальный Row) +
+  `tests/test_hh_recommendation_recovery.py` (+1: `apply_single` генерит сопроводительное из профиля-
+  победителя, реальный `sqlite3.Row`) + `test_tg_outreach.py` (+1: отсутствие колонки `match_scores` →
+  дефолт без краша, dict и реальный Row). 512 passed, ruff чист.
+- Рефактор (находка `/code-review medium` #1, reuse): вынесен общий `core/scoring.py::profile_for_vacancy(
+  ctx, vacancy, tag)` — убрал дублирование логики выбора профиля (HH ×2 инлайн + `_profile_for_vacancy` в TG
+  → один хелпер, 5 вызовов). `best_key_from_scores` остаётся чистым.
+- Class-B хардинг (находка Codex read-only): доступ к `vacancy["match_scores"]` занесён в `try`, `except`
+  расширен до `(ValueError, TypeError, KeyError, IndexError)` → отсутствие поля даёт дефолтный профиль, а не
+  краш (докстринг «дефолт при отсутствии/битье» теперь правда). Регресс-тест на dict и Row без колонки.
+- Ревью (правило «двойное ревью на каждое изменение кода», закреплено 05.11 в CLAUDE.md/AGENTS.md): Codex
+  (автор) + Claude (дифф, поймал `.get()` на `sqlite3.Row` до прода) + Codex read-only ×4 прохода (на фичу,
+  рефактор, тесты и class-B фикс). Находки `/code-review medium`: #1 reuse — исправлено; #2 altitude
+  (persist best_key), #3 efficiency (лишний `hh_get` во fresh-пути), #4 robustness (float-скор отсекается,
+  latent) — приняты/в техдолг. Codex-находка «vid в except без гарда» — принята как не-issue (`id` = PK,
+  всегда есть).
+- Техдолг (отложено): #2 — сохранять `best_key` при скоринге один раз (единый источник истины) вместо
+  argmax в каждом потребителе; п.2 шага 6a — выбор самого HH-резюме в поповере по `hh_title`/`hh_id`
+  (нужна B72-разведка DOM); п.3 — кнопки «выбрать резюме с учётом скоринга».
+- НЕ закоммичено на момент записи (ждёт команды владельца).
+
+2026-11-05 — рефакторинг выбора профиля вакансии
+- Общая функция `core.scoring.profile_for_vacancy` заменяет дублирование в HH и TG outreach; тест с `sqlite3.Row` обновлён.
+- Проверка `git diff --check` выполнена; pytest не запускался по просьбе пользователя. Изменения не закоммичены; требуется ревью.
+
+2026-11-05 — обработка отсутствующего match_scores
+- profile_for_vacancy возвращает профиль по умолчанию при отсутствии поля в dict или sqlite3.Row; добавлен регрессионный тест обоих случаев.
+- pytest не запускался по просьбе пользователя; изменения не закоммичены, требуется ревью.

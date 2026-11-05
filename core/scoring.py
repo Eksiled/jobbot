@@ -1,11 +1,37 @@
 """Выбор лучшего результата оценки вакансии по нескольким профилям."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
 ProfileT = TypeVar("ProfileT")
+
+
+def best_key_from_scores(scores: dict | None) -> str | None:
+    # Некорректные оценки не участвуют в выборе профиля.
+    if not isinstance(scores, dict):
+        return None
+    best_key = None
+    best_score = None
+    for key, entry in scores.items():
+        score = entry.get("score") if isinstance(entry, dict) else None
+        if type(score) is int and (best_score is None or score > best_score):
+            best_key, best_score = key, score
+    return best_key
+
+
+def profile_for_vacancy(ctx, vacancy, tag=''):
+    '''Профиль-победитель по сохранённым оценкам вакансии (match_scores); дефолт при отсутствии/битье.'''
+    try:
+        raw = vacancy['match_scores'] if vacancy is not None else None
+        scores = json.loads(raw or '{}')
+    except (ValueError, TypeError, KeyError, IndexError):
+        vid = vacancy['id'] if vacancy is not None else '?'
+        ctx.log.warning('%s некорректные оценки профилей для %s', tag, vid)
+        scores = {}
+    return ctx.app.profile_for(best_key_from_scores(scores))
 
 
 class Score(TypedDict):

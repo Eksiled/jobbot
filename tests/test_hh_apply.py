@@ -108,6 +108,125 @@ def _modal_form(monkeypatch, *, warning=False, value="Approved letter", field=Tr
     return page, respond, letter, submit, visible
 
 
+def test_select_resume_cases():
+    page = MagicMock(wait_for_timeout=AsyncMock())
+    assert asyncio.run(hh_apply._select_resume(page, '', '')) == 'skipped'
+    page.locator.assert_not_called()
+
+    dropdown = MagicMock(is_visible=AsyncMock(return_value=True),
+                         inner_text=AsyncMock(return_value='Lead'), click=AsyncMock())
+    dropdowns = MagicMock(count=AsyncMock(return_value=1), nth=MagicMock(return_value=dropdown))
+    radio = MagicMock(is_checked=AsyncMock(return_value=False), count=AsyncMock(return_value=1))
+    option = MagicMock(is_visible=AsyncMock(return_value=True), click=AsyncMock(),
+                       locator=MagicMock(return_value=radio))
+    options = MagicMock(count=AsyncMock(return_value=1), nth=MagicMock(return_value=option))
+    target = MagicMock(count=AsyncMock(return_value=1))
+    target.first.is_checked = AsyncMock(return_value=True)
+    def locate(selector):
+        if selector == hh_apply.SEL_RESUME_DROPDOWN:
+            return dropdowns
+        if selector == hh_apply.SEL_RESPONSE_MODAL:
+            return MagicMock(count=AsyncMock(return_value=0))
+        if selector == 'input[type=\'radio\'][value="h2"]':
+            return target
+        return options
+    page.locator.side_effect = locate
+    assert asyncio.run(hh_apply._select_resume(page, 'h1', 'Lead')) == 'skipped'
+    dropdown.click.assert_not_awaited()
+    page.keyboard.press = AsyncMock()
+    radio.is_checked.return_value = True
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'skipped'
+    dropdown.click.assert_awaited_once()
+    page.keyboard.press.assert_awaited_once_with('Escape')
+    option.click.assert_not_awaited()
+    radio.is_checked.return_value = False
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'selected'
+    option.click.assert_awaited_once()
+    target.first.is_checked.return_value = False
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'failed'
+    target.count.return_value = 0
+    dropdown.inner_text.side_effect = ['Lead', 'Proj']
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'selected'
+    dropdown.inner_text.side_effect = ['Lead', 'Lead']
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'failed'
+    option.locator.return_value.first.inner_text = AsyncMock(return_value='Proj')
+    dropdown.inner_text.side_effect = ['Lead', 'Proj']
+    assert asyncio.run(hh_apply._select_resume(page, '', 'Proj')) == 'selected'
+    dropdown.inner_text.side_effect = ['Lead', 'Lead']
+    assert asyncio.run(hh_apply._select_resume(page, '', 'Proj')) == 'failed'
+    options.count.return_value = 0
+    dropdown.inner_text.side_effect = None
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'failed'
+
+
+def test_select_resume_verifies_radio_inside_visible_modal():
+    dropdown = MagicMock(is_visible=AsyncMock(return_value=True),
+                         inner_text=AsyncMock(return_value='Lead'), click=AsyncMock())
+    option = MagicMock(is_visible=AsyncMock(return_value=True), click=AsyncMock())
+    option.locator.return_value.is_checked = AsyncMock(return_value=False)
+    modal_target = MagicMock(count=AsyncMock(return_value=1))
+    modal_target.first.is_checked = AsyncMock(return_value=False)
+    modal = MagicMock(is_visible=AsyncMock(return_value=True),
+                      locator=MagicMock(return_value=modal_target))
+    stray = MagicMock(count=AsyncMock(return_value=1))
+    stray.first.is_checked = AsyncMock(return_value=True)
+    page = MagicMock(wait_for_timeout=AsyncMock())
+    def locate(selector):
+        if selector == hh_apply.SEL_RESUME_DROPDOWN:
+            item = dropdown
+        elif selector == hh_apply.SEL_RESPONSE_MODAL:
+            item = modal
+        elif selector == 'input[type=\'radio\'][value="h2"]':
+            return stray
+        else:
+            item = option
+        return MagicMock(count=AsyncMock(return_value=1), nth=MagicMock(return_value=item))
+    page.locator.side_effect = locate
+    assert asyncio.run(hh_apply._select_resume(page, 'h2', 'Proj')) == 'failed'
+    modal_target.first.is_checked.assert_awaited_once()
+    stray.first.is_checked.assert_not_awaited()
+
+
+def test_immediate_send_warns_if_resume_was_requested(monkeypatch, tmp_path, caplog):
+    page = MagicMock(url='https://hh.ru/vacancy/123', goto=AsyncMock(), wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value='description')
+    respond = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, 'is_blocked', AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, '_visible_match', AsyncMock(return_value=respond))
+    monkeypatch.setattr(hh_apply, '_wait_for_response_state', AsyncMock(return_value='sent'))
+    monkeypatch.setattr(hh_apply, '_add_letter_after_sent', AsyncMock(return_value=True))
+    monkeypatch.setattr(hh_apply, '_shot', AsyncMock(return_value=''))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, 'Approved letter', tmp_path, dry_run=False, resume_title='Proj'))
+    assert result['status'] == 'sent'
+    assert 'выбор резюме «Proj» НЕ применён' in caplog.text
+    caplog.clear()
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, 'Approved letter', tmp_path, dry_run=False))
+    assert result['status'] == 'sent'
+    assert not any(record.name == 'jobbot' and 'выбор резюме' in record.getMessage()
+                   for record in caplog.records)
+    caplog.clear()
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, 'Approved letter', tmp_path, dry_run=False, resume_hash='h2'))
+    assert result['status'] == 'sent'
+    assert any(record.name == 'jobbot' and record.levelname == 'WARNING'
+               and 'выбор резюме «» НЕ применён' in record.getMessage()
+               for record in caplog.records)
+
+
+def test_resume_selection_failure_stops_before_fill_and_submit(monkeypatch, tmp_path):
+    page, _, letter, submit, _ = _modal_form(monkeypatch)
+    monkeypatch.setattr(hh_apply, '_select_resume', AsyncMock(return_value='failed'))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, 'Approved letter', tmp_path, dry_run=False,
+        resume_hash='h2', resume_title='Proj'))
+    assert result['status'] == 'failed'
+    assert 'отклик не отправлен' in result['detail']
+    letter.fill.assert_not_awaited()
+    submit.click.assert_not_awaited()
+
+
 def test_hidden_resume_stops_modal_before_fill_and_submit(monkeypatch, tmp_path):
     page, _, letter, submit, _ = _modal_form(monkeypatch, warning=True)
     result = asyncio.run(hh_apply.apply_to_vacancy(

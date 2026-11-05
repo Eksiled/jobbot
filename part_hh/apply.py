@@ -10,6 +10,7 @@ dry_run=True — открывает вакансию и делает скрин�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import re
@@ -29,6 +30,8 @@ SEL_LETTER_TOGGLE = ("[data-qa='add-cover-letter'], "
                      "[data-qa='vacancy-response-letter-toggle'], "
                      "button:has-text('Сопроводительное')")
 SEL_HIDDEN_RESUME = "[data-qa='hidden-resume-warning']"
+SEL_RESUME_DROPDOWN = "[data-qa='resume-title']"
+SEL_RESPONSE_MODAL = "[role='dialog'], [aria-modal='true'], .magritte-modal"
 SEL_LETTER_INPUT = ("[data-qa='vacancy-response-popup-form-letter-input'], "
                     "textarea[data-qa*='letter'], textarea[name='text']")
 SEL_SUBMIT = ("[data-qa='vacancy-response-submit-popup'], "
@@ -423,9 +426,58 @@ async def _shot(page, screenshots_dir: Path, tag: str) -> str:
         return ""
 
 
+async def _select_resume(page, resume_hash: str, resume_title: str) -> str:
+    if not resume_hash and not resume_title:
+        return 'skipped'
+    try:
+        dropdown = await _visible_match(page.locator(SEL_RESUME_DROPDOWN))
+        if dropdown is None:
+            _log.warning('[part_hh] список резюме не найден')
+            return 'failed'
+        if resume_title and (await dropdown.inner_text()).strip() == resume_title:
+            return 'skipped'
+        await dropdown.click()
+        await page.wait_for_timeout(1000)
+        if resume_hash:
+            # JSON quoting makes the attribute value safe for the CSS selector.
+            selector = f"[data-qa='cell']:has(input[type='radio'][value={json.dumps(resume_hash)}])"
+            option = await _visible_match(page.locator(selector))
+        else:
+            option = None
+            cells = page.locator("[data-qa='cell']:has(input[type='radio'])")
+            for index in range(await cells.count()):
+                cell = cells.nth(index)
+                if not await cell.is_visible():
+                    continue
+                title = cell.locator("[data-qa='cell-text-content'], [data-qa='resume-title']").first
+                if (await title.inner_text()).strip() == resume_title:
+                    option = cell
+                    break
+        if option is None:
+            _log.warning('[part_hh] нужное резюме не найдено')
+            return 'failed'
+        radio = option.locator("input[type='radio']")
+        if await radio.is_checked():
+            await page.keyboard.press('Escape')
+            return 'skipped'
+        await option.click()
+        await page.wait_for_timeout(600)
+        if resume_hash:
+            modal = await _visible_match(page.locator(SEL_RESPONSE_MODAL))
+            target = (modal if modal is not None else page).locator(
+                f"input[type='radio'][value={json.dumps(resume_hash)}]")
+            if await target.count() > 0:
+                return 'selected' if await target.first.is_checked() else 'failed'
+        active = await _visible_match(page.locator(SEL_RESUME_DROPDOWN))
+        return 'selected' if active is not None and (await active.inner_text()).strip() == resume_title else 'failed'
+    except Exception as exc:
+        _log.warning('[part_hh] не удалось выбрать резюме (%s)', type(exc).__name__)
+        return 'failed'
+
+
 async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                            screenshots_dir: Path, dry_run: bool = True,
-                           on_status=None) -> dict:
+                           on_status=None, resume_hash: str = '', resume_title: str = '') -> dict:
     """Откликнуться. -> {status, detail, screenshot}.
     status: sent / already / blocked / failed / dry_run / questionnaire / unknown."""
     if not dry_run and not cover_letter.strip():
@@ -486,6 +538,8 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "unknown", "detail": "страница изменилась после отклика; проверь HH перед повтором",
                 "screenshot": ""}
     if state == "sent":
+        if resume_hash or resume_title:
+            _log.warning('[part_hh] АНОМАЛИЯ: отклик ушёл сразу, выбор резюме «%s» НЕ применён — использовано резюме HH по умолчанию', resume_title)
         try:
             delivery = await _add_letter_after_sent(
                 page, cover_letter, expected_url=vacancy_url) if cover_letter else False
@@ -518,6 +572,12 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     except Exception as exc:
         # fail-open (отсутствие предупреждения — норма), но не молча: WARN в лог (CLAUDE.md, класс B).
         _log.warning("[part_hh] проверка скрытого резюме не удалась (%s)", type(exc).__name__)
+
+    sel = await _select_resume(page, resume_hash, resume_title)
+    if sel == 'failed':
+        return {"status": "failed",
+                "detail": f"не удалось выбрать резюме «{resume_title}»; отклик не отправлен",
+                "screenshot": await _shot(page, screenshots_dir, "resume_select_failed")}
 
     if on_status and on_status("drafted") is False:
         return {"status": "cancelled", "detail": "отклик отменён до подтверждения HH",

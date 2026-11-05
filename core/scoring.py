@@ -34,6 +34,21 @@ def profile_for_vacancy(ctx, vacancy, tag=''):
     return ctx.app.profile_for(best_key_from_scores(scores))
 
 
+def resume_target_for_vacancy(ctx, vacancy, tag=''):
+    '''(hh_id, hh_title) резюме профиля-победителя, ('', '') если нет биндинга/оценок.'''
+    try:
+        raw = vacancy['match_scores'] if vacancy is not None else None
+        scores = json.loads(raw or '{}')
+    except (ValueError, TypeError, KeyError, IndexError):
+        ctx.log.warning('%s некорректные оценки профилей вакансии', tag)
+        scores = {}
+    best = best_key_from_scores(scores)
+    binding = next((b for b in ctx.app.cfg.resumes if b.key == best), None)
+    if binding is None and ctx.app.cfg.resumes:
+        ctx.log.warning('%s не удалось определить целевое резюме по оценкам', tag)
+    return (binding.hh_id, binding.hh_title) if binding else ('', '')
+
+
 class Score(TypedDict):
     score: int
     reason: str

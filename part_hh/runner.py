@@ -17,7 +17,7 @@ from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
-from core.scoring import profile_for_vacancy, score_profiles
+from core.scoring import profile_for_vacancy, resume_target_for_vacancy, score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -417,8 +417,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                      skip_reason="отклонил сопроводительное")
                     continue
 
+                rh, rt = resume_target_for_vacancy(ctx, scored, '[hh]')
                 res = await apply_to_vacancy(
                     page, v["url"], decision.text, SCREENSHOTS, dry_run=dry_run,
+                    resume_hash=rh, resume_title=rt,
                     on_status=lambda status: ctx.db.hh_set_apply_status(v["id"], status))  # noqa: B023 (колбэк зовётся синхронно в этой итерации)
                 st = res["status"]
                 ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
@@ -559,8 +561,10 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             if decision.action != "send":
                 ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")
                 return
+            rh, rt = resume_target_for_vacancy(ctx, current, '[hh]')
             res = await apply_to_vacancy(
                 page, url, decision.text, SCREENSHOTS, dry_run=dry_run,
+                resume_hash=rh, resume_title=rt,
                 on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
             st = res["status"]
             ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",

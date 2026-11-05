@@ -1,0 +1,45 @@
+# core/config.py — конфиг + профили + сборка App
+
+## Назначение
+Единая точка доступа к настройкам. Три слоя: `.env`-секреты (`Settings`, pydantic-settings) ·
+параметры `config.yaml` (строгие pydantic-модели `Config`) · профиль(и) кандидата (`Profile`,
+**мягкая** валидация, `extra="allow"`). `load_app()` собирает всё в `App` и раздаётся частям
+через `AppContext.app`.
+
+## Публичные сущности
+- `load_app(config_path, profile_path, config_local_path, profile_local_path) -> App` — сборка.
+  Порядок мёржа: `config.yaml` → `config.local.yaml` (оператор) → `data/overrides.yaml` (меню бота,
+  поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.
+- `App` — `settings`/`cfg`/`profile`/`profiles`/`root`/`db_path`. Метод `profile_for(resume_key)` →
+  профиль выбранного резюме или дефолтный (ключ не найден/`None` → `self.profile`).
+- `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/anomalies` +
+  `resumes: list[ResumeBinding]`.
+- `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project) · `title` (кнопки бота) ·
+  `profile` (YAML-файл) · `hh_title` (точное имя в поповере HH для Playwright) · `hh_id`.
+- `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
+  `relevant_examples`/`reject_examples`/`salary_expectation`/`style`…), драйвит скоринг и генерацию.
+- `set_override(keys, value)` / `append_extra_channel` / `add_removed_channel` — запись в
+  `data/*.yaml|txt` из меню бота (идемпотентно).
+
+## Инварианты-грабли
+- **`profile.local.yaml` — АВТОРИТЕТНЫЙ single-profile режим.** Если файл есть, он перекрывает
+  `resumes`-биндинги целиком, а `profiles` остаётся ПУСТЫМ. Иначе второй оператор, забыв `resumes: []`
+  в `config.local.yaml`, молча работал бы на профиле владельца. Потребители (`score_profiles`,
+  `profile_choices_for_vacancy`) обязаны корректно падать на `{"default": profile}` при пустом `profiles`.
+- **Дубликат `key` в `resumes` → `ValueError`; отсутствующий файл профиля → `FileNotFoundError`** —
+  падаем на старте, а не молча работаем не на том профиле (класс B: не глушить).
+- Мягкая валидация `Profile` намеренна (CV-онбординг пишет свободные поля); строгая — только у `Config`.
+
+## Связи
+- **Зовёт:** `_read_yaml`, `_deep_merge` (внутренние); pydantic.
+- **Кто зовёт:** `main.load_app`, `core/context` (`App` в `AppContext`), `core/scoring`
+  (`app.profiles`/`app.profile_for`), `core/settings_menu` (`set_override`), все части через `ctx.app`.
+
+## Пути/секреты (константы модуля)
+Конфиги/профили — в каталоге **`config/`**: `config/config.yaml` · `config/profile.yaml` ·
+`config/profile.project.yaml` · `config/config.local.yaml` · `config/profile.local.yaml`
+(+ `*.proposed.yaml` онборда там же). Прочее `PROJECT_ROOT`-относительное: `data/db.sqlite` ·
+`data/jobbot`(.session) · `data/overrides.yaml` · `data/extra_channels.txt` ·
+`data/removed_channels.txt` · `.env`. **`*.local`/`*.proposed`/`.env`/`.session` — НЕ в git**
+(паттерны `.gitignore` без слэша матчат и внутри `config/`). `resumes.profile` в `config.yaml` указывает
+`config/profile*.yaml` (резолв `PROJECT_ROOT/binding.profile`). БД не трогает.

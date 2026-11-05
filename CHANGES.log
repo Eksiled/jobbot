@@ -848,3 +848,32 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   вызов `cover_style_warning`) — приняты как residual (решение владельца). #4 (нет e2e-теста прокидывания
   стиль-пометки в HH-подтверждение) — ИСПРАВЛЕНО: добавлен `test_apply_single_forwards_style_warning_to_
   confirmation_header`. **552 passed, ruff чист.** НЕ закоммичено.
+2026-11-06 — уборка структуры: конфиги/профили в каталог config/
+- `git mv` трёх трекаемых YAML в `config/`: `config.yaml`, `profile.yaml`, `profile.project.yaml`
+  (история сохранена). Код писал Codex, доки/журнал — Claude.
+- `core/config.py`: константы путей `CONFIG_PATH`/`PROFILE_PATH`/`CONFIG_LOCAL_PATH`/`PROFILE_LOCAL_PATH`
+  → `PROJECT_ROOT/config/...`. `config/config.yaml`: `resumes.profile` → `config/profile.yaml` /
+  `config/profile.project.yaml`. Онборд (`core/onboard.py` дефолт `out_dir`, `part_onboard` apply+гард
+  перезаписи+тексты) пишет `*.local`/`*.proposed` в `config/` — read-path лоадера = write-path онборда.
+- `.gitignore` захардён (по просьбе владельца): точечные имена секретов заменены вайлдкардами
+  `*.local.yaml` + `*.proposed.yaml` (без слэша → матчат на любой глубине, вкл. `config/`). Теперь
+  покрыт и произвольный `*.local.yaml` любого оператора, не только текущие 5 имён. Проверено
+  `git check-ignore`: секреты (+ ранее непокрытые `config/example.local.yaml`, `config/*.proposed.yaml`,
+  `part_hh/*.local.yaml`) игнорятся; трекаемые `config/{config,profile,profile.project}.yaml` и
+  `part_*/selectors.yaml` — НЕ игнорятся (из git не выпали). Defense-in-depth против коммита секретов.
+- Двойное ревью: Codex read-only + дифф Claude. Находки: (Medium) новый тест усилен — проверяет
+  совпадение write/read-path и явный `config/`; (Low) закрыт футган дефолта `onboard(out_dir=...config)`;
+  упавший `test_onboard_bot.py` приведён к `config/` (место записи намеренно переехало). Находка
+  (Medium) «`.gitignore` точечные имена вместо вайлдкардов» — вынесена владельцу как отдельное
+  опциональное решение (файлы, что реально создаёт онборд, уже игнорятся). Ruff-автофиксы (2× SIM300) применены.
+- `/code-review high` (Claude-проход двойного ревью): корректностных багов нет (перенос механический,
+  CI/конфиги/бат на старый путь не ссылаются, `git check-ignore` подтверждён). 3 находки чистоты —
+  ИСПРАВЛЕНЫ: (altitude) литерал `PROJECT_ROOT/"config"` продублирован ~10× → введён единый
+  `CONFIG_DIR = PROJECT_ROOT/"config"` в `core/config.py`, переиспользован в `core/onboard.py` и
+  `part_onboard` (все 4 пути-константы, вызовы, гард перезаписи); (simplification) `apply_onboard`
+  получил симметричный дефолт `out_dir=CONFIG_DIR`; (test-coverage) `test_config_directory` развязан
+  от реального конфига — структурные ассерты + `_read_yaml→{}`, резолв профилей на tmp-фикстуре
+  (разбит на 2 теста). Codex read-only + дифф Claude — чисто.
+- Тесты: **554 passed**, ruff чист. НЕ закоммичено. Коммитить только `git add -A` (перенос застейджен
+  отдельно от правок внутри файлов). После коммита — рестарт бота (`load_app` читает профиль на старте).
+  Root-доки в `docs/` — отложено отдельным шагом.

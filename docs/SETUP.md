@@ -4,7 +4,7 @@
 черновики откликов тебе в Telegram-бота на подтверждение. Движок **profile-driven** — он ищет ровно под твою
 специальность (профиль задаётся резюме, см. §6), поэтому код трогать для настройки НЕ нужно.
 
-Все твои данные (`.env`, `profile.local.yaml`, `config.local.yaml`, `*.session`, БД, `.hh_profile`) живут только
+Все твои данные (`.env`, `config/profile.local.yaml`, `config/config.local.yaml`, `*.session`, БД, `.hh_profile`) живут только
 у тебя и **в git не уходят** (gitignore). Код тянешь из общей ветки `dev`.
 
 ---
@@ -43,7 +43,7 @@ Copy-Item .env.example .env
 ```
 Заполни в `.env`:
 - `DEEPSEEK_API_KEY` — твой ключ LLM (или общий). *(Если используешь Anthropic/Gemini — впиши их ключ и смени
-  `models.provider` в `config.local.yaml`, см. §7.)*
+  `models.provider` в `config/config.local.yaml`, см. §7.)*
 - `TG_API_ID`, `TG_API_HASH` — с [my.telegram.org](https://my.telegram.org) → API development tools.
 - `TG_PHONE` — телефон твоего Telegram-аккаунта (для первого логина).
 - `TG_BOT_TOKEN` — токен твоего бота от @BotFather.
@@ -62,25 +62,25 @@ python main.py
 Бот напишет тебе «🤖 Jobbot запущен». Останов — Ctrl+C. Кнопка **Menu → /panel** — всё управление кнопками.
 
 ## 6. Профиль по резюме — `/onboard` (ГЛАВНОЕ)
-Движок ищет под профиль из `profile.local.yaml`. Проще всего сгенерировать его из CV прямо в боте:
+Движок ищет под профиль из `config/profile.local.yaml`. Проще всего сгенерировать его из CV прямо в боте:
 1. В своём боте: **`/onboard`** → «пришли файл резюме».
 2. Отправь боту файл CV (.docx/.pdf/.txt) **одним сообщением**.
 3. Бот покажет извлечённые **целевую сферу / роли / домены / ключевые слова** + кандидатов HH-ролей.
-4. Нажми **✅ Применить** → бот запишет `profile.local.yaml` и `config.local.yaml`.
+4. Нажми **✅ Применить** → бот запишет `config/profile.local.yaml` и `config/config.local.yaml`.
 5. **Перезапусти бота** (Ctrl+C → `python main.py`, или `stop_bot.bat`→`start_bot.bat`), чтобы он загрузил новый профиль.
 
-*(Альтернатива вручную: `python -m core.onboard <путь_к_CV>` — запишет `*.proposed.yaml`, проверь и переименуй в
-`profile.local.yaml` / `config.local.yaml`. Либо скопируй `profile.yaml`→`profile.local.yaml` и отредактируй поля
+*(Альтернатива вручную: `python -m core.onboard <путь_к_CV>` — запишет `config/*.proposed.yaml`, проверь и переименуй в
+`config/profile.local.yaml` / `config/config.local.yaml`. Либо скопируй `config/profile.yaml`→`config/profile.local.yaml` и отредактируй поля
 `target_sphere` / `target_roles` / `relevant_examples` / `reject_examples` / `seniority` / `target_domains` под себя.)*
 
-## 7. Донастройка `config.local.yaml`
-`/onboard` уже положил в `config.local.yaml` ключевые слова фильтра, `resumes: []` и `schedule: remote`. Доделай руками:
+## 7. Донастройка `config/config.local.yaml`
+`/onboard` уже положил в `config/config.local.yaml` ключевые слова фильтра, `resumes: []` и `schedule: remote`. Доделай руками:
 - **Каналы** — добавь СВОИ целевые Telegram-каналы (под свою специальность) в `tg_monitor.channels`. Это тёплый
   старт; дальше бот сам растит сеть (discovery). Твои каналы ≠ каналы владельца, бери свои.
 - **HH-роль** — в боте команда **`/addrole <слово по-русски>`** (напр. `/addrole проект`, `/addrole продукт`) →
   выбери кнопкой нужную роль. (Кандидатов бот также показал в сводке `/onboard`.)
 - **Регионы HH** — `/addarea <слово>` при необходимости (по умолчанию — СНГ + зарубеж/интл-remote).
-- Приоритет конфигов: `config.yaml` (общая база в репе) → **`config.local.yaml` (твой, перекрывает)** →
+- Приоритет конфигов: `config/config.yaml` (общая база в репе) → **`config/config.local.yaml` (твой, перекрывает)** →
   `data/overrides.yaml` (твои настройки из меню бота). Списки заменяются целиком. `resumes: []` обязателен,
   иначе наследуются резюме-биндинги владельца.
 

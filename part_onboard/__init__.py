@@ -11,7 +11,7 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from core.config import PROJECT_ROOT
+from core.config import CONFIG_DIR
 from core.onboard import onboard
 
 _awaiting: set[int] = set()
@@ -21,7 +21,8 @@ _MAX_SIZE = 5 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 
 
-def apply_onboard(result: dict, out_dir) -> list[Path]:
+def apply_onboard(result: dict, out_dir=CONFIG_DIR) -> list[Path]:
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
     paths = [Path(out_dir) / "profile.local.yaml", Path(out_dir) / "config.local.yaml"]
     for path, content in zip(paths, (result["profile"], result["config"]), strict=False):
         with path.open("w", encoding="utf-8") as fh:
@@ -95,7 +96,7 @@ async def setup(ctx) -> None:
                 await bot.download(document, destination=path)
                 if path.stat().st_size > _MAX_SIZE:
                     raise ValueError("файл превышает 5 МБ")
-                result = await asyncio.to_thread(onboard, path, PROJECT_ROOT, textgen)
+                result = await asyncio.to_thread(onboard, path, CONFIG_DIR, textgen)
         except Exception as exc:
             _LOG.warning("Не удалось обработать CV: %s", exc, exc_info=True)
             if _generation.get(owner, 0) == generation:
@@ -116,25 +117,25 @@ async def setup(ctx) -> None:
             return
         # Переопределение существующего сетапа: локальные файлы ЛИБО активные resumes (у владельца
         # сетап в config.yaml через resumes — profile.local.yaml его перекроет, см. Фазу 2/1).
-        would_override = ((PROJECT_ROOT / "profile.local.yaml").exists()
-                          or (PROJECT_ROOT / "config.local.yaml").exists()
+        would_override = ((CONFIG_DIR / "profile.local.yaml").exists()
+                          or (CONFIG_DIR / "config.local.yaml").exists()
                           or bool(getattr(app.cfg, "resumes", None)))
         if would_override and cb.data != "onb:apply_force":
             data["_overwrite_confirmed"] = True
             await cb.message.edit_text(
-                "⚠️ Применение создаст/перезапишет profile.local.yaml и config.local.yaml — они "
+                "⚠️ Применение создаст/перезапишет config/profile.local.yaml и config/config.local.yaml — они "
                 "ПЕРЕОПРЕДЕЛЯТ текущий профиль (в т.ч. активные resumes). Точно применить?",
                 reply_markup=_keyboard(True))
             await cb.answer()
             return
         try:
-            apply_onboard(data, PROJECT_ROOT)
+            apply_onboard(data, CONFIG_DIR)
         except Exception:
             _LOG.exception("Не удалось применить настройки онбординга")
             await cb.answer("Не удалось сохранить настройки; проверь лог.", show_alert=True)
             return
         _pending.pop(owner, None)
-        await cb.message.edit_text("✅ Применено: profile.local.yaml / config.local.yaml. Перезапусти бота "
+        await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "
                                    "HH professional_role задай командой /addrole (кандидаты выше).")
         await cb.answer()

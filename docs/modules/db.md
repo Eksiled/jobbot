@@ -1,0 +1,63 @@
+# core/db.py — хранилище (SQLite, единое)
+
+> Модуль-доки по жёсткому шаблону. Исключение по форме: `db.py` — это сама БД, поэтому
+> «публичные методы» даны СЕМЕЙСТВАМИ (их ~70), а секция «таблицы» — основная.
+
+## Назначение
+Единственная точка доступа к состоянию (чистый `sqlite3`, без ORM). Класс `DB` — тонкие
+типизированные методы над SQL: идемпотентный апсёрт/дедуп, воронка метрик, каталог каналов,
+учёт отправок и восстановление прерванных операций. Доменная логика (матчинг/скоринг/фильтр)
+здесь НЕ живёт — только персист и запросы.
+
+## Устройство (инварианты уровня класса)
+- **Одно соединение, `check_same_thread=False`, сериализация через `@_db_locked` (`RLock`).**
+  APScheduler/Telethon/aiogram ходят из разных потоков — каждый публичный метод обёрнут локом.
+  Новый метод, трогающий `self.conn`, ОБЯЗАН быть под `@_db_locked`.
+- **WAL + `synchronous=NORMAL`** (`__init__`): конкурентное чтение при записи, устойчивость к
+  обрыву процесса (важно для автобэкапа — он WAL-consistent).
+- **Миграции — только в `_migrate`, ПОСЛЕ `ALTER`.** SQLite не умеет `ADD COLUMN IF NOT EXISTS`:
+  недостающие колонки доустанавливаются из `_MIGRATIONS` идемпотентно. **Индексы по новым колонкам
+  создавать ЗДЕСЬ, не в `SCHEMA`** — иначе на старой БД колонки ещё нет на момент `SCHEMA`
+  (класс-A-грабля миграций). Одноразовые бэкфиллы (`content_hash`, `applied_by`, `hh_delivered`)
+  идемпотентны: повторный старт ничего не меняет.
+
+## Публичные методы (семействами)
+- **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta`,
+  `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
+- **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested` (дедуп),
+  `get/update_tg_vacancy`, `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`,
+  `tg_status_counts`.
+- **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
+  (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
+  машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
+  `hh_save_cover_draft`), восстановление (`hh_recovery_candidates`, `hh_release_unsent_batch`,
+  `recover_interrupted_outbound`), лимиты (`hh_sent_since`/`hh_manual_since`).
+- **LinkedIn:** `li_seen`/`add_li`/`li_sent_since` (часть-заглушка).
+- **Discovery/кандидаты:** `candidate_exists`, `add/update_candidate`, `get_candidates[_by_tier]`,
+  `count_*`, троттлинг резолвов (`discovery_screen_resolves_since`, `reserve_discovery_screen_resolve`),
+  `discovery_auto_add_count_since`, `discovery_health_counts`, `discovery_untyped_screened`.
+- **Каталог каналов:** `upsert_catalog_channel`, `get_catalog`, `catalog_stats` (выходы `core/catalog.py`).
+- **Метрики/воронка:** `funnel`, `save_daily_metric`/`get_daily_metrics`, `alert_active`,
+  `mark_outcome`/`clear_hh_outcome`/`mark_applied`, `action_log_milestones`/`last_version_milestone`.
+- **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
+  (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.
+
+## Инварианты-грабли
+- **Идемпотентность/дедуп (конвенция проекта):** HH — по `vacancy_id` (`hh_seen`) + канонический
+  ключ против регион-дублей; TG — по `content_hash` (дедуп репостов, в т.ч. против истории).
+  `*_similar_digested`/`_rows_describe_same_offer` требуют совпадения чисел И ссылок — мелкая
+  правка зарплаты/часов/линка = ДРУГОЙ оффер (не глушить дедупом).
+- **Класс B (fail-open):** `pre_send`/`begin_apply`/`decline_if_pre_send` возвращают bool-успех
+  через атомарный UPDATE … WHERE status=? — гонка/повтор не приводит к двойной отправке. `None`/
+  пустой результат ≠ «не прошло».
+- Только апсёрт через методы с белым списком колонок — не собирать `SET` из внешних ключей.
+
+## Таблицы
+`tg_vacancies` · `hh_applications` (+`hh_delivered`, `hh_canonical_delivered`) · `linkedin_actions` ·
+`action_log` · `llm_cache` · `discovered_channels` · `channel_catalog` · `metrics_daily` · `kv`.
+Индексы: `ix_tg_content`, `ix_catalog_tier/direction/score` — создаются в `_migrate`.
+
+## Связи
+- **Зовёт:** вспомогательные хелперы модуля (`content_hash`, `_rows_describe_same_offer`).
+- **Кто зовёт:** практически все части через `AppContext.db` — `part_tg_monitor`, `part_hh`,
+  `part_tg_outreach`, `core/metrics`, `core/diagnostics`, `scripts/catalog_*`, `core/settings_menu`.

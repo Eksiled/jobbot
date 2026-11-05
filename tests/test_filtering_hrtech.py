@@ -8,7 +8,7 @@ from part_tg_monitor.filtering import _kw_hit, keyword_match
 
 @pytest.fixture
 def tg_filter():
-    config_path = Path(__file__).resolve().parents[1] / "config.yaml"
+    config_path = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
     with config_path.open(encoding="utf-8") as config_file:
         return yaml.safe_load(config_file)["tg_monitor"]["filter"]
 

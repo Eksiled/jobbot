@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 import yaml
 
-from core.config import PROJECT_ROOT, load_app
+from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
 from core.text_gen import build_textgen
 
@@ -125,7 +125,7 @@ def resolve_hh_roles(names: list[str], catalog: dict | None = None) -> list[dict
     return result
 
 
-def onboard(cv_path, out_dir=PROJECT_ROOT, textgen=None) -> dict:
+def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
     cv_text = read_cv(cv_path)
     if textgen is None:
         app = load_app()
@@ -149,7 +149,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Подготовить профиль и настройки по CV")
     parser.add_argument("cv_path", help="Путь к резюме")
     args = parser.parse_args()
-    result = onboard(args.cv_path)
+    result = onboard(args.cv_path, CONFIG_DIR)
     for path in result["proposed_paths"]:
         print(f"Записано: {path}")
     profile = result["profile"]
@@ -160,8 +160,8 @@ def main() -> None:
         print(f"HH — {item['query']}:")
         for role in item["candidates"]:
             print(f"  {role['name']} (ID: {role['id']})")
-    print("Проверь .proposed.yaml, при согласии переименуй в profile.local.yaml / "
-          "config.local.yaml и впиши выбранные professional_role.")
+    print("Проверь .proposed.yaml, при согласии переименуй в config/profile.local.yaml / "
+          "config/config.local.yaml и впиши выбранные professional_role.")
 
 
 if __name__ == "__main__":

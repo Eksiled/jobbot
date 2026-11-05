@@ -37,7 +37,7 @@ def test_profile_matching_fields_and_defaults():
 
 
 def test_owner_fields_are_used_in_actual_prompts():
-    path = Path(__file__).resolve().parents[1] / "profile.yaml"
+    path = Path(__file__).resolve().parents[1] / "config" / "profile.yaml"
     profile = Profile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     relevance, match, analyze = prompts_for(profile)
     assert profile.target_sphere in relevance

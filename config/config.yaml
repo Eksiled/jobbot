@@ -22,12 +22,12 @@ general:
 resumes:
   - key: lead
     title: "Лид рекрутмента"
-    profile: profile.yaml
+    profile: config/profile.yaml
     hh_title: "Executive Search / Recruitment Lead"
     hh_id: "7f732456ff095760570039ed1f795767677252"
   - key: project
     title: "Проджект HR-tech"
-    profile: profile.project.yaml
+    profile: config/profile.project.yaml
     hh_title: "Project manager / HR-tech"
     hh_id: "cd779ec7ff11583a420039ed1f766d324d3763"
 

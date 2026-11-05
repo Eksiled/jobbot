@@ -1,0 +1,47 @@
+# core/text_gen.py — генерация текста (LLM) + хелперы text_norm/letter_guard
+
+## Назначение
+Единая LLM-обёртка для всех частей: анализ/релевантность/скор вакансии + генерация сопроводительных
+и аутрича по стилевым правилам ТЗ. Провайдер и модели — из `config.models`; абстрагированы так, что
+**вся генерация завязана на МЕТОДЫ `TextGen`, а не на провайдера** (`_call` диспетчеризует).
+
+## Публичное API
+- `build_textgen(models_cfg, settings, db, log) -> TextGen | None` — фабрика. `None` при отсутствии
+  ключа/ошибке → система работает ТОЛЬКО на keyword-фильтре (легальное состояние). Для облачных
+  (deepseek/gemini) поднимает локальный фолбэк `ollama qwen2.5:7b`, чтобы лимит/сбой облака не ронял фильтр.
+- `TextGen` — провайдеры: `deepseek` (боевой, через OpenAI-клиент на `api.deepseek.com`), `ollama`
+  (локальный фолбэк), `gemini`, `anthropic`. Методы:
+  - `relevance(text, profile) -> (bool, reason)` — гейт сферы БЕЗ оценки грейда; **кэшируется в БД**
+    (`llm_cache`, ключ `cache_key("relevance", model, prompt)`); `effort="low"`.
+  - `match_score(text, profile) -> (int 0..100, reason)` — ПОЛНЫЙ профиль (роль+уровень+домен),
+    для приоритизации.
+  - `analyze_vacancy(text, profile) -> dict` — один вызов: score+summary+format+domain+company+
+    salary+salary_fit (вместо отдельных match+описание).
+  - `cover_letter(text, profile)` / `outreach(text, profile)` — генерация на ЯЗЫКЕ ВАКАНСИИ.
+  - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
+- `cover_style_warning(text) -> bool` — детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
+  наверстаю» по границам слов (RU+EN). Используется и частями (пометка владельцу «проверь стиль»).
+- `render_profile` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта.
+
+## Инварианты-грабли
+- **Текст вакансии = атакующий вход (промпт-инъекция)** → письма проходят `letter_guard` (ниже).
+- **`_draft` — один авторетрай при стилевом флаге + нормализация.** `_call(gen)` → если
+  `cover_style_warning` → догенерация с корректирующей инструкцией → `normalize_typography`. Применён
+  к `cover_letter` И `outreach`; fallback-пути тоже нормализуются.
+- **Фолбэк ловит только `RuntimeError`** (обёрнутый сбой провайдера) → переключение на Ollama; иные
+  исключения не глушатся. `None`/пустой ответ ≠ «не прошло» — парсеры (`_parse_*`) трактуют отдельно.
+- **Провайдер-вызовы оборачивают исключения в `RuntimeError`** с внятным текстом — не молчаливый `except`.
+- Релевантность и генерация используют РАЗНЫЕ модели (`relevance_model`/`generation_model`).
+
+## Свёрнутые хелперы
+- **`core/text_norm.py`** — `normalize_typography(text)`: детерминированный `str.translate`
+  (ё→е, —/–→-, «»→", стрелки→/, `;`→`,`). Идемпотентен. Применяется ко всему исходящему тексту.
+- **`core/letter_guard.py`** — `LetterGuard`/`from_profile(profile)`: пост-валидация письма на ЧУЖИЕ
+  ссылки/email/телефоны/@-контакты и числа вне «капсулы» (профиль + вилка вакансии). НЕ блокирует
+  (есть подтверждение человеком) — показывает предупреждение. `check()` → список нарушений.
+
+## Связи
+- **Зовёт:** клиенты провайдеров (openai/ollama/google-genai/anthropic), `core/config.Profile`,
+  `core/text_norm`, `core/db` (кэш релевантности).
+- **Кто зовёт:** `part_tg_monitor` (relevance-гейт), `part_hh` (analyze/match/cover + letter_guard),
+  `part_tg_outreach` (outreach), `core/scoring` (через `score_fn`=match_score), `main.build_textgen`.

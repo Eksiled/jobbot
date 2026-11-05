@@ -16,9 +16,10 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = PROJECT_ROOT / "config"
 DB_PATH = PROJECT_ROOT / "data" / "db.sqlite"
-CONFIG_PATH = PROJECT_ROOT / "config.yaml"
-PROFILE_PATH = PROJECT_ROOT / "profile.yaml"
+CONFIG_PATH = CONFIG_DIR / "config.yaml"
+PROFILE_PATH = CONFIG_DIR / "profile.yaml"
 ENV_PATH = PROJECT_ROOT / ".env"
 # Файл сессии Telethon (Telethon сам допишет .session). Общий для login.py и мониторинга.
 TG_SESSION_PATH = PROJECT_ROOT / "data" / "jobbot"
@@ -279,8 +280,8 @@ REMOVED_CHANNELS_PATH = PROJECT_ROOT / "data" / "removed_channels.txt"
 # Оверрайды параметров, выставленные из меню бота (/settings). Отдельный файл,
 # чтобы не ломать комментарии config.yaml. Мёржится поверх config.yaml в load_app.
 OVERRIDES_PATH = PROJECT_ROOT / "data" / "overrides.yaml"
-CONFIG_LOCAL_PATH = PROJECT_ROOT / "config.local.yaml"
-PROFILE_LOCAL_PATH = PROJECT_ROOT / "profile.local.yaml"
+CONFIG_LOCAL_PATH = CONFIG_DIR / "config.local.yaml"
+PROFILE_LOCAL_PATH = CONFIG_DIR / "profile.local.yaml"
 
 
 def _deep_merge(base: dict, over: dict) -> dict:

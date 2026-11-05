@@ -45,7 +45,7 @@ Telegram и ждёт подтверждения кнопкой.
 
 ### core/
 - `config.py` — всё чтение конфига. `Settings` (.env, pydantic-settings),
-  `Config` (config.yaml, pydantic-модели), `Profile` (profile.yaml, мягкая валидация).
+  `Config` (config/config.yaml, pydantic-модели), `Profile` (config/profile.yaml, мягкая валидация).
   `load_app()` мёржит `data/overrides.yaml` поверх yaml, домёрживает
   `data/extra_channels.txt`, исключает `data/removed_channels.txt`.
   `set_override()`/`append_extra_channel()`/`add_removed_channel()` — запись.
@@ -134,14 +134,14 @@ Telegram и ждёт подтверждения кнопкой.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
-  → сводка + inline-ревью → запись `profile.local.yaml`/`config.local.yaml` (гард перезаписи). CLI-режим:
+  → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:
   `python -m core.onboard <cv>`.
 
 ### Мультиюзер (per-operator локальный конфиг)
 Движок **profile-driven**: что искать, задаётся полями профиля (`target_sphere`/`relevant_examples`/
 `reject_examples`/`seniority`/`target_domains` — см. `core/text_gen.py`, промпты-шаблоны), а не хардкодом.
-Каждый оператор держит СВОИ `profile.local.yaml`/`config.local.yaml`/`.env`/сессии локально (gitignore):
-`load_app` берёт `config.local.yaml` (deep-merge поверх `config.yaml`, до `overrides.yaml`) и `profile.local.yaml`
+Каждый оператор держит СВОИ `config/profile.local.yaml`/`config/config.local.yaml`/`.env`/сессии локально (gitignore):
+`load_app` берёт `config/config.local.yaml` (deep-merge поверх `config/config.yaml`, до `overrides.yaml`) и `config/profile.local.yaml`
 (авторитетен — перекрывает `resumes`-биндинги). Онбординг второго оператора — `docs/SETUP.md`.
 
 ---
@@ -243,7 +243,7 @@ headless с временным профилем и перехватом всех
 
 ## 5. Конфиг: ручки, которые реально крутим
 
-Правим `config.yaml` напрямую **или** через меню бота (пишется в `data/overrides.yaml`,
+Правим `config/config.yaml` напрямую **или** через меню бота (пишется в `data/overrides.yaml`,
 мёржится поверх). Значения ниже — текущие дефолты (`core/config.py`).
 
 **hh:**

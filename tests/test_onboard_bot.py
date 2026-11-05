@@ -31,7 +31,7 @@ async def _check_handlers(tmp_path, monkeypatch):
     ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=messages, callback_query=callbacks),
                           owner_id=123, bot=SimpleNamespace(download=AsyncMock())), textgen=None,
                           app=SimpleNamespace(cfg=SimpleNamespace(resumes=[])))
-    monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "config")
     module._awaiting.clear()
     module._pending.clear()
     await module.setup(ctx)
@@ -43,23 +43,25 @@ async def _check_handlers(tmp_path, monkeypatch):
     await start(msg)
     await cancel(msg)
     assert 123 not in module._awaiting
-    (tmp_path / "profile.local.yaml").write_text("old", encoding="utf-8")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "profile.local.yaml").write_text("old", encoding="utf-8")
     module._pending[123] = {"profile": {"name": "new"}, "config": {}}
     cb = SimpleNamespace(data="onb:apply_force", answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
     await apply(cb)
-    assert (tmp_path / "profile.local.yaml").read_text(encoding="utf-8") == "old"
+    assert (config_dir / "profile.local.yaml").read_text(encoding="utf-8") == "old"
     cb.data = "onb:apply"
     await apply(cb)
-    assert (tmp_path / "profile.local.yaml").read_text(encoding="utf-8") == "old"
+    assert (config_dir / "profile.local.yaml").read_text(encoding="utf-8") == "old"
     cb.data = "onb:apply_force"
     await apply(cb)
-    assert yaml.safe_load((tmp_path / "profile.local.yaml").read_text(encoding="utf-8")) == {"name": "new"}
+    assert yaml.safe_load((config_dir / "profile.local.yaml").read_text(encoding="utf-8")) == {"name": "new"}
     assert 123 not in module._pending
     # resumes-гард: нет local-файлов, но активны resumes → apply предупреждает, НЕ пишет
-    (tmp_path / "profile.local.yaml").unlink()
-    (tmp_path / "config.local.yaml").unlink()
+    (config_dir / "profile.local.yaml").unlink()
+    (config_dir / "config.local.yaml").unlink()
     ctx.app.cfg.resumes = [{"key": "lead"}]
     module._pending[123] = {"profile": {"name": "x"}, "config": {}}
     cb.data = "onb:apply"
     await apply(cb)
-    assert not (tmp_path / "profile.local.yaml").exists()
+    assert not (config_dir / "profile.local.yaml").exists()

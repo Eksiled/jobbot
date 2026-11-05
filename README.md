@@ -33,15 +33,15 @@ python -m playwright install chrome
 copy .env.example .env               # PowerShell: Copy-Item .env.example .env
 #   затем заполни .env (ключи LLM, Telegram api_id/hash, токен бота, твой id)
 
-# 5. Параметры и профиль
-#   отредактируй config.yaml (каналы, параметры поиска, лимиты)
-#   заполни profile.yaml (CV-факты, метрики, домены, контакты)
+# 5. Параметры и профиль (в каталоге config/)
+#   отредактируй config/config.yaml (каналы, параметры поиска, лимиты)
+#   заполни config/profile.yaml (CV-факты, метрики, домены, контакты)
 ```
 
 ## Проверка без секретов
 
 ```bash
-python -m core.config      # прочитает config.yaml и profile.yaml
+python -m core.config      # прочитает config/config.yaml и config/profile.yaml
 python -m core.db          # создаст data/db.sqlite и покажет таблицы
 ```
 

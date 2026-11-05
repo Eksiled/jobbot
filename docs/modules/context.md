@@ -1,0 +1,44 @@
+# core/context.py (+ main.py) — спина: AppContext и точка входа
+
+## Назначение
+`AppContext` — единый контейнер зависимостей + рантайм-состояния, который `main.py` собирает и
+передаёт каждой части. Каждая часть реализует `async def setup(ctx: AppContext) -> None` и в нём
+регистрирует задачи в `ctx.scheduler` и/или хендлеры в `ctx.notifier.dp`.
+
+## AppContext — поля
+- **Зависимости:** `app` (конфиг+профили) · `db` · `notifier` · `textgen` (`None`, если провайдер не
+  сконфигурен → только keyword-фильтр) · `scheduler` (APScheduler) · `log` · `run_id` (uuid прогона).
+- **Telegram-рантайм (ставит `part_tg_monitor`):** `tg_client` (Telethon) · `tg_pause`/`tg_resume`
+  (снять/вернуть обработчик) · `tg_add_channel`/`tg_remove_channel` (подписка+горячее добавление /
+  отписка+пруннинг) · `tg_backfill` · `do_stop`/`do_resume` · `monitoring_active`.
+- **HH-рантайм:** `hh_running` · `hh_stop_requested` — кооперативная остановка прогона из `/stop`
+  (part_hh проверяет между вакансиями).
+- **Анти-бан:** `tg_flood_until` (monotonic-дедлайн паузы авто-подписок по FloodWait).
+- **Фоновые петли:** `background_tasks`/`background_status` — именованные, трекаются и
+  перезапускаются после необработанного сбоя (см. `core/background`, `core/health`).
+
+## main.py — что делает при старте (по порядку)
+1. `setup_logging` → `load_app`; **гейт TG-секретов** (`TG_BOT_TOKEN`/`OWNER_TG_ID`) — без них останов.
+2. `DB` → `Notifier` → `build_textgen(cfg.models, settings)` (фабрика провайдера) → `AppContext`.
+3. `restore_flood_backoff` + `track_scheduler`.
+4. **Восстановление прерванного:** `db.recover_interrupted_outbound()` — неоднозначные отклики НЕ
+   повторяет авто, шлёт владельцу «проверь вручную» (класс B).
+5. **Глобальный `set_exception_handler`** — проглоченные крэши asyncio-задач (баг B11) пишутся в лог
+   И в Telegram (рейт-лимит 30 мин/тип, без спама).
+6. `balance_setup` + `check_balance`; затем `diagnostics` → `settings` → `metrics` → `PARTS`
+   (`part_onboard`, `part_tg_monitor`, `part_hh`, `part_tg_outreach`, `part_linkedin`).
+7. Прогрев LLM (только Ollama: initial + keepwarm 25 мин). Снапшот метрик (60 мин) + аномалии (cron 23:55).
+8. `scheduler.start()` → `set_my_commands` (`/panel`,`/onboard`) → стартовое уведомление →
+   `notifier.start_polling()` (блокирует). `finally`: shutdown scheduler + `stop_background_loops` +
+   disconnect Telethon + `db.close`.
+
+## Инварианты-грабли
+- Регистрация части обёрнута в `try/except` с `log.exception` — падение одной части не роняет бот.
+- `textgen is None` — легальное состояние (нет провайдера): потребители обязаны это пережить.
+- Порядок `PARTS` значим: `part_tg_monitor` ставит рантайм-колбэки, которыми пользуются другие.
+
+## Связи
+- **Зовёт (main):** `core/config`, `core/db`, `core/notify`, `core/text_gen`, `core/diagnostics`,
+  `core/settings_menu`, `core/metrics`, `core/anomaly_job`, `core/balance`, `core/flood`,
+  `core/health`, `core/background`, все `part_*`.
+- **Кто зовёт:** все части получают `ctx` в `setup`. БД — только через `ctx.db`.

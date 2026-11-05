@@ -17,10 +17,10 @@
 4. `docs/BUGS.md` + `CHANGES.log` — история и реестр багов (для контекста).
 
 **Критичные правила мультиюзера (НЕ нарушай):**
-- Мои данные — `profile.local.yaml`, `config.local.yaml`, `.env`, `*.session`, `data/*.sqlite`, `.hh_profile` —
+- Мои данные — `config/profile.local.yaml`, `config/config.local.yaml`, `.env`, `*.session`, `data/*.sqlite`, `.hh_profile` —
   **gitignored, НИКОГДА не коммить их** и не предлагай закоммитить.
-- **НЕ трогай** `profile.yaml` / `config.yaml` владельца (это общая база/образец в репе). Мою настройку кладём
-  ТОЛЬКО в `*.local.yaml` (они перекрывают базу). В `config.local.yaml` должно быть `resumes: []`.
+- **НЕ трогай** `config/profile.yaml` / `config/config.yaml` владельца (это общая база/образец в репе). Мою настройку кладём
+  ТОЛЬКО в `config/*.local.yaml` (они перекрывают базу). В `config/config.local.yaml` должно быть `resumes: []`.
 - Движок **profile-driven**: что бот ищет, задаётся полями профиля (`target_sphere`, `relevant_examples`,
   `reject_examples`, `seniority`, `target_domains`), а не хардкодом. Мой профиль генерится из CV командой
   `/onboard` в боте (или `python -m core.onboard <cv>`), затем правится. Под PM-роли код менять НЕ нужно.
@@ -28,9 +28,9 @@
 **Помоги мне по шагам:**
 1. Пройти `docs/SETUP.md`: окружение (venv, `requirements.lock`, `playwright install chrome`), `.env` (мои
    секреты — DeepSeek-ключ, Telegram api_id/hash/phone, токен моего бота, мой user-id), логины TG (QR) и HH.
-2. Онбординг: помоги подготовить/проверить `profile.local.yaml` из моего CV (через `/onboard` или
+2. Онбординг: помоги подготовить/проверить `config/profile.local.yaml` из моего CV (через `/onboard` или
    `python -m core.onboard`), убедись, что `target_*` поля описывают ИМЕННО PM-поиск, а не HR.
-3. Донастроить `config.local.yaml`: добавить мои целевые PM/продуктовые Telegram-каналы в `tg_monitor.channels`,
+3. Донастроить `config/config.local.yaml`: добавить мои целевые PM/продуктовые Telegram-каналы в `tg_monitor.channels`,
    задать HH-роль (`/addrole` по-русски, напр. «проект»/«продукт»), `schedule: remote`, `resumes: []`.
 4. Запустить (`python main.py`), помочь прочитать логи и отладить первые прогоны.
 

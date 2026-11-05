@@ -98,7 +98,7 @@ python main.py
 - Перед вливанием кода — `/code-review`; для правок кредов/внешних вызовов — `/security-review`.
 
 ## Что приватно (в git НЕ идёт)
-`.env`, `profile.local.yaml`, `config.local.yaml`, `profile.project.local.yaml`, `*.proposed.yaml`, `*.session`,
+`.env`, `config/profile.local.yaml`, `config/config.local.yaml`, `config/profile.project.local.yaml`, `config/*.proposed.yaml`, `*.session`,
 `data/*.sqlite`, `.hh_profile`. Не переноси чужие сессии/логины — у каждого свои (первый логин на своей машине).
 
 ## Траблшутинг

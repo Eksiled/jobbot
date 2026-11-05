@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config
+from core.config import Config, Profile
 from core.db import DB
 from part_hh import runner
 
@@ -172,6 +172,47 @@ def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
     cover.assert_called_once_with('description', app.profiles['project'])
     assert nf.choose.await_args.kwargs['default_key'] == 'lead'
     assert (apply.await_args.kwargs['resume_hash'], apply.await_args.kwargs['resume_title']) == ('project-id', 'project-hh')
+
+
+def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch):
+    from core.config import App, ResumeBinding
+    from core.notify import Decision
+
+    row = {'status': 'matched', 'title': 'Role',
+           'match_scores': '{"lead":{"score":90}}'}
+    app = SimpleNamespace(cfg=Config(), profile=Profile(), profiles={'lead': Profile()})
+    app.cfg.resumes = [ResumeBinding(key='lead', title='lead', profile='lead',
+                                     hh_id='lead-id', hh_title='lead-hh')]
+    app.profile_for = lambda key: App.profile_for(app, key)
+    db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
+                         hh_save_cover_draft=Mock(return_value=True), update_hh=Mock())
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='lead'),
+                         confirm=AsyncMock(return_value=Decision('skip', '')))
+    cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен.')
+    ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+                          notifier=nf, log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    apply = AsyncMock()
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
+    asyncio.run(runner.apply_single(ctx, '123', dry_run=True))
+    nf.confirm.assert_awaited_once()
+    assert 'стиль: проверь' in nf.confirm.await_args.kwargs['header']
+    apply.assert_not_awaited()
+
+
+def test_guard_cover_exposes_style_warning_in_header():
+    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
+    warns = runner._guard_cover(ctx, 'Я нанимал специалистов. Это значит, что я полезен.')
+    assert 'стиль: проверь' in runner._cover_header('Отправляем?', warns)
+    assert 'стиль: проверь' not in runner._cover_header(
+        'Отправляем?', runner._guard_cover(ctx, 'Я нанимал специалистов.')
+    )
 
 
 def test_recovery_url_uses_only_configured_host_and_numeric_id():

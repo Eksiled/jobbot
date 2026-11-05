@@ -15,10 +15,12 @@ import re
 from typing import Any
 
 from core.config import Profile
+from core.text_norm import normalize_typography
 
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
 _STYLE_RULES = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
-- 1-2 конкретных факта из профиля прямо под требования ЭТОЙ вакансии (не пересказ всего резюме).
+- Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы.
+- Не добавляй пояснение, которое заново пересказывает факт и оправдывает его значимость.
 - Без клише и общих самооценок ("командный игрок", "стрессоустойчив", "быстро обучаюсь", "ответственный").
 - Без длинного тире; без "резюме прикладываю"/"CV приложил"; не повторяй одну мысль двумя формулировками."""
 
@@ -50,12 +52,17 @@ def cover_style_warning(text: str) -> bool:
         r'|\bnot\s+(?:(?:just|only)\s+)?[^,\n.!?]{1,80},\s*but\b'
         r'|\bno\s+experience\b'
         r"|\b(?:don't|do\s+not|haven't|have\s+not)\s+have\s+(?:any\s+)?experience\b"
-        r'|\b(?:catch|ramp)\s+up\b', text, re.I))
+        r'|\b(?:catch|ramp)\s+up\b'
+        r'|\bа\s+не\s+(?:только\s+на\s+бумаге|просто|на\s+словах)\b'
+        r'|\bто\s+есть\s+(?:я|мы)\b|\bэто\s+значит\s*,\s*что\b'
+        r'|\bиными\s+словами\b|\bпо\s+сути\s+я\b', text, re.I))
 
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - Используй только факты из профиля, не выдумывай опыт, действия и детали.
 - Не упоминай отсутствующий опыт и пробелы. Запрещены ИИ-штампы и противопоставления «не X, а Y».
 - 3-5 строк максимум, живой тон мессенджера, без формальностей.
+- Разбей сообщение на 2-3 коротких абзаца с пустой строкой между ними.
+- Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
 - Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
 - Те же стилевые запреты, что для сопроводительного:
@@ -381,6 +388,18 @@ class TextGen:
         return "\n".join(chunks).strip()
 
     # ---------------- публичное API ----------------
+    def _draft(self, prompt: str, max_tokens: int) -> str:
+        result = self._call(self.generation_model, prompt, max_tokens=max_tokens,
+                            temperature=0.6)
+        if cover_style_warning(result):
+            logging.getLogger("jobbot").warning("[textgen] обнаружена проблема стиля; повторная генерация")
+            prompt += ("\n\nПредыдущий вариант содержал шаблон, оправдательную перефразу "
+                       "значимости факта или упоминание пробела — перепиши строго по правилам "
+                       "выше, без таких конструкций.")
+            result = self._call(self.generation_model, prompt, max_tokens=max_tokens,
+                                temperature=0.6)
+        return normalize_typography(result)
+
     def cover_letter(self, vacancy_text: str, profile: Profile) -> str:
         closing = (profile.style or {}).get(
             "closing_cover", "Буду рад созвону, если мой профиль подойдёт."
@@ -394,16 +413,11 @@ class TextGen:
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         try:
-            result = self._call(self.generation_model, prompt, max_tokens=2000,
-                                temperature=0.6)
-            if cover_style_warning(result):
-                import logging
-                logging.getLogger("jobbot").warning("[cover] обнаружен шаблон или упоминание пробела в опыте")
-            return result
+            return self._draft(prompt, max_tokens=2000)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return self.fallback.cover_letter(vacancy_text, profile)
+            return normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
 
     def outreach(self, vacancy_text: str, profile: Profile) -> str:
         prompt = OUTREACH_PROMPT.format(
@@ -411,12 +425,11 @@ class TextGen:
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         try:
-            return self._call(self.generation_model, prompt, max_tokens=1000,
-                              temperature=0.6)
+            return self._draft(prompt, max_tokens=1000)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return self.fallback.outreach(vacancy_text, profile)
+            return normalize_typography(self.fallback.outreach(vacancy_text, profile))
 
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
         """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""

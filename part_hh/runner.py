@@ -18,6 +18,7 @@ from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
 from core.scoring import profile_choices_for_vacancy, resume_binding_for_key, score_profiles
+from core.text_gen import cover_style_warning
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -111,16 +112,19 @@ def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
     from core.letter_guard import extract_numbers, from_profile
     try:
         guard = from_profile(ctx.app.profile)
-        return guard.check(cover, extra_numbers=extract_numbers(salary_text))
+        warns = guard.check(cover, extra_numbers=extract_numbers(salary_text))
     except Exception as exc:
         ctx.log.exception("[part_hh] LetterGuard check failed")
-        return [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
+        warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
+    if cover_style_warning(cover):
+        warns.insert(0, "стиль: проверь шаблоны/оправдательные перефразы")
+    return warns
 
 
 def _cover_header(base: str, warns: list[str]) -> str:
     if not warns:
         return base
-    return ("⚠️ В письме подозрительное (возможна инъекция из текста вакансии):\n• "
+    return ("⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• "
             + "\n• ".join(warns[:6]) + "\n\n" + base)
 
 

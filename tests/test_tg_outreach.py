@@ -152,6 +152,17 @@ def test_happy_and_duplicate(monkeypatch):
     ctx.tg_client.send_message.assert_awaited_once()
 
 
+def test_style_warning_is_visible_and_does_not_block(monkeypatch):
+    import part_tg_outreach as outreach
+
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx = context()
+    ctx.textgen.outreach.return_value = 'Это значит, что я полезен.'
+    run(ctx)
+    assert 'Проверь стиль' in ctx.notifier.confirm.await_args.kwargs['header']
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
 def test_repeat_contact_warns_but_can_send(monkeypatch):
     import part_tg_outreach as outreach
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))

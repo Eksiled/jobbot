@@ -11,6 +11,7 @@ from telethon.tl.types import User
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.scoring import profile_choices_for_vacancy, profile_for_vacancy
+from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.routing import contact_key, entity_route, target_username
 
@@ -121,6 +122,8 @@ async def outreach_task(ctx, vac_id):
     chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
                                        default_key=default_key)
     draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen))
+    if cover_style_warning(draft):
+        header = "⚠️ Проверь стиль. " + header
     decision = await ctx.notifier.confirm(draft, header=header)
     if decision.action == "skip":
         ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")

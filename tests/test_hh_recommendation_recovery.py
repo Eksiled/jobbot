@@ -107,7 +107,7 @@ def test_success_notice_contains_vacancy_url():
 
 
 def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
-    from core.config import App, Profile
+    from core.config import App, Profile, ResumeBinding
 
     with sqlite3.connect(":memory:") as conn:
         conn.row_factory = sqlite3.Row
@@ -118,12 +118,14 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
 
     lead, project = Profile(), Profile()
     app = SimpleNamespace(cfg=Config(), profile=lead, profiles={"lead": lead, "project": project})
+    app.cfg.resumes = [ResumeBinding(key=k, title=k, profile=k) for k in ('lead', 'project')]
     app.profile_for = lambda key: App.profile_for(app, key)
     cover_letter = Mock(return_value="cover")
     db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
                          hh_save_cover_draft=Mock(return_value=False))
     ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover_letter),
-                          notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger("test"))
+                          notifier=SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project')),
+                          log=logging.getLogger("test"))
 
     @asynccontextmanager
     async def page_context(_ctx):
@@ -136,6 +138,40 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
     cover_letter.assert_called_once_with("description", app.profiles["project"])
     assert cover_letter.call_args.args[1] is project
     assert cover_letter.call_args.args[1] is not app.profile
+
+
+def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
+    from core.config import App, Profile, ResumeBinding
+    from core.notify import Decision
+
+    row = {'status': 'matched', 'title': 'Role',
+           'match_scores': '{"lead":{"score":90},"project":{"score":40}}'}
+    app = SimpleNamespace(cfg=Config(), profile=Profile(),
+                          profiles={'lead': Profile(), 'project': Profile()})
+    app.cfg.resumes = [ResumeBinding(key=k, title=k, profile=k, hh_id=k + '-id', hh_title=k + '-hh')
+                       for k in ('lead', 'project')]
+    app.profile_for = lambda key: App.profile_for(app, key)
+    db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
+                         hh_save_cover_draft=Mock(return_value=True), update_hh=Mock())
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project'),
+                         confirm=AsyncMock(return_value=Decision('send', 'cover')))
+    cover = Mock(return_value='cover')
+    ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+                          notifier=nf, log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    apply = AsyncMock(return_value={'status': 'dry_run', 'detail': 'ok'})
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
+    asyncio.run(runner.apply_single(ctx, '123', dry_run=True))
+    cover.assert_called_once_with('description', app.profiles['project'])
+    assert nf.choose.await_args.kwargs['default_key'] == 'lead'
+    assert (apply.await_args.kwargs['resume_hash'], apply.await_args.kwargs['resume_title']) == ('project-id', 'project-hh')
 
 
 def test_recovery_url_uses_only_configured_host_and_numeric_id():

@@ -75,6 +75,7 @@ class Notifier:
         self.dp.update.outer_middleware(_OwnerOnlyMiddleware(owner_id))
         # token -> (future, полный текст черновика)
         self._pending: dict[str, tuple[asyncio.Future[Decision], str]] = {}
+        self._choices: dict[str, tuple[asyncio.Future[str], list[tuple[str, str]]]] = {}
         self._edit_wait: dict[int, str] = {}   # owner_id -> token, ждём новый текст
         self._register()
 
@@ -126,6 +127,25 @@ class Notifier:
 
         return await fut
 
+    async def choose(self, *, header: str, options: list[tuple[str, str]],
+                     default_key: str) -> str:
+        """Wait for an owner selection from a scheduler or separate task."""
+        if len(options) <= 1:
+            return default_key
+        token = secrets.token_urlsafe(8)
+        fut = asyncio.get_running_loop().create_future()
+        self._choices[token] = (fut, options)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"⭐ {label}" if key == default_key else label,
+                                  callback_data=f"jbc:{token}:{idx}")]
+            for idx, (key, label) in enumerate(options)
+        ])
+        try:
+            await self.bot.send_message(self.owner_id, header, reply_markup=kb)
+            return await fut
+        finally:
+            self._choices.pop(token, None)
+
     async def start_polling(self) -> None:
         await self.dp.start_polling(self.bot)
 
@@ -135,6 +155,7 @@ class Notifier:
     # ---------------- внутреннее ----------------
     def _register(self) -> None:
         self.dp.callback_query.register(self._on_callback, F.data.startswith("jb:"))
+        self.dp.callback_query.register(self._on_choice, F.data.startswith("jbc:"))
         # ловец отредактированного текста: только от владельца и только не-команды
         # (команды /... уходят своим обработчикам диагностики/частей)
         self.dp.message.register(
@@ -142,6 +163,26 @@ class Notifier:
             F.from_user.id == self.owner_id,
             ~F.text.startswith("/"),
         )
+
+    async def _on_choice(self, cb: CallbackQuery) -> None:
+        try:
+            _, token, raw_idx = cb.data.split(":")
+            idx = int(raw_idx)
+        except (ValueError, TypeError):
+            await cb.answer()
+            return
+        entry = self._choices.get(token)
+        if entry is None or entry[0].done():
+            await cb.answer("Уже обработано", show_alert=False)
+            return
+        fut, options = entry
+        if idx < 0 or idx >= len(options):
+            await cb.answer()
+            return
+        self._choices.pop(token, None)
+        fut.set_result(options[idx][0])
+        await cb.answer()
+        await _mark(cb)
 
     async def _on_callback(self, cb: CallbackQuery) -> None:
         try:

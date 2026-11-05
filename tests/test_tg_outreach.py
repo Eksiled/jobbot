@@ -58,11 +58,13 @@ class DB:
 def context():
     db = DB()
     cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False)),
-                          tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20))
+                          tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20),
+                          resumes=[])
     app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)
     return SimpleNamespace(db=db, app=app, log=logging.getLogger('test'),
-                           notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited'))),
+                           notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited')),
+                                                    choose=AsyncMock(side_effect=lambda **kwargs: kwargs['default_key'])),
                            textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
                            tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
                            tg_flood_until=0, scheduler=SimpleNamespace(add_job=Mock()))
@@ -84,11 +86,28 @@ def test_outreach_uses_best_profile(scores, expected_key, monkeypatch):
     lead, project = Profile(name='lead'), Profile(name='project')
     ctx.app.profile = lead
     ctx.app.profiles = {'lead': lead, 'project': project}
+    ctx.app.cfg.resumes = [SimpleNamespace(key=k, title=k) for k in ('lead', 'project')]
+    ctx.notifier.choose = AsyncMock(side_effect=lambda **kwargs: kwargs['default_key'])
     ctx.db.row['match_scores'] = scores
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     ctx.notifier.confirm.return_value = Decision('skip', '')
     run(ctx)
     assert ctx.textgen.outreach.call_args.args[1] is ctx.app.profiles[expected_key]
+
+
+def test_outreach_uses_manually_chosen_profile(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.profiles = {'lead': Profile(name='lead'), 'project': Profile(name='project')}
+    ctx.app.cfg.resumes = [SimpleNamespace(key=k, title=k) for k in ('lead', 'project')]
+    ctx.db.row['match_scores'] = '{"lead":{"score":90},"project":{"score":40}}'
+    ctx.notifier.choose = AsyncMock(return_value='project')
+    ctx.notifier.confirm.return_value = Decision('skip', '')
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    run(ctx)
+    assert ctx.textgen.outreach.call_args.args[1] is ctx.app.profiles['project']
+    assert ctx.notifier.choose.await_args.kwargs['default_key'] == 'lead'
 
 
 def test_profile_for_vacancy_accepts_sqlite_row():

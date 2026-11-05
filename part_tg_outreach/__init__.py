@@ -10,7 +10,7 @@ from telethon.tl.types import User
 
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
-from core.scoring import profile_for_vacancy
+from core.scoring import profile_choices_for_vacancy, profile_for_vacancy
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.routing import contact_key, entity_route, target_username
 
@@ -117,7 +117,10 @@ async def outreach_task(ctx, vac_id):
     header = f"Аутрич рекрутёру {username}"
     if prev is not None:
         header = f"⚠️ Контакту {username} уже писали (вакансия #{prev}). {header}"
-    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile_for_vacancy(ctx, vacancy, "[tg_outreach]"))
+    options, default_key = profile_choices_for_vacancy(ctx, vacancy, "[tg_outreach]")
+    chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
+                                       default_key=default_key)
+    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen))
     decision = await ctx.notifier.confirm(draft, header=header)
     if decision.action == "skip":
         ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")

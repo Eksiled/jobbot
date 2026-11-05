@@ -17,7 +17,7 @@ from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
-from core.scoring import profile_for_vacancy, resume_target_for_vacancy, score_profiles
+from core.scoring import profile_choices_for_vacancy, resume_binding_for_key, score_profiles
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -400,9 +400,12 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # Шаг 2: теперь (и только теперь) пишем сопроводительное и показываем его.
                 if not text:
                     text = await parser.fetch_vacancy_text(page, v["url"])
-                await nf.send("✍️ Пишу сопроводительное…")
                 scored = ctx.db.hh_get(v["id"])
-                profile = profile_for_vacancy(ctx, scored, "[hh]")
+                options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
+                chosen = await nf.choose(header="Каким резюме откликаемся?", options=options,
+                                         default_key=default_key)
+                await nf.send("✍️ Пишу сопроводительное…")
+                profile = ctx.app.profile_for(chosen)
                 cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
                 if not ctx.db.hh_save_cover_draft(v["id"], cover):
                     await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
@@ -417,7 +420,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                      skip_reason="отклонил сопроводительное")
                     continue
 
-                rh, rt = resume_target_for_vacancy(ctx, scored, '[hh]')
+                rh, rt = resume_binding_for_key(ctx, chosen)
                 res = await apply_to_vacancy(
                     page, v["url"], decision.text, SCREENSHOTS, dry_run=dry_run,
                     resume_hash=rh, resume_title=rt,
@@ -548,8 +551,11 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 await nf.send("Этот отклик уже обработан или требует ручной проверки; повторно не отправляю.")
                 return
             text = await parser.fetch_vacancy_text(page, url)
+            options, default_key = profile_choices_for_vacancy(ctx, current, "[hh]")
+            chosen = await nf.choose(header="Каким резюме откликаемся?", options=options,
+                                     default_key=default_key)
             await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
-            profile = profile_for_vacancy(ctx, current, "[hh]")
+            profile = ctx.app.profile_for(chosen)
             cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
             if not ctx.db.hh_save_cover_draft(vac_id, cover):
                 await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
@@ -561,7 +567,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             if decision.action != "send":
                 ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")
                 return
-            rh, rt = resume_target_for_vacancy(ctx, current, '[hh]')
+            rh, rt = resume_binding_for_key(ctx, chosen)
             res = await apply_to_vacancy(
                 page, url, decision.text, SCREENSHOTS, dry_run=dry_run,
                 resume_hash=rh, resume_title=rt,

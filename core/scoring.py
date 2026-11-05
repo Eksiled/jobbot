@@ -34,18 +34,49 @@ def profile_for_vacancy(ctx, vacancy, tag=''):
     return ctx.app.profile_for(best_key_from_scores(scores))
 
 
-def resume_target_for_vacancy(ctx, vacancy, tag=''):
-    '''(hh_id, hh_title) резюме профиля-победителя, ('', '') если нет биндинга/оценок.'''
+def _scores_of(ctx, vacancy, tag):
+    '''Parse vacancy scores, warning on invalid data.'''
     try:
         raw = vacancy['match_scores'] if vacancy is not None else None
         scores = json.loads(raw or '{}')
     except (ValueError, TypeError, KeyError, IndexError):
         ctx.log.warning('%s некорректные оценки профилей вакансии', tag)
-        scores = {}
+        return {}
+    if not isinstance(scores, dict):
+        ctx.log.warning('%s некорректные оценки профилей вакансии', tag)
+        return {}
+    return scores
+
+
+def profile_choices_for_vacancy(ctx, vacancy, tag='') -> tuple[list[tuple[str, str]], str | None]:
+    if not ctx.app.profiles:
+        return [], None
+    bindings = [b for b in ctx.app.cfg.resumes if b.key in ctx.app.profiles]
+    if not bindings:
+        return [], None
+    scores = _scores_of(ctx, vacancy, tag)
+
+    def score(binding):
+        entry = scores.get(binding.key)
+        value = entry.get('score') if isinstance(entry, dict) else None
+        return value if type(value) is int else None
+
+    by_key = {b.key: score(b) for b in bindings}
+    ordered = sorted(bindings, key=lambda b: (by_key[b.key] is None, -(by_key[b.key] or 0)))
+    options = [(b.key, f'{b.title} — {by_key[b.key]}%' if by_key[b.key] is not None
+                else f'{b.title} — скор —') for b in ordered]
     best = best_key_from_scores(scores)
-    binding = next((b for b in ctx.app.cfg.resumes if b.key == best), None)
+    if best not in {b.key for b in bindings}:
+        best = bindings[0].key
+    return options, best
+
+
+def resume_binding_for_key(ctx, key) -> tuple[str, str]:
+    if not key:
+        return '', ''
+    binding = next((b for b in ctx.app.cfg.resumes if b.key == key), None)
     if binding is None and ctx.app.cfg.resumes:
-        ctx.log.warning('%s не удалось определить целевое резюме по оценкам', tag)
+        ctx.log.warning('Не найдено резюме для профиля %s', key)
     return (binding.hh_id, binding.hh_title) if binding else ('', '')
 
 

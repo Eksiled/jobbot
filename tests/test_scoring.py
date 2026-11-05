@@ -1,10 +1,12 @@
 import json
 import sqlite3
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from core.db import DB
-from core.scoring import score_profiles
+from core.scoring import profile_choices_for_vacancy, resume_binding_for_key, score_profiles
 
 
 def test_best_profile_and_tie_order():
@@ -22,6 +24,33 @@ def test_default_and_empty_profiles():
     assert (result.best_key, result.best_score, result.best_reason) == ("default", 70, "описание")
     with pytest.raises(ValueError):
         score_profiles(lambda text, profile: (0, ""), "", {})
+
+
+def test_profile_choices_ranking_fallback_and_bindings():
+    bindings = [SimpleNamespace(key=k, title=k.upper(), hh_id=k + '-id', hh_title=k + '-hh')
+                for k in ('a', 'b', 'c', 'd')]
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(resumes=bindings),
+                                             profiles={b.key: object() for b in bindings}), log=Mock())
+    scores = {'a': {'score': 50}, 'b': {'score': 90}, 'c': {'score': 50}, 'd': {'score': True}}
+    options, default = profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)})
+    assert options == [('b', 'B — 90%'), ('a', 'A — 50%'), ('c', 'C — 50%'), ('d', 'D — скор —')]
+    assert default == 'b'
+    assert resume_binding_for_key(ctx, 'b') == ('b-id', 'b-hh')
+    assert resume_binding_for_key(ctx, None) == ('', '')
+    ctx.log.warning.assert_not_called()
+    options, default = profile_choices_for_vacancy(ctx, {'match_scores': '{bad'})
+    assert default == 'a' and all(label.endswith('скор —') for _, label in options)
+    assert profile_choices_for_vacancy(ctx, {'match_scores': '{"unknown":{"score":99}}'})[1] == 'a'
+    ctx.app.profiles = {'a': object(), 'c': object()}
+    options, default = profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)})
+    assert options == [('a', 'A — 50%'), ('c', 'C — 50%')]
+    assert default == 'a'
+    ctx.app.profiles = {}
+    assert profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)}) == ([], None)
+    ctx.app.profiles = {'a': object()}
+    ctx.app.cfg.resumes = []
+    assert profile_choices_for_vacancy(ctx, {}) == ([], None)
+    assert resume_binding_for_key(ctx, None) == ('', '')
 
 
 def test_scores_persist_and_legacy_migration_is_idempotent(tmp_path):

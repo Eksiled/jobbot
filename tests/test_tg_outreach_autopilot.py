@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from telethon.tl.types import User
 from test_tg_outreach import context
@@ -48,12 +48,20 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
+    chosen_profile = object()
+    select = AsyncMock()
+    ctx.notifier.choose = select
+    profile_for_vacancy = Mock(return_value=chosen_profile)
+    monkeypatch.setattr(outreach, 'profile_for_vacancy', profile_for_vacancy)
     ctx.db.set_meta('tg_outreach_auto_attempts:1', '2')
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     asyncio.run(autopilot_tick(ctx))
     ctx.tg_client.send_message.assert_awaited_once()
     ctx.notifier.confirm.assert_not_awaited()
+    select.assert_not_awaited()
+    assert ctx.textgen.outreach.call_args.args[1] is chosen_profile
+    profile_for_vacancy.assert_called_once()
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == '0'
 

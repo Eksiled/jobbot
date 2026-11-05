@@ -18,7 +18,6 @@
 @work_hr
 @tolokawork
 @hrhub200
-@runello_rus_hr
 @jobs_it
 @tutvacancy
 @distantsiya

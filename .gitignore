@@ -22,6 +22,8 @@ part_linkedin/.li_profile/
 
 # скриншоты-логи
 data/screenshots/
+# дампы страниц HH (HTML залогиненного профиля + скриншоты): ПДн, в git нельзя
+data/popup_inspect/
 
 # python
 __pycache__/

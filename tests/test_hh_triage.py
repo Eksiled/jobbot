@@ -24,7 +24,7 @@ def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=decisions),
                          choose=AsyncMock(return_value='a'), triage=AsyncMock(return_value=choice))
     cover = Mock(return_value='cover')
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=Config(), profile_for=lambda key: key),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile_for=lambda key: key),
                           notifier=nf, textgen=SimpleNamespace(cover_letter=cover),
                           hh_stop_requested=False, log=logging.getLogger('test'))
 
@@ -63,7 +63,7 @@ def test_apply_dialog_missing_row_uses_fallback_triage_card(monkeypatch):
     db = SimpleNamespace(hh_get=Mock(return_value=None), hh_update_pre_send=Mock())
     nf = SimpleNamespace(choose=AsyncMock(return_value=CHOOSE_CANCEL),
                          confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False)
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
 
@@ -82,7 +82,7 @@ def test_apply_dialog_stray_back_without_decide_requests_triage(monkeypatch):
     cover = Mock()
     nf = SimpleNamespace(choose=AsyncMock(return_value=CHOOSE_BACK), send=AsyncMock(),
                          confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(profile_for=Mock()),
                           textgen=SimpleNamespace(cover_letter=cover))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
@@ -103,7 +103,7 @@ def test_apply_dialog_without_decide_disables_choose_back(tmp_path, monkeypatch)
     db.add_hh('1', status='matched')
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value=CHOOSE_CANCEL),
                          confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False)
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     try:
@@ -124,7 +124,7 @@ def test_apply_dialog_declines_deferred_after_resume_cancel(tmp_path, monkeypatc
     db.add_hh('1', status='deferred')
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value=CHOOSE_CANCEL),
                          confirm=AsyncMock(), triage=AsyncMock(return_value='decline'))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False)
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     try:
@@ -147,7 +147,7 @@ def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(),
                          confirm=AsyncMock(return_value=Decision('back', 'cover')),
                          triage=AsyncMock(return_value='decline'))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(profile_for=lambda key: key),
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='cover')))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
@@ -183,7 +183,7 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
                          choose=AsyncMock(return_value=CHOOSE_CANCEL if stage == 'choose' else 'a'),
                          triage=AsyncMock(return_value=choice))
     cover = Mock(return_value='cover')
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=Config(), profile={},
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile={},
                           profile_for=lambda key: key), notifier=nf,
                           textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False,
@@ -277,7 +277,7 @@ def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
         assert [row['id'] for row in db.tg_deferred()] == [first]
         assert outreach.tg_deferred_card({}) == 'Вакансия'
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
         task = AsyncMock()
         monkeypatch.setattr(outreach, 'outreach_task', task)
@@ -312,7 +312,7 @@ def test_deferred_stop_respects_flag_ownership(tmp_path, already_running):
         db.add_hh('1', 'First', 'Company', 'url', status='deferred')
         db.add_hh('2', 'Second', 'Company', 'url', status='deferred')
         nf = SimpleNamespace(send=AsyncMock())
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=already_running,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=already_running,
                               hh_deferred_active=False, hh_stop_requested=False)
 
         async def stop_during_triage(*args, **kwargs):
@@ -349,7 +349,7 @@ def test_deferred_view_is_not_reentrant(tmp_path):
     try:
         db.add_hh('1', status='deferred')
         nf = SimpleNamespace(send=AsyncMock())
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
 
         async def run():
@@ -382,7 +382,7 @@ def test_deferred_decline_does_not_overwrite_concurrent_apply(tmp_path, status):
     try:
         db.add_hh('1', status='deferred')
         nf = SimpleNamespace(send=AsyncMock())
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
 
         async def triage(*args, **kwargs):
@@ -420,7 +420,7 @@ def test_show_deferred_and_stale_row(tmp_path, monkeypatch, choice):
     apply = AsyncMock()
     monkeypatch.setattr(runner, 'apply_single', apply)
     nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
                           hh_stop_requested=False)
     try:
         asyncio.run(runner.show_deferred(ctx))
@@ -444,7 +444,7 @@ def test_deferred_stop_during_card_prevents_apply(tmp_path, monkeypatch):
         db.add_hh('1', status='deferred')
         db.add_hh('2', status='deferred')
         nf = SimpleNamespace(send=AsyncMock())
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
 
         async def stop_during_triage(*args, **kwargs):
@@ -467,7 +467,7 @@ def test_deferred_does_not_clear_stop_if_cycle_starts_during_card(tmp_path):
     try:
         db.add_hh('1', status='deferred')
         nf = SimpleNamespace(send=AsyncMock())
-        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
 
         async def cycle_starts_during_triage(*args, **kwargs):

@@ -24,6 +24,7 @@ from core.scoring import (
     best_key_from_scores,
     build_hh_search,
     profile_choices_for_vacancy,
+    resolve_resume_ids,
     resume_binding_for_key,
     score_profiles,
     threshold_for_key,
@@ -307,6 +308,52 @@ class HHPaused(Exception):
     pass
 
 
+async def ensure_resume_ids(ctx, page) -> None:
+    if ctx.hh_resume_ids_resolved:
+        return
+    try:
+        cached = json.loads(ctx.db.get_meta('hh_resume_ids') or '{}')
+        if not isinstance(cached, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in cached.items()
+        ):
+            cached = {}
+    except Exception as exc:
+        ctx.log.warning('[part_hh] Не удалось прочитать кэш ID резюме: %s', type(exc).__name__)
+        cached = {}
+    for key, value in cached.items():
+        ctx.resume_ids.setdefault(key, value)
+    if not any(b.hh_title for b in ctx.app.cfg.resumes):
+        ctx.hh_resume_ids_resolved = True
+        return
+    try:
+        entries = await parser.collect_resume_ids(page, ctx.app.cfg.hh.base_url)
+        if not entries:
+            ctx.hh_resume_ids_attempts += 1
+            ctx.log.warning('[part_hh] ID резюме не найдены')
+            if ctx.hh_resume_ids_attempts >= 3:
+                ctx.log.warning('[part_hh] Прекращаем поиск ID резюме до перезапуска процесса')
+                ctx.hh_resume_ids_resolved = True
+            return
+        resolved = resolve_resume_ids(ctx.app.cfg.resumes, entries)
+        for binding in ctx.app.cfg.resumes:
+            if binding.hh_title:
+                if binding.key in resolved:
+                    ctx.resume_ids[binding.key] = resolved[binding.key]
+                else:
+                    ctx.resume_ids.pop(binding.key, None)
+        valid_keys = {b.key for b in ctx.app.cfg.resumes}
+        for key in list(ctx.resume_ids):
+            if key not in valid_keys:
+                ctx.resume_ids.pop(key)
+        ctx.db.set_meta('hh_resume_ids', json.dumps(ctx.resume_ids))
+        ctx.hh_resume_ids_resolved = True
+        ctx.log.info('[part_hh] Найдено ID резюме: %d', len(resolved))
+    except parser.HHBlocked:
+        raise
+    except Exception as exc:
+        ctx.log.warning('[part_hh] Не удалось получить ID резюме: %s', type(exc).__name__)
+
+
 @asynccontextmanager
 async def _guarded_page(ctx):
     async with _HH_LOCK:
@@ -448,6 +495,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _guarded_page(ctx) as page:
+            await ensure_resume_ids(ctx, page)
             profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
             vacs = await parser.collect_vacancies(page, cfg.base_url, search)
@@ -741,6 +789,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     try:
         # лок + браузер — оба освобождаются на выходе
         async with _guarded_page(ctx) as page:
+            await ensure_resume_ids(ctx, page)
             current = ctx.db.hh_get(vac_id)
             if not current or current["status"] in {
                     "sent", "skipped", "declined", "needs_manual", "submitting"}:

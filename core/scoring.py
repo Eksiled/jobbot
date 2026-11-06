@@ -117,13 +117,27 @@ def profile_choices_for_vacancy(ctx, vacancy, tag='') -> tuple[list[tuple[str, s
     return options, best
 
 
+def resolve_resume_ids(resumes, entries) -> dict[str, str]:
+    result = {}
+    for binding in resumes:
+        title = binding.hh_title.strip()
+        if title:
+            matches = {resume_id for entry_title, resume_id in entries if entry_title.strip() == title}
+            if len(matches) == 1:
+                result[binding.key] = next(iter(matches))
+    return result
+
+
 def resume_binding_for_key(ctx, key) -> tuple[str, str]:
     if not key:
         return '', ''
     binding = next((b for b in ctx.app.cfg.resumes if b.key == key), None)
     if binding is None and ctx.app.cfg.resumes:
         ctx.log.warning('Не найдено резюме для профиля %s', key)
-    return (binding.hh_id, binding.hh_title) if binding else ('', '')
+    if binding is None:
+        return '', ''
+    resolved = getattr(ctx, 'resume_ids', {}).get(key)
+    return resolved or binding.hh_id, binding.hh_title
 
 
 class Score(TypedDict):

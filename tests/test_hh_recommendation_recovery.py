@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import sqlite3
 from contextlib import asynccontextmanager
@@ -10,6 +11,86 @@ import pytest
 from core.config import Config, Profile
 from core.db import DB
 from part_hh import runner
+
+
+def _resume_ctx(meta=None):
+    return SimpleNamespace(
+        hh_resume_ids_resolved=False, hh_resume_ids_attempts=0, resume_ids={},
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            resumes=[SimpleNamespace(key='lead', hh_title='Lead', hh_id='cfg')],
+            hh=SimpleNamespace(base_url='https://hh.ru'))),
+        db=SimpleNamespace(get_meta=Mock(return_value=meta), set_meta=Mock()), log=Mock(),
+    )
+
+
+@pytest.mark.parametrize('error', [runner.parser.HHBlocked, runner.parser.HHLoggedOut])
+def test_resume_ids_blocked_propagates(monkeypatch, error):
+    ctx = _resume_ctx()
+    monkeypatch.setattr(runner.parser, 'collect_resume_ids', AsyncMock(side_effect=error('x')))
+    with pytest.raises(error):
+        asyncio.run(runner.ensure_resume_ids(ctx, object()))
+    assert ctx.hh_resume_ids_resolved is False
+
+
+@pytest.mark.parametrize('attempts, resolved', [(0, False), (2, True)])
+def test_resume_ids_empty_retries_are_bounded(monkeypatch, attempts, resolved):
+    ctx = _resume_ctx()
+    ctx.hh_resume_ids_attempts = attempts
+    collect = AsyncMock(return_value=[])
+    monkeypatch.setattr(runner.parser, 'collect_resume_ids', collect)
+    asyncio.run(runner.ensure_resume_ids(ctx, object()))
+    assert ctx.hh_resume_ids_attempts == attempts + 1
+    assert ctx.hh_resume_ids_resolved is resolved
+    ctx.db.set_meta.assert_not_called()
+    if resolved:
+        asyncio.run(runner.ensure_resume_ids(ctx, object()))
+        assert collect.await_count == 1
+
+
+def test_resume_ids_malformed_meta(monkeypatch):
+    ctx = _resume_ctx('not-json')
+    monkeypatch.setattr(runner.parser, 'collect_resume_ids', AsyncMock(return_value=[('Lead', 'freshid')]))
+    asyncio.run(runner.ensure_resume_ids(ctx, object()))
+    assert ctx.resume_ids['lead'] == 'freshid'
+    assert ctx.hh_resume_ids_resolved is True
+
+
+def test_resume_ids_prunes_removed_bindings(monkeypatch):
+    ctx = _resume_ctx(json.dumps({'removed': 'old', 'untitled': 'keep'}))
+    ctx.app.cfg.resumes.append(SimpleNamespace(key='untitled', hh_title='', hh_id='cfg'))
+    monkeypatch.setattr(runner.parser, 'collect_resume_ids', AsyncMock(return_value=[('Lead', 'freshid')]))
+    asyncio.run(runner.ensure_resume_ids(ctx, object()))
+    assert ctx.resume_ids == {'lead': 'freshid', 'untitled': 'keep'}
+    assert json.loads(ctx.db.set_meta.call_args.args[1]) == ctx.resume_ids
+
+
+@pytest.mark.parametrize('entries, expected_id', [
+    ([('Some Other Resume', 'otherid')], 'configcfg'),
+    ([('Lead Recruiter', 'freshid')], 'freshid'),
+])
+def test_ensure_resume_ids_reconciles_live_results(monkeypatch, entries, expected_id):
+    binding = SimpleNamespace(key='lead', hh_title='Lead Recruiter', hh_id='configcfg')
+    untitled = SimpleNamespace(key='untitled', hh_title='', hh_id='configured')
+    db = SimpleNamespace(get_meta=Mock(return_value=json.dumps({'lead': 'staleid'})),
+                         set_meta=Mock())
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(resumes=[binding, untitled],
+                                                hh=SimpleNamespace(base_url='https://hh.ru'))),
+        db=db, log=Mock(), resume_ids={'lead': 'staleid', 'untitled': 'keepid'},
+        hh_resume_ids_resolved=False,
+    )
+    monkeypatch.setattr(runner.parser, 'collect_resume_ids', AsyncMock(return_value=entries))
+
+    asyncio.run(runner.ensure_resume_ids(ctx, object()))
+
+    assert runner.resume_binding_for_key(ctx, 'lead') == (expected_id, 'Lead Recruiter')
+    assert ctx.resume_ids == ({'untitled': 'keepid'} if expected_id == 'configcfg'
+                              else {'lead': 'freshid', 'untitled': 'keepid'})
+    db.set_meta.assert_called_once()
+    meta_key, meta_value = db.set_meta.call_args.args
+    assert meta_key == 'hh_resume_ids'
+    assert json.loads(meta_value) == ctx.resume_ids
+    assert ctx.hh_resume_ids_resolved is True
 
 
 def test_only_undelivered_and_unfinished_items_recover_after_restart(tmp_path):
@@ -63,7 +144,7 @@ def test_screen_delivery_recorded_and_repeated_or_declined_cards_skipped(tmp_pat
     db = DB(tmp_path / "db.sqlite")
     cfg = Config()
     send = AsyncMock()
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg),
                           notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send)))
     info = {"score": 80}
     vac = {"id": "1", "title": "Recruiter", "company": "Example", "url": "https://hh.ru/vacancy/1"}
@@ -88,7 +169,7 @@ def test_screen_delivery_failure_keeps_undelivered_for_restart(tmp_path, monkeyp
     db = DB(tmp_path / "db.sqlite")
     cfg = Config()
     send = AsyncMock(side_effect=RuntimeError("temporary failure"))
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg),
                           notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send)))
     vac = {"id": "1", "title": "Recruiter", "company": "Example", "url": "https://hh.ru/vacancy/1"}
     db.add_hh("1", status="matched")
@@ -123,7 +204,7 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
     cover_letter = Mock(return_value="cover")
     db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
                          hh_save_cover_draft=Mock(return_value=False))
-    ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover_letter),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover_letter),
                           notifier=SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project')),
                           log=logging.getLogger("test"))
 
@@ -156,7 +237,7 @@ def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project'),
                          confirm=AsyncMock(return_value=Decision('send', 'cover')))
     cover = Mock(return_value='cover')
-    ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
                           notifier=nf, log=logging.getLogger('test'))
 
     @asynccontextmanager
@@ -190,7 +271,7 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
                          confirm=AsyncMock(return_value=Decision('skip', '')),
                          triage=AsyncMock(return_value=None))
     cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен.')
-    ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
                           notifier=nf, log=logging.getLogger('test'), hh_stop_requested=False)
 
     @asynccontextmanager
@@ -209,7 +290,7 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
 
 
 def test_guard_cover_exposes_style_warning_in_header():
-    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
     warns = runner._guard_cover(ctx, 'Я нанимал специалистов. Это значит, что я полезен.')
     assert 'стиль: проверь' in runner._cover_header('Отправляем?', warns)
     assert 'стиль: проверь' not in runner._cover_header(
@@ -229,7 +310,7 @@ def test_apply_dialog_builds_triage_from_fresh_row(monkeypatch):
     db = SimpleNamespace(hh_get=Mock(side_effect=[{'title': 'Old'}, {'title': 'Fresh'}]))
     nf = SimpleNamespace(choose=AsyncMock(return_value=runner.CHOOSE_CANCEL),
                          triage=AsyncMock(return_value=None))
-    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False)
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     outcome = asyncio.run(runner.run_apply_dialog(
@@ -281,7 +362,7 @@ def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, mo
     monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="description"))
     monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
     send = AsyncMock()
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile={}),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
         hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))
@@ -315,7 +396,7 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="recruiter"))
     monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
     send = AsyncMock()
-    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile={}),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
         hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))
@@ -345,7 +426,7 @@ def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_a
                          choose=AsyncMock(side_effect=['a', CHOOSE_CANCEL if cancel_after_back else 'b']))
     cover = Mock(side_effect=['first', 'second'])
     app = SimpleNamespace(cfg=cfg, profile={}, profile_for=lambda key: key)
-    ctx = SimpleNamespace(db=db, app=app, notifier=nf,
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
                           textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
 
@@ -395,7 +476,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
                                        Decision('send', ''), Decision('send', 'cover')]))
     cover = Mock(return_value='cover')
     app = SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key)
-    ctx = SimpleNamespace(db=db, app=app, notifier=nf,
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
                           textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
 

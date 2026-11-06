@@ -10,6 +10,7 @@ from datetime import UTC
 from urllib.parse import urlencode
 
 _RE_VAC_ID = re.compile(r"/vacancy/(\d+)")
+_RE_RESUME_ID = re.compile(r"/resume/([0-9a-f]{38,40})")
 
 # Селекторы карточек/полей (актуальные на HH, подтверждены на живой выдаче).
 SEL_CARD = "[data-qa='vacancy-serp__vacancy']"
@@ -86,16 +87,37 @@ async def is_blocked(page) -> bool:
         return False
 
 
-async def collect_vacancies(page, base_url: str, search) -> list[dict]:
-    """Собрать карточки выдачи -> [{id, title, company, url}]."""
-    url = build_search_url(base_url, search)
-    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    await page.wait_for_timeout(2500)
-
+async def _goto_guarded(page, url, *, wait_ms, block_msg):
+    await page.goto(url, wait_until='domcontentloaded', timeout=60000)
+    await page.wait_for_timeout(wait_ms)
     if is_login_redirect(page.url):
         raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
     if await is_blocked(page):
-        raise HHBlocked("HH показал капчу/логин — остановка")
+        raise HHBlocked(block_msg)
+
+
+async def collect_resume_ids(page, base_url: str) -> list[tuple[str, str]]:
+    await _goto_guarded(page, base_url.rstrip('/') + '/applicant/resumes', wait_ms=2000,
+                        block_msg='HH показал капчу/логин — остановка')
+    result = []
+    links = page.locator('a[href*="/resume/"]')
+    for i in range(await links.count()):
+        link = links.nth(i)
+        match = _RE_RESUME_ID.search(await link.get_attribute('href') or '')
+        if not match:
+            continue
+        title_element = link.locator('[data-qa="resume-title"]')
+        title = (await title_element.first.inner_text() if await title_element.count()
+                 else await link.inner_text()).strip()
+        if title:
+            result.append((title, match.group(1)))
+    return result
+
+
+async def collect_vacancies(page, base_url: str, search) -> list[dict]:
+    """Собрать карточки выдачи -> [{id, title, company, url}]."""
+    url = build_search_url(base_url, search)
+    await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
 
     out: list[dict] = []
     cards = page.locator(SEL_CARD)
@@ -121,12 +143,8 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
 
 async def fetch_vacancy_text(page, url: str) -> str:
     """Открыть страницу вакансии и вернуть текст описания."""
-    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    await page.wait_for_timeout(1800)
-    if is_login_redirect(page.url):
-        raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
-    if await is_blocked(page):
-        raise HHBlocked("HH показал капчу на странице вакансии — остановка")
+    await _goto_guarded(page, url, wait_ms=1800,
+                        block_msg='HH показал капчу на странице вакансии — остановка')
     desc = page.locator(SEL_DESCRIPTION)
     if await desc.count():
         return (await desc.first.inner_text()).strip()

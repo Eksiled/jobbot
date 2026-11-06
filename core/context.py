@@ -39,6 +39,9 @@ class AppContext:
     monitoring_active: bool = True
     # Кооперативная остановка HH-прогона из /stop (part_hh проверяет между вакансиями)
     hh_running: bool = False
+    resume_ids: dict[str, str] = field(default_factory=dict)
+    hh_resume_ids_resolved: bool = False
+    hh_resume_ids_attempts: int = 0
     hh_stop_requested: bool = False
     # Кооперативная остановка просмотра отложенных (/отложенные) — отдельно от прогона
     hh_deferred_active: bool = False

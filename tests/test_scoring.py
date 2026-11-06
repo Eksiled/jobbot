@@ -6,7 +6,41 @@ from unittest.mock import Mock
 import pytest
 
 from core.db import DB
-from core.scoring import profile_choices_for_vacancy, resume_binding_for_key, score_profiles
+from core.scoring import (
+    profile_choices_for_vacancy,
+    resolve_resume_ids,
+    resume_binding_for_key,
+    score_profiles,
+)
+
+
+def test_resolve_resume_ids_matches_only_unique_exact_titles():
+    bindings = [SimpleNamespace(key=key, hh_title=title) for key, title in (
+        ('one', ' Recruiter '), ('missing', 'Absent'), ('duplicate', 'HR'),
+        ('empty', ''), ('other', 'Engineer'), ('partial', 'Recruit'),
+    )]
+    entries = [('Recruiter ', 'id1'), ('HR', 'id2'), (' HR ', 'id3'), ('Engineer', 'id4')]
+    assert resolve_resume_ids(bindings, entries) == {'one': 'id1', 'other': 'id4'}
+
+
+def test_resolve_resume_ids_deduplicates_identical_ids():
+    bindings = [SimpleNamespace(key='lead', hh_title='Lead')]
+    entries = [('Lead', 'idA'), ('Lead', 'idA'), ('Lead', 'idA')]
+    assert resolve_resume_ids(bindings, entries) == {'lead': 'idA'}
+
+
+def test_resolve_resume_ids_rejects_distinct_ids_for_same_title():
+    bindings = [SimpleNamespace(key='lead', hh_title='Lead')]
+    assert resolve_resume_ids(bindings, [('Lead', 'idA'), ('Lead', 'idB')]) == {}
+
+
+def test_resume_binding_prefers_resolved_id_and_falls_back():
+    binding = SimpleNamespace(key='hr', hh_id='configured', hh_title='Recruiter')
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(resumes=[binding])),
+                          log=Mock(), resume_ids={'hr': 'resolved'})
+    assert resume_binding_for_key(ctx, 'hr') == ('resolved', 'Recruiter')
+    ctx.resume_ids.clear()
+    assert resume_binding_for_key(ctx, 'hr') == ('configured', 'Recruiter')
 
 
 def test_best_profile_and_tie_order():

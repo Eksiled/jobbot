@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from core.contacts import EMAIL_RE, TG_RE
+
 MAX_LETTER_LENGTH = 2000
 
 # Ссылки: http(s)://, www., и голые домены (habr.com/..., t.me/...)
@@ -19,11 +21,9 @@ URL_RE = re.compile(
     r"(?i)\b(?:https?://|www\.)\S+"
     r"|\b[a-z0-9][a-z0-9-]{0,30}\.(?:ru|com|io|ai|org|net|dev|me|tech|рф)\b\S*"
 )
-EMAIL_RE = re.compile(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
 PHONE_RE = re.compile(
     r"(?<!\d)(?:\+7|8)[\s(-]?\d{3}[\s)-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
 )
-TG_RE = re.compile(r"(?<![a-zA-Zа-яёА-ЯЁ0-9_])@[a-zA-Zа-яёА-ЯЁ0-9_]{3,}(?![a-zA-Zа-яёА-ЯЁ0-9_])")
 NUM_RE = re.compile(r"\d+")
 
 

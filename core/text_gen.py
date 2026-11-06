@@ -15,15 +15,8 @@ import re
 from typing import Any
 
 from core.config import Profile
+from core.contacts import CONTACT_RE
 from core.text_norm import normalize_typography
-
-
-_CONTACT_RE = re.compile(
-    r"(?P<email>[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})"
-    r"|(?P<link>(?<![\w@.])(?:https?://)?(?:www\.)?t\.me/(?P<link_user>[a-z0-9_]+)(?:/[a-z0-9_~%+./-]*[a-z0-9_~%+/])?)"
-    r"|(?P<handle>(?<![\w@])@(?P<handle_user>[a-z0-9_]+))",
-    re.IGNORECASE,
-)
 
 
 def strip_foreign_contacts(text: str, own_telegram: str | None) -> str:
@@ -41,7 +34,7 @@ def strip_foreign_contacts(text: str, own_telegram: str | None) -> str:
         found = match.group("link_user") or match.group("handle_user")
         return match.group() if username and found.lower() == username else ""
 
-    cleaned = _CONTACT_RE.sub(clean, text)
+    cleaned = CONTACT_RE.sub(clean, text)
     return re.sub(r"(?im)^[ \t]*(?:telegram|телеграм|тг)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned)
 
 

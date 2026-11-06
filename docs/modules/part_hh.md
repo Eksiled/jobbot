@@ -26,11 +26,13 @@
   Карточка триажа строится лениво (при отмене) из свежей строки БД, фолбэк `title`/`url` (не пустая).
   /stop в момент отмены → терминальный `skipped` + `stopped`. `include_decide=False` (фон) — нет DECIDE и
   нет Назад на выборе резюме; `CHOOSE_BACK` не утекает в COVER.
-- **`show_deferred(ctx)` — просмотр отложенных (`/deferred`/кнопка 📌):** реентранс-гард `hh_deferred_active`
-  (атомарный, второй запуск отбивается); фоновые таски держатся в `_bg_tasks` вызывающих модулей (GC).
-  По каждой `deferred`-строке — та же триаж-карточка; Откликнуться→`apply_single`. `_deferred_card`
-  толерантна к неполной строке. Отдельный флаг `hh_deferred_active` сохраняет сигнал /stop при
-  параллельном `run_hh_cycle`.
+- **`show_deferred(ctx)` — ЕДИНЫЙ просмотр отложенных HH+TG (`/deferred`/кнопка 📌):** реентранс-гард
+  `hh_deferred_active` (атомарный, второй запуск отбивается); фоновые таски держатся в `_bg_tasks`
+  вызывающих модулей (GC). Сначала HH-строки (`hh_deferred()`, префикс «🌐 HH: », триаж → `apply_single`),
+  затем TG-строки (`db.tg_deferred()`, префикс «✈️ TG: », триаж → `outreach_task`/decline через
+  `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`tg_deferred_card`/`TG_TRIAGE_OPTIONS`)
+  импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
+  Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
 - `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки), через
   `run_apply_dialog(include_decide=False)` — **паритет с ручным `/hh`**: отмена → триаж, не «пропущено».
   ⚠️ фоновые карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.

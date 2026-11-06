@@ -25,8 +25,10 @@
 - **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta`,
   `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested` (дедуп),
-  `get/update_tg_vacancy`, `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`,
-  `tg_status_counts`.
+  `get/update_tg_vacancy`, `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`
+  (фильтр `outreach_status IS NULL OR ='pending'` — первичная защита отложенных от автопилота),
+  `tg_deferred` (список `outreach_status='deferred'` для единого `/deferred`), `tg_status_counts`.
+  Статусы аутрича: `pending`/`sent`/`skipped`/`needs_manual`/`no_contact` + **триаж отмены: `deferred`/`declined`**.
 - **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
   (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
   машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_decline_if_pre_send`, `hh_set_apply_status`,

@@ -200,6 +200,7 @@ class ResumeBinding(BaseModel):
     key: str = Field(min_length=1)       # идентификатор резюме (lead/project), непустой
     title: str                           # имя для кнопок бота
     profile: str = Field(min_length=1)   # YAML-файл профиля относительно корня проекта
+    cv_path: str = ""                    # CV относительно корня проекта
     hh_title: str = ""                   # точное название в поповере отклика HH (для Playwright)
     hh_id: str = ""                      # id резюме на HH (опционально)
     professional_role: list[int] = Field(default_factory=list)

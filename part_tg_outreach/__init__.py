@@ -11,7 +11,13 @@ from telethon.tl.types import User
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.notify import CHOOSE_CANCEL
-from core.scoring import profile_choices_for_vacancy, profile_for_vacancy
+from core.scoring import (
+    _scores_of,
+    best_key_from_scores,
+    effective_cv_path,
+    profile_choices_for_vacancy,
+    profile_for_vacancy,
+)
 from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.routing import contact_key, entity_route, target_username
@@ -137,14 +143,15 @@ async def outreach_task(ctx, vac_id):
         chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
                                            default_key=default_key, allow_cancel=True, allow_back=False)
         if chosen != CHOOSE_CANCEL:
-            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen))
+            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen),
+                                            with_signature=False)
             draft_header = ("⚠️ Проверь стиль. " if cover_style_warning(draft) else "") + header
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
                 continue
             if decision.action == "send" and decision.text.strip():
                 await _deliver(ctx, vac_id, ent, username, decision.text,
-                               expected_status=vacancy['outreach_status'])
+                               expected_status=vacancy['outreach_status'], cv_path=effective_cv_path(ctx, chosen))
                 return
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
@@ -170,7 +177,11 @@ async def outreach_task(ctx, vac_id):
         return
 
 
-async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None):
+def _tg_len(s: str) -> int:
+    return len(s.encode('utf-16-le')) // 2
+
+
+async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path=""):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
@@ -190,8 +201,19 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
                 return
         key = _day_key(ctx)
+        path = ctx.app.root / cv_path if cv_path else None
+        if path is not None and not path.is_file():
+            ctx.log.warning("[tg_outreach] CV-файл не найден: %s", path)
+            ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
+            await ctx.notifier.send(f"CV-файл не найден: {path} — поправь cv_path")
+            return
         try:
-            await ctx.tg_client.send_message(ent, text)
+            if path is None:
+                await ctx.tg_client.send_message(ent, text)
+            elif _tg_len(text) <= 1024:
+                await ctx.tg_client.send_file(ent, path, caption=text)
+            else:
+                await ctx.tg_client.send_message(ent, text)
         except Exception as exc:
             ctx.log.warning("[tg_outreach] ошибка отправки %s", username, exc_info=True)
             name = type(exc).__name__
@@ -220,6 +242,12 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
         ctx.db.set_meta(key, str(_count(ctx, key) + 1))
         if auto:
             ctx.db.set_meta("tg_outreach_auto_attempts:" + str(vac_id), "0")
+        if path is not None and _tg_len(text) > 1024:
+            try:
+                await ctx.tg_client.send_file(ent, path)
+            except Exception:
+                ctx.log.warning("[tg_outreach] текст отправлен, CV не доставлен %s", username, exc_info=True)
+                await ctx.notifier.send(f"Текст отправлен {username}, но CV не доставлен — приложи вручную.")
     await ctx.notifier.send(f"Отправлено {username}.")
 
 
@@ -243,7 +271,10 @@ async def autopilot_tick(ctx):
         if ctx.db.get_meta("tg_outreach_contacted:" + contact_key(username)) is not None:
             ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
             return
-        draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile_for_vacancy(ctx, vacancy, "[tg_outreach]"))
+        best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
+        draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
+                                        ctx.app.profile_for(best_key),
+                                        with_signature=False)
         if not draft or not draft.strip():
             ctx.log.warning("[tg_outreach] пустой черновик автопилота")
             current = ctx.db.get_tg_vacancy(vacancy["id"])
@@ -255,7 +286,8 @@ async def autopilot_tick(ctx):
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
             return
-        await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True)
+        await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
+                       cv_path=effective_cv_path(ctx, best_key))
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 

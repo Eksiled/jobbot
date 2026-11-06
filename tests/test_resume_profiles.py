@@ -26,7 +26,7 @@ def test_load_two_resumes_and_legacy_default(paths):
     _write_yaml(config_path, {"resumes": [
         {"key": "lead", "title": "Лид", "profile": "lead.yaml"},
         {"key": "project", "title": "Проект", "profile": "project.yaml",
-         "hh_title": "Project manager/HR-tech", "hh_id": "123"},
+         "hh_title": "Project manager/HR-tech", "hh_id": "123", "cv_path": "cv/project.pdf"},
     ]})
 
     app = config.load_app(config_path=config_path, profile_path=paths / "unused.yaml")
@@ -37,6 +37,8 @@ def test_load_two_resumes_and_legacy_default(paths):
     assert app.profile_for(None) == app.profile == app.profile_for("lead")
     assert app.profile_for("unknown") == app.profile
     assert app.cfg.resumes[1].hh_id == "123"
+    assert app.cfg.resumes[1].cv_path == "cv/project.pdf"
+    assert app.cfg.resumes[0].cv_path == ""
 
 
 @pytest.mark.parametrize("raw", [{}, {"resumes": []}])

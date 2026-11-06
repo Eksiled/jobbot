@@ -128,10 +128,25 @@ def resolve_resume_ids(resumes, entries) -> dict[str, str]:
     return result
 
 
+def binding_for_key(ctx, key):
+    return next((b for b in ctx.app.cfg.resumes if b.key == key), None) if key else None
+
+
+def effective_cv_path(ctx, key) -> str:
+    """Return the CV path for the profile selected by App.profile_for."""
+    profiles = ctx.app.profiles
+    if not profiles:
+        return ''
+    resumes = ctx.app.cfg.resumes
+    eff_key = key if (key and key in profiles) else (resumes[0].key if resumes else None)
+    binding = binding_for_key(ctx, eff_key)
+    return getattr(binding, 'cv_path', '') if binding else ''
+
+
 def resume_binding_for_key(ctx, key) -> tuple[str, str]:
     if not key:
         return '', ''
-    binding = next((b for b in ctx.app.cfg.resumes if b.key == key), None)
+    binding = binding_for_key(ctx, key)
     if binding is None and ctx.app.cfg.resumes:
         ctx.log.warning('Не найдено резюме для профиля %s', key)
     if binding is None:

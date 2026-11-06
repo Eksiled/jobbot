@@ -65,8 +65,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     chosen_profile = object()
     select = AsyncMock()
     ctx.notifier.choose = select
-    profile_for_vacancy = Mock(return_value=chosen_profile)
-    monkeypatch.setattr(outreach, 'profile_for_vacancy', profile_for_vacancy)
+    ctx.app.profile_for = Mock(return_value=chosen_profile)
     ctx.db.set_meta('tg_outreach_auto_attempts:1', '2')
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
@@ -75,7 +74,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     ctx.notifier.confirm.assert_not_awaited()
     select.assert_not_awaited()
     assert ctx.textgen.outreach.call_args.args[1] is chosen_profile
-    profile_for_vacancy.assert_called_once()
+    ctx.app.profile_for.assert_called_once()
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == '0'
 

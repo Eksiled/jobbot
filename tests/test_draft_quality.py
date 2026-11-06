@@ -7,9 +7,31 @@ from core.text_gen import (
     COVER_PROMPT,
     OUTREACH_PROMPT,
     TextGen,
+    _finalize_contacts,
     cover_style_warning,
     strip_foreign_contacts,
 )
+
+
+def test_finalize_contacts_can_omit_signature():
+    profile = Profile(contacts={'telegram': '@own', 'email': 'own@example.com'})
+    text = 'Body\nTelegram: @invented\nEmail: fake@example.com'
+    assert _finalize_contacts(text, profile, with_signature=False) == 'Body'
+    assert _finalize_contacts(text, profile, with_signature=True) == (
+        'Body\n\nTelegram: @own\nEmail: own@example.com')
+
+
+def test_outreach_without_signature_and_fallback():
+    gen = TextGen.__new__(TextGen)
+    gen._draft = Mock(return_value='Body @invented')
+    gen.fallback = None
+    profile = Profile(contacts={'telegram': '@own'})
+    assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
+    gen._draft.side_effect = RuntimeError('unavailable')
+    gen.fallback = Mock()
+    gen.fallback.outreach.return_value = 'Body'
+    assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
+    gen.fallback.outreach.assert_called_once_with('vacancy', profile, False)
 
 
 @pytest.mark.parametrize('phrase', [

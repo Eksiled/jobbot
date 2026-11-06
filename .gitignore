@@ -13,6 +13,8 @@ data/backups/
 *.session-journal
 data/*.log
 data/overrides.yaml
+# CV-файлы операторов (ПДн, тянутся по cv_path; онборд будет писать сюда же)
+data/cv/
 
 # персистентные браузерные профили Playwright (куки/логин HH, LinkedIn)
 part_hh/.hh_profile/

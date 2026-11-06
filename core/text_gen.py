@@ -48,14 +48,14 @@ def _contact_signature(profile: Profile) -> str:
     return "\n".join(lines)
 
 
-def _finalize_contacts(text: str, profile: Profile) -> str:
+def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True) -> str:
     # Strip every model-written Telegram contact; the profile signature re-adds the real one.
     cleaned = strip_foreign_contacts(text, None)
     cleaned = EMAIL_RE.sub("", cleaned)
     cleaned = re.sub(r"(?im)^[ \t]*(?:e-?mail|email|почта|мейл)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned).rstrip()
     if not cleaned:
         return ""
-    signature = _contact_signature(profile)
+    signature = _contact_signature(profile) if with_signature else ''
     return f"{cleaned}\n\n{signature}" if signature else cleaned
 
 
@@ -466,7 +466,7 @@ class TextGen:
             return normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
         return _finalize_contacts(result, profile)
 
-    def outreach(self, vacancy_text: str, profile: Profile) -> str:
+    def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True) -> str:
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES,
             profile=render_profile(profile), vacancy_text=vacancy_text,
@@ -476,8 +476,8 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return normalize_typography(self.fallback.outreach(vacancy_text, profile))
-        return _finalize_contacts(result, profile)
+            return normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature))
+        return _finalize_contacts(result, profile, with_signature)
 
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
         """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""

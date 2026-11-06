@@ -67,12 +67,170 @@ def context():
                                                     triage=AsyncMock(return_value='defer'),
                                                     choose=AsyncMock(side_effect=lambda **kwargs: kwargs['default_key'])),
                            textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
-                           tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
+                           tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)),
+                                                     send_message=AsyncMock(), send_file=AsyncMock()),
                            tg_flood_until=0, scheduler=SimpleNamespace(add_job=Mock()))
 
 
 def run(ctx):
     asyncio.run(outreach_task(ctx, 1))
+
+
+@pytest.mark.parametrize('length', [1024, 1025])
+def test_deliver_with_cv(tmp_path, length):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    path = tmp_path / 'cv.pdf'
+    path.write_bytes(b'cv')
+    ent = User(id=123)
+    text = 'x' * length
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='cv.pdf'))
+    if length <= 1024:
+        ctx.tg_client.send_file.assert_awaited_once_with(ent, path, caption=text)
+        ctx.tg_client.send_message.assert_not_awaited()
+    else:
+        ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
+        ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
+    assert ctx.db.meta[outreach._day_key(ctx)] == '1'
+    assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
+
+
+@pytest.mark.parametrize('count,split', [(512, False), (513, True)])
+def test_deliver_cv_caption_uses_utf16_length(tmp_path, count, split):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    path = tmp_path / 'cv.pdf'
+    path.write_bytes(b'cv')
+    ent = User(id=123)
+    text = '\U0001f600' * count
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='cv.pdf'))
+    if split:
+        ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
+        ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
+    else:
+        ctx.tg_client.send_message.assert_not_awaited()
+        ctx.tg_client.send_file.assert_awaited_once_with(ent, path, caption=text)
+
+
+def test_mail_task_keeps_signature():
+    from part_tg_outreach import mail_task
+
+    ctx = context()
+    ctx.db.row['apply_method'] = 'email'
+    asyncio.run(mail_task(ctx, 1))
+    assert ctx.textgen.outreach.call_args.kwargs.get('with_signature', True) is True
+
+
+def test_deliver_missing_cv_blocks_send(tmp_path):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='missing.pdf'))
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    assert not ctx.db.meta
+    ctx.notifier.send.assert_awaited_once()
+
+
+def test_deliver_without_cv_sends_message():
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ent = User(id=123)
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft'))
+    ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
+    ctx.tg_client.send_file.assert_not_awaited()
+    assert ctx.db.meta[outreach._day_key(ctx)] == '1'
+
+
+def test_deliver_long_text_records_sent_when_cv_fails(tmp_path):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    path = tmp_path / 'cv.pdf'
+    path.write_bytes(b'cv')
+    ctx.tg_client.send_file.side_effect = RuntimeError('upload failed')
+    ctx.db.set_meta = Mock(wraps=ctx.db.set_meta)
+    ent = User(id=123)
+    text = 'x' * 1025
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='cv.pdf'))
+    ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
+    ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
+    assert ctx.db.row['outreach_status'] == 'sent'
+    ctx.db.set_meta.assert_any_call('tg_outreach_contacted:recruiter', '1')
+    ctx.db.set_meta.assert_any_call(outreach._day_key(ctx), '1')
+    assert ctx.db.set_meta.call_count == 2
+    assert any('CV не доставлен' in call.args[0] for call in ctx.notifier.send.await_args_list)
+
+
+def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):
+    import part_tg_outreach as outreach
+    from core.scoring import effective_cv_path
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    ctx.app.cfg.resumes = [SimpleNamespace(key='lead', cv_path='lead.pdf')]
+    (tmp_path / 'lead.pdf').write_bytes(b'cv')
+    assert effective_cv_path(ctx, 'lead') == ''
+    ent = User(id=123)
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft',
+                                  cv_path=effective_cv_path(ctx, 'lead')))
+    ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
+    ctx.tg_client.send_file.assert_not_awaited()
+
+
+@pytest.mark.parametrize('scores', [None, '{broken'])
+def test_autopilot_default_profile_attaches_first_cv(tmp_path, monkeypatch, scores):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    lead, project = Profile(name='lead'), Profile(name='project')
+    ctx.app.profile = lead
+    ctx.app.profiles = {'lead': lead, 'project': project}
+    ctx.app.cfg.resumes = [SimpleNamespace(key='lead', cv_path='lead.pdf'),
+                           SimpleNamespace(key='project', cv_path='project.pdf')]
+    if scores is None:
+        del ctx.db.row['match_scores']
+    else:
+        ctx.db.row['match_scores'] = scores
+    (tmp_path / 'lead.pdf').write_bytes(b'cv')
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(outreach.autopilot_tick(ctx))
+    assert ctx.textgen.outreach.call_args.args[1] is lead
+    assert ctx.tg_client.send_file.await_args.args[1] == tmp_path / 'lead.pdf'
+
+
+@pytest.mark.parametrize('auto', [False, True])
+def test_selected_profile_cv_is_used(tmp_path, monkeypatch, auto):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.root = tmp_path
+    ctx.app.profiles = {'lead': Profile(name='lead'), 'project': Profile(name='project')}
+    ctx.app.cfg.resumes = [SimpleNamespace(key='lead', title='lead', cv_path='lead.pdf'),
+                           SimpleNamespace(key='project', title='project', cv_path='project.pdf')]
+    ctx.db.row['match_scores'] = '{"lead":{"score":40},"project":{"score":90}}'
+    (tmp_path / 'project.pdf').write_bytes(b'cv')
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    if auto:
+        ctx.app.cfg.general.autopilot.tg_outreach = True
+        ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+        asyncio.run(outreach.autopilot_tick(ctx))
+    else:
+        ctx.notifier.choose = AsyncMock(return_value='project')
+        run(ctx)
+    assert ctx.textgen.outreach.call_args.kwargs['with_signature'] is False
+    assert ctx.tg_client.send_file.await_args.args[1] == tmp_path / 'project.pdf'
 
 
 @pytest.mark.parametrize('scores,expected_key', [

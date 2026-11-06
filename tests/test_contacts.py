@@ -1,6 +1,5 @@
 """Contact patterns are a single source of truth shared by the sanitizer and the guard."""
-from core import contacts, letter_guard
-from core import text_gen
+from core import contacts, letter_guard, text_gen
 
 
 def test_guard_imports_shared_patterns():

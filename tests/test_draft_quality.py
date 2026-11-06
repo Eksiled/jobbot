@@ -3,7 +3,13 @@ from unittest.mock import Mock
 import pytest
 
 from core.config import Profile
-from core.text_gen import COVER_PROMPT, OUTREACH_PROMPT, TextGen, cover_style_warning, strip_foreign_contacts
+from core.text_gen import (
+    COVER_PROMPT,
+    OUTREACH_PROMPT,
+    TextGen,
+    cover_style_warning,
+    strip_foreign_contacts,
+)
 
 
 @pytest.mark.parametrize('phrase', [

@@ -321,6 +321,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data == "do_deferred":
             import asyncio
+
             from part_hh.runner import show_deferred
             task = asyncio.create_task(show_deferred(ctx))
             _bg_tasks.add(task)

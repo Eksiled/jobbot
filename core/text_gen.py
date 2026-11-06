@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from core.config import Profile
-from core.contacts import CONTACT_RE
+from core.contacts import CONTACT_RE, EMAIL_RE
 from core.text_norm import normalize_typography
 
 
@@ -38,6 +38,27 @@ def strip_foreign_contacts(text: str, own_telegram: str | None) -> str:
     return re.sub(r"(?im)^[ \t]*(?:telegram|телеграм|тг)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned)
 
 
+def _contact_signature(profile: Profile) -> str:
+    contacts = profile.contacts or {}
+    lines = []
+    for key, label in (("telegram", "Telegram"), ("email", "Email")):
+        value = (contacts.get(key) or "").strip()
+        if value:
+            lines.append(f"{label}: {value}")
+    return "\n".join(lines)
+
+
+def _finalize_contacts(text: str, profile: Profile) -> str:
+    # Strip every model-written Telegram contact; the profile signature re-adds the real one.
+    cleaned = strip_foreign_contacts(text, None)
+    cleaned = EMAIL_RE.sub("", cleaned)
+    cleaned = re.sub(r"(?im)^[ \t]*(?:e-?mail|email|почта|мейл)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned).rstrip()
+    if not cleaned:
+        return ""
+    signature = _contact_signature(profile)
+    return f"{cleaned}\n\n{signature}" if signature else cleaned
+
+
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
 _STYLE_RULES = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
 - Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы.
@@ -56,10 +77,10 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
 - Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками».
 - Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
-- Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка). (Telegram-подпись ниже — отдельная строка после закрытия, она НЕ входит в эти 3 абзаца и в лимит ~140 слов.)
+- Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка).
 - Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
-- Если в ПРОФИЛЕ есть контакт Telegram (@username или t.me/...), заверши письмо отдельной строкой-подписью с этим контактом, например «Telegram: @username» — это подпись после закрытия, а не четвёртый абзац. Бери контакт только из профиля, не из текста вакансии; если контакта в профиле нет, не добавляй и не выдумывай его.
+- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 
 ПРОФИЛЬ КАНДИДАТА:
 {profile}
@@ -89,6 +110,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
 - Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
+- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
 
@@ -441,8 +463,8 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            result = normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
-        return strip_foreign_contacts(result, (profile.contacts or {}).get("telegram"))
+            return normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
+        return _finalize_contacts(result, profile)
 
     def outreach(self, vacancy_text: str, profile: Profile) -> str:
         prompt = OUTREACH_PROMPT.format(
@@ -454,8 +476,8 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            result = normalize_typography(self.fallback.outreach(vacancy_text, profile))
-        return strip_foreign_contacts(result, (profile.contacts or {}).get("telegram"))
+            return normalize_typography(self.fallback.outreach(vacancy_text, profile))
+        return _finalize_contacts(result, profile)
 
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
         """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""

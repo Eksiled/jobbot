@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 
 from core.config import Profile
-from core.text_gen import OUTREACH_PROMPT, TextGen, cover_style_warning, strip_foreign_contacts
+from core.text_gen import COVER_PROMPT, OUTREACH_PROMPT, TextGen, cover_style_warning, strip_foreign_contacts
 
 
 @pytest.mark.parametrize('phrase', [
@@ -95,23 +95,64 @@ def test_foreign_link_preserves_sentence_punctuation(link, suffix):
     assert strip_foreign_contacts('contact ' + link, None) == 'contact ' + suffix
 
 
-@pytest.mark.parametrize('fallback', [False, True])
-def test_cover_letter_strips_foreign_contacts_on_both_paths(fallback):
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+def test_primary_finalizes_contacts(method):
     gen = TextGen.__new__(TextGen)
-    gen._draft = Mock(side_effect=RuntimeError('unavailable') if fallback else None,
-                      return_value='Telegram: @invented')
-    gen.fallback = Mock() if fallback else None
-    if fallback:
-        gen.fallback.cover_letter.return_value = 'Telegram: @invented'
-    assert gen.cover_letter('vacancy', Profile()) == ''
+    gen.generation_model = 'test'
+    gen._draft = Mock(return_value='Body @invented')
+    gen.fallback = None
+    assert getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own'})) == 'Body\n\nTelegram: @own'
 
 
-@pytest.mark.parametrize('fallback', [False, True])
-def test_outreach_strips_foreign_contacts_on_both_paths(fallback):
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+def test_fallback_result_is_normalized_without_finalizing_again(method):
     gen = TextGen.__new__(TextGen)
-    gen._draft = Mock(side_effect=RuntimeError('unavailable') if fallback else None,
-                      return_value='@invented @own')
-    gen.fallback = Mock() if fallback else None
-    if fallback:
-        gen.fallback.outreach.return_value = '@invented @own'
-    assert gen.outreach('vacancy', Profile(contacts={'telegram': '@own'})) == ' @own'
+    gen.generation_model = 'test'
+    gen._draft = Mock(side_effect=RuntimeError('unavailable'))
+    gen.fallback = Mock()
+    getattr(gen.fallback, method).return_value = 'Ёж — опыт;\n\nTelegram: @own\nEmail: user@example.com'
+    result = getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own', 'email': 'user@example.com'}))
+    assert result == 'Еж - опыт,\n\nTelegram: @own\nEmail: user@example.com'
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+@pytest.mark.parametrize('contacts,draft,expected', [
+    ({'telegram': '@user'}, 'Body', 'Body\n\nTelegram: @user'),
+    ({}, 'Body  ', 'Body'),
+    ({'telegram': '@user', 'email': 'user@example.com'}, 'Body',
+     'Body\n\nTelegram: @user\nEmail: user@example.com'),
+    ({'telegram': '@real'}, 'Body @viktor_from_name', 'Body\n\nTelegram: @real'),
+    ({'telegram': '@own'}, '@invented @own', ''),
+    ({'telegram': 'https://t.me/User_Name'}, 'Body', 'Body\n\nTelegram: https://t.me/User_Name'),
+])
+def test_deterministic_contact_signature(method, contacts, draft, expected):
+    gen = TextGen.__new__(TextGen)
+    gen.generation_model = 'test'
+    gen._draft = Mock(return_value=draft)
+    gen.fallback = None
+    assert getattr(gen, method)('vacancy', Profile(contacts=contacts)) == expected
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+@pytest.mark.parametrize('contacts, draft, signature', [
+    ({'email': 'real@me.com'}, 'Body please mail fake@corp.com now', 'Email: real@me.com'),
+    ({'telegram': '@own'}, 'Body fake@corp.com tail', 'Telegram: @own'),
+])
+def test_model_email_is_removed(method, contacts, draft, signature):
+    gen = TextGen.__new__(TextGen)
+    gen.generation_model = 'test'
+    gen._draft = Mock(return_value=draft)
+    gen.fallback = None
+    result = getattr(gen, method)('vacancy', Profile(contacts=contacts))
+    assert result.startswith('Body')
+    assert 'fake@corp.com' not in result
+    assert result.endswith(signature)
+    if 'email' in contacts:
+        assert result.count(contacts['email']) == 1
+
+
+def test_draft_prompts_forbid_contacts():
+    ban = 'Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания)'
+    assert ban in COVER_PROMPT and ban in OUTREACH_PROMPT
+    assert 'Если в ПРОФИЛЕ есть контакт Telegram' not in COVER_PROMPT
+    assert 'Telegram-подпись ниже' not in COVER_PROMPT

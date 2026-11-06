@@ -667,7 +667,7 @@ class DB:
         """Decline only if no external submission has started or completed."""
         cur = self.conn.execute(
             "UPDATE hh_applications SET status='declined', skip_reason=? "
-            "WHERE vacancy_id=? AND status IN ('found','failed','matched','drafted')",
+            "WHERE vacancy_id=? AND status IN ('found','failed','matched','drafted','deferred')",
             ("не интересно (владелец)", vacancy_id),
         )
         self.conn.commit()

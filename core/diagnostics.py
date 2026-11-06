@@ -36,6 +36,8 @@ _SAMPLE = (
     "Нажми «Отправить», «Пропустить» или «Редактировать» — я сообщу, что ты выбрал."
 )
 
+_bg_tasks: set = set()
+
 _HELP = (
     "Команды:\n"
     "/status — состояние бота\n"
@@ -47,6 +49,7 @@ _HELP = (
     "/screen — вкл/выкл фоновый скрининг HH (мэтчи карточкой с кнопкой)\n"
     "/hh_on — возобновить HH после паузы по капче/блоку\n"
     "/nanny — прочитать статусы откликов HH (приглашения/отказы) сейчас\n"
+    "/deferred — просмотр отложенных вакансий HH\n"
     "/metrics — метрики: воронка TG+HH, исходы, response-rate по дням\n"
     "/responded <id> [reply|interview|offer|reject] — отметить исход отклика\n"
     "/iter <label> — веха итерации на таймлайне метрик\n"
@@ -167,9 +170,11 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_deferred(msg: Message) -> None:
         from part_hh.runner import show_deferred
-        asyncio.create_task(show_deferred(ctx))
+        task = asyncio.create_task(show_deferred(ctx))
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
 
-    dp.message.register(on_deferred, Command("отложенные"))
+    dp.message.register(on_deferred, Command("deferred", "отложенные"))
     dp.message.register(on_status, Command("status"))
     dp.message.register(on_health, Command("health"))
     dp.message.register(on_stop, Command("stop"))
@@ -183,7 +188,7 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_help, Command("help"))
     dp.message.register(on_test, Command("test"))
     ctx.log.info("[diagnostics] команды /status /health /stop /resume /new_channels /similar "
-                 "/review /ping /test /help /отложенные зарегистрированы")
+                 "/review /ping /test /help /deferred /отложенные зарегистрированы")
 
 
 def _status_text(ctx: AppContext) -> str:

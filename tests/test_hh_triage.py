@@ -15,7 +15,7 @@ from part_hh import runner
 @pytest.mark.parametrize('stage,choice', [
     ('cover', 'apply'), ('cover', 'apply_stop'), ('cover', 'defer'), ('cover', 'decline'),
     ('choose', 'defer'), ('choose', 'decline'),
-    ('cover', 'defer_sent'), ('cover', 'decline_sent'),
+    ('cover', 'defer_sent'), ('cover', 'decline_sent'), ('cover', 'cancel_stop'),
 ])
 def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     db = DB(tmp_path / 'db.sqlite')
@@ -36,7 +36,14 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
                           hh_running=False, hh_deferred_active=False,
                           hh_stop_requested=False, log=logging.getLogger('test'))
 
-    if choice == 'apply_stop':
+    if choice == 'cancel_stop':
+        async def confirm_with_stop(*args, **kwargs):
+            if nf.confirm.await_count == 1:
+                return Decision('send', '')
+            ctx.hh_stop_requested = True
+            return Decision('skip', 'cover')
+        nf.confirm.side_effect = confirm_with_stop
+    elif choice == 'apply_stop':
         async def stop_during_triage(*args, **kwargs):
             ctx.hh_stop_requested = True
             return 'apply'
@@ -63,14 +70,16 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.run_hh_cycle(ctx))
-        nf.triage.assert_awaited_once()
+        assert nf.triage.await_count == (0 if choice == 'cancel_stop' else 1)
         row = db.hh_get('1')
         assert row['status'] == {'apply': 'sent', 'apply_stop': 'drafted',
                                  'defer': 'deferred', 'decline': 'declined',
-                                 'defer_sent': 'sent', 'decline_sent': 'sent'}[choice]
+                                 'defer_sent': 'sent', 'decline_sent': 'sent',
+                                 'cancel_stop': 'skipped'}[choice]
         assert row['skip_reason'] == {'apply': None, 'apply_stop': None, 'defer': 'отложено владельцем',
                                       'decline': 'не интересно (владелец)',
-                                      'defer_sent': None, 'decline_sent': None}[choice]
+                                      'defer_sent': None, 'decline_sent': None,
+                                      'cancel_stop': 'прервано по /stop'}[choice]
         if choice == 'apply':
             apply.assert_awaited_once()
             assert nf.confirm.await_count == 3
@@ -92,6 +101,12 @@ def test_deferred_query_and_card(tmp_path):
         assert [row['vacancy_id'] for row in rows] == ['3', '1']
         assert '91%' in runner._deferred_card(rows[0])
         assert 'Мэтч' not in runner._deferred_card({'title': 'T', 'company': '', 'url': 'U'})
+        for scores in ('bad', '[]', '{"a": 99}', '{"a": {"score": true}}'):
+            assert 'Мэтч' not in runner._deferred_card(
+                {'title': 'T', 'company': '', 'url': 'U', 'match_scores': scores})
+        card = runner._deferred_card({'title': 'T', 'company': '', 'url': 'U',
+                                      'match_scores': '{"a": 99, "b": {"score": 70}}'})
+        assert '70%' in card and '99%' not in card
     finally:
         db.close()
 
@@ -142,6 +157,71 @@ def test_deferred_can_become_draft_without_overwriting_declined(tmp_path):
         assert db.hh_get('1')['status'] == 'drafted'
         db.update_hh('1', status='declined')
         assert not db.hh_save_cover_draft('1', 'new cover')
+        assert db.hh_get('1')['status'] == 'declined'
+    finally:
+        db.close()
+
+
+def test_deferred_view_is_not_reentrant(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        db.add_hh('1', status='deferred')
+        nf = SimpleNamespace(send=AsyncMock())
+        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+                              hh_deferred_active=False, hh_stop_requested=False)
+
+        async def run():
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def triage(*args, **kwargs):
+                entered.set()
+                await release.wait()
+                return 'defer'
+
+            nf.triage = AsyncMock(side_effect=triage)
+            first = asyncio.create_task(runner.show_deferred(ctx))
+            await entered.wait()
+            await runner.show_deferred(ctx)
+            nf.triage.assert_awaited_once()
+            nf.send.assert_awaited_with('Просмотр отложенных уже идёт.')
+            release.set()
+            await first
+
+        asyncio.run(run())
+        assert not ctx.hh_deferred_active
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('status', ['sent', 'submitting'])
+def test_deferred_decline_does_not_overwrite_concurrent_apply(tmp_path, status):
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        db.add_hh('1', status='deferred')
+        nf = SimpleNamespace(send=AsyncMock())
+        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+                              hh_deferred_active=False, hh_stop_requested=False)
+
+        async def triage(*args, **kwargs):
+            db.update_hh('1', status=status)
+            return 'decline'
+
+        nf.triage = AsyncMock(side_effect=triage)
+        asyncio.run(runner.show_deferred(ctx))
+        assert db.hh_get('1')['status'] == status
+        nf.send.assert_awaited_with('Статус вакансии уже изменился.')
+    finally:
+        db.close()
+
+
+def test_deferred_cannot_be_updated_by_screening(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        db.add_hh('1', status='deferred')
+        assert not db.hh_update_pre_send('1', status='matched')
+        assert db.hh_get('1')['status'] == 'deferred'
+        assert db.hh_decline_if_pre_send('1')
         assert db.hh_get('1')['status'] == 'declined'
     finally:
         db.close()

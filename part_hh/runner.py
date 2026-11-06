@@ -117,14 +117,11 @@ def _deferred_card(row) -> str:
     if row['company']:
         lines.append(f"🏢 {row['company']}")
     try:
-        scores = json.loads(row['match_scores'])
-        values = [value.get('score') if isinstance(value, dict) else value
-                  for value in scores.values()]
-        values = [value for value in values
-                  if isinstance(value, (int, float)) and not isinstance(value, bool)]
-        if values:
-            lines.append(f"🎯 Мэтч: {max(values)}%")
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        scores = json.loads(row['match_scores'] or '{}')
+        key = best_key_from_scores(scores)
+        if key is not None:
+            lines.append(f"🎯 Мэтч: {scores[key]['score']}%")
+    except (ValueError, TypeError, KeyError, IndexError):
         pass
     lines.append(row['url'])
     return "\n".join(lines)
@@ -132,14 +129,17 @@ def _deferred_card(row) -> str:
 
 async def show_deferred(ctx: AppContext) -> None:
     nf = ctx.notifier
-    rows = ctx.db.hh_deferred()
-    if not rows:
-        await nf.send("📭 Отложенных вакансий нет.")
+    if ctx.hh_deferred_active:
+        await nf.send("Просмотр отложенных уже идёт.")
         return
     ctx.hh_deferred_active = True
-    if not ctx.hh_running:
-        ctx.hh_stop_requested = False
     try:
+        rows = ctx.db.hh_deferred()
+        if not rows:
+            await nf.send("📭 Отложенных вакансий нет.")
+            return
+        if not ctx.hh_running:
+            ctx.hh_stop_requested = False
         for row in rows:
             if ctx.hh_stop_requested:
                 break
@@ -155,12 +155,10 @@ async def show_deferred(ctx: AppContext) -> None:
             elif choice == 'defer':
                 await nf.send("📌 Оставил в отложенных.")
             elif choice == 'decline':
-                current = ctx.db.hh_get(cur['vacancy_id'])
-                if current is None or current['status'] != 'deferred':
-                    continue
-                ctx.db.update_hh(cur['vacancy_id'], status='declined',
-                                 skip_reason="не интересно (владелец)")
-                await nf.send("❌ Убрал из отложенных.")
+                if ctx.db.hh_decline_if_pre_send(cur['vacancy_id']):
+                    await nf.send("❌ Убрал из отложенных.")
+                else:
+                    await nf.send("Статус вакансии уже изменился.")
     finally:
         ctx.hh_deferred_active = False
         if not ctx.hh_running:
@@ -542,7 +540,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             break
                     if stopped or ready_to_submit:
                         break
-                    if not triage_requested or ctx.hh_stop_requested:
+                    if not triage_requested:
+                        break
+                    if ctx.hh_stop_requested:
+                        ctx.db.hh_update_pre_send(v["id"], status="skipped", skip_reason="прервано по /stop")
                         break
                     choice = await nf.triage(
                         _format_card(v, info, published_at), TRIAGE_OPTIONS,

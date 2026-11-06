@@ -27,6 +27,7 @@ from core.scoring import effective_roles, set_binding_field, threshold_for_key
 THRESHOLDS = [0, 25, 40, 50, 70]
 PROVIDERS = ["deepseek", "ollama"]   # gemini не в цикле (лимит 20/день)
 _role_add_target: str | None = None
+_bg_tasks: set = set()
 
 _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраняются; LLM-провайдер — после перезапуска)"
 
@@ -321,7 +322,9 @@ async def setup(ctx: AppContext) -> None:
         if data == "do_deferred":
             import asyncio
             from part_hh.runner import show_deferred
-            asyncio.create_task(show_deferred(ctx))
+            task = asyncio.create_task(show_deferred(ctx))
+            _bg_tasks.add(task)
+            task.add_done_callback(_bg_tasks.discard)
             await cb.answer()
             return
         if data == "do_nanny":

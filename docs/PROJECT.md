@@ -71,6 +71,9 @@ Telegram и ждёт подтверждения кнопкой.
 - `settings_menu.py` — `/settings /panel /menu /addrole /addarea /autodiscover` + все callback'и панели.
 - `metrics.py` — `/metrics /applied /responded /iter`, `APP_VERSION` (тег итерации), снапшоты.
 - `letter_guard.py` — `LetterGuard`: защита письма от чужих чисел/ссылок/контактов (инъекция из вакансии).
+- `contacts.py` — единый источник контакт-паттернов (email / TG @handle / t.me-ссылка): `EMAIL_RE`/`TG_RE`
+  (для `letter_guard`) и `CONTACT_RE` (для `text_gen.strip_foreign_contacts`) из общих фрагментов — чтобы
+  стриппер и гард не расходились в определении «что такое контакт» (F3).
 - `catalogs.py` — расширяемый справочник ролей/стран HH (defaults + `data/catalogs.json`).
 - `balance.py` — `/balance` + авто-алерт низкого остатка DeepSeek (`GET /user/balance`, Bearer;
   порог `models.deepseek_low_balance_usd`; ключ не логируется; transient-ошибка ≠ ложный алерт).

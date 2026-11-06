@@ -187,10 +187,11 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
     db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
                          hh_save_cover_draft=Mock(return_value=True), update_hh=Mock())
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='lead'),
-                         confirm=AsyncMock(return_value=Decision('skip', '')))
+                         confirm=AsyncMock(return_value=Decision('skip', '')),
+                         triage=AsyncMock(return_value=None))
     cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен.')
     ctx = SimpleNamespace(app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
-                          notifier=nf, log=logging.getLogger('test'))
+                          notifier=nf, log=logging.getLogger('test'), hh_stop_requested=False)
 
     @asynccontextmanager
     async def page_context(_ctx):
@@ -203,6 +204,7 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
     asyncio.run(runner.apply_single(ctx, '123', dry_run=True))
     nf.confirm.assert_awaited_once()
     assert 'стиль: проверь' in nf.confirm.await_args.kwargs['header']
+    assert 'Сопроводительное — отправляем отклик?' in nf.confirm.await_args.kwargs['header']
     apply.assert_not_awaited()
 
 
@@ -213,6 +215,29 @@ def test_guard_cover_exposes_style_warning_in_header():
     assert 'стиль: проверь' not in runner._cover_header(
         'Отправляем?', runner._guard_cover(ctx, 'Я нанимал специалистов.')
     )
+
+
+def test_deferred_card_handles_sparse_sqlite_rows():
+    with sqlite3.connect(':memory:') as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute('SELECT ? AS title', ('Role',)).fetchone()
+    assert runner._deferred_card(row) == '📌 Role'
+    assert runner._deferred_card({}) == ''
+
+
+def test_apply_dialog_builds_triage_from_fresh_row(monkeypatch):
+    db = SimpleNamespace(hh_get=Mock(side_effect=[{'title': 'Old'}, {'title': 'Fresh'}]))
+    nf = SimpleNamespace(choose=AsyncMock(return_value=runner.CHOOSE_CANCEL),
+                         triage=AsyncMock(return_value=None))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    outcome = asyncio.run(runner.run_apply_dialog(
+        ctx, object(), vac_id='123', url='url', title='Role', decide_card=None,
+        triage_card=None, include_decide=False))
+    assert outcome.action == 'handled'
+    assert nf.triage.await_args.args[0] == '📌 Fresh'
+    assert db.hh_get.call_count == 2
 
 
 def test_recovery_url_uses_only_configured_host_and_numeric_id():

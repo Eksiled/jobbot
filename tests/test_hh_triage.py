@@ -8,8 +8,161 @@ import pytest
 
 from core.config import Config
 from core.db import DB
-from core.notify import CHOOSE_CANCEL, Decision, Notifier
+from core.notify import CHOOSE_BACK, CHOOSE_CANCEL, Decision, Notifier
 from part_hh import runner
+
+
+@pytest.mark.parametrize('choice', ['defer', 'decline', 'apply'])
+def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
+    db.update_hh('1', recommendation_data='{"score": 90}',
+                 match_scores='{"a": {"score": 90}}')
+    decisions = [Decision('skip', 'cover')]
+    if choice == 'apply':
+        decisions.append(Decision('send', 'edited cover'))
+    nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=decisions),
+                         choose=AsyncMock(return_value='a'), triage=AsyncMock(return_value=choice))
+    cover = Mock(return_value='cover')
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=Config(), profile_for=lambda key: key),
+                          notifier=nf, textgen=SimpleNamespace(cover_letter=cover),
+                          hh_stop_requested=False, log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    fetch = AsyncMock(return_value='description')
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fetch)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('hash', 'title')))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    apply = AsyncMock(return_value={'status': 'sent'})
+    monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
+    try:
+        asyncio.run(runner.apply_single(ctx, '1'))
+        nf.triage.assert_awaited_once()
+        card = nf.triage.await_args.args[0]
+        assert all(item in card for item in ('Recruiter', 'Example', '90%', 'https://hh.ru/vacancy/1'))
+        assert db.hh_get('1')['status'] == {'defer': 'deferred', 'decline': 'declined',
+                                            'apply': 'sent'}[choice]
+        fetch.assert_awaited_once()
+        cover.assert_called_once()
+        if choice == 'apply':
+            apply.assert_awaited_once()
+            assert apply.await_args.args[2] == 'edited cover'
+        else:
+            apply.assert_not_awaited()
+    finally:
+        db.close()
+
+
+def test_apply_dialog_missing_row_uses_fallback_triage_card(monkeypatch):
+    db = SimpleNamespace(hh_get=Mock(return_value=None), hh_update_pre_send=Mock())
+    nf = SimpleNamespace(choose=AsyncMock(return_value=CHOOSE_CANCEL),
+                         confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+
+    outcome = asyncio.run(runner.run_apply_dialog(
+        ctx, object(), vac_id='missing', url='https://example.com/job', title='Recruiter',
+        decide_card=None, triage_card=None, include_decide=False, text='description'))
+
+    assert outcome.action == 'handled'
+    nf.triage.assert_awaited_once()
+    card = nf.triage.await_args.args[0]
+    assert card and 'Recruiter' in card and 'https://example.com/job' in card
+
+
+def test_apply_dialog_stray_back_without_decide_requests_triage(monkeypatch):
+    db = SimpleNamespace(hh_get=Mock(return_value={}), hh_update_pre_send=Mock())
+    cover = Mock()
+    nf = SimpleNamespace(choose=AsyncMock(return_value=CHOOSE_BACK), send=AsyncMock(),
+                         confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
+                          app=SimpleNamespace(profile_for=Mock()),
+                          textgen=SimpleNamespace(cover_letter=cover))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+
+    outcome = asyncio.run(runner.run_apply_dialog(
+        ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+        triage_card='card', include_decide=False, text='description'))
+
+    assert outcome.action == 'handled'
+    nf.triage.assert_awaited_once()
+    cover.assert_not_called()
+    nf.confirm.assert_not_awaited()
+
+
+def test_apply_dialog_without_decide_disables_choose_back(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', status='matched')
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value=CHOOSE_CANCEL),
+                         confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    try:
+        outcome = asyncio.run(runner.run_apply_dialog(
+            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            triage_card='card', include_decide=False, text='description'))
+        assert outcome.action == 'handled'
+        assert nf.choose.await_args.kwargs['allow_back'] is False
+        assert nf.choose.await_args.kwargs['allow_cancel'] is True
+        nf.confirm.assert_not_awaited()
+        assert db.hh_get('1')['status'] == 'deferred'
+    finally:
+        db.close()
+
+
+def test_apply_dialog_declines_deferred_after_resume_cancel(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', status='deferred')
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value=CHOOSE_CANCEL),
+                         confirm=AsyncMock(), triage=AsyncMock(return_value='decline'))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    try:
+        outcome = asyncio.run(runner.run_apply_dialog(
+            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            triage_card='card', include_decide=False, text='description'))
+        assert outcome.action == 'handled'
+        nf.choose.assert_awaited_once()
+        nf.triage.assert_awaited_once()
+        row = db.hh_get('1')
+        assert row['status'] == 'declined'
+        assert row['skip_reason'] == 'не интересно (владелец)'
+    finally:
+        db.close()
+
+
+def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', status='matched')
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(),
+                         confirm=AsyncMock(return_value=Decision('back', 'cover')),
+                         triage=AsyncMock(return_value='decline'))
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
+                          app=SimpleNamespace(profile_for=lambda key: key),
+                          textgen=SimpleNamespace(cover_letter=Mock(return_value='cover')))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A')], 'a')))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    try:
+        outcome = asyncio.run(runner.run_apply_dialog(
+            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            triage_card='card', include_decide=False, text='description'))
+        assert outcome.action == 'handled'
+        nf.choose.assert_not_awaited()
+        nf.triage.assert_awaited_once()
+        assert db.hh_get('1')['status'] == 'declined'
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize('stage,choice', [

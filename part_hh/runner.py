@@ -10,6 +10,7 @@ import json
 import random
 import re
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -38,6 +39,111 @@ from part_tg_monitor.filtering import keyword_match
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
                   ("decline", "❌ Не интересно")]
+
+
+@dataclass
+class ApplyDialogOutcome:
+    action: str
+    chosen_key: str | None = None
+    cover_text: str | None = None
+
+
+async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage_card: str | None,
+                           salary='', score=None, canonical_key=None, include_decide=True,
+                           text=None) -> ApplyDialogOutcome:
+    """Проводит владельца через выбор резюме, письма и разбор отмены."""
+    nf = ctx.notifier
+    delivered_marked = False
+    cover_cache = {}
+    retry_state = 'DECIDE' if include_decide else 'CHOOSE'
+    while True:
+        state = retry_state
+        triage_requested = False
+        while True:
+            if state == 'DECIDE':
+                decision = await nf.confirm(
+                    decide_card, header='Откликнуться на эту вакансию?', allow_edit=False,
+                    send_label='✍️ Да, написать отклик', skip_label='⏭ Пропустить')
+                if not delivered_marked and canonical_key is not None:
+                    ctx.db.mark_hh_canonical_delivered(canonical_key)
+                    delivered_marked = True
+                if decision.action != 'send':
+                    reason = (f'владелец пропустил (match {score}%)' if score is not None
+                              else 'владелец пропустил')
+                    ctx.db.update_hh(vac_id, status='skipped', skip_reason=reason)
+                    return ApplyDialogOutcome('handled')
+                if ctx.hh_stop_requested:
+                    await nf.send('⏸ HH: прогон остановлен по /stop.')
+                    return ApplyDialogOutcome('stopped')
+                state = 'CHOOSE'
+            elif state == 'CHOOSE':
+                options, default_key = profile_choices_for_vacancy(ctx, ctx.db.hh_get(vac_id), '[hh]')
+                if len(options) >= 2:
+                    chosen = await nf.choose(
+                        header='Каким резюме откликаемся?', options=options,
+                        default_key=default_key, allow_cancel=True, allow_back=include_decide)
+                    if chosen == CHOOSE_BACK:
+                        if include_decide:
+                            state = 'DECIDE'
+                            continue
+                        triage_requested = True
+                        break
+                    if chosen == CHOOSE_CANCEL:
+                        triage_requested = True
+                        break
+                else:
+                    chosen = default_key
+                state = 'COVER'
+            else:
+                if not text:
+                    text = await parser.fetch_vacancy_text(page, url)
+                if chosen not in cover_cache:
+                    await nf.send('✍️ Пишу сопроводительное…')
+                    profile = ctx.app.profile_for(chosen)
+                    cover_cache[chosen] = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
+                cover = cover_cache[chosen]
+                if not ctx.db.hh_save_cover_draft(vac_id, cover):
+                    await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
+                    return ApplyDialogOutcome('handled')
+                warns = _guard_cover(ctx, cover, salary)
+                decision = await nf.confirm(
+                    cover, header=_cover_header('Сопроводительное — отправляем отклик?', warns),
+                    allow_edit=True, allow_back=True,
+                    send_label='✅ Отправить отклик', skip_label='⏭ Отмена')
+                if decision.action == 'back':
+                    if len(options) >= 2:
+                        state = 'CHOOSE'
+                        continue
+                    if include_decide:
+                        state = 'DECIDE'
+                        continue
+                    triage_requested = True
+                elif decision.action == 'send':
+                    return ApplyDialogOutcome('submit', chosen_key=chosen, cover_text=decision.text)
+                else:
+                    triage_requested = True
+                break
+        if triage_requested:
+            if ctx.hh_stop_requested:
+                ctx.db.hh_update_pre_send(vac_id, status='skipped', skip_reason='прервано по /stop')
+                return ApplyDialogOutcome('stopped')
+            if triage_card is None:
+                row = ctx.db.hh_get(vac_id)
+                triage_card = _deferred_card(row) if row else ''
+            if not triage_card:
+                triage_card = f'📌 {title}\n{url}'
+            choice = await nf.triage(
+                triage_card, TRIAGE_OPTIONS, header='Отклик отменён — что делаем с вакансией?')
+            if choice == 'apply':
+                if ctx.hh_stop_requested:
+                    return ApplyDialogOutcome('stopped')
+                retry_state = 'CHOOSE'
+                continue
+            if choice == 'defer':
+                ctx.db.hh_update_pre_send(vac_id, status='deferred', skip_reason='отложено владельцем')
+            elif choice == 'decline':
+                ctx.db.hh_decline_if_pre_send(vac_id)
+        return ApplyDialogOutcome('handled')
 
 
 def resolve_hh_area(location: str) -> list[int]:
@@ -113,17 +219,21 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
 
 
 def _deferred_card(row) -> str:
-    lines = [f"📌 {row['title']}"]
-    if row['company']:
+    keys = row.keys()
+    lines = []
+    if 'title' in keys:
+        lines.append(f"📌 {row['title']}")
+    if 'company' in keys and row['company']:
         lines.append(f"🏢 {row['company']}")
     try:
-        scores = json.loads(row['match_scores'] or '{}')
+        scores = json.loads((row['match_scores'] if 'match_scores' in keys else None) or '{}')
         key = best_key_from_scores(scores)
         if key is not None:
             lines.append(f"🎯 Мэтч: {scores[key]['score']}%")
     except (ValueError, TypeError, KeyError, IndexError):
         pass
-    lines.append(row['url'])
+    if 'url' in keys and row['url'] is not None:
+        lines.append(row['url'])
     return "\n".join(lines)
 
 
@@ -471,101 +581,19 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     batch_keys.add(key)   # регион-дубли дальше по батчу отсекутся до скоринга
                     continue
                 card = _format_card(v, info, published_at)
-                stopped = False
-                delivered_marked = False
-                cover_cache = {}
-                retry_state = "DECIDE"
-                while True:
-                    state = retry_state
-                    retry_state = "DECIDE"
-                    ready_to_submit = False
-                    triage_requested = False
-                    while True:
-                        if state == "DECIDE":
-                            decision = await nf.confirm(
-                                card, header="Откликнуться на эту вакансию?", allow_edit=False,
-                                send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
-                            if not delivered_marked:
-                                ctx.db.mark_hh_canonical_delivered(key)
-                                delivered_marked = True
-                            if decision.action != "send":
-                                ctx.db.update_hh(v["id"], status="skipped",
-                                                 skip_reason=f"владелец пропустил (match {score}%)")
-                                break
-                            if ctx.hh_stop_requested:
-                                await nf.send("⏸ HH: прогон остановлен по /stop.")
-                                stopped = True
-                                break
-                            state = "CHOOSE"
-                        elif state == "CHOOSE":
-                            scored = ctx.db.hh_get(v["id"])
-                            options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
-                            if len(options) >= 2:
-                                chosen = await nf.choose(
-                                    header="Каким резюме откликаемся?", options=options,
-                                    default_key=default_key, allow_cancel=True, allow_back=True)
-                                if chosen == CHOOSE_BACK:
-                                    state = "DECIDE"
-                                    continue
-                                if chosen == CHOOSE_CANCEL:
-                                    triage_requested = True
-                                    break
-                            else:
-                                chosen = default_key
-                            state = "COVER"
-                        elif state == "COVER":
-                            if not text:
-                                text = await parser.fetch_vacancy_text(page, v["url"])
-                            if chosen not in cover_cache:
-                                await nf.send("✍️ Пишу сопроводительное…")
-                                profile = ctx.app.profile_for(chosen)
-                                cover_cache[chosen] = await asyncio.to_thread(
-                                    ctx.textgen.cover_letter, text, profile)
-                            cover = cover_cache[chosen]
-                            if not ctx.db.hh_save_cover_draft(v["id"], cover):
-                                await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
-                                break
-                            warns = _guard_cover(ctx, cover, info.get("salary", ""))
-                            decision = await nf.confirm(
-                                cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
-                                allow_edit=True, allow_back=True,
-                                send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
-                            if decision.action == "back":
-                                state = "CHOOSE" if len(options) >= 2 else "DECIDE"
-                                continue
-                            if decision.action != "send":
-                                triage_requested = True
-                            else:
-                                ready_to_submit = True
-                            break
-                    if stopped or ready_to_submit:
-                        break
-                    if not triage_requested:
-                        break
-                    if ctx.hh_stop_requested:
-                        ctx.db.hh_update_pre_send(v["id"], status="skipped", skip_reason="прервано по /stop")
-                        break
-                    choice = await nf.triage(
-                        _format_card(v, info, published_at), TRIAGE_OPTIONS,
-                        header="Отклик отменён — что делаем с вакансией?")
-                    if choice == "apply":
-                        if ctx.hh_stop_requested:
-                            break
-                        retry_state = "CHOOSE"
-                        continue
-                    if choice == "defer":
-                        ctx.db.hh_update_pre_send(v["id"], status="deferred", skip_reason="отложено владельцем")
-                    elif choice == "decline":
-                        ctx.db.hh_update_pre_send(v["id"], status="declined", skip_reason="не интересно (владелец)")
+                outcome = await run_apply_dialog(
+                    ctx, page, vac_id=v['id'], url=v['url'], title=v['title'],
+                    decide_card=card, triage_card=_format_card(v, info, published_at),
+                    salary=info.get('salary', ''), score=score, canonical_key=key,
+                    include_decide=True, text=text)
+                if outcome.action == 'stopped':
                     break
-                if stopped:
-                    break
-                if not ready_to_submit:
+                if outcome.action == 'handled':
                     continue
 
-                rh, rt = resume_binding_for_key(ctx, chosen)
+                rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
                 res = await apply_to_vacancy(
-                    page, v["url"], decision.text, SCREENSHOTS, dry_run=dry_run,
+                    page, v["url"], outcome.cover_text, SCREENSHOTS, dry_run=dry_run,
                     resume_hash=rh, resume_title=rt,
                     on_status=lambda status: ctx.db.hh_set_apply_status(v["id"], status))  # noqa: B023 (колбэк зовётся синхронно в этой итерации)
                 st = res["status"]
@@ -695,25 +723,22 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 await nf.send("Этот отклик уже обработан или требует ручной проверки; повторно не отправляю.")
                 return
             text = await parser.fetch_vacancy_text(page, url)
-            options, default_key = profile_choices_for_vacancy(ctx, current, "[hh]")
-            chosen = await nf.choose(header="Каким резюме откликаемся?", options=options,
-                                     default_key=default_key)
-            await nf.send(f"✍️ Пишу сопроводительное для «{title}»…")
-            profile = ctx.app.profile_for(chosen)
-            cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
-            if not ctx.db.hh_save_cover_draft(vac_id, cover):
-                await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
+            try:
+                scores = json.loads(current['match_scores'] or '{}')
+            except (ValueError, TypeError, KeyError, IndexError):
+                scores = {}
+            best_key = best_key_from_scores(scores)
+            entry = scores.get(best_key) if best_key is not None else None
+            score_val = entry.get('score') if isinstance(entry, dict) else None
+            outcome = await run_apply_dialog(
+                ctx, page, vac_id=vac_id, url=url, title=title, decide_card=None,
+                triage_card=None, salary='', score=score_val, canonical_key=None,
+                include_decide=False, text=text)
+            if outcome.action in ('handled', 'stopped'):
                 return
-            warns = _guard_cover(ctx, cover)
-            decision = await nf.confirm(
-                cover, header=_cover_header(f"Отклик на «{title}» — отправляем?", warns),
-                send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
-            if decision.action != "send":
-                ctx.db.update_hh(vac_id, status="skipped", skip_reason="отклонил (кнопка)")
-                return
-            rh, rt = resume_binding_for_key(ctx, chosen)
+            rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
             res = await apply_to_vacancy(
-                page, url, decision.text, SCREENSHOTS, dry_run=dry_run,
+                page, url, outcome.cover_text, SCREENSHOTS, dry_run=dry_run,
                 resume_hash=rh, resume_title=rt,
                 on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
             st = res["status"]

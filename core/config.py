@@ -202,6 +202,15 @@ class ResumeBinding(BaseModel):
     profile: str = Field(min_length=1)   # YAML-файл профиля относительно корня проекта
     hh_title: str = ""                   # точное название в поповере отклика HH (для Playwright)
     hh_id: str = ""                      # id резюме на HH (опционально)
+    professional_role: list[int] = Field(default_factory=list)
+    min_match_score: int | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _validate_key(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 32 or ":" in value or any(char.isspace() for char in value):
+            raise ValueError("key must be at most 32 UTF-8 bytes and contain no colons or whitespace")
+        return value
 
 
 class AnomaliesCfg(BaseModel):
@@ -231,6 +240,7 @@ class Profile(BaseModel):
     headline: str = ""
     summary: str = ""
     location: str = ""
+    work_format: str = ""
     salary_expectation: str = ""     # учитывается в match-скоринге HH
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""

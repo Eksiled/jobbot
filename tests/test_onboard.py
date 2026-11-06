@@ -98,7 +98,7 @@ def test_build_and_onboard(tmp_path, monkeypatch):
     assert result["profile"] == build_profile_yaml(data)
     assert result["profile"]["domains"] == ["crypto"]
     assert result["config"] == build_config_suggestions(data)
-    assert result["config"]["resumes"] == []
+    assert result["config"]["resumes"][0]["professional_role"] == []
     assert result["config"]["hh"]["search"] == {"professional_role": [], "schedule": "remote"}
     assert yaml.safe_load(result["proposed_paths"][0].read_text(encoding="utf-8")) == result["profile"]
     assert real_profile.read_text() == real_config.read_text() == "original"
@@ -116,3 +116,29 @@ def test_roles_offline(monkeypatch):
 def test_network_error(monkeypatch):
     monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=OSError("offline")))
     assert resolve_hh_roles(["role"]) == []
+
+
+def test_onboard_roles_and_work_format(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.onboard.resolve_hh_roles", lambda names: [
+        {"query": "role", "candidates": [{"id": "12", "name": "Role"}]}])
+    cv = tmp_path / "cv.txt"
+    cv.write_text("experience " * 20, encoding="utf-8")
+    result = onboard(cv, tmp_path, textgen(json.dumps({"work_format": "office"})))
+    assert result["config"]["resumes"][0]["professional_role"] == [12]
+    assert result["profile"]["work_format"] == "office"
+    assert result["profile"]["location"].startswith("TODO:")
+    assert build_profile_yaml({})["work_format"] == "remote"
+
+
+def test_config_suggestions_skip_invalid_role_ids(caplog):
+    roles = [
+        {"candidates": [{"id": "12"}]},
+        {"candidates": [{"id": "invalid"}]},
+        {"candidates": [{}]},
+        {"candidates": [{"id": None}]},
+        {"candidates": [{"id": "12"}]},
+        {"candidates": []},
+    ]
+    result = build_config_suggestions({}, roles)
+    assert result["resumes"][0]["professional_role"] == [12]
+    assert "Invalid HH role candidate id" in caplog.text

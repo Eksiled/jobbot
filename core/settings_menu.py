@@ -7,6 +7,8 @@ Callback-данные с префиксом "set:". HITL-примитив confir
 """
 from __future__ import annotations
 
+import logging
+
 from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import (
@@ -19,10 +21,12 @@ from aiogram.types import (
 from core import catalogs
 from core.config import set_override
 from core.context import AppContext
+from core.scoring import effective_roles, set_binding_field, threshold_for_key
 
-# Роли/страны — из динамического каталога (дефолты + добавленные через /addrole /addarea).
+# Роли — из динамического каталога.
 THRESHOLDS = [0, 25, 40, 50, 70]
 PROVIDERS = ["deepseek", "ollama"]   # gemini не в цикле (лимит 20/день)
+_role_add_target: str | None = None
 
 _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраняются; LLM-провайдер — после перезапуска)"
 
@@ -39,13 +43,6 @@ async def _edit_or_send(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup) 
         await cb.message.answer(text, reply_markup=kb)
 
 
-def _area_list(cfg) -> list[int]:
-    a = cfg.hh.search.area
-    if a is None:
-        return []
-    return list(a) if isinstance(a, list) else [a]
-
-
 def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
     remote = (c.hh.search.schedule == "remote")
@@ -59,7 +56,6 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
         [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
-        [_btn(f"🌍 Страны ({len(_area_list(c))})", "areas")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
         [_btn("✖️ Закрыть", "close")],
     ]
@@ -100,6 +96,49 @@ def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str,
         rows.append([_btn("➕ Добавить…", add_cb)])
     rows.append([_btn("⬅ Назад", "menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _role_items(selected: list[int]) -> dict[int, str]:
+    items = catalogs.roles()
+    extra = [rid for rid in selected if rid not in items]
+    if extra:
+        items = {**items, **{rid: _role_name(rid) for rid in extra}}
+    return items
+
+
+def _role_name(rid: int) -> str:
+    try:
+        return catalogs.all_hh_roles().get(rid, f"роль {rid}")
+    except Exception:
+        logging.getLogger(__name__).warning("HH role catalog lookup failed", exc_info=True)
+        return f"роль {rid}"
+
+
+def _binding_roles_kb(binding, cfg):
+    selected = effective_roles(binding, cfg.hh)
+    kb = _checkbox_kb(_role_items(selected), selected,
+                      f"roleb:{binding.key}", f"addbp:{binding.key}")
+    kb.inline_keyboard[-1:] = [
+        [_btn(f"🎯 Порог: {threshold_for_key(cfg.hh, cfg.resumes, binding.key)}%", f"thrp:{binding.key}")],
+        [_btn("⬅ Назад", "roles")],
+    ]
+    return kb
+
+
+def _binding_picker_kb(cfg):
+    rows = [[_btn(f"{b.title} ({len(effective_roles(b, cfg.hh))})", f"rolesp:{b.key}")]
+            for b in cfg.resumes]
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, [_btn("⬅ Назад", "menu")]])
+
+
+def _add_binding_role(resumes, key, rid, hh_cfg):
+    binding = next((b for b in resumes if b.key == key), None)
+    if binding is None:
+        return None
+    roles = effective_roles(binding, hh_cfg)
+    if rid not in roles:
+        roles.append(rid)
+    return set_binding_field(resumes, key, "professional_role", roles)
 
 
 def _panel_kb() -> InlineKeyboardMarkup:
@@ -176,6 +215,7 @@ async def setup(ctx: AppContext) -> None:
         await msg.answer(_HEADER, reply_markup=_main_kb(ctx))
 
     async def on_cb(cb: CallbackQuery) -> None:
+        global _role_add_target
         data = cb.data[len("set:"):]
         c = ctx.app.cfg
         toast = "ok"
@@ -314,19 +354,46 @@ async def setup(ctx: AppContext) -> None:
             await cb.message.answer(_HELP)
             await cb.answer()
             return
-        if data == "add_role":
+        if data.startswith("addbp:"):
+            key = data.split(":", 1)[1]
+            if not c.resumes or not any(b.key == key for b in c.resumes):
+                await cb.answer("Профиль не найден")
+                return
+            _role_add_target = key
+        if data == "add_role" or data.startswith("addbp:"):
             await cb.message.answer("Чтобы добавить роль, пришли: /addrole <слово>\n"
                                     "напр. /addrole подбор  ·  /addrole аналитик")
             await cb.answer()
             return
-        if data == "add_area":
-            await cb.message.answer("Чтобы добавить страну/регион, пришли: /addarea <слово>\n"
-                                    "напр. /addarea грузия  ·  /addarea кипр")
-            await cb.answer()
+        if data.startswith("pickroleb:"):
+            parts = data.split(":")
+            try:
+                if len(parts) != 3:
+                    raise ValueError
+                rid = int(parts[2])
+            except ValueError:
+                await cb.answer("Некорректная роль")
+                return
+            _, key, _ = parts
+            updated = _add_binding_role(c.resumes, key, rid, c.hh) if c.resumes else None
+            if updated is None:
+                await cb.answer("Профиль не найден")
+                return
+            name = _role_name(rid)
+            catalogs.add_role(rid, name)
+            c.resumes = updated
+            set_override(["resumes"], [b.model_dump() for b in c.resumes])
+            _role_add_target = None
+            await cb.message.answer(f"✅ Роль добавлена в профиль: {name}")
+            await cb.answer("Добавлено")
             return
         if data.startswith("pickrole:"):
-            rid = int(data.split(":")[1])
-            name = catalogs.all_hh_roles().get(rid, f"роль {rid}")
+            try:
+                rid = int(data.split(":")[1])
+            except (ValueError, IndexError):
+                await cb.answer("Некорректно")
+                return
+            name = _role_name(rid)
             catalogs.add_role(rid, name)
             lst = list(c.hh.search.professional_role)
             if rid not in lst:
@@ -335,21 +402,6 @@ async def setup(ctx: AppContext) -> None:
             set_override(["hh", "search", "professional_role"], lst)
             try:
                 await cb.message.edit_text(f"✅ Роль добавлена в пул и включена: {name}")
-            except Exception:
-                pass
-            await cb.answer("Добавлено")
-            return
-        if data.startswith("pickarea:"):
-            aid = int(data.split(":")[1])
-            name = catalogs.all_hh_areas().get(aid, f"регион {aid}")
-            catalogs.add_area(aid, name)
-            lst = _area_list(c)
-            if aid not in lst:
-                lst.append(aid)
-            c.hh.search.area = lst
-            set_override(["hh", "search", "area"], lst)
-            try:
-                await cb.message.edit_text(f"✅ Страна/регион добавлен в пул и включён: {name}")
             except Exception:
                 pass
             await cb.answer("Добавлено")
@@ -424,25 +476,62 @@ async def setup(ctx: AppContext) -> None:
                      if c.hh.screen_enabled else "Скрининг выкл")
             kb = _main_kb(ctx)
         elif data == "roles":
-            kb = _checkbox_kb(catalogs.roles(), c.hh.search.professional_role, "role", "add_role")
+            _role_add_target = None
+            if c.resumes:
+                kb = _binding_picker_kb(c)
+            else:
+                selected = c.hh.search.professional_role
+                kb = _checkbox_kb(_role_items(selected), selected, "role", "add_role")
+        elif data.startswith(("rolesp:", "roleb:", "thrp:", "thrpset:")):
+            parts = data.split(":")
+            try:
+                if len(parts) < 2 or (parts[0] in ("roleb", "thrpset") and len(parts) != 3):
+                    raise ValueError
+                if parts[0] in ("roleb", "thrpset"):
+                    value = int(parts[2])
+            except ValueError:
+                await cb.answer("Некорректные данные")
+                return
+            action, key = parts[0], parts[1]
+            if action == "rolesp":
+                _role_add_target = None
+            binding = next((b for b in c.resumes if b.key == key), None)
+            if not c.resumes or binding is None:
+                await cb.answer("Профиль не найден")
+                return
+            if action in ("roleb", "thrpset"):
+                if action == "roleb":
+                    roles = effective_roles(binding, c.hh)
+                    roles.remove(value) if value in roles else roles.append(value)
+                    field, value = "professional_role", roles
+                else:
+                    if value not in THRESHOLDS:
+                        await cb.answer("Некорректный порог")
+                        return
+                    field = "min_match_score"
+                c.resumes = set_binding_field(c.resumes, key, field, value)
+                set_override(["resumes"], [b.model_dump() for b in c.resumes])
+                binding = next(b for b in c.resumes if b.key == key)
+                if action == "roleb":
+                    toast = (f"Ролей выбрано: {len(value)}" if value else
+                             f"Все сняты → профиль наследует базовые роли ({len(effective_roles(binding, c.hh))})")
+            if action == "thrp":
+                kb = _preset_thr_kb(threshold_for_key(c.hh, c.resumes, key),
+                                    f"thrpset:{key}", THRESHOLDS, f"rolesp:{key}")
+            else:
+                kb = _binding_roles_kb(binding, c)
         elif data.startswith("role:"):
-            rid = int(data.split(":")[1])
+            try:
+                rid = int(data.split(":")[1])
+            except (ValueError, IndexError):
+                await cb.answer("Некорректно")
+                return
             lst = list(c.hh.search.professional_role)
             lst.remove(rid) if rid in lst else lst.append(rid)
             c.hh.search.professional_role = lst
             set_override(["hh", "search", "professional_role"], lst)
             toast = f"Ролей выбрано: {len(lst)}"
-            kb = _checkbox_kb(catalogs.roles(), lst, "role", "add_role")
-        elif data == "areas":
-            kb = _checkbox_kb(catalogs.areas(), _area_list(c), "area", "add_area")
-        elif data.startswith("area:"):
-            aid = int(data.split(":")[1])
-            lst = _area_list(c)
-            lst.remove(aid) if aid in lst else lst.append(aid)
-            c.hh.search.area = lst
-            set_override(["hh", "search", "area"], lst)
-            toast = f"Стран выбрано: {len(lst)}"
-            kb = _checkbox_kb(catalogs.areas(), lst, "area", "add_area")
+            kb = _checkbox_kb(_role_items(lst), lst, "role", "add_role")
         elif data == "llm":
             cur = c.models.provider
             nxt = PROVIDERS[(PROVIDERS.index(cur) + 1) % len(PROVIDERS)] \
@@ -463,6 +552,7 @@ async def setup(ctx: AppContext) -> None:
         await cb.answer(toast, show_alert=False)
 
     async def on_addrole(msg: Message) -> None:
+        global _role_add_target
         q = (msg.text or "").split(maxsplit=1)
         if len(q) < 2:
             await msg.answer("Формат: /addrole <слово>, напр. /addrole обучение")
@@ -479,26 +569,12 @@ async def setup(ctx: AppContext) -> None:
                 "Talent Acquisition / HRBP / Sourcer в HH отдельной роли НЕ имеют — это "
                 "«Рекрутер/подбор» и «Менеджер по персоналу», они у тебя уже включены.")
             return
+        target = _role_add_target
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_btn(f"➕ {name}", f"pickrole:{i}")] for i, name in hits.items()])
+            [_btn(f"➕ {name}", f"pickroleb:{target}:{i}" if target else f"pickrole:{i}")]
+            for i, name in hits.items()])
         await msg.answer(f"Роли по «{q[1]}» — выбери, что добавить:", reply_markup=kb)
-
-    async def on_addarea(msg: Message) -> None:
-        q = (msg.text or "").split(maxsplit=1)
-        if len(q) < 2:
-            await msg.answer("Формат: /addarea <слово>, напр. /addarea грузия")
-            return
-        try:
-            hits = catalogs.search_areas(q[1])
-        except Exception:
-            await msg.answer("Не удалось получить справочник регионов HH (сеть?). Позже.")
-            return
-        if not hits:
-            await msg.answer("Ничего не нашёл.")
-            return
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_btn(f"➕ {name}", f"pickarea:{i}")] for i, name in hits.items()])
-        await msg.answer(f"Регионы по «{q[1]}» — выбери:", reply_markup=kb)
+        _role_add_target = None
 
     async def on_autodiscover(msg: Message) -> None:
         c = ctx.app.cfg
@@ -517,7 +593,6 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_panel, Command("panel"))
     dp.message.register(on_panel, Command("menu"))
     dp.message.register(on_addrole, Command("addrole"))
-    dp.message.register(on_addarea, Command("addarea"))
     dp.message.register(on_autodiscover, Command("autodiscover"))
     dp.callback_query.register(on_cb, F.data.startswith("set:"), F.from_user.id == owner)
-    ctx.log.info("[settings] меню /settings + /addrole /addarea зарегистрированы")
+    ctx.log.info("[settings] меню /settings + /addrole зарегистрированы")

@@ -13,11 +13,19 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+from core import catalogs
 from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
-from core.scoring import profile_choices_for_vacancy, resume_binding_for_key, score_profiles
+from core.scoring import (
+    best_key_from_scores,
+    build_hh_search,
+    profile_choices_for_vacancy,
+    resume_binding_for_key,
+    score_profiles,
+    threshold_for_key,
+)
 from core.text_gen import cover_style_warning
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
@@ -27,6 +35,20 @@ from part_hh.browser import hh_page
 from part_tg_monitor.filtering import keyword_match
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
+
+
+def resolve_hh_area(location: str) -> list[int]:
+    token = location.split(";")[0].split(",")[0].strip()
+    return list(catalogs.search_areas(token)) if token else []
+
+
+def _recovered_best_key(recovery, log):
+    try:
+        scores = json.loads(recovery.get("match_scores") or "{}")
+    except (TypeError, ValueError):
+        log.warning("[part_hh] invalid recovered match scores")
+        return None
+    return best_key_from_scores(scores)
 
 
 async def _human_delay(pair) -> None:
@@ -235,7 +257,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _guarded_page(ctx) as page:
-            vacs = await parser.collect_vacancies(page, cfg.base_url, cfg.search)
+            profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+            search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
+            vacs = await parser.collect_vacancies(page, cfg.base_url, search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 
             recovery_rows = ctx.db.hh_recovery_candidates(ctx.run_id)
@@ -341,6 +365,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
 
                 # единый анализ: match-скор (с учётом з/п) + краткое описание (формат,
                 # домен, компания, зарплата). По одному LLM-вызову на профиль.
+                best_key = _recovered_best_key(recovery, ctx.log) if info is not None else None
                 if info is None:
                     profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
                     analyses = []
@@ -352,6 +377,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                         return analysis.get("score", 0), analysis.get("reason", "")
 
                     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
+                    best_key = result.best_key
                     # analyses собран в порядке profiles (score_profiles зовёт score_fn по порядку
                     # profiles.items()); явно сопоставляем ключ->анализ и берём лучший профиль.
                     info = dict(zip(profiles, analyses, strict=False))[result.best_key]
@@ -364,9 +390,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 scanned += 1
                 if best is None or score > best[0]:
                     best = (score, v, info)
-                if score < cfg.min_match_score:
+                threshold = threshold_for_key(cfg, ctx.app.cfg.resumes, best_key)
+                if score < threshold:
                     if not ctx.db.hh_update_pre_send(v["id"], status="skipped",
-                                     skip_reason=f"match {score}% < {cfg.min_match_score}%"):
+                                     skip_reason=f"match {score}% < {threshold}%"):
                         continue
                     ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
                     continue

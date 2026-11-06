@@ -20,6 +20,24 @@
 - `resume_binding_for_key(ctx, key) -> (hh_id, hh_title)` — HH-резюме под выбранный профиль; нет
   соответствия при непустых `resumes` → WARN.
 
+### Profile-driven HH-поиск (шаг 8, чистое)
+- `effective_roles(binding, hh_cfg) -> list[int]` — роли биндинга с **наследованием**: его
+  `professional_role`, а если пусто — глобальный `hh_cfg.search.professional_role` (дефолт-наследование);
+  результат дедуплицирован (`dict.fromkeys`), свежий список. **Модель:** per-binding роли — источник
+  истины; пустой биндинг наследует глобальную базу; правка из меню «материализует» набор на биндинг.
+- `build_hh_search(hh_cfg, resumes, profiles, resolve_area=None) -> HhSearchCfg` — собирает
+  ЭФФЕКТИВНЫЙ поиск: `professional_role` = объединение `effective_roles` по всем биндингам (пустой
+  `resumes` → глобальный список). `area`/`schedule` **производны от формата работы** — любой активный
+  профиль remote (или глоб. `schedule=="remote"`) → `area=None` (все страны) + `schedule="remote"`; все
+  office/hybrid → `area` из локаций профилей через `resolve_area` (при пустой локации / нерезолве /
+  исключении — **фолбэк на глобальный `area`**, не сужаем; класс B) + `schedule=None`.
+  **Зачем:** профиль драйвит не только скоринг, но и ПОИСК (новый профиль сам приносит роли/гео).
+  Поведение идентично до первой правки биндинга (все пусты → наследуют базу → union = база).
+- `threshold_for_key(hh_cfg, resumes, best_key) -> int` — порог биндинга-победителя, иначе глобальный
+  `hh_cfg.min_match_score`. Только `type is int` (битый/None/неизвестный ключ → глобальный, класс B).
+- `set_binding_field(resumes, key, field, value) -> list[ResumeBinding]` — ИММУТАБЕЛЬНЫЙ апдейт поля
+  (`professional_role`/`min_match_score`) одного биндинга; используется меню для персиста в overrides.
+
 ## Инварианты-грабли
 - **`match_scores` — JSON из строки БД, может быть `None`/битым** → все парсеры (`_scores_of`,
   `profile_for_vacancy`) в `try/except` с WARN, возвращают `{}`, а не падают (класс B).

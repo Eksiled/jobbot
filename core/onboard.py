@@ -28,6 +28,7 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "headline": "<позиционирование одной строкой>",
  "summary": "<2-3 предложения о кандидате>",
  "location": "<город; готовность к релокации/удалёнке если есть>",
+ "work_format": "<remote, office или hybrid; если неизвестно — пусто>",
  "salary_expectation": "<вилка если указана в CV, иначе пусто>",
  "target_roles": ["<желаемые роли, 3-7>"],
  "target_sphere": "<1-3 предложения: ЦЕЛЕВАЯ сфера/направление ролей, которые искать>",
@@ -44,7 +45,7 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
 роли, которые легко спутать, но кандидат их НЕ ищет.'''
 
-_STRINGS = ("name", "headline", "summary", "location", "salary_expectation",
+_STRINGS = ("name", "headline", "summary", "location", "work_format", "salary_expectation",
             "target_sphere", "seniority")
 _LISTS = ("target_roles", "relevant_examples", "reject_examples", "target_domains",
           "experience_domains", "skills", "filter_keywords", "role_exclude", "hh_role_names")
@@ -78,6 +79,9 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
 
 def build_profile_yaml(data: dict) -> dict:
     result = {key: data.get(key, "") for key in _STRINGS}
+    result["work_format"] = result["work_format"] or "remote"
+    if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
+        result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
                    ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills")})
     result["domains"] = data.get("experience_domains", [])
@@ -85,8 +89,18 @@ def build_profile_yaml(data: dict) -> dict:
     return result
 
 
-def build_config_suggestions(data: dict) -> dict:
-    return {"resumes": [], "tg_monitor": {"filter": {
+def build_config_suggestions(data: dict, hh_roles=None) -> dict:
+    ids = []
+    for item in hh_roles or []:
+        if item.get("candidates"):
+            try:
+                ids.append(int(item["candidates"][0]["id"]))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                logging.getLogger(__name__).warning("Invalid HH role candidate id", exc_info=True)
+    ids = list(dict.fromkeys(ids))
+    return {"resumes": [{"key": "default", "title": "Основное резюме",
+                         "profile": "config/profile.local.yaml", "professional_role": ids}],
+        "tg_monitor": {"filter": {
         "keywords": data.get("filter_keywords", []), "role_exclude": data.get("role_exclude", [])}},
         "hh": {"search": {"professional_role": [], "schedule": "remote"}}}
 
@@ -134,7 +148,8 @@ def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
         raise RuntimeError("LLM недоступна: проверьте настройки и ключ провайдера")
     data = extract_from_cv(cv_text, textgen)
     profile = build_profile_yaml(data)
-    config = build_config_suggestions(data)
+    hh_roles = resolve_hh_roles(data["hh_role_names"])
+    config = build_config_suggestions(data, hh_roles)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = [out_dir / "profile.local.proposed.yaml", out_dir / "config.local.proposed.yaml"]
@@ -142,7 +157,7 @@ def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
         with path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
     return {"profile": profile, "config": config,
-            "hh_roles": resolve_hh_roles(data["hh_role_names"]), "proposed_paths": paths}
+            "hh_roles": hh_roles, "proposed_paths": paths}
 
 
 def main() -> None:
@@ -160,8 +175,10 @@ def main() -> None:
         print(f"HH — {item['query']}:")
         for role in item["candidates"]:
             print(f"  {role['name']} (ID: {role['id']})")
-    print("Проверь .proposed.yaml, при согласии переименуй в config/profile.local.yaml / "
-          "config/config.local.yaml и впиши выбранные professional_role.")
+    print("Проверь предложенные роли и .proposed.yaml, при согласии переименуй в "
+          "config/profile.local.yaml / config/config.local.yaml.")
+    if profile["location"].startswith("TODO:"):
+        print("Укажи город или страну в location профиля для определения региона HH.")
 
 
 if __name__ == "__main__":

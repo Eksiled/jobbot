@@ -14,10 +14,13 @@
   профиль выбранного резюме или дефолтный (ключ не найден/`None` → `self.profile`).
 - `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/anomalies` +
   `resumes: list[ResumeBinding]`.
-- `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project) · `title` (кнопки бота) ·
-  `profile` (YAML-файл) · `hh_title` (точное имя в поповере HH для Playwright) · `hh_id`.
+- `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project; валидируется — без `:`/пробелов,
+  ≤32, т.к. уходит в callback_data меню) · `title` (кнопки бота) · `profile` (YAML-файл) · `hh_title`
+  (точное имя в поповере HH для Playwright) · `hh_id` · `professional_role` (роли HH этого профиля,
+  объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
-  `relevant_examples`/`reject_examples`/`salary_expectation`/`style`…), драйвит скоринг и генерацию.
+  `relevant_examples`/`reject_examples`/`salary_expectation`/`work_format`/`location`/`style`…), драйвит
+  скоринг, генерацию И поиск HH (`work_format` remote/office/hybrid + `location` → `area` в `build_hh_search`).
 - `set_override(keys, value)` / `append_extra_channel` / `add_removed_channel` — запись в
   `data/*.yaml|txt` из меню бота (идемпотентно).
 

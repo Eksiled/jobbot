@@ -2,11 +2,57 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
 ProfileT = TypeVar("ProfileT")
+
+
+def effective_roles(binding, hh_cfg) -> list[int]:
+    return list(dict.fromkeys(binding.professional_role or hh_cfg.search.professional_role))
+
+
+def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
+    roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b, hh_cfg)))
+             if resumes else list(hh_cfg.search.professional_role))
+    active = list(profiles.values()) or [None]
+    remote = any((p.work_format if p else "") == "remote" or
+                 ((p.work_format if p else "") == "" and hh_cfg.search.schedule == "remote")
+                 for p in active)
+    area = hh_cfg.search.area
+    if remote:
+        area = None
+    elif resolve_area:
+        ids = []
+        for profile in active:
+            if not profile or not profile.location.strip():
+                break
+            try:
+                resolved = resolve_area(profile.location) or []
+                if not resolved:
+                    break
+                ids.extend(resolved)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("HH area lookup failed for %r: %s", profile.location, exc)
+                break
+        else:
+            area = list(dict.fromkeys(ids))
+    return hh_cfg.search.model_copy(deep=True, update={"professional_role": roles, "area": area,
+                                                       "schedule": "remote" if remote else None})
+
+
+def threshold_for_key(hh_cfg, resumes, best_key):
+    binding = next((b for b in resumes if best_key is not None and b.key == best_key), None)
+    value = getattr(binding, "min_match_score", None)
+    return value if type(value) is int else hh_cfg.min_match_score
+
+
+def set_binding_field(resumes, key, field, value):
+    if field not in {"professional_role", "min_match_score"}:
+        raise ValueError("unsupported binding field")
+    return [b.model_copy(update={field: value}, deep=True) if b.key == key else b for b in resumes]
 
 
 def best_key_from_scores(scores: dict | None) -> str | None:

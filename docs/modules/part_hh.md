@@ -15,7 +15,12 @@
   карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.
 - `_guard_cover` — прогон письма через `letter_guard`; `_cover_header` добавляет пометку «проверь стиль»
   (из `cover_style_warning`), НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
-- **Сюда ляжет шаг 8** (profile-driven сборка поиска из профилей/биндингов вместо плоского `professional_role`).
+- **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по
+  `scoring.build_hh_search(cfg, resumes, profiles, resolve_hh_area)` — роли из всех биндингов,
+  `area`/`schedule` производны от формата (remote→все страны). Порог — `scoring.threshold_for_key`
+  под профиль-победитель (`best_key`): свежий скоринг → `result.best_key`; recovery-ветка →
+  `_recovered_best_key` из сохранённых `match_scores`. `resolve_hh_area(location)` чистит локацию до
+  токена города → `catalogs.search_areas`.
 
 ### `apply.py` — механика отклика в DOM (анти-бот критично)
 - `apply_to_vacancy(page, url, cover, …, resume_hash, resume_title)` → `{status: sent/already/blocked/

@@ -892,3 +892,46 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   и `docs/SETUP.md` §«Что приватно» (список → config/*.local/*.proposed) исправлены. Инструкционные доки
   (README/SETUP/PROJECT/CLAUDE/AGENTS/partner) чисты. Историческое/планировочное (ROADMAP/BUGS) и комментарий
   requirements.txt — именуют файлы по смыслу, не как адрес → намеренно не трогаю. scripts/ — хардкодов нет.
+
+2026-11-06 — шаг 8: profile-driven поиск HH + пер-профиль пороги + производная страна
+- `ResumeBinding` +`professional_role: list[int]` +`min_match_score: int|None`; валидатор `key`
+  (без `:`/пробелов, ≤32 — безопасный callback_data). `Profile` +`work_format` (remote/office/hybrid).
+- `core/scoring.py` (чистое, с тестами): `build_hh_search(hh_cfg, resumes, profiles, resolve_area)` —
+  роли = объединение глобальных + всех биндингов; `area`/`schedule` ПРОИЗВОДНЫЕ от формата: любой профиль
+  remote (или глоб. `schedule=remote`) → `area=None` (все страны) + `schedule=remote`; все office/hybrid →
+  `area` из локаций профилей (при любом нерезолве — фолбэк на глобальный `area`), `schedule=None`. Нет
+  биндингов (`profile.local`) → глобальный `search` без изменений. `threshold_for_key` (порог биндинга-
+  победителя, иначе глобальный; strict-int, класс B); `set_binding_field` (иммутабельный апдейт биндинга).
+- `part_hh/runner.py`: фетч через `build_hh_search` (`resolve_hh_area` чистит локацию до токена города →
+  `catalogs.search_areas`); порог через `threshold_for_key` — на свежем скоринге `best_key=result.best_key`,
+  на recovery-ветке восстанавливается из сохранённых `match_scores` (`best_key_from_scores`), битый JSON → WARN.
+- `core/settings_menu.py`: «Роли HH» ПЕР-ПРОФИЛЬНОЕ (пикер профиля → роли+порог биндинга, персист
+  `set_override(["resumes"], model_dump)`); добавление роли из редактора профиля (`addbp:`→`pickroleb:`)
+  пишет в БИНДИНГ, не в глобальные роли; при `profile.local` — фолбэк на глобальное меню. Убраны меню
+  «Страны», команда `/addarea` и хендлеры area (страна теперь производная).
+- `core/onboard.py`: пишет роли в предлагаемый биндинг (не `[]`+«впиши руками») + `work_format`/`location`
+  (TODO-подсказка, если office/hybrid без локации).
+- Проверено на живом HH: без `area` HH отдаёт все страны (1038 vs 946 с `area=113`), сам подсказывает «Искать везде».
+- Тесты: новый `tests/test_hh_search.py` (+ правки `test_onboard.py`). **564 passed**, ruff чист.
+- Двойное ревью: Codex read-only (6 находок: 1,2 исправлены, 3,4 упрочнены, 5 принята by-design) +
+  `/code-review high` (5 находок — ВСЕ исправлены: resolve_area→`search_areas`, add→биндинг, убран `to_thread`,
+  убран лишний `copy()`, +тест реальной локации). Модуль-доки (scoring/part_hh/config/settings_menu) +
+  PROJECT/ROADMAP обновлены. Карта-артефакт структурно НЕ менялась (нет нового модуля/части/ребра; шаг 8 —
+  новые методы внутри `scoring` + убрана команда `/addarea`); method-лейблы карты можно освежить в дрейф-чек.
+- Доработка по живой обкатке (вариант «влить в шаг 8», не отдельный коммит):
+  - **Модель ролей — НАСЛЕДОВАНИЕ вместо объединения** (`effective_roles`): per-binding роли — источник
+    истины; пустой биндинг наследует глобальную базу; правка из меню МАТЕРИАЛИЗУЕТ набор. `build_hh_search`
+    юнионит `effective_roles` по биндингам. Поведение идентично, пока биндинги пусты. Пер-профиль счётчик
+    стал честным (`(5)`, не `(0)`).
+  - **UI-фиксы меню ролей** (3 Codex read-only ревью подряд): чекбоксы = каталог ∪ эффективные роли
+    (`_role_items`) — роль из базы без записи в `catalogs.roles()` (напр. 107) теперь видна/снимается;
+    гейт меню по `c.resumes` (онборженный `profile.local`-биндинг правится из меню, меню↔поиск совпадают);
+    тост «наследует базовые роли» при снятии всех; валидатор `key` по БАЙТАМ (≤32, callback_data лимит);
+    безопасный `int()` в callback-парсинге; дедуп `effective_roles`; сброс стейл-таргета `_role_add_target`;
+    `all_hh_roles()` в фолбэке не роняет хендлер.
+  - Принято by-design: в `profile.local` при забытом `resumes:[]` берутся роли из конфига (operator-
+    responsibility, описано в `config.md`; онборд пишет `resumes:[default]`). Профиль-CRUD из меню
+    (add/delete/rename) — отдельный follow-up (не в шаге 8).
+  - Живая обкатка в боте: старт чистый (нет тресбеков), пикер профилей/счётчики/галочки/наследование
+    подтверждены вручную. **573 passed**, ruff чист. Доки (scoring/settings_menu/config/PROJECT) обновлены
+    под модель наследования. Перед коммитом — `/code-review high` (проход Claude двойного ревью). НЕ закоммичено.

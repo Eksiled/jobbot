@@ -17,7 +17,9 @@
     для приоритизации.
   - `analyze_vacancy(text, profile) -> dict` — один вызов: score+summary+format+domain+company+
     salary+salary_fit (вместо отдельных match+описание).
-  - `cover_letter(text, profile)` / `outreach(text, profile)` — генерация на ЯЗЫКЕ ВАКАНСИИ.
+  - `cover_letter(text, profile)` / `outreach(text, profile, with_signature=True)` — генерация на
+    ЯЗЫКЕ ВАКАНСИИ. `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
+    флаг пробрасывается в `_finalize_contacts` И в fallback.
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_style_warning(text) -> bool` — детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
   наверстаю» по границам слов (RU+EN). Используется и частями (пометка владельцу «проверь стиль»).
@@ -39,6 +41,9 @@
   `profile.contacts`. Применён в `cover_letter`/`outreach` (норма+фолбэк). Закрывает регресс B67 (LLM
   выдумывал @-хэндл из имени «Виктор Сафонов») и email-утечку. Пустые `contacts` у профиля → подписи нет
   (онборд наследует контакты из базового `profile.yaml`, см. `core/onboard`).
+  **`_finalize_contacts(text, profile, with_signature=True)`:** при `with_signature=False` выдуманные
+  контакты всё равно вырезаются, но подпись НЕ приклеивается — используется TG-аутричем (`outreach_task`/
+  `autopilot_tick` зовут `outreach(..., with_signature=False)`); email-путь (`mail_task`) оставляет подпись.
 
 ## Свёрнутые хелперы
 - **`core/text_norm.py`** — `normalize_typography(text)`: детерминированный `str.translate`

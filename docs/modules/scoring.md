@@ -21,6 +21,12 @@
   соответствия при непустых `resumes` → WARN. ID из runtime-кэша имеет приоритет над конфигурацией.
 - `resolve_resume_ids(resumes, entries)` — чистое точное сопоставление названий HH; отсутствующие и
   неоднозначные названия не разрешаются.
+- `binding_for_key(ctx, key) -> ResumeBinding|None` — общий lookup биндинга по ключу (пустой ключ →
+  `None`); переиспользуется `effective_cv_path` и `resume_binding_for_key`.
+- `effective_cv_path(ctx, key) -> str` — путь к CV профиля, который реально выберет `App.profile_for`.
+  **Зеркалит `profile_for`:** при активных `profiles` неизвестный/None-ключ → первый биндинг (дефолт-
+  профиль), в single-profile/local-режиме (`profiles` пуст) → `''` (биндингов нет). Гарантирует, что
+  приложенный CV соответствует профилю черновика (TG-аутрич).
 
 ### Profile-driven HH-поиск (шаг 8, чистое)
 - `effective_roles(binding, hh_cfg) -> list[int]` — роли биндинга с **наследованием**: его

@@ -16,7 +16,9 @@
   `resumes: list[ResumeBinding]`.
 - `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project; валидируется — без `:`/пробелов,
   ≤32, т.к. уходит в callback_data меню) · `title` (кнопки бота) · `profile` (YAML-файл) · `hh_title`
-  (точное имя в поповере HH для Playwright) · `hh_id` · `professional_role` (роли HH этого профиля,
+  (точное имя в поповере HH для Playwright) · `hh_id` · `cv_path` (путь к CV относительно корня
+  проекта; прикладывается к TG-аутричу этого профиля; пусто → без вложения; хранится вне git в
+  `data/cv/<key>/<оригинальное_имя>`) · `professional_role` (роли HH этого профиля,
   объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
   `relevant_examples`/`reject_examples`/`salary_expectation`/`work_format`/`location`/`style`…), драйвит

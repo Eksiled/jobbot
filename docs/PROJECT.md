@@ -139,6 +139,9 @@ Telegram и ждёт подтверждения кнопкой.
   `__init__.py` (callback `tgout:`/`tgmail:`, таска отправки с confirm, анти-бан, `/outreach_on`).
   Кнопка «Откликнуться» на TG-карточке; ЛС рекрутёру по подтверждению владельца. HH/LinkedIn/site →
   URL «Открыть»; email → черновик. Полная передача HH-ссылки в HH-флоу и автопилот — в бэклоге.
+  **CV-аттач (07.11):** в ЛС подпись-контакт не клеится (`outreach(with_signature=False)`), и к письму
+  прикладывается CV профиля-победителя (`ResumeBinding.cv_path` → `_deliver` `send_file`; CV вне git в
+  `data/cv/<key>/<оригинал>`). Детали — `docs/modules/part_tg_outreach.md`.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)

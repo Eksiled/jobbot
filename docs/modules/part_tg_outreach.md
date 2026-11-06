@@ -16,20 +16,28 @@
   Не интересно→`'declined'`. Статусную запись триажа держит `_send_lock` + ре-чек `expected_status`
   (не затирает решение, принятое во время in-flight отправки); уведомления — вне лока.
   **Предупреждение, если контакту уже писали** (`tg_outreach_contacted:<key>` в meta).
+  Черновик генерится `outreach(..., with_signature=False)` (в ЛС подпись не нужна); CV профиля-победителя
+  (`effective_cv_path(ctx, chosen)`) прокидывается в `_deliver(cv_path=...)`.
 - `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (обрезка `text` до 300) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
 - `_prepare(ctx, vacancy, *, silent)` — гейты до отправки: метод = telegram и не forward; статус не
   sent/needs_manual; есть юзернейм (`target_username`); доступность (`_available`); резолв
   (`_resolve`, троттлинг 2с + лок); маршрут (`entity_route` = send только для живого юзера, не бот/канал/группа).
-- `_deliver(ctx, …, auto, expected_status=None)` — под `_send_lock`. **Статус пишется в БД ДО уведомления**
+- `_deliver(ctx, …, auto, expected_status=None, cv_path="")` — под `_send_lock`. **Статус пишется в БД ДО уведомления**
   (сбой нотификации не вызовет повторную отправку). Ручной путь: гейт `current != expected_status` (TOCTOU —
   не слать, если статус сменился во время диалога). Обработка ошибок отправки: `PeerFloodError` → спам-флаг
   `tg_outreach_disabled` + отключить аутрич (ждёт `/outreach_on`); `UserPrivacyRestricted`/`UserIsBlocked`
   → needs_manual; FloodWait → бэкофф + статус pending (ретраибельно), **но при `expected_status=='deferred'`
   остаётся `deferred`** (переоткрытая отложенная не становится autopilot-eligible); иначе needs_manual.
+  **CV-аттач:** `cv_path` (из биндинга-победителя через `effective_cv_path`) → `send_file(ent, path, caption=text)`;
+  пусто → как раньше `send_message`. **Нет файла** по пути → WARN+алерт+`needs_manual` БЕЗ отправки (класс B —
+  не слать молча без обещанного CV). Длина caption меряется в UTF-16 (`_tg_len`, лимит Telegram 1024): при
+  >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
+  при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
 - `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`, `silent`-подготовка, НЕ писать
   повторно тому же контакту; пустой черновик → до 3 попыток → needs_manual. Только при
-  `cfg.general.autopilot.tg_outreach`.
+  `cfg.general.autopilot.tg_outreach`. Ключ-победитель (`best_key_from_scores(_scores_of(...))`) считается ОДИН раз →
+  из него и профиль черновика (`ctx.app.profile_for(best_key)`), и CV (`effective_cv_path(ctx, best_key)`).
 - `mail_task` — черновик письма для email-вакансий (отправку делает человек).
 
 ### `routing.py` — чистые маршрутные решения
@@ -53,8 +61,8 @@
 - Шаг 7 роадмапа: masked-mention `tg://user?id=<число>` (без юзернейма) — ЛС без резолва невозможна (B71).
 
 ## Связи
-- **Зовёт:** Telethon (`send_message`/`get_entity`), `core/text_gen.outreach`+`cover_style_warning`,
-  `core/scoring` (`profile_choices_for_vacancy`/`profile_for_vacancy`), `core/notify` (confirm/choose/**triage**),
+- **Зовёт:** Telethon (`send_message`/**`send_file`**/`get_entity`), `core/text_gen.outreach`+`cover_style_warning`,
+  `core/scoring` (`profile_choices_for_vacancy`/`profile_for_vacancy`/**`effective_cv_path`**/`best_key_from_scores`/`_scores_of`), `core/notify` (confirm/choose/**triage**),
   `core/db` (статусы/meta/лимиты/`tg_deferred`), `core/flood`.
 - **Кто зовёт:** `main.PARTS`; карточки вакансий `part_tg_monitor` (кнопка `tgout:`); автопилот-джоб;
   **`part_hh.show_deferred`** (ленивый импорт `outreach_task`/`tg_deferred_card`/`TG_TRIAGE_OPTIONS` для единого

@@ -18,6 +18,7 @@ from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
+from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
 from core.scoring import (
     best_key_from_scores,
     build_hh_search,
@@ -413,42 +414,75 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     matched_cards.append((prio, hot, v, info, published_at))
                     batch_keys.add(key)   # регион-дубли дальше по батчу отсекутся до скоринга
                     continue
-                # Шаг 1: показываем карточку БЕЗ сопроводительного и ждём согласия.
-                # Сопроводительное генерим только если владелец решил откликаться (п.2).
                 card = _format_card(v, info, published_at)
-                decision = await nf.confirm(
-                    card, header="Откликнуться на эту вакансию?", allow_edit=False,
-                    send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
-                ctx.db.mark_hh_canonical_delivered(key)
-                if decision.action != "send":
-                    ctx.db.update_hh(v["id"], status="skipped",
-                                     skip_reason=f"владелец пропустил (match {score}%)")
-                    continue
-                if ctx.hh_stop_requested:
-                    await nf.send("⏸ HH: прогон остановлен по /stop.")
+                state = "DECIDE"
+                stopped = False
+                ready_to_submit = False
+                delivered_marked = False
+                cover_cache = {}
+                while True:
+                    if state == "DECIDE":
+                        decision = await nf.confirm(
+                            card, header="Откликнуться на эту вакансию?", allow_edit=False,
+                            send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
+                        if not delivered_marked:
+                            ctx.db.mark_hh_canonical_delivered(key)
+                            delivered_marked = True
+                        if decision.action != "send":
+                            ctx.db.update_hh(v["id"], status="skipped",
+                                             skip_reason=f"владелец пропустил (match {score}%)")
+                            break
+                        if ctx.hh_stop_requested:
+                            await nf.send("⏸ HH: прогон остановлен по /stop.")
+                            stopped = True
+                            break
+                        state = "CHOOSE"
+                    elif state == "CHOOSE":
+                        scored = ctx.db.hh_get(v["id"])
+                        options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
+                        if len(options) >= 2:
+                            chosen = await nf.choose(
+                                header="Каким резюме откликаемся?", options=options,
+                                default_key=default_key, allow_cancel=True, allow_back=True)
+                            if chosen == CHOOSE_BACK:
+                                state = "DECIDE"
+                                continue
+                            if chosen == CHOOSE_CANCEL:
+                                ctx.db.update_hh(v["id"], status="skipped",
+                                                 skip_reason="владелец отменил на выборе резюме")
+                                break
+                        else:
+                            chosen = default_key
+                        state = "COVER"
+                    elif state == "COVER":
+                        if not text:
+                            text = await parser.fetch_vacancy_text(page, v["url"])
+                        if chosen not in cover_cache:
+                            await nf.send("✍️ Пишу сопроводительное…")
+                            profile = ctx.app.profile_for(chosen)
+                            cover_cache[chosen] = await asyncio.to_thread(
+                                ctx.textgen.cover_letter, text, profile)
+                        cover = cover_cache[chosen]
+                        if not ctx.db.hh_save_cover_draft(v["id"], cover):
+                            await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
+                            break
+                        warns = _guard_cover(ctx, cover, info.get("salary", ""))
+                        decision = await nf.confirm(
+                            cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
+                            allow_edit=True, allow_back=True,
+                            send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
+                        if decision.action == "back":
+                            state = "CHOOSE" if len(options) >= 2 else "DECIDE"
+                            continue
+                        if decision.action != "send":
+                            ctx.db.update_hh(v["id"], status="skipped",
+                                             skip_reason="отклонил сопроводительное")
+                        else:
+                            ready_to_submit = True
+                        break
+                if stopped:
                     break
-
-                # Шаг 2: теперь (и только теперь) пишем сопроводительное и показываем его.
-                if not text:
-                    text = await parser.fetch_vacancy_text(page, v["url"])
-                scored = ctx.db.hh_get(v["id"])
-                options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
-                chosen = await nf.choose(header="Каким резюме откликаемся?", options=options,
-                                         default_key=default_key)
-                await nf.send("✍️ Пишу сопроводительное…")
-                profile = ctx.app.profile_for(chosen)
-                cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
-                if not ctx.db.hh_save_cover_draft(v["id"], cover):
-                    await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
-                    continue
-
-                warns = _guard_cover(ctx, cover, info.get("salary", ""))
-                decision = await nf.confirm(
-                    cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
-                    send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
-                if decision.action != "send":
-                    ctx.db.update_hh(v["id"], status="skipped",
-                                     skip_reason="отклонил сопроводительное")
+                if not ready_to_submit:
                     continue
 
                 rh, rt = resume_binding_for_key(ctx, chosen)

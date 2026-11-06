@@ -303,3 +303,104 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
         assert not db.hh_delivered("2")
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('cancel_after_back', [False, True])
+def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_after_back):
+    from core.notify import CHOOSE_CANCEL, Decision
+
+    db = DB(tmp_path / 'db.sqlite')
+    cfg = Config()
+    db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
+    db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
+    nf = SimpleNamespace(send=AsyncMock(),
+                         confirm=AsyncMock(side_effect=[Decision('send', ''), Decision('back', 'first'),
+                                                        Decision('send', 'second')]),
+                         choose=AsyncMock(side_effect=['a', CHOOSE_CANCEL if cancel_after_back else 'b']))
+    cover = Mock(side_effect=['first', 'second'])
+    app = SimpleNamespace(cfg=cfg, profile={}, profile_for=lambda key: key)
+    ctx = SimpleNamespace(db=db, app=app, notifier=nf,
+                          textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
+                          hh_running=False, hh_stop_requested=False, log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    apply = AsyncMock(return_value={'status': 'dry_run', 'detail': 'ok'})
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[]))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
+                        Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('hash', 'title')))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    monkeypatch.setattr(runner, '_human_delay', AsyncMock())
+    monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx))
+        assert nf.choose.await_count == 2
+        assert cover.call_args_list[0].args == ('description', 'a')
+        if cancel_after_back:
+            assert cover.call_count == 1
+            apply.assert_not_awaited()
+            assert db.hh_get('1')['status'] == 'skipped'
+            assert db.hh_get('1')['skip_reason'] == 'владелец отменил на выборе резюме'
+        else:
+            assert cover.call_args_list[1].args == ('description', 'b')
+            assert apply.await_args.args[2] == 'second'
+    finally:
+        db.close()
+
+
+def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
+    from core.notify import Decision
+
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
+    db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
+    mark = Mock(wraps=db.mark_hh_canonical_delivered)
+    save = Mock(wraps=db.hh_save_cover_draft)
+    monkeypatch.setattr(db, 'mark_hh_canonical_delivered', mark)
+    monkeypatch.setattr(db, 'hh_save_cover_draft', save)
+    nf = SimpleNamespace(
+        send=AsyncMock(), choose=AsyncMock(),
+        confirm=AsyncMock(side_effect=[Decision('send', ''), Decision('back', 'cover'),
+                                       Decision('send', ''), Decision('send', 'cover')]))
+    cover = Mock(return_value='cover')
+    app = SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key)
+    ctx = SimpleNamespace(db=db, app=app, notifier=nf,
+                          textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
+                          hh_running=False, hh_stop_requested=False, log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    apply = AsyncMock(return_value={'status': 'dry_run', 'detail': 'ok'})
+    binding = Mock(return_value=('hash-a', 'title-a'))
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[]))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
+    monkeypatch.setattr(runner, 'resume_binding_for_key', binding)
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    monkeypatch.setattr(runner, '_human_delay', AsyncMock())
+    monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx))
+        nf.choose.assert_not_awaited()
+        assert sum(call.kwargs.get('header') == 'Откликнуться на эту вакансию?'
+                   for call in nf.confirm.await_args_list) == 2
+        cover.assert_called_once_with('description', 'a')
+        assert sum(call.args == ('✍️ Пишу сопроводительное…',)
+                   for call in nf.send.await_args_list) == 1
+        assert save.call_count == 2
+        assert all(call.args == ('1', 'cover') for call in save.call_args_list)
+        mark.assert_called_once_with(runner.hh_canonical_key('Example', 'Recruiter'))
+        binding.assert_called_once_with(ctx, 'a')
+        apply.assert_awaited_once()
+        assert apply.await_args.args[2] == 'cover'
+        assert apply.await_args.kwargs['resume_hash'] == 'hash-a'
+    finally:
+        db.close()

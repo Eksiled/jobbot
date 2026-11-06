@@ -24,6 +24,8 @@ from aiogram.types import (
 )
 
 _TG_LIMIT = 4096
+CHOOSE_CANCEL = "\x00choose_cancel"
+CHOOSE_BACK = "\x00choose_back"
 
 # Атрибуты Update, несущие отправителя (для фолбэка, если event_from_user не проставлен).
 _USER_EVENT_ATTRS = (
@@ -61,7 +63,7 @@ class _OwnerOnlyMiddleware(BaseMiddleware):
 
 @dataclass
 class Decision:
-    action: str   # "send" | "skip"
+    action: str   # "send" | "skip" | "back"
     text: str     # текст к отправке (возможно отредактированный владельцем)
 
 
@@ -97,10 +99,10 @@ class Notifier:
 
     async def confirm(self, draft: str, *, header: str = "Черновик",
                       allow_edit: bool = True, send_label: str = "✅ Отправить",
-                      skip_label: str = "⏭ Пропустить") -> Decision:
+                      skip_label: str = "⏭ Пропустить", allow_back: bool = False) -> Decision:
         """Показать черновик и дождаться решения владельца.
 
-        Возвращает Decision(action="send"|"skip", text=...).
+        Возвращает Decision(action="send"|"skip"|"back", text=...).
         Блокирует до нажатия кнопки — используй в последовательном потоке части.
         send_label/skip_label — подписи кнопок (для не-черновиков, напр. каналов).
         """
@@ -117,6 +119,8 @@ class Notifier:
             buttons.append(
                 InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"jb:edit:{token}")
             )
+        if allow_back:
+            buttons.append(InlineKeyboardButton(text="⬅ Назад", callback_data=f"jb:back:{token}"))
         kb = InlineKeyboardMarkup(inline_keyboard=[buttons])
 
         body = f"{header}\n\n{draft}"
@@ -129,18 +133,24 @@ class Notifier:
         return await fut
 
     async def choose(self, *, header: str, options: list[tuple[str, str]],
-                     default_key: str) -> str:
+                     default_key: str, allow_cancel: bool = False,
+                     allow_back: bool = False) -> str:
         """Wait for an owner selection from a scheduler or separate task."""
         if len(options) <= 1:
             return default_key
         token = secrets.token_urlsafe(8)
         fut = asyncio.get_running_loop().create_future()
         self._choices[token] = (fut, options)
-        kb = InlineKeyboardMarkup(inline_keyboard=[
+        rows = [
             [InlineKeyboardButton(text=f"⭐ {label}" if key == default_key else label,
                                   callback_data=f"jbc:{token}:{idx}")]
             for idx, (key, label) in enumerate(options)
-        ])
+        ]
+        if allow_back:
+            rows.append([InlineKeyboardButton(text="⬅ Назад", callback_data=f"jbc:{token}:back")])
+        if allow_cancel:
+            rows.append([InlineKeyboardButton(text="❌ Отмена", callback_data=f"jbc:{token}:cancel")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
         try:
             await self.bot.send_message(self.owner_id, header, reply_markup=kb)
             return await fut
@@ -169,7 +179,6 @@ class Notifier:
     async def _on_choice(self, cb: CallbackQuery) -> None:
         try:
             _, token, raw_idx = cb.data.split(":")
-            idx = int(raw_idx)
         except (ValueError, TypeError):
             await cb.answer()
             return
@@ -178,11 +187,20 @@ class Notifier:
             await cb.answer("Уже обработано", show_alert=False)
             return
         fut, options = entry
-        if idx < 0 or idx >= len(options):
-            await cb.answer()
-            return
+        if raw_idx in ("cancel", "back"):
+            result = CHOOSE_CANCEL if raw_idx == "cancel" else CHOOSE_BACK
+        else:
+            try:
+                idx = int(raw_idx)
+            except ValueError:
+                await cb.answer()
+                return
+            if idx < 0 or idx >= len(options):
+                await cb.answer()
+                return
+            result = options[idx][0]
         self._choices.pop(token, None)
-        fut.set_result(options[idx][0])
+        fut.set_result(result)
         await cb.answer()
         await _mark(cb)
 
@@ -207,6 +225,11 @@ class Notifier:
             self._pending.pop(token, None)
             fut.set_result(Decision("skip", draft))
             await cb.answer("Пропущено")
+            await _mark(cb)
+        elif action == "back":
+            self._pending.pop(token, None)
+            fut.set_result(Decision("back", draft))
+            await cb.answer()
             await _mark(cb)
         elif action == "edit":
             self._edit_wait[self.owner_id] = token

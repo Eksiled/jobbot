@@ -47,6 +47,12 @@
   потеряет остальные профили). Не создаёт `profile.local.yaml` (иначе включит single-mode); профили —
   `profile.<key>.yaml` + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
   Активация добавленного профиля — по рестарту (`app.profiles` грузится на старте; in-memory hot-reload отложен).
+- **Новый профиль наследует `contacts` из базового `config/profile.yaml`** (`build_profile_yaml(data, base_contacts)`),
+  когда CV-экстракция их не дала: один пользователь → один telegram/email на все CV. Чтение базы в
+  `_profile_callback` защищено (`OSError/UnicodeDecodeError/yaml.YAMLError` + не-dict → `base_contacts=None`,
+  WARN, онборд НЕ падает — класс B). Без этого письма нового профиля подписывались выдуманным контактом
+  (регресс B67, см. `core/text_gen._finalize_contacts`). Кривой необязательный `contacts` от LLM в
+  `extract_from_cv` — игнорируется (не рушит экстракцию).
   Удаление мутирует `cfg.resumes` сразу (скоринг `scoring.py:100` итерирует по нему → удалённый не выбирается).
 - **`profile.local.yaml` авторитетен** (см. [config](config.md)): перекрывает `resumes` → гард перед перезаписью обязателен.
 - После apply нужен **рестарт бота** (`load_app` читает профиль на старте) — UI это прямо говорит;

@@ -57,6 +57,8 @@ jobs:
       # Конфиг — pyproject.toml [tool.ruff]. Падаем при нарушениях (как тесты).
       - name: Ruff lint
         run: ruff check .
+      - name: Check mandate sync
+        run: python scripts/check_mandates_sync.py
 
   dependency-audit:
     runs-on: ubuntu-latest

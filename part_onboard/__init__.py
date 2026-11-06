@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import tempfile
 from pathlib import Path
 
@@ -11,14 +12,245 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from core.config import CONFIG_DIR
-from core.onboard import onboard
+from core.config import CONFIG_DIR, ResumeBinding, set_override
+from core.cv_read import read_cv
+from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
+from core.scoring import effective_roles
 
 _awaiting: set[int] = set()
 _pending: dict[int, dict] = {}
 _generation: dict[int, int] = {}
 _MAX_SIZE = 5 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
+_profile_flow: dict[int, dict] = {}
+_bg_tasks: set = set()
+
+
+def _profile_allowed(root, resumes):
+    return bool(resumes) and not (Path(root) / "config/profile.local.yaml").exists()
+
+
+def _binding(key, data, groups, hh_title):
+    # The model validates callback limits; the filename additionally requires a safe component.
+    binding = ResumeBinding(key=key, title=data.get("headline") or key,
+                            profile=f"config/profile.{key}.yaml", hh_title=hh_title,
+                            hh_id="", professional_role=_role_ids(groups))
+    if key.casefold() == "local" or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError("Ключ может содержать только латинские буквы, цифры, _ и -")
+    return binding
+
+
+def _role_ids(groups):
+    ids = []
+    for group in groups:
+        candidates = group.get("candidates") or []
+        if candidates:
+            try:
+                ids.append(int(candidates[0]["id"]))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                _LOG.warning("Invalid HH role candidate", exc_info=True)
+    return list(dict.fromkeys(ids))
+
+
+def _save_resumes(cfg, resumes):
+    set_override(["resumes"], [b.model_dump() for b in resumes])
+    cfg.resumes = resumes
+
+
+def _delete_binding(cfg, key):
+    if len(cfg.resumes) <= 1 or not any(b.key == key for b in cfg.resumes):
+        return False
+    _save_resumes(cfg, [b for b in cfg.resumes if b.key != key])
+    return True
+
+
+def _kb(rows):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=text, callback_data=callback) for text, callback in row]
+        for row in rows])
+
+
+async def profile_menu(ctx, cb, action):
+    cfg = ctx.app.cfg
+    if action == "prof":
+        lines = ["👥 Профили"]
+        for b in cfg.resumes:
+            hh = b.hh_title or "⚠️ HH-резюме не привязано"
+            lines.append(f"{b.key} · {b.title} · {hh} · ролей: {len(effective_roles(b, cfg.hh))}")
+        await cb.message.edit_text("\n".join(lines), reply_markup=_kb([
+            [("➕ Добавить из CV", "set:profadd"), ("🗑 Удалить", "set:profdel")],
+            [("⬅ Назад", "set:menu")]]))
+    elif action == "profdel":
+        rows = [[(b.title, f"set:profdel:{b.key}")] for b in cfg.resumes]
+        await cb.message.edit_text("Выбери профиль для удаления:", reply_markup=_kb(
+            rows + [[("⬅ Назад", "set:prof")]]))
+    elif action.startswith("profdel:"):
+        key = action.split(":", 1)[1]
+        if len(cfg.resumes) <= 1 or not any(b.key == key for b in cfg.resumes):
+            await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
+            return
+        await cb.message.edit_text(f"Удалить профиль {key}? Файл останется на диске.", reply_markup=_kb([
+            [("🗑 Удалить", f"set:profdelok:{key}"), ("✖ Отмена", "set:prof")]]))
+    else:
+        key = action.split(":", 1)[1]
+        if not _profile_allowed(ctx.app.root, cfg.resumes):
+            await cb.answer("Режим одного оператора: изменение профилей недоступно.", show_alert=True)
+            return
+        try:
+            deleted = _delete_binding(cfg, key)
+        except Exception:
+            _LOG.warning("Не удалось удалить профиль", exc_info=True)
+            await cb.answer("Не удалось сохранить изменения; проверь лог.", show_alert=True)
+            return
+        if not deleted:
+            await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
+            return
+        await cb.message.edit_text("✅ Профиль удалён. Перезапусти бота; файл профиля сохранён.")
+    await cb.answer()
+
+
+async def start_profile(ctx, cb):
+    owner = ctx.notifier.owner_id
+    if not _profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
+        await cb.answer("Режим одного оператора (profile.local.yaml) или нет профилей: добавление недоступно.",
+                        show_alert=True)
+        return
+    _profile_flow[owner] = {"step": "document"}
+    await cb.message.answer("Пришли файл CV (.docx/.pdf/.txt/.md) одним сообщением.\n/addprofile_cancel — отмена.")
+    await cb.answer()
+
+
+def _extract_profile(path, textgen):
+    data = extract_from_cv(read_cv(path), textgen)
+    return data, resolve_hh_roles(data["hh_role_names"])
+
+
+def _suggest_key(data):
+    value = data.get("headline") or next(iter(data.get("target_roles") or []), "profile")
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")[:32] or "profile"
+
+
+async def _profile_document(ctx, message):
+    owner = ctx.notifier.owner_id
+    flow = _profile_flow.get(owner)
+    if not flow or flow.get("step") != "document":
+        return
+    doc = message.document
+    suffix = Path(doc.file_name or "").suffix.lower()
+    if suffix not in {".docx", ".pdf", ".txt", ".md"} or doc.file_size is None or doc.file_size > _MAX_SIZE:
+        await message.answer("Нужен файл .docx/.pdf/.txt/.md размером до 5 МБ.")
+        return
+    flow["step"] = "processing"
+    await message.answer("⏳ Читаю CV…")
+
+    async def process():
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ("cv" + suffix)
+                await ctx.notifier.bot.download(doc, destination=path)
+                if path.stat().st_size > _MAX_SIZE:
+                    raise ValueError("файл превышает 5 МБ")
+                data, roles = await asyncio.to_thread(_extract_profile, path, ctx.textgen)
+        except Exception:
+            _LOG.warning("Не удалось обработать CV профиля", exc_info=True)
+            if _profile_flow.get(owner) is flow:
+                flow["step"] = "document"
+                await message.answer("Не удалось обработать CV; проверь лог и попробуй ещё раз.")
+            return
+        if _profile_flow.get(owner) is not flow:
+            return
+        flow.update(step="key", data=data, roles=roles)
+        await message.answer(f"Введи ключ профиля (латиница, цифры, _ или -). Например: {_suggest_key(data)}")
+    task = asyncio.create_task(process())
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+
+
+async def _profile_text(ctx, message):
+    flow = _profile_flow.get(ctx.notifier.owner_id)
+    if not flow:
+        return
+    if flow["step"] == "key":
+        key = (message.text or "").strip()
+        try:
+            binding = _binding(key, flow["data"], flow["roles"], "")
+            if any(b.key == key for b in ctx.app.cfg.resumes) or (ctx.app.root / binding.profile).exists():
+                raise ValueError("Ключ или файл уже существует")
+        except ValueError as exc:
+            await message.answer(f"Некорректный или занятый ключ: {exc}. Введи другой.")
+            return
+        flow.update(step="hh_title", key=key)
+        prompt = await message.answer("Введи точное название резюме HH, посимвольно как в окне отклика, "
+                                      "или нажми «Привязать позже» (будет использовано резюме по умолчанию).",
+                                      reply_markup=_kb([[("Привязать позже", "profile:later")]]))
+        flow["prompt_id"] = prompt.message_id
+    elif flow["step"] == "hh_title":
+        await _profile_review(ctx, message, message.text or "")
+
+
+async def _profile_review(ctx, message, hh_title):
+    flow = _profile_flow.get(ctx.notifier.owner_id)
+    if not flow or flow.get("step") != "hh_title":
+        return
+    flow.update(step="review", hh_title=hh_title)
+    b = _binding(flow["key"], flow["data"], flow["roles"], hh_title)
+    roles = [f"{g['candidates'][0].get('name', '—')} (ID: {g['candidates'][0].get('id', '—')})"
+             for g in flow["roles"] if g.get("candidates")]
+    if not b.professional_role:
+        roles = ["⚠️ Не найдены: будут использованы базовые роли HH; настрой роли после добавления"]
+    sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
+                                f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}",
+                                reply_markup=_kb([[("✅ Добавить", "profile:apply"),
+                                                   ("✖ Отмена", "profile:cancel")]]))
+    flow["review_id"] = sent.message_id
+
+
+async def _profile_callback(ctx, cb):
+    owner = ctx.notifier.owner_id
+    flow = _profile_flow.get(owner)
+    if cb.data == "profile:later" and (not flow or flow.get("step") != "hh_title" or
+                                       flow.get("prompt_id") != cb.message.message_id):
+        await cb.answer("Эта кнопка устарела.", show_alert=True)
+        return
+    if cb.data in {"profile:apply", "profile:cancel"} and (
+            not flow or flow.get("step") != "review" or flow.get("review_id") != cb.message.message_id):
+        await cb.answer("Это подтверждение устарело.", show_alert=True)
+        return
+    if cb.data == "profile:cancel":
+        _profile_flow.pop(owner, None)
+        await cb.message.edit_text("Добавление профиля отменено.")
+    elif cb.data == "profile:later":
+        await _profile_review(ctx, cb.message, "")
+    elif flow and flow.get("step") == "review":
+        cfg = ctx.app.cfg
+        if not _profile_allowed(ctx.app.root, cfg.resumes):
+            await cb.answer("Добавление профилей недоступно в этом режиме.", show_alert=True)
+            return
+        b = _binding(flow["key"], flow["data"], flow["roles"], flow["hh_title"])
+        path = ctx.app.root / b.profile
+        if any(item.key == b.key for item in cfg.resumes) or path.exists():
+            flow["step"] = "key"
+            await cb.message.answer("Ключ или файл уже существует. Введи другой ключ.")
+            await cb.answer()
+            return
+        try:
+            with path.open("x", encoding="utf-8") as fh:
+                yaml.safe_dump(build_profile_yaml(flow["data"]), fh, allow_unicode=True, sort_keys=False)
+            try:
+                _save_resumes(cfg, [*cfg.resumes, b])
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+        except Exception:
+            _LOG.warning("Не удалось сохранить профиль", exc_info=True)
+            await cb.answer("Не удалось сохранить профиль; проверь лог и файл профиля.", show_alert=True)
+            return
+        _profile_flow.pop(owner, None)
+        await cb.message.edit_text("✅ Профиль добавлен. Перезапусти бота для загрузки профиля.")
+    else:
+        await cb.answer("Нет активного подтверждения.", show_alert=True)
+        return
+    await cb.answer()
 
 
 def apply_onboard(result: dict, out_dir=CONFIG_DIR) -> list[Path]:
@@ -61,6 +293,28 @@ def _keyboard(force=False):
 async def setup(ctx) -> None:
     dp, owner, bot, textgen = ctx.notifier.dp, ctx.notifier.owner_id, ctx.notifier.bot, ctx.textgen
     app = ctx.app
+
+    async def profile_cancel(message):
+        _profile_flow.pop(owner, None)
+        await message.answer("Добавление профиля отменено.")
+
+    async def profile_document(message):
+        await _profile_document(ctx, message)
+
+    async def profile_text(message):
+        await _profile_text(ctx, message)
+
+    async def profile_callback(cb):
+        await _profile_callback(ctx, cb)
+
+    def profile_step(*steps):
+        return lambda message: _profile_flow.get(owner, {}).get("step") in steps
+
+    dp.message.register(profile_cancel, Command("addprofile_cancel"), F.from_user.id == owner)
+    dp.message.register(profile_document, F.document, F.from_user.id == owner, profile_step("document"))
+    dp.message.register(profile_text, F.text & ~F.text.startswith("/"), F.from_user.id == owner,
+                        profile_step("key", "hh_title"))
+    dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
 
     def reset():
         _generation[owner] = _generation.get(owner, 0) + 1

@@ -56,6 +56,7 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
         [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
+        [_btn("👥 Профили", "prof")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
         [_btn("✖️ Закрыть", "close")],
     ]
@@ -220,6 +221,15 @@ async def setup(ctx: AppContext) -> None:
         c = ctx.app.cfg
         toast = "ok"
         kb: InlineKeyboardMarkup | None = None
+
+        if data == "prof" or data == "profdel" or data.startswith(("profdel:", "profdelok:")):
+            from part_onboard import profile_menu
+            await profile_menu(ctx, cb, data)
+            return
+        if data == "profadd":
+            from part_onboard import start_profile
+            await start_profile(ctx, cb)
+            return
 
         if data == "noop":
             await cb.answer()

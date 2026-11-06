@@ -35,8 +35,12 @@ async def _check_handlers(tmp_path, monkeypatch):
     module._awaiting.clear()
     module._pending.clear()
     await module.setup(ctx)
-    start, cancel, document = messages.handlers
-    apply, _ = callbacks.handlers
+    by_name = {handler.__name__: handler for handler in messages.handlers}
+    callbacks_by_name = {handler.__name__: handler for handler in callbacks.handlers}
+    start = by_name['start']
+    cancel = by_name['cancel']
+    document = by_name['on_document']
+    apply = callbacks_by_name['on_apply']
     msg = SimpleNamespace(answer=AsyncMock(), document=SimpleNamespace(file_name="cv.txt", file_size=10))
     await document(msg)
     msg.answer.assert_not_called()

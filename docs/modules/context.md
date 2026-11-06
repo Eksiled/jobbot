@@ -12,7 +12,9 @@
   (снять/вернуть обработчик) · `tg_add_channel`/`tg_remove_channel` (подписка+горячее добавление /
   отписка+пруннинг) · `tg_backfill` · `do_stop`/`do_resume` · `monitoring_active`.
 - **HH-рантайм:** `hh_running` · `hh_stop_requested` — кооперативная остановка прогона из `/stop`
-  (part_hh проверяет между вакансиями).
+  (part_hh проверяет между вакансиями). **Резолв id резюме (авто-резолв):** `resume_ids` (ключ биндинга →
+  резолвнутый hh_id из живого списка HH) · `hh_resume_ids_resolved` · `hh_resume_ids_attempts` (кап попыток;
+  ставит `part_hh.ensure_resume_ids`, имеет приоритет над конфиг-`hh_id`).
 - **Анти-бан:** `tg_flood_until` (monotonic-дедлайн паузы авто-подписок по FloodWait).
 - **Фоновые петли:** `background_tasks`/`background_status` — именованные, трекаются и
   перезапускаются после необработанного сбоя (см. `core/background`, `core/health`).

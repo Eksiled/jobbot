@@ -60,7 +60,8 @@
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +
   `remote`. `collect_vacancies`/`fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
-  `blocked_content`/`is_login_redirect`; `HHBlocked`/`HHLoggedOut`.
+  `blocked_content`/`is_login_redirect`; `HHBlocked`/`HHLoggedOut`. **`collect_resume_ids(page, base_url)`** —
+  читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
 
 ### `ranking.py` — свежесть и приоритет (чистый)
 - `freshness(published, now, max_age)` · `priority(match_score, fresh, cfg)` · `split_and_sort` (мэтчи

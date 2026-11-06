@@ -21,6 +21,15 @@
 вызывает `profile_menu`/`start_profile`). Регистрируется в `setup(ctx)` отдельным блоком хендлеров.
 - `profile_menu(ctx, cb, action)` — экран списка (`prof`), пикер удаления (`profdel`), подтверждение
   (`profdel:<key>`), само удаление (`profdelok:<key>`): убирает биндинг и пишет ПОЛНЫЙ список `resumes`.
+- **Edit в CRUD (`profedit*`):** «✏️ Редактировать» → пикер профиля (`profedit`) → меню поля
+  (`profedit:<key>`: Название / Headline / Роли). Название (`profedit_title:<key>`) — `model_copy(update={"title"})`
+  + `_save_resumes` (ПОЛНЫЙ список). Headline (`profedit_headline:<key>`) — ввод текста → **атомарная**
+  перезапись `profile.<key>.yaml` (`tempfile.NamedTemporaryFile` в той же папке → `yaml.safe_dump` →
+  `os.replace`, `finally: unlink(missing_ok)`). Роли → существующий `set:rolesp:<key>` (пер-профильный
+  редактор в [settings_menu](settings_menu.md)). FSM ввода (`profedit_title`/`profedit_headline`) — через
+  `_profile_text`; `_profile_flow` сбрасывается на входе в список (`action=="prof"`) — чистая отмена
+  навигации. Гард `_profile_allowed` (не single-mode) обязателен и на правке. Название меняется в памяти
+  (`cfg.resumes`), headline в `app.profiles` — по рестарту (UI говорит «перезапусти бота»).
 - `start_profile(ctx, cb)` — гард single-mode → ставит FSM `_profile_flow[owner] = {step:"document"}` → просит CV.
 - FSM приёма (`_profile_document` → `_profile_text` → `_profile_review` → `_profile_callback`): CV (валидация
   суффикс/размер, обработка в фоновой задаче, ссылка держится в `_bg_tasks`) → ключ (валидация `_binding`:

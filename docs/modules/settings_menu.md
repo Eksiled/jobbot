@@ -18,9 +18,12 @@
   Добавление роли из редактора (`addbp:`→`pickroleb:<key>:<rid>`) пишет в БИНДИНГ, не в глобальные роли
   (стейл-таргет `_role_add_target` сбрасывается при входе в пикер/редактор и после `pickroleb`). Пустой
   `c.resumes` → прежнее глобальное меню ролей.
-- **«👥 Профили» (шаг 9)** — добавление/удаление ДОП. профиля из CV. Роутинг: callback-экшены `prof`,
-  `profadd`, `profdel`, `profdel:<key>`, `profdelok:<key>` в `on_cb` делегируются в `part_onboard`
-  (`profile_menu`/`start_profile`) — сама логика и FSM приёма CV живут там (см. [part_onboard](part_onboard.md)).
+- **«👥 Профили» (шаг 9 + Edit)** — добавление/удаление/**редактирование** профиля. Роутинг: callback-экшены
+  `prof`, `profadd`, `profdel`, `profdel:<key>`, `profdelok:<key>`, **`profedit`, `profedit:<key>`,
+  `profedit_title:<key>`, `profedit_headline:<key>`** в `on_cb` делегируются в `part_onboard`
+  (`profile_menu`/`start_profile`) — сама логика и FSM живут там (см. [part_onboard](part_onboard.md)).
+- **HH-субпанель — кнопка «📌 Отложенные» (`do_deferred`)** → `part_hh.runner.show_deferred` (таск в
+  `_bg_tasks`). Дублирует команду `/deferred`.
   Settings_menu держит только пункт меню + диспетчеризацию.
 - `/panel` (и `/menu`) — единая панель: все действия кнопками (нативное меню Telegram ведёт сюда).
 - `/addrole <слово>` — добавить `professional_role` HH (поиск по справочнику `core/catalogs`).

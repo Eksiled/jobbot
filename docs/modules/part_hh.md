@@ -11,15 +11,29 @@
   (screen_only: карточка с кнопкой; иначе — машина состояний отклика, ниже). Дневной лимит бота
   (`hh_sent_since`), ручные отклики отдельно (в квоту не идут). **Кооперативный стоп:** `hh_running`/
   `hh_stop_requested` проверяются в цикле. `_guarded_page` = лок одного доступа к профилю HH + браузер.
-- **Машина состояний отклика (Назад/Отмена на каждом шаге):** цикл `DECIDE → CHOOSE → COVER`.
-  DECIDE (`confirm` «Откликнуться?») — Да→CHOOSE, Пропустить→skip. CHOOSE (`choose` резюме, при ≥2
-  вариантах с `allow_cancel/allow_back`) — ⬅ Назад→DECIDE, ❌ Отмена→skip; при 1 резюме UI пропускается.
-  COVER (`confirm` сопроводительного с `allow_back`) — Отправить→submit, ⬅ Назад→CHOOSE (при 1 резюме→DECIDE),
-  Отмена→skip, ✏️ Редактировать. **Письмо кэшируется по ключу резюме** (`cover_cache` на вакансию) — повтор
-  того же резюме не зовёт LLM заново. `mark_hh_canonical_delivered` — один раз (флаг `delivered_marked`).
-  Инвариант: состояния повторно входятся только явным Назад, Send/Skip/Cancel всегда выходят (без вечного цикла).
-- `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки). ⚠️ фоновые
-  карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.
+- **`run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage_card, salary, score,
+  canonical_key, include_decide, text)` — ЕДИНЫЙ диалог отклика (Назад/Отмена + триаж), общий для
+  `run_hh_cycle` И `apply_single`.** Машина состояний `DECIDE → CHOOSE → COVER`:
+  DECIDE (`confirm` «Откликнуться?», только при `include_decide`) — Да→CHOOSE, Пропустить→skip;
+  `mark_hh_canonical_delivered` один раз, если `canonical_key` задан. CHOOSE (`choose` резюме, при ≥2
+  вариантах; `allow_back=include_decide`) — ⬅ Назад→DECIDE, ❌ Отмена→триаж; при 1 резюме UI пропускается.
+  COVER (`confirm` письма с `allow_back`) — Отправить→`submit`, ⬅ Назад→CHOOSE (при 1 резюме→DECIDE, а
+  без DECIDE→триаж), Отмена→триаж. Письмо кэшируется по ключу резюме (`cover_cache`). Возвращает
+  `ApplyDialogOutcome(action='submit'|'handled'|'stopped', chosen_key, cover_text)`.
+- **Триаж по отмене:** при отмене (не skip) шлётся `nf.triage` с карточкой Откликнуться/Отложить/Не
+  интересно. Откликнуться→повтор с CHOOSE; Отложить→`status='deferred'` (`hh_update_pre_send`);
+  Не интересно→`hh_decline_if_pre_send` (гард допускает `deferred`→`declined`, не затирает `sent`/`submitting`).
+  Карточка триажа строится лениво (при отмене) из свежей строки БД, фолбэк `title`/`url` (не пустая).
+  /stop в момент отмены → терминальный `skipped` + `stopped`. `include_decide=False` (фон) — нет DECIDE и
+  нет Назад на выборе резюме; `CHOOSE_BACK` не утекает в COVER.
+- **`show_deferred(ctx)` — просмотр отложенных (`/deferred`/кнопка 📌):** реентранс-гард `hh_deferred_active`
+  (атомарный, второй запуск отбивается); фоновые таски держатся в `_bg_tasks` вызывающих модулей (GC).
+  По каждой `deferred`-строке — та же триаж-карточка; Откликнуться→`apply_single`. `_deferred_card`
+  толерантна к неполной строке. Отдельный флаг `hh_deferred_active` сохраняет сигнал /stop при
+  параллельном `run_hh_cycle`.
+- `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки), через
+  `run_apply_dialog(include_decide=False)` — **паритет с ручным `/hh`**: отмена → триаж, не «пропущено».
+  ⚠️ фоновые карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.
 - `_guard_cover` — прогон письма через `letter_guard`; `_cover_header` добавляет пометку «проверь стиль»
   (из `cover_style_warning`), НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
 - **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по

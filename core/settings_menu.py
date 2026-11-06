@@ -198,6 +198,7 @@ def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if on else 'выкл'}", "p_screen")],
         [_btn(f"🧷 Няня-статусы (фон): {'вкл ✅' if nanny else 'выкл'}", "p_nanny")],
         [_btn("🧷 Проверить отклики сейчас", "do_nanny")],
+        [_btn("📌 Отложенные", "do_deferred")],
         [_btn("⬅ В панель", "panel")],
     ])
 
@@ -316,6 +317,12 @@ async def setup(ctx: AppContext) -> None:
             except Exception:
                 pass
             await cb.answer("Няня " + ("вкл" if c.hh.nanny_enabled else "выкл"))
+            return
+        if data == "do_deferred":
+            import asyncio
+            from part_hh.runner import show_deferred
+            asyncio.create_task(show_deferred(ctx))
+            await cb.answer()
             return
         if data == "do_nanny":
             import asyncio

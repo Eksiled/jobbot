@@ -36,6 +36,8 @@ from part_hh.browser import hh_page
 from part_tg_monitor.filtering import keyword_match
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
+TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
+                  ("decline", "❌ Не интересно")]
 
 
 def resolve_hh_area(location: str) -> list[int]:
@@ -108,6 +110,61 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
         lines.append(f"📅 опубликовано {pub}")
     lines.append(v["url"])
     return "\n".join(lines)
+
+
+def _deferred_card(row) -> str:
+    lines = [f"📌 {row['title']}"]
+    if row['company']:
+        lines.append(f"🏢 {row['company']}")
+    try:
+        scores = json.loads(row['match_scores'])
+        values = [value.get('score') if isinstance(value, dict) else value
+                  for value in scores.values()]
+        values = [value for value in values
+                  if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        if values:
+            lines.append(f"🎯 Мэтч: {max(values)}%")
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        pass
+    lines.append(row['url'])
+    return "\n".join(lines)
+
+
+async def show_deferred(ctx: AppContext) -> None:
+    nf = ctx.notifier
+    rows = ctx.db.hh_deferred()
+    if not rows:
+        await nf.send("📭 Отложенных вакансий нет.")
+        return
+    ctx.hh_deferred_active = True
+    if not ctx.hh_running:
+        ctx.hh_stop_requested = False
+    try:
+        for row in rows:
+            if ctx.hh_stop_requested:
+                break
+            cur = ctx.db.hh_get(row['vacancy_id'])
+            if cur is None or cur['status'] != 'deferred':
+                continue
+            choice = await nf.triage(_deferred_card(cur), TRIAGE_OPTIONS,
+                                     header="Отложенная вакансия:")
+            if choice == 'apply':
+                if ctx.hh_stop_requested:
+                    break
+                await apply_single(ctx, cur['vacancy_id'], dry_run=False)
+            elif choice == 'defer':
+                await nf.send("📌 Оставил в отложенных.")
+            elif choice == 'decline':
+                current = ctx.db.hh_get(cur['vacancy_id'])
+                if current is None or current['status'] != 'deferred':
+                    continue
+                ctx.db.update_hh(cur['vacancy_id'], status='declined',
+                                 skip_reason="не интересно (владелец)")
+                await nf.send("❌ Убрал из отложенных.")
+    finally:
+        ctx.hh_deferred_active = False
+        if not ctx.hh_running:
+            ctx.hh_stop_requested = False
 
 
 _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
@@ -248,7 +305,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                       f"(твоих ручных сегодня: {manual_today}).")
     # Кооперативная остановка: /stop выставит hh_stop_requested — проверяем в цикле.
     ctx.hh_running = True
-    ctx.hh_stop_requested = False
+    if not ctx.hh_deferred_active:
+        ctx.hh_stop_requested = False
     applied = scanned = shown = 0
     best = None                     # (score, v, info) — лучшая из НЕ прошедших порог
     now = datetime.now(UTC)   # один момент для расчёта свежести батча
@@ -415,71 +473,90 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     batch_keys.add(key)   # регион-дубли дальше по батчу отсекутся до скоринга
                     continue
                 card = _format_card(v, info, published_at)
-                state = "DECIDE"
                 stopped = False
-                ready_to_submit = False
                 delivered_marked = False
                 cover_cache = {}
+                retry_state = "DECIDE"
                 while True:
-                    if state == "DECIDE":
-                        decision = await nf.confirm(
-                            card, header="Откликнуться на эту вакансию?", allow_edit=False,
-                            send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
-                        if not delivered_marked:
-                            ctx.db.mark_hh_canonical_delivered(key)
-                            delivered_marked = True
-                        if decision.action != "send":
-                            ctx.db.update_hh(v["id"], status="skipped",
-                                             skip_reason=f"владелец пропустил (match {score}%)")
-                            break
-                        if ctx.hh_stop_requested:
-                            await nf.send("⏸ HH: прогон остановлен по /stop.")
-                            stopped = True
-                            break
-                        state = "CHOOSE"
-                    elif state == "CHOOSE":
-                        scored = ctx.db.hh_get(v["id"])
-                        options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
-                        if len(options) >= 2:
-                            chosen = await nf.choose(
-                                header="Каким резюме откликаемся?", options=options,
-                                default_key=default_key, allow_cancel=True, allow_back=True)
-                            if chosen == CHOOSE_BACK:
-                                state = "DECIDE"
-                                continue
-                            if chosen == CHOOSE_CANCEL:
+                    state = retry_state
+                    retry_state = "DECIDE"
+                    ready_to_submit = False
+                    triage_requested = False
+                    while True:
+                        if state == "DECIDE":
+                            decision = await nf.confirm(
+                                card, header="Откликнуться на эту вакансию?", allow_edit=False,
+                                send_label="✍️ Да, написать отклик", skip_label="⏭ Пропустить")
+                            if not delivered_marked:
+                                ctx.db.mark_hh_canonical_delivered(key)
+                                delivered_marked = True
+                            if decision.action != "send":
                                 ctx.db.update_hh(v["id"], status="skipped",
-                                                 skip_reason="владелец отменил на выборе резюме")
+                                                 skip_reason=f"владелец пропустил (match {score}%)")
                                 break
-                        else:
-                            chosen = default_key
-                        state = "COVER"
-                    elif state == "COVER":
-                        if not text:
-                            text = await parser.fetch_vacancy_text(page, v["url"])
-                        if chosen not in cover_cache:
-                            await nf.send("✍️ Пишу сопроводительное…")
-                            profile = ctx.app.profile_for(chosen)
-                            cover_cache[chosen] = await asyncio.to_thread(
-                                ctx.textgen.cover_letter, text, profile)
-                        cover = cover_cache[chosen]
-                        if not ctx.db.hh_save_cover_draft(v["id"], cover):
-                            await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
+                            if ctx.hh_stop_requested:
+                                await nf.send("⏸ HH: прогон остановлен по /stop.")
+                                stopped = True
+                                break
+                            state = "CHOOSE"
+                        elif state == "CHOOSE":
+                            scored = ctx.db.hh_get(v["id"])
+                            options, default_key = profile_choices_for_vacancy(ctx, scored, "[hh]")
+                            if len(options) >= 2:
+                                chosen = await nf.choose(
+                                    header="Каким резюме откликаемся?", options=options,
+                                    default_key=default_key, allow_cancel=True, allow_back=True)
+                                if chosen == CHOOSE_BACK:
+                                    state = "DECIDE"
+                                    continue
+                                if chosen == CHOOSE_CANCEL:
+                                    triage_requested = True
+                                    break
+                            else:
+                                chosen = default_key
+                            state = "COVER"
+                        elif state == "COVER":
+                            if not text:
+                                text = await parser.fetch_vacancy_text(page, v["url"])
+                            if chosen not in cover_cache:
+                                await nf.send("✍️ Пишу сопроводительное…")
+                                profile = ctx.app.profile_for(chosen)
+                                cover_cache[chosen] = await asyncio.to_thread(
+                                    ctx.textgen.cover_letter, text, profile)
+                            cover = cover_cache[chosen]
+                            if not ctx.db.hh_save_cover_draft(v["id"], cover):
+                                await nf.send(f"⏭ Отклик на «{v['title']}» отменён: статус уже изменился.")
+                                break
+                            warns = _guard_cover(ctx, cover, info.get("salary", ""))
+                            decision = await nf.confirm(
+                                cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
+                                allow_edit=True, allow_back=True,
+                                send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
+                            if decision.action == "back":
+                                state = "CHOOSE" if len(options) >= 2 else "DECIDE"
+                                continue
+                            if decision.action != "send":
+                                triage_requested = True
+                            else:
+                                ready_to_submit = True
                             break
-                        warns = _guard_cover(ctx, cover, info.get("salary", ""))
-                        decision = await nf.confirm(
-                            cover, header=_cover_header("Сопроводительное — отправляем отклик?", warns),
-                            allow_edit=True, allow_back=True,
-                            send_label="✅ Отправить отклик", skip_label="⏭ Отмена")
-                        if decision.action == "back":
-                            state = "CHOOSE" if len(options) >= 2 else "DECIDE"
-                            continue
-                        if decision.action != "send":
-                            ctx.db.update_hh(v["id"], status="skipped",
-                                             skip_reason="отклонил сопроводительное")
-                        else:
-                            ready_to_submit = True
+                    if stopped or ready_to_submit:
                         break
+                    if not triage_requested or ctx.hh_stop_requested:
+                        break
+                    choice = await nf.triage(
+                        _format_card(v, info, published_at), TRIAGE_OPTIONS,
+                        header="Отклик отменён — что делаем с вакансией?")
+                    if choice == "apply":
+                        if ctx.hh_stop_requested:
+                            break
+                        retry_state = "CHOOSE"
+                        continue
+                    if choice == "defer":
+                        ctx.db.hh_update_pre_send(v["id"], status="deferred", skip_reason="отложено владельцем")
+                    elif choice == "decline":
+                        ctx.db.hh_update_pre_send(v["id"], status="declined", skip_reason="не интересно (владелец)")
+                    break
                 if stopped:
                     break
                 if not ready_to_submit:
@@ -581,7 +658,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             await nf.send(f"HH: ошибка прогона — {e}")
     finally:
         ctx.hh_running = False
-        ctx.hh_stop_requested = False
+        if not ctx.hh_deferred_active:
+            ctx.hh_stop_requested = False
 
 
 async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:

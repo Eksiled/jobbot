@@ -512,6 +512,12 @@ class DB:
         ).fetchone()
 
     @_db_locked
+    def hh_deferred(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM hh_applications WHERE status='deferred' ORDER BY created_at DESC"
+        ).fetchall()
+
+    @_db_locked
     def hh_delivered(self, vacancy_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM hh_delivered WHERE vacancy_id=?", (vacancy_id,)).fetchone() is not None
 
@@ -641,7 +647,7 @@ class DB:
     def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str) -> bool:
         cur = self.conn.execute(
             "UPDATE hh_applications SET cover_letter=?, status='drafted' "
-            "WHERE vacancy_id=? AND status IN ('matched','drafted')",
+            "WHERE vacancy_id=? AND status IN ('matched','drafted','deferred')",
             (cover_letter, vacancy_id),
         )
         self.conn.commit()
@@ -893,6 +899,7 @@ class DB:
             "sent": self._count("hh_applications", "status='sent'", s, u),
             "dry": self._count("hh_applications", "status='drafted'", s, u),
             "declined": self._count("hh_applications", "status='declined'", s, u),
+            "deferred": self._count("hh_applications", "status='deferred'", s, u),
         }
         applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u)
         outcomes = {}

@@ -83,14 +83,14 @@ async def setup(ctx: AppContext) -> None:
 
     async def do_stop() -> None:
         """Логика /stop — переиспользуется командой и кнопкой панели."""
-        if not ctx.monitoring_active and not ctx.hh_running:
+        if not ctx.monitoring_active and not ctx.hh_running and not ctx.hh_deferred_active:
             await ctx.notifier.send("⏸ Уже остановлено. /resume — возобновить.")
             return
         if ctx.tg_pause:
             ctx.tg_pause()
         ctx.monitoring_active = False
         hh_note = ""
-        if ctx.hh_running:
+        if ctx.hh_running or ctx.hh_deferred_active:
             ctx.hh_stop_requested = True   # HH-прогон прервётся на ближайшем шаге
             hh_note = " HH-прогон остановлю на ближайшем шаге."
         if ctx.textgen is not None:
@@ -165,6 +165,11 @@ async def setup(ctx: AppContext) -> None:
             ctx.db.update_candidate(username, status="rejected")
             await cb.answer("⏭ Пропущено")
 
+    async def on_deferred(msg: Message) -> None:
+        from part_hh.runner import show_deferred
+        asyncio.create_task(show_deferred(ctx))
+
+    dp.message.register(on_deferred, Command("отложенные"))
     dp.message.register(on_status, Command("status"))
     dp.message.register(on_health, Command("health"))
     dp.message.register(on_stop, Command("stop"))
@@ -178,7 +183,7 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_help, Command("help"))
     dp.message.register(on_test, Command("test"))
     ctx.log.info("[diagnostics] команды /status /health /stop /resume /new_channels /similar "
-                 "/review /ping /test /help зарегистрированы")
+                 "/review /ping /test /help /отложенные зарегистрированы")
 
 
 def _status_text(ctx: AppContext) -> str:

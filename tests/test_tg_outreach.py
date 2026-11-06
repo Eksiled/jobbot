@@ -8,7 +8,7 @@ import pytest
 from telethon.tl.types import Channel, User
 
 from core.config import App, Profile
-from core.notify import Decision
+from core.notify import CHOOSE_CANCEL, Decision
 from part_tg_outreach import outreach_task
 from part_tg_outreach.routing import button_route, contact_key, entity_route, target_username
 
@@ -64,6 +64,7 @@ def context():
     app.profile_for = lambda key: App.profile_for(app, key)
     return SimpleNamespace(db=db, app=app, log=logging.getLogger('test'),
                            notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited')),
+                                                    triage=AsyncMock(return_value='defer'),
                                                     choose=AsyncMock(side_effect=lambda **kwargs: kwargs['default_key'])),
                            textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
                            tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)), send_message=AsyncMock()),
@@ -183,9 +184,55 @@ def test_skip(monkeypatch):
     ctx = context()
     ctx.notifier.confirm.return_value = Decision('skip', '')
     run(ctx)
-    assert ctx.db.row['outreach_status'] == 'skipped'
+    assert ctx.db.row['outreach_status'] == 'deferred'
     assert not ctx.db.meta
     ctx.tg_client.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize('choice,status', [('defer', 'deferred'), ('decline', 'declined')])
+def test_cancel_profile_triage(monkeypatch, choice, status):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.notifier.choose = AsyncMock(return_value=CHOOSE_CANCEL)
+    ctx.notifier.triage.return_value = choice
+    run(ctx)
+    assert ctx.db.row['outreach_status'] == status
+    assert ctx.notifier.choose.await_args.kwargs['allow_cancel'] is True
+    assert ctx.notifier.choose.await_args.kwargs['allow_back'] is False
+    ctx.notifier.confirm.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize('restart', ['back', 'write'])
+def test_dialog_restart_redrafts_and_sends(monkeypatch, restart):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.notifier.choose.side_effect = ['first', 'second']
+    ctx.notifier.confirm.side_effect = [Decision('back' if restart == 'back' else 'skip', ''),
+                                        Decision('send', 'edited')]
+    ctx.notifier.triage.return_value = 'write'
+    run(ctx)
+    assert ctx.notifier.choose.await_count == 2
+    assert ctx.textgen.outreach.call_count == 2
+    assert ctx.notifier.confirm.await_args.kwargs['allow_back'] is True
+    assert ctx.db.row['outreach_status'] == 'sent'
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+@pytest.mark.parametrize('status', ['deferred', 'declined'])
+def test_normal_entry_does_not_reopen_triaged_vacancy(monkeypatch, status):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.db.row['outreach_status'] = status
+    prepare = AsyncMock()
+    monkeypatch.setattr(outreach, '_prepare', prepare)
+    asyncio.run(outreach._run(ctx, 1, 'tgout'))
+    prepare.assert_not_awaited()
 
 
 @pytest.mark.parametrize('reason', ['limit', 'flood', 'no_contact', 'disabled'])
@@ -226,6 +273,34 @@ def test_send_errors(name, status, pause, disabled, monkeypatch):
     assert ('tg_outreach_disabled' in ctx.db.meta) == disabled
     assert backoff.called == pause
     ctx.notifier.send.assert_awaited()
+
+
+def test_deferred_manual_send_flood_wait_keeps_deferred(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.db.row['outreach_status'] = 'deferred'
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    backoff = Mock()
+    monkeypatch.setattr(outreach, 'set_flood_backoff', backoff)
+    ctx.tg_client.send_message.side_effect = type('FloodWaitError', (Exception,), {})()
+    run(ctx)
+    ctx.notifier.choose.assert_awaited_once()
+    ctx.notifier.confirm.assert_awaited_once()
+    ctx.tg_client.send_message.assert_awaited_once()
+    backoff.assert_called_once()
+    assert ctx.db.row['outreach_status'] == 'deferred'
+
+
+def test_auto_deliver_does_not_send_deferred():
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.row['outreach_status'] = 'deferred'
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == 'deferred'
 
 
 @pytest.mark.parametrize('entity', [User(id=1, bot=True), Channel(id=1, title='channel', photo=None, date=None)])

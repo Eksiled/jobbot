@@ -456,6 +456,12 @@ class DB:
         return self.conn.execute("SELECT * FROM tg_vacancies WHERE id=?", (vac_id,)).fetchone()
 
     @_db_locked
+    def tg_deferred(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM tg_vacancies WHERE outreach_status='deferred' ORDER BY created_at DESC"
+        ).fetchall()
+
+    @_db_locked
     def update_tg_vacancy(self, vac_id: int, **fields: Any) -> None:
         self._update("tg_vacancies", _TG_UPDATABLE, vac_id, fields)
 

@@ -22,6 +22,20 @@ def test_candidates(tmp_path):
     assert [r['match_score'] for r in result] == [80]
 
 
+def test_deferred_candidate_is_not_sent(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.row['outreach_status'] = 'deferred'
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == 'deferred'
+
+
 def test_disabled_autopilot_does_nothing():
     ctx = context()
     asyncio.run(autopilot_tick(ctx))

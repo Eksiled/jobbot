@@ -10,6 +10,7 @@ from telethon.tl.types import User
 
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.notify import CHOOSE_CANCEL
 from core.scoring import profile_choices_for_vacancy, profile_for_vacancy
 from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
@@ -19,6 +20,19 @@ _resolve_lock = asyncio.Lock()
 _send_lock = asyncio.Lock()
 _last_resolve = 0.0
 _active = set()
+TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
+                     ("decline", "🚫 Не интересно")]
+
+
+def tg_deferred_card(row):
+    keys = row.keys()
+    parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
+    for key in ('source_channel', 'text', 'apply_url'):
+        if key in keys and row[key]:
+            value = str(row[key])
+            limit = 300 if key == 'text' else 500
+            parts.append(value[:limit] + ('…' if len(value) > limit else ''))
+    return "\n".join(parts)
 
 
 def _day_key(ctx):
@@ -75,7 +89,7 @@ async def _prepare(ctx, vacancy, *, silent=False):
     if vacancy is None or vacancy["apply_method"] != "telegram" or vacancy["origin_kind"] == "forward":
         await notice("Вакансия недоступна для TG-аутрича.")
         return
-    if vacancy["outreach_status"] in ("sent", "needs_manual"):
+    if vacancy["outreach_status"] in ("sent", "needs_manual", "declined"):
         await notice("Вакансия уже обработана; проверьте её вручную.")
         return
     username = target_username(vacancy["recruiter_contact"], vacancy["sender_username"])
@@ -119,22 +133,44 @@ async def outreach_task(ctx, vac_id):
     if prev is not None:
         header = f"⚠️ Контакту {username} уже писали (вакансия #{prev}). {header}"
     options, default_key = profile_choices_for_vacancy(ctx, vacancy, "[tg_outreach]")
-    chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
-                                       default_key=default_key)
-    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen))
-    if cover_style_warning(draft):
-        header = "⚠️ Проверь стиль. " + header
-    decision = await ctx.notifier.confirm(draft, header=header)
-    if decision.action == "skip":
-        ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
+    while True:
+        chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
+                                           default_key=default_key, allow_cancel=True, allow_back=False)
+        if chosen != CHOOSE_CANCEL:
+            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen))
+            draft_header = ("⚠️ Проверь стиль. " if cover_style_warning(draft) else "") + header
+            decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
+            if decision.action == "back":
+                continue
+            if decision.action == "send" and decision.text.strip():
+                await _deliver(ctx, vac_id, ent, username, decision.text,
+                               expected_status=vacancy['outreach_status'])
+                return
+            if decision.action != "skip":
+                await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
+                return
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy), TG_TRIAGE_OPTIONS,
+                                          header="Аутрич отменён — что делаем с вакансией?")
+        if choice == "write":
+            continue
+        async with _send_lock:
+            current = ctx.db.get_tg_vacancy(vac_id)
+            if current is None or current["outreach_status"] != vacancy["outreach_status"]:
+                choice = "changed"
+            elif choice == "defer":
+                ctx.db.update_tg_vacancy(vac_id, outreach_status="deferred")
+            elif choice == "decline":
+                ctx.db.update_tg_vacancy(vac_id, outreach_status="declined")
+        if choice == "changed":
+            await ctx.notifier.send("Статус вакансии уже изменился.")
+        elif choice == "defer":
+            await ctx.notifier.send("📌 Оставил в отложенных.")
+        elif choice == "decline":
+            await ctx.notifier.send("🚫 Убрал.")
         return
-    if decision.action != "send" or not decision.text.strip():
-        await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
-        return
-    await _deliver(ctx, vac_id, ent, username, decision.text)
 
 
-async def _deliver(ctx, vac_id, ent, username, text, *, auto=False):
+async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
@@ -143,7 +179,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False):
             return
         if not auto:
             current = ctx.db.get_tg_vacancy(vac_id)
-            if current is None or current["outreach_status"] in ("sent", "needs_manual"):
+            if current is None or current["outreach_status"] != expected_status:
                 await ctx.notifier.send("Вакансия уже обработана; проверьте её вручную.")
                 return
         if auto:
@@ -170,7 +206,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False):
                 await ctx.notifier.send(f"ЛС закрыты, откройте вручную: https://t.me/{username[1:]}")
             elif secs is not None:
                 set_flood_backoff(ctx, secs)
-                ctx.db.update_tg_vacancy(vac_id, outreach_status="pending")
+                status = "deferred" if not auto and expected_status == "deferred" else "pending"
+                ctx.db.update_tg_vacancy(vac_id, outreach_status=status)
                 await ctx.notifier.send("Telegram FloodWait, аутрич на паузе.")
             else:
                 ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
@@ -194,6 +231,8 @@ async def autopilot_tick(ctx):
         if not rows:
             return
         vacancy = rows[0]
+        if vacancy["outreach_status"] not in (None, "pending"):
+            return
         prepared = await _prepare(ctx, vacancy, silent=True)
         if not prepared:
             return
@@ -232,6 +271,11 @@ async def mail_task(ctx, vac_id):
 
 async def _run(ctx, vac_id, kind):
     try:
+        if kind == "tgout":
+            vacancy = ctx.db.get_tg_vacancy(vac_id)
+            if vacancy is not None and vacancy["outreach_status"] in ("deferred", "declined"):
+                await ctx.notifier.send("Вакансия отложена или отклонена.")
+                return
         await (outreach_task(ctx, vac_id) if kind == "tgout" else mail_task(ctx, vac_id))
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка задачи", exc_info=True)

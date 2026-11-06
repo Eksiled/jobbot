@@ -245,7 +245,8 @@ async def show_deferred(ctx: AppContext) -> None:
     ctx.hh_deferred_active = True
     try:
         rows = ctx.db.hh_deferred()
-        if not rows:
+        tg_rows = ctx.db.tg_deferred()
+        if not rows and not tg_rows:
             await nf.send("📭 Отложенных вакансий нет.")
             return
         if not ctx.hh_running:
@@ -256,7 +257,7 @@ async def show_deferred(ctx: AppContext) -> None:
             cur = ctx.db.hh_get(row['vacancy_id'])
             if cur is None or cur['status'] != 'deferred':
                 continue
-            choice = await nf.triage(_deferred_card(cur), TRIAGE_OPTIONS,
+            choice = await nf.triage("🌐 HH: " + _deferred_card(cur), TRIAGE_OPTIONS,
                                      header="Отложенная вакансия:")
             if choice == 'apply':
                 if ctx.hh_stop_requested:
@@ -269,6 +270,29 @@ async def show_deferred(ctx: AppContext) -> None:
                     await nf.send("❌ Убрал из отложенных.")
                 else:
                     await nf.send("Статус вакансии уже изменился.")
+        if tg_rows:
+            from part_tg_outreach import TG_TRIAGE_OPTIONS, outreach_task, tg_deferred_card
+
+            for row in tg_rows:
+                if ctx.hh_stop_requested:
+                    break
+                cur = ctx.db.get_tg_vacancy(row['id'])
+                if cur is None or cur['outreach_status'] != 'deferred':
+                    continue
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur), TG_TRIAGE_OPTIONS,
+                                         header="Отложенная вакансия:")
+                if ctx.hh_stop_requested:
+                    break
+                cur = ctx.db.get_tg_vacancy(row['id'])
+                if cur is None or cur['outreach_status'] != 'deferred':
+                    continue
+                if choice == 'write':
+                    await outreach_task(ctx, row['id'])
+                elif choice == 'defer':
+                    await nf.send("📌 Оставил в отложенных.")
+                elif choice == 'decline':
+                    ctx.db.update_tg_vacancy(row['id'], outreach_status='declined')
+                    await nf.send("🚫 Убрал из отложенных.")
     finally:
         ctx.hh_deferred_active = False
         if not ctx.hh_running:

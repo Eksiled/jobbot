@@ -167,6 +167,10 @@ class Notifier:
                 for idx, (_, label) in enumerate(options)]
         try:
             body = f"{header}\n\n{card}" if header else card
+            if len(body) > 4000:
+                prefix = f"{header}\n\n" if header else ""
+                prefix = prefix[:3999]
+                body = prefix + card[:3999 - len(prefix)] + "…"
             await self.bot.send_message(self.owner_id, body,
                                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
             return await fut

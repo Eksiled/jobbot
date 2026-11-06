@@ -264,6 +264,35 @@ def test_deferred_query_and_card(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize('choice', ['defer', 'decline', 'write'])
+def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
+    import part_tg_outreach as outreach
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        first = db.add_tg_vacancy('channel', 1, 'Recruiter vacancy', apply_method='telegram')
+        second = db.add_tg_vacancy('channel', 2, 'Other vacancy', apply_method='telegram')
+        db.update_tg_vacancy(first, outreach_status='deferred')
+        db.update_tg_vacancy(second, outreach_status='declined')
+        assert [row['id'] for row in db.tg_deferred()] == [first]
+        assert outreach.tg_deferred_card({}) == 'Вакансия'
+        nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
+        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False,
+                              hh_deferred_active=False, hh_stop_requested=False)
+        task = AsyncMock()
+        monkeypatch.setattr(outreach, 'outreach_task', task)
+        asyncio.run(runner.show_deferred(ctx))
+        assert '✈️ TG: ' in nf.triage.await_args.args[0]
+        assert 'Recruiter vacancy' in nf.triage.await_args.args[0]
+        assert db.get_tg_vacancy(first)['outreach_status'] == ('declined' if choice == 'decline' else 'deferred')
+        if choice == 'write':
+            task.assert_awaited_once_with(ctx, first)
+        else:
+            task.assert_not_awaited()
+    finally:
+        db.close()
+
+
 def test_deferred_funnel_is_separate_from_matched(tmp_path):
     db = DB(tmp_path / 'db.sqlite')
     try:

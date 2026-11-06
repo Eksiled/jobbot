@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import tempfile
 from pathlib import Path
@@ -73,13 +74,38 @@ def _kb(rows):
 async def profile_menu(ctx, cb, action):
     cfg = ctx.app.cfg
     if action == "prof":
+        _profile_flow.pop(ctx.notifier.owner_id, None)
         lines = ["👥 Профили"]
         for b in cfg.resumes:
             hh = b.hh_title or "⚠️ HH-резюме не привязано"
             lines.append(f"{b.key} · {b.title} · {hh} · ролей: {len(effective_roles(b, cfg.hh))}")
         await cb.message.edit_text("\n".join(lines), reply_markup=_kb([
-            [("➕ Добавить из CV", "set:profadd"), ("🗑 Удалить", "set:profdel")],
+            [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
+             ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
+    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:")):
+        if not _profile_allowed(ctx.app.root, cfg.resumes):
+            await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
+            return
+        if action == "profedit":
+            rows = [[(b.title, f"set:profedit:{b.key}")] for b in cfg.resumes]
+            await cb.message.edit_text("Выбери профиль для редактирования:", reply_markup=_kb(
+                rows + [[("⬅ Назад", "set:prof")]]))
+        else:
+            field, key = action.split(":", 1)
+            if not any(b.key == key for b in cfg.resumes):
+                await cb.answer("Профиль не найден.", show_alert=True)
+                return
+            if field == "profedit":
+                await cb.message.edit_text("Что изменить?", reply_markup=_kb([
+                    [("Название", f"set:profedit_title:{key}"),
+                     ("Headline", f"set:profedit_headline:{key}"),
+                     ("Роли", f"set:rolesp:{key}")],
+                    [("✖ Отмена", "set:prof")]]))
+            else:
+                _profile_flow[ctx.notifier.owner_id] = {"step": field, "key": key}
+                label = "название" if field == "profedit_title" else "headline"
+                await cb.message.answer(f"Введи новое {label}. /addprofile_cancel — отмена.")
     elif action == "profdel":
         rows = [[(b.title, f"set:profdel:{b.key}")] for b in cfg.resumes]
         await cb.message.edit_text("Выбери профиль для удаления:", reply_markup=_kb(
@@ -178,7 +204,46 @@ async def _profile_text(ctx, message):
     flow = _profile_flow.get(ctx.notifier.owner_id)
     if not flow:
         return
-    if flow["step"] == "key":
+    if flow["step"] in ("profedit_title", "profedit_headline"):
+        cfg = ctx.app.cfg
+        binding = next((b for b in cfg.resumes if b.key == flow["key"]), None)
+        if not _profile_allowed(ctx.app.root, cfg.resumes) or binding is None:
+            _profile_flow.pop(ctx.notifier.owner_id, None)
+            await message.answer("Профиль не найден или изменение профилей недоступно в этом режиме.")
+            return
+        value = (message.text or "").strip()
+        if not value:
+            await message.answer("Текст не может быть пустым. Введи новое значение.")
+            return
+        try:
+            if flow["step"] == "profedit_title":
+                resumes = [b.model_copy(update={"title": value}) if b.key == binding.key else b
+                           for b in cfg.resumes]
+                _save_resumes(cfg, resumes)
+            else:
+                path = ctx.app.root / binding.profile
+                with path.open(encoding="utf-8") as fh:
+                    profile = yaml.safe_load(fh)
+                if not isinstance(profile, dict):
+                    raise ValueError("Профиль должен быть YAML-словарём")
+                profile["headline"] = value
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                     delete=False) as fh:
+                        tmp_path = Path(fh.name)
+                        yaml.safe_dump(profile, fh, allow_unicode=True, sort_keys=False)
+                    os.replace(tmp_path, path)
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+        except Exception:
+            _LOG.warning("Не удалось изменить профиль", exc_info=True)
+            await message.answer("Не удалось прочитать или сохранить профиль; проверь файл и лог.")
+            return
+        _profile_flow.pop(ctx.notifier.owner_id, None)
+        await message.answer("✅ Профиль изменён. Перезапусти бота для загрузки изменений.")
+    elif flow["step"] == "key":
         key = (message.text or "").strip()
         try:
             binding = _binding(key, flow["data"], flow["roles"], "")
@@ -316,7 +381,7 @@ async def setup(ctx) -> None:
 
     async def profile_cancel(message):
         _profile_flow.pop(owner, None)
-        await message.answer("Добавление профиля отменено.")
+        await message.answer("Изменение профиля отменено.")
 
     async def profile_document(message):
         await _profile_document(ctx, message)
@@ -333,7 +398,7 @@ async def setup(ctx) -> None:
     dp.message.register(profile_cancel, Command("addprofile_cancel"), F.from_user.id == owner)
     dp.message.register(profile_document, F.document, F.from_user.id == owner, profile_step("document"))
     dp.message.register(profile_text, F.text & ~F.text.startswith("/"), F.from_user.id == owner,
-                        profile_step("key", "hh_title"))
+                        profile_step("key", "hh_title", "profedit_title", "profedit_headline"))
     dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
 
     def reset():

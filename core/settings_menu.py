@@ -222,7 +222,8 @@ async def setup(ctx: AppContext) -> None:
         toast = "ok"
         kb: InlineKeyboardMarkup | None = None
 
-        if data == "prof" or data == "profdel" or data.startswith(("profdel:", "profdelok:")):
+        if data in ("prof", "profdel", "profedit") or data.startswith(
+                ("profdel:", "profdelok:", "profedit:", "profedit_title:", "profedit_headline:")):
             from part_onboard import profile_menu
             await profile_menu(ctx, cb, data)
             return

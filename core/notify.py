@@ -15,6 +15,7 @@ import secrets
 from dataclasses import dataclass
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -160,6 +161,7 @@ class Notifier:
         # (команды /... уходят своим обработчикам диагностики/частей)
         self.dp.message.register(
             self._on_message,
+            F.text,
             F.from_user.id == self.owner_id,
             ~F.text.startswith("/"),
         )
@@ -218,11 +220,11 @@ class Notifier:
     async def _on_message(self, msg: Message) -> None:
         token = self._edit_wait.get(self.owner_id)
         if not token:
-            return  # не в режиме редактирования — игнор
+            raise SkipHandler()
         entry = self._pending.get(token)
         self._edit_wait.pop(self.owner_id, None)
         if entry is None or entry[0].done():
-            return
+            raise SkipHandler()
         fut, _ = entry
         self._pending.pop(token, None)
         fut.set_result(Decision("send", msg.text or ""))

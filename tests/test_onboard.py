@@ -130,6 +130,30 @@ def test_onboard_roles_and_work_format(tmp_path, monkeypatch):
     assert build_profile_yaml({})["work_format"] == "remote"
 
 
+def test_profile_inherits_base_contacts_only_when_empty():
+    base = {"telegram": "@base", "email": "base@example.com"}
+    assert build_profile_yaml({}, base)["contacts"] == base
+    assert build_profile_yaml({"contacts": {}}, base)["contacts"] == base
+    assert build_profile_yaml({"contacts": {"telegram": "@cv"}}, base)["contacts"] == {"telegram": "@cv"}
+    extracted = extract_from_cv("cv", textgen(json.dumps({"contacts": {"telegram": "@cv"}})))
+    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@cv"}
+
+
+@pytest.mark.parametrize('contacts', ['invalid', ['invalid'], {'telegram': 42}])
+def test_extract_ignores_malformed_optional_contacts(contacts):
+    extracted = extract_from_cv('cv', textgen(json.dumps({
+        'contacts': contacts, 'target_roles': ['Recruiter'], 'skills': ['Hiring'],
+    })))
+    assert 'contacts' not in extracted
+    assert extracted['target_roles'] == ['Recruiter'] and extracted['skills'] == ['Hiring']
+    assert build_profile_yaml(extracted, {'telegram': '@base'})['contacts'] == {'telegram': '@base'}
+
+
+@pytest.mark.parametrize('base', ['invalid', ['invalid'], 42])
+def test_profile_ignores_non_dict_base_contacts(base):
+    assert build_profile_yaml({}, base)['contacts'] == {}
+
+
 def test_config_suggestions_skip_invalid_role_ids(caplog):
     roles = [
         {"candidates": [{"id": "12"}]},

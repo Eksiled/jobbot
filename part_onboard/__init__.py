@@ -242,8 +242,20 @@ async def _profile_callback(ctx, cb):
             await cb.answer()
             return
         try:
+            base_contacts = None
+            if not flow["data"].get("contacts"):
+                try:
+                    with (ctx.app.root / "config" / "profile.yaml").open(encoding="utf-8") as fh:
+                        base_profile = yaml.safe_load(fh)
+                    if isinstance(base_profile, dict):
+                        contacts = base_profile.get("contacts")
+                        base_contacts = contacts if isinstance(contacts, dict) else None
+                except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+                    _LOG.warning("Could not read base profile contacts: %s", exc)
+                    base_contacts = None
+            profile = build_profile_yaml(flow["data"], base_contacts)
             with path.open("x", encoding="utf-8") as fh:
-                yaml.safe_dump(build_profile_yaml(flow["data"]), fh, allow_unicode=True, sort_keys=False)
+                yaml.safe_dump(profile, fh, allow_unicode=True, sort_keys=False)
             try:
                 _save_resumes(cfg, [*cfg.resumes, b])
             except Exception:

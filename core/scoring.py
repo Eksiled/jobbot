@@ -109,8 +109,8 @@ def profile_choices_for_vacancy(ctx, vacancy, tag='') -> tuple[list[tuple[str, s
 
     by_key = {b.key: score(b) for b in bindings}
     ordered = sorted(bindings, key=lambda b: (by_key[b.key] is None, -(by_key[b.key] or 0)))
-    options = [(b.key, f'{b.title} — {by_key[b.key]}%' if by_key[b.key] is not None
-                else f'{b.title} — скор —') for b in ordered]
+    options = [(b.key, f'{by_key[b.key]}% · {b.title}' if by_key[b.key] is not None
+                else f'— · {b.title}') for b in ordered]
     best = best_key_from_scores(scores)
     if best not in {b.key for b in bindings}:
         best = bindings[0].key

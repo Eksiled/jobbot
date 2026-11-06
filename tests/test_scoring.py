@@ -33,17 +33,17 @@ def test_profile_choices_ranking_fallback_and_bindings():
                                              profiles={b.key: object() for b in bindings}), log=Mock())
     scores = {'a': {'score': 50}, 'b': {'score': 90}, 'c': {'score': 50}, 'd': {'score': True}}
     options, default = profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)})
-    assert options == [('b', 'B — 90%'), ('a', 'A — 50%'), ('c', 'C — 50%'), ('d', 'D — скор —')]
+    assert options == [('b', '90% · B'), ('a', '50% · A'), ('c', '50% · C'), ('d', '— · D')]
     assert default == 'b'
     assert resume_binding_for_key(ctx, 'b') == ('b-id', 'b-hh')
     assert resume_binding_for_key(ctx, None) == ('', '')
     ctx.log.warning.assert_not_called()
     options, default = profile_choices_for_vacancy(ctx, {'match_scores': '{bad'})
-    assert default == 'a' and all(label.endswith('скор —') for _, label in options)
+    assert default == 'a' and all(label.startswith('— · ') for _, label in options)
     assert profile_choices_for_vacancy(ctx, {'match_scores': '{"unknown":{"score":99}}'})[1] == 'a'
     ctx.app.profiles = {'a': object(), 'c': object()}
     options, default = profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)})
-    assert options == [('a', 'A — 50%'), ('c', 'C — 50%')]
+    assert options == [('a', '50% · A'), ('c', '50% · C')]
     assert default == 'a'
     ctx.app.profiles = {}
     assert profile_choices_for_vacancy(ctx, {'match_scores': json.dumps(scores)}) == ([], None)

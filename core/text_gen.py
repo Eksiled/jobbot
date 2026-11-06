@@ -17,6 +17,34 @@ from typing import Any
 from core.config import Profile
 from core.text_norm import normalize_typography
 
+
+_CONTACT_RE = re.compile(
+    r"(?P<email>[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})"
+    r"|(?P<link>(?<![\w@.])(?:https?://)?(?:www\.)?t\.me/(?P<link_user>[a-z0-9_]+)(?:/[a-z0-9_~%+./-]*[a-z0-9_~%+/])?)"
+    r"|(?P<handle>(?<![\w@])@(?P<handle_user>[a-z0-9_]+))",
+    re.IGNORECASE,
+)
+
+
+def strip_foreign_contacts(text: str, own_telegram: str | None) -> str:
+    """Remove Telegram contacts other than the profile's own, leaving email intact."""
+    own = (own_telegram or "").strip()
+    match = re.search(r"(?:@|t\.me/)([a-z0-9_]+)", own, re.IGNORECASE)
+    if not match:
+        match = re.search(r"[a-z0-9_]+", re.sub(r"^https?://", "", own, flags=re.IGNORECASE),
+                          re.IGNORECASE)
+    username = (match.group(1) if match.lastindex else match.group()).lower() if match else None
+
+    def clean(match: re.Match) -> str:
+        if match.group("email"):
+            return match.group()
+        found = match.group("link_user") or match.group("handle_user")
+        return match.group() if username and found.lower() == username else ""
+
+    cleaned = _CONTACT_RE.sub(clean, text)
+    return re.sub(r"(?im)^[ \t]*(?:telegram|телеграм|тг)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned)
+
+
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
 _STYLE_RULES = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
 - Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы.
@@ -32,6 +60,9 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Только опыт и факты из профиля; никогда не придумывай опыт, действия или детали.
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
+- Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
+- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками».
+- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
 - Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка). (Telegram-подпись ниже — отдельная строка после закрытия, она НЕ входит в эти 3 абзаца и в лимит ~140 слов.)
 - Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
@@ -413,11 +444,12 @@ class TextGen:
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         try:
-            return self._draft(prompt, max_tokens=2000)
+            result = self._draft(prompt, max_tokens=2000)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
+            result = normalize_typography(self.fallback.cover_letter(vacancy_text, profile))
+        return strip_foreign_contacts(result, (profile.contacts or {}).get("telegram"))
 
     def outreach(self, vacancy_text: str, profile: Profile) -> str:
         prompt = OUTREACH_PROMPT.format(
@@ -425,11 +457,12 @@ class TextGen:
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         try:
-            return self._draft(prompt, max_tokens=1000)
+            result = self._draft(prompt, max_tokens=1000)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return normalize_typography(self.fallback.outreach(vacancy_text, profile))
+            result = normalize_typography(self.fallback.outreach(vacancy_text, profile))
+        return strip_foreign_contacts(result, (profile.contacts or {}).get("telegram"))
 
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
         """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""

@@ -71,13 +71,18 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
             if key in data and (not isinstance(data[key], list) or
                                 not all(isinstance(item, str) for item in data[key])):
                 raise ValueError(f"поле {key} должно быть списком строк")
+        if "contacts" in data and (not isinstance(data["contacts"], dict) or
+                                   not all(isinstance(k, str) and isinstance(v, str)
+                                           for k, v in data["contacts"].items())):
+            data.pop("contacts")
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Некорректный ответ LLM: {raw[:200]}") from exc
     return {**{key: data.get(key, "") for key in _STRINGS},
-            **{key: data.get(key, []) for key in _LISTS}}
+            **{key: data.get(key, []) for key in _LISTS},
+            **({"contacts": data["contacts"]} if "contacts" in data else {})}
 
 
-def build_profile_yaml(data: dict) -> dict:
+def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
     result = {key: data.get(key, "") for key in _STRINGS}
     result["work_format"] = result["work_format"] or "remote"
     if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
@@ -85,7 +90,7 @@ def build_profile_yaml(data: dict) -> dict:
     result.update({key: data.get(key, []) for key in
                    ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills")})
     result["domains"] = data.get("experience_domains", [])
-    result["contacts"] = {}
+    result["contacts"] = dict(data.get("contacts") or (base_contacts if isinstance(base_contacts, dict) else {}))
     return result
 
 

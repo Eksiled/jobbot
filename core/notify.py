@@ -157,6 +157,22 @@ class Notifier:
         finally:
             self._choices.pop(token, None)
 
+    async def triage(self, card: str, options: list[tuple[str, str]], *,
+                     header: str | None = None) -> str:
+        """Wait for a choice from a scheduler or separate task."""
+        token = secrets.token_urlsafe(8)
+        fut = asyncio.get_running_loop().create_future()
+        self._choices[token] = (fut, options)
+        rows = [[InlineKeyboardButton(text=label, callback_data=f"jbc:{token}:{idx}")]
+                for idx, (_, label) in enumerate(options)]
+        try:
+            body = f"{header}\n\n{card}" if header else card
+            await self.bot.send_message(self.owner_id, body,
+                                        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            return await fut
+        finally:
+            self._choices.pop(token, None)
+
     async def start_polling(self) -> None:
         await self.dp.start_polling(self.bot)
 

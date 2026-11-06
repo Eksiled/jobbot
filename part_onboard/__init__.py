@@ -126,8 +126,10 @@ def _extract_profile(path, textgen):
 
 
 def _suggest_key(data):
-    value = data.get("headline") or next(iter(data.get("target_roles") or []), "profile")
-    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")[:32] or "profile"
+    value = next(iter(data.get("target_roles") or []), None) or data.get("headline") or "profile"
+    words = re.findall(r"[a-z0-9]+", value.lower())[:2]
+    key = "_".join(words)[:16].rstrip("_")
+    return key if key and key != "local" else "profile"
 
 
 async def _profile_document(ctx, message):
@@ -160,7 +162,13 @@ async def _profile_document(ctx, message):
         if _profile_flow.get(owner) is not flow:
             return
         flow.update(step="key", data=data, roles=roles)
-        await message.answer(f"Введи ключ профиля (латиница, цифры, _ или -). Например: {_suggest_key(data)}")
+        await message.answer(
+            "🔑 Придумай короткий ключ профиля — технический идентификатор "
+            "латиницей (буквы, цифры, _ или -).\n\n"
+            "Это не видимое название: оно автоматически возьмётся из CV. "
+            "Ключ нужен для имени файла профиля и внутренних ссылок.\n\n"
+            f"Например: {_suggest_key(data)}"
+        )
     task = asyncio.create_task(process())
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)

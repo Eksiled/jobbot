@@ -15,6 +15,20 @@
 - **Гард перезаписи:** если есть `*.local.yaml` ИЛИ активные `resumes` — apply требует второго
   подтверждения (`onb:apply_force`), т.к. `profile.local` ПЕРЕОПРЕДЕЛЯЕТ текущий профиль.
 
+## Профиль-CRUD из меню — «👥 Профили» (шаг 9, 06.11)
+Инкрементальное добавление/удаление ДОП. профиля БЕЗ затирания существующих (в отличие от `/onboard`,
+который single-mode бутстрап). Входная точка — раздел `/settings → 👥 Профили` (роутинг в [settings_menu](settings_menu.md)
+вызывает `profile_menu`/`start_profile`). Регистрируется в `setup(ctx)` отдельным блоком хендлеров.
+- `profile_menu(ctx, cb, action)` — экран списка (`prof`), пикер удаления (`profdel`), подтверждение
+  (`profdel:<key>`), само удаление (`profdelok:<key>`): убирает биндинг и пишет ПОЛНЫЙ список `resumes`.
+- `start_profile(ctx, cb)` — гард single-mode → ставит FSM `_profile_flow[owner] = {step:"document"}` → просит CV.
+- FSM приёма (`_profile_document` → `_profile_text` → `_profile_review` → `_profile_callback`): CV (валидация
+  суффикс/размер, обработка в фоновой задаче, ссылка держится в `_bg_tasks`) → ключ (валидация `_binding`:
+  `ResumeBinding` + `[A-Za-z0-9_-]`, не «local»; коллизия ключа/файла → переспрос) → точный `hh_title`
+  (или «Привязать позже») → инлайн-ревью → аппенд биндинга.
+- `_save_resumes(cfg, resumes)` — пишет ВЕСЬ список: `set_override(["resumes"], [b.model_dump() …])`.
+- `_profile_allowed(root, resumes)` — гард: `resumes` непусты И нет `config/profile.local.yaml`.
+
 ## `core/onboard.py` — движок (чистый, кроме LLM/HH-каталога)
 - `onboard(cv_path, out_dir=PROJECT_ROOT/"config", textgen) -> dict` — читает CV → `extract_from_cv`
   (LLM) → `build_profile_yaml` + `build_config_suggestions` + `resolve_hh_roles`. Пишет
@@ -29,6 +43,11 @@
 ## Инварианты-грабли
 - **`onboard` пишет `.proposed.yaml`, а apply — `.local.yaml`.** Разделение намеренное: предложение
   отделено от авторитетного файла, применение — явный шаг с гардом.
+- **Профиль-CRUD пишет ВСЕГДА полный список `resumes`** (класс B: `_deep_merge` ЗАМЕНЯЕТ списки — дельта
+  потеряет остальные профили). Не создаёт `profile.local.yaml` (иначе включит single-mode); профили —
+  `profile.<key>.yaml` + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
+  Активация добавленного профиля — по рестарту (`app.profiles` грузится на старте; in-memory hot-reload отложен).
+  Удаление мутирует `cfg.resumes` сразу (скоринг `scoring.py:100` итерирует по нему → удалённый не выбирается).
 - **`profile.local.yaml` авторитетен** (см. [config](config.md)): перекрывает `resumes` → гард перед перезаписью обязателен.
 - После apply нужен **рестарт бота** (`load_app` читает профиль на старте) — UI это прямо говорит;
   `professional_role` для HH оператор добавляет `/addrole` (кандидаты показаны).

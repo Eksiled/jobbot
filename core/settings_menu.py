@@ -55,7 +55,7 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
         [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
-        [_btn(f"👔 Роли HH ({len(c.hh.search.professional_role)})", "roles")],
+        [_btn("👔 Роли HH", "roles")],
         [_btn("👥 Профили", "prof")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
         [_btn("✖️ Закрыть", "close")],

@@ -283,6 +283,7 @@ class App(BaseModel):
     cfg: Config
     profile: Profile
     profiles: dict[str, Profile] = Field(default_factory=dict)
+    config_file_channels: set[str] = Field(default_factory=set)
     root: Path = PROJECT_ROOT
     db_path: Path = DB_PATH
 
@@ -365,6 +366,7 @@ def load_app(
     else:
         profile = Profile.model_validate(_read_yaml(profile_path))
 
+    config_file_channels = {c.strip().lstrip('@').lower() for c in cfg.tg_monitor.channels}
     # домёрживаем каналы, добавленные ботом (data/extra_channels.txt)
     if EXTRA_CHANNELS_PATH.exists():
         existing = {c.lstrip("@").lower() for c in cfg.tg_monitor.channels}
@@ -383,7 +385,8 @@ def load_app(
             cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
                                        if c.lstrip("@").lower() not in removed]
 
-    return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles)
+    return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles,
+               config_file_channels=config_file_channels)
 
 
 def append_extra_channel(username: str) -> None:

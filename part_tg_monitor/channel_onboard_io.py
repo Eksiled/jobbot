@@ -15,6 +15,7 @@ from core.timeutils import local_day_start_utc
 from part_tg_monitor.channel_onboard import (
     JoinOutcome,
     JoinResult,
+    detect_manual_unsubscribes,
     may_process,
     next_onboard_action,
     next_tick_seconds,
@@ -23,6 +24,87 @@ from part_tg_monitor.channel_onboard import (
 
 _PERMANENT = {'ChannelPrivateError', 'UsernameNotOccupiedError', 'UsernameInvalidError',
               'ChannelInvalidError'}
+
+
+async def reconcile_manual_unsubscribes(ctx, dialogs, remove):
+    rows = ctx.db.onboard_list(status='active', mode='push')
+    if not rows:
+        return True, set()
+    dialog_ids = getattr(dialogs, 'dialog_ids', None)
+    if dialog_ids is None:
+        dialog_ids = {getattr(entity, 'id', None) or getattr(entity, 'channel_id', None)
+                      for entity in dialogs.values()}
+    observation_seq = getattr(dialogs, 'observation_seq', None)
+    if observation_seq is None:
+        ctx.log.warning('[tg_onboard] у списка диалогов нет метки нового получения')
+        return False, set()
+    gone, suspicious = detect_manual_unsubscribes(rows, dialogs, dialog_ids=dialog_ids)
+    if suspicious:
+        ctx.log.warning('[tg_onboard] список диалогов выглядит неполным')
+        await ctx.notifier.send('Список диалогов выглядит неполным — ручные отписки не проверял')
+        return False, set()
+    removed = []
+    completed = True
+    missing = set(gone)
+    for row in rows:
+        if row['username'] not in missing and row['missing_in_dialogs']:
+            ctx.db.onboard_mark(row['username'], missing_in_dialogs=0, missing_observed_at=None)
+    for name in gone:
+        try:
+            row = next(item for item in rows if item['username'] == name)
+            marker = row['missing_observed_at'] or ''
+            if not row['missing_in_dialogs'] or not marker.startswith('seq:'):
+                strike_seq = ctx.db.next_onboard_observation()
+                ctx.db.onboard_mark(name, missing_in_dialogs=1,
+                                    missing_observed_at=f'seq:{strike_seq}')
+            elif not marker[4:].isdigit() or observation_seq <= int(marker[4:]):
+                completed = False
+            elif await remove(name):
+                removed.append(name)
+            else:
+                completed = False
+        except Exception:
+            completed = False
+            ctx.log.warning('[tg_onboard] не удалось убрать @%s', name, exc_info=True)
+    if removed:
+        names = ', '.join('@' + name for name in removed)
+        await ctx.notifier.send(f'Заметил, что ты отписался от: {names} — '
+                                'убрал их из прослушки (вернуть: убери строки из '
+                                'data/removed_channels.txt).')
+    return completed, missing
+
+
+async def check_manual_unsubscribes(ctx, client, index_dialogs):
+    async with ctx.tg_onboard_lock:
+        if not ctx.monitoring_active or in_flood_backoff(ctx):
+            return False
+        if not ctx.db.onboard_list(status='active', mode='push'):
+            return False
+        try:
+            invalidate_dialogs(ctx)
+            dialogs = await dialogs_index(ctx, client, index_dialogs)
+            async def remove(name):
+                return await ctx.tg_unlisten_channel(name, False, last_error='owner_unsubscribed')
+            completed, _ = await reconcile_manual_unsubscribes(ctx, dialogs, remove)
+            if not completed:
+                invalidate_dialogs(ctx)
+            return completed
+        except Exception:
+            invalidate_dialogs(ctx)
+            ctx.log.warning('[tg_onboard] не удалось проверить ручные отписки', exc_info=True)
+            return False
+
+
+async def maybe_check_manual_unsubscribes(ctx, client, index_dialogs):
+    now = time.monotonic()
+    last = getattr(ctx, 'tg_unsubscribe_checked_at', None)
+    if (not ctx.monitoring_active or in_flood_backoff(ctx)
+            or (last is not None and now - last < 6 * 3600)):
+        return False
+    if await check_manual_unsubscribes(ctx, client, index_dialogs):
+        ctx.tg_unsubscribe_checked_at = time.monotonic()
+        return True
+    return False
 
 
 def invalidate_dialogs(ctx):
@@ -35,7 +117,10 @@ async def dialogs_index(ctx, client, index_dialogs):
     if cached is not None and time.monotonic() - ctx.tg_dialogs_cached_at < 120:
         return cached
     try:
+        fetch_sequence = ctx.db.next_onboard_observation()
         result = index_dialogs(await client.get_dialogs())
+        if hasattr(result, 'observation_seq'):
+            result.observation_seq = fetch_sequence
     except Exception as exc:
         _error(ctx, exc)
         raise
@@ -149,10 +234,16 @@ async def process_one(ctx, client, row, join, index_dialogs):
             result = await join(name, queue=True, recovering=row['status'] == 'joining',
                                 peer_id=row['peer_id'], access_hash=row['access_hash'], locked=True)
             if result.entity is not None:
-                peer_id = getattr(result.entity, 'channel_id', getattr(result.entity, 'id', None))
+                peer_id = (getattr(result.entity, 'channel_id', None)
+                           or getattr(result.entity, 'id', None))
                 access_hash = getattr(result.entity, 'access_hash', None)
-                if peer_id is not None and access_hash is not None:
-                    ctx.db.onboard_mark(name, peer_id=peer_id, access_hash=access_hash)
+                fields = {}
+                if peer_id is not None:
+                    fields['peer_id'] = peer_id
+                if access_hash is not None:
+                    fields['access_hash'] = access_hash
+                if fields:
+                    ctx.db.onboard_mark(name, **fields)
             if result.outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
                 ctx.db.onboard_mark(name, status='active',
                                     was_member=int(result.outcome == JoinOutcome.ALREADY_MEMBER),
@@ -246,7 +337,9 @@ async def check_requested(ctx, client, index_dialogs, row):
             settings_ok = await apply_settings(ctx, client, entity)
             ctx.tg_onboard_listen(row['username'], entity)
             ctx.db.onboard_mark(row['username'], status='active', was_member=0,
-                                done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None)
+                                done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
+                                peer_id=getattr(entity, 'id', None) or getattr(entity, 'channel_id', None),
+                                access_hash=getattr(entity, 'access_hash', None))
             append_extra_channel(row['username'])
         except Exception as exc:
             _error(ctx, exc)
@@ -258,6 +351,7 @@ async def onboard_loop(ctx, client, join, index_dialogs):
     next_kind = 0
     settings_index = 0
     while True:
+        await maybe_check_manual_unsubscribes(ctx, client, index_dialogs)
         for active in ctx.db.onboard_list(status='active', mode='push'):
             if not active['was_member']:
                 try:

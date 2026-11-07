@@ -15,7 +15,8 @@
   `tg_cleanup_channel(username, leave, dialogs)` (стоп чтения + отписка для `/cleanup`) · `tg_onboard_lock`
   (`asyncio.Lock` — сериализует join/pull/cleanup) · `tg_cleanup_task` (идущая очистка, защита от двойного
   запуска) · `tg_onboard_listen` (добавить в live-хендлер) · `tg_dialogs_cache`/`tg_dialogs_cached_at` (TTL-кэш
-  индекса диалогов).
+  индекса диалогов). · `tg_unlisten_channel(username, leave)` (`/unlisten` и автоснятие ручной отписки) · `tg_unsubscribe_checked_at`
+  (время последней завершённой проверки ручных отписок).
 - **HH-рантайм:** `hh_running` · `hh_stop_requested` — кооперативная остановка прогона из `/stop`
   (part_hh проверяет между вакансиями). **Резолв id резюме (авто-резолв):** `resume_ids` (ключ биндинга →
   резолвнутый hh_id из живого списка HH) · `hh_resume_ids_resolved` · `hh_resume_ids_attempts` (кап попыток;

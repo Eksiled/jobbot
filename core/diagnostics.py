@@ -13,6 +13,7 @@ await прямо в обработчике — иначе поллинг-пет�
 from __future__ import annotations
 
 import asyncio
+import re
 
 from aiogram import F
 from aiogram.filters import Command
@@ -70,6 +71,7 @@ _HELP = (
     "/channels — очередь каналов из каталога\n"
     "/channels_status — состояние очереди каналов\n"
     "/cleanup — убрать добавленные каналы\n"
+    "/unlisten @канал — убрать один канал из прослушки\n"
     "/new_channels — просветить кандидатов: годные добавляю сам, пограничные → /review\n"
     "/review — очередь ревью: пограничные по ценности каналы, добавить кнопкой\n"
     "/similar — собрать «похожие каналы» Telegram в кандидаты (целевое расширение)\n"
@@ -185,6 +187,7 @@ async def setup(ctx: AppContext) -> None:
 
     previews = {}
     cleanup_previews = {}
+    unlisten_previews = {}
 
     async def on_onboard(msg: Message) -> None:
         rows = _onboard_candidates(ctx)
@@ -235,7 +238,48 @@ async def setup(ctx: AppContext) -> None:
             + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
         _remember_preview(cleanup_previews, sent.message_id, (queue, legacy))
 
+    async def on_unlisten(msg: Message) -> None:
+        parts = (msg.text or '').split()
+        raw = parts[1] if len(parts) == 2 else ''
+        match = re.fullmatch(r'(?:(?:https?://)?t\.me/|@)?([A-Za-z0-9_]{4,32})', raw,
+                             flags=re.IGNORECASE)
+        if match is None:
+            await msg.answer('Использование: /unlisten @username')
+            return
+        name = match.group(1).lower()
+        action, legacy = _unlisten_choice(ctx, name)
+        if action is None:
+            await msg.answer('Канал не в прослушке')
+            return
+        description = {'leave': 'отпишусь и перестану слушать',
+                       'stop': 'перестану читать, подписки не было',
+                       'stop_keep': 'перестану слушать, твою подписку НЕ трогаю'}[action]
+        warning = ('\nдобавлен раньше — если подписывался сам, подписка всё равно будет снята'
+                   if legacy else '')
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=f'✅ Убрать @{name}', callback_data=f'onb:unl:go:{name}'),
+            InlineKeyboardButton(text='Отмена', callback_data='onb:unl:no')]])
+        sent = await msg.answer(f'@{name}: {description}.{warning}', reply_markup=kb)
+        _remember_preview(unlisten_previews, sent.message_id, (name, action, legacy))
+
     async def on_onboard_cb(cb: CallbackQuery) -> None:
+        if cb.data.startswith('onb:unl:'):
+            choice = unlisten_previews.pop(cb.message.message_id, None)
+            if choice is None:
+                await cb.answer('Подтверждение устарело; вызови /unlisten снова.', show_alert=True)
+                return
+            name, action, legacy = choice
+            if cb.data == 'onb:unl:no':
+                await cb.answer('Отменено')
+                return
+            if cb.data != f'onb:unl:go:{name}' or _unlisten_choice(ctx, name) != (action, legacy):
+                await cb.answer('Состояние изменилось; вызови /unlisten снова.', show_alert=True)
+                return
+            task = asyncio.create_task(_run_unlisten(ctx, name, action, legacy))
+            _bg_tasks.add(task)
+            task.add_done_callback(_bg_tasks.discard)
+            await cb.answer('Убираю канал из прослушки')
+            return
         if cb.data == 'onb:go':
             preview = previews.pop(cb.message.message_id, None)
             if preview is None:
@@ -277,6 +321,7 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_onboard, Command('channels'), F.from_user.id == owner)
     dp.message.register(on_onboard_status, Command('channels_status'), F.from_user.id == owner)
     dp.message.register(on_cleanup, Command('cleanup'), F.from_user.id == owner)
+    dp.message.register(on_unlisten, Command('unlisten'), F.from_user.id == owner)
     dp.callback_query.register(on_onboard_cb, F.data.startswith('onb:'), F.from_user.id == owner)
     dp.message.register(on_deferred, Command("deferred", "отложенные"))
     dp.message.register(on_status, Command("status"))
@@ -478,6 +523,48 @@ def _onboard_candidates(ctx):
                                  _channel_file_lines(REMOVED_CHANNELS_PATH),
                                  ctx.db.onboard_list())
     return assign_modes(selected, cfg.push_count)
+
+
+def _unlisten_choice(ctx, username):
+    from core.config import EXTRA_CHANNELS_PATH
+    from part_tg_monitor.channel_onboard import classify_unlisten, normalize
+
+    rows = ctx.db.onboard_list()
+    extras = _channel_file_lines(EXTRA_CHANNELS_PATH)
+    action = classify_unlisten(username, rows, ctx.app.cfg.tg_monitor.channels, extras,
+                               getattr(ctx.app, 'config_file_channels', set()))
+    row = next((item for item in rows if normalize(item['username']) == username), None)
+    legacy = (action == 'leave' and normalize(username) in {normalize(name) for name in extras}
+              and not (row is not None and row['status'] == 'active' and row['mode'] == 'push'))
+    return action, legacy
+
+
+async def _run_unlisten(ctx, name, action, legacy):
+    from core.flood import flood_seconds, set_flood_backoff
+
+    try:
+        if ctx.tg_unlisten_channel is None or ctx.tg_onboard_lock is None:
+            await ctx.notifier.send('Telegram-мониторинг недоступен; повтори /unlisten позже.')
+            return
+        async with ctx.tg_onboard_lock:
+            if _unlisten_choice(ctx, name) != (action, legacy):
+                await ctx.notifier.send('Состояние канала изменилось; повтори /unlisten.')
+                return
+            if action == 'leave' and in_flood_backoff(ctx):
+                await ctx.notifier.send('FloodWait: канал не убран, повтори /unlisten позже.')
+                return
+            result = await ctx.tg_unlisten_channel(name, action == 'leave')
+        if result == 'not_found':
+            await ctx.notifier.send('Подписку в диалогах не нашёл — снял только с прослушки; '
+                                    'если подписка осталась, отпишись вручную.')
+        else:
+            await ctx.notifier.send(f'✅ @{name} убран из прослушки.')
+    except Exception as exc:
+        secs = flood_seconds(exc)
+        if secs is not None:
+            set_flood_backoff(ctx, secs)
+        ctx.log.warning('[onboard] не удалось убрать @%s: %s', name, exc)
+        await ctx.notifier.send(f'Не удалось убрать @{name}; повтори /unlisten позже.')
 
 
 def _cleanup_blocks(ctx):

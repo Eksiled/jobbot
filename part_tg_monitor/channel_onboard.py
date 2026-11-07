@@ -28,6 +28,38 @@ def normalize(username):
     return (username or '').strip().lstrip('@').lower()
 
 
+def detect_manual_unsubscribes(active_push_rows, dialog_usernames, *, dialog_ids=(), max_share=0.5):
+    dialogs = {normalize(name) for name in dialog_usernames if normalize(name)}
+    rows = list(active_push_rows)
+    ids = set(dialog_ids)
+    gone = [normalize(row['username']) for row in rows
+            if normalize(row['username']) not in dialogs
+            and not ('peer_id' in row.keys() and row['peer_id'] is not None
+                     and row['peer_id'] in ids)]
+    if not dialogs or (len(gone) >= 3 and len(gone) > max_share * len(rows)):
+        return [], True
+    return gone, False
+
+
+def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_channels=()):
+    name = normalize(username)
+    row = next((item for item in onboard_rows if normalize(item['username']) == name), None)
+    active = row is not None and row['status'] == 'active'
+    if not active and name not in {normalize(item) for item in monitored}:
+        return None
+    if name in {normalize(item) for item in config_channels}:
+        return 'stop_keep'
+    if active and row['mode'] == 'pull':
+        return 'stop'
+    if active and row['mode'] == 'push':
+        return 'stop_keep' if row['was_member'] else 'leave'
+    if row is not None and row['was_member']:
+        return 'stop_keep'
+    if name in {normalize(item) for item in extra_channels}:
+        return 'leave'
+    return 'stop_keep'
+
+
 def select_candidates(catalog_rows, monitored, removed, already_queued):
     excluded = {normalize(x) for x in monitored} | {normalize(x) for x in removed}
     excluded |= {normalize(x if isinstance(x, str) else x['username']) for x in already_queued}

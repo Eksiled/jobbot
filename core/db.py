@@ -164,7 +164,7 @@ SCHEMA: list[str] = [
         was_member INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, last_error TEXT,
         peer_id INTEGER, access_hash INTEGER, last_msg_id INTEGER, quality_score REAL,
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
-        last_attempt_at TEXT
+        last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT
     )""",
 ]
 
@@ -183,7 +183,8 @@ _TG_UPDATABLE = {
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
-    "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT"},
+    "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
+                        "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -378,6 +379,15 @@ class DB:
             (key, value, utcnow_iso()),
         )
         self.conn.commit()
+
+    @_db_locked
+    def next_onboard_observation(self) -> int:
+        """Persist a strictly increasing order for fetch starts and strike records."""
+        key = 'onboard_observation_sequence'
+        current = self.get_meta(key)
+        value = int(current or 0) + 1
+        self.set_meta(key, str(value))
+        return value
 
     # ---------------- кэш LLM ----------------
     @_db_locked
@@ -1137,7 +1147,7 @@ class DB:
     def onboard_mark(self, username, **fields) -> None:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
-                   'settings_ok', 'last_attempt_at'}
+                   'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 

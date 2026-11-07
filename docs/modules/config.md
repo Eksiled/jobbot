@@ -18,6 +18,8 @@
   `daily_cap`=30 (1..60) · `tick_minutes`=40 ± `tick_jitter_minutes`=10 · `pull_interval_min`=30 ·
   `pull_first_hours`=24 · `pull_read_limit`=50 · `spam_cutoff`=0.5 · `cleanup_delay_seconds`=[5,15] ·
   `pull_delay_seconds`=[2,5].
+- `App.config_file_channels` — каналы из самого `config.yaml` (до домёрживания `extra_channels.txt`) = личные каналы
+  владельца: `/unlisten` их только снимает с прослушки, никогда не отписывает.
 - `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project; валидируется — без `:`/пробелов,
   ≤32, т.к. уходит в callback_data меню) · `title` (кнопки бота) · `profile` (YAML-файл) · `hh_title`
   (точное имя в поповере HH для Playwright) · `hh_id` · `cv_path` (путь к CV относительно корня

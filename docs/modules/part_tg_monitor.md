@@ -87,6 +87,18 @@
   локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin
   (активация / дозаливка mute+archive / проверка заявок); канал пропал из диалогов → `settings_ok=2`, ретрай
   прекращается; превью `/channels`/`/cleanup` одноразовые и ограничены.
+- **Ручная отписка и `/unlisten` (07.11, после живого прогона):** `detect_manual_unsubscribes` (чистое; сверка по
+  username И `peer_id`; пустой/подозрительный снапшот — >50% при ≥3 — не вердикт) → `reconcile_manual_unsubscribes`
+  на старте (по результату стартового `get_dialogs`, до матчинга/резолвов) и `maybe_check_manual_unsubscribes` раз в
+  6 ч (СВЕЖИЙ `get_dialogs`, отметка времени — только после завершённой проверки). **Правило двух проверок:** канал
+  снимается, только если его нет в двух РАЗНЫХ снапшотах подряд (`missing_in_dialogs` + `missing_observed_at`,
+  порядок снапшотов — `db.next_onboard_observation`); на первом страйке на старте канал лишь не резолвится. Снятие —
+  `left` + `removed_channels.txt` + одно уведомление. `/unlisten @канал` (`classify_unlisten` →
+  leave / stop / stop_keep): подтверждение кнопкой (`onb:unl:go:<name>` / `onb:unl:no`), фоновая таска под
+  `tg_onboard_lock` → `ctx.tg_unlisten_channel(username, leave)`; каналы из `config.yaml` (`App.config_file_channels`)
+  и `was_member=1`/pull НИКОГДА не отписываются; решение об отписке — по свежему индексу диалогов, нет в нём → честный
+  ответ «снял только с прослушки». Принято без фикса: совпадение username/числового id с ДРУГИМ чатом может помешать
+  автоснятию (безопасная сторона — подстрахуют пруннинг и `/cleanup`).
 
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
 

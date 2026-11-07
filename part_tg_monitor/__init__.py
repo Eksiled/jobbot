@@ -121,13 +121,41 @@ async def setup(ctx: AppContext) -> None:
     # Так убираем пачку get_entity по всему пулу на старте — корень рецидивных FloodWait
     # (B29) — и мониторинг поднимается ДАЖЕ во время активного resolve-флуда.
     by_username: dict = {}
+    dialogs_ok = False
     try:
+        fetch_sequence = (ctx.db.next_onboard_observation()
+                          if ctx.app.cfg.onboard.enabled else None)
         by_username = _index_dialogs_by_username(await client.get_dialogs())
+        by_username.observation_seq = fetch_sequence
+        dialogs_ok = True
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:   # getDialogs тоже бывает flood-лимитится → общий бэкофф, не долбим резолв
             set_flood_backoff(ctx, secs)
         ctx.log.warning("[part_tg_monitor] get_dialogs не удался (%s) — точечный резолв", e)
+
+    startup_missing = ({row['username'] for row in ctx.db.onboard_list(status='active', mode='push')
+                        if row['missing_in_dialogs']} if ctx.app.cfg.onboard.enabled else set())
+    if dialogs_ok and ctx.app.cfg.onboard.enabled:
+        import time
+
+        completed = False
+        try:
+            completed, observed_missing = await _reconcile_startup_unsubscribes(ctx, by_username)
+            if completed:
+                startup_missing = observed_missing
+            else:
+                startup_missing |= observed_missing
+            if completed:
+                ctx.tg_unsubscribe_checked_at = time.monotonic()
+        except Exception:
+            ctx.log.warning('[tg_onboard] не удалось сообщить о проверке отписок', exc_info=True)
+        ctx.tg_dialogs_cache = by_username if completed else None
+        ctx.tg_dialogs_cached_at = time.monotonic() if completed else 0.0
+        for row in ctx.db.onboard_list(status='active', mode='push'):
+            entity = by_username.entities_by_id.get(row['peer_id'])
+            if entity is not None:
+                by_username.setdefault(row['username'], entity)
 
     digest = None
     if cfg.digest_chat:
@@ -144,7 +172,8 @@ async def setup(ctx: AppContext) -> None:
     # но щадяще: только вне флуд-бэкоффа, не более discovery.startup_resolve_cap, и на первом
     # же FloodWait стоп (бэкофф ставит сам _resolve) — НЕ пачкой по всему пулу.
     if missing and not in_flood_backoff(ctx):
-        for ch in _plan_startup_resolves(missing, ctx.app.cfg.discovery.startup_resolve_cap):
+        resolve_missing = [ch for ch in missing if ch.lstrip('@').lower() not in startup_missing]
+        for ch in _plan_startup_resolves(resolve_missing, ctx.app.cfg.discovery.startup_resolve_cap):
             ent = await _resolve(client, ch, ctx)
             if ent is not None:
                 entities.append(ent)
@@ -251,7 +280,7 @@ async def setup(ctx: AppContext) -> None:
     async def cleanup_channel(username: str, leave: bool, dialogs: dict) -> bool:
         from telethon.tl.functions.channels import LeaveChannelRequest
 
-        from core.config import EXTRA_CHANNELS_PATH, add_removed_channel
+        from core.config import EXTRA_CHANNELS_PATH
         from part_tg_monitor.channel_onboard import cleanup_sets
         uname = normalize(username)
         extras = (EXTRA_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
@@ -268,6 +297,11 @@ async def setup(ctx: AppContext) -> None:
             await client(LeaveChannelRequest(dialogs[uname]))
             from part_tg_monitor.channel_onboard_io import invalidate_dialogs
             invalidate_dialogs(ctx)
+        remove_listening(uname, row)
+        return True
+
+    def remove_listening(uname, row):
+        from core.config import add_removed_channel
         add_removed_channel(uname)
         peer_id = row['peer_id'] if row is not None else None
         entities_list[:] = [e for e in entities_list
@@ -277,12 +311,28 @@ async def setup(ctx: AppContext) -> None:
             _register()
         monitored.discard(uname)
         cfg.channels[:] = [c for c in cfg.channels if normalize(c) != uname]
-        return True
+
+    async def unlisten_channel(username: str, leave: bool, *, last_error=None) -> str:
+        uname = normalize(username)
+        rows = ctx.db.onboard_list()
+        row = next((r for r in rows if normalize(r['username']) == uname), None)
+        leave = leave and _unlisten_may_leave(uname, row,
+                                             getattr(ctx.app, 'config_file_channels', set()))
+        result = 'stopped'
+        if leave:
+            if in_flood_backoff(ctx):
+                raise RuntimeError('FloodWait backoff')
+            result = 'left' if await _leave_from_dialogs(ctx, client, uname) else 'not_found'
+        remove_listening(uname, row)
+        if row is not None:
+            ctx.db.onboard_mark(uname, status='left', left_at=utcnow_iso(), last_error=last_error)
+        return result
 
     ctx.tg_add_channel = add_channel
     ctx.tg_onboard_join = join_channel
     ctx.tg_onboard_listen = _listen
     ctx.tg_cleanup_channel = cleanup_channel
+    ctx.tg_unlisten_channel = unlisten_channel
 
     # Убрать канал из пула (авто-пруннинг): снять с прослушки, исключить при старте, отписаться.
     async def remove_channel(username: str) -> bool:
@@ -374,6 +424,42 @@ async def setup(ctx: AppContext) -> None:
 
 
 # --------------------------- обработка сообщений ---------------------------
+async def _reconcile_startup_unsubscribes(ctx, dialogs):
+    from core.config import add_removed_channel
+    from part_tg_monitor.channel_onboard_io import reconcile_manual_unsubscribes
+
+    async def remove(name):
+        add_removed_channel(name)
+        ctx.db.onboard_mark(name, status='left', left_at=utcnow_iso(),
+                            last_error='owner_unsubscribed')
+        channels = ctx.app.cfg.tg_monitor.channels
+        channels[:] = [channel for channel in channels if channel.lstrip('@').lower() != name]
+        return True
+
+    return await reconcile_manual_unsubscribes(ctx, dialogs, remove)
+
+
+def _unlisten_may_leave(username, row, config_channels):
+    owned = {channel.strip().lstrip('@').lower() for channel in config_channels}
+    return (username not in owned and
+            (row is None or (not row['was_member'] and row['mode'] != 'pull')))
+
+
+async def _leave_from_dialogs(ctx, client, username):
+    from telethon.tl.functions.channels import LeaveChannelRequest
+
+    from part_tg_monitor.channel_onboard_io import dialogs_index, invalidate_dialogs
+    invalidate_dialogs(ctx)
+    dialogs = await dialogs_index(ctx, client, _index_dialogs_by_username)
+    if not dialogs:
+        raise RuntimeError('пустой список диалогов — повтори позже')
+    if username in dialogs:
+        await client(LeaveChannelRequest(dialogs[username]))
+        invalidate_dialogs(ctx)
+        return True
+    return False
+
+
 def _entity_matches_channel(entity, username, peer_id):
     names = {(getattr(entity, 'username', '') or '').lower(),
              *(name.lower() for name in _iter_active_usernames(entity))}
@@ -767,15 +853,27 @@ def _iter_active_usernames(entity):
             yield str(un)
 
 
+class _DialogsIndex(dict):
+    def __init__(self):
+        super().__init__()
+        self.dialog_ids = set()
+        self.entities_by_id = {}
+        self.observation_seq = None
+
+
 def _index_dialogs_by_username(dialogs) -> dict:
     """username (lower, без @) -> entity из уже загруженных диалогов. Чистая функция.
     get_dialogs() — один вызов (messages.getDialogs), НЕ ResolveUsername: берём entity
     подписанных каналов отсюда вместо пачки get_entity на старте (корень флудов, B29)."""
-    out: dict = {}
+    out = _DialogsIndex()
     for d in (dialogs or []):
         ent = getattr(d, "entity", None)
         if ent is None:
             continue
+        entity_id = getattr(ent, 'id', None) or getattr(ent, 'channel_id', None)
+        if entity_id is not None:
+            out.dialog_ids.add(entity_id)
+            out.entities_by_id[entity_id] = ent
         uname = getattr(ent, "username", None)
         if uname:
             out[str(uname).lower()] = ent

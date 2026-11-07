@@ -40,6 +40,8 @@ class AppContext:
     tg_dialogs_cache: Any = None
     tg_dialogs_cached_at: float = 0.0
     tg_onboard_listen: Any = None
+    tg_unlisten_channel: Any = None
+    tg_unsubscribe_checked_at: float | None = None
     tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
     do_stop: Any = None         # async callable(): логика /stop (для команды и панели-кнопки)
     do_resume: Any = None       # async callable(): логика /resume

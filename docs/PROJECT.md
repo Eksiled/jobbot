@@ -68,8 +68,14 @@ Telegram и ждёт подтверждения кнопкой.
   scheduler, флаги `monitoring_active`/`hh_running`/`tg_flood_until`, колбэки
   tg_pause/resume/add_channel/backfill, do_stop/do_resume).
 - `diagnostics.py` — `/status /stop /resume /new_channels /similar /ping /test /help`.
-- `settings_menu.py` — `/settings /panel /menu /addrole /addarea /autodiscover` + все callback'и панели.
-- `metrics.py` — `/metrics /applied /responded /iter`, `APP_VERSION` (тег итерации), снапшоты.
+- `settings_menu.py` — `/settings /panel /menu /addrole /autodiscover` + все callback'и панели. С 07.11 разложено по
+  платформам: 📱 TG▸ (очередь каналов · поиск каналов · настройки TG) · 💼 HH▸ (действия · настройки HH) ·
+  ⚙️ Настройки = общее (профили · 👔 Роли · 🖥 Формат — единый тумблер HH `schedule` + TG `require_remote` · 📄 CV ·
+  📌 Отложенные · LLM). Кнопки и команды зовут один код (`diagnostics.show_*`, `part_onboard.start_onboard`).
+- `metrics.py` — `/metrics /applied /responded /iter`, `APP_VERSION` (тег итерации), снапшоты. С 07.11 `/metrics`
+  открывается **собесами**; воронка показано → откликнулся (бот/руками/TG) → ответили → собес → оффер; `viewed`
+  («просмотрено») и отказы — отдельные ветки (не в response rate); корзина «без реакции» вычисляемая
+  (`db.no_reaction`, порог `metrics.no_reaction_days`=3; deferred = реакция).
 - `letter_guard.py` — `LetterGuard`: защита письма от чужих чисел/ссылок/контактов (инъекция из вакансии).
 - `contacts.py` — единый источник контакт-паттернов (email / TG @handle / t.me-ссылка): `EMAIL_RE`/`TG_RE`
   (для `letter_guard`) и `CONTACT_RE` (для `text_gen.strip_foreign_contacts`) из общих фрагментов — чтобы
@@ -142,7 +148,10 @@ Telegram и ждёт подтверждения кнопкой.
 - `nanny.py` — `run_nanny`: читает `hh.ru/applicant/negotiations`, извлекает карточки ОТКЛИКА
   (`_is_application` — отличает их от рекомендованных вакансий на той же странице), классифицирует
   статусы (приглашение/отказ/просмотрено) → метрики, одним сгруппированным сообщением с пометкой
-  происхождения (🤖 отклик бота / ручной).
+  происхождения (🤖 отклик бота / ручной). С 07.11 листает все страницы (`hh.nanny_max_pages`=6, пауза 2–4 с),
+  «просмотрено» пишется как `viewed` (не `reply`), незнакомые бейджи — WARN в лог.
+- **«📌 Отложить» на первой карточке (07.11):** фоновая карточка `hhdefer:` → `db.hh_defer_if_matched` (строго из
+  `matched`); ручной `/hh` DECIDE = `triage` (Да/Отложить/Пропустить), Skip через гард `hh_update_pre_send`.
 - `browser.py`, `parser.py`, `login.py`, `selectors.yaml` — браузер, парсинг, вход, селекторы.
 
 ### part_tg_outreach/ (Часть 3 — первый круг готов), part_linkedin/ (заглушка)
@@ -153,6 +162,11 @@ Telegram и ждёт подтверждения кнопкой.
   **CV-аттач (07.11):** в ЛС подпись-контакт не клеится (`outreach(with_signature=False)`), и к письму
   прикладывается CV профиля-победителя (`ResumeBinding.cv_path` → `_deliver` `send_file`; CV вне git в
   `data/cv/<key>/<оригинал>`). Детали — `docs/modules/part_tg_outreach.md`.
+  **«📌 Отложить» (07.11):** `tgdefer:` на карточке мониторинга под `_send_lock` (`locks.py`).
+  **Трекер откликов/ответов (07.11):** `replies.py` (чистое) + `replies_io.py` (Telethon ТОЛЬКО `iter_dialogs`/
+  `iter_messages`, 0 резолвов): своё ЛС контакту вакансии → «откликнулся вручную» (`outreach_by`); ответ рекрутёра →
+  `text_gen.classify_short` (собес/отказ/оффер/ответ). Раз в 3 ч + `/tg_replies`; тексты ЛС не логируются.
+  Конфиг `tg_outreach.replies`.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
@@ -255,15 +269,16 @@ headless с временным профилем и перехватом всех
 | `/cleanup` | отписка/стоп чтения: блок «каналы очереди» + блок «ранее добавленные» (`extra_channels.txt`) |
 | `/unlisten @канал` | снять один канал с прослушки (с подтверждением); свои каналы владельца не отписываются |
 | `/deferred` (`/отложенные`) | единый список отложенных вакансий 🌐 HH + ✈️ TG |
-| `/addrole <...>`, `/addarea <...>` | расширить пул ролей/стран HH (поиск по справочнику) |
+| `/addrole <...>` | расширить пул ролей HH (поиск по справочнику); `/addarea` убран (area производна от формата) |
 | `/autodiscover` | тумблер фонового авторасширения каналов |
 | `/hh_test`, `/hh` | HH: dry-run / реальный прогон откликов |
 | `/screen` | тумблер фонового скрининга HH |
 | `/nanny` | HH-няня вручную (прочитать статусы откликов) |
 | `/balance` | остаток DeepSeek (+ авто-алерт раз/сутки при низком остатке) |
-| `/metrics` | воронка TG+HH (сегодня/7д/всего) + response-rate + вехи версий |
+| `/metrics` | 🎯 собесы + воронка TG+HH (сегодня/7д/всего), response-rate, «без реакции», вехи версий |
+| `/tg_replies` | проверить TG-переписку с рекрутёрами сейчас (ручные отклики + исходы ответов) |
 | `/applied <id>` | отметить ручной отклик в воронку |
-| `/responded <id> [reply\|interview\|offer\|reject]` | записать исход |
+| `/responded <id> [reply\|interview\|offer\|reject\|viewed]` | записать исход (`viewed` = просмотрено) |
 | `/iter <label>` | поставить веху версии |
 
 ---

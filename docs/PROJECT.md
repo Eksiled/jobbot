@@ -106,6 +106,14 @@ Telegram и ждёт подтверждения кнопкой.
   бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
   раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
   `/channels_status`, `/cleanup`, `/unlisten @канал`. Таблица `channel_onboard`, конфиг `cfg.onboard` (§5).
+- `hashtag_discovery.py` (чистое) + `hashtag_discovery_io.py` (Telethon) — **хэштег-discovery (07.11)**: фон `tg_hashtag`
+  (такт сразу при старте + раз в ~2 ч, один тег по кругу, `pages_per_run`, суточный кап вызовов), только
+  `SearchPostsRequest(hashtag=)` (никогда `query=`/Stars); гейт: views>20 · не бродкаст · job_signal · **direction-гейт**
+  (`target_direction='hr'`, хэштеги вырезаются до маркеров `core.direction`); новые каналы → `channel_catalog`
+  (`source=tg_hashtag`) + pull-очередь с access_hash. Падение `remains` → `hashtag_paid_guard` + алерт. Итог такта —
+  `kv.hashtag_last_run` → блок в `/status`. Конфиг `cfg.hashtag`.
+- Способ отклика TG (`filtering.classify_apply`): telegram (только при @username) → hh → linkedin → email → site →
+  **phone** (только показ «📞», без кнопки и авто-ЛС, 07.11) → none.
 - `channel_value.py` (чистый модуль, тестируемый) — `value_score` (релевантность + домен-фит
   крипто/iGaming/web3 + размер → 0..100) и `classify_tier` (→ `auto`/`review`/`skip`).
   Оценивает канал под ОДИН профиль (HR этого оператора) — см. контраст с `core/catalog.py`.
@@ -134,8 +142,9 @@ Telegram и ждёт подтверждения кнопкой.
   `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью
   (бесплатно, без резолва/FloodWait) в пул-формат, после чего `catalog_build` пересчитывает их штатно.
 - `scripts/tg_hashtag.py` (07.11) — разведка нативного поиска постов TG по хэштегу (`channels.searchPosts`,
-  путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). Пока не встроен
-  в бот — в ROADMAP P0 «Хэштег-discovery» → «Единый Авто-дискавери».
+  путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). `--session PATH` —
+  отдельный аккаунт (2-й акк юзера `data/second.session`, гард от `jobbot.session`), `login` — вход по QR (+2FA).
+  Встроено в бот 07.11 как фон `tg_hashtag` (см. `part_tg_monitor` ниже).
 
 ### part_hh/
 - `__init__.py` — `/hh_test /hh /screen /nanny`, кнопки `✍️ Откликнуться`/`👎 Не интересно`,

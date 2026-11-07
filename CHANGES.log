@@ -1,3 +1,10 @@
+## 2026-11-08 00:15 (фиксация сессии-пульта 07.11 вечер–ночь)
+- Доки: PROJECT.md (хэштег-discovery в боте, способ отклика phone, `--session`/QR в tg_hashtag), modules diagnostics
+  (оформление /status, OK_STATES, paid-guard), part_onboard (`_profiles_text`). Карта v17. ROADMAP P0.5: дизайн единого
+  дискавери + самообучающийся набор тегов.
+- Запущен суточный тест лимитов хэштег-поиска на 2-м акке (`data/tg_hashtag_pool/limits_24h.sh`, лог `limits_24h.log`, до ~09.11 00:00).
+- Напоминание (scheduled task) 10.11 10:00 — read-only разбор отдачи тегов.
+
 ## 2026-11-07 ~23:55 (HR-гейт хэштег-поиска, чистка мусора, теги из наших HR-постов) [в dev, запушено]
 - `hashtag_discovery.direction_hit` + `real_rows(direction=)` + `HashtagDiscoveryCfg.target_direction='hr'`: хэштеги вырезаются
   до маркеров `core.direction` — в очередь только каналы с HR-вакансиями. 8 мусорных pull-каналов (актёры/водители/кассиры/

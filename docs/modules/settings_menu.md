@@ -15,7 +15,9 @@
   похожие, ревью, как работает) · `⚙️ Настройки TG ▸` (`p_tg_set`, `_tg_set_kb`: порог TG-вакансий, автопилот
   TG-аутрич, порог автопилота TG).
 - **💼 HH ▸** (`p_hh`, `_hh_kb`): только действия — тест, реальный прогон, проверить отклики, `⚙️ Настройки HH ▸`
-  (`p_hh_set`, `_hh_set_kb`: порог HH, лимит/день, скрининг фон, няня фон, автопилот HH).
+  (`p_hh_set`, `_hh_set_kb`: порог HH, лимит/день, скрининг фон, няня фон, «🤖 Автопилот HH: не реализован»). **С 07.11 `auto_hh` ничего не переключает и
+  не пишет overrides** — только алерт «отклики всегда требуют подтверждения» (runner флаг не читает; поле
+  `general.autopilot.hh` в конфиге сохранено под будущий автоотклик).
 - **⚙️ Настройки** (`_main_kb`, `/settings`, `open`/`menu`) — ТОЛЬКО общее для аккаунта/профиля: 👥 Профили ·
   👔 Роли · 🖥 Формат · 📄 Настройка по CV (`do_onboard` → `part_onboard.start_onboard`, тот же старт, что `/onboard`) ·
   📌 Отложенные (`do_deferred`, единый HH+TG) · 🧠 LLM · Закрыть.
@@ -43,7 +45,7 @@
   `c.resumes` → прежнее глобальное меню ролей.
 - **«👥 Профили» (шаг 9 + Edit)** — добавление/удаление/**редактирование** профиля. Роутинг: callback-экшены
   `prof`, `profadd`, `profdel`, `profdel:<key>`, `profdelok:<key>`, **`profedit`, `profedit:<key>`,
-  `profedit_title:<key>`, `profedit_headline:<key>`** в `on_cb` делегируются в `part_onboard`
+  `profedit_title:<key>`, `profedit_headline:<key>`, `profedit_hh:<key>`** (07.11) в `on_cb` делегируются в `part_onboard`
   (`profile_menu`/`start_profile`) — сама логика и FSM живут там (см. [part_onboard](part_onboard.md)).
 - **«📌 Отложенные» (`do_deferred`) — в ⚙️ Настройках** (с 07.11; раньше в HH-субпанели) →
   `part_hh.runner.show_deferred` (таск в `_bg_tasks`). Дублирует команду `/deferred`.

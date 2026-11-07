@@ -347,6 +347,10 @@ class HHPaused(Exception):
     pass
 
 
+class HHBusy(Exception):
+    pass
+
+
 async def ensure_resume_ids(ctx, page) -> None:
     if ctx.hh_resume_ids_resolved:
         return
@@ -400,6 +404,13 @@ async def _guarded_page(ctx):
             raise HHPaused
         async with hh_page() as page:
             yield page
+
+
+async def list_hh_resumes(ctx) -> list[tuple[str, str]]:
+    if _HH_LOCK.locked():
+        raise HHBusy
+    async with _guarded_page(ctx) as page:
+        return await parser.collect_resume_ids(page, ctx.app.cfg.hh.base_url)
 
 from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (поздний импорт против циклической зависимости)
 

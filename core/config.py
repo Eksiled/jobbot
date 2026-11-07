@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -382,6 +383,34 @@ def set_override(keys: list[str], value: Any) -> None:
         yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
 
 
+def load_profiles(root: Path, resumes) -> dict[str, Profile]:
+    profiles = {}
+    for binding in resumes:
+        if binding.key in profiles:
+            raise ValueError(f"Повторяющийся ключ резюме: {binding.key!r}")
+        path = root / binding.profile
+        if not path.is_file():
+            raise FileNotFoundError(f"Профиль резюме {binding.key!r} не найден: {path}")
+        profiles[binding.key] = Profile.model_validate(_read_yaml(path))
+    return profiles
+
+
+def is_single_mode(root: Path) -> bool:
+    return (root / "config" / "profile.local.yaml").exists()
+
+
+def reload_profiles(app) -> bool:
+    try:
+        if is_single_mode(app.root):
+            return True
+        profiles = load_profiles(app.root, app.cfg.resumes)
+        app.profiles = profiles
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning("Не удалось перезагрузить профили", exc_info=True)
+        return False
+
+
 def load_app(
     config_path: Path = CONFIG_PATH,
     profile_path: Path = PROFILE_PATH,
@@ -403,13 +432,7 @@ def load_app(
         # остаётся пустым — потребители (HH/TG score_profiles) падают на {"default": profile}.
         profile = Profile.model_validate(_read_yaml(profile_local_path))
     elif cfg.resumes:
-        for binding in cfg.resumes:
-            if binding.key in profiles:
-                raise ValueError(f"Повторяющийся ключ резюме: {binding.key!r}")
-            path = PROJECT_ROOT / binding.profile
-            if not path.is_file():
-                raise FileNotFoundError(f"Профиль резюме {binding.key!r} не найден: {path}")
-            profiles[binding.key] = Profile.model_validate(_read_yaml(path))
+        profiles = load_profiles(PROJECT_ROOT, cfg.resumes)
         profile = profiles[cfg.resumes[0].key]
     else:
         profile = Profile.model_validate(_read_yaml(profile_path))

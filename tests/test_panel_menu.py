@@ -58,6 +58,20 @@ def test_navigation_keyboards():
         assert kb.inline_keyboard[-1][0].callback_data == 'set:' + parent
 
 
+def test_hh_autopilot_is_disabled(monkeypatch):
+    ctx = context()
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    button = next(b for row in menu._hh_set_kb(ctx).inline_keyboard for b in row
+                  if b.callback_data == 'set:auto_hh')
+    assert 'не реализован' in button.text
+    cb = callback('auto_hh')
+    asyncio.run(router(ctx)(cb))
+    assert ctx.app.cfg.general.autopilot.hh is False
+    override.assert_not_called()
+    assert cb.answer.await_args.kwargs['show_alert']
+
+
 def test_keyboard_callbacks_have_router_branches():
     ctx = context()
     keyboards = [menu._panel_kb(), menu._main_kb(ctx), menu._hh_kb(ctx), menu._hh_set_kb(ctx),

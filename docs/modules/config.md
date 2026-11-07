@@ -10,6 +10,14 @@
 - `load_app(config_path, profile_path, config_local_path, profile_local_path) -> App` — сборка.
   Порядок мёржа: `config.yaml` → `config.local.yaml` (оператор) → `data/overrides.yaml` (меню бота,
   поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.
+- `load_profiles(root, resumes) -> dict[str, Profile]` (07.11) — профили биндингов (`root / binding.profile`);
+  дубль ключа → `ValueError`, нет файла → `FileNotFoundError`. Её зовёт `load_app` (с `PROJECT_ROOT`).
+- `is_single_mode(root) -> bool` (07.11) — есть `config/profile.local.yaml`; единое правило для `reload_profiles` и
+  гарда `part_onboard._profile_allowed`.
+- `reload_profiles(app) -> bool` (07.11) — **hot-reload** без рестарта: single-mode (`config/profile.local.yaml`)
+  → no-op/True; иначе собирает НОВЫЙ словарь целиком и подменяет `app.profiles` ОДНИМ присваиванием (атомарно
+  для asyncio, идущие операции доживают на старом снимке). Сбой → старый словарь остаётся, WARN, `False`.
+  `app.profile` (основной) НЕ трогает — решение юзера 07.11, обновится по рестарту. Зовёт `part_onboard`.
 - `App` — `settings`/`cfg`/`profile`/`profiles`/`root`/`db_path`. Метод `profile_for(resume_key)` →
   профиль выбранного резюме или дефолтный (ключ не найден/`None` → `self.profile`).
 - `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/onboard/hashtag/anomalies/metrics` +
@@ -50,7 +58,7 @@
 
 ## Связи
 - **Зовёт:** `_read_yaml`, `_deep_merge` (внутренние); pydantic.
-- **Кто зовёт:** `main.load_app`, `core/context` (`App` в `AppContext`), `core/scoring`
+- **Кто зовёт:** `main.load_app`, `part_onboard` (`reload_profiles` после CRUD профилей, 07.11), `core/context` (`App` в `AppContext`), `core/scoring`
   (`app.profiles`/`app.profile_for`), `core/settings_menu` (`set_override`), все части через `ctx.app`.
 
 ## Пути/секреты (константы модуля)

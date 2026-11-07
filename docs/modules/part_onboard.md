@@ -32,15 +32,37 @@
   `os.replace`, `finally: unlink(missing_ok)`). Роли → существующий `set:rolesp:<key>` (пер-профильный
   редактор в [settings_menu](settings_menu.md)). FSM ввода (`profedit_title`/`profedit_headline`) — через
   `_profile_text`; `_profile_flow` сбрасывается на входе в список (`action=="prof"`) — чистая отмена
-  навигации. Гард `_profile_allowed` (не single-mode) обязателен и на правке. Название меняется в памяти
-  (`cfg.resumes`), headline в `app.profiles` — по рестарту (UI говорит «перезапусти бота»).
+  навигации. Гард `_profile_allowed` (не single-mode) обязателен и на правке.
+- **«🔗 HH-резюме» (`profedit_hh:<key>`, 07.11 — фикс бага «нельзя привязать после „Позже“»):** привязать/
+  перепривязать резюме любому профилю. Живой список читается в ФОНОВОМ таске (`_fetch_hh_resumes`, ссылка в
+  `_bg_tasks`) через `part_hh.runner.list_hh_resumes` → кнопки `profile:hhpick:<i>` (в callback только индекс —
+  лимит 64 байта) + `profile:hhcancel`; список/ключ/`prompt_id` — в `_profile_flow` (шаг `profedit_hh_pick`),
+  чужой/устаревший `message_id` → «Эта кнопка устарела.». **Фолбэк (решение юзера):** HH занят (`HHBusy`) / на
+  паузе / капча-разлогин / пусто / ошибка → причина одной строкой + ручной ввод точного названия (шаг
+  `profedit_hh`). Капча → `report_block`, разлогин → `report_relogin` (как в runner: HH встаёт на паузу).
+  `_save_hh_title`: выбор из списка → `hh_title` + `hh_id=<id выбранного>` (фолбэк `scoring` при неоднозначном
+  названии; дубль названий на HH → предупреждение); ручной ввод → `hh_id=""` + предупреждение «название не сверено».
+  → `_save_resumes` (ПОЛНЫЙ список) → сброс `ctx.hh_resume_ids_resolved/attempts`, `ctx.resume_ids[key]` и meta
+  `hh_resume_ids` = выбранный id (ручной ввод — ключ удаляется; иначе `ensure_resume_ids` восстановит старый id
+  из кэша). Сбой записи кэша → WARN + предупреждение в ответе. **Идёт прогон HH (`_HH_LOCK` занят)** → в
+  хендлере не сохраняем и не ждём: фоновый таск `async with _HH_LOCK` → то же сохранение (перепроверка биндинга)
+  после прогона, ответ «привязка сохранится сразу после него».
+- **Hot-reload (07.11):** после КАЖДОЙ успешной мутации (add / delete / название / headline / HH-резюме) —
+  `core.config.reload_profiles(ctx.app)` → подмена `app.profiles` одним присваиванием; новый профиль сразу
+  участвует в скоринге, правка headline видна сразу. Фраз «перезапусти бота» в сообщениях больше нет; если
+  reload не удался: **add/headline** (меняют файлы профиля) — профиль сначала валидируется `Profile.model_validate`,
+  после записи при сбое reload — ОТКАТ (add: прежний `resumes` + удаление yaml/CV; если восстановить `resumes` не
+  вышло — файлы НЕ удаляются, «откат не завершён»; headline: прежний текст файла атомарно) → «файл профиля
+  невалиден — изменение отменено». **Название/HH/удаление** файлы не трогают → без отката, явное «⚠️ один из
+  файлов профилей невалиден — при перезапуске бот не поднимется» (load_app строгий). `app.profile` (основной)
+  не перечитывается (решение юзера) — по рестарту.
 - `start_profile(ctx, cb)` — гард single-mode → ставит FSM `_profile_flow[owner] = {step:"document"}` → просит CV.
 - FSM приёма (`_profile_document` → `_profile_text` → `_profile_review` → `_profile_callback`): CV (валидация
   суффикс/размер, обработка в фоновой задаче, ссылка держится в `_bg_tasks`) → ключ (валидация `_binding`:
   `ResumeBinding` + `[A-Za-z0-9_-]`, не «local»; коллизия ключа/файла → переспрос) → точный `hh_title`
   (или «Привязать позже») → инлайн-ревью → аппенд биндинга.
 - `_save_resumes(cfg, resumes)` — пишет ВЕСЬ список: `set_override(["resumes"], [b.model_dump() …])`.
-- `_profile_allowed(root, resumes)` — гард: `resumes` непусты И нет `config/profile.local.yaml`.
+- `_profile_allowed(root, resumes)` — гард: `resumes` непусты И не `core.config.is_single_mode(root)`.
 
 ## Автосохранение CV (07.11) — `core/cv_store.py` + оба флоу
 CV, загруженный в бот, сохраняется как файл для TG-аутрича под **исходным именем** (его видит рекрутёр),
@@ -97,7 +119,7 @@ CV, загруженный в бот, сохраняется как файл д�
 - **Профиль-CRUD пишет ВСЕГДА полный список `resumes`** (класс B: `_deep_merge` ЗАМЕНЯЕТ списки — дельта
   потеряет остальные профили). Не создаёт `profile.local.yaml` (иначе включит single-mode); профили —
   `profile.<key>.yaml` + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
-  Активация добавленного профиля — по рестарту (`app.profiles` грузится на старте; in-memory hot-reload отложен).
+  Активация добавленного профиля — сразу (hot-reload `reload_profiles`, 07.11).
 - **Новый профиль наследует `contacts` из базового `config/profile.yaml`** (`build_profile_yaml(data, base_contacts)`),
   когда CV-экстракция их не дала: один пользователь → один telegram/email на все CV. Чтение базы в
   `_profile_callback` защищено (`OSError/UnicodeDecodeError/yaml.YAMLError` + не-dict → `base_contacts=None`,
@@ -106,13 +128,14 @@ CV, загруженный в бот, сохраняется как файл д�
   `extract_from_cv` — игнорируется (не рушит экстракцию).
   Удаление мутирует `cfg.resumes` сразу (скоринг `scoring.py:100` итерирует по нему → удалённый не выбирается).
 - **`profile.local.yaml` авторитетен** (см. [config](config.md)): перекрывает `resumes` → гард перед перезаписью обязателен.
-- После apply нужен **рестарт бота** (`load_app` читает профиль на старте) — UI это прямо говорит;
+- После apply `/onboard` (single-mode) нужен **рестарт бота** (`load_app` читает профиль на старте) — UI это прямо говорит;
   `professional_role` для HH оператор добавляет `/addrole` (кандидаты показаны).
 - `resolve_hh_roles` — класс A по смыслу: не включать роль по общим словам (over-match ловит чужие роли).
 - Защита от гонок генераций (`_generation`): отменённый/перезапущенный онбординг не применит старый результат.
 
 ## Связи
-- **Зовёт:** `core/onboard` (движок), `core/cv_store` (санитизация/путь/атомарная запись CV),
+- **Зовёт:** `core/onboard` (движок), `core/config.reload_profiles` (hot-reload), `part_hh.runner.list_hh_resumes` +
+  `part_hh.block.report_block/report_relogin` (привязка HH-резюме), `core/cv_store` (санитизация/путь/атомарная запись CV),
   `core/text_gen` (extract), `core/config` (`PROJECT_ROOT`, пути local),
   `api.hh.ru/professional_roles` (каталог ролей), `ctx.notifier` (кнопки).
 - **Кто зовёт:** `main.PARTS` (первым — ставит `/onboard`). Результат (`*.local.yaml`) читает `load_app`

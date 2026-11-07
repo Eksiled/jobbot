@@ -1,3 +1,9 @@
+## 2026-11-08 ~01:15 (дрейф-чек доков в CI; фиксация)
+- `scripts/check_docs_drift.py` (AST: публичные символы core/part_*/main ↔ `docs/modules/*.md` целым словом; allowlist
+  `docs/modules/_drift_allow.txt` — 31 свёрнутый хелпер; `--map` — модули на локальной копии карты; fail-closed) + шаг
+  «Check docs drift» в CI lint (зелёный). Мандат фиксации п.5 ссылается на скрипт. Первый ручной дрейф-чек: 5 модулей не на
+  карте + ~15 функций без доков — закрыто (`a62269d`, карта v19). PROJECT.md: access_hash-скрининг. 1078 тестов.
+
 ## 2026-11-08 ~01:00 (access_hash в авто-дискавери; разбор TGStat/каталога; фиксация) [в dev, запушено]
 - Авто-дискавери: `discovered_channels.channel_id/access_hash/peer_rejected_at` (миграция, бэкап `db.sqlite.20261108-pre-ahash-migr`);
   peer из `GetChannelRecommendations` (только broadcast) → скрининг через `InputPeerChannel` без ResolveUsername и без бюджета

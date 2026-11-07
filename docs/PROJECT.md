@@ -95,7 +95,8 @@ Telegram и ждёт подтверждения кнопкой.
   (getChannelRecommendations: похожие по пулу и триггерно от нового канала),
   `screen_candidates`/`screen_channel` (keyword+LLM по выборке `screen_posts`),
   единый бюджет не более 20 candidate-резолвов за локальные сутки для фонового
-  и ручного скрининга (`/new_channels`),
+  и ручного скрининга (`/new_channels`); **08.11:** кандидаты из рекомендаций хранят `channel_id`+`access_hash`
+  и скринятся через `InputPeerChannel` БЕЗ резолва и вне бюджета (`screen_hashed_per_tick`),
   `add_auto_tier` (авто-добавление тира `auto` по одному + пауза + FloodWait-бэкофф),
   `prune_stale_channels`, `discovery_loop`. Все резолвы под `DISCOVERY_LOCK` (не параллелятся).
 - `channel_onboard.py` (чистое) + `channel_onboard_io.py` (Telethon) — **очередь онбординга каналов (шаг 4, 07.11)**.

@@ -59,6 +59,8 @@ jobs:
         run: ruff check .
       - name: Check mandate sync
         run: python scripts/check_mandates_sync.py
+      - name: Check docs drift
+        run: python scripts/check_docs_drift.py
 
   dependency-audit:
     runs-on: ubuntu-latest

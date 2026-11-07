@@ -37,6 +37,8 @@ def button_route(method, url, vac_id, origin_kind=None):
 
 
 def deferred_action(method, url, origin_kind=None):
+    if method == "phone":
+        return ("show", url)
     if method == "email":
         return ("mail", None)
     try:

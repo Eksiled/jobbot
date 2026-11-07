@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Разведка нативного поиска постов Telegram по хэштегу (channels.searchPosts).
 
+  --session PATH uses a separate account session; --session PATH login authorizes it
+  interactively. Never use the bot's own session path for this option.
+
 Перенесено из пробников сессии 07.11 (см. память `tg-hashtag-search-probe`, ROADMAP «Хэштег-discovery»).
 
 Подкоманды:
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import random
 import sqlite3
@@ -81,17 +85,27 @@ def load_string_session():
     return ss
 
 
-async def _client():
+def _session_path(path: str) -> str:
+    resolved = (PROJECT_ROOT / path).resolve()
+    session_file = Path(str(resolved) if path.endswith('.session') else str(resolved) + '.session')
+    bot_file = Path(f"{TG_SESSION_PATH}.session").resolve()
+    if (session_file == bot_file or session_file.name.casefold() == bot_file.name.casefold()
+            or Path(path).name.casefold() == bot_file.name.casefold()):
+        raise ValueError("--session must not use the bot's session file")
+    return str(resolved)
+
+
+async def _client(session=None, *, login=False):
     from telethon import TelegramClient
 
     s = Settings()
     # flood_sleep_threshold=0: любой FloodWait поднимается исключением (иначе Telethon молча спит и ретраит
     # флуды до 60 с — противоречит правилу «стоп на флуде»).
-    client = TelegramClient(load_string_session(), s.tg_api_id, s.tg_api_hash,
+    client = TelegramClient(_session_path(session) if session else load_string_session(), s.tg_api_id, s.tg_api_hash,
                             receive_updates=False, flood_sleep_threshold=0)
     try:
         await client.connect()
-        if not await client.is_user_authorized():
+        if not login and not await client.is_user_authorized():
             raise SystemExit("Telethon-сессия не авторизована")
     except BaseException:
         await client.disconnect()
@@ -108,7 +122,7 @@ async def _remains(client, label: str, query: str | None = None) -> None:
 
 
 async def cmd_quota(args) -> None:
-    client = await _client()
+    client = await _client(args.session)
     try:
         await _remains(client, "now", args.query)
     finally:
@@ -129,7 +143,7 @@ async def cmd_search(args) -> None:
         raise SystemExit("путь вывода вне data/tg_hashtag_pool")
     saved = 0
     flooded = False
-    client = await _client()
+    client = await _client(args.session)
     try:
         await _remains(client, "before")
         rate, peer, oid = 0, InputPeerEmpty(), 0
@@ -218,9 +232,60 @@ def analyze(files: list[Path]) -> None:
               f"{(sample.get('text') or '')[:110].replace(chr(10), ' ')}")
 
 
+async def cmd_login(args) -> None:
+    import qrcode
+    from telethon.errors import PasswordHashInvalidError, SessionPasswordNeededError
+
+    if not args.session:
+        raise ValueError('login requires --session')
+    qr_path = PROJECT_ROOT / 'data' / 'tg_login_qr.png'
+    client = None
+    try:
+        client = await _client(args.session, login=True)
+        if not await client.is_user_authorized():
+            for _ in range(10):
+                qr = await client.qr_login()
+                image = qrcode.QRCode(border=1)
+                image.add_data(qr.url)
+                image.print_ascii(invert=True)
+                qr_path.parent.mkdir(parents=True, exist_ok=True)
+                image.make_image().save(qr_path)
+                print(f'QR: {qr_path}')
+                print('Телефон со вторым аккаунтом → Настройки → Устройства → Подключить устройство → отсканируй QR')
+                timeout = max(0, (qr.expires - datetime.now(UTC)).total_seconds())
+                try:
+                    await qr.wait(timeout=timeout)
+                except TimeoutError:
+                    continue
+                except SessionPasswordNeededError:
+                    for _ in range(3):
+                        try:
+                            await client.sign_in(password=getpass.getpass('Облачный пароль: '))
+                            break
+                        except PasswordHashInvalidError:
+                            print('Неверный пароль')
+                    else:
+                        print('Три неверные попытки. Запустите login снова.')
+                        return
+                break
+            else:
+                print('QR-код истёк 10 раз. Запустите login снова.')
+                return
+        me = await client.get_me()
+        print(f"{me.first_name or ''} @{me.username or ''} {me.id}")
+    finally:
+        try:
+            qr_path.unlink(missing_ok=True)
+        finally:
+            if client is not None:
+                await client.disconnect()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--session', help='separate account session path')
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser('login')
     q = sub.add_parser("quota")
     q.add_argument("--query", default=None)
     s = sub.add_parser("search")
@@ -229,7 +294,16 @@ def main() -> None:
     a = sub.add_parser("analyze")
     a.add_argument("files", nargs="*", type=Path)
     args = p.parse_args()
-    if args.cmd == "quota":
+    if args.cmd == 'login' and not args.session:
+        p.error('login requires --session')
+    if args.session:
+        try:
+            _session_path(args.session)
+        except ValueError as exc:
+            p.error(str(exc))
+    if args.cmd == 'login':
+        asyncio.run(cmd_login(args))
+    elif args.cmd == "quota":
         asyncio.run(cmd_quota(args))
     elif args.cmd == "search":
         if not 1 <= args.pages <= 50:

@@ -38,11 +38,15 @@ TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 От�
 def tg_deferred_card(row):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
-    for key in ('source_channel', 'text', 'apply_url'):
+    for key in ('source_channel', 'apply_url'):
         if key in keys and row[key]:
             value = str(row[key])
-            limit = 300 if key == 'text' else 500
-            parts.append(value[:limit] + ('…' if len(value) > limit else ''))
+            parts.append(value[:500] + ('…' if len(value) > 500 else ''))
+    if 'text' in keys and row['text']:
+        value = str(row['text'])
+        budget = 3800 - len('\n'.join(parts)) - 1
+        text = value if len(value) <= budget else value[:budget - 1] + '…'
+        parts.insert(1 + int('source_channel' in keys and bool(row['source_channel'])), text)
     return "\n".join(parts)
 
 
@@ -54,6 +58,8 @@ def _tg_deferred_action(row):
 
 def tg_deferred_options(row):
     action, details = _tg_deferred_action(row)
+    if action == 'show':
+        return TG_TRIAGE_OPTIONS[1:]
     label = details[0] if action == 'open' else (
         '✉️ Черновик письма' if action == 'mail' else TG_TRIAGE_OPTIONS[0][1])
     return [(action, label), *TG_TRIAGE_OPTIONS[1:]]

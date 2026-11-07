@@ -539,7 +539,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
     apply_method, apply_url = classify_apply(apply_text, contact)
-    if apply_method == "none":
+    if apply_method in ("none", "phone"):
         tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
         if tg:
             contact = tg
@@ -600,11 +600,11 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                     sender_username = resolved_username
                     origin_label = sender_username
                     ctx.db.update_tg_vacancy(vac_id, sender_username=sender_username)
-            # Автор-юзер оригинального поста без явной цели отклика в тексте («напишите в ЛС»):
-            # поднимаем метод до telegram, чтобы появилась кнопка. apply_url НЕ трогаем — он
-            # None и входит в ключ контент-дедупа (tg_content_digested); аутрич берёт адресата
+            # Автор-юзер оригинального поста без цели отклика или с телефоном: поднимаем метод
+            # до telegram, чтобы появилась кнопка. apply_url НЕ трогаем — он входит в ключ
+            # контент-дедупа (tg_content_digested); аутрич берёт адресата
             # из sender_username, кнопка telegram — callback (url не нужен), _note — из contact.
-            if (apply_method == "none" and origin_kind == "original"
+            if (apply_method in ("none", "phone") and origin_kind == "original"
                     and isinstance(sender_id, int) and sender_id > 0 and sender_username):
                 if target_username(None, sender_username):
                     apply_method = "telegram"
@@ -1031,6 +1031,7 @@ _APPLY_LABEL = {
     "hh": "🟥 отклик: HH",
     "linkedin": "💼 отклик: LinkedIn",
     "site": "🌐 отклик: сайт",
+    "phone": "📞 телефон",
     "none": "отклик: не указан",
 }
 

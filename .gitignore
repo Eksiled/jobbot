@@ -6,6 +6,7 @@
 *.local.yaml
 *.proposed.yaml
 data/hh_token.json
+data/tg_login_qr.png
 data/*.sqlite
 data/*.sqlite-*
 data/backups/

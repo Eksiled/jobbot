@@ -13,6 +13,11 @@
   + задача Планировщика поверх; затем повтор при перезапуске в сессии шага 4. Telethon-сессия цела (integrity ok), лишних
   join/pull нет. Новое правило «ОДИН экземпляр» в CLAUDE/AGENTS (готчи); бот перезапущен через `schtasks /Run /TN Jobbot`
   (работает из неинтерактива), `tg_onboard`/`tg_pull` стартовали.
+- **`scripts/tg_hashtag.py`** (просьба юзера; написал Claude — перенос пробников из scratchpad): `quota` / `search TAG
+  --pages N` / `analyze`. Ревью Codex read-only: 7 находок → 6 fixed (`flood_sleep_threshold=0` — стоп на ЛЮБОМ
+  FloodWait; стоп пагинации без peer/access_hash; без каталога/мониторинга нет ложных NEW; пустой прогон; cleanup
+  клиента; валидация тега против выхода из пула), 1 skipped (сырой ответ целиком — для разведки не нужен) + ревью
+  Claude. ruff чист; `analyze` воспроизводит цифры 07.11. В ROADMAP: hot-reload профилей без рестарта.
 - Доки: `docs/modules/part_tg_monitor.md` — добавлен `next_onboard_action` (grep-сверка публичных символов сессии);
   архитектура CLAUDE/AGENTS — `cv_store`, `channel_onboard`/`_io`.
 

@@ -147,7 +147,7 @@ Claude остаётся на русском. Доки/журналы/CHANGES.log
   4. **Создать надёжную ТОЧКУ ВОССТАНОВЛЕНИЯ** (progress-память: сделано / следующее / как вернуться).
   5. **ДРЕЙФ-ЧЕК доков модулей и карты — ОБЯЗАТЕЛЬНО на КАЖДОЙ фиксации (правило 08.11), не «если менялось»:**
      (а) все публичные функции/классы `core/*.py`, `part_*/*.py`, `main.py` (+ методы `DB`/`TextGen`/`Notifier`) — есть
-     хотя бы упоминание в `docs/modules/*.md` (проверять скриптом по AST, не глазами; мелкие хелперы допустимо «свернуть»
+     хотя бы упоминание в `docs/modules/*.md` (скрипт `python scripts/check_docs_drift.py`, он же в CI; карта — `--map <локальная копия html>`; не глазами; мелкие хелперы допустимо «свернуть»
      в доке родителя — но явно списком); (б) каждый модуль и каждая `part_*` есть на карте (`A9xzejv7w7SjwFdKC1V3eR`) —
      в блоке или в строке «свёрнуто»; (в) рёбра/инварианты, изменённые за сессию, отражены. Расхождение → дописать доки
      и опубликовать карту ДО закрытия фиксации; в отчёте фиксации — строка «дрейф-чек: N найдено / N закрыто».
@@ -172,7 +172,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 08.11.26 — 1070 тестов). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 08.11.26 — 1078 тестов). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки
   `schtasks` над задачей «Jobbot», двойной клик; саму задачу Планировщика под свои пути создаёт

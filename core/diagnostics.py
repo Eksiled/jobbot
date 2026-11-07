@@ -38,6 +38,8 @@ from part_tg_monitor.discovery import (
 
 log = logging.getLogger('jobbot')
 
+OK_STATES = {'running', 'завершено', 'проход закончен', 'няня: страница откликов доступна'}
+
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"
     "Нажми «Отправить», «Пропустить» или «Редактировать» — я сообщу, что ты выбрал."
@@ -364,12 +366,16 @@ async def setup(ctx: AppContext) -> None:
 
 def _channels_status(total, config_count, counts):
     extra = max(0, total - config_count)
-    return (f"Каналы: слушаю {total} (конфиг {config_count}, авто-добавленные {extra}) · очередь: "
-            f"подписан {counts.get(('push', 'active'), 0)} (push) · "
-            f"без подписки {counts.get(('pull', 'active'), 0)} (pull)")
+    return (f"📢 Каналы: слушаю {total:,}\n"
+            f"   конфиг {config_count:,} · авто-добавленные {extra:,}\n"
+            f"   очередь: подписан {counts.get(('push', 'active'), 0):,} · "
+            f"без подписки {counts.get(('pull', 'active'), 0):,}").replace(',', ' ')
 
 
 def _hashtag_status(enabled, run, enqueued, enqueue_cap, calls, call_cap, next_minutes, paid_guard=False):
+    def number(value):
+        return f'{value:,}'.replace(',', ' ') if isinstance(value, int) else str(value)
+
     title = '🏷 Хэштег-поиск'
     if not enabled and not paid_guard:
         return f'{title}: выключен'
@@ -378,17 +384,19 @@ def _hashtag_status(enabled, run, enqueued, enqueue_cap, calls, call_cap, next_m
     elif run == 'invalid':
         last = 'нет данных'
     else:
-        tag = f"#{run['tag']} · " if run['tag'] else ''
-        last = (f"{tag}{run['time']} · посты {run['posts']} → "
-                f"прошли фильтр {run['passed']} → новых найдено {run['new_channels']}"
-                f"\nОстаток: {run['remains_before']} → {run['remains_after']}")
+        tag = f"#{run['tag']}, " if run['tag'] else ''
+        last = (f"последний — {tag}{run['time']}\n"
+                f"   постов {number(run['posts'])} → прошли фильтр {number(run['passed'])} → "
+                f"новых каналов {number(run['new_channels'])}")
         if run['stopped']:
             last += f" · остановка: {run['stopped']}"
+        last += f"\n   квота: {number(run['remains_before'])} → {number(run['remains_after'])}"
     if paid_guard:
-        return f'{title}: ⛔ остановлен — поиск начал тратить платную квоту\n{last}'
-    next_text = f'\nСледующий запуск через {next_minutes} мин' if next_minutes is not None else ''
-    return (f'{title}: {last}\nВ очереди сегодня: {enqueued}/{enqueue_cap} · '
-            f'вызовов сегодня: {calls}/{call_cap}{next_text}')
+        return f'{title}: ⛔ остановлен — поиск начал тратить платную квоту\n   {last}'
+    next_text = f'\n   следующий через {next_minutes} мин' if next_minutes is not None else ''
+    separator = ' · ' if isinstance(run, dict) else '\n   '
+    return (f'{title}: {last}{separator}сегодня: в очередь {number(enqueued)}/{number(enqueue_cap)} · '
+            f'запросов {number(calls)}/{number(call_cap)}{next_text}')
 
 
 def _read_hashtag_status(ctx):
@@ -413,7 +421,7 @@ def _read_hashtag_status(ctx):
             ts = datetime.fromisoformat(run['ts'])
             if ts.tzinfo is None:
                 raise ValueError('timestamp has no timezone')
-            run['time'] = ts.astimezone(tz_of(ctx.app.cfg)).strftime('%d.%m.%Y %H:%M %Z')
+            run['time'] = ts.astimezone(tz_of(ctx.app.cfg)).strftime('%d.%m %H:%M')
             for key in ('remains_before', 'remains_after'):
                 if run[key] is None:
                     run[key] = 'нет данных'
@@ -434,6 +442,19 @@ def _read_hashtag_status(ctx):
                            calls, cfg.daily_call_cap, minutes, paid_guard)
 
 
+def _classify_background_tasks(bg):
+    ok, warnings = [], []
+    for name, item in sorted(bg.items()):
+        task_state = item.get('state', item.get('phase', 'нет данных'))
+        if task_state in OK_STATES:
+            ok.append(f"✓ {name.removeprefix('scheduler:')}")
+        elif name == 'tg_backfill' and task_state == 'переподключение/догон истории':
+            ok.append(f'⟳ {name}')
+        else:
+            warnings.append(f"   ⚠️ {name}: {task_state}")
+    return ok, warnings
+
+
 def _status_text(ctx: AppContext) -> str:
     state = "▶️ работает" if ctx.monitoring_active else "⏸ остановлен"
     m = ctx.app.cfg.models
@@ -442,27 +463,29 @@ def _status_text(ctx: AppContext) -> str:
                                     len(ctx.app.config_file_channels), ctx.db.onboard_counts())
     except Exception:
         log.warning('[status] channel counts unavailable', exc_info=True)
-        channels = 'Каналы: нет данных'
+        channels = '📢 Каналы: нет данных'
     total, digested = ctx.db.tg_status_counts()
     llm = f"{m.provider} ({m.relevance})" if ctx.textgen is not None else "выключена"
     cand = ctx.db.count_candidates("candidate")
     added = ctx.db.count_candidates("added")
     review = ctx.db.count_candidates_by_tier("review")
     bg = ctx.background_status
-    bg_line = ("Фоновые задачи: " + ", ".join(
-        f"{name}={item.get('state', item.get('phase', 'нет данных'))}"
-        for name, item in sorted(bg.items()))
-        if bg else "Фоновые задачи: состояние не зарегистрировано")
+    ok, warnings = _classify_background_tasks(bg)
+    bg_line = '⚙️ Фон: ' + (' · '.join(ok) if ok else
+                            ('нет данных' if bg else 'состояние не зарегистрировано'))
+    if warnings:
+        bg_line += '\n' + '\n'.join(warnings)
     return (
-        f"Мониторинг: {state}\n"
+        f"📡 Мониторинг: {state}\n"
         f"{channels}\n"
-        f"LLM-фильтр: {llm}\n"
-        f"Вакансий обработано: {total}, переслано в дайджест: {digested}\n"
-        f"Каналы-кандидаты: {cand} в очереди на скрининг, добавлено ботом: {added}, "
-        f"на ревью: {review}\n"
+        f"🧠 LLM-фильтр: {llm}\n"
+        + f"📊 Вакансий обработано: {total:,} · в дайджест: {digested:,}\n".replace(',', ' ')
+        + (f"🔎 Каналы-кандидаты: {cand:,} на скрининг · добавлено ботом {added:,} · "
+           f"на ревью {review:,}\n").replace(',', ' ')
+        +
         f"{bg_line}\n"
         f"{_read_hashtag_status(ctx)}\n"
-        f"(/new_channels — просветить; /review — пограничные на добавление)"
+        f"(/new_channels — просветить · /review — пограничные)"
     )
 
 

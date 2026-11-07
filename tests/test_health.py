@@ -152,6 +152,27 @@ def test_status_command_accepts_progress_only_records(tmp_path):
         ctx.app.config_file_channels = set(ctx.app.cfg.tg_monitor.channels)
         ctx.background_status["tg_backfill"] = {"phase": "проход закончен"}
         ctx.background_status["scheduler:tg_health"] = {"phase": "завершено"}
-        assert "проход закончен" in _status_text(ctx)
+        ctx.background_status["discovery"] = {"state": "running"}
+        ctx.background_status["hh_access"] = {"state": "ошибка"}
+        text = _status_text(ctx)
+        assert "✓ discovery" in text and "✓ tg_health" in text
+        assert "✓ tg_backfill" in text
+        assert "   ⚠️ hh_access: ошибка" in text
     finally:
         db.close()
+
+
+def test_background_task_classification():
+    from core.diagnostics import _classify_background_tasks
+
+    ok, warnings = _classify_background_tasks({
+        "hh_access": {"state": "няня: страница откликов доступна"},
+        "tg_backfill": {"phase": "переподключение/догон истории"},
+        "scheduler:job": {"phase": "проход закончен"},
+        "other": {"state": "переподключение/догон истории"},
+        "missing": {},
+        "finished": {"state": "завершено"},
+        "running": {"state": "running"},
+    })
+    assert ok == ["✓ finished", "✓ hh_access", "✓ running", "✓ job", "⟳ tg_backfill"]
+    assert warnings == ["   ⚠️ missing: нет данных", "   ⚠️ other: переподключение/догон истории"]

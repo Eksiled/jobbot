@@ -148,15 +148,9 @@ async def main() -> None:
     # Нативное меню команд Telegram (кнопка «Menu» + автодополнение по «/»).
     try:
         from aiogram.types import BotCommand
-        # Остальные команды остаются рабочими и видны в панели «❓ Команды».
+        # Остальные команды доступны через панель «❓ Команды» и вручную.
         await notifier.bot.set_my_commands([
             BotCommand(command="panel", description="🎛 Панель управления (все кнопки)"),
-            BotCommand(command="onboard", description="Настройка профиля по резюме (CV)"),
-            BotCommand(command="channels", description="Очередь каналов из каталога"),
-            BotCommand(command="channels_status", description="Состояние очереди каналов"),
-            BotCommand(command="cleanup", description="Убрать каналы, добавленные ботом"),
-            BotCommand(command="unlisten", description="Убрать один канал из прослушки"),
-            BotCommand(command="deferred", description="Отложенные вакансии HH"),
         ])
     except Exception:
         log.exception("Не удалось выставить меню команд (set_my_commands)")

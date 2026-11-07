@@ -7,6 +7,8 @@
 
 ## `part_onboard/__init__.py` — бот-UI
 - `setup(ctx)` регистрирует `/onboard` (старт), `/onboard_cancel`, приём документа, callback apply/cancel.
+- `start_onboard(ctx, message)` (07.11) — модульный старт потока (сброс `_reset_onboard` → ждём файл); его зовут
+  и `/onboard`, и кнопка «📄 Настройка по CV» в ⚙️ Настройках (`set:do_onboard`).
 - Поток: `/onboard` → «пришли файл» → `on_document` (валидация суффикса `.docx/.pdf/.txt/.md` + размер
   ≤5 МБ) → `onboard(path, PROJECT_ROOT/"config")` в треде → `summary_text` + кнопки → `on_apply`.
 - `apply_onboard(result, out_dir)` — пишет `profile.local.yaml` + `config.local.yaml` из `result`

@@ -55,14 +55,13 @@ _HELP = (
     "Команды:\n"
     "/status — состояние бота\n"
     "/health — фоновые задачи, Discovery, FloodWait и наблюдавшиеся ограничения\n"
-    "/settings — меню настроек (порог, роли, страны, лимит, LLM)\n"
+    "/settings — общие настройки профиля (профили, роли, формат, LLM)\n"
     "/panel — панель управления кнопками\n"
     "/addrole <слово> — добавить роль HH в пул (поиск по справочнику)\n"
-    "/addarea <слово> — добавить страну/регион HH в пул\n"
     "/screen — вкл/выкл фоновый скрининг HH (мэтчи карточкой с кнопкой)\n"
     "/hh_on — возобновить HH после паузы по капче/блоку\n"
     "/nanny — прочитать статусы откликов HH (приглашения/отказы) сейчас\n"
-    "/deferred — просмотр отложенных вакансий HH\n"
+    "/deferred — отложенные вакансии (HH + TG)\n"
     "/metrics — метрики: воронка TG+HH, исходы, response-rate по дням\n"
     "/responded <id> [reply|interview|offer|reject] — отметить исход отклика\n"
     "/iter <label> — веха итерации на таймлайне метрик\n"
@@ -81,6 +80,62 @@ _HELP = (
     "/test — проверка подтверждения (кнопки)\n"
     "/help — этот список"
 )
+
+
+_previews = {}
+_cleanup_previews = {}
+
+
+async def show_onboard(ctx: AppContext, msg: Message) -> None:
+    rows = _onboard_candidates(ctx)
+    if not rows:
+        await msg.answer('Подходящих каналов для очереди не найдено.')
+        return
+    push = sum(mode == 'push' for _, mode, _ in rows)
+    names = ', '.join('@' + row[0] for row in rows[:10])
+    cutoff = ctx.app.cfg.onboard.spam_cutoff
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
+        callback_data='onb:go')]])
+    sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
+                            f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n'
+                            'Подключение идёт фоном по одному каналу за тик; '
+                            'статус — /channels_status',
+                            reply_markup=kb)
+    _remember_preview(_previews, sent.message_id, rows)
+
+
+async def show_onboard_status(ctx: AppContext, msg: Message) -> None:
+    import time
+
+    from part_tg_monitor.channel_onboard import progress_text
+    counts = ctx.db.onboard_counts()
+    status = progress_text(counts, sum(counts.values()))
+    if ctx.db.get_meta('onboard_push_paused'):
+        status += '\nPush-онбординг на паузе: достигнут лимит подписок Telegram.'
+    next_run = ctx.background_status.get('tg_onboard', {}).get('next_run')
+    if next_run is not None:
+        status += f'\nСледующий тик примерно через {max(0, int(next_run - time.monotonic()))} с.'
+    await msg.answer(status)
+
+
+async def show_cleanup(ctx: AppContext, msg: Message) -> None:
+    queue, legacy = _cleanup_blocks(ctx)
+    def describe(names):
+        shown = ', '.join('@' + name for name in sorted(names)[:25])
+        return shown + (' …' if len(names) > 25 else '') if names else 'нет'
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f'Убрать все добавленные очередью ({len(queue)})',
+                              callback_data='onb:clean:queue')],
+        [InlineKeyboardButton(text=f'Убрать все добавленные раньше ({len(legacy)})',
+                              callback_data='onb:clean:legacy')]])
+    sent = await msg.answer(
+        f'Добавлены очередью: {len(queue)}\n'
+        'push — отпишусь, pull — перестану читать (подписки не было)\n'
+        f'{describe(queue)}\n'
+        f'Добавлены раньше (discovery / вручную): {len(legacy)}\n{describe(legacy)}\n'
+        + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
+    _remember_preview(_cleanup_previews, sent.message_id, (queue, legacy))
 
 
 async def setup(ctx: AppContext) -> None:
@@ -185,58 +240,18 @@ async def setup(ctx: AppContext) -> None:
             ctx.db.update_candidate(username, status="rejected")
             await cb.answer("⏭ Пропущено")
 
-    previews = {}
-    cleanup_previews = {}
+    previews = _previews
+    cleanup_previews = _cleanup_previews
     unlisten_previews = {}
 
     async def on_onboard(msg: Message) -> None:
-        rows = _onboard_candidates(ctx)
-        if not rows:
-            await msg.answer('Подходящих каналов для очереди не найдено.')
-            return
-        push = sum(mode == 'push' for _, mode, _ in rows)
-        names = ', '.join('@' + row[0] for row in rows[:10])
-        cutoff = ctx.app.cfg.onboard.spam_cutoff
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
-            callback_data='onb:go')]])
-        sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
-                                f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n'
-                                'Подключение идёт фоном по одному каналу за тик; '
-                                'статус — /channels_status',
-                                reply_markup=kb)
-        _remember_preview(previews, sent.message_id, rows)
+        await show_onboard(ctx, msg)
 
     async def on_onboard_status(msg: Message) -> None:
-        import time
-
-        from part_tg_monitor.channel_onboard import progress_text
-        counts = ctx.db.onboard_counts()
-        status = progress_text(counts, sum(counts.values()))
-        if ctx.db.get_meta('onboard_push_paused'):
-            status += '\nPush-онбординг на паузе: достигнут лимит подписок Telegram.'
-        next_run = ctx.background_status.get('tg_onboard', {}).get('next_run')
-        if next_run is not None:
-            status += f'\nСледующий тик примерно через {max(0, int(next_run - time.monotonic()))} с.'
-        await msg.answer(status)
+        await show_onboard_status(ctx, msg)
 
     async def on_cleanup(msg: Message) -> None:
-        queue, legacy = _cleanup_blocks(ctx)
-        def describe(names):
-            shown = ', '.join('@' + name for name in sorted(names)[:25])
-            return shown + (' …' if len(names) > 25 else '') if names else 'нет'
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f'Убрать все добавленные очередью ({len(queue)})',
-                                  callback_data='onb:clean:queue')],
-            [InlineKeyboardButton(text=f'Убрать все добавленные раньше ({len(legacy)})',
-                                  callback_data='onb:clean:legacy')]])
-        sent = await msg.answer(
-            f'Добавлены очередью: {len(queue)}\n'
-            'push — отпишусь, pull — перестану читать (подписки не было)\n'
-            f'{describe(queue)}\n'
-            f'Добавлены раньше (discovery / вручную): {len(legacy)}\n{describe(legacy)}\n'
-            + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
-        _remember_preview(cleanup_previews, sent.message_id, (queue, legacy))
+        await show_cleanup(ctx, msg)
 
     async def on_unlisten(msg: Message) -> None:
         parts = (msg.text or '').split()
@@ -266,14 +281,14 @@ async def setup(ctx: AppContext) -> None:
         if cb.data.startswith('onb:unl:'):
             choice = unlisten_previews.pop(cb.message.message_id, None)
             if choice is None:
-                await cb.answer('Подтверждение устарело; вызови /unlisten снова.', show_alert=True)
+                await cb.answer('Подтверждение устарело; вызови /unlisten @канал снова.', show_alert=True)
                 return
             name, action, legacy = choice
             if cb.data == 'onb:unl:no':
                 await cb.answer('Отменено')
                 return
             if cb.data != f'onb:unl:go:{name}' or _unlisten_choice(ctx, name) != (action, legacy):
-                await cb.answer('Состояние изменилось; вызови /unlisten снова.', show_alert=True)
+                await cb.answer('Состояние изменилось; вызови /unlisten @канал снова.', show_alert=True)
                 return
             task = asyncio.create_task(_run_unlisten(ctx, name, action, legacy))
             _bg_tasks.add(task)
@@ -283,7 +298,7 @@ async def setup(ctx: AppContext) -> None:
         if cb.data == 'onb:go':
             preview = previews.pop(cb.message.message_id, None)
             if preview is None:
-                await cb.answer('Предпросмотр устарел; вызови /channels снова.', show_alert=True)
+                await cb.answer('Предпросмотр устарел; открой заново: Панель → Telegram → Очередь каналов (или /channels).', show_alert=True)
                 return
             # Revalidate exclusions, but only enqueue exactly the previously shown choices.
             allowed = {name for name, _, _ in _onboard_candidates(ctx)}
@@ -303,7 +318,7 @@ async def setup(ctx: AppContext) -> None:
         block = cb.data.rsplit(':', 1)[-1]
         preview = cleanup_previews.pop(cb.message.message_id, None)
         if preview is None:
-            await cb.answer('Предпросмотр устарел; вызови /cleanup снова.', show_alert=True)
+            await cb.answer('Предпросмотр устарел; открой заново: Панель → Telegram → Очередь каналов (или /cleanup).', show_alert=True)
             return
         selected = preview[0 if block == 'queue' else 1]
         task = asyncio.create_task(_run_onboard_cleanup(ctx, block, selected))

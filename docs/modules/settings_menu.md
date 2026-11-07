@@ -5,10 +5,33 @@
 расширения пулов HH. Правки пишутся в `data/overrides.yaml` (поверх `config.yaml`, не ломая
 комментарии) через `core/config.set_override`. Точка входа — `async def setup(ctx)`.
 
+## Раскладка (перестройка 07.11 — «настройка живёт там, на что она влияет»)
+- **🎛 Панель** (`_panel_kb`, `/panel`, `/menu`): Статус · Метрики · Диагностика · 📱 Telegram ▸ · 💼 HH ▸ ·
+  LinkedIn ▸ · Стоп/Возобновить · ⚙️ Настройки ▸ · Ping · ❓ Команды · Закрыть.
+- **📱 Telegram ▸** (`p_tg`, `_tg_view` = шапка-счётчики + хаб): `📥 Очередь каналов ▸` (`p_tg_queue`,
+  `_tg_queue_kb`: `do_onb_channels`/`do_onb_status`/`do_onb_cleanup` = те же `diagnostics.show_onboard`/
+  `show_onboard_status`/`show_cleanup`, что и команды; `do_onb_unlisten` — ВРЕМЕННО подсказка «/unlisten @username»,
+  пикер списка каналов — позже) · `🔗 Поиск каналов ▸` (`p_tg_disc`, `_tg_disc_kb`: авто-поиск, просветить,
+  похожие, ревью, как работает) · `⚙️ Настройки TG ▸` (`p_tg_set`, `_tg_set_kb`: порог TG-вакансий, автопилот
+  TG-аутрич, порог автопилота TG).
+- **💼 HH ▸** (`p_hh`, `_hh_kb`): только действия — тест, реальный прогон, проверить отклики, `⚙️ Настройки HH ▸`
+  (`p_hh_set`, `_hh_set_kb`: порог HH, лимит/день, скрининг фон, няня фон, автопилот HH).
+- **⚙️ Настройки** (`_main_kb`, `/settings`, `open`/`menu`) — ТОЛЬКО общее для аккаунта/профиля: 👥 Профили ·
+  👔 Роли · 🖥 Формат · 📄 Настройка по CV (`do_onboard` → `part_onboard.start_onboard`, тот же старт, что `/onboard`) ·
+  📌 Отложенные (`do_deferred`, единый HH+TG) · 🧠 LLM · Закрыть.
+- **Back-таргеты:** подменю порогов/лимита возвращают в свой раздел (`_preset_thr_kb(back=)`, `_lim_kb(back=)`);
+  тумблеры перерисовывают свой раздел (`p_hh_set`/`p_tg_set`/`p_tg_disc`).
+- **Совместимость:** все старые `set:*` (`menu`, `screen`, `thr_menu`, `lim:*`, `auto_*`, `tg_*`, `p_screen`, `p_nanny`…)
+  продолжают работать — в чате остаются старые сообщения. Регресс-тест `tests/test_panel_menu.py` обходит ВСЕ
+  клавиатуры и проверяет, что каждый `set:`-колбэк обрабатывается в `on_cb`.
+- Нативное меню команд Telegram (`main.py set_my_commands`) — только `/panel`; прочие команды работают текстом.
+
 ## Команды/функции
-- `/settings` — меню: порог `min_match_score`, роли, дневной лимит, выбор LLM-провайдера. **Страны
-  убраны** (шаг 8): `area` теперь ПРОИЗВОДНАЯ от формата работы профиля (`build_hh_search`), не настройка.
-- **«Роли HH» — ПЕР-ПРОФИЛЬНОЕ** (гейт по непустому `c.resumes`, НЕ по `ctx.app.profiles` — чтобы
+- **«🖥 Формат» — ЕДИНЫЙ тумблер HH+TG (07.11):** `fmt` пишет РАЗОМ `hh.search.schedule` ("remote"/None) и
+  `tg_monitor.filter.require_remote` (True/False), оба в overrides + живой cfg. Подпись: «только remote» (оба вкл) /
+  «любой» (оба выкл) / «⚠️ разный (HH/TG)» (расходятся; нажатие → оба remote). Пер-профильный `work_format`
+  (`core/scoring`) не трогает. `area` — ПРОИЗВОДНАЯ от формата профиля (шаг 8), стран в меню нет.
+- **«👔 Роли» — ПЕР-ПРОФИЛЬНОЕ** (по сути роли поиска HH `professional_role`; подпись без «HH» — решение юзера 07.11) (гейт по непустому `c.resumes`, НЕ по `ctx.app.profiles` — чтобы
   онборженный `profile.local`-биндинг тоже правился из меню и совпадал с `build_hh_search`): пикер
   профиля → роли (`roleb:`) + порог биндинга (`thrp:`/`thrpset:`), персист всего `resumes` в overrides
   (`set_override(["resumes"],…)`). Показываются **эффективные роли** (`effective_roles`): пустой биндинг
@@ -22,8 +45,8 @@
   `prof`, `profadd`, `profdel`, `profdel:<key>`, `profdelok:<key>`, **`profedit`, `profedit:<key>`,
   `profedit_title:<key>`, `profedit_headline:<key>`** в `on_cb` делегируются в `part_onboard`
   (`profile_menu`/`start_profile`) — сама логика и FSM живут там (см. [part_onboard](part_onboard.md)).
-- **HH-субпанель — кнопка «📌 Отложенные» (`do_deferred`)** → `part_hh.runner.show_deferred` (таск в
-  `_bg_tasks`). Дублирует команду `/deferred`.
+- **«📌 Отложенные» (`do_deferred`) — в ⚙️ Настройках** (с 07.11; раньше в HH-субпанели) →
+  `part_hh.runner.show_deferred` (таск в `_bg_tasks`). Дублирует команду `/deferred`.
   Settings_menu держит только пункт меню + диспетчеризацию.
 - `/panel` (и `/menu`) — единая панель: все действия кнопками (нативное меню Telegram ведёт сюда).
 - `/addrole <слово>` — добавить `professional_role` HH (поиск по справочнику `core/catalogs`).
@@ -41,4 +64,6 @@
 ## Связи
 - **Зовёт:** `core/config.set_override` (+ пути `data/overrides.yaml`), `core/catalogs` (справочники
   ролей/стран), `ctx.notifier` (кнопки/меню), `ctx.app.cfg` (текущие значения).
-- **Кто зовёт:** `main.py` (`settings_setup(ctx)`). Делит панель с `diagnostics` (кнопки `/stop`/`/resume`).
+- **Кто зовёт:** `main.py` (`settings_setup(ctx)`). Делит панель с `diagnostics` (кнопки `/stop`/`/resume`,
+  очередь каналов `show_onboard`/`show_onboard_status`/`show_cleanup`) и `part_onboard` (`start_onboard`,
+  `profile_menu`/`start_profile`).

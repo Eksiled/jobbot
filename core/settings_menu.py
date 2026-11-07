@@ -46,18 +46,20 @@ async def _edit_or_send(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup) 
 
 def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
-    remote = (c.hh.search.schedule == "remote")
+    hh_remote = c.hh.search.schedule == "remote"
+    tg_remote = c.tg_monitor.filter.require_remote
+    if hh_remote and tg_remote:
+        fmt = "только remote"
+    elif not hh_remote and not tg_remote:
+        fmt = "любой"
+    else:
+        fmt = "⚠️ разный (HH/TG)"
     rows = [
-        [_btn(f"🎯 Порог мэтча HH: {c.hh.min_match_score}%", "thr_menu")],
-        [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
-        [_btn(f"🖥 Формат: {'только remote' if remote else 'любой'}", "fmt")],
-        [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
-        [_btn(f"🔎 Скрининг HH (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "screen")],
-        [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
-        [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
-        [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
-        [_btn("👔 Роли HH", "roles")],
         [_btn("👥 Профили", "prof")],
+        [_btn("👔 Роли", "roles")],
+        [_btn(f"🖥 Формат: {fmt}", "fmt")],
+        [_btn("📄 Настройка по CV", "do_onboard")],
+        [_btn("📌 Отложенные", "do_deferred")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
         [_btn("✖️ Закрыть", "close")],
     ]
@@ -70,23 +72,23 @@ def _preset_thr_kb(cur, prefix, presets, back='menu') -> InlineKeyboardMarkup:
 
 
 def _thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
-    return _preset_thr_kb(ctx.app.cfg.hh.min_match_score, "thr", THRESHOLDS)
+    return _preset_thr_kb(ctx.app.cfg.hh.min_match_score, "thr", THRESHOLDS, "p_hh_set")
 
 
 def _tg_thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     return _preset_thr_kb(ctx.app.cfg.tg_outreach.autopilot_min_match,
-                          "tg_thr", [0, 50, 70, 80, 90, 100])
+                          "tg_thr", [0, 50, 70, 80, 90, 100], "p_tg_set")
 
 
 def _tg_vac_thr_kb(ctx: AppContext) -> InlineKeyboardMarkup:
-    return _preset_thr_kb(ctx.app.cfg.tg_monitor.min_match_score, "tg_vac_thr", THRESHOLDS)
+    return _preset_thr_kb(ctx.app.cfg.tg_monitor.min_match_score, "tg_vac_thr", THRESHOLDS, "p_tg_set")
 
 
-def _lim_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+def _lim_kb(ctx: AppContext, back='p_hh_set') -> InlineKeyboardMarkup:
     n = ctx.app.cfg.hh.daily_limit
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("➖", "lim:dec"), _btn(f"{n} / день", "noop"), _btn("➕", "lim:inc")],
-        [_btn("⬅ Назад", "menu")],
+        [_btn("⬅ Назад", back)],
     ])
 
 
@@ -157,14 +159,26 @@ def _panel_kb() -> InlineKeyboardMarkup:
 
 
 def _tg_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
-    """Раздел «Каналы» (Discovery): шапка-статус + кнопки. Счётчики считаем ОДИН раз."""
+    """Раздел Telegram: шапка-статус и навигация."""
     c = ctx.app.cfg
     pool = len(c.tg_monitor.channels)
     cand = ctx.db.count_candidates("candidate")
     added = ctx.db.count_candidates("added")
     review = ctx.db.count_candidates_by_tier("review")
-    header = (f"📱 Telegram — каналы\n"
+    header = (f"📱 Telegram\n"
               f"Пул: {pool} · кандидаты: {cand} · добавлено ботом: {added} · на ревью: {review}")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("📥 Очередь каналов ▸", "p_tg_queue")],
+        [_btn("🔗 Поиск каналов ▸", "p_tg_disc")],
+        [_btn("⚙️ Настройки TG ▸", "p_tg_set")],
+        [_btn("⬅ В панель", "panel")],
+    ])
+    return header, kb
+
+
+def _tg_disc_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    c = ctx.app.cfg
+    review = ctx.db.count_candidates_by_tier("review")
     auto = c.discovery.auto_enabled
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f"🔗 Авто-поиск каналов (фон): {'вкл ✅' if auto else 'выкл'}", "p_autodisc")],
@@ -172,9 +186,29 @@ def _tg_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
         [_btn("🧲 Собрать похожие", "do_similar")],
         [_btn(f"🗂 На ревью ({review})", "do_review")],
         [_btn("❓ Как работает", "do_tg_help")],
-        [_btn("⬅ В панель", "panel")],
+        [_btn("⬅ Назад", "p_tg")],
     ])
-    return header, kb
+    return kb
+
+
+def _tg_queue_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("➕ Подобрать каналы из каталога", "do_onb_channels")],
+        [_btn("📊 Состояние очереди", "do_onb_status")],
+        [_btn("🧹 Убрать добавленные", "do_onb_cleanup")],
+        [_btn("🔕 Убрать один канал", "do_onb_unlisten")],
+        [_btn("⬅ Назад", "p_tg")],
+    ])
+
+
+def _tg_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    c = ctx.app.cfg
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
+        [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
+        [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
+        [_btn("⬅ Назад", "p_tg")],
+    ])
 
 
 _TG_HELP = (
@@ -192,15 +226,23 @@ _TG_HELP = (
 
 
 def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
-    on = ctx.app.cfg.hh.screen_enabled
-    nanny = ctx.app.cfg.hh.nanny_enabled
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🧪 Тест (dry-run)", "do_hhtest"), _btn("🟥 Реальный прогон", "do_hhreal")],
-        [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if on else 'выкл'}", "p_screen")],
-        [_btn(f"🧷 Няня-статусы (фон): {'вкл ✅' if nanny else 'выкл'}", "p_nanny")],
         [_btn("🧷 Проверить отклики сейчас", "do_nanny")],
-        [_btn("📌 Отложенные", "do_deferred")],
+        [_btn("⚙️ Настройки HH ▸", "p_hh_set")],
         [_btn("⬅ В панель", "panel")],
+    ])
+
+
+def _hh_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
+    c = ctx.app.cfg
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f"🎯 Порог мэтча HH: {c.hh.min_match_score}%", "thr_menu")],
+        [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
+        [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "p_screen")],
+        [_btn(f"🧷 Няня-статусы (фон): {'вкл ✅' if c.hh.nanny_enabled else 'выкл'}", "p_nanny")],
+        [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
+        [_btn("⬅ Назад", "p_hh")],
     ])
 
 
@@ -272,14 +314,40 @@ async def setup(ctx: AppContext) -> None:
             await _edit_or_send(cb, header, kb)
             await cb.answer()
             return
+        if data in ("p_tg_disc", "p_tg_queue", "p_tg_set", "p_hh_set"):
+            text, keyboard = {
+                "p_tg_disc": ("🔗 Поиск каналов", lambda: _tg_disc_kb(ctx)),
+                "p_tg_queue": ("📥 Очередь каналов", _tg_queue_kb),
+                "p_tg_set": ("⚙️ Настройки TG", lambda: _tg_set_kb(ctx)),
+                "p_hh_set": ("⚙️ Настройки HH", lambda: _hh_set_kb(ctx)),
+            }[data]
+            await _edit_or_send(cb, text, keyboard())
+            await cb.answer()
+            return
+        if data in ("do_onb_channels", "do_onb_status", "do_onb_cleanup"):
+            from core import diagnostics
+            handler = {"do_onb_channels": diagnostics.show_onboard,
+                       "do_onb_status": diagnostics.show_onboard_status,
+                       "do_onb_cleanup": diagnostics.show_cleanup}[data]
+            await handler(ctx, cb.message)
+            await cb.answer()
+            return
+        if data == "do_onb_unlisten":
+            await cb.message.answer("Чтобы убрать канал из прослушки, пришли: /unlisten @username")
+            await cb.answer()
+            return
+        if data == "do_onboard":
+            from part_onboard import start_onboard
+            await start_onboard(ctx, cb.message)
+            await cb.answer()
+            return
         if data == "p_li":
             await cb.answer("🔗 LinkedIn — скоро (заглушка)", show_alert=True)
             return
         if data == "p_autodisc":
             c.discovery.auto_enabled = not c.discovery.auto_enabled
             set_override(["discovery", "auto_enabled"], c.discovery.auto_enabled)
-            header, kb = _tg_view(ctx)   # обновляем и шапку (статус), и кнопки
-            await _edit_or_send(cb, header, kb)
+            await _edit_or_send(cb, "🔗 Поиск каналов", _tg_disc_kb(ctx))
             await cb.answer("Авто-поиск " + ("вкл" if c.discovery.auto_enabled else "выкл"))
             return
         if data == "do_similar":
@@ -304,19 +372,13 @@ async def setup(ctx: AppContext) -> None:
         if data == "p_screen":
             c.hh.screen_enabled = not c.hh.screen_enabled
             set_override(["hh", "screen_enabled"], c.hh.screen_enabled)
-            try:
-                await cb.message.edit_reply_markup(reply_markup=_hh_kb(ctx))
-            except Exception:
-                pass
+            await _edit_or_send(cb, "⚙️ Настройки HH", _hh_set_kb(ctx))
             await cb.answer("Скрининг " + ("вкл" if c.hh.screen_enabled else "выкл"))
             return
         if data == "p_nanny":
             c.hh.nanny_enabled = not c.hh.nanny_enabled
             set_override(["hh", "nanny_enabled"], c.hh.nanny_enabled)
-            try:
-                await cb.message.edit_reply_markup(reply_markup=_hh_kb(ctx))
-            except Exception:
-                pass
+            await _edit_or_send(cb, "⚙️ Настройки HH", _hh_set_kb(ctx))
             await cb.answer("Няня " + ("вкл" if c.hh.nanny_enabled else "выкл"))
             return
         if data == "do_deferred":
@@ -471,11 +533,15 @@ async def setup(ctx: AppContext) -> None:
             c.general.autopilot.tg_outreach = not c.general.autopilot.tg_outreach
             set_override(["general", "autopilot", "tg_outreach"], c.general.autopilot.tg_outreach)
             toast = f"Автопилот TG: {'вкл' if c.general.autopilot.tg_outreach else 'выкл'}"
-            kb = _main_kb(ctx)
+            await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
+            await cb.answer(toast)
+            return
         elif data == "fmt":
-            remote = c.hh.search.schedule == "remote"
+            remote = c.hh.search.schedule == "remote" and c.tg_monitor.filter.require_remote is True
             c.hh.search.schedule = None if remote else "remote"
+            c.tg_monitor.filter.require_remote = not remote
             set_override(["hh", "search", "schedule"], c.hh.search.schedule)
+            set_override(["tg_monitor", "filter", "require_remote"], c.tg_monitor.filter.require_remote)
             toast = "Формат: любой" if remote else "Формат: только remote"
             kb = _main_kb(ctx)
         elif data == "lim_menu":
@@ -490,7 +556,9 @@ async def setup(ctx: AppContext) -> None:
             c.general.autopilot.hh = not c.general.autopilot.hh
             set_override(["general", "autopilot", "hh"], c.general.autopilot.hh)
             toast = f"Автопилот HH: {'вкл' if c.general.autopilot.hh else 'выкл'}"
-            kb = _main_kb(ctx)
+            await _edit_or_send(cb, "⚙️ Настройки HH", _hh_set_kb(ctx))
+            await cb.answer(toast)
+            return
         elif data == "screen":
             c.hh.screen_enabled = not c.hh.screen_enabled
             set_override(["hh", "screen_enabled"], c.hh.screen_enabled)

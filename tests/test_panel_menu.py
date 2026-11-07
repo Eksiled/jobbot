@@ -1,0 +1,183 @@
+import ast
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock, call
+
+from core import diagnostics
+from core import settings_menu as menu
+
+
+def context():
+    cfg = NS(hh=NS(search=NS(schedule='remote', professional_role=[]), min_match_score=50,
+                   daily_limit=5, screen_enabled=True, nanny_enabled=True),
+             tg_monitor=NS(channels=[], min_match_score=40, filter=NS(require_remote=True)),
+             tg_outreach=NS(autopilot_min_match=70),
+             general=NS(autopilot=NS(hh=False, tg_outreach=False)),
+             discovery=NS(auto_enabled=False), models=NS(provider='deepseek'), resumes=[],
+             onboard=NS(spam_cutoff=0.5, daily_cap=30))
+    dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))
+    db = NS(count_candidates=Mock(return_value=0), count_candidates_by_tier=Mock(return_value=0),
+            onboard_enqueue=Mock())
+    return NS(app=NS(cfg=cfg), notifier=NS(dp=dp, owner_id=123), db=db, log=Mock())
+
+
+def callbacks(kb):
+    return {button.callback_data for row in kb.inline_keyboard for button in row}
+
+
+def callback(data, message=None):
+    return NS(data='set:' + data, message=message or NS(answer=AsyncMock(), edit_text=AsyncMock(),
+                                                        edit_reply_markup=AsyncMock()), answer=AsyncMock())
+
+
+def router(ctx):
+    asyncio.run(menu.setup(ctx))
+    return ctx.notifier.dp.callback_query.register.call_args.args[0]
+
+
+def test_navigation_keyboards():
+    ctx = context()
+    assert 'set:do_deferred' not in callbacks(menu._panel_kb())
+    assert not {'set:do_deferred', 'set:p_screen', 'set:p_nanny'} & callbacks(menu._hh_kb(ctx))
+    assert callbacks(menu._main_kb(ctx)) == {'set:prof', 'set:roles', 'set:fmt', 'set:do_onboard', 'set:do_deferred', 'set:llm', 'set:close'}
+    assert [row[0].callback_data for row in menu._main_kb(ctx).inline_keyboard][3:6] == [
+        'set:do_onboard', 'set:do_deferred', 'set:llm']
+    assert any(b.text == '👔 Роли' for row in menu._main_kb(ctx).inline_keyboard for b in row)
+    expected = [
+        (menu._tg_view(ctx)[1], {'p_tg_queue', 'p_tg_disc', 'p_tg_set', 'panel'}),
+        (menu._tg_disc_kb(ctx), {'p_autodisc', 'do_channels', 'do_similar', 'do_review', 'do_tg_help', 'p_tg'}),
+        (menu._tg_queue_kb(), {'do_onb_channels', 'do_onb_status', 'do_onb_cleanup', 'do_onb_unlisten', 'p_tg'}),
+        (menu._tg_set_kb(ctx), {'tg_vac_thr_menu', 'auto_tgout', 'tg_thr_menu', 'p_tg'}),
+        (menu._hh_set_kb(ctx), {'thr_menu', 'lim_menu', 'p_screen', 'p_nanny', 'auto_hh', 'p_hh'}),
+    ]
+    for kb, values in expected:
+        assert callbacks(kb) == {'set:' + x for x in values}
+    for kb, parent in [(menu._thr_kb(ctx), 'p_hh_set'), (menu._lim_kb(ctx), 'p_hh_set'),
+                       (menu._tg_thr_kb(ctx), 'p_tg_set'), (menu._tg_vac_thr_kb(ctx), 'p_tg_set')]:
+        assert kb.inline_keyboard[-1][0].callback_data == 'set:' + parent
+
+
+def test_keyboard_callbacks_have_router_branches():
+    ctx = context()
+    keyboards = [menu._panel_kb(), menu._main_kb(ctx), menu._hh_kb(ctx), menu._hh_set_kb(ctx),
+                 menu._tg_view(ctx)[1], menu._tg_disc_kb(ctx), menu._tg_queue_kb(), menu._tg_set_kb(ctx),
+                 menu._thr_kb(ctx), menu._lim_kb(ctx), menu._tg_thr_kb(ctx), menu._tg_vac_thr_kb(ctx),
+                 menu._checkbox_kb({1: 'test'}, [1], 'role', 'add_role'),
+                 menu._binding_picker_kb(NS(resumes=[])),
+                 menu._preset_thr_kb(0, 'thrpset:key', [0], 'rolesp:key')]
+    source = Path(menu.__file__).read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    handler = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == 'on_cb')
+    literals = {n.value for n in ast.walk(handler) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    for kb in keyboards:
+        for value in callbacks(kb):
+            data = value.removeprefix('set:')
+            assert data in literals or any(data.startswith(prefix) for prefix in literals if prefix.endswith(':')), data
+
+
+def test_format_synchronizes_both_sources(monkeypatch):
+    ctx = context()
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    handler = router(ctx)
+    asyncio.run(handler(callback('fmt')))
+    assert ctx.app.cfg.hh.search.schedule is None
+    assert ctx.app.cfg.tg_monitor.filter.require_remote is False
+    assert override.call_args_list == [call(['hh', 'search', 'schedule'], None),
+                                       call(['tg_monitor', 'filter', 'require_remote'], False)]
+    ctx.app.cfg.tg_monitor.filter.require_remote = True
+    assert 'разный' in menu._main_kb(ctx).inline_keyboard[2][0].text
+    override.reset_mock()
+    asyncio.run(handler(callback('fmt')))
+    assert ctx.app.cfg.hh.search.schedule == 'remote' and ctx.app.cfg.tg_monitor.filter.require_remote is True
+    assert override.call_args_list == [call(['hh', 'search', 'schedule'], 'remote'),
+                                       call(['tg_monitor', 'filter', 'require_remote'], True)]
+
+
+def test_legacy_screen_callback(monkeypatch):
+    ctx = context()
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    asyncio.run(router(ctx)(callback('screen')))
+    assert ctx.app.cfg.hh.screen_enabled is False
+    override.assert_called_once_with(['hh', 'screen_enabled'], False)
+
+
+def test_legacy_menu_callback_redraws_global_settings():
+    ctx = context()
+    cb = callback('menu')
+    asyncio.run(router(ctx)(cb))
+    kb = cb.message.edit_reply_markup.await_args.kwargs['reply_markup']
+    assert kb == menu._main_kb(ctx)
+
+
+def test_flexible_format_is_any_and_toggles_to_remote(monkeypatch):
+    ctx = context()
+    ctx.app.cfg.hh.search.schedule = 'flexible'
+    ctx.app.cfg.tg_monitor.filter.require_remote = False
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    assert 'любой' in menu._main_kb(ctx).inline_keyboard[2][0].text
+    asyncio.run(router(ctx)(callback('fmt')))
+    assert ctx.app.cfg.hh.search.schedule == 'remote'
+    assert ctx.app.cfg.tg_monitor.filter.require_remote is True
+    assert override.call_args_list == [call(['hh', 'search', 'schedule'], 'remote'),
+                                       call(['tg_monitor', 'filter', 'require_remote'], True)]
+
+
+def test_start_onboard_cancels_profile_flow(monkeypatch):
+    import part_onboard
+    ctx = context()
+    owner = ctx.notifier.owner_id
+    monkeypatch.setattr(part_onboard, '_profile_flow', {owner: {'step': 'document'}})
+    monkeypatch.setattr(part_onboard, '_awaiting', set())
+    monkeypatch.setattr(part_onboard, '_generation', {})
+    monkeypatch.setattr(part_onboard, '_pending', {})
+    asyncio.run(part_onboard.start_onboard(ctx, NS(answer=AsyncMock())))
+    assert owner not in part_onboard._profile_flow
+    assert owner in part_onboard._awaiting
+
+
+def test_queue_preview_confirmation_and_hint(monkeypatch):
+    ctx = context()
+    rows = [('example', 'push', 1)]
+    monkeypatch.setattr(diagnostics, '_onboard_candidates', lambda ctx: rows)
+    asyncio.run(diagnostics.setup(ctx))
+    onb = next(c.args[0] for c in ctx.notifier.dp.callback_query.register.call_args_list
+               if c.args[0].__name__ == 'on_onboard_cb')
+    handler = router(ctx)
+    sent = NS(message_id=9123, edit_reply_markup=AsyncMock())
+    message = NS(answer=AsyncMock(return_value=sent))
+    asyncio.run(handler(callback('do_onb_channels', message)))
+    kb = message.answer.await_args.kwargs['reply_markup']
+    assert kb.inline_keyboard[0][0].callback_data == 'onb:go'
+    confirm = NS(data='onb:go', message=sent, answer=AsyncMock())
+    asyncio.run(onb(confirm))
+    ctx.db.onboard_enqueue.assert_called_once_with(rows)
+    asyncio.run(handler(callback('do_onb_unlisten', message)))
+    assert message.answer.await_args.args[0] == 'Чтобы убрать канал из прослушки, пришли: /unlisten @username'
+
+
+def test_onboard_command_and_panel_share_start(monkeypatch):
+    import part_onboard
+    ctx = context()
+    ctx.notifier.bot = Mock()
+    ctx.textgen = None
+    start = AsyncMock()
+    monkeypatch.setattr(part_onboard, 'start_onboard', start)
+    asyncio.run(part_onboard.setup(ctx))
+    command = next(c.args[0] for c in ctx.notifier.dp.message.register.call_args_list
+                   if c.args[0].__name__ == 'start')
+    msg = NS(answer=AsyncMock())
+    asyncio.run(command(msg))
+    asyncio.run(router(ctx)(callback('do_onboard', msg)))
+    assert start.await_args_list == [call(ctx, msg), call(ctx, msg)]
+
+
+def test_native_commands_only_panel():
+    tree = ast.parse(Path('main.py').read_text(encoding='utf-8'))
+    commands = next(n.args[0] for n in ast.walk(tree) if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute) and n.func.attr == 'set_my_commands')
+    assert len(commands.elts) == 1
+    assert next(k.value.value for k in commands.elts[0].keywords if k.arg == 'command') == 'panel'

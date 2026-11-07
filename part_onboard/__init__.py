@@ -444,6 +444,20 @@ def _keyboard(force=False):
     ]])
 
 
+def _reset_onboard(owner):
+    _generation[owner] = _generation.get(owner, 0) + 1
+    _awaiting.discard(owner)
+    _pending.pop(owner, None)
+
+
+async def start_onboard(ctx, message):
+    owner = ctx.notifier.owner_id
+    _reset_onboard(owner)
+    _profile_flow.pop(owner, None)
+    _awaiting.add(owner)
+    await message.answer("Пришли файл резюме (.docx/.pdf/.txt/.md) ОДНИМ сообщением.\n/onboard_cancel — отмена.")
+
+
 async def setup(ctx) -> None:
     dp, owner, bot, textgen = ctx.notifier.dp, ctx.notifier.owner_id, ctx.notifier.bot, ctx.textgen
     app = ctx.app
@@ -471,14 +485,10 @@ async def setup(ctx) -> None:
     dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
 
     def reset():
-        _generation[owner] = _generation.get(owner, 0) + 1
-        _awaiting.discard(owner)
-        _pending.pop(owner, None)
+        _reset_onboard(owner)
 
     async def start(message):
-        reset()
-        _awaiting.add(owner)
-        await message.answer("Пришли файл резюме (.docx/.pdf/.txt/.md) ОДНИМ сообщением.\n/onboard_cancel — отмена.")
+        await start_onboard(ctx, message)
 
     async def cancel(message):
         reset()

@@ -52,6 +52,16 @@ def test_entity_collectible_username_selection():
     assert monitor._entity_username(NS(username="bad-name", usernames=[NS(username="bad-name", active=True), active])) == "@hirix_milana"
 
 
+def test_hidden_contact_takes_precedence_over_phone(env, monkeypatch):
+    ctx, _, _, deliver = env
+    monkeypatch.setattr(monitor, '_entity_urls', lambda msg: ['https://t.me/hr_lisa'])
+    assert deliver(1, text='Remote recruiter vacancy: +79154300769')
+    row = ctx.db.conn.execute(
+        'SELECT apply_method, apply_url, recruiter_contact FROM tg_vacancies'
+    ).fetchone()
+    assert tuple(row) == ('telegram', '+79154300769', '@hr_lisa')
+
+
 def test_collectible_author_promotes_telegram_response(env):
     ctx, client, sent, deliver = env
     sender = NS(username=None, usernames=[NS(username="hirix_milana", active=True)])
@@ -63,6 +73,15 @@ def test_collectible_author_promotes_telegram_response(env):
     assert row[0] == "telegram" and row[1] is None
     assert any(button.text == "✍️ Откликнуться в TG" for row in ctx.markup.inline_keyboard for button in row)
     client.get_entity.assert_not_awaited()
+
+
+def test_phone_promotes_original_author_to_telegram(env):
+    ctx, _, sent, deliver = env
+    assert deliver(1, NS(username="recruiter"), text="Recruiter remote vacancy: +79154300769")
+    row = ctx.db.conn.execute("SELECT apply_method, apply_url FROM tg_vacancies").fetchone()
+    assert tuple(row) == ("telegram", "+79154300769")
+    assert "📨 отклик: Telegram" in sent[-1]
+    assert any(button.text == "✍️ Откликнуться в TG" for row in ctx.markup.inline_keyboard for button in row)
 
 
 @pytest.mark.parametrize("sender_id,peer,forward", [

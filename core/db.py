@@ -1037,7 +1037,7 @@ class DB:
         def count(sql: str) -> int:
             return self.conn.execute(sql, (cutoff_iso,)).fetchone()[0]
         tg_row = self.conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN apply_method='none' OR outreach_status='no_contact' OR "
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN apply_method='none' OR apply_method='phone' OR outreach_status='no_contact' OR "
             "(apply_method='telegram' AND COALESCE(recruiter_contact,'')='') THEN 1 ELSE 0 END), 0) "
             "FROM tg_vacancies WHERE " + tg_where, tg_params).fetchone()
         tg, no_contact = tg_row

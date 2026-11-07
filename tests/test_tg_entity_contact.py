@@ -40,3 +40,18 @@ def test_extract_contact_is_plain_text_only():
 
 def test_recognized_linkedin_apply_takes_precedence_over_fallback():
     assert classify_apply("text\nhttps://www.linkedin.com/jobs/view/123", None)[0] == "linkedin"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Call 89587705200, +79154300769", ("phone", "89587705200, +79154300769")),
+    ("Call +79154300769 or @recruiter", ("telegram", "@recruiter, +79154300769")),
+    ("Call 89587705200 https://hh.ru/vacancy/123", ("hh", "https://hh.ru/vacancy/123")),
+    ("Call 89587705200 or hr@example.com", ("email", "hr@example.com")),
+    ("Call 89587705200 https://example.com/jobs", ("site", "https://example.com/jobs")),
+])
+def test_phone_apply_priority(text, expected):
+    assert classify_apply(text, extract_contact(text)) == expected
+
+
+def test_contact_username_requires_valid_boundaries():
+    assert classify_apply("", "89587705200, email@example.com") == ("phone", "89587705200, email@example.com")

@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 # @username (Telegram: 5-32 символа, начинается с буквы)
 _RE_USERNAME = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{3,31})")
+# Совпадает с проверкой target_username в outreach: только полный username.
+_RE_APPLY_USERNAME = re.compile(r"(?<![\w@])@[A-Za-z][A-Za-z0-9_]{4,31}(?![\w])")
 # t.me/xxx и telegram.me/xxx
 _RE_TME = re.compile(r"(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_+/]+)", re.I)
 # телефон в международном/городском формате
@@ -177,8 +179,8 @@ def classify_apply(text: str, tg_contact: str | None) -> tuple[str, str | None]:
     """Определяет основной канал отклика и цель.
 
     Возвращает (apply_method, apply_target):
-      telegram / email / hh / linkedin / site / none
-    Приоритет: telegram-контакт -> HH -> LinkedIn -> email -> прочий сайт.
+      telegram / hh / linkedin / email / site / phone / none
+    Приоритет: telegram-контакт -> HH -> LinkedIn -> email -> сайт -> телефон.
     (Выбран под job-seeker: прямой контакт рекрутера предпочтительнее формы.)
     """
     urls = extract_urls(text)
@@ -191,7 +193,7 @@ def classify_apply(text: str, tg_contact: str | None) -> tuple[str, str | None]:
                                      "headhunter", "linkedin.com"))),
         None,
     )
-    if tg_contact:
+    if _RE_APPLY_USERNAME.search(tg_contact or ""):
         return "telegram", tg_contact
     if hh:
         return "hh", hh
@@ -201,4 +203,7 @@ def classify_apply(text: str, tg_contact: str | None) -> tuple[str, str | None]:
         return "email", emails[0]
     if site:
         return "site", site
+    phone = _RE_PHONE.search(tg_contact or "")
+    if phone:
+        return "phone", tg_contact
     return "none", None

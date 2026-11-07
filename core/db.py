@@ -45,6 +45,11 @@ SCHEMA: list[str] = [
     )
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac ON tg_vacancies(source_channel, message_id)",
+    """CREATE TABLE IF NOT EXISTS tg_threads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, peer_id INTEGER NOT NULL, username TEXT,
+        vacancy_id INTEGER NOT NULL, first_out_msg_id INTEGER, first_out_at TEXT,
+        last_in_msg_id INTEGER, last_in_at TEXT, last_class TEXT, classified_at TEXT,
+        created_at TEXT NOT NULL, UNIQUE(peer_id, vacancy_id))""",
     """
     CREATE TABLE IF NOT EXISTS hh_applications (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -176,7 +181,7 @@ _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reas
 _TG_UPDATABLE = {
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
-    "outreach_text", "outreach_status", "outreach_sent_at",
+    "outreach_text", "outreach_status", "outreach_sent_at", "outreach_by",
     "outcome", "outcome_at", "match_score", "match_reason", "match_scores", "sender_username",
     "user_feedback", "feedback_at",
 }
@@ -185,7 +190,7 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
-    "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
+    "tg_vacancies": {"outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
@@ -308,6 +313,10 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
+        if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():
+            self.conn.execute("UPDATE tg_vacancies SET outreach_by=CASE WHEN COALESCE(outreach_text,'')<>'' THEN 'bot' ELSE 'manual' END WHERE outreach_status='sent' AND outreach_by IS NULL")
+            self.conn.execute("INSERT INTO kv(key,value,updated_at) VALUES (?,?,?)", ("migr_tg_outreach_by_v1", "1", utcnow_iso()))
         self.conn.execute("CREATE TABLE IF NOT EXISTS hh_delivered (vacancy_id TEXT PRIMARY KEY, delivered_at TEXT NOT NULL)")
         self.conn.execute("INSERT OR IGNORE INTO hh_delivered SELECT vacancy_id, recommendation_delivered_at FROM hh_applications WHERE recommendation_delivered_at IS NOT NULL")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_hh_reply_to_viewed_v1",)).fetchone():
@@ -488,6 +497,50 @@ class DB:
     @_db_locked
     def update_tg_vacancy(self, vac_id: int, **fields: Any) -> None:
         self._update("tg_vacancies", _TG_UPDATABLE, vac_id, fields)
+
+    @_db_locked
+    def tg_reply_candidates(self):
+        return self.conn.execute("SELECT id,recruiter_contact,sender_username,created_at,outreach_status,outreach_sent_at,outreach_by,outcome FROM tg_vacancies WHERE status='digested' AND apply_method='telegram' AND COALESCE(origin_kind,'')<>'forward'").fetchall()
+
+    @_db_locked
+    def tg_thread_upsert(self, peer_id, username, vacancy_id, *, first_out_msg_id=None,
+                         first_out_at=None, last_in_msg_id=None, last_in_at=None, last_class=None):
+        self.conn.execute("""INSERT INTO tg_threads(peer_id,username,vacancy_id,first_out_msg_id,first_out_at,last_in_msg_id,last_in_at,last_class,classified_at,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(peer_id,vacancy_id) DO UPDATE SET
+            username=COALESCE(excluded.username,tg_threads.username),
+            first_out_at=CASE WHEN excluded.first_out_msg_id IS NOT NULL AND (tg_threads.first_out_msg_id IS NULL OR excluded.first_out_msg_id<tg_threads.first_out_msg_id) THEN excluded.first_out_at ELSE tg_threads.first_out_at END,
+            first_out_msg_id=CASE WHEN excluded.first_out_msg_id IS NOT NULL AND (tg_threads.first_out_msg_id IS NULL OR excluded.first_out_msg_id<tg_threads.first_out_msg_id) THEN excluded.first_out_msg_id ELSE tg_threads.first_out_msg_id END,
+            last_in_at=CASE WHEN excluded.last_in_msg_id IS NOT NULL AND (tg_threads.last_in_msg_id IS NULL OR excluded.last_in_msg_id>=tg_threads.last_in_msg_id) THEN excluded.last_in_at ELSE tg_threads.last_in_at END,
+            last_in_msg_id=CASE WHEN excluded.last_in_msg_id IS NULL THEN tg_threads.last_in_msg_id WHEN tg_threads.last_in_msg_id IS NULL THEN excluded.last_in_msg_id ELSE MAX(tg_threads.last_in_msg_id,excluded.last_in_msg_id) END,
+            last_class=COALESCE(excluded.last_class,tg_threads.last_class), classified_at=COALESCE(excluded.classified_at,tg_threads.classified_at)""",
+            (peer_id,username,vacancy_id,first_out_msg_id,first_out_at,last_in_msg_id,last_in_at,last_class,utcnow_iso() if last_class else None,utcnow_iso()))
+        self.conn.commit()
+
+    @_db_locked
+    def tg_threads_for_peer(self, peer_id):
+        return self.conn.execute("SELECT * FROM tg_threads WHERE peer_id=?", (peer_id,)).fetchall()
+
+    @_db_locked
+    def tg_mark_applied_manual(self, vac_id, at_iso):
+        cur = self.conn.execute("UPDATE tg_vacancies SET outreach_status='sent',outreach_sent_at=?,outreach_by='manual' WHERE id=? AND (outreach_status IS NULL OR outreach_status<>'sent')", (at_iso,vac_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def tg_set_outcome_if(self, vac_id, outcome, expected_prev):
+        cur = self.conn.execute("UPDATE tg_vacancies SET outcome=?,outcome_at=? WHERE id=? AND outcome IS ?", (outcome,utcnow_iso(),vac_id,expected_prev))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def tg_replies_save_cursor(self, peer_id, cursor, vacancy_id):
+        now = utcnow_iso()
+        with self.conn:
+            for key, value in ((f'tg_replies_cursor:{peer_id}', str(cursor)),
+                               (f'tg_replies_current:{peer_id}', str(vacancy_id) if vacancy_id is not None else '')):
+                self.conn.execute("INSERT INTO kv(key,value,updated_at) VALUES (?,?,?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                                  (key, value, now))
 
     @_db_locked
     def tg_pending_outreach(self) -> list[sqlite3.Row]:
@@ -958,6 +1011,7 @@ class DB:
             "bot": self._count("hh_applications", "status='sent' AND applied_by='bot'", s, u),
             "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u),
             "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
+            "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u),
         }
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
@@ -1067,8 +1121,8 @@ class DB:
             return "hh"
         try:
             cur = self.conn.execute(
-                "UPDATE tg_vacancies SET outreach_status='sent', outreach_sent_at=? WHERE id=?",
-                (now, int(vac_id)))
+                "UPDATE tg_vacancies SET outreach_status='sent', outreach_sent_at=COALESCE(outreach_sent_at,?), outreach_by=COALESCE(outreach_by,?) WHERE id=?",
+                (now, source, int(vac_id)))
             if cur.rowcount:
                 self.conn.commit()
                 return "tg"

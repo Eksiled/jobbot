@@ -23,7 +23,8 @@
   `None`/`pending`/`no_contact` → `deferred`; уже `deferred` → «Уже в отложенных»; иное (sending/sent/declined/
   skipped/needs_manual) → алерт «Статус уже изменился». Гонку с начатым ручным аутричем закрывает гейт
   `expected_status` в `_deliver`; автопилот берёт только `None`/`pending`. `_prepare(silent=True)` после
-  `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`).
+  `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`;
+  локальный хелпер `mark_needs_manual_if_pending`).
 - `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (обрезка `text` до 300) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
 - `_prepare(ctx, vacancy, *, silent)` — гейты до отправки: метод = telegram и не forward; статус не

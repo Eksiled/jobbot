@@ -1,3 +1,10 @@
+## 2026-11-07 ~23:55 (HR-гейт хэштег-поиска, чистка мусора, теги из наших HR-постов) [в dev, запушено]
+- `hashtag_discovery.direction_hit` + `real_rows(direction=)` + `HashtagDiscoveryCfg.target_direction='hr'`: хэштеги вырезаются
+  до маркеров `core.direction` — в очередь только каналы с HR-вакансиями. 8 мусорных pull-каналов (актёры/водители/кассиры/
+  логистика) помечены left. Ложный paid-guard (ручной поиск юзера во время такта) снят; бэклог 11d. Схема единого дискавери —
+  ROADMAP P0.5. Теги (по частоте в 217 наших HR-постах): + recruitment, рекрутинг, talent_acquisition, hrd; − recruiter,
+  talentacquisition (спам/пусто). 1045 тестов.
+
 ## 2026-11-07 ~23:30 (тест лимитов хэштега на 2-м акке, тюнинг тегов, оформление /status и профилей) [в dev, запушено]
 - Тест лимитов (data/second.session, QR): 100 вызовов, 0 FloodWait, квота 10/10 — детали в `data/tgstat_runs.md`. Широкие теги
   дают общие job-каналы → `data/overrides.yaml` hashtag: теги рекрутер/hr/подбор/recruiter/talentacquisition/hrjobs/cryptojobs/

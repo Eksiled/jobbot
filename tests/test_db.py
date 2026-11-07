@@ -73,7 +73,7 @@ def test_interview_funnel_and_no_reaction(db):
         db.conn.execute("UPDATE tg_vacancies SET outreach_status=?, outcome=?, user_feedback=?, apply_method=?, created_at=?, outreach_sent_at='2020' WHERE message_id=?", (outreach, outcome, feedback, method, created, i))
     db.conn.commit()
     f = db.funnel('2019', '2025')
-    assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1}
+    assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1, 'tg_manual': 0}
     assert f['applied'] == 5 and f['replied'] == 2
     assert f['interviews'] == 2 and f['rejects'] == 1 and f['viewed'] == 2
     assert f['shown'] == {'tg': 7, 'hh': 7, 'total': 14}
@@ -296,3 +296,25 @@ def test_migration_adds_outcome_columns(db):
     assert db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='metrics_daily'"
     ).fetchone() is not None
+def test_tg_reply_storage_and_migration(tmp_path):
+    from core.db import DB
+    db = DB(tmp_path / 'reply.sqlite')
+    db.conn.execute("INSERT INTO tg_vacancies(source_channel,message_id,created_at,status,apply_method,outreach_status,outreach_text) VALUES ('a',1,'2026-01-01T00:00:00+00:00','digested','telegram','sent','text')")
+    db.conn.execute("INSERT INTO tg_vacancies(source_channel,message_id,created_at,status,apply_method,outreach_status) VALUES ('a',2,'2026-01-01T00:00:00+00:00','digested','telegram','deferred')")
+    db.conn.execute("DELETE FROM kv WHERE key='migr_tg_outreach_by_v1'")
+    db.conn.commit()
+    db.init()
+    assert db.get_tg_vacancy(1)['outreach_by'] == 'bot'
+    assert db.tg_mark_applied_manual(2, '2026-01-02T00:00:00+00:00')
+    assert not db.tg_mark_applied_manual(2, 'later')
+    assert db.mark_applied('2') == 'tg'
+    assert db.get_tg_vacancy(2)['outreach_sent_at'] == '2026-01-02T00:00:00+00:00'
+    assert db.tg_set_outcome_if(2, 'reply', None)
+    assert not db.tg_set_outcome_if(2, 'reject', None)
+    db.tg_thread_upsert(10, 'recruiter', 2, first_out_msg_id=5, first_out_at='first')
+    db.tg_thread_upsert(10, 'recruiter', 2, first_out_msg_id=8, first_out_at='later')
+    assert db.conn.execute('SELECT * FROM tg_threads WHERE peer_id=?', (10,)).fetchone()['first_out_at'] == 'first'
+    db.conn.execute("UPDATE tg_vacancies SET outreach_by=NULL WHERE id=1")
+    db.conn.commit()
+    db.init()
+    assert db.get_tg_vacancy(1)['outreach_by'] is None

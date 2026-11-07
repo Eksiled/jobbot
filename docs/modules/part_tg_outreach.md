@@ -55,6 +55,35 @@
 - `button_route(method, url, vac_id, origin_kind)` → кнопка карточки: TG-аутрич (не forward) /
   email-черновик / внешняя ссылка (hh/linkedin/site, только http(s)).
 
+### `replies.py` + `replies_io.py` — трекер TG-откликов и ответов (07.11, Слайс 2 авто-статистики)
+Свой аккаунт = видим обе стороны ЛС с рекрутёром. **Только чтение, 0 резолвов:** пиры — через `iter_dialogs`
+(`tg_replies.dialogs_limit`), история читается ТОЛЬКО у личных диалогов, чей username (`entity.username`/`usernames`)
+совпал с контактом вакансии (`target_username`/`contact_key`); пауза 1–3 с между диалогами; FloodWait → `set_flood_backoff`, стоп.
+- **Чистое (`replies.py`):** `has_interview_link(text)` (хосты Zoom/Meet/Calendly/Telemost по разбору URL, класс A —
+  `notzoom.us`/`zoom.us.evil.com` не матчатся) · `pick_vacancy(candidates, msg_at)` (самая свежая вакансия контакта,
+  опубликованная ДО сообщения) · `build_classify_prompt`/`parse_classification` (ровно один токен
+  INTERVIEW/REJECT/OFFER/QUESTION; мусор → `None`, не вердикт) · `merge_outcome(prev, new)` (не понижает; `reject`
+  перебивает всё, кроме `offer`; поверх `reject` — только `offer`) · `plan_dialog(...)` → `DialogPlan` (первое
+  исходящее после вакансии → «откликнулся вручную», если бот ещё не слал; входящие → вакансия ПОСЛЕДНЕГО исходящего;
+  медиа-only исходящее (CV без подписи) = отклик; медиа-only входящее = `reply` без LLM; сервисные — игнор).
+- **I/O (`replies_io.py`):** `scan_replies(ctx, announce=False)` — под локом; пропуск, если выключено/нет клиента/
+  флуд/мониторинг на паузе. Курсор на пира `kv tg_replies_cursor:<peer>` + текущая вакансия `tg_replies_current:<peer>`
+  (двигаются ТОЛЬКО если диалог обработан без сбоя классификатора — класс B: сбой LLM ≠ вердикт, перечитаем). Ссылка
+  созвона → `interview` без LLM; иначе `TextGen.classify_short`. Запись исхода — compare-and-set `tg_set_outcome_if`
+  с одной повторной попыткой. Тексты сообщений НЕ логируются и НЕ кэшируются (уходят только в LLM — решение юзера 07.11).
+  Одно сгруппированное уведомление «📬 TG-отклики»; сбой уведомления = WARN, не ошибка скана.
+- **Проводка:** джоб `tg_replies` каждые `tg_outreach.replies.every_hours` (3 ч), первый запуск через 5 мин после старта;
+  команда `/tg_replies` (ручной прогон отдельной задачей). `_deliver` ставит `outreach_by='bot'`.
+- **После `/code-review high` (07.11):** окно «до индексации» `pre_ingest_grace_hours=48` (сообщение рекрутёру, написанное
+  до того, как бот увидел пост, тоже считается); после `max_classify_failures=3` подряд сбоев классификатора по пиру —
+  фолбэк `reply` (факт ответа) и курсор двигается (иначе диалог «слепнет» навсегда); отметка «вручную» — под общим
+  `part_tg_outreach/locks.send_lock` с перечиткой статуса (гонка с ботовой отправкой); Saved Messages (`is_self`)
+  игнорируются; промпт классификатора — тексты в разделителях как недоверенные данные (prompt-injection); в WARN
+  сбоя — только имя класса исключения.
+- **Известное ограничение:** если рекрутёр опубликовал новую вакансию, пока вы переписываетесь по старой, следующее
+  исходящее припишется НОВОЙ (эвристика «свежайшая до сообщения»); вакансия, ещё не `digested` на момент скана, может
+  пропустить сообщения (курсор общий на пира).
+
 ## Инварианты-грабли
 - **Анти-бан:** резолв троттлится (2с + лок, `_resolve`); отправка под `_send_lock`; дневной лимит
   (`_limited`); FloodWait → общий бэкофф; PeerFlood → жёсткий стоп аутрича до ручного включения.
@@ -71,7 +100,8 @@
 ## Связи
 - **Зовёт:** Telethon (`send_message`/**`send_file`**/`get_entity`), `core/text_gen.outreach`+`cover_style_warning`,
   `core/scoring` (`profile_choices_for_vacancy`/`profile_for_vacancy`/**`effective_cv_path`**/`best_key_from_scores`/`_scores_of`), `core/notify` (confirm/choose/**triage**),
-  `core/db` (статусы/meta/лимиты/`tg_deferred`), `core/flood`.
+  `core/db` (статусы/meta/лимиты/`tg_deferred`; трекер — `tg_reply_candidates`/`tg_thread_upsert`/`tg_threads_for_peer`/
+  `tg_mark_applied_manual`/`tg_set_outcome_if`), `core/flood`, `core/text_gen.classify_short`; Telethon `iter_dialogs`/`iter_messages` (чтение).
 - **Кто зовёт:** `main.PARTS`; карточки вакансий `part_tg_monitor` (кнопка `tgout:`); автопилот-джоб;
   **`part_hh.show_deferred`** (ленивый импорт `outreach_task`/`tg_deferred_card`/`TG_TRIAGE_OPTIONS` для единого
   `/deferred` — новое межмодульное ребро part_hh→part_tg_outreach, без цикла благодаря ленивому импорту).

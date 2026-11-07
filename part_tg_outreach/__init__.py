@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime, timedelta
 
 from aiogram import F
 from aiogram.filters import Command
@@ -20,12 +21,15 @@ from core.scoring import (
 )
 from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
+from part_tg_outreach.locks import send_lock
+from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, entity_route, target_username
 
 _resolve_lock = asyncio.Lock()
-_send_lock = asyncio.Lock()
+_send_lock = send_lock
 _last_resolve = 0.0
 _active = set()
+_reply_tasks = set()
 TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
                      ("decline", "🚫 Не интересно")]
 
@@ -244,7 +248,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
             return
         # Record the sent status before notifying: notification failure must not cause a resend.
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
-                                 outreach_status="sent", outreach_sent_at=utcnow_iso())
+                                 outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot")
         ctx.db.set_meta(contact_meta_key, str(vac_id))
         ctx.db.set_meta(key, str(_count(ctx, key) + 1))
         if auto:
@@ -326,7 +330,27 @@ async def _run(ctx, vac_id, kind):
         _active.discard((kind, vac_id))
 
 
+async def _replies_job(ctx, announce=False):
+    try:
+        await scan_replies(ctx, announce=announce)
+    except Exception:
+        ctx.log.exception('[tg_replies] scan failed')
+        try:
+            await ctx.notifier.send('Не удалось проверить TG-отклики.')
+        except Exception:
+            ctx.log.warning('[tg_replies] notification failed', exc_info=True)
+
+
 async def setup(ctx):
+    ctx.scheduler.add_job(_replies_job, "interval", hours=replies_config(ctx.app.cfg).every_hours,
+                          id="tg_replies", args=[ctx], next_run_time=datetime.now(UTC) + timedelta(minutes=5))
+
+    async def replies_command(_message):
+        task = asyncio.create_task(_replies_job(ctx, announce=True))
+        _reply_tasks.add(task)
+        task.add_done_callback(_reply_tasks.discard)
+
+    ctx.notifier.dp.message.register(replies_command, Command("tg_replies"))
     ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
                           minutes=ctx.app.cfg.tg_outreach.autopilot_interval_min,
                           id="tg_outreach_autopilot")

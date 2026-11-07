@@ -479,6 +479,14 @@ class TextGen:
             return normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature))
         return _finalize_contacts(result, profile, with_signature)
 
+    def classify_short(self, prompt: str, max_tokens: int = 20) -> str:
+        try:
+            return self._call(self.relevance_model, prompt, max_tokens, effort="low", temperature=0.0)
+        except RuntimeError:
+            if self.fallback is None:
+                raise
+            return self.fallback.classify_short(prompt, max_tokens)
+
     def relevance(self, vacancy_text: str, profile: Profile) -> tuple[bool, str]:
         """(релевантна?, причина). Гейт сферы без оценки грейда; кэшируется."""
         prompt = RELEVANCE_PROMPT.format(vacancy_text=vacancy_text,

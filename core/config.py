@@ -139,7 +139,18 @@ class HhCfg(BaseModel):
     selectors_file: str = "part_hh/selectors.yaml"
 
 
+class TgRepliesCfg(BaseModel):
+    max_classify_failures: int = Field(default=3, ge=1)
+    pre_ingest_grace_hours: int = Field(default=48, ge=0)
+    enabled: bool = True
+    every_hours: int = Field(default=3, ge=1)
+    dialogs_limit: int = Field(default=300, ge=10)
+    messages_per_dialog: int = Field(default=100, ge=1)
+    delay_seconds: IntPair = Field(default_factory=lambda: [1, 3])
+
+
 class TgOutreachCfg(BaseModel):
+    replies: TgRepliesCfg = Field(default_factory=TgRepliesCfg)
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
     autopilot_min_match: int = Field(default=70, ge=0, le=100)

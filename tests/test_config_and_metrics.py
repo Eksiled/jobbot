@@ -101,3 +101,14 @@ def test_local_day_bounds_utc():
     # вчера < сегодня
     s_prev, _, d_prev = metrics._local_day_bounds_utc(ctx, -1)
     assert s_prev < s and d_prev < d
+def test_tg_replies_config_defaults_and_metrics_compatibility():
+    from core.config import TgOutreachCfg
+    from core.metrics import _fmt_funnel
+    cfg = TgOutreachCfg().replies
+    assert (cfg.enabled, cfg.every_hours, cfg.dialogs_limit, cfg.messages_per_dialog, cfg.delay_seconds) == (True, 3, 300, 100, [1, 3])
+    data = {'tg': {'seen': 0, 'relevant': 0, 'rejected': 0, 'duplicate': 0, 'error': 0},
+            'hh': {'scanned': 0, 'matched': 0, 'below': 0, 'sent': 0, 'dry': 0},
+            'outcomes': {'interview': 0, 'offer': 0, 'reject': 0}, 'applied': 0, 'replied': 0}
+    assert 'TG 0 (руками 0)' in _fmt_funnel(data)
+    data['applied_by'] = {'tg': 3, 'tg_manual': 2}
+    assert 'TG 3 (руками 2)' in _fmt_funnel(data)

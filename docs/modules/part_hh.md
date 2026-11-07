@@ -39,8 +39,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - **`show_deferred(ctx)` — ЕДИНЫЙ просмотр отложенных HH+TG (`/deferred`/кнопка 📌):** реентранс-гард
   `hh_deferred_active` (атомарный, второй запуск отбивается); фоновые таски держатся в `_bg_tasks`
   вызывающих модулей (GC). Сначала HH-строки (`hh_deferred()`, префикс «🌐 HH: », триаж → `apply_single`),
-  затем TG-строки (`db.tg_deferred()`, префикс «✈️ TG: », триаж → `outreach_task`/decline через
-  `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`tg_deferred_card`/`TG_TRIAGE_OPTIONS`)
+  затем TG-строки (`db.tg_deferred()`, префикс «✈️ TG: », триаж → `outreach_task`/`tg_deferred_open`/`mail_task` (по `tg_deferred_options`)/decline через
+  `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
   импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
   Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
 - `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки), через

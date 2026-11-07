@@ -286,11 +286,97 @@ def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
         asyncio.run(runner.show_deferred(ctx))
         assert '✈️ TG: ' in nf.triage.await_args.args[0]
         assert 'Recruiter vacancy' in nf.triage.await_args.args[0]
+        assert nf.triage.await_args.args[1][0] == ('write', '✍️ Написать')
         assert db.get_tg_vacancy(first)['outreach_status'] == ('declined' if choice == 'decline' else 'deferred')
         if choice == 'write':
             task.assert_awaited_once_with(ctx, first)
         else:
             task.assert_not_awaited()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('method,choice', [('site', 'open'), ('email', 'mail')])
+def test_tg_deferred_external_action(tmp_path, monkeypatch, method, choice):
+    import part_tg_outreach as outreach
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        url = 'https://example.com/jobs/1' if method == 'site' else 'jobs@example.com'
+        vac_id = db.add_tg_vacancy('channel', 1, 'Vacancy', apply_method=method, apply_url=url)
+        db.update_tg_vacancy(vac_id, outreach_status='deferred')
+        nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
+                              hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+        task, mail = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(outreach, 'outreach_task', task)
+        monkeypatch.setattr(outreach, 'mail_task', mail)
+        asyncio.run(runner.show_deferred(ctx))
+        assert nf.triage.await_args.args[1][0][0] == choice
+        task.assert_not_awaited()
+        assert db.get_tg_vacancy(vac_id)['outreach_status'] == 'deferred'
+        if method == 'site':
+            nf.send.assert_awaited_once()
+            keyboard = nf.send.await_args.kwargs['reply_markup'].inline_keyboard
+            assert len(keyboard) == 1 and len(keyboard[0]) == 1
+            assert keyboard[0][0].url == url
+            mail.assert_not_awaited()
+        else:
+            mail.assert_awaited_once_with(ctx, vac_id)
+    finally:
+        db.close()
+
+
+def test_tg_deferred_mail_failure_continues(tmp_path, monkeypatch):
+    import part_tg_outreach as outreach
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        mail_id = db.add_tg_vacancy('channel', 1, 'Mail vacancy', apply_method='email')
+        next_id = db.add_tg_vacancy('channel', 2, 'Next vacancy', apply_method='telegram')
+        for vac_id, created in [(mail_id, '2026-01-02'), (next_id, '2026-01-01')]:
+            db.update_tg_vacancy(vac_id, outreach_status='deferred')
+            db.conn.execute('UPDATE tg_vacancies SET created_at=? WHERE id=?', (created, vac_id))
+        nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=['mail', 'write']))
+        ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
+                              hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=Mock())
+        mail, task = AsyncMock(side_effect=RuntimeError('failed')), AsyncMock()
+        monkeypatch.setattr(outreach, 'mail_task', mail)
+        monkeypatch.setattr(outreach, 'outreach_task', task)
+        asyncio.run(runner.show_deferred(ctx))
+        mail.assert_awaited_once_with(ctx, mail_id)
+        nf.send.assert_any_await('Не удалось подготовить черновик письма, проверьте вакансию вручную.')
+        task.assert_awaited_once_with(ctx, next_id)
+        ctx.log.warning.assert_called_once()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('choice,notice_fails', [('write', False), ('write', True), ('mail', True)])
+def test_tg_deferred_task_and_notice_failure_continues(tmp_path, monkeypatch, choice, notice_fails):
+    import part_tg_outreach as outreach
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        first = db.add_tg_vacancy('channel', 1, 'First', apply_method='email' if choice == 'mail' else 'telegram')
+        second = db.add_tg_vacancy('channel', 2, 'Second', apply_method='telegram')
+        for vac_id, created in [(first, '2026-01-02'), (second, '2026-01-01')]:
+            db.update_tg_vacancy(vac_id, outreach_status='deferred')
+            db.conn.execute('UPDATE tg_vacancies SET created_at=? WHERE id=?', (created, vac_id))
+        nf = SimpleNamespace(send=AsyncMock(side_effect=RuntimeError('notice') if notice_fails else None),
+                             triage=AsyncMock(side_effect=[choice, 'write']))
+        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
+                              hh_stop_requested=False, log=Mock())
+        task = AsyncMock(side_effect=[RuntimeError('failed'), None] if choice == 'write' else [None])
+        monkeypatch.setattr(outreach, 'outreach_task', task)
+        monkeypatch.setattr(outreach, 'mail_task', AsyncMock(side_effect=RuntimeError('failed')))
+        asyncio.run(runner.show_deferred(ctx))
+        assert task.await_args_list[-1].args == (ctx, second)
+        assert nf.triage.await_count == 2
+        expected = ('Не удалось подготовить отклик, проверьте вакансию вручную.' if choice == 'write'
+                    else 'Не удалось подготовить черновик письма, проверьте вакансию вручную.')
+        nf.send.assert_awaited_once_with(expected)
+        assert ctx.log.warning.call_count == (2 if notice_fails else 1)
     finally:
         db.close()
 

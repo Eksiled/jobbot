@@ -27,6 +27,16 @@
   локальный хелпер `mark_needs_manual_if_pending`).
 - `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (обрезка `text` до 300) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
+- **`tg_deferred_options(row)` / `tg_deferred_open(ctx, row)` (07.11, «Открыть» в `/deferred`):** первая кнопка
+  триажа по `routing.deferred_action` — `email` → «✉️ Черновик письма» (`mail`, зовёт `mail_task`; mailto Telegram в
+  URL-кнопке не принимает); hh/linkedin/site с валидным http(s) → «🌐 Открыть»/«🟥 Открыть на HH»/«💼 Открыть LinkedIn»
+  (`open`: триаж умеет только колбэки, поэтому по нажатию шлётся отдельное сообщение с URL-кнопкой; отказ Telegram
+  при отправке → WARN + ссылка текстом); иначе (telegram/none/forward/битый URL) — «✍️ Написать» как раньше.
+  Статус после open/mail остаётся `deferred`.
+  `deferred_mail(ctx, vac_id)` — обёртка `mail_task` с тем же гардом `_active` (`('tgmail', id)`), что и колбэк карточки
+  (нет двойного черновика). Сбои отправки/черновика/отклика в `/deferred` → WARN + уведомление, цикл не обрывается.
+  Колбэк `tgout:`/`tgmail:` занимает `_active` ДО `await cb.answer()` (без окна гонки). Тип контакта НЕ перепарсивается — берётся `apply_method`/`apply_url`,
+  посчитанные при приёме (`filtering.classify_apply`).
 - `_prepare(ctx, vacancy, *, silent)` — гейты до отправки: метод = telegram и не forward; статус не
   sent/needs_manual; есть юзернейм (`target_username`); доступность (`_available`); резолв
   (`_resolve`, троттлинг 2с + лок); маршрут (`entity_route` = send только для живого юзера, не бот/канал/группа).
@@ -54,6 +64,8 @@
 - `entity_route(is_user, is_bot, is_group)` → `send`/`open` (ЛС только живому человеку).
 - `button_route(method, url, vac_id, origin_kind)` → кнопка карточки: TG-аутрич (не forward) /
   email-черновик / внешняя ссылка (hh/linkedin/site, только http(s)).
+- `deferred_action(method, url, origin_kind)` → `("write"|"mail"|"open", details)` для `/deferred`: email → mail,
+  url-маршрут `button_route` → open (label, url), иначе write; битый URL (`urlsplit` ValueError) → write, не падение.
 
 ### `replies.py` + `replies_io.py` — трекер TG-откликов и ответов (07.11, Слайс 2 авто-статистики)
 Свой аккаунт = видим обе стороны ЛС с рекрутёром. **Только чтение, 0 резолвов:** пиры — через `iter_dialogs`
@@ -103,5 +115,5 @@
   `core/db` (статусы/meta/лимиты/`tg_deferred`; трекер — `tg_reply_candidates`/`tg_thread_upsert`/`tg_threads_for_peer`/
   `tg_mark_applied_manual`/`tg_set_outcome_if`), `core/flood`, `core/text_gen.classify_short`; Telethon `iter_dialogs`/`iter_messages` (чтение).
 - **Кто зовёт:** `main.PARTS`; карточки вакансий `part_tg_monitor` (кнопка `tgout:`); автопилот-джоб;
-  **`part_hh.show_deferred`** (ленивый импорт `outreach_task`/`tg_deferred_card`/`TG_TRIAGE_OPTIONS` для единого
+  **`part_hh.show_deferred`** (ленивый импорт `outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open` для единого
   `/deferred` — новое межмодульное ребро part_hh→part_tg_outreach, без цикла благодаря ленивому импорту).

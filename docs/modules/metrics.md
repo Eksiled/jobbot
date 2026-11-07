@@ -32,6 +32,8 @@
 - **`core/anomaly_job.py`** — `check_anomalies(ctx)`: cron 23:55, сравнивает воронку с историей;
   при просадке (напр. `min_scanned`/`consecutive_days` из `AnomaliesCfg`) шлёт алерт. Защита от
   «тихой деградации» (класс B): 0 вакансий N дней подряд — это сигнал, а не норма.
+- **`core/anomalies.py`** — чистые правила: `evaluate(today, recent, cfg)` (вердикт по одному правилу; `None` = данных
+  недостаточно, состояние алерта НЕ меняем — класс B) и `detect(today, recent, cfg)` → список сработавших. Зовёт `anomaly_job`.
 - **`core/balance.py`** — `check_balance(ctx)` (старт) + `setup`: тянет остаток DeepSeek
   (`fetch_balance`/`parse_balance`/`format_balance`), алерт при низком пороге (~$2). Не нудеть сверх порога.
 

@@ -29,6 +29,9 @@
 - Нативное меню команд Telegram (`main.py set_my_commands`) — только `/panel`; прочие команды работают текстом.
 
 ## Команды/функции
+- **`core/catalogs.py` (хелпер меню «👔 Роли»/регионов):** `roles()`/`areas()` — дефолты + добавленное из `data/catalogs.json`;
+  `add_role`/`add_area` — дописать; `all_hh_roles`/`all_hh_areas` — справочники `api.hh.ru/professional_roles` и `/areas`
+  (сеть; сбой → «Не удалось получить справочник… Позже»); `search_roles`/`search_areas(query, limit=8)` — поиск для `/addrole` (выбор кнопкой, без знания ID).
 - **«🖥 Формат» — ЕДИНЫЙ тумблер HH+TG (07.11):** `fmt` пишет РАЗОМ `hh.search.schedule` ("remote"/None) и
   `tg_monitor.filter.require_remote` (True/False), оба в overrides + живой cfg. Подпись: «только remote» (оба вкл) /
   «любой» (оба выкл) / «⚠️ разный (HH/TG)» (расходятся; нажатие → оба remote). Пер-профильный `work_format`

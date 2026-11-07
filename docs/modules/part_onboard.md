@@ -3,7 +3,7 @@
 ## Назначение
 Онбординг оператора из резюме: загрузка CV в бот → извлечение профиля LLM → предложенные
 `profile.local.yaml`/`config.local.yaml` → подтверждение кнопкой с гардом перезаписи. Профиль больше
-не пишется YAML руками. UI — `part_onboard/__init__.py`; движок — `core/onboard.py`.
+не пишется YAML руками. UI — `part_onboard/__init__.py`; движок — `core/onboard.py`. Чтение файла CV — `core/cv_read.read_cv(path)` (txt/md/docx/pdf → текст; зовут `core/onboard` и `part_onboard`).
 
 ## `part_onboard/__init__.py` — бот-UI
 - `setup(ctx)` регистрирует `/onboard` (старт), `/onboard_cancel`, приём документа, callback apply/cancel.

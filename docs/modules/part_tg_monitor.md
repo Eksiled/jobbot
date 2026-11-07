@@ -42,6 +42,10 @@
 - **Контраст с `core/catalog.py`:** здесь оценка под ОДИН профиль (HR); catalog — жанрово по всем направлениям.
 
 ### `discovery.py` — авторасширение пула
+- Входы кандидатов: `harvest(msg)` / `harvest_usernames(msg)` (snowball: юзернеймы и t.me из постов прослушки),
+  `harvest_similar` (рекомендации по пулу, раз в `similar_every_hours`), `harvest_similar_from(channel)` (рекомендации
+  от только что добавленного канала, с FloodWait-гардом). Выбор после скрининга: `auto_tier_candidates` (тир `auto` → авто-
+  добавление), `review_candidates` (тир `review` → `/review`).
 - `discovery_loop` — фон (супервизор `background`): harvest similar → `screen_candidates` пачкой
   (`screen_per_tick` для резолвов, `screen_hashed_per_tick` для peer, по умолчанию 8) → `add_auto_tier` (по одному + пауза) → `prune_stale_channels`. Под `DISCOVERY_LOCK`
   (не пересекаться с ручными триггерами), с `mark_progress` на каждом шаге.
@@ -152,6 +156,11 @@
 - `scripts/tg_hashtag.py` импортирует чистые функции отсюда (единый источник фильтра).
 
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
+
+### Общий хелпер доставки — `core/hh_delivery.py`
+`delivery_lock` (общий asyncio-лок HH-карточек и TG-доставки — одна карточка за раз), `extract_hh_ids(text)` (id HH-вакансий
+из ссылок в посте), `delivery_decision(ids, shown, statuses)` — не слать TG-пост, если та же HH-вакансия уже показана/обработана
+(B56: дубль HH↔TG). Зовут `part_tg_monitor/__init__` и `part_hh.runner` (поздний импорт против цикла).
 
 ## Инварианты-грабли (сводно)
 - **Резолв троттлится всегда** (`get_dialogs` на старте, кап на ручном, бэкофф в discovery) — анти-бан №1.

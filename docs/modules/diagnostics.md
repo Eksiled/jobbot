@@ -6,7 +6,7 @@
 
 ## Команды (регистрируются в setup)
 - `/status` — состояние бота · `/health` — фоновые задачи, Discovery, FloodWait, наблюдавшиеся
-  ограничения (делегирует `core/health.health_report`) · `/ping` — связь · `/test`/`/help`.
+  ограничения (делегирует `core/health.health_report`: локально, без резолвов/исходящих проб — `read_recent_logs` → `parse_restrictions` (FloodWait/ограничения из лога) + `health_text`; `track_scheduler` пишет прогресс cron-задач в `background_status`) · `/ping` — связь · `/test`/`/help`.
 - `/stop` — остановить парсинг и HH-прогон, выгрузить LLM из GPU · `/resume` — возобновить мониторинг.
 - `/deferred` (ASCII; кирил. `/отложенные` — алиас, `Command("deferred","отложенные")`) — показать
   отложенные вакансии HH + TG (триаж-карточка по каждой). Таск держится в `_bg_tasks` (GC). Та же кнопка 📌

@@ -288,7 +288,7 @@ async def show_deferred(ctx: AppContext) -> None:
                     await nf.send("Статус вакансии уже изменился.")
         if tg_rows:
             from part_tg_outreach import (
-                mail_task,
+                deferred_mail,
                 outreach_task,
                 tg_deferred_card,
                 tg_deferred_open,
@@ -309,15 +309,25 @@ async def show_deferred(ctx: AppContext) -> None:
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
                 if choice == 'write':
-                    await outreach_task(ctx, row['id'])
+                    try:
+                        await outreach_task(ctx, row['id'])
+                    except Exception:
+                        ctx.log.warning('[part_hh] Не удалось подготовить отклик', exc_info=True)
+                        try:
+                            await nf.send('Не удалось подготовить отклик, проверьте вакансию вручную.')
+                        except Exception:
+                            ctx.log.warning('[part_hh] Не удалось отправить уведомление', exc_info=True)
                 elif choice == 'open':
                     await tg_deferred_open(ctx, cur)
                 elif choice == 'mail':
                     try:
-                        await mail_task(ctx, row['id'])
+                        await deferred_mail(ctx, row['id'])
                     except Exception:
                         ctx.log.warning('[part_hh] Не удалось подготовить черновик письма', exc_info=True)
-                        await nf.send('Не удалось подготовить черновик письма, проверьте вакансию вручную.')
+                        try:
+                            await nf.send('Не удалось подготовить черновик письма, проверьте вакансию вручную.')
+                        except Exception:
+                            ctx.log.warning('[part_hh] Не удалось отправить уведомление', exc_info=True)
                 elif choice == 'defer':
                     await nf.send("📌 Оставил в отложенных.")
                 elif choice == 'decline':

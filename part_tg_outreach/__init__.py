@@ -62,20 +62,21 @@ def tg_deferred_options(row):
 async def tg_deferred_open(ctx, row):
     action, details = _tg_deferred_action(row)
     if action != 'open':
-        await ctx.notifier.send('Ссылка для отклика недоступна.')
+        try:
+            await ctx.notifier.send('Ссылка для отклика недоступна.')
+        except Exception:
+            ctx.log.warning('[tg_outreach] не удалось отправить уведомление', exc_info=True)
         return
     label, url = details
-    try:
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, url=url)]])
-    except (ValueError, TypeError):
-        ctx.log.warning('[tg_outreach] не удалось создать кнопку ссылки', exc_info=True)
-        await ctx.notifier.send(url)
-        return
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, url=url)]])
     try:
         await ctx.notifier.send('Откройте ссылку для отклика:', reply_markup=markup)
     except Exception:
         ctx.log.warning('[tg_outreach] не удалось отправить кнопку ссылки', exc_info=True)
-        await ctx.notifier.send(f'Ссылка для отклика: {url}')
+        try:
+            await ctx.notifier.send(f'Ссылка для отклика: {url}')
+        except Exception:
+            ctx.log.warning('[tg_outreach] не удалось отправить ссылку', exc_info=True)
 
 
 def _day_key(ctx):
@@ -345,6 +346,18 @@ async def mail_task(ctx, vac_id):
     await ctx.notifier.send(f"Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 
 
+async def deferred_mail(ctx, vac_id):
+    key = ('tgmail', vac_id)
+    if key in _active:
+        await ctx.notifier.send('Уже обрабатывается.')
+        return
+    _active.add(key)
+    try:
+        await mail_task(ctx, vac_id)
+    finally:
+        _active.discard(key)
+
+
 async def _run(ctx, vac_id, kind):
     try:
         if kind == "tgout":
@@ -400,9 +413,13 @@ async def setup(ctx):
         if key in _active:
             await cb.answer("Уже обрабатывается")
             return
-        await cb.answer()
         _active.add(key)
-        asyncio.create_task(_run(ctx, vac_id, kind))
+        try:
+            await cb.answer()
+            asyncio.create_task(_run(ctx, vac_id, kind))
+        except BaseException:
+            _active.discard(key)
+            raise
         try:
             await cb.message.edit_reply_markup(reply_markup=None)
         except Exception:

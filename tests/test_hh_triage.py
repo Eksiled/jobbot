@@ -352,6 +352,35 @@ def test_tg_deferred_mail_failure_continues(tmp_path, monkeypatch):
         db.close()
 
 
+@pytest.mark.parametrize('choice,notice_fails', [('write', False), ('write', True), ('mail', True)])
+def test_tg_deferred_task_and_notice_failure_continues(tmp_path, monkeypatch, choice, notice_fails):
+    import part_tg_outreach as outreach
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        first = db.add_tg_vacancy('channel', 1, 'First', apply_method='email' if choice == 'mail' else 'telegram')
+        second = db.add_tg_vacancy('channel', 2, 'Second', apply_method='telegram')
+        for vac_id, created in [(first, '2026-01-02'), (second, '2026-01-01')]:
+            db.update_tg_vacancy(vac_id, outreach_status='deferred')
+            db.conn.execute('UPDATE tg_vacancies SET created_at=? WHERE id=?', (created, vac_id))
+        nf = SimpleNamespace(send=AsyncMock(side_effect=RuntimeError('notice') if notice_fails else None),
+                             triage=AsyncMock(side_effect=[choice, 'write']))
+        ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
+                              hh_stop_requested=False, log=Mock())
+        task = AsyncMock(side_effect=[RuntimeError('failed'), None] if choice == 'write' else [None])
+        monkeypatch.setattr(outreach, 'outreach_task', task)
+        monkeypatch.setattr(outreach, 'mail_task', AsyncMock(side_effect=RuntimeError('failed')))
+        asyncio.run(runner.show_deferred(ctx))
+        assert task.await_args_list[-1].args == (ctx, second)
+        assert nf.triage.await_count == 2
+        expected = ('Не удалось подготовить отклик, проверьте вакансию вручную.' if choice == 'write'
+                    else 'Не удалось подготовить черновик письма, проверьте вакансию вручную.')
+        nf.send.assert_awaited_once_with(expected)
+        assert ctx.log.warning.call_count == (2 if notice_fails else 1)
+    finally:
+        db.close()
+
+
 def test_deferred_funnel_is_separate_from_matched(tmp_path):
     db = DB(tmp_path / 'db.sqlite')
     try:

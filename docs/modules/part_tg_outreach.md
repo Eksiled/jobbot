@@ -32,7 +32,10 @@
   URL-кнопке не принимает); hh/linkedin/site с валидным http(s) → «🌐 Открыть»/«🟥 Открыть на HH»/«💼 Открыть LinkedIn»
   (`open`: триаж умеет только колбэки, поэтому по нажатию шлётся отдельное сообщение с URL-кнопкой; отказ Telegram
   при отправке → WARN + ссылка текстом); иначе (telegram/none/forward/битый URL) — «✍️ Написать» как раньше.
-  Статус после open/mail остаётся `deferred`. Тип контакта НЕ перепарсивается — берётся `apply_method`/`apply_url`,
+  Статус после open/mail остаётся `deferred`.
+  `deferred_mail(ctx, vac_id)` — обёртка `mail_task` с тем же гардом `_active` (`('tgmail', id)`), что и колбэк карточки
+  (нет двойного черновика). Сбои отправки/черновика/отклика в `/deferred` → WARN + уведомление, цикл не обрывается.
+  Колбэк `tgout:`/`tgmail:` занимает `_active` ДО `await cb.answer()` (без окна гонки). Тип контакта НЕ перепарсивается — берётся `apply_method`/`apply_url`,
   посчитанные при приёме (`filtering.classify_apply`).
 - `_prepare(ctx, vacancy, *, silent)` — гейты до отправки: метод = telegram и не forward; статус не
   sent/needs_manual; есть юзернейм (`target_username`); доступность (`_available`); резолв

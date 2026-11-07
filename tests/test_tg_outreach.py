@@ -86,6 +86,101 @@ def test_tg_deferred_open_falls_back_when_send_rejects_url():
     ctx.log.warning.assert_called_once()
 
 
+def test_tg_deferred_open_both_sends_fail():
+    send = AsyncMock(side_effect=RuntimeError('send failed'))
+    ctx = SimpleNamespace(notifier=SimpleNamespace(send=send), log=Mock())
+    asyncio.run(tg_deferred_open(ctx, {'apply_method': 'site', 'apply_url': 'https://example.com'}))
+    assert send.await_count == 2
+    assert ctx.log.warning.call_count == 2
+    assert all(call.kwargs['exc_info'] is True for call in ctx.log.warning.call_args_list)
+
+
+def test_tg_deferred_open_unavailable_notice_fails():
+    send = AsyncMock(side_effect=RuntimeError('send failed'))
+    ctx = SimpleNamespace(notifier=SimpleNamespace(send=send), log=Mock())
+    asyncio.run(tg_deferred_open(ctx, {'apply_method': 'telegram'}))
+    send.assert_awaited_once_with('Ссылка для отклика недоступна.')
+    ctx.log.warning.assert_called_once()
+    assert ctx.log.warning.call_args.kwargs['exc_info'] is True
+
+
+def test_mail_callback_reserves_guard_before_answer(monkeypatch):
+    import part_tg_outreach as outreach
+
+    async def scenario():
+        ctx = context()
+        callbacks = Mock()
+        ctx.notifier.dp = SimpleNamespace(message=Mock(), callback_query=callbacks)
+        await outreach.setup(ctx)
+        callback = next(call.args[0] for call in callbacks.register.call_args_list
+                        if call.args[0].__name__ == 'callback')
+        mail = AsyncMock()
+        monkeypatch.setattr(outreach, 'mail_task', mail)
+
+        async def answer():
+            await outreach.deferred_mail(ctx, 987656)
+
+        cb = SimpleNamespace(data='tgmail:987656', answer=answer,
+                             message=SimpleNamespace(edit_reply_markup=AsyncMock()))
+        try:
+            await callback(cb)
+            await asyncio.sleep(0)
+            mail.assert_awaited_once_with(ctx, 987656)
+            ctx.notifier.send.assert_awaited_once_with('Уже обрабатывается.')
+            assert ('tgmail', 987656) not in outreach._active
+        finally:
+            outreach._active.discard(('tgmail', 987656))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('error', [RuntimeError('answer failed'), asyncio.CancelledError()])
+def test_mail_callback_releases_guard_when_answer_fails(error):
+    import part_tg_outreach as outreach
+
+    async def scenario():
+        ctx = context()
+        callbacks = Mock()
+        ctx.notifier.dp = SimpleNamespace(message=Mock(), callback_query=callbacks)
+        await outreach.setup(ctx)
+        callback = next(call.args[0] for call in callbacks.register.call_args_list
+                        if call.args[0].__name__ == 'callback')
+        cb = SimpleNamespace(data='tgmail:987657', answer=AsyncMock(side_effect=error))
+        with pytest.raises(type(error)):
+            await callback(cb)
+        assert ('tgmail', 987657) not in outreach._active
+
+    asyncio.run(scenario())
+
+
+def test_deferred_mail_already_active(monkeypatch):
+    import part_tg_outreach as outreach
+
+    key = ('tgmail', 987654)
+    task = AsyncMock()
+    monkeypatch.setattr(outreach, 'mail_task', task)
+    ctx = SimpleNamespace(notifier=SimpleNamespace(send=AsyncMock()))
+    outreach._active.add(key)
+    try:
+        asyncio.run(outreach.deferred_mail(ctx, key[1]))
+        task.assert_not_awaited()
+        ctx.notifier.send.assert_awaited_once_with('Уже обрабатывается.')
+        assert key in outreach._active
+    finally:
+        outreach._active.discard(key)
+
+
+def test_deferred_mail_releases_key_on_failure(monkeypatch):
+    import part_tg_outreach as outreach
+
+    key = ('tgmail', 987655)
+    monkeypatch.setattr(outreach, 'mail_task', AsyncMock(side_effect=RuntimeError('failed')))
+    ctx = SimpleNamespace(notifier=SimpleNamespace(send=AsyncMock()))
+    with pytest.raises(RuntimeError, match='failed'):
+        asyncio.run(outreach.deferred_mail(ctx, key[1]))
+    assert key not in outreach._active
+
+
 class DB:
     def __init__(self):
         self.row = dict(id=1, apply_method='telegram', origin_kind='user', outreach_status=None,

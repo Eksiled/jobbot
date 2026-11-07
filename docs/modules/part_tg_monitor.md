@@ -52,7 +52,9 @@
 - **Чистое (`channel_onboard.py`):** `JoinOutcome`/`JoinResult` (JOINED/ALREADY_MEMBER/JOIN_FAILED/FLOOD/
   NOT_RESOLVED/REMOVED, `settings_ok`, `join_attempt_failed`) · `normalize` · `select_candidates` (минус
   мониторимые/removed/уже в очереди) · `assign_modes` (первые `push_count` → push, остальные → pull) ·
-  `may_process` (дневной кап + флуд) · `next_tick_seconds` · `cleanup_sets` → `(queue_block, legacy_block)` ·
+  `may_process` (дневной кап + флуд) · `next_tick_seconds` · `next_onboard_action(start, available)` →
+  `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested` (чтобы ретрай mute или проверка
+  заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
   `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»).
 - **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
   сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·

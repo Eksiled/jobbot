@@ -166,8 +166,11 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 
 ## Архитектура
 - `core/` — ядро: `config`, `db`, `context` (AppContext), `notify`, `text_gen`, `metrics`,
-  `diagnostics`, `settings_menu`, `logging_setup`, `letter_guard`, `catalogs`.
-- `part_tg_monitor/` — Часть 1: мониторинг TG-каналов + `discovery` (авторасширение пула).
+  `diagnostics`, `settings_menu`, `logging_setup`, `letter_guard`, `catalogs`, `cv_store` (сохранение CV
+  из онборда: санитизация имени из Telegram, путь строго в `data/cv/<key>/`).
+- `part_tg_monitor/` — Часть 1: мониторинг TG-каналов + `discovery` (авторасширение пула) + очередь онбординга
+  каналов `channel_onboard` (чистое) / `channel_onboard_io` (I/O): push (join+mute+archive) + pull (чтение без
+  подписки), `/channels` `/channels_status` `/cleanup` `/unlisten`, таблица `channel_onboard`.
 - `part_hh/` — Часть 2: HH через Playwright (режим Б, залогиненный профиль `.hh_profile`) + няня.
 - `part_tg_outreach/` (Часть 3 — первый круг готов: кнопка отклика + ЛС рекрутёру по подтверждению)
   и `part_linkedin/` (Часть 4) — заглушка.
@@ -215,6 +218,12 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
   (`screen_per_tick=8`/тик, FloodWait-бэкофф). Full-pool ручной скрининг вызывал флуды 23–24.10 — только пачкой.
 - Классификаторы (няня, фильтр) — точные формулировки, не подстроки (класс A).
 - Миграции БД: индексы создавать в `_migrate` ПОСЛЕ `ALTER`, не в `SCHEMA` (иначе падает на старой БД).
+- **ОДИН экземпляр бота — строго (инцидент 07.11).** Два бота = общий aiogram-токен (TelegramConflictError),
+  общая БД и Telethon-сессия (`database is locked`). Причина 07.11: бот, запущенный НАПРЯМУЮ (`Start-Process
+  pythonw main.py`), + `start_bot.bat` (задача Планировщика) поверх него; `stop_bot.bat` прямой запуск НЕ гасит.
+  Правило: штатно стартовать/рестартить ТОЛЬКО через задачу (`schtasks /Run /TN Jobbot` работает и из
+  неинтерактива — проверено 07.11); перед любым стартом (в т.ч. живой прогон из worktree) — проверить процессы
+  `main.py`, погасить ВСЕ, убедиться в 0, потом запускать. Бриф живого прогона — с этим как ПЕРВЫМ шагом.
 - **ДВА процесса `pythonw.exe main.py` — это НОРМА, не два бота (не расследовать каждый раз).** venv на
   Windows использует редиректор: `.venv\Scripts\pythonw.exe` (родитель) запускает базовый
   `Python312\pythonw.exe` (ребёнок) с тем же `main.py` — ОДИН логический бот. Признак нормы:

@@ -12,6 +12,8 @@
   поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.
 - `load_profiles(root, resumes) -> dict[str, Profile]` (07.11) — профили биндингов (`root / binding.profile`);
   дубль ключа → `ValueError`, нет файла → `FileNotFoundError`. Её зовёт `load_app` (с `PROJECT_ROOT`).
+- `is_single_mode(root) -> bool` (07.11) — есть `config/profile.local.yaml`; единое правило для `reload_profiles` и
+  гарда `part_onboard._profile_allowed`.
 - `reload_profiles(app) -> bool` (07.11) — **hot-reload** без рестарта: single-mode (`config/profile.local.yaml`)
   → no-op/True; иначе собирает НОВЫЙ словарь целиком и подменяет `app.profiles` ОДНИМ присваиванием (атомарно
   для asyncio, идущие операции доживают на старом снимке). Сбой → старый словарь остаётся, WARN, `False`.

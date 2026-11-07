@@ -97,3 +97,10 @@ def test_local_profile_overrides_resumes_else_resumes_used(tmp_path, monkeypatch
     app = config.load_app(*args)
     assert app.profile.name == "bound"
     assert app.profiles["one"].name == "bound"
+
+
+def test_single_mode_uses_root_local_profile(tmp_path):
+    assert not config.is_single_mode(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "profile.local.yaml").touch()
+    assert config.is_single_mode(tmp_path)

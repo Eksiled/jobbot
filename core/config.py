@@ -365,9 +365,13 @@ def load_profiles(root: Path, resumes) -> dict[str, Profile]:
     return profiles
 
 
+def is_single_mode(root: Path) -> bool:
+    return (root / "config" / "profile.local.yaml").exists()
+
+
 def reload_profiles(app) -> bool:
     try:
-        if (app.root / "config/profile.local.yaml").exists():
+        if is_single_mode(app.root):
             return True
         profiles = load_profiles(app.root, app.cfg.resumes)
         app.profiles = profiles

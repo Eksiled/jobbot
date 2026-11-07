@@ -5,7 +5,7 @@
 сопроводительного и отклик — с подтверждением человеком. Фоновый скрининг шлёт карточки мэтчей.
 Точка входа `async def setup(ctx)` регистрирует команды `/hh`,`/hh_test`,`/nanny`,`/screen`,`/hh_on`
 и колбэки фоновой карточки (`_apply_kb`): `hhapply:` (→`hh_begin_apply`+`apply_single`), `hhskip:`
-(→`hh_decline_if_pre_send`), **`hhdefer:` (07.11, «📌 Отложить» на первой карточке) → `hh_defer_if_matched`
+(→`hh_decline_if_pre_send`), **`hhdefer:` (`on_defer_cb`, 07.11, «📌 Отложить» на первой карточке) → `hh_defer_if_matched`
 только из `matched`** (`drafted` = отклик уже начат, отложка затёрлась бы `hh_save_cover_draft`); повтор →
 «Уже в отложенных», иной статус → алерт «Статус уже изменился»; успех убирает кнопки, метрика `hh/deferred`.
 

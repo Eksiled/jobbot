@@ -1,6 +1,37 @@
+import pytest
 import yaml
 
 import core.config as config
+
+
+def test_load_and_reload_profiles_atomically(tmp_path):
+    directory = tmp_path / 'config'
+    directory.mkdir()
+    first = config.ResumeBinding(key='one', title='One', profile='config/one.yaml')
+    second = config.ResumeBinding(key='two', title='Two', profile='config/two.yaml')
+    (directory / 'one.yaml').write_text('headline: First', encoding='utf-8')
+    (directory / 'two.yaml').write_text('headline: Second', encoding='utf-8')
+    with pytest.raises(ValueError):
+        config.load_profiles(tmp_path, [first, first])
+    with pytest.raises(FileNotFoundError):
+        config.load_profiles(tmp_path, [first, second.model_copy(update={'profile': 'missing'})])
+    app = config.App(settings=config.Settings(), cfg=config.Config(resumes=[first]),
+                     profile=config.Profile(), root=tmp_path)
+    assert config.reload_profiles(app)
+    old = app.profiles
+    app.cfg.resumes.append(second)
+    assert config.reload_profiles(app) and app.profiles is not old
+    assert app.profile_for('two').headline == 'Second'
+    old = app.profiles
+    (directory / 'two.yaml').write_text('bad: [', encoding='utf-8')
+    assert not config.reload_profiles(app) and app.profiles is old
+    (directory / 'profile.local.yaml').write_text('{}', encoding='utf-8')
+    assert config.reload_profiles(app) and app.profiles is old
+    (directory / 'profile.local.yaml').unlink()
+    app.cfg.resumes = [first]
+    (directory / 'one.yaml').write_text('headline: Updated', encoding='utf-8')
+    assert config.reload_profiles(app) and app.profiles is not old
+    assert list(app.profiles) == ['one'] and app.profile_for('one').headline == 'Updated'
 
 
 def write_yaml(path, data):

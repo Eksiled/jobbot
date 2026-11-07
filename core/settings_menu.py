@@ -241,7 +241,7 @@ def _hh_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"📨 Лимит HH/день: {c.hh.daily_limit}", "lim_menu")],
         [_btn(f"🔎 Скрининг (фон): {'вкл ✅' if c.hh.screen_enabled else 'выкл'}", "p_screen")],
         [_btn(f"🧷 Няня-статусы (фон): {'вкл ✅' if c.hh.nanny_enabled else 'выкл'}", "p_nanny")],
-        [_btn(f"🤖 Автопилот HH: {'вкл ✅' if c.general.autopilot.hh else 'выкл'}", "auto_hh")],
+        [_btn("🤖 Автопилот HH: не реализован", "auto_hh")],
         [_btn("⬅ Назад", "p_hh")],
     ])
 
@@ -267,7 +267,7 @@ async def setup(ctx: AppContext) -> None:
         kb: InlineKeyboardMarkup | None = None
 
         if data in ("prof", "profdel", "profedit") or data.startswith(
-                ("profdel:", "profdelok:", "profedit:", "profedit_title:", "profedit_headline:")):
+                ("profdel:", "profdelok:", "profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:")):
             from part_onboard import profile_menu
             await profile_menu(ctx, cb, data)
             return
@@ -553,11 +553,8 @@ async def setup(ctx: AppContext) -> None:
             toast = f"Лимит: {c.hh.daily_limit}/день"
             kb = _lim_kb(ctx)
         elif data == "auto_hh":
-            c.general.autopilot.hh = not c.general.autopilot.hh
-            set_override(["general", "autopilot", "hh"], c.general.autopilot.hh)
-            toast = f"Автопилот HH: {'вкл' if c.general.autopilot.hh else 'выкл'}"
-            await _edit_or_send(cb, "⚙️ Настройки HH", _hh_set_kb(ctx))
-            await cb.answer(toast)
+            await cb.answer("Автопилот HH пока не реализован: отклики всегда требуют подтверждения.",
+                            show_alert=True)
             return
         elif data == "screen":
             c.hh.screen_enabled = not c.hh.screen_enabled

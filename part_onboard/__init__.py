@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -13,7 +14,7 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from core.config import CONFIG_DIR, ResumeBinding, set_override
+from core.config import CONFIG_DIR, ResumeBinding, reload_profiles, set_override
 from core.cv_read import read_cv
 from core.cv_store import (
     cv_rel_path,
@@ -87,6 +88,93 @@ def _kb(rows):
         for row in rows])
 
 
+def _reload_note(app):
+    return "" if reload_profiles(app) else " Изменение сохранено, но применится после перезапуска; проверь лог."
+
+
+async def _save_hh_title(ctx, message, flow, title):
+    title = title.strip()
+    if not title:
+        await message.answer("Название не может быть пустым. Введи точное название резюме HH.")
+        return
+    cfg = ctx.app.cfg
+    key = flow["key"]
+    if not _profile_allowed(ctx.app.root, cfg.resumes) or not any(b.key == key for b in cfg.resumes):
+        _profile_flow.pop(ctx.notifier.owner_id, None)
+        await message.answer("Профиль не найден или изменение профилей недоступно в этом режиме.")
+        return
+    try:
+        _save_resumes(cfg, [b.model_copy(update={"hh_title": title, "hh_id": ""}) if b.key == key else b
+                            for b in cfg.resumes])
+    except Exception:
+        _LOG.warning("Не удалось сохранить HH-резюме", exc_info=True)
+        await message.answer("Не удалось сохранить HH-резюме; проверь лог.")
+        return
+    for attr, value in (("hh_resume_ids_resolved", False), ("hh_resume_ids_attempts", 0)):
+        if hasattr(ctx, attr):
+            setattr(ctx, attr, value)
+    if hasattr(ctx, "resume_ids"):
+        ctx.resume_ids.pop(key, None)
+    if hasattr(ctx, "db"):
+        try:
+            try:
+                cached = json.loads(ctx.db.get_meta('hh_resume_ids') or '{}')
+            except (ValueError, TypeError):
+                cached = {}
+            if not isinstance(cached, dict):
+                cached = {}
+            cached.pop(key, None)
+            ctx.db.set_meta('hh_resume_ids', json.dumps(cached))
+        except Exception:
+            _LOG.warning("Не удалось очистить сохранённый ID резюме HH", exc_info=True)
+    _profile_flow.pop(ctx.notifier.owner_id, None)
+    await message.answer(f"✅ HH-резюме привязано: {title}" + _reload_note(ctx.app))
+
+
+async def _fetch_hh_resumes(ctx, message, flow):
+    from part_hh import parser, runner
+    from part_hh.block import report_block, report_relogin
+    owner = ctx.notifier.owner_id
+    try:
+        entries = await runner.list_hh_resumes(ctx)
+        reason = "Резюме HH не найдены." if not entries else None
+    except runner.HHBusy:
+        reason = "HH сейчас занят."
+    except runner.HHPaused:
+        reason = "HH сейчас на паузе."
+    except (getattr(parser, "HHLoggedOut", parser.HHBlocked), parser.HHBlocked) as exc:
+        _LOG.warning("Не удалось прочитать резюме HH: вход или капча", exc_info=True)
+        try:
+            if hasattr(parser, "HHLoggedOut") and isinstance(exc, parser.HHLoggedOut):
+                await report_relogin(ctx)
+            else:
+                await report_block(ctx)
+        except Exception:
+            _LOG.warning("Не удалось сообщить о блокировке HH", exc_info=True)
+        reason = "HH требует входа или решения капчи."
+    except Exception:
+        _LOG.warning("Не удалось прочитать резюме HH", exc_info=True)
+        reason = "Ошибка чтения HH; проверь лог."
+    if _profile_flow.get(owner) is not flow:
+        return
+    try:
+        if reason:
+            flow["step"] = "profedit_hh"
+            await message.answer(reason + " Введи точное название резюме HH, посимвольно как в окне отклика. "
+                                 "/addprofile_cancel — отмена.")
+            return
+        flow.update(step="profedit_hh_pick", entries=entries)
+        rows = [[(title, f"profile:hhpick:{i}")] for i, (title, _) in enumerate(entries)]
+        prompt = await message.answer("Выбери резюме HH:", reply_markup=_kb(
+            rows + [[("✖ Отмена", "profile:hhcancel")]]))
+        if _profile_flow.get(owner) is flow:
+            flow["prompt_id"] = prompt.message_id
+    except Exception:
+        _LOG.warning("Не удалось отправить список резюме HH", exc_info=True)
+        if _profile_flow.get(owner) is flow:
+            _profile_flow.pop(owner, None)
+
+
 async def profile_menu(ctx, cb, action):
     cfg = ctx.app.cfg
     if action == "prof":
@@ -99,7 +187,7 @@ async def profile_menu(ctx, cb, action):
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
-    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:")):
+    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:")):
         if not _profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
             return
@@ -117,7 +205,17 @@ async def profile_menu(ctx, cb, action):
                     [("Название", f"set:profedit_title:{key}"),
                      ("Headline", f"set:profedit_headline:{key}"),
                      ("Роли", f"set:rolesp:{key}")],
+                    [("🔗 HH-резюме", f"set:profedit_hh:{key}")],
                     [("✖ Отмена", "set:prof")]]))
+            elif field == "profedit_hh":
+                flow = {"step": "profedit_hh_loading", "key": key}
+                _profile_flow[ctx.notifier.owner_id] = flow
+                await cb.answer()
+                await cb.message.answer("Читаю список резюме HH…")
+                task = asyncio.create_task(_fetch_hh_resumes(ctx, cb.message, flow))
+                _bg_tasks.add(task)
+                task.add_done_callback(_bg_tasks.discard)
+                return
             else:
                 _profile_flow[ctx.notifier.owner_id] = {"step": field, "key": key}
                 label = "название" if field == "profedit_title" else "headline"
@@ -148,6 +246,7 @@ async def profile_menu(ctx, cb, action):
         if not deleted:
             await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
             return
+        note = _reload_note(ctx.app)
         moves = []
         try:
             archive, moves, cv_dir = plan_profile_archive(ctx.app.root, key, binding.profile, cfg.resumes)
@@ -159,7 +258,7 @@ async def profile_menu(ctx, cb, action):
                          key, [str(source) for source, _ in moves], exc_info=True)
             await cb.message.edit_text("⚠️ Профиль удалён, но не удалось архивировать файлы; "
                                        "часть файлов могла остаться на месте, ключ может быть занят. "
-                                       "Проверь лог и перезапусти бота.")
+                                       "Проверь лог." + note)
         else:
             status = "Ключ может быть занят: общий или защищённый файл сохранён." if taken else "Ключ свободен."
             if moved:
@@ -167,7 +266,7 @@ async def profile_menu(ctx, cb, action):
                 result = f"Файлы перенесены в {actual_archive.relative_to(ctx.app.root).as_posix()}/."
             else:
                 result = "Ничего не архивировано."
-            await cb.message.edit_text(f"✅ Профиль удалён. {result} {status} Перезапусти бота.")
+            await cb.message.edit_text(f"✅ Профиль удалён. {result} {status}" + note)
     await cb.answer()
 
 
@@ -242,7 +341,9 @@ async def _profile_text(ctx, message):
     flow = _profile_flow.get(ctx.notifier.owner_id)
     if not flow:
         return
-    if flow["step"] in ("profedit_title", "profedit_headline"):
+    if flow["step"] == "profedit_hh":
+        await _save_hh_title(ctx, message, flow, message.text or "")
+    elif flow["step"] in ("profedit_title", "profedit_headline"):
         cfg = ctx.app.cfg
         binding = next((b for b in cfg.resumes if b.key == flow["key"]), None)
         if not _profile_allowed(ctx.app.root, cfg.resumes) or binding is None:
@@ -280,7 +381,7 @@ async def _profile_text(ctx, message):
             await message.answer("Не удалось прочитать или сохранить профиль; проверь файл и лог.")
             return
         _profile_flow.pop(ctx.notifier.owner_id, None)
-        await message.answer("✅ Профиль изменён. Перезапусти бота для загрузки изменений.")
+        await message.answer("✅ Профиль изменён." + _reload_note(ctx.app))
     elif flow["step"] == "key":
         key = (message.text or "").strip()
         try:
@@ -325,6 +426,25 @@ async def _profile_review(ctx, message, hh_title):
 async def _profile_callback(ctx, cb):
     owner = ctx.notifier.owner_id
     flow = _profile_flow.get(owner)
+    if cb.data.startswith("profile:hhpick:") or cb.data == "profile:hhcancel":
+        if not flow or flow.get("step") != "profedit_hh_pick" or flow.get("prompt_id") != cb.message.message_id:
+            await cb.answer("Эта кнопка устарела.", show_alert=True)
+            return
+        if cb.data == "profile:hhcancel":
+            _profile_flow.pop(owner, None)
+            await cb.message.edit_text("Изменение профиля отменено.")
+        else:
+            try:
+                index = int(cb.data.rsplit(":", 1)[1])
+                if index < 0:
+                    raise IndexError
+                title = flow["entries"][index][0]
+            except (ValueError, IndexError):
+                await cb.answer("Эта кнопка устарела.", show_alert=True)
+                return
+            await _save_hh_title(ctx, cb.message, flow, title)
+        await cb.answer()
+        return
     if cb.data == "profile:later" and (not flow or flow.get("step") != "hh_title" or
                                        flow.get("prompt_id") != cb.message.message_id):
         await cb.answer("Эта кнопка устарела.", show_alert=True)
@@ -397,7 +517,7 @@ async def _profile_callback(ctx, cb):
             await cb.answer("Не удалось сохранить профиль; проверь лог и файл профиля.", show_alert=True)
             return
         _profile_flow.pop(owner, None)
-        await cb.message.edit_text("✅ Профиль добавлен. Перезапусти бота для загрузки профиля.")
+        await cb.message.edit_text("✅ Профиль добавлен." + _reload_note(ctx.app))
     else:
         await cb.answer("Нет активного подтверждения.", show_alert=True)
         return
@@ -481,7 +601,7 @@ async def setup(ctx) -> None:
     dp.message.register(profile_cancel, Command("addprofile_cancel"), F.from_user.id == owner)
     dp.message.register(profile_document, F.document, F.from_user.id == owner, profile_step("document"))
     dp.message.register(profile_text, F.text & ~F.text.startswith("/"), F.from_user.id == owner,
-                        profile_step("key", "hh_title", "profedit_title", "profedit_headline"))
+                        profile_step("key", "hh_title", "profedit_title", "profedit_headline", "profedit_hh"))
     dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
 
     def reset():

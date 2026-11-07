@@ -13,6 +13,9 @@
 ### `runner.py` — оркестратор прогона (ядро части)
 - `ensure_resume_ids(ctx, page)` — загружает кэш ID из meta БД и при необходимости читает список
   резюме HH; пустой результат/сбой допускает повтор, настроенный ID остаётся запасным вариантом.
+- `list_hh_resumes(ctx) -> list[(title, id)]` (07.11) — живой список резюме для меню профилей: если `_HH_LOCK`
+  занят → `HHBusy` СРАЗУ (не ждёт скрининг/отклик); иначе `_guarded_page` (`HHPaused` при паузе) +
+  `parser.collect_resume_ids`. `HHBlocked`/`HHLoggedOut` пробрасываются. Зовёт `part_onboard` (фоновый таск).
 - `run_hh_cycle(ctx, dry_run, max_apply, preview, screen_only, max_scan)` — поиск → парс → скор →
   (screen_only: карточка с кнопкой; иначе — машина состояний отклика, ниже). Дневной лимит бота
   (`hh_sent_since`), ручные отклики отдельно (в квоту не идут). **Кооперативный стоп:** `hh_running`/
@@ -99,4 +102,5 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ## Связи
 - **Зовёт:** Playwright (`browser`), `core/text_gen` (analyze/cover + letter_guard), `core/scoring`
   (выбор профиля + резюме), `core/notify` (confirm/choose), `core/db` (статусы/лимиты/дедуп), `core/config`.
-- **Кто зовёт:** `main.PARTS`; `core/diagnostics`/`settings_menu` (команды/`/screen`); фоновый `_screen_loop`.
+- **Кто зовёт:** `main.PARTS`; `core/diagnostics`/`settings_menu` (команды/`/screen`); фоновый `_screen_loop`;
+  `part_onboard` (`list_hh_resumes` + `report_block`/`report_relogin` — привязка HH-резюме из меню профилей, 07.11).

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -244,6 +245,107 @@ def _edit_callback(action):
                            answer=AsyncMock(), data=f"set:{action}")
 
 
+def test_hh_menu_and_background_pick(tmp_path, monkeypatch):
+    from part_hh import runner
+    ctx = _edit_context(tmp_path)
+    ctx.hh_resume_ids_resolved, ctx.hh_resume_ids_attempts = True, 3
+    ctx.resume_ids = {"hr": "old", "pm": "other"}
+    ctx.db = Mock()
+    ctx.db.get_meta.return_value = json.dumps({"hr": "old", "pm": "other"})
+    ctx.app.cfg.resumes[0] = ctx.app.cfg.resumes[0].model_copy(update={"hh_id": "old"})
+    override = Mock()
+    monkeypatch.setattr("part_onboard.set_override", override)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    cb = _edit_callback("profedit:hr")
+    asyncio.run(profile_menu(ctx, cb, "profedit:hr"))
+    keyboard = cb.message.edit_text.await_args.kwargs["reply_markup"]
+    assert any(b.callback_data == "set:profedit_hh:hr" for row in keyboard.inline_keyboard for b in row)
+
+    async def scenario():
+        release = asyncio.Event()
+        async def fetch(_ctx):
+            await release.wait()
+            return [("Exact title", "id")]
+        monkeypatch.setattr(runner, "list_hh_resumes", fetch)
+        cb = _edit_callback("profedit_hh:hr")
+        cb.message.answer.return_value = SimpleNamespace(message_id=99)
+        await profile_menu(ctx, cb, "profedit_hh:hr")
+        assert _profile_flow[125]["step"] == "profedit_hh_loading"
+        release.set()
+        await asyncio.sleep(0)
+        assert _profile_flow[125]["prompt_id"] == 99
+        stale = SimpleNamespace(data="profile:hhpick:0", message=SimpleNamespace(message_id=98), answer=AsyncMock())
+        await _profile_callback(ctx, stale)
+        assert stale.answer.await_args.kwargs["show_alert"]
+        override.assert_not_called()
+        message = SimpleNamespace(message_id=99, answer=AsyncMock())
+        pick = SimpleNamespace(data="profile:hhpick:0", message=message, answer=AsyncMock())
+        await _profile_callback(ctx, pick)
+        assert ctx.app.cfg.resumes[0].hh_title == "Exact title"
+        assert ctx.app.cfg.resumes[0].hh_id == ""
+        override.assert_called_once_with(["resumes"], [b.model_dump() for b in ctx.app.cfg.resumes])
+        assert not ctx.hh_resume_ids_resolved and ctx.hh_resume_ids_attempts == 0
+        assert ctx.resume_ids == {"pm": "other"}
+        assert json.loads(ctx.db.set_meta.call_args.args[1]) == {"pm": "other"}
+        assert ctx.db.set_meta.call_args.args[0] == "hh_resume_ids"
+        assert "Перезапусти" not in message.answer.await_args.args[0]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure,reason", [("busy", "занят"), ("paused", "паузе"),
+                                             ("blocked", "капчи"), ("logged_out", "капчи"),
+                                             ("empty", "не найдены"),
+                                             ("error", "Ошибка")])
+def test_hh_fetch_failure_offers_manual_entry(tmp_path, monkeypatch, failure, reason):
+    from part_hh import block, parser, runner
+    from part_onboard import _fetch_hh_resumes
+    ctx = _edit_context(tmp_path)
+    flow = {"step": "profedit_hh_loading", "key": "hr"}
+    monkeypatch.setitem(_profile_flow, 125, flow)
+    monkeypatch.setattr("part_onboard.set_override", Mock())
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    errors = {"busy": runner.HHBusy(), "paused": runner.HHPaused(),
+              "blocked": parser.HHBlocked(), "logged_out": parser.HHLoggedOut(),
+              "error": RuntimeError("failure")}
+    report_block, report_relogin = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(block, "report_block", report_block)
+    monkeypatch.setattr(block, "report_relogin", report_relogin)
+    async def fetch(_ctx):
+        if failure != "empty":
+            raise errors[failure]
+        return []
+    monkeypatch.setattr(runner, "list_hh_resumes", fetch)
+    message = SimpleNamespace(answer=AsyncMock(), text="  Manual title  ")
+    asyncio.run(_fetch_hh_resumes(ctx, message, flow))
+    assert reason in message.answer.await_args.args[0]
+    assert "Введи точное название" in message.answer.await_args.args[0]
+    assert report_block.await_count == (failure == "blocked")
+    assert report_relogin.await_count == (failure == "logged_out")
+    asyncio.run(_profile_text(ctx, message))
+    assert ctx.app.cfg.resumes[0].hh_title == "Manual title"
+
+
+def test_hh_fetch_send_failure_clears_flow(tmp_path, monkeypatch):
+    from part_hh import runner
+    from part_onboard import _fetch_hh_resumes
+    ctx = _edit_context(tmp_path)
+    flow = {"step": "profedit_hh_loading", "key": "hr"}
+    monkeypatch.setitem(_profile_flow, 125, flow)
+    monkeypatch.setattr(runner, "list_hh_resumes", AsyncMock(return_value=[("Title", "id")]))
+    message = SimpleNamespace(answer=AsyncMock(side_effect=RuntimeError("send failed")))
+    asyncio.run(_fetch_hh_resumes(ctx, message, flow))
+    assert 125 not in _profile_flow
+
+
+def test_list_hh_resumes_busy_does_not_wait():
+    from part_hh import runner
+    async def scenario():
+        async with runner._HH_LOCK:
+            with pytest.raises(runner.HHBusy):
+                await asyncio.wait_for(runner.list_hh_resumes(None), timeout=0.1)
+    asyncio.run(scenario())
+
+
 def test_edit_title_saves_full_binding_list(tmp_path, monkeypatch):
     ctx = _edit_context(tmp_path)
     override = Mock()
@@ -253,7 +355,7 @@ def test_edit_title_saves_full_binding_list(tmp_path, monkeypatch):
     asyncio.run(_profile_text(ctx, message))
     assert [b.title for b in ctx.app.cfg.resumes] == ["Новое название", "pm"]
     override.assert_called_once_with(["resumes"], [b.model_dump() for b in ctx.app.cfg.resumes])
-    assert "Перезапусти" in message.answer.await_args.args[0]
+    assert "после перезапуска" in message.answer.await_args.args[0]
 
 
 def test_profile_list_clears_pending_edit(tmp_path, monkeypatch):
@@ -280,7 +382,7 @@ def test_edit_headline_writes_profile(tmp_path):
     asyncio.run(_profile_text(ctx, message))
     assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
         "headline": "Новый headline", "summary": "Keep"}
-    assert "Перезапусти" in message.answer.await_args.args[0]
+    assert "после перезапуска" in message.answer.await_args.args[0]
 
 
 def test_edit_headline_dump_failure_preserves_original(tmp_path, monkeypatch):

@@ -195,6 +195,20 @@ class DiscoveryCfg(BaseModel):
     ])
 
 
+class OnboardCfg(BaseModel):
+    enabled: bool = True
+    push_count: int = 30
+    daily_cap: int = Field(default=30, ge=1, le=60)
+    tick_minutes: int = 40
+    tick_jitter_minutes: int = 10
+    pull_interval_min: int = 30
+    pull_first_hours: int = 24
+    pull_read_limit: int = 50
+    spam_cutoff: float = 0.5
+    cleanup_delay_seconds: IntPair = Field(default_factory=lambda: [5, 15])
+    pull_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
+
+
 class ResumeBinding(BaseModel):
     """Привязка одного HH-резюме к profile-файлу (вариант «профиль-на-резюме»)."""
     key: str = Field(min_length=1)       # идентификатор резюме (lead/project), непустой
@@ -230,6 +244,7 @@ class Config(BaseModel):
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
+    onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     resumes: list[ResumeBinding] = Field(default_factory=list)
 
 
@@ -269,6 +284,7 @@ class App(BaseModel):
     cfg: Config
     profile: Profile
     profiles: dict[str, Profile] = Field(default_factory=dict)
+    config_file_channels: set[str] = Field(default_factory=set)
     root: Path = PROJECT_ROOT
     db_path: Path = DB_PATH
 
@@ -351,6 +367,7 @@ def load_app(
     else:
         profile = Profile.model_validate(_read_yaml(profile_path))
 
+    config_file_channels = {c.strip().lstrip('@').lower() for c in cfg.tg_monitor.channels}
     # домёрживаем каналы, добавленные ботом (data/extra_channels.txt)
     if EXTRA_CHANNELS_PATH.exists():
         existing = {c.lstrip("@").lower() for c in cfg.tg_monitor.channels}
@@ -369,7 +386,8 @@ def load_app(
             cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
                                        if c.lstrip("@").lower() not in removed]
 
-    return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles)
+    return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles,
+               config_file_channels=config_file_channels)
 
 
 def append_extra_channel(username: str) -> None:

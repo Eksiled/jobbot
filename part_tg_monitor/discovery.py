@@ -11,6 +11,7 @@ screen_*   — скрининг кандидата: резолвим канал,
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -409,11 +410,13 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
         ref = last_rel or first
         if ref < cutoff:   # последний релевантный (или вообще первый пост) старше порога
             to_prune.append(ch.lstrip("@"))
-    for u in to_prune:
-        if not ctx.monitoring_active:
+    pruned = 0
+    for i, u in enumerate(to_prune):
+        if not ctx.monitoring_active or in_flood_backoff(ctx):
             break
         try:
             await ctx.tg_remove_channel(u)
+            pruned += 1
             ctx.db.log("discovery", "prune", target="@" + u, result="ok")
             weeks = dcfg.prune_days / 7
             await ctx.notifier.send(
@@ -422,7 +425,9 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
                 f"data/removed_channels.txt.")
         except Exception:
             ctx.log.exception("[discovery] пруннинг %s", u)
-    return {"pruned": len(to_prune)}
+        if i + 1 < len(to_prune) and not in_flood_backoff(ctx):
+            await asyncio.sleep(random.uniform(*dcfg.auto_add_delay_seconds))
+    return {"pruned": pruned}
 
 
 async def discovery_loop(ctx: AppContext) -> None:

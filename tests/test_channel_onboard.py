@@ -1,0 +1,810 @@
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from telethon.errors import FloodWaitError
+from telethon.tl.types import InputPeerChannel
+
+import core.config as config
+from core.config import Config
+from core.db import DB
+from core.diagnostics import _CLEANUP_LEGACY_WARNING, _remember_preview, _run_onboard_cleanup, setup
+from part_tg_monitor import _entity_matches_channel, _index_dialogs_by_username, _prune_membership
+from part_tg_monitor.channel_onboard import (
+    JoinOutcome,
+    JoinResult,
+    assign_modes,
+    cleanup_sets,
+    may_process,
+    next_onboard_action,
+    next_tick_seconds,
+    progress_text,
+    select_candidates,
+)
+from part_tg_monitor.channel_onboard_io import (
+    check_requested,
+    dialogs_index,
+    invalidate_dialogs,
+    join_channel,
+    process_one,
+    pull_pass,
+    retry_one_settings,
+)
+
+
+def test_channel_commands_do_not_claim_cv_onboard():
+    dp = MagicMock()
+    ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=1),
+                          log=logging.getLogger('test-onboard'))
+    asyncio.run(setup(ctx))
+    commands = {call.args[0].__name__: call.args[1].commands
+                for call in dp.message.register.call_args_list}
+    assert commands['on_onboard'] == ('channels',)
+    assert commands['on_onboard_status'] == ('channels_status',)
+    assert all('onboard' not in names for names in commands.values())
+
+
+def test_selection_and_modes():
+    rows = [{'username': n, 'quality_score': s} for n, s in [('@A', 9), ('b', 8), ('C', 7), ('d', 6)]]
+    selected = select_candidates(rows, {'a'}, {'@B'}, {'c'})
+    assert assign_modes(selected, 1) == [('d', 'push', 6)]
+    assert assign_modes(rows[:2], 1) == [('a', 'push', 9), ('b', 'pull', 8)]
+
+
+def test_pacing_and_cleanup():
+    assert may_process(29, 30, False)
+    assert not may_process(30, 30, False)
+    assert not may_process(0, 30, True)
+    class Rng:
+        def uniform(self, a, b):
+            return a
+    assert next_tick_seconds(40, 10, Rng()) == 1800
+    rows = [dict(username=n, status=s, mode=m, was_member=w) for n, s, m, w in [
+        ('a', 'active', 'push', 0), ('b', 'active', 'pull', 1),
+        ('c', 'queued', 'push', 0), ('d', 'active', 'pull', 0)]]
+    assert cleanup_sets(rows, ['@A', 'B', 'c', 'old']) == ({'a', 'b', 'd'}, {'old'})
+    assert progress_text({('push', 'active'): 2, ('pull', 'queued'): 1}, 3) == (
+        'Подключено 2 из 3 (push 2 — подписка, pull 0 — чтение без подписки)'
+        ' · ждут подключения 1 · ждут одобрения заявки 0 · ошибок 0')
+    assert progress_text({('push', 'active'): 1, ('pull', 'left'): 2}, 3) == (
+        'Подключено 1 из 1 (push 1 — подписка, pull 0 — чтение без подписки)'
+        ' · ждут подключения 0 · ждут одобрения заявки 0 · ошибок 0')
+
+
+def _runtime_context(tmp_path):
+    db = DB(tmp_path / 'runtime.sqlite')
+    cfg = Config()
+    cfg.onboard.pull_delay_seconds = [0, 0]
+    cfg.onboard.cleanup_delay_seconds = [0, 0]
+    return SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+                           log=logging.getLogger('test-onboard'), tg_flood_until=0,
+                           monitoring_active=True, background_status={}, tg_onboard_lock=asyncio.Lock(),
+                           notifier=SimpleNamespace(send=_noop))
+
+
+async def _noop(*args, **kwargs):
+    pass
+
+
+def test_join_mutes_archives_and_existing_member_is_untouched(tmp_path):
+
+    class Client:
+        def __init__(self, member=False, mute_error=False):
+            self.entity = SimpleNamespace(username='testchannel')
+            self.member = member
+            self.mute_error = mute_error
+            self.calls = []
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=self.entity)] if self.member else []
+        async def get_entity(self, name):
+            self.calls.append('resolve')
+            return self.entity
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(123, 456)
+        async def __call__(self, request):
+            name = type(request).__name__
+            self.calls.append(name)
+            if self.mute_error and name == 'UpdateNotifySettingsRequest':
+                raise OSError('offline')
+
+    ctx = _runtime_context(tmp_path)
+    client = Client()
+    result = asyncio.run(join_channel(ctx, client, 'testchannel', _index_dialogs_by_username, set()))
+    assert result.outcome == JoinOutcome.JOINED
+    assert result.settings_ok
+    assert client.calls == ['resolve', 'JoinChannelRequest', 'UpdateNotifySettingsRequest',
+                            'EditPeerFoldersRequest']
+    client = Client(member=True)
+    ctx.tg_dialogs_cache = None
+    result = asyncio.run(join_channel(ctx, client, 'testchannel', _index_dialogs_by_username, set()))
+    assert result.outcome == JoinOutcome.ALREADY_MEMBER
+    assert client.calls == []
+    client = Client(mute_error=True)
+    ctx.tg_dialogs_cache = None
+    result = asyncio.run(join_channel(ctx, client, 'testchannel', _index_dialogs_by_username, set()))
+    assert result.outcome == JoinOutcome.JOINED
+    assert not result.settings_ok
+    assert 'EditPeerFoldersRequest' in client.calls
+    ctx.db.close()
+
+
+def test_flood_and_owned_membership_queue_results(tmp_path):
+
+    class Client:
+        async def get_dialogs(self):
+            return []
+        async def get_entity(self, name):
+            return SimpleNamespace(username=name)
+        async def __call__(self, request):
+            raise FloodWaitError(request=None, capture=60)
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('a', 'push', 2), ('b', 'push', 1)])
+    client = Client()
+    async def join(name, **kwargs):
+        return await join_channel(ctx, client, name, _index_dialogs_by_username, set())
+    asyncio.run(process_one(ctx, client, ctx.db.onboard_next_queued(), join, _index_dialogs_by_username))
+    row = next(row for row in ctx.db.onboard_list() if row['username'] == 'a')
+    assert row['attempts'] == 1 and row['status'] == 'queued'
+    assert ctx.db.onboard_next_queued()['username'] == 'b'
+    ctx.db.onboard_mark('a', status='failed')
+    async def owned(name, **kwargs):
+        return JoinResult(JoinOutcome.ALREADY_MEMBER, object())
+    asyncio.run(process_one(ctx, client, ctx.db.onboard_next_queued(), owned, _index_dialogs_by_username))
+    assert ctx.db.onboard_list(status='active')[0]['was_member'] == 1
+    ctx.db.close()
+
+
+def test_pull_processes_chronologically_and_updates_cursor(tmp_path):
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('pullchannel', 'pull', 1)])
+    ctx.db.onboard_mark('pullchannel', status='active', peer_id=123, access_hash=456)
+    messages = [SimpleNamespace(id=i, date=datetime.now(UTC), message=str(i)) for i in (3, 1, 2)]
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            for msg in messages:
+                yield msg
+    calls = []
+    async def process(ctx, client, digest, monitored, source, msg, *, backfill):
+        calls.append((source.username, msg.id, backfill))
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await pull_pass(ctx, Client(), None, set(), process)
+    asyncio.run(run())
+    assert calls == [('pullchannel', 1, True), ('pullchannel', 2, True), ('pullchannel', 3, True)]
+    assert ctx.db.onboard_pull_active()[0]['last_msg_id'] == 3
+    ctx.db.close()
+
+
+def test_pull_first_read_advances_cursor_past_old_posts(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('quiet', 'pull', 1)])
+    ctx.db.onboard_mark('quiet', status='active', peer_id=123, access_hash=456)
+    old = datetime.now(UTC) - timedelta(hours=ctx.app.cfg.onboard.pull_first_hours + 1)
+    calls = []
+
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            calls.append(kwargs)
+            if 'min_id' not in kwargs:
+                for msg_id in (3, 2, 1):
+                    yield SimpleNamespace(id=msg_id, date=old, message='old')
+
+    async def process(*args, **kwargs):
+        raise AssertionError('old messages must not be processed')
+
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await pull_pass(ctx, Client(), None, set(), process)
+        assert ctx.db.onboard_pull_active()[0]['last_msg_id'] == 3
+        await pull_pass(ctx, Client(), None, set(), process)
+
+    asyncio.run(run())
+    assert calls[0] == {'limit': ctx.app.cfg.onboard.pull_read_limit}
+    assert calls[1] == {'limit': None, 'min_id': 3, 'reverse': True}
+    ctx.db.close()
+
+
+def test_cleanup_excludes_owned_and_does_not_resolve(tmp_path, monkeypatch):
+
+    ctx = _runtime_context(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    config.EXTRA_CHANNELS_PATH.write_text('legacy\nowned\n', encoding='utf-8')
+    ctx.db.onboard_enqueue([('owned', 'push', 3), ('bot', 'push', 2), ('pull', 'pull', 1)])
+    for name in ('owned', 'bot', 'pull'):
+        ctx.db.onboard_mark(name, status='active', was_member=int(name in ('owned', 'pull')))
+    ctx.db.set_meta('onboard_push_paused', 'ChannelsTooMuchError')
+    class Client:
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=SimpleNamespace(username=n)) for n in ('owned', 'bot', 'legacy')]
+        async def get_entity(self, name):
+            raise AssertionError('cleanup must not resolve')
+    calls = []
+    async def cleanup(name, leave, dialogs):
+        calls.append((name, leave))
+        config.add_removed_channel(name)
+    ctx.tg_client = Client()
+    ctx.tg_cleanup_channel = cleanup
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await _run_onboard_cleanup(ctx, 'queue', {'owned', 'bot', 'pull'})
+        await _run_onboard_cleanup(ctx, 'legacy', {'owned', 'legacy'})
+    asyncio.run(run())
+    assert calls == [('bot', True), ('pull', False), ('legacy', True)]
+    assert not ctx.db.get_meta('onboard_push_paused')
+    assert ctx.db.onboard_list(status='active')[0]['username'] == 'owned'
+    ctx.db.close()
+
+
+def test_join_already_participant_error_does_not_mute_or_archive(tmp_path):
+
+    class UserAlreadyParticipantError(Exception):
+        pass
+    class Client:
+        def __init__(self):
+            self.calls = []
+        async def get_dialogs(self):
+            return []
+        async def get_entity(self, name):
+            return SimpleNamespace(username=name)
+        async def __call__(self, request):
+            self.calls.append(type(request).__name__)
+            raise UserAlreadyParticipantError()
+    ctx = _runtime_context(tmp_path)
+    client = Client()
+    result = asyncio.run(join_channel(ctx, client, 'owned', _index_dialogs_by_username, set()))
+    assert result.outcome == JoinOutcome.ALREADY_MEMBER
+    assert client.calls == ['JoinChannelRequest']
+    ctx.db.close()
+
+
+def test_transient_queue_error_remains_queued(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('unstable', 'push', 1)])
+    async def join(name, **kwargs):
+        return JoinResult(JoinOutcome.NOT_RESOLVED, error='ConnectionError')
+    for attempt in range(1, 9):
+        row = ctx.db.onboard_list()[0]
+        asyncio.run(process_one(ctx, None, row, join, None))
+        row = ctx.db.onboard_list()[0]
+        assert row['attempts'] == attempt
+        assert row['status'] == 'queued'
+    ctx.db.close()
+
+
+def test_interrupted_join_recovers_as_bot_owned(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('channel', 'push', 1)])
+    monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
+
+    class Crash(BaseException):
+        pass
+
+    class Client:
+        recovered = False
+        requests = []
+
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=SimpleNamespace(username='channel'))] if self.recovered else []
+
+        async def get_entity(self, name):
+            return SimpleNamespace(username=name)
+
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(123, 456)
+
+        async def __call__(self, request):
+            self.requests.append(type(request).__name__)
+            if not self.recovered:
+                raise Crash()
+
+    client = Client()
+
+    async def join(name, *, queue, recovering, **kwargs):
+        assert queue
+        return await join_channel(ctx, client, name, _index_dialogs_by_username, set(),
+                                  recovering=recovering,
+                                  before_join=lambda: ctx.db.onboard_mark(name, status='joining'))
+
+    try:
+        asyncio.run(process_one(ctx, client, ctx.db.onboard_next_queued(), join, None))
+    except Crash:
+        pass
+    else:
+        raise AssertionError('expected interruption')
+    row = ctx.db.onboard_next_queued()
+    assert row['status'] == 'joining'
+    client.recovered = True
+    ctx.tg_dialogs_cache = None
+    asyncio.run(process_one(ctx, client, row, join, None))
+    row = ctx.db.onboard_list()[0]
+    assert (row['status'], row['was_member'], row['settings_ok']) == ('active', 0, 1)
+    assert client.requests == ['JoinChannelRequest', 'UpdateNotifySettingsRequest',
+                               'EditPeerFoldersRequest']
+    ctx.db.close()
+
+
+def test_joining_recovery_keeps_marker_until_a_join_request_fails(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('channel', 'push', 1)])
+    ctx.db.onboard_mark('channel', status='joining')
+
+    async def transient(name, **kwargs):
+        return JoinResult(JoinOutcome.NOT_RESOLVED, error='ConnectionError')
+
+    async def rejected(name, **kwargs):
+        return JoinResult(JoinOutcome.FLOOD, error='FloodWaitError', join_attempt_failed=True)
+
+    asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), transient, None))
+    assert ctx.db.onboard_next_queued()['status'] == 'joining'
+    asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), rejected, None))
+    assert ctx.db.onboard_next_queued()['status'] == 'queued'
+    ctx.db.close()
+
+
+def test_settings_retry_uses_dialogs_and_never_changes_owned(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('bot', 'push', 2), ('owned', 'push', 1)])
+    ctx.db.onboard_mark('bot', status='active', was_member=0)
+    ctx.db.onboard_mark('owned', status='active', was_member=1)
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def get_dialogs(self):
+            self.calls.append('dialogs')
+            return [SimpleNamespace(entity=SimpleNamespace(username='bot'))]
+
+        async def get_entity(self, name):
+            raise AssertionError('settings retry must not resolve')
+
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(1, 2)
+
+        async def __call__(self, request):
+            self.calls.append(type(request).__name__)
+
+    client = Client()
+
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        rows = {row['username']: row for row in ctx.db.onboard_list()}
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, rows['owned'])
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, rows['bot'])
+
+    asyncio.run(run())
+    assert client.calls == ['dialogs', 'UpdateNotifySettingsRequest', 'EditPeerFoldersRequest']
+    rows = {row['username']: row for row in ctx.db.onboard_list()}
+    assert rows['bot']['settings_ok'] == 1 and rows['owned']['settings_ok'] == 0
+    ctx.db.close()
+
+
+def test_pull_incremental_cap_preserves_oldest_gap(tmp_path, caplog):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('pull', 'pull', 1)])
+    ctx.db.onboard_mark('pull', status='active', peer_id=1, access_hash=2, last_msg_id=10)
+    seen = []
+
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            assert kwargs == {'min_id': 10, 'limit': None, 'reverse': True}
+            for msg_id in range(11, 612):
+                yield SimpleNamespace(id=msg_id, date=datetime.now(UTC), message=str(msg_id))
+
+    async def process(ctx, client, digest, monitored, source, message, *, backfill):
+        seen.append(message.id)
+
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await pull_pass(ctx, Client(), None, set(), process)
+
+    asyncio.run(run())
+    assert seen == list(range(11, 511))
+    assert ctx.db.onboard_pull_active()[0]['last_msg_id'] == 510
+    assert '500 message safety cap' in caplog.text
+    ctx.db.close()
+
+
+def test_pruning_preserves_owned_membership_and_records_left(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('owned', 'push', 2), ('bot', 'push', 1)])
+    ctx.db.onboard_mark('owned', status='active', was_member=1)
+    ctx.db.onboard_mark('bot', status='active', was_member=0)
+    calls = []
+
+    class Client:
+        async def get_dialogs(self):
+            calls.append(('dialogs',))
+            return [SimpleNamespace(entity=SimpleNamespace(username='bot'))]
+
+        async def get_entity(self, name):
+            raise AssertionError('pruning must not resolve usernames')
+
+        async def __call__(self, request):
+            calls.append(('leave', type(request).__name__))
+
+    asyncio.run(_prune_membership(ctx, Client(), 'owned'))
+    assert not calls
+    asyncio.run(_prune_membership(ctx, Client(), 'bot'))
+    assert calls == [('dialogs',), ('leave', 'LeaveChannelRequest')]
+    assert all(row['status'] == 'left' and row['left_at'] for row in ctx.db.onboard_list())
+    ctx.db.close()
+
+
+def test_cleanup_legacy_warning_is_explicit():
+    assert _CLEANUP_LEGACY_WARNING == (
+        'ВНИМАНИЕ: в этом блоке могут быть каналы, на которые ты подписался сам до бота — '
+        'проверь список перед подтверждением.')
+
+
+def test_settings_failure_is_retried_and_flood_pauses_retry(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('bot', 'push', 1)])
+    ctx.db.onboard_mark('bot', status='active')
+
+    class Client:
+        fail = True
+        calls = []
+
+        async def get_dialogs(self):
+            self.calls.append('dialogs')
+            return [SimpleNamespace(entity=SimpleNamespace(username='bot'))]
+
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(1, 2)
+
+        async def __call__(self, request):
+            self.calls.append(type(request).__name__)
+            if self.fail and type(request).__name__ == 'EditPeerFoldersRequest':
+                raise OSError('offline')
+
+    client = Client()
+
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        row = ctx.db.onboard_list()[0]
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, row)
+        assert ctx.db.onboard_list()[0]['settings_ok'] == 0
+        ctx.tg_flood_until = float('inf')
+        before = len(client.calls)
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, row)
+        assert len(client.calls) == before
+        ctx.tg_flood_until = 0
+        client.fail = False
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, row)
+
+    asyncio.run(run())
+    assert ctx.db.onboard_list()[0]['settings_ok'] == 1
+    ctx.db.close()
+
+
+def test_subscription_limit_pauses_push_but_not_pull_and_counts_attempt(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    notifications = []
+    async def notify(message):
+        notifications.append(message)
+    ctx.notifier.send = notify
+    ctx.db.onboard_enqueue([('push', 'push', 2), ('pull', 'pull', 1)])
+    async def join(name, **kwargs):
+        return JoinResult(JoinOutcome.JOIN_FAILED, error='ChannelsTooMuchError',
+                          join_attempt_failed=True)
+    row = ctx.db.onboard_next_queued()
+    asyncio.run(process_one(ctx, None, row, join, None))
+    assert ctx.db.get_meta('onboard_push_paused')
+    assert ctx.db.onboard_next_queued(skip_push=True)['username'] == 'pull'
+    assert ctx.db.onboard_list(mode='push')[0]['attempts'] == 0
+    assert ctx.db.onboard_attempts_since('2000') == 1
+    asyncio.run(process_one(ctx, None, row, join, None))
+    assert len(notifications) == 1
+    assert ctx.db.onboard_attempts_since('2000') == 2
+    ctx.db.close()
+
+
+def test_dialog_cache_and_invalidation(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    class Client:
+        calls = 0
+        async def get_dialogs(self):
+            self.calls += 1
+            return []
+    client = Client()
+    async def run():
+        await dialogs_index(ctx, client, _index_dialogs_by_username)
+        await dialogs_index(ctx, client, _index_dialogs_by_username)
+        assert client.calls == 1
+        invalidate_dialogs(ctx)
+        await dialogs_index(ctx, client, _index_dialogs_by_username)
+    asyncio.run(run())
+    assert client.calls == 2
+    ctx.db.close()
+
+
+def test_cached_peer_is_reused_after_join_failure(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('test', 'push', 1)])
+    class Client:
+        resolves = 0
+        async def get_dialogs(self):
+            return []
+        async def get_entity(self, name):
+            self.resolves += 1
+            return SimpleNamespace(id=123, access_hash=456, username=name)
+        async def __call__(self, request):
+            raise ConnectionError('offline')
+    client = Client()
+    async def join(name, **kwargs):
+        return await join_channel(ctx, client, name, _index_dialogs_by_username, set(),
+                                  peer_id=kwargs['peer_id'], access_hash=kwargs['access_hash'])
+    asyncio.run(process_one(ctx, client, ctx.db.onboard_next_queued(), join, None))
+    row = ctx.db.onboard_next_queued()
+    assert (row['peer_id'], row['access_hash']) == (123, 456)
+    asyncio.run(process_one(ctx, client, row, join, None))
+    assert client.resolves == 1
+    ctx.db.close()
+
+
+def test_requested_approval_waits_then_activates(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('pending', 'push', 1)])
+    async def join(name, **kwargs):
+        return JoinResult(JoinOutcome.JOIN_FAILED, error='InviteRequestSentError')
+    asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), join, None))
+    row = ctx.db.onboard_list(status='requested')[0]
+    assert ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat()) is None
+    assert 'ждут одобрения заявки 1' in progress_text(ctx.db.onboard_counts(), 1)
+    ctx.db.onboard_mark('pending', last_attempt_at='2000-01-01T00:00:00+00:00')
+    monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
+    listened = []
+    ctx.tg_onboard_listen = lambda name, entity: listened.append(name)
+    class Client:
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=SimpleNamespace(username='pending'))]
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(1, 2)
+        async def __call__(self, request):
+            pass
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await check_requested(ctx, Client(), _index_dialogs_by_username, row)
+    asyncio.run(run())
+    assert listened == ['pending']
+    assert ctx.db.onboard_list()[0]['status'] == 'active'
+    assert ctx.db.onboard_list()[0]['was_member'] == 0
+    ctx.db.close()
+
+
+def test_pull_processing_does_not_hold_onboard_lock(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('pull', 'pull', 1)])
+    ctx.db.onboard_mark('pull', status='active', peer_id=1, access_hash=2)
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            yield SimpleNamespace(id=1, date=datetime.now(UTC), message='text')
+    async def process(*args, **kwargs):
+        assert not ctx.tg_onboard_lock.locked()
+        async with ctx.tg_onboard_lock:
+            ctx.db.onboard_mark('pull', status='left')
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        await pull_pass(ctx, Client(), None, set(), process)
+    asyncio.run(run())
+    assert ctx.db.onboard_list()[0]['last_msg_id'] is None
+    ctx.db.close()
+
+
+def test_preview_storage_is_bounded():
+    previews = {}
+    for i in range(21):
+        _remember_preview(previews, i, i)
+    assert len(previews) == 20 and 0 not in previews and previews[20] == 20
+
+
+def test_dialog_cache_flood_sets_backoff(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    class FloodWaitError(Exception):
+        seconds = 10
+    class Client:
+        async def get_dialogs(self):
+            raise FloodWaitError()
+    try:
+        asyncio.run(dialogs_index(ctx, Client(), _index_dialogs_by_username))
+    except FloodWaitError:
+        pass
+    else:
+        raise AssertionError('FloodWait must propagate')
+    assert ctx.tg_flood_until > 0
+    ctx.db.close()
+
+
+def test_prune_paces_and_stops_on_flood(tmp_path, monkeypatch):
+    import part_tg_monitor.discovery as discovery
+    ctx = _runtime_context(tmp_path)
+    ctx.app.cfg.tg_monitor.channels = ['one', 'two', 'three']
+    ctx.app.cfg.discovery.auto_add_delay_seconds = [1, 1]
+    ctx.db.tg_channel_activity = lambda source: ('2000', None)
+    removed, sleeps = [], []
+    async def remove(name):
+        removed.append(name)
+        if name == 'two':
+            ctx.tg_flood_until = float('inf')
+    async def sleep(seconds):
+        sleeps.append(seconds)
+    ctx.tg_remove_channel = remove
+    monkeypatch.setattr(discovery.asyncio, 'sleep', sleep)
+    result = asyncio.run(discovery.prune_stale_channels(ctx))
+    assert removed == ['one', 'two']
+    assert sleeps == [1]
+    assert result['pruned'] == 2
+    ctx.db.close()
+
+
+def test_cleanup_confirmation_is_single_use(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import core.diagnostics as diagnostics
+    ctx = _runtime_context(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    config.EXTRA_CHANNELS_PATH.write_text('legacy\n', encoding='utf-8')
+    dp = MagicMock()
+    ctx.notifier.dp = dp
+    ctx.notifier.owner_id = 1
+    ctx.tg_cleanup_task = None
+    async def cleanup(*args):
+        pass
+    monkeypatch.setattr(diagnostics, '_run_onboard_cleanup', cleanup)
+    asyncio.run(setup(ctx))
+    handlers = {call.args[0].__name__: call.args[0] for call in dp.message.register.call_args_list}
+    callback = next(call.args[0] for call in dp.callback_query.register.call_args_list
+                    if call.args[0].__name__ == 'on_onboard_cb')
+    message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=7)))
+    cb = SimpleNamespace(data='onb:clean:legacy', message=SimpleNamespace(message_id=7),
+                         answer=AsyncMock())
+    async def run():
+        await handlers['on_cleanup'](message)
+        await callback(cb)
+        await ctx.tg_cleanup_task
+        await callback(cb)
+    asyncio.run(run())
+    assert cb.answer.await_args_list[-1].kwargs['show_alert'] is True
+    ctx.db.close()
+
+
+def test_channels_status_shows_push_pause(tmp_path):
+    from unittest.mock import AsyncMock
+    ctx = _runtime_context(tmp_path)
+    ctx.db.set_meta('onboard_push_paused', 'ChannelsTooMuchError')
+    ctx.notifier.dp = MagicMock()
+    ctx.notifier.owner_id = 1
+    asyncio.run(setup(ctx))
+    handler = next(call.args[0] for call in ctx.notifier.dp.message.register.call_args_list
+                   if call.args[0].__name__ == 'on_onboard_status')
+    msg = SimpleNamespace(answer=AsyncMock())
+    asyncio.run(handler(msg))
+    assert 'Push-онбординг на паузе' in msg.answer.await_args.args[0]
+    ctx.db.close()
+
+
+def test_network_join_failure_keeps_joining_and_recovers_as_bot_owned(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('test', 'push', 1)])
+    monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
+    class Client:
+        joined = False
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=SimpleNamespace(username='test', id=123, access_hash=456))] if self.joined else []
+        async def get_entity(self, name):
+            return SimpleNamespace(username=name, id=123, access_hash=456)
+        async def get_input_entity(self, entity):
+            return InputPeerChannel(123, 456)
+        async def __call__(self, request):
+            if type(request).__name__ == 'JoinChannelRequest':
+                self.joined = True
+                raise ConnectionError('response lost')
+    client = Client()
+    async def join(name, **kwargs):
+        return await join_channel(ctx, client, name, _index_dialogs_by_username, set(),
+                                  recovering=kwargs['recovering'],
+                                  peer_id=kwargs['peer_id'], access_hash=kwargs['access_hash'],
+                                  before_join=lambda: ctx.db.onboard_mark(name, status='joining'))
+    async def run():
+        await process_one(ctx, client, ctx.db.onboard_next_queued(), join, None)
+        assert ctx.db.onboard_next_queued()['status'] == 'joining'
+        invalidate_dialogs(ctx)
+        await process_one(ctx, client, ctx.db.onboard_next_queued(), join, None)
+    asyncio.run(run())
+    row = ctx.db.onboard_list()[0]
+    assert (row['status'], row['was_member']) == ('active', 0)
+    ctx.db.close()
+
+
+def test_join_row_update_holds_lock_until_committed(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('test', 'push', 1)])
+    monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
+    observed = []
+    async def competitor():
+        async with ctx.tg_onboard_lock:
+            observed.append(ctx.db.onboard_list()[0]['status'])
+    async def join(name, **kwargs):
+        assert kwargs['locked'] and ctx.tg_onboard_lock.locked()
+        task = asyncio.create_task(competitor())
+        await asyncio.sleep(0)
+        assert not task.done()
+        return JoinResult(JoinOutcome.JOINED, SimpleNamespace(id=12, access_hash=34))
+    async def run():
+        await process_one(ctx, None, ctx.db.onboard_next_queued(), join, None)
+        await asyncio.sleep(0)
+    asyncio.run(run())
+    assert observed == ['active']
+    ctx.db.close()
+
+
+def test_listener_matches_peer_id_without_username():
+    entity = InputPeerChannel(123, 456)
+    assert _entity_matches_channel(entity, 'channel', 123)
+    assert not _entity_matches_channel(entity, 'channel', 124)
+    assert not _entity_matches_channel(entity, 'channel', None)
+
+
+def test_prune_leave_failure_retains_row_and_pull_never_leaves(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('push', 'push', 2), ('pull', 'pull', 1)])
+    ctx.db.onboard_mark('push', status='active')
+    ctx.db.onboard_mark('pull', status='active', was_member=0)
+    calls = []
+    class Client:
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=SimpleNamespace(username='push'))]
+        async def __call__(self, request):
+            calls.append(type(request).__name__)
+            raise FloodWaitError(request=None, capture=30)
+    async def run():
+        await _prune_membership(ctx, Client(), 'pull')
+        await _prune_membership(ctx, Client(), 'push')
+    asyncio.run(run())
+    rows = {row['username']: row for row in ctx.db.onboard_list()}
+    assert rows['pull']['status'] == 'left'
+    assert rows['push']['status'] == 'active'
+    assert calls == ['LeaveChannelRequest'] and ctx.tg_flood_until > 0
+    ctx.db.close()
+
+
+def test_round_robin_covers_all_available_actions():
+    available = {'activation', 'settings', 'requested'}
+    index = 0
+    actions = []
+    for _ in range(6):
+        action, index = next_onboard_action(index, available)
+        actions.append(action)
+    assert actions == ['activation', 'settings', 'requested'] * 2
+    assert next_onboard_action(0, {'requested'}) == ('requested', 0)
+
+
+def test_settings_missing_dialog_stops_retries(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('missing', 'push', 1)])
+    ctx.db.onboard_mark('missing', status='active')
+    class Client:
+        calls = 0
+        async def get_dialogs(self):
+            self.calls += 1
+            return []
+    client = Client()
+    async def run():
+        row = ctx.db.onboard_list()[0]
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, row)
+        await retry_one_settings(ctx, client, _index_dialogs_by_username, row)
+    asyncio.run(run())
+    assert ctx.db.onboard_list()[0]['settings_ok'] == 2
+    assert client.calls == 1
+    ctx.db.close()

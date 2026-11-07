@@ -1,8 +1,10 @@
 """Safe local storage for uploaded CV files."""
 import os
 import re
+import shutil
 import tempfile
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 
 
@@ -53,3 +55,83 @@ def write_cv_atomic(path: Path, data: bytes):
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def plan_profile_archive(root, key, profile, remaining, now=None):
+    """Choose an archive and its file moves without modifying the filesystem."""
+    root = Path(root).resolve()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError("Invalid profile key")
+    config = (root / "config").resolve()
+    cv_base = (root / "data" / "cv").resolve()
+    if config != root / "config" or cv_base != root / "data" / "cv":
+        raise ValueError("Profile or CV directory escapes its location")
+    cv_dir = root / "data" / "cv" / key
+    if cv_dir.resolve() != cv_base / key:
+        raise ValueError("CV directory escapes its key")
+    archive_base = root / "data" / "archive"
+    if archive_base.resolve() != root / "data" / "archive":
+        raise ValueError("Archive directory escapes its location")
+    stem = f"{key}_{(now or datetime.now()).strftime('%Y%m%d_%H%M%S')}"
+    archive = archive_base / stem
+    moves = []
+    def folded(path):
+        return str(path.resolve()).casefold()
+    same_key = any(getattr(b, "key", "").casefold() == key.casefold() for b in remaining)
+    cv_folded = folded(cv_dir)
+    cv_shared = same_key or any(
+        getattr(b, "cv_path", None) and
+        (folded(root / b.cv_path) == cv_folded or
+         folded(root / b.cv_path).startswith(cv_folded + os.sep.casefold()))
+        for b in remaining
+    )
+    profile_path = Path(profile)
+    if not profile_path.is_absolute() and ".." not in profile_path.parts:
+        source = root / profile_path
+        resolved = source.resolve()
+        shared = same_key or any(folded(root / b.profile) == folded(resolved) for b in remaining)
+        if (resolved.is_relative_to(config) and
+                folded(resolved) == folded(config / f"profile.{key}.yaml") and not shared):
+            if source.is_file():
+                moves.append((source, archive / source.name))
+    if not cv_shared and cv_dir.exists():
+        if not cv_dir.is_dir():
+            raise ValueError("CV path is not a directory")
+        for source in sorted(cv_dir.rglob("*")):
+            if source.is_symlink() or not source.resolve().is_relative_to(cv_dir.resolve()):
+                raise ValueError(f"Unsafe CV path: {source}")
+            if source.is_file():
+                moves.append((source, archive / "cv" / source.relative_to(cv_dir)))
+            elif not source.is_dir():
+                raise ValueError(f"Unsupported CV path: {source}")
+    return archive, moves, None if cv_shared else cv_dir
+
+
+def execute_profile_archive(archive, moves, cv_dir):
+    """Move files one at a time; exceptions leave all unmoved files in place."""
+    if not moves:
+        return []
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    planned = archive
+    suffix = 2
+    while True:
+        try:
+            archive.mkdir(exist_ok=False)
+            break
+        except FileExistsError:
+            archive = planned.with_name(f"{planned.name}_{suffix}")
+            suffix += 1
+    moved = []
+    for source, destination in moves:
+        destination = archive / destination.relative_to(planned)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            raise FileExistsError(destination)
+        shutil.move(str(source), str(destination))
+        moved.append((source, destination))
+    if cv_dir is not None and cv_dir.exists():
+        for directory in sorted((p for p in cv_dir.rglob("*") if p.is_dir()),
+                                key=lambda p: len(p.parts), reverse=True):
+            directory.rmdir()
+        cv_dir.rmdir()
+    return moved

@@ -18,7 +18,9 @@ from core.cv_read import read_cv
 from core.cv_store import (
     cv_rel_path,
     cv_target,
+    execute_profile_archive,
     is_windows_reserved,
+    plan_profile_archive,
     safe_cv_filename,
     write_cv_atomic,
 )
@@ -129,13 +131,14 @@ async def profile_menu(ctx, cb, action):
         if len(cfg.resumes) <= 1 or not any(b.key == key for b in cfg.resumes):
             await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
             return
-        await cb.message.edit_text(f"Удалить профиль {key}? Файл останется на диске.", reply_markup=_kb([
+        await cb.message.edit_text(f"Удалить профиль {key}? Файлы будут перенесены в архив.", reply_markup=_kb([
             [("🗑 Удалить", f"set:profdelok:{key}"), ("✖ Отмена", "set:prof")]]))
     else:
         key = action.split(":", 1)[1]
         if not _profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Режим одного оператора: изменение профилей недоступно.", show_alert=True)
             return
+        binding = next((b for b in cfg.resumes if b.key == key), None)
         try:
             deleted = _delete_binding(cfg, key)
         except Exception:
@@ -145,7 +148,26 @@ async def profile_menu(ctx, cb, action):
         if not deleted:
             await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
             return
-        await cb.message.edit_text("✅ Профиль удалён. Перезапусти бота; файл профиля сохранён.")
+        moves = []
+        try:
+            archive, moves, cv_dir = plan_profile_archive(ctx.app.root, key, binding.profile, cfg.resumes)
+            moved = execute_profile_archive(archive, moves, cv_dir)
+            taken = ((ctx.app.root / f"config/profile.{key}.yaml").exists()
+                     or _cv_dir_taken(ctx.app.root, key))
+        except Exception:
+            _LOG.warning("Не удалось архивировать файлы профиля %s; запланированные источники: %s",
+                         key, [str(source) for source, _ in moves], exc_info=True)
+            await cb.message.edit_text("⚠️ Профиль удалён, но не удалось архивировать файлы; "
+                                       "часть файлов могла остаться на месте, ключ может быть занят. "
+                                       "Проверь лог и перезапусти бота.")
+        else:
+            status = "Ключ может быть занят: общий или защищённый файл сохранён." if taken else "Ключ свободен."
+            if moved:
+                actual_archive = moved[0][1].parents[len(moves[0][1].relative_to(archive).parts) - 1]
+                result = f"Файлы перенесены в {actual_archive.relative_to(ctx.app.root).as_posix()}/."
+            else:
+                result = "Ничего не архивировано."
+            await cb.message.edit_text(f"✅ Профиль удалён. {result} {status} Перезапусти бота.")
     await cb.answer()
 
 

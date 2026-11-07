@@ -9,6 +9,7 @@ from core.config import HhCfg, HhSearchCfg, Profile, ResumeBinding
 from core.scoring import build_hh_search
 from part_onboard import (
     _binding,
+    _cv_dir_taken,
     _delete_binding,
     _profile_allowed,
     _profile_callback,
@@ -76,6 +77,41 @@ def test_delete_guard_and_full_list(monkeypatch):
     assert not _delete_binding(cfg, "hr")
     assert not _delete_binding(cfg, "missing")
     assert override.call_count == 1
+
+
+def test_delete_archives_files_and_frees_key(tmp_path, monkeypatch):
+    ctx = _edit_context(tmp_path)
+    monkeypatch.setattr("part_onboard.set_override", Mock())
+    (tmp_path / "config").mkdir()
+    profile = tmp_path / "config/profile.pm.yaml"
+    profile.write_text("profile")
+    cv = tmp_path / "data/cv/pm"
+    cv.mkdir(parents=True)
+    (cv / "cv.txt").write_text("cv")
+    cb = _edit_callback("profdelok:pm")
+    asyncio.run(profile_menu(ctx, cb, "profdelok:pm"))
+    archive = next((tmp_path / "data/archive").iterdir())
+    assert (archive / profile.name).read_text() == "profile"
+    assert (archive / "cv/cv.txt").read_text() == "cv"
+    assert not profile.exists() and not _cv_dir_taken(tmp_path, "pm")
+    assert [b.key for b in ctx.app.cfg.resumes] == ["hr"]
+    assert "Ключ свободен" in cb.message.edit_text.await_args.args[0]
+
+
+def test_delete_archive_failure_keeps_saved_removal(tmp_path, monkeypatch, caplog):
+    ctx = _edit_context(tmp_path)
+    override = Mock()
+    monkeypatch.setattr("part_onboard.set_override", override)
+    def fail(*args):
+        raise OSError("archive failed")
+    monkeypatch.setattr("part_onboard.execute_profile_archive", fail)
+    cb = _edit_callback("profdelok:pm")
+    asyncio.run(profile_menu(ctx, cb, "profdelok:pm"))
+    assert [b.key for b in ctx.app.cfg.resumes] == ["hr"]
+    override.assert_called_once()
+    assert "archive failed" in caplog.text
+    assert "не удалось архивировать" in cb.message.edit_text.await_args.args[0]
+    assert "ключ может быть занят" in cb.message.edit_text.await_args.args[0]
 
 
 def test_existing_cv_directory_blocks_key_and_apply(tmp_path, monkeypatch):

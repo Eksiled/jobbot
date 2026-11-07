@@ -1,3 +1,13 @@
+## 2026-11-07 (фикс: удаление профиля архивирует его файлы и освобождает ключ)
+- Баг (юзер 07.11): после «🗑 Удалить профиль» оставались `config/profile.<key>.yaml` и `data/cv/<key>/` → add-profile
+  навсегда отказывал в этом ключе («ключ занят»), повторная загрузка того же CV невозможна. Решение юзера — АРХИВ, не
+  удаление: файлы переносятся в `data/archive/<key>_<ts>/`, ключ свободен. `core/cv_store.plan_profile_archive` (чистый
+  план) + `execute_profile_archive` (I/O); проводка в `part_onboard.profile_menu` (`profdelok`). `data/archive/` в `.gitignore`.
+- Хвосты тестового `senior_recruiter` перенесены в `data/archive/senior_recruiter_20261107_150645/` вручную (апрув юзера).
+- Код — Codex. Двойное ревью: Codex read-only (4 находки: 3 fixed — источник строго `profile.<key>.yaml`, Windows-регистр
+  `pm`/`PM`, эксклюзивное создание папки с ретраем; 1 skipped — гонка подмены симлинком сторонним локальным процессом,
+  нерелевантно для однопользовательской машины) + повтор «no significant issues» + Claude (E731 lambda → def). **845 passed**, ruff чист.
+
 ## 2026-11-07 (сессия-пульт: 2 параллельные ветки сведены, разведка хэштег-поиска TG, инцидент дубля бота)
 - **Свод:** `claude/cv-autosave-4cd167` → `dev` fast-forward (`d36158c`); `claude/onboard-queue-e95374` (`b18f6bc`) → `dev`
   мёржем `45fd219` — конфликты только в доках (`CHANGES.log`, `docs/modules/config.md`), сохранены обе стороны.

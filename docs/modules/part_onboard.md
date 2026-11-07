@@ -20,7 +20,9 @@
 который single-mode бутстрап). Входная точка — раздел `/settings → 👥 Профили` (роутинг в [settings_menu](settings_menu.md)
 вызывает `profile_menu`/`start_profile`). Регистрируется в `setup(ctx)` отдельным блоком хендлеров.
 - `profile_menu(ctx, cb, action)` — экран списка (`prof`), пикер удаления (`profdel`), подтверждение
-  (`profdel:<key>`), само удаление (`profdelok:<key>`): убирает биндинг и пишет ПОЛНЫЙ список `resumes`.
+  (`profdel:<key>`), само удаление (`profdelok:<key>`): убирает биндинг и пишет ПОЛНЫЙ список `resumes`,
+  ЗАТЕМ (07.11) архивирует файлы профиля → `data/archive/<key>_<ts>/` (`profile.<key>.yaml` + `cv/…`), ключ
+  освобождается для повторного add-profile. Сбой архивации — WARN + сообщение юзеру, биндинг НЕ откатывается.
 - **Edit в CRUD (`profedit*`):** «✏️ Редактировать» → пикер профиля (`profedit`) → меню поля
   (`profedit:<key>`: Название / Headline / Роли). Название (`profedit_title:<key>`) — `model_copy(update={"title"})`
   + `_save_resumes` (ПОЛНЫЙ список). Headline (`profedit_headline:<key>`) — ввод текста → **атомарная**
@@ -53,6 +55,13 @@ CV, загруженный в бот, сохраняется как файл д�
     строго внутри `data/cv/<key>` (ключ — `[A-Za-z0-9_-]+`).
   - `cv_rel_path(root, path)` — POSIX-путь относительно корня (то, что пишется в конфиг).
   - `write_cv_atomic(path, data)` — temp-файл в той же папке → `os.replace`, temp чистится в `finally`.
+  - `plan_profile_archive(root, key, profile, remaining, now=None)` → `(archive, moves, cv_dir|None)` — чистый
+    план без записи: переносится ТОЛЬКО `config/profile.<key>.yaml` (casefold-сравнение, Windows-регистр) и файлы
+    `data/cv/<key>/`; пропуск, если оставшийся биндинг алиасит ключ/профиль/CV-папку без учёта регистра; база
+    `profile.yaml`/`profile.local.yaml`/чужие файлы не трогаются; симлинки/выход из папки → `ValueError`.
+  - `execute_profile_archive(archive, moves, cv_dir)` → `moved` — эксклюзивное создание папки архива с ретраем
+    суффикса (`_2`, `_3`…), перенос по одному файлу (`shutil.move`), затем удаление пустой `data/cv/<key>/`;
+    нечего переносить → папку архива не создаёт. Зачем: удалённый профиль не держит ключ занятым навсегда.
 - **add-profile:** ключ вводится ПОСЛЕ загрузки → байты CV (≤5 МБ) + санитизированное имя держатся в
   `_profile_flow` (`cv_bytes`/`cv_name`) до «✅ Добавить»; ревью показывает `CV: data/cv/<key>/<имя>`.
   Apply: `profile.<key>.yaml` → CV (атомарно) → `_save_resumes` (ПОЛНЫЙ список, биндинг с `cv_path`). Сбой на

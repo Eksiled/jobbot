@@ -26,7 +26,7 @@
 - `HashtagDiscoveryCfg` (`cfg.hashtag`, 07.11, P0.1) — хэштег-discovery каналов: `enabled`=**false** (вкл. после живого
   прогона) · `tags` (вакансия, вакансии, vacancy, job, hiring, remote, удаленка, работа, рекрутер, hr, cryptojobs, web3jobs) ·
   `pages_per_run`=5 · `interval_hours`=2 ±`interval_jitter_minutes`=20 · `page_delay_seconds`=[20,40] · `daily_call_cap`=60 ·
-  `min_views`=20 · `broadcast_min_channels`=3 · `min_job_signal`=1 · `auto_enqueue_daily_cap`=25. В `OnboardCfg` добавлены
+  `min_views`=20 · `broadcast_min_channels`=3 · `min_job_signal`=1 · `target_direction`=`hr` (направление из `DIRECTIONS`, кроме `other`; `None` отключает фильтр) · `auto_enqueue_daily_cap`=25. В `OnboardCfg` добавлены
   `pull_max_requests_per_min`=3.0 и `pull_prune_days`=14.
 - `OnboardCfg` (`cfg.onboard`, 07.11) — очередь онбординга каналов: `enabled` · `push_count`=30 ·
   `daily_cap`=30 (1..60) · `tick_minutes`=40 ± `tick_jitter_minutes`=10 · `pull_interval_min`=30 ·

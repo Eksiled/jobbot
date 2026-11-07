@@ -126,7 +126,8 @@
   (round-robin) · `post_rows(messages, chats)` (страница выдачи → строки с `channel_id/access_hash/username/views/text/
   is_broadcast`) · `norm_text`/`broadcast_keys` (первые 120 норм. символов в ≥3 каналах = бродкаст-спам) ·
   **`real_rows`** — ГЕЙТ поста: `views > min_views` И не бродкаст И `catalog.job_signal ≥ min_job_signal` (=1; офлайн-
-  проверка 07.11: `looks_like_job_post` ≥2 маркеров резал реальные UA/UZ/короткие вакансии — он только в скоринг) ·
+  проверка 07.11: `looks_like_job_post` ≥2 маркеров резал реальные UA/UZ/короткие вакансии — он только в скоринг) И
+  маркер `target_direction` в тексте без хэштегов (`direction_hit`, по умолчанию HR; `None` отключает гейт) ·
   `channel_candidates` (только `broadcast`-каналы с username; `posts_seen/job_posts/real_posts/avg_views/spam_share`) ·
   `score_candidate` (`channel_quality`/`catalog_tier`; тир информативный, очередь по нему НЕ гейтится) · `select_new`
   (минус каталог/мониторинг/`removed_channels.txt`/любая строка `channel_onboard`) · `quota_verdict(before, after)` /

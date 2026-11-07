@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.config import Config
+from core.config import Config, HashtagDiscoveryCfg
 from core.db import DB
 from part_tg_monitor.channel_onboard import may_activate, pull_pause, silent_pull_rows
 from part_tg_monitor.hashtag_discovery import (
@@ -16,6 +16,7 @@ from part_tg_monitor.hashtag_discovery import (
     calls_left,
     channel_candidates,
     clean_tag,
+    direction_hit,
     enqueue_room,
     next_tag,
     norm_text,
@@ -61,6 +62,28 @@ def test_filter_and_candidates():
     rows[6]['is_broadcast'] = False
     rows[7]['username'] = ''
     assert len(channel_candidates(rows, real)) == 1
+
+
+def test_direction_gate_strips_tags_and_preserves_default():
+    rows = [row(1, 'Ищем водителя-экспедитора #вакансия #hr'),
+            row(2, 'Ищем рекрутера в финтех, полный цикл подбора'),
+            row(3, '#recruiter crypto signals pump')]
+    assert not direction_hit(rows[0]['text'], 'hr')
+    assert direction_hit(rows[1]['text'], 'hr')
+    assert not direction_hit(rows[2]['text'], 'hr')
+    assert not direction_hit('through #hr', 'hr')
+    assert real_rows(rows, direction='hr', min_job_signal=0) == [rows[1]]
+    assert real_rows(rows, direction=None) == real_rows(rows)
+    assert rows[0] in real_rows(rows, direction=None)
+
+
+@pytest.mark.parametrize('value', ['other', 'unknown'])
+def test_target_direction_validation(value):
+    with pytest.raises(ValueError):
+        HashtagDiscoveryCfg(target_direction=value)
+    assert HashtagDiscoveryCfg().target_direction == 'hr'
+    assert HashtagDiscoveryCfg(target_direction=None).target_direction is None
+    assert HashtagDiscoveryCfg(target_direction='engineering').target_direction == 'engineering'
 
 
 def test_post_rows_and_exclusions():
@@ -110,10 +133,12 @@ def test_tick_happy_paid_and_unknown(tmp_path, monkeypatch):
     ctx = context(tmp_path)
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, 10]))
-    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([row(1, 'vacancy')], 1, False, None)))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=(
+        [row(1, 'vacancy recruiter'), row(2, 'vacancy driver #hr')], 1, False, None)))
     result = asyncio.run(hashtag_tick(ctx, None))
     saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
-    assert saved['posts'] == saved['passed'] == saved['new_channels'] == saved['enqueued'] == 1
+    assert saved['posts'] == 2
+    assert saved['passed'] == saved['new_channels'] == saved['enqueued'] == 1
     assert saved['remains_before'] == saved['remains_after'] == 10
     assert result['catalog'] == result['enqueued'] == 1
     queued = ctx.db.onboard_list()[0]
@@ -177,7 +202,7 @@ def test_flood_and_enqueue_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, 10]))
     monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=(
-        [row(1, 'vacancy alpha'), row(2, 'vacancy beta')], 1, False, None)))
+        [row(1, 'vacancy recruiter alpha'), row(2, 'vacancy recruiter beta')], 1, False, None)))
     result = asyncio.run(hashtag_tick(ctx, None))
     assert result['channels'] == 2 and result['catalog'] == result['enqueued'] == 1
     assert len(ctx.db.catalog_names()) == 1
@@ -198,7 +223,7 @@ def test_top_of_loop_flood_processes_fetched_rows(tmp_path, monkeypatch):
     checks = iter([False, False, False, True])
     monkeypatch.setattr(io, 'in_flood_backoff', lambda _: next(checks, False))
     chat = NS(id=1, username='channel1', title='title', access_hash=101, broadcast=True)
-    message = NS(peer_id=NS(channel_id=1), id=1, date=None, message='vacancy', views=30)
+    message = NS(peer_id=NS(channel_id=1), id=1, date=None, message='Ищем рекрутера, полный цикл подбора персонала', views=30)
     client = AsyncMock(return_value=NS(messages=[message], chats=[chat], next_rate=1))
     result = asyncio.run(hashtag_tick(ctx, client))
     saved = json.loads(ctx.db.get_meta('hashtag_last_run'))

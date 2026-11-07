@@ -18,6 +18,11 @@
   FloodWait; стоп пагинации без peer/access_hash; без каталога/мониторинга нет ложных NEW; пустой прогон; cleanup
   клиента; валидация тега против выхода из пула), 1 skipped (сырой ответ целиком — для разведки не нужен) + ревью
   Claude. ruff чист; `analyze` воспроизводит цифры 07.11. В ROADMAP: hot-reload профилей без рестарта.
+- Доки (досверка фиксации): `docs/PROJECT.md` — очередь онбординга (`channel_onboard`), команды `/channels`
+  `/channels_status` `/cleanup` `/unlisten` `/deferred`, конфиг `onboard`, `data/cv/` и `data/tg_hashtag_pool/`,
+  `scripts/tg_hashtag.py`, правило «один экземпляр бота» в §7, счётчик тестов. Карта системы v11: `/unlisten`,
+  автодетект ручной отписки, `App.config_file_channels`, строка `scripts/`. `docs/MANUAL.md` (менеджерский) НЕ
+  обновлялся с 31.10 — отстаёт по нескольким фичам, вынесено юзеру.
 - Доки: `docs/modules/part_tg_monitor.md` — добавлен `next_onboard_action` (grep-сверка публичных символов сессии);
   архитектура CLAUDE/AGENTS — `cv_store`, `channel_onboard`/`_io`.
 

@@ -92,6 +92,14 @@ Telegram и ждёт подтверждения кнопкой.
   и ручного скрининга (`/new_channels`),
   `add_auto_tier` (авто-добавление тира `auto` по одному + пауза + FloodWait-бэкофф),
   `prune_stale_channels`, `discovery_loop`. Все резолвы под `DISCOVERY_LOCK` (не параллелятся).
+- `channel_onboard.py` (чистое) + `channel_onboard_io.py` (Telethon) — **очередь онбординга каналов (шаг 4, 07.11)**.
+  Источник — `channel_catalog` (tier shortlist/keep, `spam_share < 0.5`, минус мониторимые/removed). Топ-30 →
+  **push** (join + mute навсегда + archive в одной операции), хвост → **pull** (чтение без подписки по кэшу
+  peer_id+access_hash, опрос раз в 30 мин, `min_id`-курсор). Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
+  кап 30 попыток/день, FloodWait → бэкофф, лимит подписок (`ChannelsTooMuchError`) → пауза push + алерт. Канал,
+  бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
+  раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
+  `/channels_status`, `/cleanup`, `/unlisten @канал`. Таблица `channel_onboard`, конфиг `cfg.onboard` (§5).
 - `channel_value.py` (чистый модуль, тестируемый) — `value_score` (релевантность + домен-фит
   крипто/iGaming/web3 + размер → 0..100) и `classify_tier` (→ `auto`/`review`/`skip`).
   Оценивает канал под ОДИН профиль (HR этого оператора) — см. контраст с `core/catalog.py`.
@@ -119,6 +127,9 @@ Telegram и ждёт подтверждения кнопкой.
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.
   `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью
   (бесплатно, без резолва/FloodWait) в пул-формат, после чего `catalog_build` пересчитывает их штатно.
+- `scripts/tg_hashtag.py` (07.11) — разведка нативного поиска постов TG по хэштегу (`channels.searchPosts`,
+  путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). Пока не встроен
+  в бот — в ROADMAP P0 «Хэштег-discovery» → «Единый Авто-дискавери».
 
 ### part_hh/
 - `__init__.py` — `/hh_test /hh /screen /nanny`, кнопки `✍️ Откликнуться`/`👎 Не интересно`,
@@ -222,7 +233,7 @@ headless с временным профилем и перехватом всех
 Дайджест `me/self` выбирается локально через `InputPeerSelf`: сохраняет адресата
 «Избранного» при рестарте во время FloodWait и не требует username-резолва (B55).
 
-Проверки диагностики входят в основной pytest: всего 370 тестов; браузерные HH-регрессии
+Проверки диагностики входят в основной pytest (всего 832 теста на 07.11); браузерные HH-регрессии
 запускаются отдельно, как описано выше.
 
 Единая точка входа — кнопка **Menu** в Telegram → `/panel` (всё остальное кнопками).
@@ -239,6 +250,11 @@ headless с временным профилем и перехватом всех
 | `/ping`, `/test` | проверка живости / тестовый прогон фильтра |
 | `/new_channels`, `/similar` | discovery: ручной скрининг кандидатов (кап 25/прогон) / похожие каналы |
 | `/review` | дайджест кандидатов тира `review` — добавить в пул кнопкой |
+| `/channels` | превью кандидатов из каталога + кнопка «Подключать эти каналы по одному» (в очередь — только по кнопке) |
+| `/channels_status` | прогресс очереди: «Подключено N из M (push/pull) · ждут подключения K …» |
+| `/cleanup` | отписка/стоп чтения: блок «каналы очереди» + блок «ранее добавленные» (`extra_channels.txt`) |
+| `/unlisten @канал` | снять один канал с прослушки (с подтверждением); свои каналы владельца не отписываются |
+| `/deferred` (`/отложенные`) | единый список отложенных вакансий 🌐 HH + ✈️ TG |
 | `/addrole <...>`, `/addarea <...>` | расширить пул ролей/стран HH (поиск по справочнику) |
 | `/autodiscover` | тумблер фонового авторасширения каналов |
 | `/hh_test`, `/hh` | HH: dry-run / реальный прогон откликов |
@@ -279,6 +295,10 @@ headless с временным профилем и перехватом всех
 - Анти-флуд: `manual_screen_cap: 25`, `startup_resolve_cap: 10` (точечные резолвы НЕ-из-диалогов на старте), `manual_add_cap: 5`, `screen_per_tick: 8`, `auto_add_delay_seconds: [8,20]`.
 - `similar_every_hours: 6`, `similar_source_cap: 5` (кап источников bulk similar-harvest за тик, троттл FloodWait), `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
+**onboard (очередь каналов, 07.11):** `enabled`, `push_count: 30`, `daily_cap: 30` (1..60), `tick_minutes: 40` ±
+`tick_jitter_minutes: 10`, `pull_interval_min: 30`, `pull_first_hours: 24`, `pull_read_limit: 50`, `spam_cutoff: 0.5`,
+`cleanup_delay_seconds: [5,15]`, `pull_delay_seconds: [2,5]`.
+
 **models:** `provider` (deepseek/gemini/anthropic/ollama), `generation`, `relevance`, `deepseek_low_balance_usd: 2` (порог авто-алерта `/balance`).
 **tg_monitor:** `filter` (`use_llm`, `require_remote`, `keywords`, `stop_words`, `role_exclude` — негативные сигналы роли: массовый/объёмный подбор, отсекаются и в HH-гейте, и в TG, и в discovery), `min_match_score: 40` (порог % мэтча TG-вакансии с CV; ниже → `low_match`, карточка не шлётся; 0 = показывать все; настраивается в `/settings`; транзиентный сбой LLM порог не режет).
 
@@ -289,7 +309,9 @@ headless с временным профилем и перехватом всех
 - `data/db.sqlite` — вся БД (вакансии, отклики, журнал, метрики, кэш LLM).
 - `data/overrides.yaml` — оверрайды из меню бота (поверх config.yaml).
 - `data/extra_channels.txt` — каналы, добавленные discovery.
-- `data/removed_channels.txt` — каналы, убранные пруннингом (исключаются при загрузке).
+- `data/removed_channels.txt` — каналы, убранные пруннингом / `/cleanup` (исключаются при загрузке).
+- `data/cv/<key|local>/<исходное_имя>` — CV для TG-аутрича (пишет онборд/add-profile через `core/cv_store`; вне git).
+- `data/tg_hashtag_pool/*.jsonl` — сырьё разведки хэштег-поиска (`scripts/tg_hashtag.py`; вне git).
 - `data/catalogs.json` — динамический справочник ролей/стран HH.
 - `data/jobbot.session` — сессия Telethon (аккаунт-юзер).
 - `.hh_profile/` — профиль Playwright с логином HH.
@@ -306,6 +328,10 @@ headless с временным профилем и перехватом всех
   (без консоли → не ловит Ctrl+C при teardown), рестарт при сбое, старт при входе.
 - `powercfg` — системный сон выключен при питании от сети (иначе процесс убивался сном).
 - Health-check (APScheduler, раз в 3 мин) — пинг `get_me()`, авто-reconnect при обрыве.
+- **Строго ОДИН экземпляр бота (инцидент 07.11).** Два процесса = TelegramConflictError у aiogram + `database is
+  locked` в общей БД/Telethon-сессии. Стартовать/рестартить только через задачу (`schtasks /Run /TN Jobbot` —
+  работает и из неинтерактивного шелла; `start_bot.bat`/`stop_bot.bat`). Прямой `pythonw main.py` задача не видит,
+  и `stop_bot.bat` его не погасит. Перед любым стартом (в т.ч. прогон из worktree) — погасить все `main.py`.
 
 **Бэкап БД** (БД вне git = единственный невосстановимый актив):
 - Windows Scheduled Task «Jobbot DB Backup» — `scripts/backup_db.ps1` ежедневно 03:00 (StartWhenAvailable —

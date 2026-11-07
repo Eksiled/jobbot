@@ -115,6 +115,10 @@
   автоснятию (безопасная сторона — подстрахуют пруннинг и `/cleanup`).
 
 ### `hashtag_discovery.py` + `hashtag_discovery_io.py` — хэштег-discovery каналов (P0.1, 07.11)
+После попытки тега тик сохраняет в meta `hashtag_last_run` JSON: UTC `ts`, `tag`,
+`pages` (вызовы), `posts`, `passed`, `new_channels`, `enqueued`, `remains_before`,
+`remains_after`, `stopped` (`flood`/`paid`/`cap`/`error` или null). Эти данные
+использует `/status`; дневные лимиты по-прежнему считаются по action_log.
 Зачем: similar/snowball замкнуты на свой пул (≈0 новых/день), а нативный глобальный поиск постов TG по хэштегу
 (`channels.SearchPostsRequest(hashtag=…)`) **бесплатен** и отдаёт посты ВСЕХ публичных каналов сразу с `access_hash`
 → новые job-каналы встают в pull-чтение без единого резолва. Разведка — память `tg-hashtag-search-probe`.

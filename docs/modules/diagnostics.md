@@ -34,3 +34,10 @@
   (`tg_pause`/`tg_resume`/`tg_backfill`/`tg_add_channel`), `core/db` (кандидаты/статусы).
 - **Кто зовёт:** `main.py` (`diagnostics_setup(ctx)` одним из первых). Пересекается с `settings_menu`
   (панель) и `metrics` (`/metrics`).
+
+## /status: каналы и хэштег-поиск
+
+Строка каналов показывает конфиг и активные push/pull из `channel_onboard`.
+Блок «🏷 Хэштег-поиск» читает `hashtag_last_run` из meta, дневные счётчики
+`tg_hashtag/search_call` и `tg_hashtag/enqueue` из action_log и следующий тик из
+`background_status`. Повреждённый JSON отображается как «нет данных» с WARN.

@@ -1,3 +1,9 @@
+## 2026-11-07 (/help: /tg_replies и исход viewed) [ветка claude/festive-pasteur-64edec]
+- `core/diagnostics._HELP`: `/responded` перечисляет `viewed` (= просмотрено), новая строка `/tg_replies` (своё сообщение
+  рекрутёру = отклик вручную, ответы = собес/отказ/оффер/ответ), `/metrics` упоминает собесы. Тест `tests/test_help_text.py`
+  (команды без дублей, `/responded` ⊇ `metrics._OUTCOMES`, исходы `/tg_replies`). Код — Codex; двойное ревью (Codex
+  read-only 2: fixed — пропущен «оффер», тест слабо проверял исходы) + Claude. 933 теста, ruff чист.
+
 ## 2026-11-07 (📊 авто-статистика «до собеса», Слайс 2: трекер TG-откликов/ответов) [ветка claude/festive-pasteur-64edec]
 - Новые `part_tg_outreach/replies.py` (чистое) + `replies_io.py` (Telethon, только чтение): `iter_dialogs` → только личные
   диалоги с username-контактом вакансии → `iter_messages(min_id=курсор)`. Исходящее юзера после вакансии → «откликнулся

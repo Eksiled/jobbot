@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -109,14 +110,18 @@ def test_tick_happy_paid_and_unknown(tmp_path, monkeypatch):
     ctx = context(tmp_path)
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, 10]))
-    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([row(1, 'vacancy')], 1, False)))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([row(1, 'vacancy')], 1, False, None)))
     result = asyncio.run(hashtag_tick(ctx, None))
+    saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
+    assert saved['posts'] == saved['passed'] == saved['new_channels'] == saved['enqueued'] == 1
+    assert saved['remains_before'] == saved['remains_after'] == 10
     assert result['catalog'] == result['enqueued'] == 1
     queued = ctx.db.onboard_list()[0]
     assert queued['mode'] == 'pull' and queued['peer_id'] == 1 and queued['access_hash'] == 101
     assert ctx.notifier.send.await_count == 1
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, 9]))
     assert asyncio.run(hashtag_tick(ctx, None))['paid']
+    assert json.loads(ctx.db.get_meta('hashtag_last_run'))['stopped'] == 'paid'
     assert ctx.db.get_meta('hashtag_paid_guard')
     ctx.db.set_meta('hashtag_paid_guard', '')
     monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=None))
@@ -147,12 +152,14 @@ def test_search_pagination_cap_and_missing_hash(tmp_path):
     chat = NS(id=1, username='a', title='a', access_hash=7, broadcast=True)
     message = NS(peer_id=NS(channel_id=1), id=1, date=None, message='job', views=30)
     client = AsyncMock(return_value=NS(messages=[message], chats=[chat], next_rate=1))
-    rows, calls, flooded = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
+    rows, calls, flooded, stop = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
     assert len(rows) == calls == 1 and not flooded
+    assert stop == 'cap'
     ctx.app.cfg.hashtag.daily_call_cap = 3
     chat.access_hash = None
-    rows, calls, flooded = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
+    rows, calls, flooded, stop = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
     assert len(rows) == calls == 1 and not flooded
+    assert stop is None
 
 
 def test_flood_and_enqueue_cap(tmp_path, monkeypatch):
@@ -162,14 +169,15 @@ def test_flood_and_enqueue_cap(tmp_path, monkeypatch):
 
     ctx = context(tmp_path)
     client = AsyncMock(side_effect=FloodWaitError(request=None, capture=30))
-    _, calls, flooded = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
+    _, calls, flooded, stop = asyncio.run(search_tag(ctx, client, 'job', 3, [0, 0]))
     assert flooded and calls == 1 and ctx.tg_flood_until > 0
+    assert stop == 'flood'
     ctx.tg_flood_until = 0
     ctx.app.cfg.hashtag.auto_enqueue_daily_cap = 1
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, 10]))
     monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=(
-        [row(1, 'vacancy alpha'), row(2, 'vacancy beta')], 1, False)))
+        [row(1, 'vacancy alpha'), row(2, 'vacancy beta')], 1, False, None)))
     result = asyncio.run(hashtag_tick(ctx, None))
     assert result['channels'] == 2 and result['catalog'] == result['enqueued'] == 1
     assert len(ctx.db.catalog_names()) == 1
@@ -178,6 +186,35 @@ def test_flood_and_enqueue_cap(tmp_path, monkeypatch):
     result = asyncio.run(hashtag_tick(ctx, None))
     assert result['catalog'] == result['enqueued'] == 1
     assert len(ctx.db.onboard_list()) == 2
+
+
+def test_top_of_loop_flood_processes_fetched_rows(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.cfg.hashtag.pages_per_run = 2
+    monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    checks = iter([False, False, False, True])
+    monkeypatch.setattr(io, 'in_flood_backoff', lambda _: next(checks, False))
+    chat = NS(id=1, username='channel1', title='title', access_hash=101, broadcast=True)
+    message = NS(peer_id=NS(channel_id=1), id=1, date=None, message='vacancy', views=30)
+    client = AsyncMock(return_value=NS(messages=[message], chats=[chat], next_rate=1))
+    result = asyncio.run(hashtag_tick(ctx, client))
+    saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
+    assert result['enqueued'] == 1 and len(ctx.db.onboard_list()) == 1
+    assert saved['stopped'] == 'flood' and saved['passed'] == 1
+
+
+def test_unknown_quota_preserves_search_stop(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, None]))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([], 1, False, 'cap')))
+    asyncio.run(hashtag_tick(ctx, None))
+    assert json.loads(ctx.db.get_meta('hashtag_last_run'))['stopped'] == 'cap'
 
 
 def test_cached_pull_activation_does_not_resolve(tmp_path):
@@ -201,7 +238,7 @@ def test_unresolved_quota_baseline_survives_and_detects_paid(tmp_path, monkeypat
 
     ctx = context(tmp_path)
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
-    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([], 1, False)))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([], 1, False, None)))
     monkeypatch.setattr(io, 'check_remains', AsyncMock(side_effect=[10, None]))
     asyncio.run(hashtag_tick(ctx, None))
     assert ctx.db.get_meta('hashtag_quota_baseline') == '10'
@@ -210,6 +247,26 @@ def test_unresolved_quota_baseline_survives_and_detects_paid(tmp_path, monkeypat
     assert asyncio.run(hashtag_tick(ctx, None))['paid']
     io.search_tag.assert_not_awaited()
     assert ctx.db.get_meta('hashtag_paid_guard') == 'paid'
+    saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
+    assert saved['stopped'] == 'paid' and saved['tag']
+    assert saved['remains_before'] == 10 and saved['remains_after'] == 9
+    assert saved['posts'] == saved['new_channels'] == 0
+
+
+def test_paid_baseline_without_tags_saves_empty_tag(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.cfg.hashtag.tags = []
+    ctx.db.set_meta('hashtag_quota_baseline', '10')
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=9))
+    search = AsyncMock()
+    monkeypatch.setattr(io, 'search_tag', search)
+    assert asyncio.run(hashtag_tick(ctx, None))['paid']
+    saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
+    assert saved['tag'] == '' and saved['stopped'] == 'paid'
+    assert (saved['remains_before'], saved['remains_after']) == (10, 9)
+    search.assert_not_awaited()
 
 
 def test_search_and_quota_flood_preserve_baseline(tmp_path, monkeypatch):
@@ -219,12 +276,14 @@ def test_search_and_quota_flood_preserve_baseline(tmp_path, monkeypatch):
 
     ctx = context(tmp_path)
     monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
-    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([], 1, True)))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([], 1, True, 'flood')))
     asyncio.run(hashtag_tick(ctx, None))
+    saved = json.loads(ctx.db.get_meta('hashtag_last_run'))
+    assert saved['stopped'] == 'flood' and saved['pages'] == 1
     assert ctx.db.get_meta('hashtag_quota_baseline') == '10'
     monkeypatch.undo()
     client = AsyncMock(side_effect=[NS(remains=10), FloodWaitError(request=None, capture=30)])
-    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([row(1)], 1, False)))
+    monkeypatch.setattr(io, 'search_tag', AsyncMock(return_value=([row(1)], 1, False, None)))
     result = asyncio.run(hashtag_tick(ctx, client))
     assert result['flooded'] and ctx.tg_flood_until > 0
     assert ctx.db.get_meta('hashtag_quota_baseline') == '10'

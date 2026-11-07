@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
+from datetime import UTC, datetime
 
 from core import config
 from core.background import background_sleep, mark_progress
@@ -54,14 +56,16 @@ async def search_tag(ctx, client, tag, pages, delay_range):
     rate, peer, offset = 0, InputPeerEmpty(), 0
     for page in range(pages):
         since = local_day_start_utc(ctx.app.cfg)
-        if in_flood_backoff(ctx) or not calls_left(
+        if in_flood_backoff(ctx):
+            return rows, calls, False, 'flood'
+        if not calls_left(
                 ctx.db.hashtag_action_count_since('search_call', since),
                 ctx.app.cfg.hashtag.daily_call_cap):
-            break
+            return rows, calls, False, 'cap'
         try:
             async with ctx.tg_onboard_lock:
                 if in_flood_backoff(ctx):
-                    return rows, calls, True
+                    return rows, calls, True, 'flood'
                 ctx.db.log('tg_hashtag', 'search_call', target=tag)
                 calls += 1
                 try:
@@ -76,8 +80,8 @@ async def search_tag(ctx, client, tag, pages, delay_range):
             ctx.log.warning('[tg_hashtag] search failed', exc_info=True)
             seconds = flood_seconds(exc)
             if seconds is not None:
-                return rows, calls, True
-            break
+                return rows, calls, True, 'flood'
+            return rows, calls, False, 'error'
         rows.extend(post_rows(result.messages, result.chats))
         if not result.messages or not getattr(result, 'next_rate', None):
             break
@@ -89,13 +93,19 @@ async def search_tag(ctx, client, tag, pages, delay_range):
         rate, peer, offset = result.next_rate, InputPeerChannel(chat.id, chat.access_hash), last.id
         if page + 1 < pages:
             await asyncio.sleep(random.uniform(*delay_range))
-    return rows, calls, False
+    return rows, calls, False, None
 
 
 async def _paid_guard(ctx):
     ctx.db.set_meta('hashtag_paid_guard', 'paid')
     await ctx.notifier.send('Поиск по хэштегам начал расходовать платную квоту; '
                             'поиск каналов по хэштегам отключён.')
+
+
+def _initial_stats(tag, before, after=None, stopped=None):
+    return dict(ts=datetime.now(UTC).isoformat(), tag=tag or '', pages=0, posts=0,
+                passed=0, new_channels=0, enqueued=0, remains_before=before,
+                remains_after=after, stopped=stopped)
 
 
 async def hashtag_tick(ctx, client):
@@ -116,6 +126,17 @@ async def hashtag_tick(ctx, client):
             ctx.log.warning('[tg_hashtag] invalid quota baseline', exc_info=True)
             return None
         if baseline_verdict(baseline, before) == 'paid':
+            try:
+                index = int(ctx.db.get_meta('hashtag_next_index') or 0)
+            except ValueError:
+                ctx.log.warning('[tg_hashtag] invalid tag index', exc_info=True)
+                index = 0
+            tag, _ = next_tag(cfg.tags, index)
+            stats = _initial_stats(tag, baseline, before, 'paid')
+            try:
+                ctx.db.set_meta('hashtag_last_run', json.dumps(stats, ensure_ascii=False))
+            except Exception:
+                ctx.log.warning('[tg_hashtag] failed to save last run', exc_info=True)
             await _paid_guard(ctx)
             return {'paid': True}
     for raw in cfg.tags:
@@ -132,38 +153,64 @@ async def hashtag_tick(ctx, client):
     ctx.db.set_meta('hashtag_next_index', str(index))
     if not ctx.db.get_meta('hashtag_quota_baseline'):
         ctx.db.set_meta('hashtag_quota_baseline', str(before))
-    rows, calls, flooded = await search_tag(ctx, client, tag, cfg.pages_per_run,
-                                            cfg.page_delay_seconds)
+    stats = _initial_stats(tag, before)
+    try:
+        return await _run_tag(ctx, client, cfg, since, tag, before, stats)
+    except Exception:
+        stats['stopped'] = 'error'
+        raise
+    finally:
+        try:
+            ctx.db.set_meta('hashtag_last_run', json.dumps(stats, ensure_ascii=False))
+        except Exception:
+            ctx.log.warning('[tg_hashtag] failed to save last run', exc_info=True)
+
+
+async def _run_tag(ctx, client, cfg, since, tag, before, stats):
+    rows, calls, flooded, stop = await search_tag(ctx, client, tag, cfg.pages_per_run,
+                                                  cfg.page_delay_seconds)
+    stats.update(pages=calls, posts=len(rows))
     if flooded:
+        stats['stopped'] = 'flood'
         return {'tag': tag, 'calls': calls, 'flooded': True}
-    verdict = quota_verdict(before, await check_remains(ctx, client))
+    stats['stopped'] = stop
+    after = await check_remains(ctx, client)
+    stats['remains_after'] = after
+    verdict = quota_verdict(before, after)
     if verdict == 'paid':
+        stats['stopped'] = 'paid'
         await _paid_guard(ctx)
         return {'tag': tag, 'calls': calls, 'paid': True}
     if verdict == 'unknown':
         ctx.log.warning('[tg_hashtag] quota after search unknown')
         if in_flood_backoff(ctx):
+            stats['stopped'] = 'flood'
             return {'tag': tag, 'calls': calls, 'flooded': True}
+        stats['stopped'] = stats['stopped'] or 'error'
     else:
         ctx.db.set_meta('hashtag_quota_baseline', '')
     real = real_rows(rows, min_views=cfg.min_views,
                      broadcast_min_channels=cfg.broadcast_min_channels,
                      min_job_signal=cfg.min_job_signal)
+    stats['passed'] = len(real)
     candidates = channel_candidates(rows, real, cfg.broadcast_min_channels)
     try:
         removed = (config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
                    if config.REMOVED_CHANNELS_PATH.exists() else [])
     except OSError:
         ctx.log.warning('[tg_hashtag] removed channels unavailable', exc_info=True)
+        stats['stopped'] = 'error'
         return None
     selected = select_new(candidates, catalog_names=ctx.db.catalog_names(),
                           monitored=ctx.app.cfg.tg_monitor.channels, removed=removed,
                           queued=ctx.db.onboard_list())
+    stats['new_channels'] = len(selected)
     room = enqueue_room(ctx.db.hashtag_action_count_since('enqueue', since),
                         cfg.auto_enqueue_daily_cap)
     added = enqueued = 0
     for c in selected:
         if not room:
+            stats['stopped'] = stats['stopped'] or 'cap'
             break
         if c['channel_id'] is None or c['access_hash'] is None:
             continue
@@ -180,6 +227,7 @@ async def hashtag_tick(ctx, client):
                 if inserted:
                     ctx.db.log('tg_hashtag', 'enqueue', target=c['username'])
                     enqueued += 1
+                    stats['enqueued'] = enqueued
                     room -= 1
     if added:
         await ctx.notifier.send(f'#{tag}: {len(rows)} постов, {len(candidates)} реальных каналов, '

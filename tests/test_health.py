@@ -149,6 +149,7 @@ def test_status_command_accepts_progress_only_records(tmp_path):
     try:
         ctx = _ctx(db)
         ctx.textgen = None
+        ctx.app.config_file_channels = set(ctx.app.cfg.tg_monitor.channels)
         ctx.background_status["tg_backfill"] = {"phase": "проход закончен"}
         ctx.background_status["scheduler:tg_health"] = {"phase": "завершено"}
         assert "проход закончен" in _status_text(ctx)

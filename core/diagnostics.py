@@ -13,7 +13,11 @@ await прямо в обработчике — иначе поллинг-пет�
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import re
+import time
+from datetime import datetime
 
 from aiogram import F
 from aiogram.filters import Command
@@ -22,7 +26,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from core.config import append_extra_channel
 from core.context import AppContext
 from core.flood import in_flood_backoff
-from core.timeutils import local_day_start_utc
+from core.timeutils import local_day_start_utc, tz_of
 from part_tg_monitor.discovery import (
     DISCOVERY_LOCK,
     add_auto_tier,
@@ -31,6 +35,8 @@ from part_tg_monitor.discovery import (
     review_candidates,
     screen_candidates,
 )
+
+log = logging.getLogger('jobbot')
 
 _SAMPLE = (
     "Привет! Это тестовый черновик, чтобы проверить кнопки.\n"
@@ -356,10 +362,87 @@ async def setup(ctx: AppContext) -> None:
                  "/review /ping /test /help /deferred /отложенные зарегистрированы")
 
 
+def _channels_status(total, config_count, counts):
+    extra = max(0, total - config_count)
+    return (f"Каналы: слушаю {total} (конфиг {config_count}, авто-добавленные {extra}) · очередь: "
+            f"подписан {counts.get(('push', 'active'), 0)} (push) · "
+            f"без подписки {counts.get(('pull', 'active'), 0)} (pull)")
+
+
+def _hashtag_status(enabled, run, enqueued, enqueue_cap, calls, call_cap, next_minutes, paid_guard=False):
+    title = '🏷 Хэштег-поиск'
+    if not enabled and not paid_guard:
+        return f'{title}: выключен'
+    if run is None:
+        last = 'ещё не было запусков'
+    elif run == 'invalid':
+        last = 'нет данных'
+    else:
+        tag = f"#{run['tag']} · " if run['tag'] else ''
+        last = (f"{tag}{run['time']} · посты {run['posts']} → "
+                f"прошли фильтр {run['passed']} → новых найдено {run['new_channels']}"
+                f"\nОстаток: {run['remains_before']} → {run['remains_after']}")
+        if run['stopped']:
+            last += f" · остановка: {run['stopped']}"
+    if paid_guard:
+        return f'{title}: ⛔ остановлен — поиск начал тратить платную квоту\n{last}'
+    next_text = f'\nСледующий запуск через {next_minutes} мин' if next_minutes is not None else ''
+    return (f'{title}: {last}\nВ очереди сегодня: {enqueued}/{enqueue_cap} · '
+            f'вызовов сегодня: {calls}/{call_cap}{next_text}')
+
+
+def _read_hashtag_status(ctx):
+    cfg = ctx.app.cfg.hashtag
+    paid_guard = bool(ctx.db.get_meta('hashtag_paid_guard'))
+    if not cfg.enabled and not paid_guard:
+        return _hashtag_status(False, None, 0, cfg.auto_enqueue_daily_cap, 0, cfg.daily_call_cap, None)
+    try:
+        raw = ctx.db.get_meta('hashtag_last_run')
+        run = json.loads(raw) if raw is not None else None
+        if raw is not None:
+            if not isinstance(run, dict):
+                raise ValueError('last run is not an object')
+            for key in ('pages', 'posts', 'passed', 'new_channels', 'enqueued'):
+                if type(run[key]) is not int or run[key] < 0:
+                    raise ValueError(f'invalid {key}')
+            for key in ('remains_before', 'remains_after'):
+                if run[key] is not None and (type(run[key]) is not int or run[key] < 0):
+                    raise ValueError(f'invalid {key}')
+            if not isinstance(run['tag'], str) or run['stopped'] not in (None, 'flood', 'paid', 'cap', 'error'):
+                raise ValueError('invalid tag or stop reason')
+            ts = datetime.fromisoformat(run['ts'])
+            if ts.tzinfo is None:
+                raise ValueError('timestamp has no timezone')
+            run['time'] = ts.astimezone(tz_of(ctx.app.cfg)).strftime('%d.%m.%Y %H:%M %Z')
+            for key in ('remains_before', 'remains_after'):
+                if run[key] is None:
+                    run[key] = 'нет данных'
+    except Exception:
+        log.warning('[status] invalid hashtag_last_run', exc_info=True)
+        run = 'invalid'
+    try:
+        since = local_day_start_utc(ctx.app.cfg)
+        enqueued = ctx.db.hashtag_action_count_since('enqueue', since)
+        calls = ctx.db.hashtag_action_count_since('search_call', since)
+        next_run = ctx.background_status.get('tg_hashtag', {}).get('next_run')
+        minutes = max(0, int((next_run - time.monotonic()) / 60)) if next_run is not None else None
+    except Exception:
+        log.warning('[status] hashtag counters unavailable', exc_info=True)
+        enqueued = calls = 'нет данных'
+        minutes = None
+    return _hashtag_status(True, run, enqueued, cfg.auto_enqueue_daily_cap,
+                           calls, cfg.daily_call_cap, minutes, paid_guard)
+
+
 def _status_text(ctx: AppContext) -> str:
     state = "▶️ работает" if ctx.monitoring_active else "⏸ остановлен"
     m = ctx.app.cfg.models
-    channels = len(ctx.app.cfg.tg_monitor.channels)
+    try:
+        channels = _channels_status(len(ctx.app.cfg.tg_monitor.channels),
+                                    len(ctx.app.config_file_channels), ctx.db.onboard_counts())
+    except Exception:
+        log.warning('[status] channel counts unavailable', exc_info=True)
+        channels = 'Каналы: нет данных'
     total, digested = ctx.db.tg_status_counts()
     llm = f"{m.provider} ({m.relevance})" if ctx.textgen is not None else "выключена"
     cand = ctx.db.count_candidates("candidate")
@@ -372,12 +455,13 @@ def _status_text(ctx: AppContext) -> str:
         if bg else "Фоновые задачи: состояние не зарегистрировано")
     return (
         f"Мониторинг: {state}\n"
-        f"Каналов: {channels}\n"
+        f"{channels}\n"
         f"LLM-фильтр: {llm}\n"
         f"Вакансий обработано: {total}, переслано в дайджест: {digested}\n"
         f"Каналы-кандидаты: {cand} в очереди на скрининг, добавлено ботом: {added}, "
         f"на ревью: {review}\n"
         f"{bg_line}\n"
+        f"{_read_hashtag_status(ctx)}\n"
         f"(/new_channels — просветить; /review — пограничные на добавление)"
     )
 

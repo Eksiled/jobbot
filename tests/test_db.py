@@ -313,7 +313,7 @@ def test_tg_reply_storage_and_migration(tmp_path):
     assert not db.tg_set_outcome_if(2, 'reject', None)
     db.tg_thread_upsert(10, 'recruiter', 2, first_out_msg_id=5, first_out_at='first')
     db.tg_thread_upsert(10, 'recruiter', 2, first_out_msg_id=8, first_out_at='later')
-    assert db.tg_threads_for_peer(10)[0]['first_out_at'] == 'first'
+    assert db.conn.execute('SELECT * FROM tg_threads WHERE peer_id=?', (10,)).fetchone()['first_out_at'] == 'first'
     db.conn.execute("UPDATE tg_vacancies SET outreach_by=NULL WHERE id=1")
     db.conn.commit()
     db.init()

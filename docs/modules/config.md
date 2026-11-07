@@ -59,4 +59,4 @@
 - **07.11:** `MetricsCfg.no_reaction_days=3` (порог корзины «без реакции» в `/metrics`), `HhCfg.nanny_max_pages=6`
   (сколько страниц откликов HH читает няня).
 - **07.11:** `TgOutreachCfg.replies: TgRepliesCfg` — `enabled=True`, `every_hours=3`, `dialogs_limit=300`,
-  `messages_per_dialog=100`, `delay_seconds=[1,3]` (трекер TG-ответов `/tg_replies`).
+  `messages_per_dialog=100`, `delay_seconds=[1,3]`, `pre_ingest_grace_hours=48`, `max_classify_failures=3` (трекер TG-ответов `/tg_replies`).

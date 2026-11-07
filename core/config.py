@@ -140,6 +140,8 @@ class HhCfg(BaseModel):
 
 
 class TgRepliesCfg(BaseModel):
+    max_classify_failures: int = Field(default=3, ge=1)
+    pre_ingest_grace_hours: int = Field(default=48, ge=0)
     enabled: bool = True
     every_hours: int = Field(default=3, ge=1)
     dialogs_limit: int = Field(default=300, ge=10)

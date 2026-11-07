@@ -21,11 +21,12 @@ from core.scoring import (
 )
 from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
+from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, entity_route, target_username
 
 _resolve_lock = asyncio.Lock()
-_send_lock = asyncio.Lock()
+_send_lock = send_lock
 _last_resolve = 0.0
 _active = set()
 _reply_tasks = set()

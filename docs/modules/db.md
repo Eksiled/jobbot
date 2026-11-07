@@ -89,6 +89,6 @@ meta `onboard_push_paused` — пауза push при лимите подпис�
   `migr_tg_outreach_by_v1`: `sent` с `outreach_text` → `bot`, иначе `manual`); `mark_applied` для TG теперь
   `COALESCE` по `outreach_sent_at`/`outreach_by`. Таблица **`tg_threads`** (`peer_id`,`username`,`vacancy_id`,
   `first_out_*` — сохраняется самое раннее, `last_in_*`, `last_class`; `UNIQUE(peer_id, vacancy_id)`, индекс по `peer_id`
-  в `_migrate`). Методы: `tg_reply_candidates()`, `tg_thread_upsert(...)`, `tg_threads_for_peer(peer)`,
+  в `_migrate`). Методы: `tg_reply_candidates()`, `tg_thread_upsert(...)`, `tg_replies_save_cursor(peer, cursor, vacancy)`,
   `tg_mark_applied_manual(vac, at)` (идемпотентно, только если не `sent`), `tg_set_outcome_if(vac, outcome, prev)`
   (compare-and-set, NULL-safe). `funnel.applied_by.tg_manual`.

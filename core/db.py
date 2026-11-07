@@ -517,10 +517,6 @@ class DB:
         self.conn.commit()
 
     @_db_locked
-    def tg_threads_for_peer(self, peer_id):
-        return self.conn.execute("SELECT * FROM tg_threads WHERE peer_id=?", (peer_id,)).fetchall()
-
-    @_db_locked
     def tg_mark_applied_manual(self, vac_id, at_iso):
         cur = self.conn.execute("UPDATE tg_vacancies SET outreach_status='sent',outreach_sent_at=?,outreach_by='manual' WHERE id=? AND (outreach_status IS NULL OR outreach_status<>'sent')", (at_iso,vac_id))
         self.conn.commit()

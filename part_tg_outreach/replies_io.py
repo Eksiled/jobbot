@@ -1,16 +1,18 @@
 """Read-only Telegram dialog scanner; message contents only leave for classification."""
 import asyncio
 import random
-from datetime import UTC, datetime
+from datetime import UTC, timedelta
 
 from core.config import TgRepliesCfg
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies import (
     Msg,
     build_classify_prompt,
     merge_outcome,
     parse_classification,
     plan_dialog,
+    to_utc,
 )
 from part_tg_outreach.routing import contact_key, target_username
 
@@ -42,14 +44,12 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
         result = {'dialogs': 0, 'manual': 0, 'outcomes': 0}
         changes = []
         if contacts:
-            def utc_date(value):
-                dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
-                return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-            earliest = min(utc_date(row['created_at']) for group in contacts.values() for row in group)
+            earliest = min(to_utc(row['created_at']) for group in contacts.values() for row in group)
+            earliest -= timedelta(hours=cfg.pre_ingest_grace_hours)
             try:
                 async for dialog in client.iter_dialogs(limit=cfg.dialogs_limit):
                     entity = dialog.entity
-                    if not dialog.is_user or getattr(entity, 'bot', False):
+                    if not dialog.is_user or getattr(entity, 'bot', False) or getattr(entity, 'is_self', False):
                         continue
                     usernames = [getattr(entity, 'username', None)] + [
                         getattr(item, 'username', None) for item in (getattr(entity, 'usernames', None) or [])]
@@ -64,6 +64,8 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                     username = next((name for name in usernames if name and contact_key(name) in contacts), str(peer_id))
                     try:
                         cursor_key = f'tg_replies_cursor:{peer_id}'
+                        failures_key = f'tg_replies_failures:{peer_id}'
+                        failures = int(ctx.db.get_meta(failures_key) or 0)
                         cursor = int(ctx.db.get_meta(cursor_key) or 0)
                         current_value = ctx.db.get_meta(f'tg_replies_current:{peer_id}')
                         known = int(current_value) if current_value else None
@@ -79,13 +81,18 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                                 media=getattr(msg, 'media', None) is not None,
                                                 service=getattr(msg, 'action', None) is not None))
                         plan = plan_dialog(messages, [(r['id'], r['created_at']) for r in matched.values()],
-                                           {r['id'] for r in matched.values() if r['outreach_status'] == 'sent'}, known)
-                        for vac_id, at in plan.manual_applied.items():
-                            if ctx.db.tg_mark_applied_manual(vac_id, at):
-                                result['manual'] += 1
+                                           {r['id'] for r in matched.values() if r['outreach_status'] == 'sent'},
+                                           known, cfg.pre_ingest_grace_hours)
+                        async with send_lock:
+                            for vac_id, at in plan.manual_applied.items():
+                                current_row = ctx.db.get_tg_vacancy(vac_id)
+                                if current_row is not None and current_row['outreach_status'] != 'sent':
+                                    if ctx.db.tg_mark_applied_manual(vac_id, at):
+                                        result['manual'] += 1
                         for vac_id, msg in plan.first_out.items():
                             ctx.db.tg_thread_upsert(peer_id, username, vac_id, first_out_msg_id=msg.id, first_out_at=msg.at_iso)
                         failed = False
+                        classification_failed = False
                         for vac_id, incoming in plan.incoming.items():
                             if incoming.interview_link:
                                 cls = 'interview'
@@ -96,15 +103,18 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                     raw = await asyncio.to_thread(ctx.textgen.classify_short, build_classify_prompt(incoming.texts))
                                     cls = parse_classification(raw)
                                 except Exception as exc:
-                                    # Provider exceptions may include private prompt text; do not log them.
-                                    ctx.log.warning('[tg_replies] classification failed peer=%s vacancy=%s', peer_id, vac_id,
-                                                    exc_info=(RuntimeError, RuntimeError('classification failed'), exc.__traceback__))
-                                    failed = True
-                                    continue
+                                    ctx.log.warning('[tg_replies] classification failed peer=%s vacancy=%s error=%s',
+                                                    peer_id, vac_id, type(exc).__name__)
+                                    cls = None
                                 if cls is None:
-                                    ctx.log.warning('[tg_replies] invalid classification peer=%s vacancy=%s', peer_id, vac_id)
-                                    failed = True
-                                    continue
+                                    classification_failed = True
+                                    if failures >= cfg.max_classify_failures:
+                                        ctx.log.warning('[tg_replies] classification fallback peer=%s vacancy=%s', peer_id, vac_id)
+                                        cls = 'reply'
+                                    else:
+                                        ctx.log.warning('[tg_replies] classification unavailable peer=%s vacancy=%s', peer_id, vac_id)
+                                        failed = True
+                                        continue
                             prev = matched[vac_id]['outcome']
                             new = merge_outcome(prev, cls)
                             if new:
@@ -128,6 +138,10 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                     changes.append((new, username, vac_id))
                             ctx.db.tg_thread_upsert(peer_id, username, vac_id, last_in_msg_id=incoming.last_id,
                                                     last_in_at=incoming.last_at, last_class=cls)
+                        if classification_failed:
+                            ctx.db.set_meta(failures_key, str(failures + 1))
+                        elif not failed:
+                            ctx.db.set_meta(failures_key, '0')
                         if not failed and plan.max_id:
                             ctx.db.tg_replies_save_cursor(peer_id, plan.max_id, plan.last_vacancy)
                     except Exception as exc:

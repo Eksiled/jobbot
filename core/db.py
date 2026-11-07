@@ -310,6 +310,10 @@ class DB:
                                           "WHERE status='matched'")
         self.conn.execute("CREATE TABLE IF NOT EXISTS hh_delivered (vacancy_id TEXT PRIMARY KEY, delivered_at TEXT NOT NULL)")
         self.conn.execute("INSERT OR IGNORE INTO hh_delivered SELECT vacancy_id, recommendation_delivered_at FROM hh_applications WHERE recommendation_delivered_at IS NOT NULL")
+        if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_hh_reply_to_viewed_v1",)).fetchone():
+            self.conn.execute("UPDATE hh_applications SET outcome='viewed' WHERE outcome='reply'")
+            self.conn.execute("INSERT INTO kv(key, value, updated_at) VALUES (?,?,?)",
+                              ("migr_hh_reply_to_viewed_v1", "1", utcnow_iso()))
         # Классифицировать уже накопленные HH-отклики на бот/ручной (одноразово, после
         # ALTER applied_by). Эвристика: бот всегда генерит сопроводительное, ручной/няня — нет.
         self.conn.execute(
@@ -941,15 +945,54 @@ class DB:
         }
         applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u)
         outcomes = {}
-        for val in ("reply", "interview", "offer", "reject"):
+        for val in ("reply", "interview", "offer", "reject", "viewed"):
             outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
                              + self._count("tg_vacancies", f"outcome='{val}'", s, u))
         replied = outcomes["reply"] + outcomes["interview"] + outcomes["offer"]
         errors = self.conn.execute(
             "SELECT COUNT(*) AS c FROM action_log WHERE ts>=? AND ts<? AND result='error'",
             (s, u)).fetchone()["c"]
+        shown_hh = self._count("hh_applications", "(recommendation_delivered_at IS NOT NULL OR status IN ('matched','needs_manual','drafted','deferred','declined','sent') OR applied_by='bot')", s, u)
+        shown = {"tg": tg["relevant"], "hh": shown_hh, "total": tg["relevant"] + shown_hh}
+        applied_by = {
+            "bot": self._count("hh_applications", "status='sent' AND applied_by='bot'", s, u),
+            "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u),
+            "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
+        }
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
-                "outcomes": outcomes, "errors": errors}
+                "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
+                "interviews": outcomes["interview"] + outcomes["offer"],
+                "rejects": outcomes["reject"], "viewed": outcomes["viewed"]}
+
+    @_db_locked
+    def interviews_since(self, since_iso: str, until_iso: str) -> dict:
+        """Count current interview and offer outcomes by outcome time in [since, until)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS interviews, COALESCE(SUM(outcome='offer'), 0) AS offers FROM ("
+            "SELECT outcome FROM hh_applications WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<? "
+            "UNION ALL SELECT outcome FROM tg_vacancies WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<?)",
+            (since_iso, until_iso, since_iso, until_iso)).fetchone()
+        return {"interviews": row["interviews"], "offers": row["offers"]}
+
+    @_db_locked
+    def no_reaction(self, cutoff_iso: str) -> dict:
+        """Count old unhandled recommendations and unanswered applications."""
+        tg_where = ("status='digested' AND user_feedback IS NULL AND outcome IS NULL "
+                    "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) "
+                    "AND created_at < ?")
+        def count(sql: str) -> int:
+            return self.conn.execute(sql, (cutoff_iso,)).fetchone()[0]
+        tg_row = self.conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN apply_method='none' OR outreach_status='no_contact' OR "
+            "(apply_method='telegram' AND COALESCE(recruiter_contact,'')='') THEN 1 ELSE 0 END), 0) "
+            "FROM tg_vacancies WHERE " + tg_where, (cutoff_iso,)).fetchone()
+        tg, no_contact = tg_row
+        hh = count("SELECT COUNT(*) FROM hh_applications WHERE status IN ('matched','needs_manual','drafted') AND created_at < ?")
+        silence = self.conn.execute(
+            "SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND (outcome IS NULL OR outcome='viewed') AND sent_at < ?) + "
+            "(SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND (outcome IS NULL OR outcome='viewed') AND outreach_sent_at < ?)",
+            (cutoff_iso, cutoff_iso)).fetchone()[0]
+        return {"tg": tg, "tg_no_contact": no_contact, "hh": hh, "silence": silence, "total": tg + hh}
 
     @_db_locked
     def save_daily_metric(self, date: str, version: str, data_json: str) -> None:

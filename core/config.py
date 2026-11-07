@@ -135,6 +135,7 @@ class HhCfg(BaseModel):
     screen_hours: IntPair = Field(default_factory=lambda: [9, 23])  # скринить только в эти часы (локально)
     nanny_enabled: bool = True             # HH-няня: читать статусы откликов (приглашения/отказы)
     nanny_every_hours: int = 4             # как часто няня проверяет страницу откликов
+    nanny_max_pages: int = Field(default=6, ge=1)
     selectors_file: str = "part_hh/selectors.yaml"
 
 
@@ -234,7 +235,12 @@ class AnomaliesCfg(BaseModel):
     consecutive_days: int = Field(default=2, ge=1)
 
 
+class MetricsCfg(BaseModel):
+    no_reaction_days: int = Field(default=3, ge=1)
+
+
 class Config(BaseModel):
+    metrics: MetricsCfg = Field(default_factory=MetricsCfg)
     cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
     general: GeneralCfg = Field(default_factory=GeneralCfg)

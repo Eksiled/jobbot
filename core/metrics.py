@@ -3,7 +3,7 @@
 Сырьё уже в БД (tg_vacancies, hh_applications, action_log) — это слой агрегации.
 Команды:
   /metrics   — срез воронки (сегодня + 7 дней + всего) и response-rate + вехи версий
-  /responded <id> [reply|interview|offer|reject] — отметить исход отклика
+  /responded <id> [reply|interview|offer|reject|viewed] — отметить исход отклика
   /iter <label> — поставить веху итерации на таймлайн (для сравнения до/после)
 
 Ежедневный снапшот в metrics_daily (планировщик) — durable-тренд с тегом версии.
@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -19,9 +20,30 @@ from aiogram.types import Message
 from core.context import AppContext
 from core.timeutils import local_day_bounds_utc
 
-APP_VERSION = "0.1 (метрики)"   # ← бампать при заметных правках: это тег итерации
+APP_VERSION = "0.2 (собесы)"   # ← бампать при заметных правках: это тег итерации
 
-_OUTCOMES = {"reply": "ответ", "interview": "интервью", "offer": "оффер", "reject": "отказ"}
+_OUTCOMES = {"reply": "ответ", "interview": "интервью", "offer": "оффер", "reject": "отказ", "viewed": "просмотрено"}
+
+
+def no_reaction_cutoff(now: datetime, days: int) -> str:
+    return (now.astimezone(UTC) - timedelta(days=days)).isoformat()
+
+
+def _interviews(data: dict) -> int:
+    outcomes = data.get('outcomes', {})
+    return data.get('interviews', outcomes.get('interview', 0) + outcomes.get('offer', 0))
+
+
+def _fmt_headline(total: dict, week: dict) -> str:
+    interviews = _interviews(total)
+    return (f"🎯 Собесы: всего {interviews} · за 7 дней {week.get('interviews', 0)} · "
+            f"офферы {total.get('outcomes', {}).get('offer', 0)}")
+
+
+def _fmt_no_reaction(data: dict, days: int) -> str:
+    return (f"🧺 Без реакции (старше {days} дн.): TG {data.get('tg', 0)} "
+            f"(без контакта {data.get('tg_no_contact', 0)}) · HH {data.get('hh', 0)} · "
+            f"🔇 тишина после отклика {data.get('silence', 0)}")
 
 
 def _local_day_bounds_utc(ctx: AppContext, day_offset: int = 0) -> tuple[str, str, str]:
@@ -32,6 +54,7 @@ def _local_day_bounds_utc(ctx: AppContext, day_offset: int = 0) -> tuple[str, st
 def _fmt_funnel(f: dict) -> str:
     tg, hh, o = f["tg"], f["hh"], f["outcomes"]
     rate = (100 * f["replied"] / f["applied"]) if f["applied"] else 0
+    by = f.get("applied_by", {})
     lines = [
         f"📥 TG: увидено {tg['seen']} → релевантно {tg['relevant']} "
         f"(отсев {tg['rejected']}, дубли {tg['duplicate']}, ошибки {tg['error']}), "
@@ -39,8 +62,10 @@ def _fmt_funnel(f: dict) -> str:
         f"🟥 HH: просмотрено {hh['scanned']} → мэтч {hh['matched']} "
         f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry), "
         f"не интересно {hh.get('declined', 0)}, отложено {hh.get('deferred', 0)}",
-        f"📨 Отклики {f['applied']} → ответы {f['replied']} ({rate:.0f}% response) · "
-        f"интервью {o['interview']}, офферы {o['offer']}, отказы {o['reject']}",
+        f"📨 Показано {f.get('shown', {}).get('total', 0)} → откликнулся {f['applied']} "
+        f"(бот {by.get('bot', 0)} · руками {by.get('manual', 0)} · TG {by.get('tg', 0)}) → "
+        f"ответили {f['replied']} ({rate:.0f}% response) → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
+        f"   отдельно: 👁 просмотрено {f.get('viewed', o.get('viewed', 0))} · ❌ отказы {f.get('rejects', o.get('reject', 0))}",
     ]
     if f.get("errors"):
         lines.append(f"⚠️ ошибок: {f['errors']}")
@@ -58,7 +83,11 @@ def render_metrics(ctx: AppContext) -> str:
     """Текстовый срез метрик — для команды /metrics и кнопки панели."""
     db = ctx.db
     s, u, today = _local_day_bounds_utc(ctx, 0)
-    parts = [f"📊 Метрики — версия {APP_VERSION}", "", f"Сегодня ({today}):",
+    total = db.funnel("0000", "9999")
+    week_start, _, _ = _local_day_bounds_utc(ctx, -6)
+    week = db.interviews_since(week_start, u)
+    days = ctx.app.cfg.metrics.no_reaction_days
+    parts = [f"📊 Метрики — версия {APP_VERSION}", _fmt_headline(total, week), "", f"Сегодня ({today}):",
              _fmt_funnel(db.funnel(s, u)), "", "По дням:"]
     for off in range(-6, 1):
         ss, uu, d = _local_day_bounds_utc(ctx, off)
@@ -66,7 +95,8 @@ def render_metrics(ctx: AppContext) -> str:
         parts.append(
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
-    parts += ["", "Всего за всё время:", _fmt_funnel(db.funnel("0000", "9999"))]
+    parts += ["", "Всего за всё время:", _fmt_funnel(total), "",
+              _fmt_no_reaction(db.no_reaction(no_reaction_cutoff(datetime.now(UTC), days)), days)]
     vers = db.action_log_milestones(6)
     if vers:
         parts.append("\n🏷 Вехи версий/итераций:")
@@ -96,7 +126,7 @@ async def setup(ctx: AppContext) -> None:
         where = ctx.db.mark_applied(args[1])
         if where:
             await msg.answer(f"✅ {where.upper()} #{args[1]}: отмечен как отклик. "
-                             f"Исход потом — /responded {args[1]} reply|interview|offer|reject")
+                             f"Исход потом — /responded {args[1]} reply|interview|offer|reject|viewed")
         else:
             await msg.answer(f"Не нашёл вакансию #{args[1]} в базе.")
 
@@ -104,14 +134,14 @@ async def setup(ctx: AppContext) -> None:
         args = (msg.text or "").split()
         if len(args) < 2:
             await msg.answer(
-                "Формат: /responded <id> [reply|interview|offer|reject]\n"
+                "Формат: /responded <id> [reply|interview|offer|reject|viewed]\n"
                 "id — vacancy_id HH или числовой id строки TG (из /metrics).\n"
                 "Без статуса = reply (пришёл ответ).")
             return
         vac_id = args[1]
         outcome = args[2].lower() if len(args) > 2 else "reply"
         if outcome not in _OUTCOMES:
-            await msg.answer("Статус: reply / interview / offer / reject")
+            await msg.answer("Статус: reply / interview / offer / reject / viewed")
             return
         where = ctx.db.mark_outcome(vac_id, outcome)
         if where:

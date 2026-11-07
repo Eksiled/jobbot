@@ -12,7 +12,7 @@
   поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.
 - `App` — `settings`/`cfg`/`profile`/`profiles`/`root`/`db_path`. Метод `profile_for(resume_key)` →
   профиль выбранного резюме или дефолтный (ключ не найден/`None` → `self.profile`).
-- `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/onboard/anomalies` +
+- `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/onboard/anomalies/metrics` +
   `resumes: list[ResumeBinding]` + `cv_path: str = ""` (верхний уровень — CV **single-mode**, пишет `/onboard`
   в `config.local.yaml` как `data/cv/local/<имя>`; в режиме биндингов не используется — там `ResumeBinding.cv_path`).
 - `OnboardCfg` (`cfg.onboard`, 07.11) — очередь онбординга каналов: `enabled` · `push_count`=30 ·
@@ -56,3 +56,5 @@
 `data/removed_channels.txt` · `.env`. **`*.local`/`*.proposed`/`.env`/`.session` — НЕ в git**
 (паттерны `.gitignore` без слэша матчат и внутри `config/`). `resumes.profile` в `config.yaml` указывает
 `config/profile*.yaml` (резолв `PROJECT_ROOT/binding.profile`). БД не трогает.
+- **07.11:** `MetricsCfg.no_reaction_days=3` (порог корзины «без реакции» в `/metrics`), `HhCfg.nanny_max_pages=6`
+  (сколько страниц откликов HH читает няня).

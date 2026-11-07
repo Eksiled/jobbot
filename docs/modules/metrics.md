@@ -7,15 +7,24 @@
 ## Публичные функции / команды
 - `snapshot_today(ctx)` — durable-снапшот дня в `metrics_daily` (тег версии); зовётся из `main`
   каждые 60 мин + стартово.
-- `render_metrics(ctx) -> str` — текст воронки/исходов/response-rate.
+- `render_metrics(ctx) -> str` — текст: заголовок **🎯 Собесы** (всего / за 7 дней по `outcome_at` / офферы),
+  воронка «показано → откликнулся (бот · руками · TG) → ответили → собес → оффер» + отдельно «👁 просмотрено ·
+  ❌ отказы» (07.11: отказ и просмотр НЕ входят в «ответили»/response rate — решение юзера), корзина
+  **🧺 Без реакции** (старше `metrics.no_reaction_days`) + «🔇 тишина после отклика».
+- `no_reaction_cutoff(now, days) -> str` — чистая: UTC-граница возраста для корзины «без реакции».
+- `_fmt_headline`/`_fmt_funnel`/`_fmt_no_reaction` — чистые форматтеры; терпят старые снапшоты
+  `metrics_daily` без новых ключей (выводят собесы из `outcomes.interview+offer`).
 - `setup(ctx)` регистрирует: `/metrics` (воронка TG+HH, исходы, rate по дням) · `/responded <id>
-  [reply|interview|offer|reject]` (отметить исход) · `/applied` · `/iter <label>` (веха итерации).
+  [reply|interview|offer|reject|viewed]` (отметить исход) · `/applied` · `/iter <label>` (веха итерации).
 - `_local_day_bounds_utc` — границы локального дня в UTC (корректный суточный срез при TZ).
 
 ## Инварианты-грабли
 - **Снапшот обёрнут в `try/except` с `log.exception`** (в `main`) — сбой метрик не роняет цикл.
 - Суточные границы считаются по локальной TZ, а не наивным UTC-днём — иначе воронка «съезжает».
 - Исходы (`mark_outcome`/`clear_hh_outcome`) идут через `core/db` атомарно.
+- **`viewed` (просмотрено) ≠ ответ** (07.11): исход, не статус; в «ответили» = `reply+interview+offer`.
+- **Корзина «без реакции» — ВЫЧИСЛЯЕМАЯ, статуса нет:** `deferred`/`declined`/`disliked`/`sent`/`skipped` = реакция,
+  в корзину не попадают.
 - Воронка HH показывает отдельный бакет **`отложено: N`** (`deferred`) — триаж-отмена не схлопывается с
   `declined`/`skipped` (разные вердикты не путать).
 
@@ -27,5 +36,5 @@
   (`fetch_balance`/`parse_balance`/`format_balance`), алерт при низком пороге (~$2). Не нудеть сверх порога.
 
 ## Связи
-- **Зовёт:** `core/db` (`funnel`/`save_daily_metric`/`mark_outcome`/`get_daily_metrics`), `ctx.notifier`.
+- **Зовёт:** `core/db` (`funnel`/`interviews_since`/`no_reaction`/`save_daily_metric`/`mark_outcome`/`get_daily_metrics`), `ctx.notifier`.
 - **Кто зовёт:** `main.py` (`metrics_setup` + снапшот-джоб + `check_anomalies` cron + `balance_setup`).

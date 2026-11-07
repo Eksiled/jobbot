@@ -45,7 +45,9 @@
   `count_*`, троттлинг резолвов (`discovery_screen_resolves_since`, `reserve_discovery_screen_resolve`),
   `discovery_auto_add_count_since`, `discovery_health_counts`, `discovery_untyped_screened`.
 - **Каталог каналов:** `upsert_catalog_channel`, `get_catalog`, `catalog_stats` (выходы `core/catalog.py`).
-- **Метрики/воронка:** `funnel`, `save_daily_metric`/`get_daily_metrics`, `alert_active`,
+- **Метрики/воронка:** `funnel` (07.11 + ключи `shown{tg,hh,total}`, `applied_by{bot,manual,tg}`, `interviews`,
+  `rejects`, `viewed`; старые ключи сохранены — их читают `anomalies`/снапшоты), `interviews_since(since, until)`
+  (собесы/офферы по `outcome_at`), `no_reaction(cutoff)` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
   `mark_outcome`/`clear_hh_outcome`/`mark_applied`, `action_log_milestones`/`last_version_milestone`.
 - **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
   (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.
@@ -81,3 +83,5 @@ meta `onboard_push_paused` — пауза push при лимите подпис�
 - **Зовёт:** вспомогательные хелперы модуля (`content_hash`, `_rows_describe_same_offer`).
 - **Кто зовёт:** практически все части через `AppContext.db` — `part_tg_monitor`, `part_hh`,
   `part_tg_outreach`, `core/metrics`, `core/diagnostics`, `scripts/catalog_*`, `core/settings_menu`.
+- **Миграция `migr_hh_reply_to_viewed_v1` (07.11, одноразовая, маркер в `kv`):** HH `outcome='reply'` → `'viewed'`
+  (няня писала «просмотрен» как ответ). Повторно не гоняется — новые `reply` не трогает.

@@ -35,6 +35,76 @@ def db(tmp_path):
     d.close()
 
 
+def test_hh_reply_migration_runs_once(tmp_path):
+    path = tmp_path / 'migration.sqlite'
+    db = DB(path)
+    db.add_hh('a', 'A', '', '', status='sent')
+    db.add_tg_vacancy('@c', 1, 'job', status='digested')
+    db.conn.execute("UPDATE hh_applications SET outcome='reply'")
+    db.conn.execute("UPDATE tg_vacancies SET outcome='reply'")
+    db.conn.execute("DELETE FROM kv WHERE key='migr_hh_reply_to_viewed_v1'")
+    db.conn.commit()
+    db.close()
+    db = DB(path)
+    assert db.hh_get('a')['outcome'] == 'viewed'
+    assert db.conn.execute('SELECT outcome FROM tg_vacancies').fetchone()[0] == 'reply'
+    db.mark_outcome('a', 'reply')
+    db.close()
+    db = DB(path)
+    assert db.hh_get('a')['outcome'] == 'reply'
+    db.close()
+
+
+def test_interview_funnel_and_no_reaction(db):
+    for i, (status, origin, outcome) in enumerate([
+        ('sent', 'bot', 'offer'), ('sent', 'manual', 'interview'),
+        ('sent', 'manual', 'reject'), ('sent', 'manual', 'viewed'),
+        ('matched', None, None), ('deferred', None, None), ('declined', None, None),
+    ]):
+        db.add_hh(str(i), 'title', '', '', status=status)
+        db.conn.execute("UPDATE hh_applications SET applied_by=?, outcome=?, created_at='2020', sent_at='2020' WHERE vacancy_id=?", (origin, outcome, str(i)))
+    for i, (outreach, outcome, feedback, method, created) in enumerate([
+        (None, None, None, 'none', '2020'), ('no_contact', None, None, 'email', '2020'),
+        ('sent', 'viewed', None, 'telegram', '2020'), ('skipped', None, None, 'none', '2020'),
+        ('pending', None, 'disliked', 'none', '2020'), ('deferred', None, None, 'none', '2020'),
+        ('declined', None, None, 'none', '2020'), (None, None, None, 'none', '2030'),
+    ]):
+        db.add_tg_vacancy('@c', i, str(i), status='digested')
+        db.conn.execute("UPDATE tg_vacancies SET outreach_status=?, outcome=?, user_feedback=?, apply_method=?, created_at=?, outreach_sent_at='2020' WHERE message_id=?", (outreach, outcome, feedback, method, created, i))
+    db.conn.commit()
+    f = db.funnel('2019', '2025')
+    assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1}
+    assert f['applied'] == 5 and f['replied'] == 2
+    assert f['interviews'] == 2 and f['rejects'] == 1 and f['viewed'] == 2
+    assert f['shown'] == {'tg': 7, 'hh': 7, 'total': 14}
+    assert db.no_reaction('2025') == {'tg': 2, 'tg_no_contact': 2, 'hh': 1, 'silence': 2, 'total': 3}
+
+
+def test_no_reaction_empty_and_query_count(db):
+    statements = []
+    db.conn.set_trace_callback(statements.append)
+    try:
+        assert db.no_reaction('2025') == {'tg': 0, 'tg_no_contact': 0, 'hh': 0, 'silence': 0, 'total': 0}
+    finally:
+        db.conn.set_trace_callback(None)
+    assert len(statements) == 3
+
+
+def test_interviews_since_uses_outcome_time_and_half_open_window(db):
+    rows = [("interview", "2026-11-01"), ("offer", "2026-11-02"),
+            ("interview", "2026-11-03"), ("offer", "2026-10-31"),
+            ("reject", "2026-11-02"), ("offer", None)]
+    for i, (outcome, outcome_at) in enumerate(rows):
+        db.add_hh(str(i), 'title', '', '')
+        db.conn.execute("UPDATE hh_applications SET outcome=?, outcome_at=?, created_at='2020' WHERE vacancy_id=?",
+                        (outcome, outcome_at, str(i)))
+        vid = db.add_tg_vacancy('@c', i, str(i))
+        db.conn.execute("UPDATE tg_vacancies SET outcome=?, outcome_at=?, created_at='2020' WHERE id=?",
+                        (outcome, outcome_at, vid))
+    assert db.interviews_since('2026-11-01', '2026-11-03') == {'interviews': 4, 'offers': 2}
+    assert db.interviews_since('2027', '2028') == {'interviews': 0, 'offers': 0}
+
+
 def test_tg_no_contact_list_filters_and_limits(db):
     missing = db.add_tg_vacancy('@source', 1, 'missing', relevance='relevant')
     marked = db.add_tg_vacancy('@source', 2, 'hidden', relevance='relevant', recruiter_contact='hidden')

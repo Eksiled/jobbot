@@ -1,6 +1,6 @@
 """Regression tests for HH nanny card-level status classification."""
 
-from part_hh.nanny import _classify, _is_application, _origin_tag
+from part_hh.nanny import _classify, _is_application, _merge_page, _origin_tag, _unknown_badges
 
 
 def _out(text):
@@ -13,9 +13,19 @@ def test_only_explicit_status_badge_is_classified():
     assert _out("Приглашение на собеседование") == "interview"
     assert _out("Выход на работу") == "offer"
     assert _out("Отказ") == "reject"
-    assert _out("Просмотрен работодателем") == "reply"
-    assert _out("Просмотрено") == "reply"
-    assert _out("Просмотрено работодателем") == "reply"
+    for badge in ("Просмотрен", "Просмотрено", "Просмотрен работодателем", "Просмотрено работодателем"):
+        assert _out(badge) == "viewed"
+
+
+def test_pages_deduplicate_first_and_unknown_summary_includes_all():
+    collected = {}
+    items = [{"id": str(i), "text": "Удалить", "status": None, "badges": ["новый статус"]} for i in range(12)]
+    assert _merge_page(collected, items) == 12
+    assert _merge_page(collected, [{**items[0], "status": "Отказ"}]) == 0
+    assert collected['0']['status'] is None
+    summary = _unknown_badges(list(collected.values()))
+    assert "0: ['новый статус']" in summary
+    assert "10:" in summary
 
 
 def test_unviewed_status_is_pending_even_with_unicode_spaces():

@@ -10,10 +10,31 @@ import pytest
 from playwright.async_api import async_playwright
 
 from part_hh import apply as hh
+from part_hh.nanny import _EXTRACT_JS
 
 VACANCY = "https://hh.ru/vacancy/123"
 CHAT = "https://chatik.hh.ru/chat/456?dest=iframe"
 LETTER = "Approved test cover letter"
+
+
+def test_nanny_badges_exclude_nested_title_and_actions():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                channel=os.environ.get("JOBBOT_BROWSER_CHANNEL", "chrome"), headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content('''<div>
+                  <a href="https://hh.ru/vacancy/123"><span>Senior</span> <span>Recruiter</span></a>
+                  <span>Новый статус</span><button>Удалить</button>
+                </div>''')
+                items = await page.evaluate(_EXTRACT_JS)
+                assert len(items) == 1
+                assert items[0]["badges"] == ["новый статус"]
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("scenario, expected, sends", [

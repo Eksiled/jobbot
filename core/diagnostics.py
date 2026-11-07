@@ -195,9 +195,12 @@ async def setup(ctx: AppContext) -> None:
         names = ', '.join('@' + row[0] for row in rows[:10])
         cutoff = ctx.app.cfg.onboard.spam_cutoff
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text='✅ Поставить в очередь', callback_data='onb:go')]])
+            text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
+            callback_data='onb:go')]])
         sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
-                                f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}',
+                                f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n'
+                                'Подключение идёт фоном по одному каналу за тик; '
+                                'статус — /channels_status',
                                 reply_markup=kb)
         _remember_preview(previews, sent.message_id, rows)
 
@@ -220,11 +223,15 @@ async def setup(ctx: AppContext) -> None:
             shown = ', '.join('@' + name for name in sorted(names)[:25])
             return shown + (' …' if len(names) > 25 else '') if names else 'нет'
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text='Убрать каналы очереди', callback_data='onb:clean:queue')],
-            [InlineKeyboardButton(text='Убрать ранее добавленные', callback_data='onb:clean:legacy')]])
+            [InlineKeyboardButton(text=f'Убрать все добавленные очередью ({len(queue)})',
+                                  callback_data='onb:clean:queue')],
+            [InlineKeyboardButton(text=f'Убрать все добавленные раньше ({len(legacy)})',
+                                  callback_data='onb:clean:legacy')]])
         sent = await msg.answer(
-            f'Каналы очереди: {len(queue)}\n{describe(queue)}\n'
-            f'Ранее добавленные: {len(legacy)}\n{describe(legacy)}\n'
+            f'Добавлены очередью: {len(queue)}\n'
+            'push — отпишусь, pull — перестану читать (подписки не было)\n'
+            f'{describe(queue)}\n'
+            f'Добавлены раньше (discovery / вручную): {len(legacy)}\n{describe(legacy)}\n'
             + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
         _remember_preview(cleanup_previews, sent.message_id, (queue, legacy))
 

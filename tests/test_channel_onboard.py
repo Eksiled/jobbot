@@ -66,7 +66,11 @@ def test_pacing_and_cleanup():
         ('c', 'queued', 'push', 0), ('d', 'active', 'pull', 0)]]
     assert cleanup_sets(rows, ['@A', 'B', 'c', 'old']) == ({'a', 'b', 'd'}, {'old'})
     assert progress_text({('push', 'active'): 2, ('pull', 'queued'): 1}, 3) == (
-        'Слушаю 2 из 3 (push 2, pull 0) · в очереди 1 · ожидают одобрения 0 · ошибок 0')
+        'Подключено 2 из 3 (push 2 — подписка, pull 0 — чтение без подписки)'
+        ' · ждут подключения 1 · ждут одобрения заявки 0 · ошибок 0')
+    assert progress_text({('push', 'active'): 1, ('pull', 'left'): 2}, 3) == (
+        'Подключено 1 из 1 (push 1 — подписка, pull 0 — чтение без подписки)'
+        ' · ждут подключения 0 · ждут одобрения заявки 0 · ошибок 0')
 
 
 def _runtime_context(tmp_path):
@@ -554,7 +558,7 @@ def test_requested_approval_waits_then_activates(tmp_path, monkeypatch):
     asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), join, None))
     row = ctx.db.onboard_list(status='requested')[0]
     assert ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat()) is None
-    assert 'ожидают одобрения 1' in progress_text(ctx.db.onboard_counts(), 1)
+    assert 'ждут одобрения заявки 1' in progress_text(ctx.db.onboard_counts(), 1)
     ctx.db.onboard_mark('pending', last_attempt_at='2000-01-01T00:00:00+00:00')
     monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
     listened = []

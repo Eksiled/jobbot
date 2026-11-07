@@ -77,5 +77,8 @@ def progress_text(counts, total):
     queued = sum(n for (_, status), n in counts.items() if status in ('queued', 'joining'))
     failed = sum(n for (_, status), n in counts.items() if status == 'failed')
     requested = sum(n for (_, status), n in counts.items() if status == 'requested')
-    return (f'Слушаю {push + pull} из {total} (push {push}, pull {pull})'
-            f' · в очереди {queued} · ожидают одобрения {requested} · ошибок {failed}')
+    total -= sum(n for (_, status), n in counts.items() if status == 'left')
+    return (f'Подключено {push + pull} из {total} '
+            f'(push {push} — подписка, pull {pull} — чтение без подписки)'
+            f' · ждут подключения {queued} · ждут одобрения заявки {requested}'
+            f' · ошибок {failed}')

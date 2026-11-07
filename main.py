@@ -154,7 +154,7 @@ async def main() -> None:
             BotCommand(command="onboard", description="Настройка профиля по резюме (CV)"),
             BotCommand(command="channels", description="Очередь каналов из каталога"),
             BotCommand(command="channels_status", description="Состояние очереди каналов"),
-            BotCommand(command="cleanup", description="Убрать добавленные каналы"),
+            BotCommand(command="cleanup", description="Убрать каналы, добавленные ботом"),
             BotCommand(command="deferred", description="Отложенные вакансии HH"),
         ])
     except Exception:

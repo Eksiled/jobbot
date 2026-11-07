@@ -29,7 +29,8 @@
   `tg_outreach_disabled` + отключить аутрич (ждёт `/outreach_on`); `UserPrivacyRestricted`/`UserIsBlocked`
   → needs_manual; FloodWait → бэкофф + статус pending (ретраибельно), **но при `expected_status=='deferred'`
   остаётся `deferred`** (переоткрытая отложенная не становится autopilot-eligible); иначе needs_manual.
-  **CV-аттач:** `cv_path` (из биндинга-победителя через `effective_cv_path`) → `send_file(ent, path, caption=text)`;
+  **CV-аттач:** `cv_path` (из биндинга-победителя через `effective_cv_path`; в single-mode — `cfg.cv_path`;
+  оба пути пишет онборд сам, см. [part_onboard](part_onboard.md)) → `send_file(ent, path, caption=text)`;
   пусто → как раньше `send_message`. **Нет файла** по пути → WARN+алерт+`needs_manual` БЕЗ отправки (класс B —
   не слать молча без обещанного CV). Длина caption меряется в UTF-16 (`_tg_len`, лимит Telegram 1024): при
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;

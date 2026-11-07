@@ -136,7 +136,7 @@ def effective_cv_path(ctx, key) -> str:
     """Return the CV path for the profile selected by App.profile_for."""
     profiles = ctx.app.profiles
     if not profiles:
-        return ''
+        return getattr(ctx.app.cfg, 'cv_path', '') or ''
     resumes = ctx.app.cfg.resumes
     eff_key = key if (key and key in profiles) else (resumes[0].key if resumes else None)
     binding = binding_for_key(ctx, eff_key)

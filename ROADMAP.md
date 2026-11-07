@@ -6,8 +6,10 @@
 caption, >1024 без задвоения, нет файла → `needs_manual`), `effective_cv_path` зеркалит `App.profile_for`.
 CV вне git (`data/cv/<key>/<оригинальное_имя>`). Двойное ревью + `/code-review high` (5/5 fixed) +
 `/security-review` (чисто) + живой дым в Saved Messages. **730 тестов.** Детали — [[jobbot-tg-cv-attach]].
-**Остаток-follow-up:** авто-сохранение CV в онборде/add-profile (сейчас `cv_path` задаётся вручную) —
-сохранять под ИМЕНЕМ ЗАГРУЖЕННОГО файла в `data/cv/<key>/`, не под `<key>.ext`.
+✅ **Follow-up авто-сохранения CV закрыт 07.11** (ветка `claude/cv-autosave-4cd167`): add-profile и `/onboard`
+сами кладут CV в `data/cv/<key|local>/<исходное_имя>` и пишут `cv_path` (биндинг / верхнеуровневый
+`Config.cv_path` для single-mode). 771 тестов. Хвосты (низкий прио): атомарная запись `set_override`/
+`apply_onboard`; symlink-проверка `data/cv`.
 
 ## ▶️ ТОЧКА ПРОДОЛЖЕНИЯ — СЛЕДУЮЩАЯ СЕССИЯ: шаг 4 роадмапа (очередь онбординга каналов) ИЛИ аудит (scope готов, user-triggered)
 Выбор за юзером. Supply-горло выше гигиены кода ([[jobbot-assessment-06nov]]); аудит — P1, но после supply.

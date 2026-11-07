@@ -13,12 +13,14 @@
 - `App` — `settings`/`cfg`/`profile`/`profiles`/`root`/`db_path`. Метод `profile_for(resume_key)` →
   профиль выбранного резюме или дефолтный (ключ не найден/`None` → `self.profile`).
 - `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/anomalies` +
-  `resumes: list[ResumeBinding]`.
+  `resumes: list[ResumeBinding]` + `cv_path: str = ""` (верхний уровень — CV **single-mode**, пишет `/onboard`
+  в `config.local.yaml` как `data/cv/local/<имя>`; в режиме биндингов не используется — там `ResumeBinding.cv_path`).
 - `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project; валидируется — без `:`/пробелов,
   ≤32, т.к. уходит в callback_data меню) · `title` (кнопки бота) · `profile` (YAML-файл) · `hh_title`
   (точное имя в поповере HH для Playwright) · `hh_id` · `cv_path` (путь к CV относительно корня
   проекта; прикладывается к TG-аутричу этого профиля; пусто → без вложения; хранится вне git в
-  `data/cv/<key>/<оригинальное_имя>`) · `professional_role` (роли HH этого профиля,
+  `data/cv/<key>/<оригинальное_имя>`; с 07.11 заполняется САМ при «➕ Добавить профиль из CV», см.
+  [part_onboard](part_onboard.md)) · `professional_role` (роли HH этого профиля,
   объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
   `relevant_examples`/`reject_examples`/`salary_expectation`/`work_format`/`location`/`style`…), драйвит

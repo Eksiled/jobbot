@@ -221,6 +221,7 @@ class AnomaliesCfg(BaseModel):
 
 
 class Config(BaseModel):
+    cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
     general: GeneralCfg = Field(default_factory=GeneralCfg)
     models: ModelsCfg = Field(default_factory=ModelsCfg)

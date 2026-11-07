@@ -15,6 +15,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.config import CONFIG_DIR, ResumeBinding, set_override
 from core.cv_read import read_cv
+from core.cv_store import (
+    cv_rel_path,
+    cv_target,
+    is_windows_reserved,
+    safe_cv_filename,
+    write_cv_atomic,
+)
 from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
 from core.scoring import effective_roles
 
@@ -31,11 +38,13 @@ def _profile_allowed(root, resumes):
     return bool(resumes) and not (Path(root) / "config/profile.local.yaml").exists()
 
 
-def _binding(key, data, groups, hh_title):
+def _binding(key, data, groups, hh_title, cv_path=""):
     # The model validates callback limits; the filename additionally requires a safe component.
+    if is_windows_reserved(key):
+        raise ValueError("Ключ совпадает с зарезервированным именем Windows (con, nul, com1…) — выбери другой")
     binding = ResumeBinding(key=key, title=data.get("headline") or key,
                             profile=f"config/profile.{key}.yaml", hh_title=hh_title,
-                            hh_id="", professional_role=_role_ids(groups))
+                            hh_id="", professional_role=_role_ids(groups), cv_path=cv_path)
     if key.casefold() == "local" or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
         raise ValueError("Ключ может содержать только латинские буквы, цифры, _ и -")
     return binding
@@ -56,6 +65,11 @@ def _role_ids(groups):
 def _save_resumes(cfg, resumes):
     set_override(["resumes"], [b.model_dump() for b in resumes])
     cfg.resumes = resumes
+
+
+def _cv_dir_taken(root, key):
+    directory = Path(root) / "data" / "cv" / key
+    return directory.exists() and (not directory.is_dir() or any(directory.iterdir()))
 
 
 def _delete_binding(cfg, key):
@@ -178,6 +192,7 @@ async def _profile_document(ctx, message):
                 await ctx.notifier.bot.download(doc, destination=path)
                 if path.stat().st_size > _MAX_SIZE:
                     raise ValueError("файл превышает 5 МБ")
+                cv_bytes = path.read_bytes()
                 data, roles = await asyncio.to_thread(_extract_profile, path, ctx.textgen)
         except Exception:
             _LOG.warning("Не удалось обработать CV профиля", exc_info=True)
@@ -187,7 +202,8 @@ async def _profile_document(ctx, message):
             return
         if _profile_flow.get(owner) is not flow:
             return
-        flow.update(step="key", data=data, roles=roles)
+        flow.update(step="key", data=data, roles=roles, cv_bytes=cv_bytes,
+                    cv_name=safe_cv_filename(doc.file_name, suffix))
         await message.answer(
             "🔑 Придумай короткий ключ профиля — технический идентификатор "
             "латиницей (буквы, цифры, _ или -).\n\n"
@@ -247,10 +263,15 @@ async def _profile_text(ctx, message):
         key = (message.text or "").strip()
         try:
             binding = _binding(key, flow["data"], flow["roles"], "")
-            if any(b.key == key for b in ctx.app.cfg.resumes) or (ctx.app.root / binding.profile).exists():
+            if (any(b.key == key for b in ctx.app.cfg.resumes) or
+                    (ctx.app.root / binding.profile).exists() or _cv_dir_taken(ctx.app.root, key)):
                 raise ValueError("Ключ или файл уже существует")
         except ValueError as exc:
             await message.answer(f"Некорректный или занятый ключ: {exc}. Введи другой.")
+            return
+        except OSError:
+            _LOG.warning("Не удалось проверить ключ профиля", exc_info=True)
+            await message.answer("Не удалось проверить ключ. Попробуй ещё раз или введи другой ключ.")
             return
         flow.update(step="hh_title", key=key)
         prompt = await message.answer("Введи точное название резюме HH, посимвольно как в окне отклика, "
@@ -272,7 +293,8 @@ async def _profile_review(ctx, message, hh_title):
     if not b.professional_role:
         roles = ["⚠️ Не найдены: будут использованы базовые роли HH; настрой роли после добавления"]
     sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
-                                f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}",
+                                f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}\n"
+                                f"CV: data/cv/{b.key}/{flow['cv_name']}",
                                 reply_markup=_kb([[("✅ Добавить", "profile:apply"),
                                                    ("✖ Отмена", "profile:cancel")]]))
     flow["review_id"] = sent.message_id
@@ -299,14 +321,16 @@ async def _profile_callback(ctx, cb):
         if not _profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Добавление профилей недоступно в этом режиме.", show_alert=True)
             return
-        b = _binding(flow["key"], flow["data"], flow["roles"], flow["hh_title"])
-        path = ctx.app.root / b.profile
-        if any(item.key == b.key for item in cfg.resumes) or path.exists():
-            flow["step"] = "key"
-            await cb.message.answer("Ключ или файл уже существует. Введи другой ключ.")
-            await cb.answer()
-            return
         try:
+            cv_path = cv_target(ctx.app.root, flow["key"], flow["cv_name"])
+            b = _binding(flow["key"], flow["data"], flow["roles"], flow["hh_title"],
+                         cv_rel_path(ctx.app.root, cv_path))
+            path = ctx.app.root / b.profile
+            if any(item.key == b.key for item in cfg.resumes) or path.exists() or _cv_dir_taken(ctx.app.root, b.key):
+                flow["step"] = "key"
+                await cb.message.answer("Ключ или файл уже существует. Введи другой ключ.")
+                await cb.answer()
+                return
             base_contacts = None
             if not flow["data"].get("contacts"):
                 try:
@@ -319,12 +343,32 @@ async def _profile_callback(ctx, cb):
                     _LOG.warning("Could not read base profile contacts: %s", exc)
                     base_contacts = None
             profile = build_profile_yaml(flow["data"], base_contacts)
-            with path.open("x", encoding="utf-8") as fh:
-                yaml.safe_dump(profile, fh, allow_unicode=True, sort_keys=False)
+            created_dir = not cv_path.parent.exists()
+            created_profile = False
+            wrote_cv = False
             try:
+                with path.open("x", encoding="utf-8") as fh:
+                    created_profile = True
+                    yaml.safe_dump(profile, fh, allow_unicode=True, sort_keys=False)
+                write_cv_atomic(cv_path, flow["cv_bytes"])
+                wrote_cv = True
                 _save_resumes(cfg, [*cfg.resumes, b])
             except Exception:
-                path.unlink(missing_ok=True)
+                if wrote_cv:
+                    try:
+                        cv_path.unlink(missing_ok=True)
+                    except Exception:
+                        _LOG.warning("Не удалось удалить CV при откате", exc_info=True)
+                try:
+                    if created_dir and cv_path.parent.exists() and not any(cv_path.parent.iterdir()):
+                        cv_path.parent.rmdir()
+                except Exception:
+                    _LOG.warning("Не удалось удалить каталог CV при откате", exc_info=True)
+                if created_profile:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except Exception:
+                        _LOG.warning("Не удалось удалить профиль при откате", exc_info=True)
                 raise
         except Exception:
             _LOG.warning("Не удалось сохранить профиль", exc_info=True)
@@ -338,10 +382,13 @@ async def _profile_callback(ctx, cb):
     await cb.answer()
 
 
-def apply_onboard(result: dict, out_dir=CONFIG_DIR) -> list[Path]:
+def apply_onboard(result: dict, out_dir=CONFIG_DIR, cv_path: str = "") -> list[Path]:
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     paths = [Path(out_dir) / "profile.local.yaml", Path(out_dir) / "config.local.yaml"]
-    for path, content in zip(paths, (result["profile"], result["config"]), strict=False):
+    config = dict(result["config"])
+    if cv_path:
+        config["cv_path"] = cv_path
+    for path, content in zip(paths, (result["profile"], config), strict=False):
         with path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
     return paths
@@ -435,6 +482,7 @@ async def setup(ctx) -> None:
                 await bot.download(document, destination=path)
                 if path.stat().st_size > _MAX_SIZE:
                     raise ValueError("файл превышает 5 МБ")
+                cv_bytes = path.read_bytes()
                 result = await asyncio.to_thread(onboard, path, CONFIG_DIR, textgen)
         except Exception as exc:
             _LOG.warning("Не удалось обработать CV: %s", exc, exc_info=True)
@@ -443,6 +491,7 @@ async def setup(ctx) -> None:
             return
         if _generation.get(owner, 0) != generation:
             return
+        result["_cv"] = (safe_cv_filename(document.file_name, suffix), cv_bytes)
         _pending[owner] = result
         await message.answer(summary_text(result), reply_markup=_keyboard())
 
@@ -468,7 +517,35 @@ async def setup(ctx) -> None:
             await cb.answer()
             return
         try:
-            apply_onboard(data, CONFIG_DIR)
+            name, contents = data["_cv"]
+            cv_path = cv_target(app.root, "local", name)
+            try:
+                old_files = {p for p in cv_path.parent.iterdir() if p.is_file()} if cv_path.parent.exists() else set()
+                old_contents = cv_path.read_bytes() if cv_path in old_files else None
+                write_cv_atomic(cv_path, contents)
+            except Exception:
+                _LOG.warning("Не удалось сохранить CV", exc_info=True)
+                raise
+            try:
+                apply_onboard(data, CONFIG_DIR, cv_rel_path(app.root, cv_path))
+            except Exception:
+                _LOG.warning("Не удалось применить настройки после сохранения CV", exc_info=True)
+                if cv_path in old_files:
+                    try:
+                        write_cv_atomic(cv_path, old_contents)
+                    except Exception:
+                        _LOG.warning("Не удалось восстановить прежний CV при откате", exc_info=True)
+                else:
+                    try:
+                        cv_path.unlink(missing_ok=True)
+                    except OSError:
+                        _LOG.warning("Не удалось удалить новый CV при откате", exc_info=True)
+                raise
+            for old in old_files - {cv_path}:
+                try:
+                    old.unlink()
+                except OSError:
+                    _LOG.warning("Не удалось удалить старый CV: %s", old, exc_info=True)
         except Exception:
             _LOG.exception("Не удалось применить настройки онбординга")
             await cb.answer("Не удалось сохранить настройки; проверь лог.", show_alert=True)

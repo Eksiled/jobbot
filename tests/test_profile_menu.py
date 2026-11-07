@@ -29,9 +29,15 @@ def test_binding_uses_first_candidates_and_validates_key():
     assert binding.profile == "config/profile.pm.yaml"
     assert binding.professional_role == [12]
     assert binding.hh_title == "Exact title" and binding.hh_id == ""
-    for key in ("bad:key", "a" * 33, "../escape", "profile local", "local", "LOCAL"):
+    for key in ("bad:key", "a" * 33, "../escape", "profile local", "local", "LOCAL",
+                "con", "PRN", "Aux", "nul", "COM1", "com9", "lpt1", "LPT9"):
         with pytest.raises(ValueError):
             _binding(key, {}, roles, "")
+
+
+def test_binding_reports_windows_reserved_key():
+    with pytest.raises(ValueError, match="зарезервированным именем Windows"):
+        _binding("con", {}, [], "")
 
 
 def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch):
@@ -43,13 +49,16 @@ def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch)
     monkeypatch.setattr("part_onboard.set_override", override)
     _profile_flow[123] = {"step": "review", "review_id": 5, "key": "pm",
                           "data": {"headline": "PM"}, "hh_title": "PM CV",
-                          "roles": [{"candidates": [{"id": "2", "name": "PM"}]}]}
+                          "roles": [{"candidates": [{"id": "2", "name": "PM"}]}],
+                          "cv_name": "Резюме.docx", "cv_bytes": b"cv"}
     cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5, edit_text=AsyncMock()),
                          answer=AsyncMock())
     asyncio.run(_profile_callback(ctx, cb))
     assert [b.key for b in cfg.resumes] == ["hr", "pm"]
     override.assert_called_once_with(["resumes"], [b.model_dump() for b in cfg.resumes])
     assert (tmp_path / "config/profile.pm.yaml").is_file()
+    assert (tmp_path / "data/cv/pm/Резюме.docx").read_bytes() == b"cv"
+    assert cfg.resumes[1].cv_path == "data/cv/pm/Резюме.docx"
     assert not (tmp_path / "config/profile.local.yaml").exists()
     search = build_hh_search(HhCfg(search=HhSearchCfg()), cfg.resumes,
                              {"hr": Profile(), "pm": Profile()})
@@ -67,6 +76,108 @@ def test_delete_guard_and_full_list(monkeypatch):
     assert not _delete_binding(cfg, "hr")
     assert not _delete_binding(cfg, "missing")
     assert override.call_count == 1
+
+
+def test_existing_cv_directory_blocks_key_and_apply(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    cv_dir = tmp_path / "data/cv/pm"
+    cv_dir.mkdir(parents=True)
+    (cv_dir / "old.txt").write_bytes(b"old")
+    cfg = SimpleNamespace(resumes=[_old()])
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=cfg),
+                          notifier=SimpleNamespace(owner_id=123))
+    flow = {"step": "key", "data": {}, "roles": [], "cv_name": "new.txt", "cv_bytes": b"new"}
+    monkeypatch.setitem(_profile_flow, 123, flow)
+    msg = SimpleNamespace(text="pm", answer=AsyncMock())
+    asyncio.run(_profile_text(ctx, msg))
+    assert flow["step"] == "key"
+    flow.update(step="review", key="pm", hh_title="", review_id=5)
+    cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5, answer=AsyncMock()),
+                         answer=AsyncMock())
+    asyncio.run(_profile_callback(ctx, cb))
+    assert flow["step"] == "key"
+    assert (cv_dir / "old.txt").read_bytes() == b"old"
+
+
+def test_profile_save_failure_rolls_back(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    cfg = SimpleNamespace(resumes=[_old()])
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=cfg),
+                          notifier=SimpleNamespace(owner_id=123))
+    monkeypatch.setitem(_profile_flow, 123, {"step": "review", "review_id": 5, "key": "pm",
+                        "data": {}, "roles": [], "hh_title": "", "cv_name": "cv.txt", "cv_bytes": b"cv"})
+    def fail(*args):
+        raise OSError("failed")
+    monkeypatch.setattr("part_onboard._save_resumes", fail)
+    cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5), answer=AsyncMock())
+    asyncio.run(_profile_callback(ctx, cb))
+    assert not (tmp_path / "config/profile.pm.yaml").exists()
+    assert not (tmp_path / "data/cv/pm").exists()
+    cb.answer.assert_awaited_once()
+
+
+def test_rollback_continues_after_cv_unlink_failure(tmp_path, monkeypatch, caplog):
+    from pathlib import Path
+
+    (tmp_path / "config").mkdir()
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[_old()])),
+                          notifier=SimpleNamespace(owner_id=123))
+    monkeypatch.setitem(_profile_flow, 123, {"step": "review", "review_id": 5, "key": "pm",
+                        "data": {}, "roles": [], "hh_title": "", "cv_name": "cv.txt", "cv_bytes": b"cv"})
+    def fail_save(*args):
+        raise RuntimeError("original failure")
+    original_unlink = Path.unlink
+    def fail_cv_unlink(path, *args, **kwargs):
+        if path.name == "cv.txt":
+            raise OSError("unlink failed")
+        return original_unlink(path, *args, **kwargs)
+    monkeypatch.setattr("part_onboard._save_resumes", fail_save)
+    monkeypatch.setattr(Path, "unlink", fail_cv_unlink)
+    cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5), answer=AsyncMock())
+    asyncio.run(_profile_callback(ctx, cb))
+    assert not (tmp_path / "config/profile.pm.yaml").exists()
+    assert "original failure" in caplog.text and "unlink failed" in caplog.text
+    assert cb.answer.await_args.kwargs["show_alert"]
+
+
+@pytest.mark.parametrize("failing", ["cv_target", "cv_rel_path", "_binding", "_cv_dir_taken"])
+def test_profile_apply_guards_path_errors(tmp_path, monkeypatch, caplog, failing):
+    (tmp_path / "config").mkdir()
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[_old()])),
+                          notifier=SimpleNamespace(owner_id=123))
+    monkeypatch.setitem(_profile_flow, 123, {"step": "review", "review_id": 5, "key": "pm",
+                        "data": {}, "roles": [], "hh_title": "", "cv_name": "cv.txt", "cv_bytes": b"cv"})
+    def fail(*args):
+        raise OSError("path failure")
+    monkeypatch.setattr("part_onboard." + failing, fail)
+    cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5), answer=AsyncMock())
+    asyncio.run(_profile_callback(ctx, cb))
+    assert cb.answer.await_args.args[0] == "Не удалось сохранить профиль; проверь лог и файл профиля."
+    assert cb.answer.await_args.kwargs["show_alert"] and "path failure" in caplog.text
+
+
+def test_key_step_guards_cv_directory_error(tmp_path, monkeypatch, caplog):
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[_old()])),
+                          notifier=SimpleNamespace(owner_id=123))
+    flow = {"step": "key", "data": {}, "roles": []}
+    monkeypatch.setitem(_profile_flow, 123, flow)
+    def fail(*args):
+        raise OSError("directory failure")
+    monkeypatch.setattr("part_onboard._cv_dir_taken", fail)
+    msg = SimpleNamespace(text="pm", answer=AsyncMock())
+    asyncio.run(_profile_text(ctx, msg))
+    assert flow["step"] == "key" and "ключ" in msg.answer.await_args.args[0]
+    assert "directory failure" in caplog.text
+
+
+def test_effective_cv_path_modes():
+    from core.scoring import effective_cv_path
+    binding = _old().model_copy(update={"cv_path": "data/cv/hr/cv.pdf"})
+    ctx = SimpleNamespace(app=SimpleNamespace(profiles={}, cfg=SimpleNamespace(
+        cv_path="data/cv/local/cv.pdf", resumes=[binding])))
+    assert effective_cv_path(ctx, None) == "data/cv/local/cv.pdf"
+    ctx.app.profiles = {"hr": object()}
+    assert effective_cv_path(ctx, "hr") == "data/cv/hr/cv.pdf"
 
 
 def test_single_mode_guard_prevents_confirmation(tmp_path, monkeypatch):

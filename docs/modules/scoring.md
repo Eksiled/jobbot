@@ -25,7 +25,8 @@
   `None`); переиспользуется `effective_cv_path` и `resume_binding_for_key`.
 - `effective_cv_path(ctx, key) -> str` — путь к CV профиля, который реально выберет `App.profile_for`.
   **Зеркалит `profile_for`:** при активных `profiles` неизвестный/None-ключ → первый биндинг (дефолт-
-  профиль), в single-profile/local-режиме (`profiles` пуст) → `''` (биндингов нет). Гарантирует, что
+  профиль), в single-profile/local-режиме (`profiles` пуст) → верхнеуровневый `cfg.cv_path` (пишет
+  `/onboard`; пусто → `''`, без вложения). Гарантирует, что
   приложенный CV соответствует профилю черновика (TG-аутрич).
 
 ### Profile-driven HH-поиск (шаг 8, чистое)

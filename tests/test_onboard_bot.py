@@ -28,7 +28,7 @@ def test_add_profile_ignores_invalid_base_contacts(tmp_path, monkeypatch, caplog
         monkeypatch.setattr(module, '_save_resumes', lambda *args: None)
         monkeypatch.setitem(module._profile_flow, 123, {
             'step': 'review', 'review_id': 42, 'key': 'new', 'data': {},
-            'roles': [], 'hh_title': '',
+            'roles': [], 'hh_title': '', 'cv_name': 'cv.txt', 'cv_bytes': b'cv',
         })
         await module._profile_callback(ctx, cb)
         profile = yaml.safe_load((config_dir / 'profile.new.yaml').read_text(encoding='utf-8'))
@@ -55,7 +55,7 @@ def test_add_profile_reads_base_contacts(tmp_path, monkeypatch):
         monkeypatch.setattr(module, '_save_resumes', lambda *args: None)
         monkeypatch.setitem(module._profile_flow, 123, {
             'step': 'review', 'review_id': 42, 'key': 'new', 'data': {},
-            'roles': [], 'hh_title': '',
+            'roles': [], 'hh_title': '', 'cv_name': 'cv.txt', 'cv_bytes': b'cv',
         })
         await module._profile_callback(ctx, cb)
         profile = yaml.safe_load((config_dir / 'profile.new.yaml').read_text(encoding='utf-8'))
@@ -74,10 +74,77 @@ def test_apply_and_summary(tmp_path):
     text = module.summary_text(result)
     assert all(value in text for value in ("HR", "Рекрутер", "подбор", "Подбор", "ID: 1"))
     assert module.summary_text({"profile": {"target_sphere": "", "target_roles": []}, "hh_roles": []})
+    module.apply_onboard(result, tmp_path, "data/cv/local/cv.txt")
+    assert "cv_path" not in result["config"]
 
 
 def test_handlers_guard_cancel_and_ignore_documents(tmp_path, monkeypatch):
     asyncio.run(_check_handlers(tmp_path, monkeypatch))
+
+
+@pytest.mark.parametrize("same_name", [False, True])
+def test_single_apply_failure_keeps_existing_cvs(tmp_path, monkeypatch, same_name, caplog):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        dp = SimpleNamespace(message=Registry(), callback_query=Registry())
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=123,
+                              bot=SimpleNamespace(download=AsyncMock())), textgen=None,
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "config")
+        await module.setup(ctx)
+        apply = next(h for h in dp.callback_query.handlers if h.__name__ == "on_apply")
+        cv_dir = tmp_path / "data/cv/local"
+        cv_dir.mkdir(parents=True)
+        (cv_dir / "old.txt").write_bytes(b"old")
+        if same_name:
+            (cv_dir / "new.txt").write_bytes(b"previous")
+        monkeypatch.setitem(module._pending, 123, {"profile": {}, "config": {}, "_cv": ("new.txt", b"new")})
+        def fail(*args):
+            assert (cv_dir / "old.txt").exists()
+            raise OSError("apply failed")
+        monkeypatch.setattr(module, "apply_onboard", fail)
+        cb = SimpleNamespace(data="onb:apply", answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
+        await apply(cb)
+        assert (cv_dir / "old.txt").read_bytes() == b"old"
+        assert (cv_dir / "new.txt").exists() is same_name
+        if same_name:
+            assert (cv_dir / "new.txt").read_bytes() == b"previous"
+        assert cb.answer.await_args.kwargs["show_alert"] and "apply failed" in caplog.text
+    asyncio.run(run())
+
+
+def test_single_apply_old_cv_unlink_failure_is_not_apply_failure(tmp_path, monkeypatch, caplog):
+    from pathlib import Path
+
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        dp = SimpleNamespace(message=Registry(), callback_query=Registry())
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=123, bot=SimpleNamespace()),
+                              textgen=None, app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "config")
+        await module.setup(ctx)
+        apply = next(h for h in dp.callback_query.handlers if h.__name__ == "on_apply")
+        cv_dir = tmp_path / "data/cv/local"
+        cv_dir.mkdir(parents=True)
+        (cv_dir / "old.txt").write_bytes(b"old")
+        monkeypatch.setitem(module._pending, 123, {"profile": {}, "config": {}, "_cv": ("new.txt", b"new")})
+        original_unlink = Path.unlink
+        def fail_old(path, *args, **kwargs):
+            if path.name == "old.txt":
+                raise OSError("old unlink failed")
+            return original_unlink(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "unlink", fail_old)
+        cb = SimpleNamespace(data="onb:apply", answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
+        await apply(cb)
+        assert (cv_dir / "new.txt").read_bytes() == b"new"
+        assert (cv_dir / "old.txt").exists() and 123 not in module._pending
+        assert "old unlink failed" in caplog.text
+        cb.message.edit_text.assert_awaited_once()
+    asyncio.run(run())
 
 
 async def _check_handlers(tmp_path, monkeypatch):
@@ -87,7 +154,7 @@ async def _check_handlers(tmp_path, monkeypatch):
     messages, callbacks = Registry(), Registry()
     ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=messages, callback_query=callbacks),
                           owner_id=123, bot=SimpleNamespace(download=AsyncMock())), textgen=None,
-                          app=SimpleNamespace(cfg=SimpleNamespace(resumes=[])))
+                          app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
     monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "config")
     module._awaiting.clear()
     module._pending.clear()
@@ -107,7 +174,10 @@ async def _check_handlers(tmp_path, monkeypatch):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "profile.local.yaml").write_text("old", encoding="utf-8")
-    module._pending[123] = {"profile": {"name": "new"}, "config": {}}
+    cv_dir = tmp_path / 'data' / 'cv' / 'local'
+    cv_dir.mkdir(parents=True)
+    (cv_dir / 'old.txt').write_bytes(b'old')
+    module._pending[123] = {"profile": {"name": "new"}, "config": {}, "_cv": ("Новое.txt", b'new')}
     cb = SimpleNamespace(data="onb:apply_force", answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
     await apply(cb)
     assert (config_dir / "profile.local.yaml").read_text(encoding="utf-8") == "old"
@@ -117,6 +187,9 @@ async def _check_handlers(tmp_path, monkeypatch):
     cb.data = "onb:apply_force"
     await apply(cb)
     assert yaml.safe_load((config_dir / "profile.local.yaml").read_text(encoding="utf-8")) == {"name": "new"}
+    assert (cv_dir / 'Новое.txt').read_bytes() == b'new'
+    assert not (cv_dir / 'old.txt').exists()
+    assert yaml.safe_load((config_dir / 'config.local.yaml').read_text(encoding='utf-8'))['cv_path'] == 'data/cv/local/Новое.txt'
     assert 123 not in module._pending
     # resumes-гард: нет local-файлов, но активны resumes → apply предупреждает, НЕ пишет
     (config_dir / "profile.local.yaml").unlink()

@@ -38,6 +38,37 @@
 - `_save_resumes(cfg, resumes)` — пишет ВЕСЬ список: `set_override(["resumes"], [b.model_dump() …])`.
 - `_profile_allowed(root, resumes)` — гард: `resumes` непусты И нет `config/profile.local.yaml`.
 
+## Автосохранение CV (07.11) — `core/cv_store.py` + оба флоу
+CV, загруженный в бот, сохраняется как файл для TG-аутрича под **исходным именем** (его видит рекрутёр),
+`cv_path` руками больше не прописывается.
+- `core/cv_store.py` (чистое + одна IO-функция):
+  - `safe_cv_filename(raw_name, suffix)` — имя из Telegram = **недоверенный ввод**: только последний компонент
+    (сплит по `/` и `\`), выкинуты управляющие (`Cc`) и форматирующие (`Cf`: bidi-override/zero-width —
+    против подмены видимого расширения) символы и `<>:"/\|?*`, срезаны хвостовые точки/пробелы, расширение
+    принудительно = провалидированный `suffix`, длина ≤120 с сохранением расширения, кириллица сохраняется;
+    пусто → `cv<suffix>`; зарезервированное имя → префикс `_`.
+  - `is_windows_reserved(name)` — `CON/PRN/AUX/NUL/COM1-9/LPT1-9` + `COM¹²³/LPT¹²³`, без учёта регистра,
+    в т.ч. с расширением (`con.docx`). Используется и для имени файла, и для **ключа профиля** (`_binding`).
+  - `cv_target(root, key, filename)` → `root/data/cv/<key>/<filename>`; `ValueError`, если resolved-путь не
+    строго внутри `data/cv/<key>` (ключ — `[A-Za-z0-9_-]+`).
+  - `cv_rel_path(root, path)` — POSIX-путь относительно корня (то, что пишется в конфиг).
+  - `write_cv_atomic(path, data)` — temp-файл в той же папке → `os.replace`, temp чистится в `finally`.
+- **add-profile:** ключ вводится ПОСЛЕ загрузки → байты CV (≤5 МБ) + санитизированное имя держатся в
+  `_profile_flow` (`cv_bytes`/`cv_name`) до «✅ Добавить»; ревью показывает `CV: data/cv/<key>/<имя>`.
+  Apply: `profile.<key>.yaml` → CV (атомарно) → `_save_resumes` (ПОЛНЫЙ список, биндинг с `cv_path`). Сбой на
+  любом шаге → откат созданного (CV, пустая созданная папка, yaml), каждый шаг отката отдельно с WARN, затем
+  исходное исключение → алерт. Резолв пути/проверки — внутри guarded-блока (сбой ФС → алерт, не падение хендлера).
+- **Занятая папка = занятый ключ (решение пользователя 07.11):** непустая `data/cv/<key>/` → «ключ занят,
+  введи другой», НИЧЕГО не удаляется (как с `profile.<key>.yaml`). Пустая папка — ок.
+- **`/onboard` (single-mode):** байты + имя лежат в `_pending[owner]["_cv"]` (в YAML не дампится). Apply (после
+  гарда перезаписи): запомнить старые файлы `data/cv/local/` → записать новый CV → `apply_onboard(..., cv_path=)`
+  (кладёт верхнеуровневый `cv_path` в копию config → `config.local.yaml`) → ТОЛЬКО ПОСЛЕ успеха удалить старые
+  файлы (сбой удаления — WARN, не провал). Сбой `apply_onboard` → новый CV удаляется (если не перезаписал
+  одноимённый старый), старые целы, алерт. Это единственное место, где онборд удаляет CV: повторный `/onboard`
+  — явная, дважды подтверждённая замена single-mode профиля.
+- Известные ограничения (осознанно вне задачи): symlink/junction внутри `data/cv` не проверяются (локальная
+  машина, один пользователь); `set_override`/`apply_onboard` пишут YAML неатомарно (существующее поведение).
+
 ## `core/onboard.py` — движок (чистый, кроме LLM/HH-каталога)
 - `onboard(cv_path, out_dir=PROJECT_ROOT/"config", textgen) -> dict` — читает CV → `extract_from_cv`
   (LLM) → `build_profile_yaml` + `build_config_suggestions` + `resolve_hh_roles`. Пишет
@@ -70,7 +101,8 @@
 - Защита от гонок генераций (`_generation`): отменённый/перезапущенный онбординг не применит старый результат.
 
 ## Связи
-- **Зовёт:** `core/onboard` (движок), `core/text_gen` (extract), `core/config` (`PROJECT_ROOT`, пути local),
+- **Зовёт:** `core/onboard` (движок), `core/cv_store` (санитизация/путь/атомарная запись CV),
+  `core/text_gen` (extract), `core/config` (`PROJECT_ROOT`, пути local),
   `api.hh.ru/professional_roles` (каталог ролей), `ctx.notifier` (кнопки).
 - **Кто зовёт:** `main.PARTS` (первым — ставит `/onboard`). Результат (`*.local.yaml`) читает `load_app`
   при следующем старте; роли-кандидаты → `/addrole` (`core/settings_menu`).

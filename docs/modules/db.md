@@ -44,7 +44,7 @@
 - **Discovery/кандидаты:** `candidate_exists`, `add/update_candidate`, `get_candidates[_by_tier]`,
   `count_*`, троттлинг резолвов (`discovery_screen_resolves_since`, `reserve_discovery_screen_resolve`),
   `discovery_auto_add_count_since`, `discovery_health_counts`, `discovery_untyped_screened`.
-- `add_candidate(..., channel_id=None, access_hash=None)` сохраняет peer рекомендаций и дополняет отсутствующий у существующего кандидата; `get_screen_candidates(hash_limit, resolve_limit)` выбирает отдельные лимитированные пачки с peer и без него. Поля `discovered_channels.channel_id/access_hash` nullable и добавляются миграцией.
+- `add_candidate(..., channel_id=None, access_hash=None)` сохраняет peer рекомендаций и дополняет отсутствующий у существующего кандидата; `get_screen_candidates(hash_limit, resolve_limit)` выбирает отдельные лимитированные пачки с peer и без него. Поля `discovered_channels.channel_id/access_hash/peer_rejected_at` nullable и добавляются миграцией; отвергнутый peer (`peer_rejected_at`) бэкфилл не восстанавливает; peer хранится только для broadcast-каналов (08.11).
 - **Каталог каналов:** `upsert_catalog_channel`, `get_catalog`, `catalog_stats` (выходы `core/catalog.py`).
 - **Метрики/воронка:** `funnel` (07.11 + ключи `shown{tg,hh,total}`, `applied_by{bot,manual,tg}`, `interviews`,
   `rejects`, `viewed`; старые ключи сохранены — их читают `anomalies`/снапшоты), `interviews_since(since, until)`

@@ -1,3 +1,13 @@
+## 2026-11-08 ~01:00 (access_hash в авто-дискавери; разбор TGStat/каталога; фиксация) [в dev, запушено]
+- Авто-дискавери: `discovered_channels.channel_id/access_hash/peer_rejected_at` (миграция, бэкап `db.sqlite.20261108-pre-ahash-migr`);
+  peer из `GetChannelRecommendations` (только broadcast) → скрининг через `InputPeerChannel` без ResolveUsername и без бюджета
+  резолвов (`discovery.screen_hashed_per_tick=8`); отвергнутый peer чистится и не восстанавливается; LLM-сбой стопит батч;
+  порядок username-очереди прежний. Ревью Codex (3 fixed) + `/code-review medium` (4 fixed). 1070 тестов. Повод: @hrcampus
+  ждал скрининга 2 недели (очередь 906, 20 резолвов/сут) — узкое место не источник `similar`, а резолв (P0.5 поправлен).
+- Мандаты: постоянный апрув на рутину (и в доп. сессиях), `/code-review` запускает Claude сам; дизайн/функционал — по согласованию.
+- TGStat: свободных ключей нет (5/5), ~856 запросов до ~04.12 → P2 11e (повторы `talent acquisition`; авто-задача отклонена
+  классификатором). Каталог: размечаемо 44/2779 (нет постов) → P0 1b (t.me/s превью + разметка). P0 1c — дизайн «каналы под профиль».
+
 ## 2026-11-08 00:15 (фиксация сессии-пульта 07.11 вечер–ночь)
 - Доки: PROJECT.md (хэштег-discovery в боте, способ отклика phone, `--session`/QR в tg_hashtag), modules diagnostics
   (оформление /status, OK_STATES, paid-guard), part_onboard (`_profiles_text`). Карта v17. ROADMAP P0.5: дизайн единого

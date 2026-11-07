@@ -31,7 +31,7 @@
   ключи = по границе слова. **@упоминания вырезаются перед матчем ключей** (контакт `@recruiterX` не
   должен ловиться на `recruit`).
 - `work_format` (remote приоритетен) · `has_relocation` · `extract_contact`/`extract_emails`/
-  `extract_urls` · `classify_apply` → канал отклика (telegram→hh→linkedin→email→site→none, под job-seeker:
+  `extract_urls` · `classify_apply` → канал отклика (telegram→hh→linkedin→email→site→**phone**→none; telegram — только при валидном @username в контакте, телефон = `phone` (только показ «📞», без кнопки и авто-ЛС; скрытая t.me и автор-юзер с username поднимают phone до telegram; `apply_url` для phone = вся строка контакта — ключ дедупа не меняется, 07.11), под job-seeker:
   прямой контакт > формы) · `first_telegram_contact` (контакт из скрытой гиперссылки).
 
 ### `channel_value.py` — ценность-за-хит под профиль (чистый)

@@ -25,7 +25,7 @@
   `expected_status` в `_deliver`; автопилот берёт только `None`/`pending`. `_prepare(silent=True)` после
   `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`;
   локальный хелпер `mark_needs_manual_if_pending`).
-- `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (обрезка `text` до 300) и
+- `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
 - **`tg_deferred_options(row)` / `tg_deferred_open(ctx, row)` (07.11, «Открыть» в `/deferred`):** первая кнопка
   триажа по `routing.deferred_action` — `email` → «✉️ Черновик письма» (`mail`, зовёт `mail_task`; mailto Telegram в

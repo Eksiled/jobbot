@@ -47,7 +47,7 @@
 - **Каталог каналов:** `upsert_catalog_channel`, `get_catalog`, `catalog_stats` (выходы `core/catalog.py`).
 - **Метрики/воронка:** `funnel` (07.11 + ключи `shown{tg,hh,total}`, `applied_by{bot,manual,tg}`, `interviews`,
   `rejects`, `viewed`; старые ключи сохранены — их читают `anomalies`/снапшоты), `interviews_since(since, until)`
-  (собесы/офферы по `outcome_at`), `no_reaction(cutoff)` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
+  (собесы/офферы по `outcome_at`), `no_reaction(cutoff, since="")` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`; непустой `since` — нижняя граница `created_at` ТОЛЬКО для TG-части, HH/silence не трогает), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
   `mark_outcome`/`clear_hh_outcome`/`mark_applied`, `action_log_milestones`/`last_version_milestone`.
 - **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
   (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.

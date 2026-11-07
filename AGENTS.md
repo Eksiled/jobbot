@@ -157,7 +157,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 07.11.26 — 933 теста). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 07.11.26 — 1005 тестов). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки
   `schtasks` над задачей «Jobbot», двойной клик; саму задачу Планировщика под свои пути создаёт
@@ -250,7 +250,8 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
   свода пересекающейся ветки в `dev`.
 - **Отчёт в мейн-сессию перед пушем/сводом — ОБЯЗАТЕЛЬНО (правило 07.11).** Сторонняя сессия, закончив процесс
   (все ревью + коммит в своей ветке), САМА НЕ пушит и НЕ сводит в `dev`, а репортит в мейн-сессию (пульт):
-  ветка, коммиты, затронутые файлы, тесты. Мейн-сессия координирует порядок и момент вливания веток.
+  ветка, коммиты, затронутые файлы, тесты. **Параллельно — максимум 3 сессии**, все под контролем мейна
+  (больше юзеру тяжело отслеживать). Мейн-сессия координирует порядок и момент вливания веток.
 - Тесты гонять на каждое изменение ядра.
 - **Секреты НЕ в git** (даже в приватную репу): `.env`, `data/jobbot.session` (Telegram-сессия =
   доступ к аккаунту!), `data/hh_token.json`, `data/db.sqlite`, личные `data/*.yaml`. Проверить

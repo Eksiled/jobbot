@@ -235,15 +235,19 @@ async def _fetch_hh_resumes(ctx, message, flow):
             _profile_flow.pop(owner, None)
 
 
+def _profiles_text(resumes, hh):
+    lines = [f"👥 Профили ({len(resumes)})"]
+    for binding in resumes:
+        title = binding.hh_title or "⚠️ резюме не привязано"
+        lines.append(f"\n{binding.title}\n   HH: {title} · ролей {len(effective_roles(binding, hh))}")
+    return "\n".join(lines)
+
+
 async def profile_menu(ctx, cb, action):
     cfg = ctx.app.cfg
     if action == "prof":
         _profile_flow.pop(ctx.notifier.owner_id, None)
-        lines = ["👥 Профили"]
-        for b in cfg.resumes:
-            hh = b.hh_title or "⚠️ HH-резюме не привязано"
-            lines.append(f"{b.key} · {b.title} · {hh} · ролей: {len(effective_roles(b, cfg.hh))}")
-        await cb.message.edit_text("\n".join(lines), reply_markup=_kb([
+        await cb.message.edit_text(_profiles_text(cfg.resumes, cfg.hh), reply_markup=_kb([
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))

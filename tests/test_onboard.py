@@ -15,6 +15,22 @@ from core.onboard import (
     onboard,
     resolve_hh_roles,
 )
+from part_onboard import _profiles_text
+
+
+def test_profiles_text_formats_bindings_and_fallback_roles():
+    profiles = [
+        SimpleNamespace(key='technical_key', title='Лид рекрутмента', hh_title='Recruitment Lead',
+                        professional_role=[1, 2, 2]),
+        SimpleNamespace(key='other_key', title='ПМ HR-tech', hh_title='', professional_role=[]),
+    ]
+    hh = SimpleNamespace(search=SimpleNamespace(professional_role=[3, 4, 5]))
+    text = _profiles_text(profiles, hh)
+    assert '👥 Профили (2)' in text
+    assert 'Лид рекрутмента\n   HH: Recruitment Lead · ролей 2' in text
+    assert 'ПМ HR-tech\n   HH: ⚠️ резюме не привязано · ролей 3' in text
+    assert 'technical_key' not in text and 'other_key' not in text
+    assert '⭐' not in text
 
 
 def textgen(response):

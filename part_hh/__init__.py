@@ -91,6 +91,23 @@ async def setup(ctx: AppContext) -> None:
             pass
         await cb.answer("👎 Отмечено: не интересно")
 
+    async def on_defer_cb(cb: CallbackQuery) -> None:
+        vac_id = cb.data.split(":", 1)[1]
+        async with _HH_CARD_LOCK:
+            if not ctx.db.hh_defer_if_matched(vac_id):
+                row = ctx.db.hh_get(vac_id)
+                if row and row["status"] == "deferred":
+                    await cb.answer("Уже в отложенных")
+                else:
+                    await cb.answer("Статус уже изменился; не откладываю.", show_alert=True)
+                return
+        ctx.db.log("hh", "deferred", target=vac_id, result="ok")
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            ctx.log.warning('[part_hh] не удалось убрать кнопки карточки', exc_info=True)
+        await cb.answer("📌 Отложено — смотри /deferred")
+
     dp.message.register(on_hh_test, Command("hh_test"))
     dp.message.register(on_hh_on, Command("hh_on"))
     dp.message.register(on_hh, Command("hh"))
@@ -99,6 +116,8 @@ async def setup(ctx: AppContext) -> None:
     dp.callback_query.register(on_apply_cb, F.data.startswith("hhapply:"),
                                F.from_user.id == owner)
     dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
+                               F.from_user.id == owner)
+    dp.callback_query.register(on_defer_cb, F.data.startswith("hhdefer:"),
                                F.from_user.id == owner)
 
     # Фоновые циклы: скрининг + HH-няня (оба крутятся всегда, работают по тумблеру).

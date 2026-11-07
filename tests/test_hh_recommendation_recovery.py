@@ -420,8 +420,8 @@ def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_a
     db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
     db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
     nf = SimpleNamespace(send=AsyncMock(),
-                         triage=AsyncMock(return_value='defer'),
-                         confirm=AsyncMock(side_effect=[Decision('send', ''), Decision('back', 'first'),
+                         triage=AsyncMock(side_effect=['send', 'defer']),
+                         confirm=AsyncMock(side_effect=[Decision('back', 'first'),
                                                         Decision('send', 'second')]),
                          choose=AsyncMock(side_effect=['a', CHOOSE_CANCEL if cancel_after_back else 'b']))
     cover = Mock(side_effect=['first', 'second'])
@@ -472,8 +472,8 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'hh_save_cover_draft', save)
     nf = SimpleNamespace(
         send=AsyncMock(), choose=AsyncMock(),
-        confirm=AsyncMock(side_effect=[Decision('send', ''), Decision('back', 'cover'),
-                                       Decision('send', ''), Decision('send', 'cover')]))
+        triage=AsyncMock(side_effect=['send', 'send']),
+        confirm=AsyncMock(side_effect=[Decision('back', 'cover'), Decision('send', 'cover')]))
     cover = Mock(return_value='cover')
     app = SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key)
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
@@ -498,7 +498,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
         asyncio.run(runner.run_hh_cycle(ctx))
         nf.choose.assert_not_awaited()
         assert sum(call.kwargs.get('header') == 'Откликнуться на эту вакансию?'
-                   for call in nf.confirm.await_args_list) == 2
+                   for call in nf.triage.await_args_list) == 2
         cover.assert_called_once_with('description', 'a')
         assert sum(call.args == ('✍️ Пишу сопроводительное…',)
                    for call in nf.send.await_args_list) == 1

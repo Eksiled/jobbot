@@ -43,7 +43,7 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
             assert "reason" not in sent[0][0]
             rows = sent[0][1]["reply_markup"].inline_keyboard
             assert len(rows) == 1
-            assert rows[0][0].callback_data == "tgskip:1"
+            assert [button.callback_data for button in rows[0]] == ["tgdefer:1", "tgskip:1"]
         scorer.assert_called_once_with(msg.message, profile)
     finally:
         db.close()

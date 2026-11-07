@@ -92,6 +92,13 @@ async def _prepare(ctx, vacancy, *, silent=False):
         if not silent:
             await ctx.notifier.send(message)
 
+    def mark_needs_manual_if_pending():
+        current = ctx.db.get_tg_vacancy(vacancy["id"])
+        if current is not None and current["outreach_status"] in (None, "pending"):
+            ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+        else:
+            ctx.log.info("[tg_outreach] статус вакансии %s изменился; needs_manual не записан", vacancy["id"])
+
     if vacancy is None or vacancy["apply_method"] != "telegram" or vacancy["origin_kind"] == "forward":
         await notice("Вакансия недоступна для TG-аутрича.")
         return
@@ -115,13 +122,13 @@ async def _prepare(ctx, vacancy, *, silent=False):
             await notice("Telegram FloodWait, аутрич на паузе.")
         else:
             if silent:
-                ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+                mark_needs_manual_if_pending()
             await notice(f"Не удалось найти {username}, откройте вручную." + _manual_link(vacancy))
         return
     if entity_route(isinstance(ent, User), bool(getattr(ent, "bot", False)),
                     bool(getattr(ent, "megagroup", False) or getattr(ent, "broadcast", False))) != "send":
         if silent:
-            ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            mark_needs_manual_if_pending()
         await notice(f"Это бот, канал или группа; откройте вручную: https://t.me/{username[1:]}")
         return
     return ent, username
@@ -386,8 +393,61 @@ async def setup(ctx):
         finally:
             _active.discard(key)
 
+    async def on_defer_cb(cb):
+        try:
+            _, raw_id = cb.data.split(":", 1)
+            vac_id = int(raw_id)
+            if vac_id <= 0:
+                raise ValueError("invalid id")
+        except (ValueError, AttributeError):
+            await cb.answer("Некорректная вакансия")
+            return
+        key = ("tgdefer", vac_id)
+        if ("tgout", vac_id) in _active or key in _active:
+            await cb.answer("Уже обрабатывается")
+            return
+        _active.add(key)
+        try:
+            try:
+                async with _send_lock:
+                    vacancy = ctx.db.get_tg_vacancy(vac_id)
+                    if vacancy is None:
+                        result = "missing"
+                    elif vacancy["outreach_status"] == "deferred":
+                        result = "already"
+                    elif vacancy["outreach_status"] in (None, "pending", "no_contact"):
+                        ctx.db.update_tg_vacancy(vac_id, outreach_status="deferred")
+                        result = "ok"
+                    else:
+                        result = "changed"
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось отложить вакансию", exc_info=True)
+                await cb.answer("Не удалось отложить, попробуйте ещё раз")
+                return
+            if result == "missing":
+                await cb.answer("Вакансия не найдена")
+                return
+            if result == "already":
+                await cb.answer("Уже в отложенных")
+                return
+            if result == "changed":
+                await cb.answer("Статус уже изменился; не откладываю.", show_alert=True)
+                return
+            try:
+                ctx.db.log("tg", "deferred", target=str(vac_id), result="ok")
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось записать метрику отложения", exc_info=True)
+            try:
+                await cb.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось убрать кнопку", exc_info=True)
+            await cb.answer("📌 Отложено — смотри /deferred")
+        finally:
+            _active.discard(key)
+
     # owner-гейт глобальный (_OwnerOnlyMiddleware в notify.py) — как и у tgout/tgmail ниже
     ctx.notifier.dp.callback_query.register(on_skip_cb, F.data.startswith("tgskip:"))
+    ctx.notifier.dp.callback_query.register(on_defer_cb, F.data.startswith("tgdefer:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgout:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgmail:"))
 

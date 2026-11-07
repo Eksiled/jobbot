@@ -27,18 +27,19 @@
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested` (дедуп),
   `get/update_tg_vacancy`, `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`
   (фильтр `outreach_status IS NULL OR ='pending'` — первичная защита отложенных от автопилота),
-  `tg_deferred` (список `outreach_status='deferred'` для единого `/deferred`), `tg_status_counts`.
+  `tg_deferred` (список `outreach_status='deferred'` для единого `/deferred`; `tg_no_contact_list` отложенные исключает), `tg_status_counts`.
   Статусы аутрича: `pending`/`sent`/`skipped`/`needs_manual`/`no_contact` + **триаж отмены: `deferred`/`declined`**.
 - **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
   (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
-  машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
+  машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_defer_if_matched`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
   `hh_save_cover_draft`), отложенные (`hh_deferred` — список `status='deferred'`), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
 - **Статус `deferred` (триаж отмены HH):** `hh_save_cover_draft` принимает `deferred`→`drafted` (повтор
   отклика); `hh_decline_if_pre_send` допускает `deferred`→`declined`. ⚠️ **`hh_update_pre_send` НЕ расширен
   на `deferred`** — иначе скрининг вернул бы отложенную вакансию в обычный поток (инвариант отложки).
-  Воронка `funnel` считает отдельный бакет `deferred`.
+  Воронка `funnel` считает отдельный бакет `deferred`. **`hh_defer_if_matched` (07.11)** — отложка с первой
+  карточки, СТРОГО `matched`→`deferred` (зеркало `hh_begin_apply`): `drafted` = диалог отклика в полёте.
 - **LinkedIn:** `li_seen`/`add_li`/`li_sent_since` (часть-заглушка).
 - **Discovery/кандидаты:** `candidate_exists`, `add/update_candidate`, `get_candidates[_by_tier]`,
   `count_*`, троттлинг резолвов (`discovery_screen_resolves_since`, `reserve_discovery_screen_resolve`),

@@ -643,7 +643,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                         rows.append([button])
                 except (ValueError, TypeError):
                     ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
-                rows.append([InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
+                rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
+                             InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
                 markup = InlineKeyboardMarkup(inline_keyboard=rows)
                 try:
                     await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)

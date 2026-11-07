@@ -16,7 +16,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 
-from telethon.tl.types import Channel, MessageEntityTextUrl
+from telethon.tl.types import Channel, InputPeerChannel, MessageEntityTextUrl
 
 from core.background import background_sleep, mark_progress
 from core.context import AppContext
@@ -79,13 +79,28 @@ def harvest(ctx: AppContext, msg, monitored: set[str], seen_in: str) -> None:
         ctx.db.add_candidate(u, source="snowball", seen_in=seen_in)
 
 
-async def screen_channel(ctx: AppContext, username: str) -> dict:
+def _defer_cached_peer(ctx, username: str, error: Exception) -> dict:
+    if isinstance(error, (ValueError, TypeError)) or type(error).__name__ in {
+        "ChannelInvalidError", "ChannelPrivateError", "PeerIdInvalidError",
+    }:
+        ctx.db.update_candidate(username, channel_id=None, access_hash=None,
+                                peer_rejected_at=utcnow_iso())
+        ctx.log.warning("[discovery] %s cached peer rejected: %s", username, type(error).__name__)
+    else:
+        ctx.db.update_candidate(username, screened_at=utcnow_iso())
+        ctx.log.warning("[discovery] %s cached peer deferred after %s", username, type(error).__name__)
+    return {"username": username, "status": "candidate", "deferred": True}
+
+
+async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     """Просветить канал: резолв -> посты -> фильтр -> relevance_rate. Пишет в БД."""
     f = ctx.app.cfg.tg_monitor.filter
     dcfg = ctx.app.cfg.discovery
     client = ctx.tg_client
+    cached = peer_row is not None
     try:
-        ent = await client.get_entity(username)
+        ent = (InputPeerChannel(peer_row["channel_id"], peer_row["access_hash"])
+               if cached else await client.get_entity(username))
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -94,6 +109,8 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             set_flood_backoff(ctx, secs)
             ctx.log.warning("[discovery] скрининг на паузе: FloodWait %ss (резолв юзернеймов)", secs)
             return {"username": username, "status": "candidate", "flood": True}
+        if cached:
+            return _defer_cached_peer(ctx, username, e)
         if type(e).__name__ not in _PERMANENT_CHANNEL_ERRORS:
             ctx.log.warning("[discovery] %s resolve deferred after %s", username,
                             type(e).__name__)
@@ -104,12 +121,12 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}
 
     # только публичные каналы-вещатели
-    if not isinstance(ent, Channel) or not getattr(ent, "broadcast", False):
+    if not cached and (not isinstance(ent, Channel) or not getattr(ent, "broadcast", False)):
         ctx.db.update_candidate(username, status="invalid")
         return {"username": username, "status": "invalid", "reason": "не канал"}
 
-    title = getattr(ent, "title", "") or ""
-    subs = getattr(ent, "participants_count", None)
+    title = (peer_row["title"] or "") if cached else (getattr(ent, "title", "") or "")
+    subs = peer_row["subscribers"] if cached else getattr(ent, "participants_count", None)
     if subs is None:   # get_entity часто не отдаёт счётчик — тянем полную инфу
         try:
             from telethon.tl.functions.channels import GetFullChannelRequest
@@ -122,6 +139,8 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
                 ctx.log.warning("[discovery] %s subscriber lookup paused: FloodWait %ss",
                                 username, secs)
                 return {"username": username, "status": "candidate", "flood": True}
+            if cached:
+                return _defer_cached_peer(ctx, username, e)
             subs = None
 
     try:
@@ -132,6 +151,8 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
             set_flood_backoff(ctx, secs)
             ctx.log.warning("[discovery] %s post scan paused: FloodWait %ss", username, secs)
             return {"username": username, "status": "candidate", "flood": True}
+        if cached:
+            return _defer_cached_peer(ctx, username, e)
         if type(e).__name__ not in _PERMANENT_CHANNEL_ERRORS:
             ctx.log.warning("[discovery] %s post scan deferred after %s", username,
                             type(e).__name__)
@@ -176,10 +197,13 @@ async def screen_channel(ctx: AppContext, username: str) -> dict:
         relevant_posts=relevant, screened_posts=screened, relevance_rate=rate,
         subscribers=subs, domain_posts=domain_posts, cfg=dcfg)
     tier = channel_value.classify_tier(vscore, subs, dcfg)
+    credentials = {}
+    if not cached and getattr(ent, "id", None) is not None and getattr(ent, "access_hash", None) is not None:
+        credentials = {"channel_id": ent.id, "access_hash": ent.access_hash, "peer_rejected_at": None}
     ctx.db.update_candidate(username, title=title, subscribers=subs,
                             screened_posts=screened, relevant_posts=relevant,
                             relevance_rate=round(rate, 3), value_score=vscore,
-                            tier=tier, status="screened", screened_at=utcnow_iso())
+                            tier=tier, status="screened", screened_at=utcnow_iso(), **credentials)
     return {"username": username, "status": "screened", "title": title,
             "subscribers": subs, "screened": screened, "relevant": relevant,
             "rate": rate, "value_score": vscore, "tier": tier,
@@ -196,12 +220,14 @@ def _ingest_recommendations(ctx: AppContext, res, monitored: set[str], seen_in: 
         if not uname:
             continue
         u = uname.lower()
-        if u in monitored or ctx.db.candidate_exists(u):
+        if u in monitored and not ctx.db.candidate_exists(u):
             continue
+        broadcast = getattr(chat, "broadcast", False) and not getattr(chat, "megagroup", False)
         if ctx.db.add_candidate(u, source="similar",
                                 title=getattr(chat, "title", None),
                                 subscribers=getattr(chat, "participants_count", None),
-                                seen_in=seen_in):
+                                seen_in=seen_in, channel_id=getattr(chat, "id", None) if broadcast else None,
+                                access_hash=getattr(chat, "access_hash", None) if broadcast else None):
             added += 1
             monitored.add(u)
     return added
@@ -297,22 +323,29 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
     if in_flood_backoff(ctx):
         return []
-    rows = ctx.db.get_candidates(
-        status="candidate", limit=dcfg.max_candidates if limit is None else max(0, limit))
+    resolve_limit = dcfg.max_candidates if limit is None else max(0, limit)
+    hash_limit = max(0, dcfg.screen_hashed_per_tick)
+    rows = ctx.db.get_screen_candidates(hash_limit, resolve_limit)
     day_start = local_day_start_utc(ctx.app.cfg)
     results = []
     for row in rows:
         if not ctx.monitoring_active:
             break
-        reserved, used = ctx.db.reserve_discovery_screen_resolve(
-            day_start, dcfg.screen_resolve_daily_cap, row["username"])
-        if not reserved:
-            ctx.log.info("[discovery] дневной бюджет скрининга исчерпан: %d/%d резолвов",
-                         used, dcfg.screen_resolve_daily_cap)
-            break
-        res = await screen_channel(ctx, row["username"])
+        hashed = row["channel_id"] is not None and row["access_hash"] is not None
+        if hashed:
+            res = await screen_channel(ctx, row["username"], row)
+        else:
+            reserved, used = ctx.db.reserve_discovery_screen_resolve(
+                day_start, dcfg.screen_resolve_daily_cap, row["username"])
+            if not reserved:
+                ctx.log.info("[discovery] дневной бюджет скрининга исчерпан: %d/%d резолвов",
+                             used, dcfg.screen_resolve_daily_cap)
+                break
+            res = await screen_channel(ctx, row["username"])
         if res.get("flood") or res.get("retry"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
             break
+        if res.get("deferred"):
+            continue
         results.append(res)
         await asyncio.sleep(random.uniform(lo, hi))   # не долбим Telethon
     return results

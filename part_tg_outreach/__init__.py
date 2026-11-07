@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from aiogram import F
 from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
 from core.db import utcnow_iso
@@ -23,7 +24,7 @@ from core.text_gen import cover_style_warning
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
-from part_tg_outreach.routing import contact_key, entity_route, target_username
+from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
 
 _resolve_lock = asyncio.Lock()
 _send_lock = send_lock
@@ -43,6 +44,38 @@ def tg_deferred_card(row):
             limit = 300 if key == 'text' else 500
             parts.append(value[:limit] + ('…' if len(value) > limit else ''))
     return "\n".join(parts)
+
+
+def _tg_deferred_action(row):
+    keys = row.keys()
+    return deferred_action(*(row[key] if key in keys else None
+                             for key in ('apply_method', 'apply_url', 'origin_kind')))
+
+
+def tg_deferred_options(row):
+    action, details = _tg_deferred_action(row)
+    label = details[0] if action == 'open' else (
+        '✉️ Черновик письма' if action == 'mail' else TG_TRIAGE_OPTIONS[0][1])
+    return [(action, label), *TG_TRIAGE_OPTIONS[1:]]
+
+
+async def tg_deferred_open(ctx, row):
+    action, details = _tg_deferred_action(row)
+    if action != 'open':
+        await ctx.notifier.send('Ссылка для отклика недоступна.')
+        return
+    label, url = details
+    try:
+        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, url=url)]])
+    except (ValueError, TypeError):
+        ctx.log.warning('[tg_outreach] не удалось создать кнопку ссылки', exc_info=True)
+        await ctx.notifier.send(url)
+        return
+    try:
+        await ctx.notifier.send('Откройте ссылку для отклика:', reply_markup=markup)
+    except Exception:
+        ctx.log.warning('[tg_outreach] не удалось отправить кнопку ссылки', exc_info=True)
+        await ctx.notifier.send(f'Ссылка для отклика: {url}')
 
 
 def _day_key(ctx):

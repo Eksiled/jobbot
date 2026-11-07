@@ -9,8 +9,14 @@ from telethon.tl.types import Channel, User
 
 from core.config import App, Profile
 from core.notify import CHOOSE_CANCEL, Decision
-from part_tg_outreach import outreach_task
-from part_tg_outreach.routing import button_route, contact_key, entity_route, target_username
+from part_tg_outreach import outreach_task, tg_deferred_open, tg_deferred_options
+from part_tg_outreach.routing import (
+    button_route,
+    contact_key,
+    deferred_action,
+    entity_route,
+    target_username,
+)
 
 
 def test_target_selection():
@@ -37,6 +43,47 @@ def test_button_routes(method, url, kind):
     if method == 'telegram':
         assert route[2] == 'tgout:7'
         assert button_route(method, url, 7, 'forward') is None
+
+
+@pytest.mark.parametrize('method,url,origin,expected', [
+    ('telegram', None, None, ('write', None)),
+    ('telegram', None, 'forward', ('write', None)),
+    ('email', None, None, ('mail', None)),
+    ('hh', 'https://hh.ru/a', None, ('open', ('🟥 Открыть на HH', 'https://hh.ru/a'))),
+    ('linkedin', 'https://linkedin.com/a', None, ('open', ('💼 Открыть LinkedIn', 'https://linkedin.com/a'))),
+    ('site', 'https://example.com', None, ('open', ('🌐 Открыть', 'https://example.com'))),
+    ('site', 'ftp://x', None, ('write', None)),
+    ('site', 'javascript:alert(1)', None, ('write', None)),
+    ('site', 'https://[invalid', None, ('write', None)),
+    ('hh', 'http://[invalid', None, ('write', None)),
+    ('site', None, None, ('write', None)),
+    ('none', None, None, ('write', None)),
+])
+def test_deferred_action(method, url, origin, expected):
+    assert deferred_action(method, url, origin) == expected
+
+
+@pytest.mark.parametrize('row,first', [
+    ({'apply_method': 'email'}, ('mail', '✉️ Черновик письма')),
+    ({'apply_method': 'site', 'apply_url': 'https://example.com'}, ('open', '🌐 Открыть')),
+    ({'apply_method': 'site', 'apply_url': 'https://[invalid'}, ('write', '✍️ Написать')),
+    ({'apply_method': 'telegram'}, ('write', '✍️ Написать')),
+    ({}, ('write', '✍️ Написать')),
+])
+def test_tg_deferred_options(row, first):
+    assert tg_deferred_options(row) == [first, ('defer', '📌 Отложить'), ('decline', '🚫 Не интересно')]
+
+
+def test_tg_deferred_open_falls_back_when_send_rejects_url():
+    url = 'https://example.com/jobs/1'
+    send = AsyncMock(side_effect=[ValueError('rejected'), None])
+    ctx = SimpleNamespace(notifier=SimpleNamespace(send=send), log=Mock())
+    asyncio.run(tg_deferred_open(ctx, {'apply_method': 'site', 'apply_url': url}))
+    assert send.await_count == 2
+    assert 'reply_markup' in send.await_args_list[0].kwargs
+    assert send.await_args_list[1].args == (f'Ссылка для отклика: {url}',)
+    assert send.await_args_list[1].kwargs == {}
+    ctx.log.warning.assert_called_once()
 
 
 class DB:

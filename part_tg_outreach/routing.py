@@ -34,3 +34,15 @@ def button_route(method, url, vac_id, origin_kind=None):
         if parsed.scheme in ("http", "https") and parsed.netloc:
             return (labels[method], "url", url)
     return None
+
+
+def deferred_action(method, url, origin_kind=None):
+    if method == "email":
+        return ("mail", None)
+    try:
+        route = button_route(method, url, None, origin_kind)
+    except (ValueError, TypeError):
+        return ("write", None)
+    if route and route[1] == "url":
+        return ("open", (route[0], route[2]))
+    return ("write", None)

@@ -287,7 +287,13 @@ async def show_deferred(ctx: AppContext) -> None:
                 else:
                     await nf.send("Статус вакансии уже изменился.")
         if tg_rows:
-            from part_tg_outreach import TG_TRIAGE_OPTIONS, outreach_task, tg_deferred_card
+            from part_tg_outreach import (
+                mail_task,
+                outreach_task,
+                tg_deferred_card,
+                tg_deferred_open,
+                tg_deferred_options,
+            )
 
             for row in tg_rows:
                 if ctx.hh_stop_requested:
@@ -295,7 +301,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur), TG_TRIAGE_OPTIONS,
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -304,6 +310,14 @@ async def show_deferred(ctx: AppContext) -> None:
                     continue
                 if choice == 'write':
                     await outreach_task(ctx, row['id'])
+                elif choice == 'open':
+                    await tg_deferred_open(ctx, cur)
+                elif choice == 'mail':
+                    try:
+                        await mail_task(ctx, row['id'])
+                    except Exception:
+                        ctx.log.warning('[part_hh] Не удалось подготовить черновик письма', exc_info=True)
+                        await nf.send('Не удалось подготовить черновик письма, проверьте вакансию вручную.')
                 elif choice == 'defer':
                     await nf.send("📌 Оставил в отложенных.")
                 elif choice == 'decline':

@@ -22,10 +22,9 @@ import argparse
 import asyncio
 import json
 import random
-import re
 import sqlite3
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,6 +38,12 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 from core.config import PROJECT_ROOT, TG_SESSION_PATH, Settings, load_app  # noqa: E402
+from part_tg_monitor.hashtag_discovery import (  # noqa: E402
+    broadcast_keys,
+    clean_tag,
+    post_rows,
+    real_rows,
+)
 
 POOL_DIR = PROJECT_ROOT / "data" / "tg_hashtag_pool"
 DB_PATH = PROJECT_ROOT / "data" / "db.sqlite"
@@ -48,26 +53,6 @@ BROADCAST_MIN_CHANNELS = 3
 
 
 # ---------- чистая логика (без сети) ----------
-
-def norm_text(text: str) -> str:
-    """Ключ бродкаста: первые 120 символов нормализованного текста."""
-    return re.sub(r"\W+", " ", (text or "").lower())[:120]
-
-
-def broadcast_keys(rows: list[dict]) -> set[str]:
-    """Тексты, размноженные по >= BROADCAST_MIN_CHANNELS каналам = спам-сеть."""
-    chans: dict[str, set] = defaultdict(set)
-    for r in rows:
-        chans[norm_text(r.get("text", ""))].add(r.get("username") or r.get("channel_id"))
-    return {k for k, v in chans.items() if len(v) >= BROADCAST_MIN_CHANNELS}
-
-
-def real_rows(rows: list[dict]) -> list[dict]:
-    """Рабочий спам-фильтр 07.11: views > MIN_VIEWS И текст не бродкаст.
-    (Правило `len(text)>120 | views>20` провалилось на #вакансия — пропускало длинную рекламу.)"""
-    bc = broadcast_keys(rows)
-    return [r for r in rows if (r.get("views") or 0) > MIN_VIEWS and norm_text(r.get("text", "")) not in bc]
-
 
 def channel_key(r: dict) -> str:
     return r.get("username") or f"id:{r.get('channel_id')}"
@@ -114,17 +99,6 @@ async def _client():
     return client
 
 
-_TAG_RE = re.compile(r"^\w{1,64}$")
-
-
-def clean_tag(raw: str) -> str:
-    """Хэштег без '#': только буквы/цифры/_ (идёт в имя файла — без разделителей пути)."""
-    tag = raw.lstrip("#")
-    if not _TAG_RE.fullmatch(tag):
-        raise SystemExit(f"недопустимый хэштег: {raw!r}")
-    return tag
-
-
 async def _remains(client, label: str, query: str | None = None) -> None:
     from telethon.tl.functions.channels import CheckSearchPostsFloodRequest
 
@@ -147,6 +121,8 @@ async def cmd_search(args) -> None:
     from telethon.tl.types import InputPeerChannel, InputPeerEmpty
 
     tag = clean_tag(args.tag)
+    if tag is None:
+        raise SystemExit(f"недопустимый хэштег: {args.tag!r}")
     POOL_DIR.mkdir(parents=True, exist_ok=True)
     fn = POOL_DIR / f"{tag}_pages_{datetime.now(UTC):%Y%m%d_%H%M%S}.jsonl"
     if fn.resolve().parent != POOL_DIR.resolve():
@@ -166,19 +142,9 @@ async def cmd_search(args) -> None:
                 flooded = True
                 break
             chats = {c.id: c for c in res.chats}
-            rows = []
-            for m in res.messages:
-                pid = getattr(m.peer_id, "channel_id", None)
-                ch = chats.get(pid)
-                rows.append({
-                    "page": page, "channel_id": pid,
-                    "username": (getattr(ch, "username", None) or "").lower(),
-                    "title": getattr(ch, "title", None),
-                    "msg_id": m.id,
-                    "date": m.date.isoformat() if getattr(m, "date", None) else None,
-                    "views": getattr(m, "views", None),
-                    "text": getattr(m, "message", "") or "",
-                })
+            rows = post_rows(res.messages, res.chats)
+            for row in rows:
+                row['page'] = page
             with fn.open("a", encoding="utf-8") as f:
                 for r in rows:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -239,7 +205,7 @@ def analyze(files: list[Path]) -> None:
     cat, mon = cat or set(), mon or set()
     if not compare:
         print("WARN: сравнение с каталогом/мониторингом НЕДОСТУПНО — метки NEW/CAT/MON не выводятся")
-    good = real_rows(rows)
+    good = real_rows(rows, min_job_signal=0)
     per = Counter(channel_key(r) for r in good)
     new = set(per) - cat - mon
     print(f"\nposts {len(rows)} | channels {len({channel_key(r) for r in rows})} | "

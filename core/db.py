@@ -1231,13 +1231,57 @@ class DB:
         self.conn.commit()
 
     @_db_locked
-    def onboard_next_queued(self, skip_push=False):
+    def onboard_next_queued(self, skip_push=False, cached_only=False):
         return self.conn.execute(
             "SELECT * FROM channel_onboard WHERE status IN ('queued', 'joining') "
             "AND (?=0 OR mode='pull') "
+            "AND (?=0 OR (mode='pull' AND peer_id IS NOT NULL AND access_hash IS NOT NULL)) "
             "ORDER BY CASE WHEN status='joining' THEN 0 ELSE 1 END, "
-            "attempts ASC, quality_score DESC, queued_at, username LIMIT 1", (int(skip_push),)
+            "attempts ASC, quality_score DESC, queued_at, username LIMIT 1",
+            (int(skip_push), int(cached_only))
         ).fetchone()
+
+    @_db_locked
+    def hashtag_action_count_since(self, action, since):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM action_log WHERE module='tg_hashtag' AND action=? AND ts>=?",
+            (action, since)).fetchone()[0]
+
+    @_db_locked
+    def catalog_names(self):
+        return [row[0] for row in self.conn.execute('SELECT username FROM channel_catalog')]
+
+    @_db_locked
+    def insert_hashtag_catalog_channel(self, username, **fields):
+        name = username.strip().lstrip('@').lower()
+        columns = [column for column in fields if column in _CATALOG_UPDATABLE]
+        now = utcnow_iso()
+        names = ['username', 'first_seen', 'updated_at', *columns]
+        values = [name, now, now, *(fields[column] for column in columns)]
+        cursor = self.conn.execute(
+            f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
+            f"VALUES ({', '.join('?' for _ in names)})", values)
+        self.conn.commit()
+        return bool(cursor.rowcount)
+
+    @_db_locked
+    def onboard_enqueue_with_peer(self, rows):
+        count = 0
+        for name, score, peer_id, access_hash in rows:
+            cursor = self.conn.execute(
+                "INSERT OR IGNORE INTO channel_onboard "
+                "(username, mode, status, quality_score, queued_at, peer_id, access_hash) "
+                "VALUES (?, 'pull', 'queued', ?, ?, ?, ?)",
+                (name.strip().lstrip('@').lower(), score, utcnow_iso(), peer_id, access_hash))
+            count += cursor.rowcount
+        self.conn.commit()
+        return count
+
+    @_db_locked
+    def last_relevant_vacancies(self):
+        return {row[0]: row[1] for row in self.conn.execute(
+            "SELECT source_channel, MAX(created_at) FROM tg_vacancies "
+            "WHERE relevance='relevant' GROUP BY source_channel")}
 
     @_db_locked
     def onboard_attempts_since(self, since):

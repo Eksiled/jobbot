@@ -12,6 +12,22 @@
   обрывают `/deferred`; `tg_deferred_open` не бросает при сбое отправки; `deferred_mail` делит гард `_active` с колбэком
   карточки (нет двойного черновика); мёртвый except вокруг сборки кнопки убран. Повторное ревью Codex добавило: колбэк
   занимает `_active` до `cb.answer()` (окно гонки). 964 теста, ruff чист.
+## 2026-11-07 (🏷 хэштег-discovery каналов, P0.1) [ветка claude/elastic-lalande-cfdd96]
+- Новые `part_tg_monitor/hashtag_discovery.py` (чистое) + `hashtag_discovery_io.py` (Telethon): фон `tg_hashtag` раз в 2 ч
+  ±20 мин, 1 тег по кругу × 5 стр по 50 постов (паузы 20–40 с), кап 60 вызовов/сутки; `SearchPostsRequest(hashtag=…)` —
+  бесплатный путь, `query=`/`allow_paid_stars` не используются. Гейт поста: views>20 И не бродкаст (≥3 канала) И
+  `job_signal≥1` (офлайн-проверка на сырье разведки: `looks_like_job_post` ≥2 резал реальные UA/UZ вакансии). Новые каналы →
+  `channel_catalog` (`source='tg_hashtag'`) + pull-очередь с `peer_id`/`access_hash` (≤25/сутки; сверх — не пишем).
+- Защита: `remains` до/после тика (`CheckSearchPostsFlood`, бесплатно); падение → meta `hashtag_paid_guard` + алерт, цикл стоп;
+  неизвестный/флуд → baseline в meta, сверка в следующем тике. Запросы под `tg_onboard_lock`, FloodWait → общий бэкофф.
+- Очередь: pull с кэшированным peer активируется без `get_entity` и в обход дневного капа (`activation_cached`); темп чтения
+  pull ≤3 запроса/мин (проход растягивается вместо капа 150); чистка pull-каналов без relevant-вакансий 14 дн (после
+  завершённого прохода) → `left` + `removed_channels.txt`.
+- Конфиг `cfg.hashtag` (**enabled=false** до живого прогона), `onboard.pull_max_requests_per_min`, `onboard.pull_prune_days`.
+  `scripts/tg_hashtag.py` берёт фильтр из модуля. Код — Codex; двойное ревью (Codex read-only ×2: 8 находок — квота-baseline (пишется ДО поиска),
+  флуд на проверке квоты, лок, чистка до прохода/вне лока/по непрочитанным каналам — fixed; Claude: потеря каналов сверх
+  капа — fixed). 946 тестов, ruff чист.
+  Живой прогон (1 тик) — не делался, по апруву.
 
 ## 2026-11-07 (сессия-пульт, вечер/ночь: свод 3 параллельных задач + переприоритизация бэклога)
 - Параллельно в своих ветках (код — Codex, двойное ревью, свод — пульт): 🎛 перестройка меню (`f667967`),

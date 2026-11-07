@@ -220,6 +220,24 @@ class OnboardCfg(BaseModel):
     spam_cutoff: float = 0.5
     cleanup_delay_seconds: IntPair = Field(default_factory=lambda: [5, 15])
     pull_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
+    pull_max_requests_per_min: float = Field(default=3.0, gt=0)
+    pull_prune_days: float = Field(default=14, gt=0)
+
+
+class HashtagDiscoveryCfg(BaseModel):
+    enabled: bool = False
+    tags: list[str] = Field(default_factory=lambda: [
+        'вакансия', 'вакансии', 'vacancy', 'job', 'hiring', 'remote',
+        'удаленка', 'работа', 'рекрутер', 'hr', 'cryptojobs', 'web3jobs'])
+    pages_per_run: int = Field(default=5, ge=1, le=20)
+    interval_hours: float = Field(default=2, gt=0)
+    interval_jitter_minutes: int = Field(default=20, ge=0)
+    page_delay_seconds: IntPair = Field(default_factory=lambda: [20, 40])
+    daily_call_cap: int = Field(default=60, ge=1, le=200)
+    min_views: int = 20
+    broadcast_min_channels: int = Field(default=3, ge=1)
+    min_job_signal: int = Field(default=1, ge=0)
+    auto_enqueue_daily_cap: int = Field(default=25, ge=0, le=100)
 
 
 class ResumeBinding(BaseModel):
@@ -273,6 +291,7 @@ class Config(BaseModel):
     linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
     onboard: OnboardCfg = Field(default_factory=OnboardCfg)
+    hashtag: HashtagDiscoveryCfg = Field(default_factory=HashtagDiscoveryCfg)
     resumes: list[ResumeBinding] = Field(default_factory=list)
 
 

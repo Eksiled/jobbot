@@ -81,6 +81,40 @@ def may_process(attempts_today, daily_cap, in_flood):
     return not in_flood and attempts_today < daily_cap
 
 
+def cached_pull(row):
+    return (row['mode'] == 'pull' and row['peer_id'] is not None
+            and row['access_hash'] is not None)
+
+
+def may_activate(row, attempts_today, daily_cap, in_flood):
+    return bool(row) and not in_flood and (cached_pull(row) or attempts_today < daily_cap)
+
+
+def pull_pause(delay_range, requests_per_min, rng):
+    return max(rng.uniform(*delay_range), 60 / requests_per_min)
+
+
+def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None):
+    from datetime import datetime
+
+    def old(value):
+        try:
+            return bool(value) and datetime.fromisoformat(value) < cutoff
+        except (TypeError, ValueError):
+            return False
+
+    result = []
+    for row in rows:
+        if read_ok is not None and row['username'] not in read_ok:
+            continue
+        if row['mode'] != 'pull' or row['status'] != 'active' or not old(row['done_at']):
+            continue
+        latest = last_relevant.get(normalize(row['username']))
+        if latest is None or old(latest):
+            result.append(row)
+    return result
+
+
 def next_tick_seconds(tick_minutes, jitter_minutes, rng):
     return max(0, (tick_minutes + rng.uniform(-jitter_minutes, jitter_minutes)) * 60)
 

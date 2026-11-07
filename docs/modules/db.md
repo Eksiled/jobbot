@@ -56,7 +56,11 @@
   не сбрасывает статус), `onboard_next_queued` (сначала `joining`, затем `queued` по `attempts` ASC,
   `quality_score` DESC), `onboard_mark` (белый список колонок), `onboard_list`, `onboard_counts`,
   `onboard_done_since`, `onboard_attempts_since` (дневной кап по попыткам из `action_log`),
-  `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
+`onboard_next_queued(skip_push, cached_only)` (`cached_only` — только pull с `peer_id`+`access_hash`, когда дневной кап
+  исчерпан), `onboard_enqueue_with_peer(rows)` (pull + peer/hash, INSERT OR IGNORE, возвращает число вставленных), `last_relevant_vacancies()`
+  (`source_channel` → MAX `created_at` relevant-вакансий; для чистки pull) · хэштег-discovery: `hashtag_action_count_since(action, since)`
+  (`action_log tg_hashtag`: `search_call`/`enqueue`), `catalog_names()`, `insert_hashtag_catalog_channel(username, **fields)` (INSERT OR
+  IGNORE — существующую строку каталога не перезаписывает),   `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
   `onboard_observation_sequence`), `onboard_pull_active`, `onboard_catalog_candidates(spam_cutoff)`
   (каталог `tier IN (shortlist, keep)` и `spam_share` NULL или `< cutoff`).
 
@@ -77,6 +81,8 @@
 attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (курсор pull) · quality_score ·
 settings_ok (0 нет / 1 mute+archive применены / 2 канала нет в диалогах) · last_attempt_at · missing_in_dialogs/missing_observed_at (страйк ручной отписки) · queued_at/done_at/left_at.
 meta `onboard_push_paused` — пауза push при лимите подписок.
+meta хэштег-discovery: `hashtag_paid_guard` (стоп при платности), `hashtag_quota_baseline` (неразрешённый `remains`),
+`hashtag_next_index` (ротация тегов); `pull_pruned_at` (чистка pull раз в сутки). `channel_catalog.source` += `tg_hashtag`.
 Индексы: `ix_tg_content`, `ix_catalog_tier/direction/score`, `ix_onboard_status_mode` — создаются в `_migrate`.
 
 ## Связи

@@ -6,7 +6,10 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import pytest
+
 import part_tg_monitor.discovery as discovery
+from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
 
@@ -19,6 +22,11 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
         return [{"username": f"c{i}"} for i in range(min(pool_n, limit))]
 
     db.get_candidates = get_candidates
+    db.get_screen_candidates = lambda _hashed, limit: get_candidates(limit=limit)
+    old_get_candidates = db.get_screen_candidates
+    db.get_screen_candidates = lambda hashed, limit: [
+        {**row, "channel_id": None, "access_hash": None}
+        for row in old_get_candidates(hashed, limit)]
     def reserve_resolve(_since, daily_cap, _username):
         if db.resolves_used >= min(daily_cap, daily_budget):
             return False, db.resolves_used
@@ -27,7 +35,7 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
 
     db.reserve_discovery_screen_resolve = reserve_resolve
     dcfg = SimpleNamespace(max_candidates=150, screen_delay_seconds=[0, 0],
-                           screen_resolve_daily_cap=daily_budget)
+                           screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
     app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
                                               general=SimpleNamespace(timezone="UTC")))
     return SimpleNamespace(app=app, db=db, monitoring_active=monitoring,
@@ -158,7 +166,8 @@ def test_similar_stops_if_backoff_starts_during_resolve():
         "checked": 0, "added": 0, "skipped": True}
 
 
-def test_llm_error_leaves_candidate_for_retry(monkeypatch):
+@pytest.mark.parametrize("cached", [False, True])
+def test_llm_error_leaves_candidate_for_retry(monkeypatch, cached):
     class FakeChannel:
         broadcast = True
         title = "Test"
@@ -199,11 +208,27 @@ def test_llm_error_leaves_candidate_for_retry(monkeypatch):
         log=SimpleNamespace(warning=lambda *args: None),
     )
 
-    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+    peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer if cached else None))
 
     assert result == {"username": "test_channel", "status": "candidate", "retry": True}
     assert saved == {}
     assert llm.calls == 1
+
+
+def test_cached_retry_stops_screen_batch(monkeypatch):
+    ctx = _ctx(0)
+    ctx.db.get_screen_candidates = lambda *_: [
+        {"username": name, "channel_id": 1, "access_hash": 2} for name in ("first", "second")]
+    calls = []
+
+    async def retry(_ctx, username, _row):
+        calls.append(username)
+        return {"username": username, "status": "candidate", "retry": True}
+
+    monkeypatch.setattr(discovery, "screen_channel", retry)
+    assert asyncio.run(screen_candidates(ctx)) == []
+    assert calls == ["first"]
 
 
 def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
@@ -261,3 +286,256 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
 
     assert result == {"username": "test_channel", "status": "candidate", "retry": True}
     assert updates == []
+
+
+def test_recommendation_peer_insert_and_backfill(tmp_path):
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("old", "snowball")
+        chats = [SimpleNamespace(username="old", id=10, access_hash=11, broadcast=True),
+                 SimpleNamespace(username="new", id=20, access_hash=21, broadcast=True)]
+        ctx = SimpleNamespace(db=db)
+        assert discovery._ingest_recommendations(ctx, SimpleNamespace(chats=chats), set(), "src") == 1
+        rows = {r["username"]: r for r in db.get_candidates()}
+        assert (rows["old"]["channel_id"], rows["old"]["access_hash"]) == (10, 11)
+        assert (rows["new"]["channel_id"], rows["new"]["access_hash"]) == (20, 21)
+        assert discovery._ingest_recommendations(ctx, SimpleNamespace(chats=chats), set(), "src") == 0
+    finally:
+        db.close()
+
+
+def test_screen_batches_prioritize_peers_without_starving_resolves(tmp_path):
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("resolve", "snowball")
+        for i in range(4):
+            db.add_candidate(f"peer{i}", "similar", channel_id=i, access_hash=i)
+        rows = db.get_screen_candidates(2, 1)
+        assert len(rows) == 3
+        assert all(row["access_hash"] is not None for row in rows[:2])
+        assert rows[2]["username"] == "resolve"
+    finally:
+        db.close()
+
+
+def test_screen_batch_order_and_deferred_rotation(tmp_path, monkeypatch):
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        for name in ("first", "second", "third"):
+            db.add_candidate(name, "similar", channel_id=1, access_hash=2)
+        for name in ("low", "high"):
+            db.add_candidate(name, "snowball")
+        db.update_candidate("low", relevance_rate=0.2, subscribers=1000)
+        db.update_candidate("high", relevance_rate=0.8, subscribers=1)
+        for index, name in enumerate(("first", "second", "third")):
+            db.conn.execute("UPDATE discovered_channels SET first_seen=? WHERE username=?",
+                            (f"2026-01-0{index + 1}", name))
+        db.conn.commit()
+        ctx = SimpleNamespace(db=db, log=SimpleNamespace(warning=lambda *args: None))
+        monkeypatch.setattr(discovery, "utcnow_iso", lambda: "2026-02-01")
+        discovery._defer_cached_peer(ctx, "first", TimeoutError())
+        rows = db.get_screen_candidates(3, 2)
+        assert [row["username"] for row in rows] == ["second", "third", "first", "high", "low"]
+        assert rows[2]["screened_at"] == "2026-02-01"
+        assert rows[2]["status"] == "candidate"
+        assert [row["username"] for row in db.get_screen_candidates(1, 0)] == ["second"]
+    finally:
+        db.close()
+
+
+def test_cached_screen_and_rejection_fallback(tmp_path, monkeypatch):
+    class Client:
+        reject = False
+        resolves = 0
+
+        async def get_entity(self, _username):
+            self.resolves += 1
+            raise TimeoutError()
+
+        async def get_messages(self, peer, **_kwargs):
+            assert isinstance(peer, discovery.InputPeerChannel)
+            if self.reject:
+                raise ValueError("stale peer")
+            return []
+
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("peer", "similar", title="Peer", subscribers=100,
+                         channel_id=10, access_hash=11)
+        ctx = _ctx(0)
+        ctx.db = db
+        ctx.tg_client = Client()
+        ctx.textgen = None
+        ctx.log.warning = lambda *args: None
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.discovery.screen_posts = 10
+        ctx.app.cfg.discovery.value_domain_keywords = []
+        monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
+        monkeypatch.setattr(discovery.channel_value, "value_score", lambda **_: 1)
+        monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
+        assert len(asyncio.run(screen_candidates(ctx, limit=1))) == 1
+        assert ctx.tg_client.resolves == 0
+        assert db.discovery_screen_resolves_since("2000") == 0
+        db.update_candidate("peer", status="candidate")
+        # Reject before scoring, then retry via username on the next batch.
+        ctx.tg_client.reject = True
+        assert asyncio.run(screen_candidates(ctx, limit=1)) == []
+        row = db.get_candidates()[0]
+        assert row["status"] == "candidate" and row["access_hash"] is None
+        assert ctx.tg_client.resolves == 0
+        assert db.discovery_screen_resolves_since("2000") == 0
+        asyncio.run(screen_candidates(ctx, limit=1))
+        assert ctx.tg_client.resolves == 1
+        assert db.discovery_screen_resolves_since("2000") == 1
+    finally:
+        db.close()
+
+
+def test_cached_screen_flood_preserves_peer_and_budget(tmp_path):
+    class FloodWaitError(Exception):
+        seconds = 300
+
+    class Client:
+        async def get_entity(self, _):
+            raise AssertionError("cached peer must not resolve")
+
+        async def get_messages(self, *_args, **_kwargs):
+            raise FloodWaitError()
+
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("peer", "similar", subscribers=100, channel_id=10, access_hash=11)
+        ctx = _ctx(0)
+        ctx.db = db
+        ctx.tg_client = Client()
+        ctx.log.warning = lambda *args: None
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.discovery.screen_posts = 10
+        assert asyncio.run(screen_candidates(ctx, limit=1)) == []
+        assert db.get_candidates()[0]["access_hash"] == 11
+        assert db.discovery_screen_resolves_since("2000") == 0
+        assert ctx.tg_flood_until > time.monotonic()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("error_name", ["PeerIdInvalidError", "ChannelInvalidError",
+                                        "ChannelPrivateError", "ValueError", "TypeError"])
+@pytest.mark.parametrize("stage", ["build", "subscribers", "messages"])
+def test_cached_peer_rejection_is_remembered(tmp_path, monkeypatch, error_name, stage):
+    error_type = {"ValueError": ValueError, "TypeError": TypeError}.get(error_name)
+    error_type = error_type or type(error_name, (Exception,), {})
+    original_peer = discovery.InputPeerChannel
+
+    def build_peer(*args):
+        if stage == "build":
+            raise error_type()
+        return original_peer(*args)
+
+    class Client:
+        async def __call__(self, _request):
+            raise error_type()
+
+        async def get_messages(self, *_args, **_kwargs):
+            raise error_type()
+
+    monkeypatch.setattr(discovery, "InputPeerChannel", build_peer)
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("peer", "similar", subscribers=None if stage == "subscribers" else 100,
+                         channel_id=10, access_hash=11)
+        ctx = _ctx(0)
+        ctx.db, ctx.tg_client = db, Client()
+        ctx.log.warning = lambda *args: None
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.discovery.screen_posts = 10
+        assert asyncio.run(screen_candidates(ctx, limit=0)) == []
+        row = db.get_candidates()[0]
+        assert row["status"] == "candidate"
+        assert row["channel_id"] is None and row["access_hash"] is None
+        assert row["peer_rejected_at"] is not None
+        db.add_candidate("peer", "similar", channel_id=10, access_hash=11)
+        assert db.get_candidates()[0]["access_hash"] is None
+    finally:
+        db.close()
+
+
+def test_cached_transient_error_continues_batch(tmp_path, monkeypatch):
+    class Client:
+        async def get_messages(self, peer, **_kwargs):
+            if peer.channel_id == 10:
+                raise TimeoutError()
+            return []
+
+    monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
+    monkeypatch.setattr(discovery.channel_value, "value_score", lambda **_: 1)
+    monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("first", "similar", subscribers=200, channel_id=10, access_hash=11)
+        db.add_candidate("second", "similar", subscribers=100, channel_id=20, access_hash=21)
+        ctx = _ctx(0)
+        ctx.db, ctx.tg_client, ctx.textgen = db, Client(), None
+        warnings = []
+        ctx.log.warning = lambda *args: warnings.append(args)
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.discovery.screen_posts = 10
+        ctx.app.cfg.discovery.value_domain_keywords = []
+        results = asyncio.run(screen_candidates(ctx, limit=0))
+        rows = {row["username"]: row for row in db.get_candidates(status=None)}
+        assert warnings and rows["first"]["status"] == "candidate"
+        assert rows["first"]["access_hash"] == 11
+        assert [result["username"] for result in results] == ["second"]
+    finally:
+        db.close()
+
+
+def test_username_success_refreshes_rejected_peer(tmp_path, monkeypatch):
+    class FakeChannel:
+        broadcast = True
+        id = 30
+        access_hash = 31
+        title = "Fresh"
+        participants_count = 100
+
+    class Client:
+        async def get_entity(self, _username):
+            return FakeChannel()
+
+        async def get_messages(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(discovery, "Channel", FakeChannel)
+    monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
+    monkeypatch.setattr(discovery.channel_value, "value_score", lambda **_: 1)
+    monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.add_candidate("peer", "similar")
+        db.update_candidate("peer", peer_rejected_at="2026-01-01")
+        ctx = _ctx(0)
+        ctx.db, ctx.tg_client, ctx.textgen = db, Client(), None
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.discovery.screen_posts = 10
+        ctx.app.cfg.discovery.value_domain_keywords = []
+        assert asyncio.run(screen_candidates(ctx, limit=1))[0]["status"] == "screened"
+        row = db.get_candidates(status=None)[0]
+        assert (row["channel_id"], row["access_hash"], row["peer_rejected_at"]) == (30, 31, None)
+    finally:
+        db.close()
+
+
+def test_recommendations_cache_only_broadcast_channels(tmp_path):
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        chats = [SimpleNamespace(username="channel", id=1, access_hash=2, broadcast=True),
+                 SimpleNamespace(username="group", id=3, access_hash=4, megagroup=True),
+                 SimpleNamespace(username="both", id=5, access_hash=6, broadcast=True, megagroup=True),
+                 SimpleNamespace(username="chat", id=7, access_hash=8)]
+        discovery._ingest_recommendations(SimpleNamespace(db=db), SimpleNamespace(chats=chats), set(), "src")
+        rows = {row["username"]: row for row in db.get_candidates()}
+        assert (rows["channel"]["channel_id"], rows["channel"]["access_hash"]) == (1, 2)
+        for name in ("group", "both", "chat"):
+            assert rows[name]["channel_id"] is None and rows[name]["access_hash"] is None
+    finally:
+        db.close()

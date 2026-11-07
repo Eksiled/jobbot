@@ -179,6 +179,7 @@ class DiscoveryCfg(BaseModel):
     auto_interval_min: int = 20           # тик цикла, минут (= и пауза между авто-добавлениями)
     auto_daily_cap: int = 0               # дневной лимит авто-добавлений (0 = без лимита)
     screen_per_tick: int = 8              # сколько кандидатов просвечивать за тик (резолв юзернеймов flood-лимитится — щадяще)
+    screen_hashed_per_tick: int = Field(default=8, ge=0)  # лимит кандидатов с сохранённым peer
     screen_resolve_daily_cap: int = Field(default=20, ge=1)  # общий бюджет резолвов кандидатов/сутки
     # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
     similar_source_cap: int = Field(default=5, ge=1)

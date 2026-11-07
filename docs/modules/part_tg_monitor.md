@@ -43,12 +43,13 @@
 
 ### `discovery.py` — авторасширение пула
 - `discovery_loop` — фон (супервизор `background`): harvest similar → `screen_candidates` пачкой
-  (`screen_per_tick`) → `add_auto_tier` (по одному + пауза) → `prune_stale_channels`. Под `DISCOVERY_LOCK`
+  (`screen_per_tick` для резолвов, `screen_hashed_per_tick` для peer, по умолчанию 8) → `add_auto_tier` (по одному + пауза) → `prune_stale_channels`. Под `DISCOVERY_LOCK`
   (не пересекаться с ручными триггерами), с `mark_progress` на каждом шаге.
 - `screen_channel` — резолв → посты → фильтр → rate, пишет в БД. **FloodWait на резолве → `set_flood_backoff`
   + выход, канал НЕ помечается invalid** (класс B: сбой резолва ≠ вердикт по каналу). Только permanent-ошибки
   → invalid.
 - `harvest`/`harvest_similar`/`snowball` — сбор упомянутых/похожих в кандидаты; `backfill_tiers` — переоценка без резолвов.
+- Рекомендации сохраняют `channel_id` и `access_hash`, включая старых кандидатов без peer. Скрининг сначала использует сохранённый peer без дневного бюджета резолвов; при отклонении peer очищается и повтор идёт через username в следующей попытке. FloodWait останавливает пакет и включает общий backoff.
 
 ### `channel_onboard.py` + `channel_onboard_io.py` — очередь онбординга каналов (шаг 4, 07.11)
 Зачем: каталог `channel_catalog` наконец встаёт в мониторинг — постепенно, с анти-бан темпом.

@@ -202,7 +202,9 @@ _MIGRATIONS = {
                         "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
                         "recommendation_data": "TEXT", "recommendation_delivered_at": "TEXT",
                         "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
-    "discovered_channels": {"value_score": "REAL", "tier": "TEXT"},   # Discovery v2: ценность + тир
+    "discovered_channels": {"value_score": "REAL", "tier": "TEXT",
+                            "channel_id": "INTEGER", "access_hash": "INTEGER",
+                            "peer_rejected_at": "TEXT"},
     # Метаданные канала из TGStat extended=1. Через миграцию, а не в SCHEMA: таблица
     # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
@@ -212,7 +214,7 @@ _MIGRATIONS = {
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
                  "relevant_posts", "relevance_rate", "seen_in", "screened_at",
-                 "value_score", "tier"}
+                 "value_score", "tier", "channel_id", "access_hash", "peer_rejected_at"}
 # Каталог: 'first_seen' и 'updated_at' не здесь — их ведёт сам upsert.
 _CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts",
                       "job_rate", "avg_views", "posts_per_day", "first_post_ts",
@@ -896,14 +898,23 @@ class DB:
 
     @_db_locked
     def add_candidate(self, username: str, source: str, title: str | None = None,
-                      subscribers: int | None = None, seen_in: str | None = None) -> bool:
+                      subscribers: int | None = None, seen_in: str | None = None,
+                      channel_id: int | None = None, access_hash: int | None = None) -> bool:
         """Добавить кандидата. Возвращает True, если это новый (не дубль)."""
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO discovered_channels"
-            "(username, title, subscribers, source, status, seen_in, first_seen) "
-            "VALUES (?,?,?,?, 'candidate', ?, ?)",
-            (username.lower(), title, subscribers, source, seen_in, utcnow_iso()),
+            "(username, title, subscribers, source, status, seen_in, first_seen, channel_id, access_hash) "
+            "VALUES (?,?,?,?, 'candidate', ?, ?, ?, ?)",
+            (username.lower(), title, subscribers, source, seen_in, utcnow_iso(),
+             channel_id, access_hash),
         )
+        if cur.rowcount == 0 and channel_id is not None and access_hash is not None:
+            self.conn.execute(
+                "UPDATE discovered_channels SET channel_id=?, access_hash=? "
+                "WHERE username=? AND peer_rejected_at IS NULL "
+                "AND (channel_id IS NULL OR access_hash IS NULL)",
+                (channel_id, access_hash, username.lower()),
+            )
         self.conn.commit()
         return cur.rowcount > 0
 
@@ -931,6 +942,22 @@ class DB:
             "SELECT COUNT(*) AS c FROM discovered_channels WHERE status=?", (status,)
         ).fetchone()
         return row["c"]
+
+    @_db_locked
+    def get_screen_candidates(self, hash_limit: int, resolve_limit: int) -> list:
+        """Return bounded batches with cached peers first, followed by username fallbacks."""
+        rows = []
+        for predicate, limit, ordering in (
+            ("channel_id IS NOT NULL AND access_hash IS NOT NULL", hash_limit,
+             "screened_at IS NOT NULL, screened_at ASC, first_seen ASC"),
+            ("channel_id IS NULL OR access_hash IS NULL", resolve_limit,
+             "relevance_rate DESC, subscribers DESC"),
+        ):
+            rows.extend(self.conn.execute(
+                f"SELECT * FROM discovered_channels WHERE status='candidate' AND ({predicate}) "
+                f"ORDER BY {ordering} LIMIT ?", (limit,),
+            ).fetchall())
+        return rows
 
     @_db_locked
     def get_candidates_by_tier(self, tier: str, limit: int = 500) -> list:

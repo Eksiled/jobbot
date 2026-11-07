@@ -174,14 +174,14 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     db = DB(tmp_path / 'db.sqlite')
     db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
     db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
-    confirmations = [Decision('send', '')]
+    confirmations = []
     if stage == 'cover':
         confirmations.append(Decision('skip', 'cover'))
         if choice == 'apply':
             confirmations.append(Decision('send', 'cover'))
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=confirmations),
                          choose=AsyncMock(return_value=CHOOSE_CANCEL if stage == 'choose' else 'a'),
-                         triage=AsyncMock(return_value=choice))
+                         triage=AsyncMock(side_effect=['send', choice]))
     cover = Mock(return_value='cover')
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile={},
                           profile_for=lambda key: key), notifier=nf,
@@ -191,18 +191,20 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
 
     if choice == 'cancel_stop':
         async def confirm_with_stop(*args, **kwargs):
-            if nf.confirm.await_count == 1:
-                return Decision('send', '')
             ctx.hh_stop_requested = True
             return Decision('skip', 'cover')
         nf.confirm.side_effect = confirm_with_stop
     elif choice == 'apply_stop':
         async def stop_during_triage(*args, **kwargs):
+            if nf.triage.await_count == 1:
+                return 'send'
             ctx.hh_stop_requested = True
             return 'apply'
         nf.triage.side_effect = stop_during_triage
     elif choice.endswith('_sent'):
         async def sent_during_triage(*args, **kwargs):
+            if nf.triage.await_count == 1:
+                return 'send'
             db.update_hh('1', status='sent', skip_reason=None)
             return choice.removesuffix('_sent')
         nf.triage.side_effect = sent_during_triage
@@ -223,7 +225,7 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.run_hh_cycle(ctx))
-        assert nf.triage.await_count == (0 if choice == 'cancel_stop' else 1)
+        assert nf.triage.await_count == (1 if choice == 'cancel_stop' else 2)
         row = db.hh_get('1')
         assert row['status'] == {'apply': 'sent', 'apply_stop': 'drafted',
                                  'defer': 'deferred', 'decline': 'declined',
@@ -235,7 +237,7 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
                                       'cancel_stop': 'прервано по /stop'}[choice]
         if choice == 'apply':
             apply.assert_awaited_once()
-            assert nf.confirm.await_count == 3
+            assert nf.confirm.await_count == 2
             cover.assert_called_once()
         else:
             apply.assert_not_awaited()

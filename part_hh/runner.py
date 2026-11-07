@@ -40,6 +40,8 @@ from part_tg_monitor.filtering import keyword_match
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
                   ("decline", "❌ Не интересно")]
+DECIDE_OPTIONS = [("send", "✍️ Да, написать отклик"), ("defer", "📌 Отложить"),
+                  ("skip", "⏭ Пропустить")]
 
 
 @dataclass
@@ -47,6 +49,12 @@ class ApplyDialogOutcome:
     action: str
     chosen_key: str | None = None
     cover_text: str | None = None
+
+
+def _fit_card(card: str, url: str, limit: int = 3500) -> str:
+    if len(card) <= limit:
+        return card
+    return card[:max(0, limit - len(url) - 2)] + '…\n' + url
 
 
 async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage_card: str | None,
@@ -62,16 +70,23 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
         triage_requested = False
         while True:
             if state == 'DECIDE':
-                decision = await nf.confirm(
-                    decide_card, header='Откликнуться на эту вакансию?', allow_edit=False,
-                    send_label='✍️ Да, написать отклик', skip_label='⏭ Пропустить')
+                choice = await nf.triage(
+                    _fit_card(decide_card or f'{title}\n{url}', url), DECIDE_OPTIONS,
+                    header='Откликнуться на эту вакансию?')
                 if not delivered_marked and canonical_key is not None:
                     ctx.db.mark_hh_canonical_delivered(canonical_key)
                     delivered_marked = True
-                if decision.action != 'send':
+                if choice == 'defer':
+                    if not ctx.db.hh_update_pre_send(vac_id, status='deferred', skip_reason='отложено владельцем'):
+                        await nf.send('Статус вакансии уже изменился; не откладываю.')
+                        return ApplyDialogOutcome('handled')
+                    await nf.send('📌 Отложено — смотри /deferred')
+                    return ApplyDialogOutcome('handled')
+                if choice != 'send':
                     reason = (f'владелец пропустил (match {score}%)' if score is not None
                               else 'владелец пропустил')
-                    ctx.db.update_hh(vac_id, status='skipped', skip_reason=reason)
+                    if not ctx.db.hh_update_pre_send(vac_id, status='skipped', skip_reason=reason):
+                        await nf.send('Статус вакансии уже изменился; пропуск не записан.')
                     return ApplyDialogOutcome('handled')
                 if ctx.hh_stop_requested:
                     await nf.send('⏸ HH: прогон остановлен по /stop.')
@@ -388,10 +403,11 @@ def _cover_header(base: str, warns: list[str]) -> str:
 
 
 def _apply_kb(vac_id: str):
-    """Инлайн-кнопки карточки из фонового скрининга: отклик или «не интересно»."""
+    """Кнопки фоновой карточки: отклик, отложить или «не интересно»."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="✍️ Откликнуться", callback_data=f"hhapply:{vac_id}"),
+        InlineKeyboardButton(text="📌 Отложить", callback_data=f"hhdefer:{vac_id}"),
         InlineKeyboardButton(text="👎 Не интересно", callback_data=f"hhskip:{vac_id}"),
     ]])
 

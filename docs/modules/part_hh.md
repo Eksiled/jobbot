@@ -3,7 +3,11 @@
 ## Назначение
 Поиск вакансий на HH (залогиненный профиль `.hh_profile`), скоринг под профиль(и), генерация
 сопроводительного и отклик — с подтверждением человеком. Фоновый скрининг шлёт карточки мэтчей.
-Точка входа `async def setup(ctx)` регистрирует команды `/hh`,`/hh_test`,`/nanny`,`/screen`,`/hh_on`.
+Точка входа `async def setup(ctx)` регистрирует команды `/hh`,`/hh_test`,`/nanny`,`/screen`,`/hh_on`
+и колбэки фоновой карточки (`_apply_kb`): `hhapply:` (→`hh_begin_apply`+`apply_single`), `hhskip:`
+(→`hh_decline_if_pre_send`), **`hhdefer:` (07.11, «📌 Отложить» на первой карточке) → `hh_defer_if_matched`
+только из `matched`** (`drafted` = отклик уже начат, отложка затёрлась бы `hh_save_cover_draft`); повтор →
+«Уже в отложенных», иной статус → алерт «Статус уже изменился»; успех убирает кнопки, метрика `hh/deferred`.
 
 ## Под-сервисы
 ### `runner.py` — оркестратор прогона (ядро части)
@@ -16,7 +20,11 @@
 - **`run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage_card, salary, score,
   canonical_key, include_decide, text)` — ЕДИНЫЙ диалог отклика (Назад/Отмена + триаж), общий для
   `run_hh_cycle` И `apply_single`.** Машина состояний `DECIDE → CHOOSE → COVER`:
-  DECIDE (`confirm` «Откликнуться?», только при `include_decide`) — Да→CHOOSE, Пропустить→skip;
+  DECIDE (`triage(DECIDE_OPTIONS)` «Откликнуться?», только при `include_decide`) — Да→CHOOSE, Пропустить→skip,
+  **📌 Отложить (07.11) → `hh_update_pre_send(status='deferred')`, результат проверяется** (False → «статус уже
+  изменился», без ложного «Отложено»); Пропустить тоже через гард `hh_update_pre_send`; карточка-фолбэк
+  `title
+url`, `_fit_card` ужимает до 3500 с сохранением ссылки (triage режет >4000);
   `mark_hh_canonical_delivered` один раз, если `canonical_key` задан. CHOOSE (`choose` резюме, при ≥2
   вариантах; `allow_back=include_decide`) — ⬅ Назад→DECIDE, ❌ Отмена→триаж; при 1 резюме UI пропускается.
   COVER (`confirm` письма с `allow_back`) — Отправить→`submit`, ⬅ Назад→CHOOSE (при 1 резюме→DECIDE, а

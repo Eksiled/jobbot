@@ -517,7 +517,7 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies WHERE relevance='relevant' "
             "AND (outreach_status='no_contact' OR recruiter_contact IS NULL) "
-            "AND (outreach_status IS NULL OR outreach_status NOT IN ('sent', 'skipped')) "
+            "AND (outreach_status IS NULL OR outreach_status NOT IN ('sent', 'skipped', 'deferred')) "
             "ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
         ).fetchall()
 
@@ -685,6 +685,18 @@ class DB:
         cur = self.conn.execute(
             "UPDATE hh_applications SET status='drafted', last_recommended_run=? "
             "WHERE vacancy_id=? AND status='matched'", (run_id, vacancy_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_defer_if_matched(self, vacancy_id: str) -> bool:
+        """Defer only matched cards; drafted means an apply dialog is already in flight.
+
+        Deferring a drafted card could be overwritten by hh_save_cover_draft and sent.
+        """
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='deferred', skip_reason='отложено владельцем' "
+            "WHERE vacancy_id=? AND status='matched'", (vacancy_id,))
         self.conn.commit()
         return cur.rowcount == 1
 

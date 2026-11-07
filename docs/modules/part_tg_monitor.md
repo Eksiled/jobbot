@@ -12,7 +12,8 @@
   рецидивных FloodWait (B29); мониторинг встаёт даже во время resolve-флуда. Недостающие каналы —
   точечный резолв, щадяще (кап `startup_resolve_cap`, стоп на первом FloodWait).
 - `_process_message` — общий путь live + backfill: фильтр → `tg_seen` дедуп → `add_tg_vacancy` →
-  пересылка. Live также зовёт discovery `harvest` (snowball).
+  пересылка. Live также зовёт discovery `harvest` (snowball). Карточка: кнопка отклика (`button_route`) +
+  ряд **«📌 Отложить» (`tgdefer:`, 07.11) / «👎 Не интересно» (`tgskip:`)** — хендлеры в `part_tg_outreach`.
 - `_classify` → `(relevance, matched, reason)`: `keyword_match` (стоп-слово = финальный отказ) →
   фильтр формата (режем только явный офис без релокации) → LLM `relevance` (1 ретрай; устойчивый
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест).

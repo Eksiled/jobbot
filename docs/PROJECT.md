@@ -145,6 +145,7 @@ Telegram и ждёт подтверждения кнопкой.
   путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). `--session PATH` —
   отдельный аккаунт (2-й акк юзера `data/second.session`, гард от `jobbot.session`), `login` — вход по QR (+2FA).
   Встроено в бот 07.11 как фон `tg_hashtag` (см. `part_tg_monitor` ниже).
+- `scripts/check_docs_drift.py` — проверка публичных символов в модульной документации и, опционально, модулей на локальной копии карты.
 
 ### part_hh/
 - `__init__.py` — `/hh_test /hh /screen /nanny`, кнопки `✍️ Откликнуться`/`👎 Не интересно`,

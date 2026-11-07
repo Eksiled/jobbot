@@ -1025,17 +1025,21 @@ class DB:
         return {"interviews": row["interviews"], "offers": row["offers"]}
 
     @_db_locked
-    def no_reaction(self, cutoff_iso: str) -> dict:
+    def no_reaction(self, cutoff_iso: str, since_iso: str = "") -> dict:
         """Count old unhandled recommendations and unanswered applications."""
         tg_where = ("status='digested' AND user_feedback IS NULL AND outcome IS NULL "
                     "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) "
                     "AND created_at < ?")
+        tg_params = (cutoff_iso,)
+        if since_iso:
+            tg_where += " AND created_at >= ?"
+            tg_params += (since_iso,)
         def count(sql: str) -> int:
             return self.conn.execute(sql, (cutoff_iso,)).fetchone()[0]
         tg_row = self.conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN apply_method='none' OR outreach_status='no_contact' OR "
             "(apply_method='telegram' AND COALESCE(recruiter_contact,'')='') THEN 1 ELSE 0 END), 0) "
-            "FROM tg_vacancies WHERE " + tg_where, (cutoff_iso,)).fetchone()
+            "FROM tg_vacancies WHERE " + tg_where, tg_params).fetchone()
         tg, no_contact = tg_row
         hh = count("SELECT COUNT(*) FROM hh_applications WHERE status IN ('matched','needs_manual','drafted') AND created_at < ?")
         silence = self.conn.execute(

@@ -96,7 +96,8 @@ def render_metrics(ctx: AppContext) -> str:
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
     parts += ["", "Всего за всё время:", _fmt_funnel(total), "",
-              _fmt_no_reaction(db.no_reaction(no_reaction_cutoff(datetime.now(UTC), days)), days)]
+              _fmt_no_reaction(db.no_reaction(no_reaction_cutoff(datetime.now(UTC), days),
+                                             ctx.app.cfg.metrics.no_reaction_since), days)]
     vers = db.action_log_milestones(6)
     if vers:
         parts.append("\n🏷 Вехи версий/итераций:")

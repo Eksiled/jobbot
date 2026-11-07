@@ -80,6 +80,24 @@ def test_interview_funnel_and_no_reaction(db):
     assert db.no_reaction('2025') == {'tg': 2, 'tg_no_contact': 2, 'hh': 1, 'silence': 2, 'total': 3}
 
 
+def test_no_reaction_since_only_filters_tg_basket(db):
+    for i, created in enumerate(("2026-10-31T00:00:00+00:00", "2026-11-01T00:00:00+00:00")):
+        db.add_tg_vacancy('@c', i, str(i), status='digested')
+        db.conn.execute("UPDATE tg_vacancies SET created_at=?, apply_method='none' WHERE message_id=?", (created, i))
+    db.add_tg_vacancy('@c', 2, 'sent', status='digested')
+    db.conn.execute("UPDATE tg_vacancies SET created_at='2020', outreach_status='sent', outreach_sent_at='2020' WHERE message_id=2")
+    db.add_hh('matched', 'title', '', '', status='matched')
+    db.add_hh('sent', 'title', '', '', status='sent')
+    db.conn.execute("UPDATE hh_applications SET created_at='2020', sent_at='2020'")
+    cutoff = "2026-11-05T00:00:00+00:00"
+    assert db.no_reaction(cutoff, "2026-11-01T00:00:00+00:00") == {
+        'tg': 1, 'tg_no_contact': 1, 'hh': 1, 'silence': 2, 'total': 2,
+    }
+    assert db.no_reaction(cutoff, "") == {
+        'tg': 2, 'tg_no_contact': 2, 'hh': 1, 'silence': 2, 'total': 3,
+    }
+
+
 def test_no_reaction_empty_and_query_count(db):
     statements = []
     db.conn.set_trace_callback(statements.append)

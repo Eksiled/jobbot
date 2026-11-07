@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -248,6 +249,16 @@ class AnomaliesCfg(BaseModel):
 
 class MetricsCfg(BaseModel):
     no_reaction_days: int = Field(default=3, ge=1)
+    no_reaction_since: str = "2026-11-01T00:00:00+00:00"
+
+    @field_validator("no_reaction_since")
+    @classmethod
+    def _validate_no_reaction_since(cls, value: str) -> str:
+        if value:
+            dt = datetime.fromisoformat(value)
+            dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+            return dt.isoformat()
+        return value
 
 
 class Config(BaseModel):

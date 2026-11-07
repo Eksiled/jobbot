@@ -1,8 +1,11 @@
 """Тесты мёржа оверрайдов конфига и форматирования метрик."""
 import types
 
+import pytest
+from pydantic import ValidationError
+
 from core import metrics
-from core.config import _deep_merge
+from core.config import MetricsCfg, _deep_merge
 
 
 def test_deep_merge_nested():
@@ -44,12 +47,28 @@ def test_new_metrics_defaults_and_formatting():
     from core.config import Config
     cfg = Config()
     assert cfg.metrics.no_reaction_days == 3
+    assert cfg.metrics.no_reaction_since == "2026-11-01T00:00:00+00:00"
     assert cfg.hh.nanny_max_pages == 6
     assert metrics.no_reaction_cutoff(datetime(2026, 11, 7, tzinfo=UTC), 3) == "2026-11-04T00:00:00+00:00"
     total = {"interviews": 4, "outcomes": {"offer": 2}}
     assert "всего 4 · за 7 дней 1 · офферы 2" in metrics._fmt_headline(total, {"interviews": 1})
     assert "без контакта 2" in metrics._fmt_no_reaction({"tg_no_contact": 2}, 3)
     assert "Показано 0" in metrics._fmt_funnel(_funnel(4, 1))
+
+
+def test_metrics_since_validation():
+    assert MetricsCfg(no_reaction_since="").no_reaction_since == ""
+    with pytest.raises(ValidationError):
+        MetricsCfg(no_reaction_since="invalid")
+
+
+@pytest.mark.parametrize("value", [
+    "2026-11-01T03:00:00+03:00",
+    "2026-11-01",
+    "2026-11-01T00:00:00Z",
+])
+def test_metrics_since_normalized_to_utc(value):
+    assert MetricsCfg(no_reaction_since=value).no_reaction_since == "2026-11-01T00:00:00+00:00"
 
 
 def test_fmt_funnel_zero_applied_no_div_error():
@@ -79,7 +98,8 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
             assert (since, until) == ("start-6", "end0")
             return {"interviews": 3, "offers": 1}
 
-        def no_reaction(self, cutoff):
+        def no_reaction(self, cutoff, since):
+            assert since == "2026-11-01T00:00:00+00:00"
             return {}
 
         def action_log_milestones(self, limit):
@@ -88,7 +108,8 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
     monkeypatch.setattr(metrics, "_local_day_bounds_utc",
                         lambda ctx, offset: (f"start{offset}", f"end{offset}", str(offset)))
     ctx = types.SimpleNamespace(db=FakeDB(), app=types.SimpleNamespace(
-        cfg=types.SimpleNamespace(metrics=types.SimpleNamespace(no_reaction_days=3))))
+        cfg=types.SimpleNamespace(metrics=types.SimpleNamespace(
+            no_reaction_days=3, no_reaction_since="2026-11-01T00:00:00+00:00"))))
     assert "за 7 дней 3" in metrics.render_metrics(ctx)
 
 

@@ -47,6 +47,47 @@
   → invalid.
 - `harvest`/`harvest_similar`/`snowball` — сбор упомянутых/похожих в кандидаты; `backfill_tiers` — переоценка без резолвов.
 
+### `channel_onboard.py` + `channel_onboard_io.py` — очередь онбординга каналов (шаг 4, 07.11)
+Зачем: каталог `channel_catalog` наконец встаёт в мониторинг — постепенно, с анти-бан темпом.
+- **Чистое (`channel_onboard.py`):** `JoinOutcome`/`JoinResult` (JOINED/ALREADY_MEMBER/JOIN_FAILED/FLOOD/
+  NOT_RESOLVED/REMOVED, `settings_ok`, `join_attempt_failed`) · `normalize` · `select_candidates` (минус
+  мониторимые/removed/уже в очереди) · `assign_modes` (первые `push_count` → push, остальные → pull) ·
+  `may_process` (дневной кап + флуд) · `next_tick_seconds` · `cleanup_sets` → `(queue_block, legacy_block)` ·
+  `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»).
+- **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
+  сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·
+  `retry_one_settings` (дозаливка mute/archive из диалогов, без резолва) · `onboard_loop` (фон `tg_onboard`,
+  тик `tick_minutes`±jitter, кап `daily_cap`) · `pull_pass`/`pull_loop` (фон `tg_pull`, чтение БЕЗ подписки
+  по кэшу `InputPeerChannel(peer_id, access_hash)`, `min_id`-курсор, `reverse`, кап 500, первое чтение —
+  `pull_first_hours`).
+- **В `__init__.setup`:** `join_channel` (под `ctx.tg_onboard_lock`, ставит `joining` перед join),
+  `add_channel` — обёртка с прежним bool-контрактом (discovery / ручное добавление; при неудачном join всё
+  равно слушает + алерт «подпишись вручную»), `cleanup_channel(username, leave, dialogs)`, `_prune_membership`
+  в `remove_channel`. Активные push-строки очереди домёрживаются в `cfg.channels` на старте.
+- **Команды (`core/diagnostics.py`):** `/channels` (превью из каталога + кнопка `onb:go`; ставит в очередь
+  только по кнопке), `/channels_status`, `/cleanup` (два блока — очередь / «ранее добавленные» из
+  `extra_channels.txt` с предупреждением; кнопки `onb:clean:queue|legacy`; выполнение — фоновой таской, по
+  одному с паузой `cleanup_delay_seconds`, один снапшот `get_dialogs`, отписка + стоп чтения + `removed_channels.txt`).
+- **Инварианты:** (1) никаких пачек резолва — один канал за тик, флуд → бэкофф, строка остаётся `queued`;
+  (2) транзиентная ошибка НИКОГДА не даёт `failed` (класс B) — только явные permanent (`ChannelPrivate`,
+  `UsernameNotOccupied/Invalid`, `InviteRequestSent`, `ChannelsTooMuch`, `ChannelInvalid`); попытки → в
+  конец очереди (`ORDER BY attempts`); (3) `was_member=1` (канал был в диалогах ДО попытки) → не трогаем
+  настройки, `/cleanup` и пруннинг НЕ отписывают; (4) `joining` переживает крэш: после рестарта найденный в
+  диалогах `joining`-канал = подписан БОТОМ (`was_member=0`); (5) mute/archive применяются ко ВСЕМ
+  подпискам бота (discovery/ручное — решение юзера 07.11); (6) pull-каналы не в live-хендлере и не в
+  `cfg.channels` (пруннинг их не трогает и никогда не отписывает).
+- **После `/code-review high` (07.11):** `ChannelsTooMuchError` (лимит подписок) = аккаунт-уровень → meta
+  `onboard_push_paused` + один алерт, push на паузе (pull идёт), снимается, когда `/cleanup` убрал push-канал;
+  дневной кап считает ПОПЫТКИ (`action_log` `tg_onboard/activation_attempt`, `onboard_attempts_since`), не
+  активации; `pull_pass` держит лок только на fetch, LLM-обработка — вне лока; пруннинг — без `get_entity`
+  (entity из диалогов), с паузой и стопом на флуде, `left` только после успешной отписки; кэш индекса
+  диалогов `dialogs_index` (TTL 120 с, `invalidate_dialogs` после join/leave); при флуде на join кэшируются
+  peer_id+access_hash (повтор без резолва); `InviteRequestSent` → статус `requested`, проверка раз в 6 ч из
+  диалогов; неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
+  локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin
+  (активация / дозаливка mute+archive / проверка заявок); канал пропал из диалогов → `settings_ok=2`, ретрай
+  прекращается; превью `/channels`/`/cleanup` одноразовые и ограничены.
+
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
 
 ## Инварианты-грабли (сводно)
@@ -57,5 +98,6 @@
 
 ## Связи
 - **Зовёт:** Telethon, `core/text_gen` (relevance), `core/db`, `core/background`, `core/flood`, `ctx.notifier`.
-- **Кто зовёт:** `main.PARTS`; `core/diagnostics` (`/new_channels`,`/similar`,`/review` → discovery);
+- **Кто зовёт:** `main.PARTS`; `core/diagnostics` (`/new_channels`,`/similar`,`/review` → discovery;
+  `/channels`,`/channels_status`,`/cleanup` → очередь онбординга через `ctx.tg_cleanup_channel`/`tg_onboard_lock`);
   `part_tg_outreach` читает вакансии из БД, что пишет монитор.

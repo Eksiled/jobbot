@@ -159,6 +159,13 @@ SCHEMA: list[str] = [
         updated_at     TEXT NOT NULL
     )
     """,
+    """CREATE TABLE IF NOT EXISTS channel_onboard (
+        username TEXT PRIMARY KEY, mode TEXT NOT NULL, status TEXT NOT NULL,
+        was_member INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, last_error TEXT,
+        peer_id INTEGER, access_hash INTEGER, last_msg_id INTEGER, quality_score REAL,
+        queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
+        last_attempt_at TEXT
+    )""",
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
@@ -176,6 +183,7 @@ _TG_UPDATABLE = {
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
+    "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT"},
     "tg_vacancies": {"apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -329,6 +337,8 @@ class DB:
         self.conn.execute(
             "UPDATE discovered_channels SET tier='skip', value_score=0 "
             "WHERE tier='review' AND COALESCE(relevant_posts, 0) < 1")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_onboard_status_mode ON channel_onboard(status, mode)")
         # Каталог каналов: индексы здесь (а не в SCHEMA) по той же причине, что выше —
         # на старой БД таблицы/колонок могло ещё не быть на момент выполнения SCHEMA.
         self.conn.execute(
@@ -1091,6 +1101,80 @@ class DB:
             "SELECT COUNT(*) AS n FROM channel_catalog WHERE direction IS NOT NULL").fetchone()["n"]
         return {"total": total, "labeled": labeled,
                 "by_tier": {r["tier"]: r["n"] for r in rows}}
+
+    @_db_locked
+    def onboard_enqueue(self, rows) -> None:
+        now = utcnow_iso()
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO channel_onboard"
+            "(username, mode, status, quality_score, queued_at) VALUES (?, ?, 'queued', ?, ?)",
+            [(name.strip().lstrip('@').lower(), mode, score, now) for name, mode, score in rows])
+        self.conn.commit()
+
+    @_db_locked
+    def onboard_next_queued(self, skip_push=False):
+        return self.conn.execute(
+            "SELECT * FROM channel_onboard WHERE status IN ('queued', 'joining') "
+            "AND (?=0 OR mode='pull') "
+            "ORDER BY CASE WHEN status='joining' THEN 0 ELSE 1 END, "
+            "attempts ASC, quality_score DESC, queued_at, username LIMIT 1", (int(skip_push),)
+        ).fetchone()
+
+    @_db_locked
+    def onboard_attempts_since(self, since):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM action_log WHERE module='tg_onboard' "
+            "AND action='activation_attempt' AND ts >= ?", (since,)).fetchone()[0]
+
+    @_db_locked
+    def onboard_requested_due(self, before):
+        return self.conn.execute(
+            "SELECT * FROM channel_onboard WHERE status='requested' "
+            "AND (last_attempt_at IS NULL OR last_attempt_at <= ?) "
+            "ORDER BY last_attempt_at, queued_at, username LIMIT 1", (before,)).fetchone()
+
+    @_db_locked
+    def onboard_mark(self, username, **fields) -> None:
+        allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
+                   'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
+                   'settings_ok', 'last_attempt_at'}
+        self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
+                     fields, 'username')
+
+    @_db_locked
+    def onboard_list(self, status=None, mode=None):
+        clauses, values = [], []
+        for column, value in (('status', status), ('mode', mode)):
+            if value is not None:
+                clauses.append(column + '=?')
+                values.append(value)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        return self.conn.execute(
+            'SELECT * FROM channel_onboard' + where + ' ORDER BY quality_score DESC, username',
+            values).fetchall()
+
+    @_db_locked
+    def onboard_counts(self):
+        rows = self.conn.execute(
+            'SELECT mode, status, COUNT(*) AS n FROM channel_onboard GROUP BY mode, status'
+        ).fetchall()
+        return {(row['mode'], row['status']): row['n'] for row in rows}
+
+    @_db_locked
+    def onboard_done_since(self, iso):
+        return self.conn.execute(
+            'SELECT COUNT(*) FROM channel_onboard WHERE done_at >= ?', (iso,)).fetchone()[0]
+
+    @_db_locked
+    def onboard_pull_active(self):
+        return self.onboard_list(status='active', mode='pull')
+
+    @_db_locked
+    def onboard_catalog_candidates(self, spam_cutoff):
+        return self.conn.execute(
+            "SELECT * FROM channel_catalog WHERE tier IN ('shortlist','keep') "
+            "AND (spam_share IS NULL OR spam_share < ?) ORDER BY quality_score DESC, username",
+            (spam_cutoff,)).fetchall()
 
     @_db_locked
     def _update(self, table: str, allowed: Iterable[str], key_val: Any,

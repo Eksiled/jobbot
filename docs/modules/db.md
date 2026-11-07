@@ -49,6 +49,13 @@
 - **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
   (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.
 
+- **Очередь онбординга каналов (`channel_onboard`, 07.11):** `onboard_enqueue` (INSERT OR IGNORE — повтор
+  не сбрасывает статус), `onboard_next_queued` (сначала `joining`, затем `queued` по `attempts` ASC,
+  `quality_score` DESC), `onboard_mark` (белый список колонок), `onboard_list`, `onboard_counts`,
+  `onboard_done_since`, `onboard_attempts_since` (дневной кап по попыткам из `action_log`),
+  `onboard_requested_due` (заявки на вступление к проверке), `onboard_pull_active`, `onboard_catalog_candidates(spam_cutoff)`
+  (каталог `tier IN (shortlist, keep)` и `spam_share` NULL или `< cutoff`).
+
 ## Инварианты-грабли
 - **Идемпотентность/дедуп (конвенция проекта):** HH — по `vacancy_id` (`hh_seen`) + канонический
   ключ против регион-дублей; TG — по `content_hash` (дедуп репостов, в т.ч. против истории).
@@ -61,8 +68,12 @@
 
 ## Таблицы
 `tg_vacancies` · `hh_applications` (+`hh_delivered`, `hh_canonical_delivered`) · `linkedin_actions` ·
-`action_log` · `llm_cache` · `discovered_channels` · `channel_catalog` · `metrics_daily` · `kv`.
-Индексы: `ix_tg_content`, `ix_catalog_tier/direction/score` — создаются в `_migrate`.
+`action_log` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
+`channel_onboard`: username PK · mode push|pull · status queued|joining|requested|active|failed|left · was_member ·
+attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (курсор pull) · quality_score ·
+settings_ok (0 нет / 1 mute+archive применены / 2 канала нет в диалогах) · last_attempt_at · queued_at/done_at/left_at.
+meta `onboard_push_paused` — пауза push при лимите подписок.
+Индексы: `ix_tg_content`, `ix_catalog_tier/direction/score`, `ix_onboard_status_mode` — создаются в `_migrate`.
 
 ## Связи
 - **Зовёт:** вспомогательные хелперы модуля (`content_hash`, `_rows_describe_same_offer`).

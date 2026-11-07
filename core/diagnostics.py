@@ -38,6 +38,18 @@ _SAMPLE = (
 
 _bg_tasks: set = set()
 
+
+def _remember_preview(previews, message_id, value):
+    previews[message_id] = value
+    while len(previews) > 20:
+        previews.pop(next(iter(previews)))
+
+
+_CLEANUP_LEGACY_WARNING = (
+    'ВНИМАНИЕ: в этом блоке могут быть каналы, на которые ты подписался сам до бота — '
+    'проверь список перед подтверждением.'
+)
+
 _HELP = (
     "Команды:\n"
     "/status — состояние бота\n"
@@ -55,6 +67,9 @@ _HELP = (
     "/iter <label> — веха итерации на таймлайне метрик\n"
     "/stop — остановить парсинг и HH-прогон, выгрузить модель из GPU\n"
     "/resume — возобновить мониторинг\n"
+    "/channels — очередь каналов из каталога\n"
+    "/channels_status — состояние очереди каналов\n"
+    "/cleanup — убрать добавленные каналы\n"
     "/new_channels — просветить кандидатов: годные добавляю сам, пограничные → /review\n"
     "/review — очередь ревью: пограничные по ценности каналы, добавить кнопкой\n"
     "/similar — собрать «похожие каналы» Telegram в кандидаты (целевое расширение)\n"
@@ -168,12 +183,94 @@ async def setup(ctx: AppContext) -> None:
             ctx.db.update_candidate(username, status="rejected")
             await cb.answer("⏭ Пропущено")
 
+    previews = {}
+    cleanup_previews = {}
+
+    async def on_onboard(msg: Message) -> None:
+        rows = _onboard_candidates(ctx)
+        if not rows:
+            await msg.answer('Подходящих каналов для очереди не найдено.')
+            return
+        push = sum(mode == 'push' for _, mode, _ in rows)
+        names = ', '.join('@' + row[0] for row in rows[:10])
+        cutoff = ctx.app.cfg.onboard.spam_cutoff
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text='✅ Поставить в очередь', callback_data='onb:go')]])
+        sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
+                                f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}',
+                                reply_markup=kb)
+        _remember_preview(previews, sent.message_id, rows)
+
+    async def on_onboard_status(msg: Message) -> None:
+        import time
+
+        from part_tg_monitor.channel_onboard import progress_text
+        counts = ctx.db.onboard_counts()
+        status = progress_text(counts, sum(counts.values()))
+        if ctx.db.get_meta('onboard_push_paused'):
+            status += '\nPush-онбординг на паузе: достигнут лимит подписок Telegram.'
+        next_run = ctx.background_status.get('tg_onboard', {}).get('next_run')
+        if next_run is not None:
+            status += f'\nСледующий тик примерно через {max(0, int(next_run - time.monotonic()))} с.'
+        await msg.answer(status)
+
+    async def on_cleanup(msg: Message) -> None:
+        queue, legacy = _cleanup_blocks(ctx)
+        def describe(names):
+            shown = ', '.join('@' + name for name in sorted(names)[:25])
+            return shown + (' …' if len(names) > 25 else '') if names else 'нет'
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='Убрать каналы очереди', callback_data='onb:clean:queue')],
+            [InlineKeyboardButton(text='Убрать ранее добавленные', callback_data='onb:clean:legacy')]])
+        sent = await msg.answer(
+            f'Каналы очереди: {len(queue)}\n{describe(queue)}\n'
+            f'Ранее добавленные: {len(legacy)}\n{describe(legacy)}\n'
+            + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
+        _remember_preview(cleanup_previews, sent.message_id, (queue, legacy))
+
+    async def on_onboard_cb(cb: CallbackQuery) -> None:
+        if cb.data == 'onb:go':
+            preview = previews.pop(cb.message.message_id, None)
+            if preview is None:
+                await cb.answer('Предпросмотр устарел; вызови /channels снова.', show_alert=True)
+                return
+            # Revalidate exclusions, but only enqueue exactly the previously shown choices.
+            allowed = {name for name, _, _ in _onboard_candidates(ctx)}
+            ctx.db.onboard_enqueue([row for row in preview if row[0] in allowed])
+            await cb.answer('Каналы поставлены в очередь')
+            try:
+                await cb.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                ctx.log.warning('[onboard] не удалось убрать кнопку', exc_info=True)
+            return
+        if cb.data not in ('onb:clean:queue', 'onb:clean:legacy'):
+            await cb.answer()
+            return
+        if ctx.tg_cleanup_task is not None and not ctx.tg_cleanup_task.done():
+            await cb.answer('Очистка уже выполняется.', show_alert=True)
+            return
+        block = cb.data.rsplit(':', 1)[-1]
+        preview = cleanup_previews.pop(cb.message.message_id, None)
+        if preview is None:
+            await cb.answer('Предпросмотр устарел; вызови /cleanup снова.', show_alert=True)
+            return
+        selected = preview[0 if block == 'queue' else 1]
+        task = asyncio.create_task(_run_onboard_cleanup(ctx, block, selected))
+        ctx.tg_cleanup_task = task
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
+        await cb.answer('Очистка запущена')
+
     async def on_deferred(msg: Message) -> None:
         from part_hh.runner import show_deferred
         task = asyncio.create_task(show_deferred(ctx))
         _bg_tasks.add(task)
         task.add_done_callback(_bg_tasks.discard)
 
+    dp.message.register(on_onboard, Command('channels'), F.from_user.id == owner)
+    dp.message.register(on_onboard_status, Command('channels_status'), F.from_user.id == owner)
+    dp.message.register(on_cleanup, Command('cleanup'), F.from_user.id == owner)
+    dp.callback_query.register(on_onboard_cb, F.data.startswith('onb:'), F.from_user.id == owner)
     dp.message.register(on_deferred, Command("deferred", "отложенные"))
     dp.message.register(on_status, Command("status"))
     dp.message.register(on_health, Command("health"))
@@ -356,3 +453,93 @@ async def _run_test(ctx: AppContext) -> None:
     else:
         await ctx.notifier.send("Выбор: ПРОПУСТИТЬ ⏭")
     ctx.db.log("diagnostics", "test_confirm", result=decision.action)
+
+
+def _channel_file_lines(path):
+    if not path.exists():
+        return []
+    return [line.strip() for line in path.read_text(encoding='utf-8').splitlines()
+            if line.strip() and not line.lstrip().startswith('#')]
+
+
+def _onboard_candidates(ctx):
+    from core.config import REMOVED_CHANNELS_PATH
+    from part_tg_monitor.channel_onboard import assign_modes, select_candidates
+    cfg = ctx.app.cfg.onboard
+    selected = select_candidates(ctx.db.onboard_catalog_candidates(cfg.spam_cutoff),
+                                 ctx.app.cfg.tg_monitor.channels,
+                                 _channel_file_lines(REMOVED_CHANNELS_PATH),
+                                 ctx.db.onboard_list())
+    return assign_modes(selected, cfg.push_count)
+
+
+def _cleanup_blocks(ctx):
+    from core.config import EXTRA_CHANNELS_PATH, REMOVED_CHANNELS_PATH
+    from part_tg_monitor.channel_onboard import cleanup_sets, normalize
+    queue, legacy = cleanup_sets(ctx.db.onboard_list(), _channel_file_lines(EXTRA_CHANNELS_PATH))
+    removed = {normalize(name) for name in _channel_file_lines(REMOVED_CHANNELS_PATH)}
+    return queue, legacy - removed
+
+
+async def _run_onboard_cleanup(ctx, block, selected):
+    """Use one dialogs snapshot, and revalidate ownership immediately before each leave."""
+    import random
+
+    from core.db import utcnow_iso
+    from core.flood import flood_seconds, set_flood_backoff
+    from part_tg_monitor import _index_dialogs_by_username
+    from part_tg_monitor.channel_onboard_io import dialogs_index
+
+    selected = sorted(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
+    done = 0
+    try:
+        if ctx.tg_client is None or ctx.tg_cleanup_channel is None or ctx.tg_onboard_lock is None:
+            raise RuntimeError('Telegram monitoring is unavailable')
+        if in_flood_backoff(ctx):
+            await ctx.notifier.send(f'Очистка на паузе из-за FloodWait: убрано 0, осталось {len(selected)}.')
+            return
+        try:
+            dialogs = await dialogs_index(ctx, ctx.tg_client, _index_dialogs_by_username)
+        except Exception as exc:
+            secs = flood_seconds(exc)
+            if secs is not None:
+                set_flood_backoff(ctx, secs)
+            ctx.log.warning('[onboard] cleanup get_dialogs: %s', exc)
+            await ctx.notifier.send(f'Очистка не начата: убрано 0, осталось {len(selected)}.')
+            return
+        for index, name in enumerate(selected):
+            if in_flood_backoff(ctx):
+                break
+            try:
+                async with ctx.tg_onboard_lock:
+                    if in_flood_backoff(ctx):
+                        break
+                    current = _cleanup_blocks(ctx)[0 if block == 'queue' else 1]
+                    if name not in current:
+                        continue
+                    rows = {r['username']: r for r in ctx.db.onboard_list()}
+                    row = rows.get(name)
+                    # A pull row never joined through onboarding, even if it appears
+                    # in dialogs because the owner subscribed since activation.
+                    leave = row is None or row['mode'] == 'push'
+                    if await ctx.tg_cleanup_channel(name, leave, dialogs) is False:
+                        continue
+                    if row is not None:
+                        ctx.db.onboard_mark(name, status='left', left_at=utcnow_iso())
+                    if leave and ctx.db.get_meta('onboard_push_paused'):
+                        ctx.db.set_meta('onboard_push_paused', '')
+                    done += 1
+            except Exception as exc:
+                secs = flood_seconds(exc)
+                if secs is not None:
+                    set_flood_backoff(ctx, secs)
+                ctx.log.warning('[onboard] cleanup @%s: %s', name, exc)
+                if secs is not None:
+                    break
+            if index + 1 < len(selected) and not in_flood_backoff(ctx):
+                await asyncio.sleep(random.uniform(*ctx.app.cfg.onboard.cleanup_delay_seconds))
+        remaining = len(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
+        await ctx.notifier.send(f'Очистка завершена: убрано {done}, осталось {remaining}.')
+    except Exception:
+        ctx.log.exception('[onboard] cleanup failed')
+        await ctx.notifier.send(f'Ошибка очистки: убрано {done}, проверь /cleanup.')

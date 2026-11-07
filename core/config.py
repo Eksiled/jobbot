@@ -195,6 +195,20 @@ class DiscoveryCfg(BaseModel):
     ])
 
 
+class OnboardCfg(BaseModel):
+    enabled: bool = True
+    push_count: int = 30
+    daily_cap: int = Field(default=30, ge=1, le=60)
+    tick_minutes: int = 40
+    tick_jitter_minutes: int = 10
+    pull_interval_min: int = 30
+    pull_first_hours: int = 24
+    pull_read_limit: int = 50
+    spam_cutoff: float = 0.5
+    cleanup_delay_seconds: IntPair = Field(default_factory=lambda: [5, 15])
+    pull_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
+
+
 class ResumeBinding(BaseModel):
     """Привязка одного HH-резюме к profile-файлу (вариант «профиль-на-резюме»)."""
     key: str = Field(min_length=1)       # идентификатор резюме (lead/project), непустой
@@ -229,6 +243,7 @@ class Config(BaseModel):
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
+    onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     resumes: list[ResumeBinding] = Field(default_factory=list)
 
 

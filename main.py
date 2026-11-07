@@ -152,6 +152,9 @@ async def main() -> None:
         await notifier.bot.set_my_commands([
             BotCommand(command="panel", description="🎛 Панель управления (все кнопки)"),
             BotCommand(command="onboard", description="Настройка профиля по резюме (CV)"),
+            BotCommand(command="channels", description="Очередь каналов из каталога"),
+            BotCommand(command="channels_status", description="Состояние очереди каналов"),
+            BotCommand(command="cleanup", description="Убрать добавленные каналы"),
             BotCommand(command="deferred", description="Отложенные вакансии HH"),
         ])
     except Exception:

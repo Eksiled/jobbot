@@ -33,6 +33,13 @@ class AppContext:
     tg_resume: Any = None     # callable: вернуть обработчик (возобновить)
     tg_add_channel: Any = None  # async callable(username): подписка + горячее добавление
     tg_remove_channel: Any = None  # async callable(username): отписка + убрать из пула (пруннинг)
+    tg_cleanup_channel: Any = None
+    tg_onboard_join: Any = None
+    tg_cleanup_task: Any = None
+    tg_onboard_lock: Any = None
+    tg_dialogs_cache: Any = None
+    tg_dialogs_cached_at: float = 0.0
+    tg_onboard_listen: Any = None
     tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
     do_stop: Any = None         # async callable(): логика /stop (для команды и панели-кнопки)
     do_resume: Any = None       # async callable(): логика /resume

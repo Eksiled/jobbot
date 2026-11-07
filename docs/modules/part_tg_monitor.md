@@ -92,6 +92,15 @@
   локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin
   (активация / дозаливка mute+archive / проверка заявок); канал пропал из диалогов → `settings_ok=2`, ретрай
   прекращается; превью `/channels`/`/cleanup` одноразовые и ограничены.
+- **Pull без резолва + темп + чистка (07.11, P0.1):** `cached_pull(row)` (pull с `peer_id`+`access_hash`, напр. из
+  хэштег-discovery) активируется БЕЗ `get_entity` и **в обход дневного капа** (`may_activate`; лог `activation_cached`,
+  кап считает только `activation_attempt`; по-прежнему один канал за тик и не во флуде). Пауза между pull-каналами =
+  `pull_pause` = max(`pull_delay_seconds`, 60/`pull_max_requests_per_min`=3) — проход растягивается с ростом пула вместо
+  капа на число каналов. `prune_silent_pull(ctx, read_ok)` (раз в сутки, ТОЛЬКО по каналам, реально прочитанным в этом `pull_pass` — `pull_pass`
+  возвращает их множество; сбой чтения/непройденный канал не судится, не при остановленном
+  мониторинге/флуде, снапшот вакансий под локом): активный pull-канал старше `pull_prune_days`=14 без `relevant`-вакансии
+  за этот срок (`silent_pull_rows`) → `left` (`last_error='pruned_silent'`) + `removed_channels.txt` + одно уведомление.
+  Push-строки не трогаются.
 - **Ручная отписка и `/unlisten` (07.11, после живого прогона):** `detect_manual_unsubscribes` (чистое; сверка по
   username И `peer_id`; пустой/подозрительный снапшот — >50% при ≥3 — не вердикт) → `reconcile_manual_unsubscribes`
   на старте (по результату стартового `get_dialogs`, до матчинга/резолвов) и `maybe_check_manual_unsubscribes` раз в
@@ -105,6 +114,37 @@
   ответ «снял только с прослушки». Принято без фикса: совпадение username/числового id с ДРУГИМ чатом может помешать
   автоснятию (безопасная сторона — подстрахуют пруннинг и `/cleanup`).
 
+### `hashtag_discovery.py` + `hashtag_discovery_io.py` — хэштег-discovery каналов (P0.1, 07.11)
+Зачем: similar/snowball замкнуты на свой пул (≈0 новых/день), а нативный глобальный поиск постов TG по хэштегу
+(`channels.SearchPostsRequest(hashtag=…)`) **бесплатен** и отдаёт посты ВСЕХ публичных каналов сразу с `access_hash`
+→ новые job-каналы встают в pull-чтение без единого резолва. Разведка — память `tg-hashtag-search-probe`.
+- **Чистое (`hashtag_discovery.py`):** `clean_tag` (`\w{1,64}`, без `#`, lower; мусор → None) · `next_tag(tags, index)`
+  (round-robin) · `post_rows(messages, chats)` (страница выдачи → строки с `channel_id/access_hash/username/views/text/
+  is_broadcast`) · `norm_text`/`broadcast_keys` (первые 120 норм. символов в ≥3 каналах = бродкаст-спам) ·
+  **`real_rows`** — ГЕЙТ поста: `views > min_views` И не бродкаст И `catalog.job_signal ≥ min_job_signal` (=1; офлайн-
+  проверка 07.11: `looks_like_job_post` ≥2 маркеров резал реальные UA/UZ/короткие вакансии — он только в скоринг) ·
+  `channel_candidates` (только `broadcast`-каналы с username; `posts_seen/job_posts/real_posts/avg_views/spam_share`) ·
+  `score_candidate` (`channel_quality`/`catalog_tier`; тир информативный, очередь по нему НЕ гейтится) · `select_new`
+  (минус каталог/мониторинг/`removed_channels.txt`/любая строка `channel_onboard`) · `quota_verdict(before, after)` /
+  `baseline_verdict(baseline, before)` (ok/paid/unknown) · `calls_left` · `enqueue_room`.
+- **I/O (`hashtag_discovery_io.py`):** `check_remains(ctx, client)` (`CheckSearchPostsFlood()` без query — квоту не
+  тратит; сбой → None, FloodWait → общий бэкофф) · `search_tag` (пагинация `next_rate` + `InputPeerChannel` последнего
+  поста + id; стоп без `access_hash`; каждый запрос под `ctx.tg_onboard_lock`, НЕ во время пауз 20–40 с;
+  `flood_sleep_threshold=0`; учёт вызова в `action_log tg_hashtag/search_call`) · `hashtag_tick` · `hashtag_loop`
+  (фон `tg_hashtag`, `interval_hours`±jitter; стартует из `setup` только при `cfg.hashtag.enabled` и `onboard.enabled`).
+- **Тик:** гейты (enabled, мониторинг, флуд, meta `hashtag_paid_guard`, дневной кап вызовов) → `remains` ДО (None →
+  пропуск тика, класс B) → сверка с неразрешённым baseline → тег по кругу (meta `hashtag_next_index`) → `pages_per_run`
+  страниц → `remains` ПОСЛЕ → фильтр → новые каналы: запись в `channel_catalog` (`insert_hashtag_catalog_channel`,
+  `source='tg_hashtag'`, существующие строки НЕ трогаются) + в очередь **pull** с `peer_id`/`access_hash`
+  (`onboard_enqueue_with_peer`) — ТОЛЬКО пока есть место в дневном капе автопостановки (сверх — не пишем вовсе, найдутся
+  следующим проходом) → одно сводное уведомление.
+- **Защита от платного поиска:** `query=` и `allow_paid_stars` не используются никогда. `remains` уменьшился за тик →
+  meta `hashtag_paid_guard` + один алерт, цикл встаёт (снять — вручную удалить meta). Если `remains` после поиска
+  неизвестен или поиск ушёл во флуд — `remains` ДО (пишется в meta `hashtag_quota_baseline` ещё ПЕРЕД первым запросом — защита от крэша) остаётся и сверяется в следующем
+  тике (рост = суточный сброс, не платность).
+- Конфиг `cfg.hashtag` (`HashtagDiscoveryCfg`), **по умолчанию `enabled: false`** — включается после живого прогона.
+- `scripts/tg_hashtag.py` импортирует чистые функции отсюда (единый источник фильтра).
+
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
 
 ## Инварианты-грабли (сводно)
@@ -112,6 +152,7 @@
 - **Класс A** во всех классификаторах (через `_kw_hit`), не подстрокой.
 - **Класс B:** LLM-сбой → `error` (не пересылаем); FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.
 - Дедуп по `content_hash`/`tg_seen`.
+- **Хэштег-поиск:** только `hashtag=`, никогда `query=`/`allow_paid_stars`; падение `remains` = стоп + алерт.
 
 ## Связи
 - **Зовёт:** Telethon, `core/text_gen` (relevance), `core/db`, `core/background`, `core/flood`, `ctx.notifier`.

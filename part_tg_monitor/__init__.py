@@ -421,6 +421,9 @@ async def setup(ctx: AppContext) -> None:
                               lambda: onboard_loop(ctx, client, join_channel, _index_dialogs_by_username))
         start_background_loop(ctx, 'tg_pull',
                               lambda: pull_loop(ctx, client, digest, monitored, _process_message))
+        if ctx.app.cfg.hashtag.enabled:
+            from part_tg_monitor.hashtag_discovery_io import hashtag_loop
+            start_background_loop(ctx, 'tg_hashtag', lambda: hashtag_loop(ctx, client))
 
 
 # --------------------------- обработка сообщений ---------------------------

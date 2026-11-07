@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from telethon.errors import FloodWaitError
 from telethon.tl.types import InputPeerChannel
@@ -171,10 +171,38 @@ def test_pull_processes_chronologically_and_updates_cursor(tmp_path):
         calls.append((source.username, msg.id, backfill))
     async def run():
         ctx.tg_onboard_lock = asyncio.Lock()
-        await pull_pass(ctx, Client(), None, set(), process)
+        assert await pull_pass(ctx, Client(), None, set(), process) == {'pullchannel'}
     asyncio.run(run())
     assert calls == [('pullchannel', 1, True), ('pullchannel', 2, True), ('pullchannel', 3, True)]
     assert ctx.db.onboard_pull_active()[0]['last_msg_id'] == 3
+    ctx.db.close()
+
+
+def test_pull_pass_reports_only_processed_channels_before_flood(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _runtime_context(tmp_path)
+    rows = [dict(username=name, peer_id=i, access_hash=100, last_msg_id=0)
+            for i, name in enumerate(('ok', 'error', 'flood', 'unreached'), 1)]
+    monkeypatch.setattr(ctx.db, 'onboard_pull_active', lambda: rows)
+    monkeypatch.setattr(ctx.db, 'onboard_mark', lambda *args, **kwargs: None)
+    monkeypatch.setattr(io.asyncio, 'sleep', AsyncMock())
+
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            yield SimpleNamespace(id=peer.channel_id, date=datetime.now(UTC), message='job')
+
+    async def process(ctx, client, digest, monitored, source, message, *, backfill):
+        if source.username == 'error':
+            raise RuntimeError('transient')
+        if source.username == 'flood':
+            raise FloodWaitError(request=None, capture=60)
+
+    async def run():
+        ctx.tg_onboard_lock = asyncio.Lock()
+        assert await pull_pass(ctx, Client(), None, set(), process) == {'ok'}
+
+    asyncio.run(run())
     ctx.db.close()
 
 

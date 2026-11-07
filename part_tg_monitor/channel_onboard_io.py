@@ -8,18 +8,21 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from core.background import background_sleep, mark_progress
-from core.config import append_extra_channel
+from core.config import add_removed_channel, append_extra_channel
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
 from part_tg_monitor.channel_onboard import (
     JoinOutcome,
     JoinResult,
+    cached_pull,
     detect_manual_unsubscribes,
-    may_process,
+    may_activate,
     next_onboard_action,
     next_tick_seconds,
     progress_text,
+    pull_pause,
+    silent_pull_rows,
 )
 
 _PERMANENT = {'ChannelPrivateError', 'UsernameNotOccupiedError', 'UsernameInvalidError',
@@ -228,7 +231,8 @@ def _record_error(ctx, row, reason, *, flood=False, joining=False):
 async def process_one(ctx, client, row, join, index_dialogs):
     """One queue item per call, with no network retry inside this tick."""
     name = row['username']
-    ctx.db.log('tg_onboard', 'activation_attempt', target=name)
+    ctx.db.log('tg_onboard', 'activation_cached' if cached_pull(row) else 'activation_attempt',
+               target=name)
     if row['mode'] == 'push':
         async with ctx.tg_onboard_lock:
             result = await join(name, queue=True, recovering=row['status'] == 'joining',
@@ -279,11 +283,16 @@ async def process_one(ctx, client, row, join, index_dialogs):
             dialogs = await dialogs_index(ctx, client, index_dialogs)
             entity = dialogs.get(name)
             was_member = entity is not None
-            if entity is None:
+            if cached_pull(row):
+                from telethon.tl.types import InputPeerChannel
+                peer = InputPeerChannel(row['peer_id'], row['access_hash'])
+            elif entity is None:
                 if in_flood_backoff(ctx):
                     return
                 entity = await client.get_entity(name)
-            peer = await client.get_input_entity(entity)
+                peer = await client.get_input_entity(entity)
+            else:
+                peer = await client.get_input_entity(entity)
             from telethon.tl.types import InputPeerChannel
             if not isinstance(peer, InputPeerChannel):
                 raise ValueError('not a channel')
@@ -359,12 +368,12 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                 except OSError:
                     ctx.log.warning('[tg_onboard] failed to persist extra channel', exc_info=True)
                     break
-        row = ctx.db.onboard_next_queued(skip_push=bool(ctx.db.get_meta('onboard_push_paused')))
+        attempts = ctx.db.onboard_attempts_since(local_day_start_utc(ctx.app.cfg))
+        row = ctx.db.onboard_next_queued(skip_push=bool(ctx.db.get_meta('onboard_push_paused')),
+                                         cached_only=attempts >= cfg.daily_cap)
         if row:
             had_work = True
-        can_activate = bool(row) and may_process(
-            ctx.db.onboard_attempts_since(local_day_start_utc(ctx.app.cfg)),
-            cfg.daily_cap, in_flood_backoff(ctx))
+        can_activate = may_activate(row, attempts, cfg.daily_cap, in_flood_backoff(ctx))
         pending = [item for item in ctx.db.onboard_list(status='active', mode='push')
                    if not item['was_member'] and not item['settings_ok']]
         due = ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat())
@@ -402,6 +411,7 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
 
     cfg = ctx.app.cfg.onboard
     rows = ctx.db.onboard_pull_active()
+    read_ok = set()
     for index, row in enumerate(rows):
         if not ctx.monitoring_active or in_flood_backoff(ctx):
             break
@@ -441,8 +451,10 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
             async with ctx.tg_onboard_lock:
                 current = next((item for item in ctx.db.onboard_pull_active()
                                 if item['username'] == row['username']), None)
-                if cursor_ids and current is not None and current['last_msg_id'] == last:
-                    ctx.db.onboard_mark(row['username'], last_msg_id=max(cursor_ids))
+                if current is not None and current['last_msg_id'] == last:
+                    if cursor_ids:
+                        ctx.db.onboard_mark(row['username'], last_msg_id=max(cursor_ids))
+                    read_ok.add(row['username'])
         except Exception as exc:
             secs = _error(ctx, exc)
             if secs is not None:
@@ -450,12 +462,43 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
             if type(exc).__name__ == 'ChannelPrivateError':
                 ctx.db.onboard_mark(row['username'], status='failed', last_error='private')
         if index + 1 < len(rows):
-            await asyncio.sleep(random.uniform(*cfg.pull_delay_seconds))
+            await asyncio.sleep(pull_pause(cfg.pull_delay_seconds, cfg.pull_max_requests_per_min, random))
+    return read_ok
+
+
+async def prune_silent_pull(ctx, read_ok):
+    now = datetime.now(UTC)
+    last = ctx.db.get_meta('pull_pruned_at')
+    if last:
+        try:
+            if now - datetime.fromisoformat(last) < timedelta(days=1):
+                return
+        except (ValueError, TypeError):
+            ctx.log.warning('[tg_pull] invalid prune timestamp', exc_info=True)
+    cutoff = now - timedelta(days=ctx.app.cfg.onboard.pull_prune_days)
+    async with ctx.tg_onboard_lock:
+        if not ctx.monitoring_active or in_flood_backoff(ctx):
+            return
+        relevant = {}
+        for key, value in ctx.db.last_relevant_vacancies().items():
+            if key:
+                name = str(key).strip().lstrip('@').lower()
+                relevant[name] = max(relevant.get(name, ''), value or '')
+        rows = silent_pull_rows(ctx.db.onboard_list(status='active', mode='pull'), relevant, cutoff, read_ok)
+        for row in rows:
+            add_removed_channel(row['username'])
+            ctx.db.onboard_mark(row['username'], status='left', left_at=now.isoformat(),
+                                last_error='pruned_silent')
+    ctx.db.set_meta('pull_pruned_at', now.isoformat())
+    if rows:
+        await ctx.notifier.send(f'Убрано тихих pull-каналов: {len(rows)}')
 
 
 async def pull_loop(ctx, client, digest, monitored, process_message):
     while True:
         if ctx.monitoring_active and not in_flood_backoff(ctx):
-            await pull_pass(ctx, client, digest, monitored, process_message)
+            read_ok = await pull_pass(ctx, client, digest, monitored, process_message)
+            if read_ok and ctx.monitoring_active and not in_flood_backoff(ctx):
+                await prune_silent_pull(ctx, read_ok)
         delay = max(1, ctx.app.cfg.onboard.pull_interval_min * 60 + random.uniform(-60, 60))
         await background_sleep(ctx, 'tg_pull', delay)

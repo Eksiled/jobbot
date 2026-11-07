@@ -39,3 +39,5 @@ data/removed_channels.txt
 
 # TGStat собранные пулы (большие дампы постов, не в git)
 data/tgstat_pool/
+# Пулы хэштег-поиска TG (channels.searchPosts) — дампы постов, не в git
+data/tg_hashtag_pool/

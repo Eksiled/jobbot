@@ -191,7 +191,7 @@ async def _run_tag(ctx, client, cfg, since, tag, before, stats):
         ctx.db.set_meta('hashtag_quota_baseline', '')
     real = real_rows(rows, min_views=cfg.min_views,
                      broadcast_min_channels=cfg.broadcast_min_channels,
-                     min_job_signal=cfg.min_job_signal)
+                     min_job_signal=cfg.min_job_signal, direction=cfg.target_direction)
     stats['passed'] = len(real)
     candidates = channel_candidates(rows, real, cfg.broadcast_min_channels)
     try:

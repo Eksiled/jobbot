@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 
 from core.catalog import catalog_tier, channel_quality, job_signal, looks_like_job_post
+from core.direction import MARKERS, _kw_hit
 from part_tg_monitor.channel_onboard import normalize
 
 
@@ -45,11 +46,18 @@ def broadcast_keys(rows, min_channels=3):
     return {key for key, names in channels.items() if len(names) >= min_channels}
 
 
-def real_rows(rows, *, min_views=20, broadcast_min_channels=3, min_job_signal=1):
+def direction_hit(text, direction):
+    body = re.sub(r'#\w+', ' ', text or '')
+    return any(_kw_hit(body, marker) for marker in MARKERS[direction])
+
+
+def real_rows(rows, *, min_views=20, broadcast_min_channels=3, min_job_signal=1,
+              direction=None):
     spam = broadcast_keys(rows, broadcast_min_channels)
     return [row for row in rows if (row.get('views') or 0) > min_views
             and norm_text(row.get('text', '')) not in spam
-            and job_signal(row.get('text', '')) >= min_job_signal]
+            and job_signal(row.get('text', '')) >= min_job_signal
+            and (direction is None or direction_hit(row.get('text', ''), direction))]
 
 
 def channel_candidates(rows, real, broadcast_min_channels=3):

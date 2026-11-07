@@ -238,7 +238,17 @@ class HashtagDiscoveryCfg(BaseModel):
     min_views: int = 20
     broadcast_min_channels: int = Field(default=3, ge=1)
     min_job_signal: int = Field(default=1, ge=0)
+    target_direction: str | None = 'hr'
     auto_enqueue_daily_cap: int = Field(default=25, ge=0, le=100)
+
+    @field_validator('target_direction')
+    @classmethod
+    def validate_target_direction(cls, value):
+        from core.direction import DIRECTIONS
+
+        if value is not None and (value not in DIRECTIONS or value == 'other'):
+            raise ValueError('target_direction must be a supported direction other than other')
+        return value
 
 
 class ResumeBinding(BaseModel):

@@ -204,12 +204,11 @@ def main() -> None:
     for uname, rec in pools.items():
         texts = rec["texts"]
         candidate = candidates.get(uname)
-        # A zero-relevance candidate needs a sufficient sample to establish genre.
+        # Override a larger discovery sample only with a sufficient preview.
         if candidate and (not texts or (
-            (candidate["relevant_posts"] or 0) == 0 and len(texts) < MIN_PREVIEW_POSTS
-        ) or (
-            (candidate["relevant_posts"] or 0) > 0
-            and (candidate["screened_posts"] or 0) > len(texts)
+            (candidate["screened_posts"] or 0) > len(texts)
+            and ((candidate["relevant_posts"] or 0) > 0
+                 or len(texts) < MIN_PREVIEW_POSTS)
         )):
             continue
         processed_pools.add(uname)

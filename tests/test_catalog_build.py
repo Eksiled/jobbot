@@ -173,6 +173,19 @@ def test_short_preview_leaves_unknown_genre_unrated(monkeypatch, tmp_path):
     assert (row["source"], row["posts_seen"], row["tier"]) == ("discovery", 20, None)
 
 
+def test_unscreened_candidate_with_short_pool_is_rated(monkeypatch, tmp_path):
+    def setup(db):
+        db.conn.execute("INSERT INTO discovered_channels "
+                        "(username, first_seen, screened_posts, relevant_posts) "
+                        "VALUES ('chan', 'today', 0, 0)")
+        db.conn.commit()
+
+    posts = [{"link": f"t.me/chan/{i}", "text": "Hiring: salary"} for i in range(3)]
+    row = _run_build(monkeypatch, tmp_path, posts, setup)["chan"]
+    assert (row["source"], row["posts_seen"], row["job_posts"]) == ("tgstat", 3, 3)
+    assert row["tier"] is not None
+
+
 def test_lower_bound_preserves_existing_source(monkeypatch, tmp_path):
     def setup(db):
         db.conn.execute("INSERT INTO discovered_channels "

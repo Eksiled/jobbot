@@ -265,14 +265,6 @@ def render_profile(profile: Profile) -> str:
         lines.append("Образование: " + "; ".join(p.education))
     if p.languages:
         lines.append("Языки: " + ", ".join(p.languages))
-    contacts = getattr(p, "contacts", {}) or {}
-    parts = []
-    if contacts.get("telegram"):
-        parts.append(f"Telegram {contacts['telegram']}")
-    if contacts.get("email"):
-        parts.append(f"email {contacts['email']}")
-    if parts:
-        lines.append("Контакты: " + ", ".join(parts))
     return "\n".join(lines) if lines else "(профиль не заполнен)"
 
 
@@ -343,7 +335,10 @@ class TextGen:
             )
         except Exception as e:
             raise RuntimeError(f"DeepSeek недоступен: {e}") from e
-        return (resp.choices[0].message.content or "").strip()
+        result = (resp.choices[0].message.content or "").strip()
+        if not result:
+            raise RuntimeError("DeepSeek вернул пустой ответ")
+        return result
 
     def _call_gemini(self, model: str, prompt: str, max_tokens: int,
                      temperature: float) -> str:
@@ -362,7 +357,10 @@ class TextGen:
             )
         except Exception as e:
             raise RuntimeError(f"Gemini недоступен: {e}") from e
-        return (resp.text or "").strip()
+        result = (resp.text or "").strip()
+        if not result:
+            raise RuntimeError("Gemini вернул пустой ответ")
+        return result
 
     def _call_anthropic(self, model: str, prompt: str, max_tokens: int,
                         effort: str | None) -> str:
@@ -381,7 +379,10 @@ class TextGen:
             raise RuntimeError(f"Claude API ошибка {code}: {e}") from e
         except self._anthropic.APIConnectionError as e:
             raise RuntimeError(f"Claude API недоступен: {e}") from e
-        return self._extract_text(msg)
+        result = self._extract_text(msg)
+        if not result:
+            raise RuntimeError("Claude вернул пустой ответ")
+        return result
 
     def _call_ollama(self, model: str, prompt: str, max_tokens: int,
                      temperature: float) -> str:
@@ -395,9 +396,12 @@ class TextGen:
         except Exception as e:
             raise RuntimeError(f"Ollama недоступен (модель {model}): {e}") from e
         try:
-            return (resp.message.content or "").strip()
+            result = (resp.message.content or "").strip()
         except AttributeError:
-            return (resp["message"]["content"] or "").strip()
+            result = (resp["message"]["content"] or "").strip()
+        if not result:
+            raise RuntimeError("Ollama вернул пустой ответ")
+        return result
 
     def unload(self) -> None:
         """Выгрузить модель(и) Ollama из памяти (освободить VRAM). keep_alive=0."""
@@ -497,7 +501,9 @@ class TextGen:
             key = cache_key("relevance", self.relevance_model, prompt)
             cached = self.db.cache_get(key)
             if cached is not None:
-                return self._parse_relevance(cached)
+                parsed = self._parse_relevance(cached)
+                if parsed[0] is not None:
+                    return parsed
 
         try:
             raw = self._call(self.relevance_model, prompt, max_tokens=300,
@@ -506,9 +512,14 @@ class TextGen:
             if self.fallback is None:
                 raise
             return self.fallback.relevance(vacancy_text, profile)
+        parsed = self._parse_relevance(raw)
+        if parsed[0] is None:
+            if self.fallback is not None:
+                return self.fallback.relevance(vacancy_text, profile)
+            raise RuntimeError("LLM: вердикт релевантности не распознан")
         if self.db is not None and key is not None:
             self.db.cache_set(key, "relevance", raw)
-        return self._parse_relevance(raw)
+        return parsed
 
     def match_score(self, vacancy_text: str, profile: Profile) -> tuple[int, str]:
         """0-100: насколько вакансия подходит кандидату (роль+уровень+домен).
@@ -523,7 +534,12 @@ class TextGen:
             if self.fallback is None:
                 raise
             return self.fallback.match_score(vacancy_text, profile)
-        return self._parse_score(raw)
+        parsed = self._parse_score(raw)
+        if parsed[0] is None:
+            if self.fallback is not None:
+                return self.fallback.match_score(vacancy_text, profile)
+            raise RuntimeError("LLM: оценка не распознана")
+        return parsed
 
     def analyze_vacancy(self, vacancy_text: str, profile: Profile) -> dict:
         """Единый анализ вакансии для HH: match-скор (с учётом ожиданий по з/п)
@@ -540,25 +556,41 @@ class TextGen:
             if self.fallback is None:
                 raise
             return self.fallback.analyze_vacancy(vacancy_text, profile)
-        return self._parse_analysis(raw)
+        result = self._parse_analysis(raw)
+        if result["score"] is None:
+            if self.fallback is not None:
+                result = self.fallback.analyze_vacancy(vacancy_text, profile)
+            if type(result.get("score")) is not int or not 0 <= result["score"] <= 100 or result.get("reason") == "ответ LLM не распознан":
+                result["score"] = 0
+                result["reason"] = "ответ LLM не распознан"
+        return result
 
     @staticmethod
     def _parse_analysis(raw: str) -> dict:
         """JSON из ответа модели -> нормализованный dict (устойчиво к мусору/фенсам)."""
         data: dict = {}
+        json_valid = False
         m = re.search(r"\{.*\}", raw, re.DOTALL)
         if m:
             try:
                 data = json.loads(m.group())
+                json_valid = isinstance(data, dict)
+                if not json_valid:
+                    data = {}
             except Exception:
                 data = {}
 
         score = data.get("score")
-        try:
-            score = min(100, max(0, int(score)))
-        except Exception:
-            n = re.search(r"\d{1,3}", raw)
-            score = min(100, int(n.group())) if n else 0
+        if isinstance(score, float) and score.is_integer():
+            score = int(score)
+        elif isinstance(score, str) and re.fullmatch(r"[0-9]+", score.strip()):
+            score = int(score.strip())
+        if type(score) is not int or not 0 <= score <= 100:
+            score = None
+            if not json_valid:
+                n = re.search(r"\bscore[^0-9]{0,5}(\d{1,3})\b", raw, re.I)
+                if n and int(n.group(1)) <= 100:
+                    score = int(n.group(1))
 
         def _s(key: str, default: str = "") -> str:
             v = data.get(key, default)
@@ -576,30 +608,23 @@ class TextGen:
         }
 
     @staticmethod
-    def _parse_score(raw: str) -> tuple[int, str]:
+    def _parse_score(raw: str) -> tuple[int | None, str]:
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
-        score = 0
+        score = None
         if lines:
-            m = re.search(r"\d{1,3}", lines[0])
+            m = re.match(r"^(?:\*+\s*)?(?:(?:score|оценка|match)\s*:\s*(?:\*+\s*)?)?(100|[0-9]{1,2})\b(?![.,]\d)", lines[0], re.I)
             if m:
-                score = min(100, int(m.group()))
+                score = int(m.group(1))
         reason = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
         return score, reason
 
     @staticmethod
-    def _parse_relevance(raw: str) -> tuple[bool, str]:
+    def _parse_relevance(raw: str) -> tuple[bool | None, str]:
         """Устойчиво к преамбуле: смотрим, что встретилось раньше — RELEVANT или REJECT."""
-        up = raw.upper()
-        i_rel, i_rej = up.find("RELEVANT"), up.find("REJECT")
-        if i_rel == -1 and i_rej == -1:
-            is_relevant = False            # не распознали вердикт — безопаснее отклонить
-        elif i_rej == -1:
-            is_relevant = True
-        elif i_rel == -1:
-            is_relevant = False
-        else:
-            is_relevant = i_rel < i_rej
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        pattern = r"\b(?:NOT\s+RELEVANT|RELEVANT|REJECT)\b"
+        m = (re.search(pattern, lines[0], re.I) if lines else None) or re.search(pattern, raw)
+        is_relevant = m.group().upper() == "RELEVANT" if m else None
         reason = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
         return is_relevant, reason
 

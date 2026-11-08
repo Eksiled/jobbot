@@ -78,6 +78,11 @@ CV, загруженный в бот, сохраняется как файл д�
     в т.ч. с расширением (`con.docx`). Используется и для имени файла, и для **ключа профиля** (`_binding`).
   - `cv_target(root, key, filename)` → `root/data/cv/<key>/<filename>`; `ValueError`, если resolved-путь не
     строго внутри `data/cv/<key>` (ключ — `[A-Za-z0-9_-]+`).
+  - `cv_path_allowed(root, rel) -> Path | None` (08.11, аудит) — resolved-путь CV, только если он строго внутри
+    `root/data/cv` (абсолютные, `..`, symlink-побег → `None`); IO-ошибки резолва НЕ глотаются (пробрасываются).
+    Зовёт `part_tg_outreach._deliver` перед `send_file`: вне `data/cv` → `needs_manual`, файл не уходит (защита от
+    отправки рекрутёру `data/jobbot.session` и т.п. по опечатке в `cv_path`). Плюс валидатор `cv_path` в `core/config`
+    (`ResumeBinding`/`Config`): абсолютный/корневой путь или `..` → ошибка конфига.
   - `cv_rel_path(root, path)` — POSIX-путь относительно корня (то, что пишется в конфиг).
   - `write_cv_atomic(path, data)` — temp-файл в той же папке → `os.replace`, temp чистится в `finally`.
   - `plan_profile_archive(root, key, profile, remaining, now=None)` → `(archive, moves, cv_dir|None)` — чистый

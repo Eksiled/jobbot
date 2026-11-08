@@ -22,7 +22,7 @@ marketing/sales/finance/support_ops/other), **независимо от жанр
 - `hr` вперёд не приоритизируется — все направления равны (урок: HR-центричность выбрасывала 212 job-каналов).
 
 ## Связи
-- **Зовёт:** `part_tg_monitor.filtering._kw_hit`.
+- **Зовёт:** `core.text_match._kw_hit` (08.11: `kw_pattern`/`_kw_hit` вынесены из `part_tg_monitor.filtering` в чистый `core/text_match.py` — ядро больше не зависит от части; `filtering` их ре-экспортирует).
 - **Кто зовёт:** `scripts/catalog_label_directions.py` (keyword-метка + LLM-уточнение shortlist).
   Результат пишется в колонку `channel_catalog.direction` через `core/db`.
 

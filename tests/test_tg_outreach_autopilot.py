@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 from telethon.tl.types import User
 from test_tg_outreach import context
 
+from core.config import Profile
 from core.db import DB
 from part_tg_outreach import autopilot_tick
 
@@ -62,7 +63,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    chosen_profile = object()
+    chosen_profile = Profile()
     select = AsyncMock()
     ctx.notifier.choose = select
     ctx.app.profile_for = Mock(return_value=chosen_profile)
@@ -122,3 +123,32 @@ def test_empty_draft_requires_three_attempts(monkeypatch):
         assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == str(attempt)
         assert ctx.db.row['outreach_status'] == ('needs_manual' if attempt == 3 else None)
     ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_generation_runtime_error_requires_three_attempts(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.textgen.outreach.side_effect = RuntimeError('empty response')
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    for attempt in range(1, 4):
+        asyncio.run(autopilot_tick(ctx))
+        assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == str(attempt)
+        assert ctx.db.row['outreach_status'] == ('needs_manual' if attempt == 3 else None)
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_number_only_violation_is_sent(monkeypatch, caplog):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.textgen.outreach.return_value = 'The salary is 5000.'
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(autopilot_tick(ctx))
+    ctx.tg_client.send_message.assert_awaited_once()
+    assert ctx.db.row['outreach_status'] == 'sent'
+    assert '5000' in caplog.text

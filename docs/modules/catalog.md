@@ -50,7 +50,7 @@
   `subscribers` используются они, иначе фолбэк на `avg_views`.
 
 ## Связи
-- **Зовёт:** `part_tg_monitor.filtering` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова.
+- **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`
   (разметка направлений, спам-кап), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
   `core/settings_menu.py` (команды каталога в боте). `part_tg_monitor/hashtag_discovery.py` (07.11: гейт `job_signal`,

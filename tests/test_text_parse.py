@@ -6,8 +6,8 @@ from core.text_gen import TextGen
 def test_parse_score_basic():
     assert TextGen._parse_score("73\nхорошо подходит")[0] == 73
     assert TextGen._parse_score("0\nнет")[0] == 0
-    assert TextGen._parse_score("200")[0] == 100          # клампим в 100
-    assert TextGen._parse_score("")[0] == 0               # пусто -> 0
+    assert TextGen._parse_score("200")[0] is None
+    assert TextGen._parse_score("")[0] is None
 
 
 def test_parse_score_reason():
@@ -21,8 +21,10 @@ def test_parse_relevance_verdict():
     # преамбула: берём вердикт, который встретился раньше
     assert TextGen._parse_relevance("Ответ: RELEVANT, не REJECT")[0] is True
     assert TextGen._parse_relevance("сначала REJECT потом RELEVANT")[0] is False
-    # не распознали -> безопаснее отклонить
-    assert TextGen._parse_relevance("непонятный ответ")[0] is False
+    assert TextGen._parse_relevance("непонятный ответ")[0] is None
+    assert TextGen._parse_relevance("No verdict\nthe role is relevant")[0] is None
+    assert TextGen._parse_relevance("No verdict\nREJECT")[0] is False
+    assert TextGen._parse_relevance("relevant\nreason")[0] is True
 
 
 def test_parse_analysis_json():
@@ -42,7 +44,7 @@ def test_parse_analysis_fenced_and_garbage():
     d2 = TextGen._parse_analysis("совсем мусор score 55 бла")
     assert d2["score"] == 55               # фолбэк-регекс вытащил число
     d3 = TextGen._parse_analysis("ничего")
-    assert d3["score"] == 0
+    assert d3["score"] is None
 
 
 def test_content_hash_normalization():

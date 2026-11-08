@@ -8,6 +8,20 @@ from datetime import datetime
 from pathlib import Path
 
 
+def cv_path_allowed(root: Path, rel: str) -> Path | None:
+    """Resolve a CV path only if it remains under the project's data/cv directory."""
+    try:
+        root = Path(root).resolve()
+        expected_base = root / "data" / "cv"
+        base = expected_base.resolve()
+        if base != expected_base:
+            return None
+        path = (root / rel).resolve()
+        return path if path.is_relative_to(base) and path != base else None
+    except ValueError:
+        return None
+
+
 def is_windows_reserved(name: str) -> bool:
     return bool(re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", name.split(".")[0].rstrip(" ")))
 

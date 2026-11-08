@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import tempfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any
 
 import yaml
@@ -269,6 +271,14 @@ class HashtagDiscoveryCfg(BaseModel):
         return value
 
 
+def _validate_cv_path(value: str) -> str:
+    if value and (Path(value).is_absolute() or PureWindowsPath(value).root
+                  or PureWindowsPath(value).drive or ".." in PureWindowsPath(value).parts
+                  or ".." in Path(value).parts):
+        raise ValueError("Путь к CV должен быть относительным и не содержать '..'")
+    return value
+
+
 class ResumeBinding(BaseModel):
     """Привязка одного HH-резюме к profile-файлу (вариант «профиль-на-резюме»)."""
     key: str = Field(min_length=1)       # идентификатор резюме (lead/project), непустой
@@ -279,6 +289,8 @@ class ResumeBinding(BaseModel):
     hh_id: str = ""                      # id резюме на HH (опционально)
     professional_role: list[int] = Field(default_factory=list)
     min_match_score: int | None = None
+
+    _cv_path_validator = field_validator("cv_path")(_validate_cv_path)
 
     @field_validator("key")
     @classmethod
@@ -322,6 +334,8 @@ class Config(BaseModel):
     onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     hashtag: HashtagDiscoveryCfg = Field(default_factory=HashtagDiscoveryCfg)
     resumes: list[ResumeBinding] = Field(default_factory=list)
+
+    _cv_path_validator = field_validator("cv_path")(_validate_cv_path)
 
 
 # --------------------------- Профиль (profile.yaml) ---------------------------
@@ -417,8 +431,18 @@ def set_override(keys: list[str], value: Any) -> None:
         d = d[k]
     d[keys[-1]] = value
     OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with OVERRIDES_PATH.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=OVERRIDES_PATH.parent,
+                                         delete=False) as fh:
+            temp_path = Path(fh.name)
+            yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, OVERRIDES_PATH)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def load_profiles(root: Path, resumes) -> dict[str, Profile]:

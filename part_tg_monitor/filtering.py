@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from core.text_match import _kw_hit as _kw_hit
+from core.text_match import kw_pattern as kw_pattern
+
 # @username (Telegram: 5-32 символа, начинается с буквы)
 _RE_USERNAME = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{3,31})")
 # Совпадает с проверкой target_username в outreach: только полный username.
@@ -16,26 +19,6 @@ _RE_APPLY_USERNAME = re.compile(r"(?<![\w@])@[A-Za-z][A-Za-z0-9_]{4,31}(?![\w])"
 _RE_TME = re.compile(r"(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_+/]+)", re.I)
 # телефон в международном/городском формате
 _RE_PHONE = re.compile(r"(?<!\w)\+?\d[\d\-\s()]{7,}\d(?!\w)")
-
-
-def kw_pattern(kw: str) -> re.Pattern[str]:
-    r"""Ключевое слово как префикс слова: \bрекрут\w* ловит рекрутер/рекрутинг,
-    \bhr\w* ловит HR/HRBP/HRD, но НЕ 'through'/'hryvnia' (нет границы слова перед
-    'hr'). В фразах суффикс допускается у последнего слова и у нефинальных
-    кириллических слов для склонений. Английские нефинальные слова (ta, of)
-    совпадают точно: например, 'ta manager' не ловит 'task manager'."""
-    tokens = kw.split()
-    parts = []
-    for i, token in enumerate(tokens):
-        is_last = i == len(tokens) - 1
-        suffix = r"\w*" if is_last or re.search(r"[а-яё]", token, re.IGNORECASE) else ""
-        parts.append(re.escape(token) + suffix)
-    pattern = r"\b" + r"\s+".join(parts)
-    return re.compile(pattern, re.IGNORECASE | re.UNICODE)
-
-
-def _kw_hit(text: str, kw: str) -> bool:
-    return kw_pattern(kw).search(text) is not None
 
 
 def keyword_match(

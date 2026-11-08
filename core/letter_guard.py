@@ -68,7 +68,7 @@ class LetterGuard:
             violations.append(f"объём {len(text)} знаков > {self.max_length}")
         allowed_url_spans: list[tuple[int, int]] = []
         allowed_contact_spans = [
-            (m.start(), m.end()) for m in EMAIL_RE.finditer(text)
+            (m.start(), m.end()) for regex in (EMAIL_RE, TG_RE) for m in regex.finditer(text)
             if m.group(0).lower() in self.allowed_contacts
         ]
         for m in URL_RE.finditer(text):
@@ -97,7 +97,7 @@ class LetterGuard:
             tok = m.group(0)
             if len(tok) < 2 or tok in allowed:
                 continue
-            if any(s <= m.start() < e for s, e in allowed_url_spans):
+            if any(s <= m.start() < e for s, e in allowed_url_spans + allowed_contact_spans):
                 continue
             violations.append(f"число вне профиля: {tok}")
         return violations

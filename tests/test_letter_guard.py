@@ -64,8 +64,8 @@ def test_profile_contacts_are_rendered_and_allowed():
     profile = _profile()
     profile.contacts.update(telegram="@it_is_Eksi", email="viktor.safonov1223@gmail.com")
     rendered = render_profile(profile)
-    assert "@it_is_Eksi" in rendered
-    assert "viktor.safonov1223@gmail.com" in rendered
+    assert "@it_is_Eksi" not in rendered
+    assert "viktor.safonov1223@gmail.com" not in rendered
     guard = from_profile(profile)
     assert guard.check("Telegram: @it_is_Eksi, email: viktor.safonov1223@gmail.com") == []
     assert guard.check("Telegram: @IT_IS_EKSI, email: VIKTOR.SAFONOV1223@GMAIL.COM") == []

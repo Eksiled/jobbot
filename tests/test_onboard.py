@@ -10,6 +10,7 @@ from core.config import Profile
 from core.cv_read import read_cv
 from core.onboard import (
     ONBOARD_PROMPT,
+    _clean_experience,
     build_config_suggestions,
     build_profile_yaml,
     extract_from_cv,
@@ -17,6 +18,31 @@ from core.onboard import (
     resolve_hh_roles,
 )
 from part_onboard import _profiles_text
+
+
+@pytest.mark.parametrize('field,value', [
+    ('role', 'ФРИЛАНСЕР'), ('period', 'self-employed'),
+    ('highlights', ['ИП']), ('role', 'independent contractor'),
+    ('role', 'индивидуальный предприниматель'), ('role', 'самозанятый'),
+])
+def test_experience_retains_unnamed_freelance(field, value):
+    entry = {'company': '', 'role': '', 'period': '', 'highlights': []}
+    entry[field] = value
+    cv_text = value if isinstance(value, str) else value[0]
+    assert _clean_experience([entry], cv_text) == [{**entry, 'company': 'Фриланс'}]
+
+
+def test_unnamed_freelance_requires_cv_evidence(caplog):
+    entry = {'company': '', 'role': 'Фрилансер', 'period': '', 'highlights': []}
+    assert _clean_experience([entry], 'Опыт рекрутера') == []
+    assert 'discarded' in caplog.text
+    assert _clean_experience([{**entry, 'role': 'Recruiter'}], 'Фриланс') == []
+
+
+@pytest.mark.parametrize('role', ['Recruiter', 'типография'])
+def test_experience_drops_unnamed_non_freelance(role, caplog):
+    assert _clean_experience([{'company': '', 'role': role}], '') == []
+    assert 'discarded' in caplog.text
 
 
 def test_profiles_text_formats_bindings_and_fallback_roles():

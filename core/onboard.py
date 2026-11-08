@@ -15,6 +15,7 @@ from core.text_gen import build_textgen
 
 _LOG = logging.getLogger(__name__)
 _NUMBER = re.compile(r'\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?')
+_FREELANCE = re.compile(r'\b(?:фриланс\w*|freelance\w*|самозанят\w*|self-employed|ип|индивидуальн\w+\s+предпринимател\w*|independent\s+contractor|contractor)\b', re.IGNORECASE)
 
 ONBOARD_PROMPT = '''Ты помогаешь кандидату настроить ассистента поиска работы по его РЕЗЮМЕ.
 Из текста CV извлеки структуру и верни СТРОГО один JSON-объект — без markdown, без пояснений.
@@ -52,6 +53,7 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
 роли, которые легко спутать, но кандидат их НЕ ищет.
 Факты бери ТОЛЬКО из текста CV, никогда не выдумывай числа, компании или результаты. Если в CV нет цифр, metrics = [].
+Для фриланса и самозанятости указывай company точно как в CV, а если названия нет — «Фриланс».
 Опыт перечисляй от последнего места работы к более ранним. Один факт = одно место работы: никогда не объединяй
 достижения разных компаний в одном пункте и не переноси тип бизнеса или продукт одной компании на другую.'''
 
@@ -96,10 +98,16 @@ def _clean_experience(items, cv_text: str) -> list:
         entry["highlights"] = item.get("highlights", [])
         if (not all(isinstance(entry[key], str) for key in ("company", "role", "period"))
                 or not isinstance(entry["highlights"], list)
-                or not all(isinstance(fact, str) for fact in entry["highlights"])
-                or not entry["company"].strip()):
+                or not all(isinstance(fact, str) for fact in entry["highlights"])):
             _LOG.warning("Invalid experience item in CV extraction; discarded")
             continue
+        if not entry["company"].strip():
+            if _FREELANCE.search(cv_text) and any(_FREELANCE.search(value) for value in
+                   [entry["role"], entry["period"], *entry["highlights"]]):
+                entry["company"] = "Фриланс"
+            else:
+                _LOG.warning("Invalid experience item in CV extraction; discarded")
+                continue
         highlights = []
         for fact in entry["highlights"]:
             if not _numbers(fact) <= cv_numbers:

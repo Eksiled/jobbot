@@ -49,6 +49,21 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки), через
   `run_apply_dialog(include_decide=False)` — **паритет с ручным `/hh`**: отмена → триаж, не «пропущено».
   ⚠️ фоновые карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.
+- **`apply_from_tg(ctx, tg_vac_id, hh_id)` (08.11, P1 11b+11c) — «🟦 Откликнуться через HH» с TG-карточки.** Колбэк
+  `tghh:<tg_id>:<hh_id>` регистрирует `part_hh/__init__` (`parse_tg_hh_callback` — строгий regex; гард дабл-клика
+  `_TG_HH_ACTIVE` по hh_id, ставится ДО `cb.answer`; таск держится в `_TG_HH_TASKS`; кнопки карточки НЕ снимаются).
+  Поток: дедуп `tg_hh_block_reason(row)` (чистая, живёт в `core/hh_delivery`, реэкспорт из runner; та же функция скрывает 🟦-кнопку на TG-карточке для уже откликнутых; `sent`/`submitting`/`skipped`+«уже откликались» → «уже откликались»,
+  `needs_manual` → «требует ручной проверки»; остальное, включая авто-`skipped`/`declined`/`deferred`, — можно: явный клик
+  владельца) ДО браузера и повторно после чтения страницы → `_guarded_page` → `fetch_vacancy_text` (пусто → «не удалось
+  прочитать», в БД ничего) + `parser.read_vacancy_header` (title/company) → `add_hh` + `db.hh_reopen_for_manual_apply`
+  (занимает вакансию статусом `drafted`; уже `drafted` = отклик с HH-карточки или прерванный диалог → «заверши его или /hh»; исключение ПОСЛЕ захвата, но ДО `apply_to_vacancy` → захват снимается `drafted→matched`, можно нажать снова; сброс устаревшего `hh_stop_requested`, если HH-цикл не идёт) → скоринг
+  `_analyze_profiles` (общий с `run_hh_cycle`; без порога и keyword-гейта; сбой → WARN, без скоров) → **11c `_link_check`**
+  → `run_apply_dialog(include_decide=False, warning=...)` → `apply_to_vacancy` → `_handle_apply_result` (общий с `apply_single`).
+  **11c сверка пост↔вакансия (`part_hh/link_check.py`, чистое):** `build_link_check_prompt` (сравнение по должности/
+  обязанностям, НЕ по компании/бренду/юрлицу — кейс Sharmax Motors ↔ «БАРС…»; тексты в разделителях как недоверенные
+  данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
+  «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
+  идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
 - `_guard_cover` — прогон письма через `letter_guard`; `_cover_header` добавляет пометку «проверь стиль»
   (из `cover_style_warning`), НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
 - **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по
@@ -71,7 +86,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +
   `remote`. `collect_vacancies`/`fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
-  `blocked_content`/`is_login_redirect`; `HHBlocked`/`HHLoggedOut`. **`collect_resume_ids(page, base_url)`** —
+  `blocked_content`/`is_login_redirect`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
+с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —
   читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
 
 ### `ranking.py` — свежесть и приоритет (чистый)
@@ -103,4 +119,5 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - **Зовёт:** Playwright (`browser`), `core/text_gen` (analyze/cover + letter_guard), `core/scoring`
   (выбор профиля + резюме), `core/notify` (confirm/choose), `core/db` (статусы/лимиты/дедуп), `core/config`.
 - **Кто зовёт:** `main.PARTS`; `core/diagnostics`/`settings_menu` (команды/`/screen`); фоновый `_screen_loop`;
-  `part_onboard` (`list_hh_resumes` + `report_block`/`report_relogin` — привязка HH-резюме из меню профилей, 07.11).
+  `part_onboard` (`list_hh_resumes` + `report_block`/`report_relogin` — привязка HH-резюме из меню профилей, 07.11);
+  TG-карточка `part_tg_monitor` (кнопка `tghh:` → `apply_from_tg`, 08.11). `apply_from_tg` читает `db.get_tg_vacancy` (текст поста для 11c).

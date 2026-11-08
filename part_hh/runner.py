@@ -19,6 +19,7 @@ from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
+from core.hh_delivery import tg_hh_block_reason
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
 from core.scoring import (
     best_key_from_scores,
@@ -35,6 +36,7 @@ from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
+from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
 from part_tg_monitor.filtering import keyword_match
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
@@ -42,6 +44,32 @@ TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 
                   ("decline", "❌ Не интересно")]
 DECIDE_OPTIONS = [("send", "✍️ Да, написать отклик"), ("defer", "📌 Отложить"),
                   ("skip", "⏭ Пропустить")]
+_TG_HH_ACTIVE: set[str] = set()
+_TG_HH_TASKS: set[asyncio.Task] = set()
+
+
+async def _analyze_profiles(ctx, text):
+    profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+    analyses = []
+
+    def analyze_profile(vacancy_text, profile):
+        analysis = ctx.textgen.analyze_vacancy(vacancy_text, profile)
+        analyses.append(analysis)
+        return analysis.get('score', 0), analysis.get('reason', '')
+
+    result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
+    return result, dict(zip(profiles, analyses, strict=False))[result.best_key]
+
+
+async def _link_check(ctx, post_text, hh_title, hh_text) -> str | None:
+    try:
+        prompt = build_link_check_prompt(post_text, hh_title, hh_text)
+        raw = await asyncio.to_thread(ctx.textgen.classify_short, prompt, 120)
+        verdict, reason = parse_link_check(raw)
+    except Exception as exc:
+        ctx.log.warning('[part_hh] link check failed: %s', type(exc).__name__)
+        verdict, reason = None, ''
+    return link_check_warning(verdict, reason)
 
 
 @dataclass
@@ -59,7 +87,7 @@ def _fit_card(card: str, url: str, limit: int = 3500) -> str:
 
 async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage_card: str | None,
                            salary='', score=None, canonical_key=None, include_decide=True,
-                           text=None) -> ApplyDialogOutcome:
+                           text=None, warning: str | None = None) -> ApplyDialogOutcome:
     """Проводит владельца через выбор резюме, письма и разбор отмены."""
     nf = ctx.notifier
     delivered_marked = False
@@ -122,8 +150,11 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
                 warns = _guard_cover(ctx, cover, salary)
+                header = _cover_header('Сопроводительное — отправляем отклик?', warns)
+                if warning:
+                    header = f'{warning}\n\n{header}'
                 decision = await nf.confirm(
-                    cover, header=_cover_header('Сопроводительное — отправляем отклик?', warns),
+                    cover, header=header,
                     allow_edit=True, allow_back=True,
                     send_label='✅ Отправить отклик', skip_label='⏭ Отмена')
                 if decision.action == 'back':
@@ -657,20 +688,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # домен, компания, зарплата). По одному LLM-вызову на профиль.
                 best_key = _recovered_best_key(recovery, ctx.log) if info is not None else None
                 if info is None:
-                    profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
-                    analyses = []
-
-                    def analyze_profile(vacancy_text, profile):
-                        analysis = ctx.textgen.analyze_vacancy(vacancy_text, profile)
-                        analyses.append(analysis)  # noqa: B023 (замыкание зовётся синхронно в этой же итерации)
-                        # устойчиво к неполному dict (напр. мок без reason) — не падаем
-                        return analysis.get("score", 0), analysis.get("reason", "")
-
-                    result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
+                    result, info = await _analyze_profiles(ctx, text)
                     best_key = result.best_key
-                    # analyses собран в порядке profiles (score_profiles зовёт score_fn по порядку
-                    # profiles.items()); явно сопоставляем ключ->анализ и берём лучший профиль.
-                    info = dict(zip(profiles, analyses, strict=False))[result.best_key]
                     if not ctx.db.hh_update_pre_send(
                         v["id"], match_scores=json.dumps(result.scores, ensure_ascii=False),
                         match_score=result.best_score, match_reason=result.best_reason,
@@ -865,46 +884,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 page, url, outcome.cover_text, SCREENSHOTS, dry_run=dry_run,
                 resume_hash=rh, resume_title=rt,
                 on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
-            st = res["status"]
-            ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
-                         vac_id, st, res.get("detail", ""))
-            if st == "sent":
-                ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
-                                 applied_by="bot", skip_reason=None)
-                if res.get("letter_delivery_uncertain"):
-                    await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
-                                  f"сопроводительного не подтверждён. Сначала проверь чат "
-                                  f"с работодателем, не отправляй письмо повторно, если оно "
-                                  f"уже появилось:\n{url}")
-                elif res.get("letter_attached") is False:
-                    await nf.send(f"✅ Отклик отправлен: {title}, но HH не подтвердил "
-                                  f"добавление сопроводительного. Открой чат и добавь "
-                                  f"письмо вручную:\n{url}")
-                else:
-                    await nf.send(_success_notice(title, url))
-            elif st == "cancelled":
-                await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
-            elif st == "dry_run":
-                await nf.send(f"🧪 DRY-RUN «{title}»: {res['detail']}")
-            elif st == "already":
-                ctx.db.update_hh(vac_id, status="skipped", skip_reason="уже откликались")
-                await nf.send(f"Уже откликались: {title}")
-            elif st == "relogin":
-                await report_relogin(ctx)
-            elif st == "blocked":
-                await report_block(ctx)
-            elif st == "questionnaire":
-                ctx.db.update_hh(vac_id, status="needs_manual",
-                                 skip_reason="анкета работодателя")
-                await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
-                              f"ответь вручную:\n{url}")
-            elif st == "unknown":
-                detail = res.get("detail", "HH не подтвердил результат отправки")
-                ctx.db.update_hh(vac_id, status="needs_manual", skip_reason=detail)
-                await nf.send(f"⚠️ Проверь отклик вручную: {title} — {detail}\n{url}")
-            else:
-                ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
-                await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
+            await _handle_apply_result(ctx, vac_id, title, url, res)
     except HHPaused:
         return
     except parser.HHLoggedOut:
@@ -914,3 +894,161 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     except Exception as e:
         ctx.log.exception("[part_hh] apply_single")
         await nf.send(f"HH: ошибка отклика — {e}")
+
+
+async def _handle_apply_result(ctx, vac_id, title, url, res):
+    nf = ctx.notifier
+    st = res["status"]
+    ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
+                 vac_id, st, res.get("detail", ""))
+    if st == "sent":
+        ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
+                         applied_by="bot", skip_reason=None)
+        if res.get("letter_delivery_uncertain"):
+            await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
+                          f"сопроводительного не подтверждён. Сначала проверь чат "
+                          f"с работодателем, не отправляй письмо повторно, если оно "
+                          f"уже появилось:\n{url}")
+        elif res.get("letter_attached") is False:
+            await nf.send(f"✅ Отклик отправлен: {title}, но HH не подтвердил "
+                          f"добавление сопроводительного. Открой чат и добавь "
+                          f"письмо вручную:\n{url}")
+        else:
+            await nf.send(_success_notice(title, url))
+    elif st == "cancelled":
+        await nf.send(f"⏭ Отклик на «{title}» отменён: статус уже изменился.")
+    elif st == "dry_run":
+        await nf.send(f"🧪 DRY-RUN «{title}»: {res['detail']}")
+    elif st == "already":
+        ctx.db.update_hh(vac_id, status="skipped", skip_reason="уже откликались")
+        await nf.send(f"Уже откликались: {title}")
+    elif st == "relogin":
+        await report_relogin(ctx)
+    elif st == "blocked":
+        await report_block(ctx)
+    elif st == "questionnaire":
+        ctx.db.update_hh(vac_id, status="needs_manual",
+                         skip_reason="анкета работодателя")
+        await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
+                      f"ответь вручную:\n{url}")
+    elif st == "unknown":
+        detail = res.get("detail", "HH не подтвердил результат отправки")
+        ctx.db.update_hh(vac_id, status="needs_manual", skip_reason=detail)
+        await nf.send(f"⚠️ Проверь отклик вручную: {title} — {detail}\n{url}")
+    else:
+        ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
+        await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
+
+
+async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
+    if paused(ctx):
+        return
+    if not getattr(ctx, 'hh_running', False) and not getattr(ctx, 'hh_deferred_active', False):
+        ctx.hh_stop_requested = False
+    nf = ctx.notifier
+    try:
+        url = _vacancy_url(ctx.app.cfg.hh.base_url, hh_id)
+    except ValueError:
+        ctx.log.warning('[part_hh] некорректный ID/адрес HH')
+        await nf.send('Некорректный адрес вакансии HH; отклик остановлен.')
+        return
+    if ctx.textgen is None:
+        await nf.send('HH: LLM недоступна — сопроводительное не написать.')
+        return
+    tg = ctx.db.get_tg_vacancy(tg_vac_id)
+    if not tg:
+        await nf.send('Вакансия не найдена в базе.')
+        return
+    reason = tg_hh_block_reason(ctx.db.hh_get(hh_id))
+    if reason:
+        await nf.send(f'{reason}\n{url}')
+        return
+    await nf.send('🟦 Открываю вакансию на HH…')
+    claimed = submit_started = False
+    try:
+        async with _guarded_page(ctx) as page:
+            await ensure_resume_ids(ctx, page)
+            text = await parser.fetch_vacancy_text(page, url)
+            if not text:
+                await nf.send(f'Не удалось прочитать вакансию HH — открой вручную:\n{url}')
+                return
+            title, company = await parser.read_vacancy_header(page)
+            title = title or f'HH {hh_id}'
+            current = ctx.db.hh_get(hh_id)
+            reason = tg_hh_block_reason(current)
+            if reason:
+                await nf.send(f'{reason}\n{url}')
+                return
+            ctx.db.add_hh(hh_id, title, company, url, status='found')
+            if not ctx.db.hh_reopen_for_manual_apply(hh_id, ctx.run_id):
+                current = ctx.db.hh_get(hh_id)
+                if current and current['status'] == 'drafted':
+                    await nf.send(f'По этой вакансии HH уже идёт отклик (карточка HH или прерванный диалог) — заверши его или запусти /hh.\n{url}')
+                else:
+                    await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
+                return
+            claimed = True
+            current = ctx.db.hh_get(hh_id)
+            updates = {}
+            if not current['title']:
+                updates['title'] = title
+            if not current['company'] and company:
+                updates['company'] = company
+            if updates:
+                ctx.db.update_hh(hh_id, **updates)
+            info, score = {}, None
+            try:
+                result, info = await _analyze_profiles(ctx, text)
+                score = result.best_score
+                if not ctx.db.hh_update_pre_send(
+                    hh_id, match_scores=json.dumps(result.scores, ensure_ascii=False),
+                    match_score=score, match_reason=result.best_reason,
+                    recommendation_data=json.dumps(info, ensure_ascii=False),
+                ):
+                    await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
+                    return
+            except Exception as exc:
+                ctx.log.warning('[part_hh] scoring failed: %s', type(exc).__name__)
+                info, score = {}, None
+                if not ctx.db.hh_update_pre_send(
+                    hh_id, match_scores=None, match_score=None, match_reason=None,
+                    recommendation_data=None,
+                ):
+                    await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
+                    return
+            warning = await _link_check(ctx, tg['text'], title, text)
+            card = f'🟦 {title}\n{company}'
+            if score is not None:
+                card += f'\n🎯 Мэтч с CV: {score}%'
+            if warning:
+                card += f'\n{warning}'
+            await nf.send(card)
+            outcome = await run_apply_dialog(
+                ctx, page, vac_id=hh_id, url=url, title=title, decide_card=None,
+                triage_card=None, salary=info.get('salary', ''), score=score,
+                canonical_key=None, include_decide=False, text=text, warning=warning)
+            if outcome.action in ('handled', 'stopped'):
+                return
+            rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
+            submit_started = True
+            res = await apply_to_vacancy(
+                page, url, outcome.cover_text, SCREENSHOTS, dry_run=False,
+                resume_hash=rh, resume_title=rt,
+                on_status=lambda status: ctx.db.hh_set_apply_status(hh_id, status))
+            await _handle_apply_result(ctx, hh_id, title, url, res)
+    except HHPaused:
+        return
+    except Exception as exc:
+        if claimed and not submit_started:
+            try:
+                if not ctx.db.hh_update_pre_send(hh_id, status='matched'):
+                    ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
+            except Exception:
+                ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id, exc_info=True)
+        if isinstance(exc, parser.HHLoggedOut):
+            await report_relogin(ctx)
+        elif isinstance(exc, parser.HHBlocked):
+            await report_block(ctx)
+        else:
+            ctx.log.exception('[part_hh] apply_from_tg')
+            await nf.send(f'HH: ошибка отклика — {exc}')

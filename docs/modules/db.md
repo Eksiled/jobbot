@@ -40,6 +40,10 @@
   на `deferred`** — иначе скрининг вернул бы отложенную вакансию в обычный поток (инвариант отложки).
   Воронка `funnel` считает отдельный бакет `deferred`. **`hh_defer_if_matched` (07.11)** — отложка с первой
   карточки, СТРОГО `matched`→`deferred` (зеркало `hh_begin_apply`): `drafted` = диалог отклика в полёте.
+  **`hh_reopen_for_manual_apply(vacancy_id, run_id)` (08.11, P1 11b)** — «Откликнуться через HH» с TG-карточки: явный клик
+  владельца переоткрывает `found/failed/matched/deferred/declined/skipped` (кроме `skipped`+«уже откликались») СРАЗУ в
+  `drafted` (занимает вакансию: `hh_defer_if_matched`/`hh_begin_apply` HH-карточки её уже не перехватят); `drafted`
+  НЕ трогает (чужой отклик в полёте), `sent/submitting/needs_manual` — тоже.
 - **LinkedIn:** `li_seen`/`add_li`/`li_sent_since` (часть-заглушка).
 - **Discovery/кандидаты:** `candidate_exists`, `add/update_candidate`, `get_candidates[_by_tier]`,
   `count_*`, троттлинг резолвов (`discovery_screen_resolves_since`, `reserve_discovery_screen_resolve`),

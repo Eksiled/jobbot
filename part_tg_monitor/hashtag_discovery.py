@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 
 from core.catalog import catalog_tier, channel_quality, job_signal, looks_like_job_post
-from core.direction import MARKERS, _kw_hit
+from core.direction import direction_hit_post
 from part_tg_monitor.channel_onboard import normalize
 
 
@@ -77,7 +77,7 @@ def broadcast_keys(rows, min_channels=3):
 
 def direction_hit(text, direction):
     body = re.sub(r'#\w+', ' ', text or '')
-    return any(_kw_hit(body, marker) for marker in MARKERS[direction])
+    return direction_hit_post(body, direction)
 
 
 def real_rows(rows, *, min_views=20, broadcast_min_channels=3, min_job_signal=1,

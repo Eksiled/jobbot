@@ -64,6 +64,9 @@
 - `entity_route(is_user, is_bot, is_group)` → `send`/`open` (ЛС только живому человеку).
 - `button_route(method, url, vac_id, origin_kind)` → кнопка карточки: TG-аутрич (не forward) /
   email-черновик / внешняя ссылка (hh/linkedin/site, только http(s)).
+- `hh_apply_route(hh_ids, vac_id, apply_url=None)` (08.11, P1 11b) → `("🟦 Откликнуться через HH", "callback",
+  "tghh:<vac_id>:<hh_id>")` или None: hh_id из `apply_url`, если он среди `hh_ids`, иначе первый. Колбэк обрабатывает
+  `part_hh` (`apply_from_tg`), не этот модуль.
 - `deferred_action(method, url, origin_kind)` → `("write"|"mail"|"open", details)` для `/deferred`: email → mail,
   url-маршрут `button_route` → open (label, url), иначе write; битый URL (`urlsplit` ValueError) → write, не падение.
 

@@ -693,6 +693,17 @@ class DB:
                      key_col="vacancy_id")
 
     @_db_locked
+    def hh_reopen_for_manual_apply(self, vacancy_id: str, run_id: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='drafted', skip_reason=NULL, last_recommended_run=? "
+            "WHERE vacancy_id=? AND status IN ('found','failed','matched','deferred','declined','skipped') "
+            "AND NOT (status='skipped' AND COALESCE(skip_reason,'')='уже откликались')",
+            (run_id, vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
     def hh_update_pre_send(self, vacancy_id: str, **fields: Any) -> bool:
         """Do not overwrite a user's decision or a started/completed application."""
         values = {k: v for k, v in fields.items() if k in _HH_UPDATABLE}

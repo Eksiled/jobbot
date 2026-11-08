@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 
 from aiogram import F
 from aiogram.filters import Command
@@ -26,7 +27,21 @@ from core.context import AppContext
 from core.timeutils import local_hour
 from part_hh.block import paused
 from part_hh.nanny import nanny_loop, run_nanny
-from part_hh.runner import _HH_CARD_LOCK, apply_single, run_hh_cycle
+from part_hh.runner import (
+    _HH_CARD_LOCK,
+    _TG_HH_ACTIVE,
+    _TG_HH_TASKS,
+    apply_from_tg,
+    apply_single,
+    run_hh_cycle,
+)
+
+
+def parse_tg_hh_callback(data):
+    match = re.fullmatch(r'tghh:([0-9]+):([0-9]+)', data or '')
+    if not match:
+        return None
+    return int(match.group(1)), match.group(2)
 
 
 async def setup(ctx: AppContext) -> None:
@@ -78,6 +93,35 @@ async def setup(ctx: AppContext) -> None:
             pass
         asyncio.create_task(apply_single(ctx, vac_id, dry_run=False))
 
+    async def on_tg_hh_cb(cb: CallbackQuery) -> None:
+        parsed = parse_tg_hh_callback(cb.data)
+        if parsed is None:
+            await cb.answer('Некорректная кнопка', show_alert=True)
+            return
+        if paused(ctx):
+            await cb.answer('HH на паузе из-за блока. Реши капчу и введи /hh_on.', show_alert=True)
+            return
+        tg_id, hh_id = parsed
+        if hh_id in _TG_HH_ACTIVE:
+            await cb.answer('Уже обрабатывается')
+            return
+        _TG_HH_ACTIVE.add(hh_id)
+
+        async def run():
+            try:
+                await apply_from_tg(ctx, tg_id, hh_id)
+            finally:
+                _TG_HH_ACTIVE.discard(hh_id)
+
+        try:
+            await cb.answer('Открываю отклик через HH…')
+            task = asyncio.create_task(run())
+            _TG_HH_TASKS.add(task)
+            task.add_done_callback(_TG_HH_TASKS.discard)
+        except BaseException:
+            _TG_HH_ACTIVE.discard(hh_id)
+            raise
+
     async def on_skip_cb(cb: CallbackQuery) -> None:
         vac_id = cb.data.split(":", 1)[1]
         async with _HH_CARD_LOCK:
@@ -114,6 +158,8 @@ async def setup(ctx: AppContext) -> None:
     dp.message.register(on_screen, Command("screen"))
     dp.message.register(on_nanny, Command("nanny"))
     dp.callback_query.register(on_apply_cb, F.data.startswith("hhapply:"),
+                               F.from_user.id == owner)
+    dp.callback_query.register(on_tg_hh_cb, F.data.startswith("tghh:"),
                                F.from_user.id == owner)
     dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
                                F.from_user.id == owner)

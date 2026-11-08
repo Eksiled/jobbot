@@ -2,7 +2,16 @@
 import re
 from urllib.parse import urlsplit
 
+from core.hh_delivery import extract_hh_ids
+
 _USERNAME = r"[A-Za-z][A-Za-z0-9_]{4,31}"
+
+
+def hh_apply_route(hh_ids, vac_id, apply_url=None):
+    if not hh_ids or vac_id is None:
+        return None
+    preferred = next((i for i in extract_hh_ids(apply_url) if i in hh_ids), hh_ids[0])
+    return ("🟦 Откликнуться через HH", "callback", f"tghh:{vac_id}:{preferred}")
 
 
 def contact_key(username):

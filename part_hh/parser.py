@@ -75,6 +75,14 @@ def vacancy_id(href: str | None) -> str | None:
     return m.group(1) if m else None
 
 
+async def read_vacancy_header(page) -> tuple[str, str]:
+    values = []
+    for selector in (SEL_VAC_TITLE, SEL_VAC_COMPANY):
+        element = page.locator(selector)
+        values.append((await element.first.inner_text()).strip() if await element.count() else "")
+    return tuple(values)
+
+
 async def is_blocked(page) -> bool:
     """Капча/челлендж/разлогин — признак, что надо остановиться."""
     try:

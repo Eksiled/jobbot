@@ -23,7 +23,7 @@ from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
-from core.hh_delivery import delivery_decision, extract_hh_ids
+from core.hh_delivery import delivery_decision, extract_hh_ids, tg_hh_block_reason
 from core.hh_delivery import delivery_lock as _delivery_lock
 from core.scoring import score_profiles
 from part_tg_monitor.filtering import (
@@ -34,9 +34,24 @@ from part_tg_monitor.filtering import (
     keyword_match,
     work_format,
 )
-from part_tg_outreach.routing import button_route, target_username
+from part_tg_outreach.routing import button_route, hh_apply_route, target_username
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
+
+
+def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids):
+    row = []
+    for route in (button_route(method, url, vac_id, origin_kind),
+                  hh_apply_route(hh_ids, vac_id, url)):
+        if route:
+            label, kind, value = route
+            row.append(InlineKeyboardButton(
+                text=label, **{('url' if kind == 'url' else 'callback_data'): value}))
+    return row
+
+
+def _hh_apply_ids(hh_ids, rows):
+    return tuple(i for i, row in zip(hh_ids, rows, strict=True) if tg_hh_block_reason(row) is None)
 
 # Паузы (сек) между попытками connect на старте. Переживаем кратковременную
 # неготовность сети после ребута ПК (DNS/сетевой стек поднимаются не мгновенно):
@@ -563,6 +578,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         if relevance in ("relevant", "maybe"):
             hh_ids = extract_hh_ids(apply_text)
             rows = [ctx.db.hh_get(i) for i in hh_ids]
+            apply_ids = _hh_apply_ids(hh_ids, rows)
             show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
                                                [row["status"] for row in rows if row])
             if not show:
@@ -639,11 +655,9 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             try:
                 rows = []
                 try:
-                    route = button_route(apply_method, apply_url, vac_id, origin_kind)
-                    if route:
-                        label, kind, value = route
-                        button = InlineKeyboardButton(text=label, **{("url" if kind == "url" else "callback_data"): value})
-                        rows.append([button])
+                    first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids)
+                    if first_row:
+                        rows.append(first_row)
                 except (ValueError, TypeError):
                     ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
                 rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),

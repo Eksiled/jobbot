@@ -39,6 +39,13 @@ PARTS = [
 ]
 
 
+def _build_scheduler(timezone: str) -> AsyncIOScheduler:
+    return AsyncIOScheduler(
+        timezone=timezone,
+        job_defaults={"misfire_grace_time": 60, "coalesce": True},
+    )
+
+
 async def main() -> None:
     log = setup_logging()
     app = load_app()
@@ -60,7 +67,7 @@ async def main() -> None:
     # Провайдер генерации/фильтра: фабрика по config.models + секретам (deepseek боевой
     # + ollama-фолбэк; поддержаны gemini/anthropic). None -> только keyword-фильтр.
     textgen = build_textgen(app.cfg.models, app.settings, db=db, log=log)
-    scheduler = AsyncIOScheduler(timezone=app.cfg.general.timezone)
+    scheduler = _build_scheduler(app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
     from core.flood import restore_flood_backoff

@@ -3,6 +3,10 @@
 > Не один файл-модуль, а кросс-модульные края системы. По каждому: где трогается · секреты ·
 > анти-бан/рейт-лимит · режим отказа (класс B). Детали модулей-обёрток — в их `docs/modules/*.md`.
 
+## Планировщик — APScheduler
+- `main.py` создаёт `AsyncIOScheduler` с общими `misfire_grace_time=60` секунд и `coalesce=True`;
+  `max_instances` остаётся значением по умолчанию APScheduler.
+
 ## LLM — DeepSeek (+ Ollama фолбэк)
 - **Где:** вся генерация завязана на МЕТОДЫ `core/text_gen.TextGen` (`analyze_vacancy`, `relevance`,
   `match_score`, `cover_letter`, `outreach`) через внутренний `_call`. Провайдер выбирается ОДНОЙ

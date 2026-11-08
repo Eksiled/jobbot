@@ -24,30 +24,41 @@ async def background_sleep(ctx, name: str, seconds: float, phase: str = "ожи�
 async def _run_supervised(ctx, name: str, factory: Callable[[], Awaitable[None]],
                           retry_delay: float) -> None:
     status = ctx.background_status[name]
-    while True:
-        status["state"] = "running"
-        status["last_started"] = asyncio.get_running_loop().time()
-        try:
-            await factory()
-            status["state"] = "retrying"
-            status["restarts"] += 1
-            ctx.log.warning("[background] %s exited unexpectedly; restarting", name)
-        except asyncio.CancelledError:
-            status["state"] = "stopped"
-            raise
-        except Exception as e:
-            status["state"] = "retrying"
-            status["last_error"] = type(e).__name__
-            status["restarts"] += 1
-            ctx.log.exception("[background] %s crashed; retrying in %.0fs", name,
-                              retry_delay)
+    try:
+        while True:
+            status["state"] = "running"
+            status["last_started"] = asyncio.get_running_loop().time()
             try:
-                await ctx.notifier.send(
-                    f"⚠️ Фоновая задача {name} упала ({type(e).__name__}); "
-                    f"перезапущу через {retry_delay:g} сек.")
-            except Exception:
-                ctx.log.exception("[background] failed to alert about %s", name)
-        await asyncio.sleep(retry_delay)
+                await factory()
+                status["state"] = "retrying"
+                status["restarts"] += 1
+                ctx.log.warning("[background] %s exited unexpectedly; restarting", name)
+            except (Exception, asyncio.CancelledError) as e:
+                if isinstance(e, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                    raise
+                status["state"] = "retrying"
+                status["last_error"] = type(e).__name__
+                status["restarts"] += 1
+                if isinstance(e, asyncio.CancelledError):
+                    ctx.log.warning("[background] %s crashed; retrying in %.0fs", name,
+                                    retry_delay, exc_info=True)
+                else:
+                    ctx.log.exception("[background] %s crashed; retrying in %.0fs", name,
+                                      retry_delay)
+                try:
+                    await ctx.notifier.send(
+                        f"⚠️ Фоновая задача {name} упала ({type(e).__name__}); "
+                        f"перезапущу через {retry_delay:g} сек.")
+                except (Exception, asyncio.CancelledError) as alert_error:
+                    if (isinstance(alert_error, asyncio.CancelledError)
+                            and asyncio.current_task().cancelling()):
+                        raise
+                    ctx.log.warning("[background] failed to alert about %s", name,
+                                    exc_info=True)
+            await asyncio.sleep(retry_delay)
+    except asyncio.CancelledError:
+        status["state"] = "stopped"
+        raise
 
 
 def start_background_loop(ctx, name: str,

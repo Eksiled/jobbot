@@ -17,6 +17,7 @@ from part_tg_monitor.hashtag_discovery import (
     calls_left,
     channel_candidates,
     clean_tag,
+    direction_tag_lists,
     enqueue_room,
     next_tag,
     pick_direction,
@@ -28,6 +29,7 @@ from part_tg_monitor.hashtag_discovery import (
 )
 
 log = logging.getLogger(__name__)
+_warned_missing_tags: set[str] = set()
 
 
 async def check_remains(ctx, client):
@@ -117,14 +119,12 @@ async def hashtag_tick(ctx, client):
             or ctx.db.get_meta('hashtag_paid_guard') or not calls_left(
                 ctx.db.hashtag_action_count_since('search_call', since), cfg.daily_call_cap)):
         return None
-    available = {}
     directions = active_directions(ctx.app)
+    available = direction_tag_lists(cfg, directions)
     for direction in directions:
-        tags = cfg.tags if direction == cfg.target_direction else cfg.direction_tags.get(direction, [])
-        if not any(clean_tag(tag) for tag in tags):
+        if direction not in available and direction not in _warned_missing_tags:
             ctx.log.warning('[tg_hashtag] no valid tags for direction %s', direction)
-            continue
-        available[direction] = tags
+            _warned_missing_tags.add(direction)
     direction = pick_direction(list(available), cfg.direction_weights,
         ctx.db.hashtag_action_count_by_direction_since('search_call', since, cfg.target_direction))
     legacy = not directions and cfg.target_direction is None

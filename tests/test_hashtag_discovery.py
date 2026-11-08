@@ -17,6 +17,7 @@ from part_tg_monitor.hashtag_discovery import (
     channel_candidates,
     clean_tag,
     direction_hit,
+    direction_tag_lists,
     enqueue_room,
     next_tag,
     norm_text,
@@ -26,6 +27,7 @@ from part_tg_monitor.hashtag_discovery import (
     real_rows,
     score_candidate,
     select_new,
+    target_shares,
 )
 from part_tg_monitor.hashtag_discovery_io import hashtag_tick, search_tag
 
@@ -76,6 +78,30 @@ def test_direction_scheduler():
     assert counts == {'hr': 600, 'product': 400}
     assert pick_direction(['product'], {}, counts) == 'product'
     assert pick_direction([], {}, counts) is None
+
+
+def test_direction_tag_lists_and_target_shares():
+    cfg = HashtagDiscoveryCfg(tags=['#HR', 'bad tag'], direction_tags={
+        'hr': ['ignored'], 'product': ['bad tag'], 'data': ['#DATA']})
+    eligible = direction_tag_lists(cfg, ['hr', 'product', 'data', 'sales'])
+    assert eligible == {'hr': ['#HR', 'bad tag'], 'data': ['#DATA']}
+    assert target_shares([], {}) == {}
+    assert target_shares(list(eligible), {'hr': .6}) == pytest.approx({'hr': 6 / 11, 'data': 5 / 11})
+
+
+def test_missing_tag_warning_once_per_direction(tmp_path, monkeypatch, caplog):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.profiles = {'p': Profile(direction='product'), 'd': Profile(direction='data')}
+    ctx.app.cfg.hashtag.direction_tags = {'product': ['bad tag'], 'data': []}
+    monkeypatch.setattr(io, '_warned_missing_tags', set())
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(hashtag_tick(ctx, None))
+        asyncio.run(hashtag_tick(ctx, None))
+    assert caplog.text.count('no valid tags for direction product') == 1
+    assert caplog.text.count('no valid tags for direction data') == 1
 
 
 def test_active_directions_after_reload(tmp_path):
@@ -173,9 +199,13 @@ def test_status_direction_funnel(tmp_path):
     ctx.db.insert_hashtag_catalog_channel('prod', source='tg_hashtag', direction='product')
     ctx.db.insert_hashtag_catalog_channel('unlabeled', source='other')
     text = _read_hashtag_status(ctx)
-    assert 'hr: запросы 1 (50% / 60%)' in text
-    assert 'product: запросы 1 (50% / 40%) · каталог +1 · очередь +1' in text
+    assert 'HR / рекрутинг: запросы 1 (50% / 60%)' in text
+    assert 'Продукт / проекты: запросы 1 (50% / 40%) · каталог +1 · очередь +1' in text
     assert 'не размечено 1' in text
+    ctx.app.cfg.hashtag.direction_tags['product'] = ['bad tag']
+    text = _read_hashtag_status(ctx)
+    assert 'Продукт / проекты: запросы 1 (50% / 0%) · нет тегов' in text
+    assert 'HR / рекрутинг: запросы 1 (50% / 100%)' in text
 
 
 def test_filter_and_candidates():

@@ -442,13 +442,11 @@ def _read_hashtag_status(ctx):
     result = _hashtag_status(True, run, enqueued, cfg.auto_enqueue_daily_cap,
                              calls, cfg.daily_call_cap, minutes, paid_guard)
     try:
-        from core.direction import active_directions
-        from part_tg_monitor.hashtag_discovery import clean_tag
+        from core.direction import active_directions, direction_label
+        from part_tg_monitor.hashtag_discovery import direction_tag_lists, target_shares
         directions = active_directions(ctx.app)
-        eligible = [d for d in directions if any(clean_tag(t) for t in
-                    (cfg.tags if d == cfg.target_direction else cfg.direction_tags.get(d, [])))]
-        weights = {d: cfg.direction_weights.get(d, 1 / len(eligible)) for d in eligible} if eligible else {}
-        weight_sum = sum(weights.values())
+        eligible = direction_tag_lists(cfg, directions)
+        shares = target_shares(list(eligible), cfg.direction_weights)
         calls_by = ctx.db.hashtag_action_count_by_direction_since('search_call', since, cfg.target_direction)
         queued_by = ctx.db.hashtag_action_count_by_direction_since('enqueue', since, cfg.target_direction)
         new_by = ctx.db.catalog_direction_counts(since=since, source='tg_hashtag')
@@ -456,11 +454,13 @@ def _read_hashtag_status(ctx):
         total_calls = sum(calls_by.values())
         for d in directions:
             share = 100 * calls_by.get(d, 0) / total_calls if total_calls else 0
-            target = 100 * weights.get(d, 0) / weight_sum if weight_sum else 0
-            result += (f'\n   {d}: запросы {calls_by.get(d, 0)} ({share:.0f}% / {target:.0f}%)'
+            target = 100 * shares.get(d, 0)
+            no_tags = ' · нет тегов' if d not in eligible else ''
+            result += (f'\n   {direction_label(d)}: запросы {calls_by.get(d, 0)} ({share:.0f}% / {target:.0f}%)'
+                       f'{no_tags}'
                        f' · каталог +{new_by.get(d, 0)} · очередь +{queued_by.get(d, 0)}')
         result += '\n   Каталог: ' + (' · '.join(
-            f'{direction or "не размечено"} {count}' for direction, count in
+            f'{direction_label(direction) if direction else "не размечено"} {count}' for direction, count in
             sorted(totals.items(), key=lambda item: item[0] or '')) or 'пусто')
     except Exception:
         log.warning('[status] hashtag direction counters unavailable', exc_info=True)

@@ -29,6 +29,27 @@ def test_direction_menu_writes_and_reloads(tmp_path, monkeypatch):
     assert 'Продукт' in cb.message.edit_text.await_args.args[0]
 
 
+@pytest.mark.parametrize('change', [{'headline': 'New'}, {'direction': 'product'}])
+def test_profile_update_rolls_back_on_reload_failure(tmp_path, monkeypatch, change):
+    path = tmp_path / 'profile.yaml'
+    original = 'headline: Recruiter\n'
+    path.write_text(original, encoding='utf-8')
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path))
+    binding = SimpleNamespace(profile='profile.yaml')
+    monkeypatch.setattr(module, 'reload_profiles', lambda app: False)
+    with pytest.raises(module._InvalidProfileChange):
+        module._update_profile_yaml(ctx, binding, change)
+    assert path.read_text(encoding='utf-8') == original
+
+
+def test_direction_labels_in_summary():
+    from core.direction import direction_label
+
+    assert direction_label('unknown') == 'unknown'
+    assert 'Направление: Продукт / проекты' in module.summary_text({'profile': {'direction': 'product'}})
+    assert 'Направление: auto-code' in module.summary_text({'profile': {'direction': 'auto-code'}})
+
+
 @pytest.mark.parametrize('contents, warning', [
     (b'scalar', False), (b'- item\n', False), (b'contacts: [item]\n', False),
     (b'contacts: scalar\n', False), (b'\xff', True), (b'contacts: [\n', True),

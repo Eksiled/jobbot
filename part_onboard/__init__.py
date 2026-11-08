@@ -32,7 +32,7 @@ from core.cv_store import (
     safe_cv_filename,
     write_cv_atomic,
 )
-from core.direction import MARKERS, profile_direction
+from core.direction import DIRECTION_LABELS, MARKERS, direction_label, profile_direction
 from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
 from core.scoring import effective_roles
 
@@ -119,6 +119,26 @@ class _InvalidProfileChange(Exception):
 
 class _IncompleteProfileRollback(Exception):
     pass
+
+
+def _update_profile_yaml(ctx, binding, changes: dict):
+    path = ctx.app.root / binding.profile
+    original = path.read_text(encoding='utf-8')
+    profile = yaml.safe_load(original)
+    if not isinstance(profile, dict):
+        raise ValueError('Профиль должен быть YAML-словарём')
+    profile.update(changes)
+    try:
+        Profile.model_validate(profile)
+    except ValueError as exc:
+        raise _InvalidProfileChange from exc
+    _atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
+    if not reload_profiles(ctx.app):
+        try:
+            _atomic_profile_write(path, original)
+        except Exception:
+            _LOG.warning('Не удалось восстановить профиль при откате', exc_info=True)
+        raise _InvalidProfileChange
 
 
 async def _save_hh_title(ctx, message, flow, title, hh_id="", duplicate=False, deferred=False):
@@ -246,9 +266,6 @@ def _profiles_text(resumes, hh):
 
 async def profile_menu(ctx, cb, action):
     cfg = ctx.app.cfg
-    labels = {'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
-              'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
-              'finance': 'Финансы', 'support_ops': 'Поддержка / операции'}
     if action.startswith('profdir:'):
         parts = action.split(':')
         if len(parts) != 3 or parts[2] not in MARKERS:
@@ -260,20 +277,7 @@ async def profile_menu(ctx, cb, action):
             await cb.answer('Профиль не найден.', show_alert=True)
             return
         try:
-            path = ctx.app.root / binding.profile
-            original = path.read_text(encoding='utf-8')
-            profile = yaml.safe_load(original)
-            if not isinstance(profile, dict):
-                raise ValueError('Профиль должен быть YAML-словарём')
-            profile['direction'] = direction
-            Profile.model_validate(profile)
-            _atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
-            if not reload_profiles(ctx.app):
-                try:
-                    _atomic_profile_write(path, original)
-                except Exception:
-                    _LOG.warning('Не удалось восстановить профиль при откате', exc_info=True)
-                raise ValueError('Не удалось перезагрузить профили')
+            _update_profile_yaml(ctx, binding, {'direction': direction})
         except Exception:
             _LOG.warning('Не удалось изменить направление профиля', exc_info=True)
             await cb.answer('Не удалось сохранить профиль; проверь лог.', show_alert=True)
@@ -303,7 +307,7 @@ async def profile_menu(ctx, cb, action):
                 profile = getattr(ctx.app, 'profiles', {}).get(key)
                 explicit = getattr(profile, 'direction', '')
                 inferred = profile_direction(profile) if profile else None
-                current = labels.get(explicit, explicit) if explicit else f"авто: {labels.get(inferred, 'не определено')}"
+                current = direction_label(explicit) if explicit else f"авто: {direction_label(inferred) if inferred else 'не определено'}"
                 await cb.message.edit_text(f"Что изменить?\nНаправление: {current}", reply_markup=_kb([
                     [("Название", f"set:profedit_title:{key}"),
                      ("Headline", f"set:profedit_headline:{key}"),
@@ -313,7 +317,7 @@ async def profile_menu(ctx, cb, action):
                     [("✖ Отмена", "set:prof")]]))
             elif field == 'profedit_dir':
                 await cb.message.edit_text('Выбери направление:', reply_markup=_kb(
-                    [[(label, f'set:profdir:{key}:{direction}')] for direction, label in labels.items()]
+                    [[(label, f'set:profdir:{key}:{direction}')] for direction, label in DIRECTION_LABELS.items()]
                     + [[('⬅ Назад', f'set:profedit:{key}')]]))
             elif field == "profedit_hh":
                 flow = {"step": "profedit_hh_loading", "key": key}
@@ -468,23 +472,7 @@ async def _profile_text(ctx, message):
                            for b in cfg.resumes]
                 _save_resumes(cfg, resumes)
             else:
-                path = ctx.app.root / binding.profile
-                original = path.read_text(encoding="utf-8")
-                profile = yaml.safe_load(original)
-                if not isinstance(profile, dict):
-                    raise ValueError("Профиль должен быть YAML-словарём")
-                profile["headline"] = value
-                try:
-                    Profile.model_validate(profile)
-                except ValueError as exc:
-                    raise _InvalidProfileChange from exc
-                _atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
-                if not reload_profiles(ctx.app):
-                    try:
-                        _atomic_profile_write(path, original)
-                    except Exception:
-                        _LOG.warning("Не удалось восстановить профиль при откате", exc_info=True)
-                    raise _InvalidProfileChange
+                _update_profile_yaml(ctx, binding, {'headline': value})
         except _InvalidProfileChange:
             _LOG.warning("Невалидный профиль: изменение отменено", exc_info=True)
             await message.answer("Файл профиля невалиден — изменение отменено; проверь лог.")
@@ -530,7 +518,7 @@ async def _profile_review(ctx, message, hh_title):
     if not b.professional_role:
         roles = ["⚠️ Не найдены: будут использованы базовые роли HH; настрой роли после добавления"]
     sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
-                                f"Направление: {flow['data'].get('direction') or 'авто'}\n"
+                                f"Направление: {direction_label(flow['data']['direction']) if flow['data'].get('direction') else 'авто'}\n"
                                 f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}\n"
                                 f"CV: data/cv/{b.key}/{flow['cv_name']}",
                                 reply_markup=_kb([[("✅ Добавить", "profile:apply"),
@@ -681,7 +669,7 @@ def summary_text(result: dict) -> str:
     def items(values):
         return ", ".join(str(value) for value in (values or [])) or "—"
     lines = ["📋 Предложенные настройки", f"Целевая сфера: {profile.get('target_sphere') or '—'}",
-             f"Направление: {profile.get('direction') or 'авто'}",
+             f"Направление: {direction_label(profile['direction']) if profile.get('direction') else 'авто'}",
              f"Целевые роли: {items(profile.get('target_roles'))}",
              f"Целевые домены: {items(profile.get('target_domains'))}",
              f"Ключевые слова: {items(keywords[:12])}", "HH — роли-кандидаты:"]

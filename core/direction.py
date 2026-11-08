@@ -8,6 +8,17 @@ DIRECTIONS = (
     "finance", "support_ops", "other",
 )
 
+DIRECTION_LABELS = {
+    'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
+    'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
+    'finance': 'Финансы', 'support_ops': 'Поддержка / операции',
+}
+
+
+def direction_label(direction: str) -> str:
+    """Return the display label, falling back to the direction code."""
+    return DIRECTION_LABELS.get(direction, direction)
+
 # Только профессии и специализации, а не слова вроде crypto или fintech: сфера
 # компании сама по себе не говорит, кого именно она нанимает.
 MARKERS: dict[str, tuple[str, ...]] = {

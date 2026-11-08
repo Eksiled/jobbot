@@ -19,14 +19,32 @@ def next_tag(tags, index):
     return (cleaned[index % len(cleaned)], (index + 1) % len(cleaned)) if cleaned else (None, index)
 
 
+def direction_tag_lists(cfg, directions: list[str]) -> dict[str, list[str]]:
+    """Return configured tag lists for directions with at least one valid tag."""
+    result = {}
+    for direction in directions:
+        tags = cfg.tags if direction == cfg.target_direction else cfg.direction_tags.get(direction, [])
+        if any(clean_tag(tag) for tag in tags):
+            result[direction] = tags
+    return result
+
+
+def target_shares(active: list[str], weights: dict) -> dict[str, float]:
+    """Normalize configured weights over eligible directions."""
+    if not active:
+        return {}
+    effective = {d: weights.get(d, 1 / len(active)) for d in active}
+    total = sum(effective.values())
+    return {d: weight / total for d, weight in effective.items()}
+
+
 def pick_direction(active: list[str], weights: dict, calls_today: dict[str, int]) -> str | None:
     """Pick the greatest deficit against the target share of the next call."""
     if not active:
         return None
-    effective = {d: weights.get(d, 1 / len(active)) for d in active}
-    total_weight = sum(effective.values())
+    shares = target_shares(active, weights)
     total_calls = sum(calls_today.get(d, 0) for d in active)
-    return max(active, key=lambda d: effective[d] / total_weight * (total_calls + 1)
+    return max(active, key=lambda d: shares[d] * (total_calls + 1)
                - calls_today.get(d, 0))
 
 

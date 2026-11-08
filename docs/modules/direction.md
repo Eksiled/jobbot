@@ -28,3 +28,4 @@ marketing/sales/finance/support_ops/other), **независимо от жанр
 
 - `profile_direction(profile)` — явное или выведенное по ролям направление профиля.
 - `active_directions(app)` — текущие направления профилей с резервным target_direction.
+- `DIRECTION_LABELS` и `direction_label(direction)` — русские названия для интерфейса; неизвестный код возвращается без изменений.

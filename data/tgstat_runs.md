@@ -116,3 +116,12 @@
   Запись в БД и `catalog_label_directions` — НЕ делались (ждут апрува, бэкап БД перед записью).
 - Хэштег основного акка: дневной лимит 150/150 выбран к 13:28 (124 HR + product-такт `#productmanager`); с 00:00 — 60/40.
 - Суточный тест 2-го акка: такты 0–13 (до 15:05) — квота 10/10, 0 FloodWait. Конец ~09.11 00:00.
+
+## 08.11 ~19:20 — P0 1b: запись каталога + dry-run направлений
+- Бэкап БД: `data/backups/db.sqlite.20261108-191610` (49 MB, WAL-consistent).
+- `catalog_build` (запись): tier drop 1887 / keep 267 / shortlist 445 / NULL 299 (report-only днём: 1857/266/445/299; +30 drop = каналы, добавленные ботом за день).
+- `catalog_label_directions --dry-run`: размечено 580, пропущено 2318 (tier drop/NULL, <5 постов, спам).
+  hr=74, engineering=67, marketing=49, sales=28, finance=20, design=19, product=10, data=2, support_ops=1, other=310.
+- Разбор other: HR-блоги/сообщества (@recruiterscode, @hratsearch, @kemenovahr…) — 1 job-пост из 6–20 → ниже min_hits=2, это честно
+  (не вакансийные каналы); мульти-направленные агрегаторы (@onlinevakansii sales3/design1) — отсечены порогом отрыва 0.34, по дизайну.
+- Запись меток в БД — ждёт апрува.

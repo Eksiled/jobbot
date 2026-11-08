@@ -21,6 +21,18 @@
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при
   `cfg.tg_monitor.filter.require_remote` (читается из живого cfg на каждом вызове; тот же флаг в discovery-скрининге).
   С 07.11 его переключает ЕДИНЫЙ тумблер «🖥 Формат» в ⚙️ Настройках вместе с `hh.search.schedule` (см. settings_menu).
+- **Ретрай транзиентов (A1, 08.11, B75):** `_deliver_row` — общий хвост доставки (HH-дедуп → контент-дедуп →
+  мэтч → апгрейд метода → карточка → send → `digested`), зовётся под `_delivery_lock` из live-пути и из ретрая;
+  возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job
+  APScheduler `tg_retry` (каждые `retry_interval_minutes`, `max_instances=1`): берёт `status='new'` с relevance
+  `error/relevant/maybe` (`db.tg_retry_candidates`), решение — чистый `retry.retry_decision` →
+  `wait`/`due`/`expire` (старше `retry_max_age_hours`=48 → `failed` без алерта)/`cap` (≥`retry_max_attempts`=5 →
+  `failed` + алерт). Бэкофф `interval·2^(n-1)`. `error` переклассифицируется ВНЕ лока, доставка — под локом с CAS-
+  перечиткой строки (`status`/`retry_count`/`relevance`). Не больше `_RETRY_BATCH=10` due-строк за тик. Карточка
+  помечена «🔁 Доставлено повторно», дата из `published_at`. Без Telethon: `apply_text`=text+apply_url (скрытые
+  entity-ссылки и резолв автора на повторе недоступны — решение юзера 08.11). Сводный алерт копится в kv
+  `tg_retry_alert_pending` и шлётся каждый тик до успеха. Фолбэк «без кнопки» — только на `TelegramBadRequest`
+  (сеть → `failed` → ретрай, не дубль); send ок + сбой учёта → `_sent_ids` (в памяти) не даёт переслать.
 - `add_channel`/`remove_channel`/`resume_backfill`/`_health_check` — горячее добавление+mute, пруннинг,
   досмотр пропущенных суток, алерт о деградации пула (урезанный старт не должен быть тихим).
 
@@ -183,7 +195,7 @@
 ## Инварианты-грабли (сводно)
 - **Резолв троттлится всегда** (`get_dialogs` на старте, кап на ручном, бэкофф в discovery) — анти-бан №1.
 - **Класс A** во всех классификаторах (через `_kw_hit`), не подстрокой.
-- **Класс B:** LLM-сбой → `error` (не пересылаем); FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.
+- **Класс B:** LLM-сбой/сбой доставки → `error`/`new` + ретрай-job (`retry_count`, бэкофф, кап → `failed` + алерт), не вердикт; FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.
 - Дедуп по `content_hash`/`tg_seen`.
 - **Хэштег-поиск:** только `hashtag=`, никогда `query=`/`allow_paid_stars`; падение `remains` на НАШИХ вызовах (во всех
   окнах страниц) = стоп + алерт с кнопкой «Это был я»; чужое падение (вне наших вызовов) = WARN, не стоп.

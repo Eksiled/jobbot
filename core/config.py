@@ -91,6 +91,9 @@ class TgFilterCfg(BaseModel):
 
 
 class TgMonitorCfg(BaseModel):
+    retry_interval_minutes: int = Field(default=20, ge=1)
+    retry_max_attempts: int = Field(default=5, ge=1)
+    retry_max_age_hours: int = Field(default=48, ge=1)
     channels: list[str] = Field(default_factory=list)
     digest_chat: str = ""
     filter: TgFilterCfg = Field(default_factory=TgFilterCfg)

@@ -16,7 +16,7 @@ def prompts_for(profile):
 
     def call(model, prompt, **kwargs):
         prompts.append(prompt)
-        return '{"score": 50}'
+        return ("RELEVANT\nok", "50\nok", '{"score": 50}')[len(prompts) - 1]
 
     generator._call = call
     generator.relevance("вакансия", profile)

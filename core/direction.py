@@ -1,7 +1,7 @@
 """Направление вакансий канала независимо от жанра и бизнес-домена."""
 from __future__ import annotations
 
-from part_tg_monitor.filtering import _kw_hit
+from core.text_match import _kw_hit
 
 DIRECTIONS = (
     "hr", "engineering", "data", "product", "design", "marketing", "sales",

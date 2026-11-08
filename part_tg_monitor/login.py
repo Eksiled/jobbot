@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import getpass
 import os
 
 import qrcode
@@ -71,7 +72,7 @@ async def main() -> None:
         except SessionPasswordNeededError:
             # QR уже принят, нужен только облачный пароль 2FA. Повторяем, пока не верный.
             while not authorized:
-                pwd = input("Включена 2FA. Введи облачный пароль (будет виден): ").strip()
+                pwd = getpass.getpass("Включена 2FA. Введи облачный пароль: ").strip()
                 try:
                     await client.sign_in(password=pwd)
                     authorized = True

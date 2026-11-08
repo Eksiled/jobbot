@@ -10,8 +10,10 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
+from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
 from core.scoring import (
     _scores_of,
@@ -33,6 +35,26 @@ _active = set()
 _reply_tasks = set()
 TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
                      ("decline", "🚫 Не интересно")]
+
+
+def _guard_draft(ctx, profile, draft):
+    try:
+        return from_profile(profile).check(draft)
+    except Exception as exc:
+        ctx.log.warning("[tg_outreach] не удалось проверить письмо", exc_info=True)
+        return [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
+
+
+def _guard_warning(violations):
+    if not violations:
+        return ""
+    return "⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• " + "\n• ".join(violations[:6]) + "\n\n"
+
+
+def _blocking_violations(violations):
+    prefixes = ("ссылка вне белого списка:", "email:", "телефон:", "контакт @:",
+                "объём ", "не удалось проверить письмо")
+    return [violation for violation in violations if violation.startswith(prefixes)]
 
 
 def tg_deferred_card(row):
@@ -194,9 +216,10 @@ async def outreach_task(ctx, vac_id):
         chosen = await ctx.notifier.choose(header="Каким профилем пишем?", options=options,
                                            default_key=default_key, allow_cancel=True, allow_back=False)
         if chosen != CHOOSE_CANCEL:
-            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], ctx.app.profile_for(chosen),
+            profile = ctx.app.profile_for(chosen)
+            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile,
                                             with_signature=False)
-            draft_header = ("⚠️ Проверь стиль. " if cover_style_warning(draft) else "") + header
+            draft_header = _guard_warning(_guard_draft(ctx, profile, draft)) + ("⚠️ Проверь стиль. " if cover_style_warning(draft) else "") + header
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
                 continue
@@ -252,12 +275,24 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
                 return
         key = _day_key(ctx)
-        path = ctx.app.root / cv_path if cv_path else None
+        try:
+            path = cv_path_allowed(ctx.app.root, cv_path) if cv_path else None
+        except (OSError, RuntimeError) as exc:
+            ctx.log.warning("[tg_outreach] не удалось проверить путь CV", exc_info=True)
+            ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
+            await ctx.notifier.send(f"Не удалось проверить путь CV ({type(exc).__name__}) — отправка остановлена.")
+            return
+        if cv_path and path is None:
+            ctx.log.warning("[tg_outreach] cv_path вне data/cv: %s", cv_path)
+            ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
+            await ctx.notifier.send(f"cv_path вне data/cv — отправка остановлена: {cv_path}")
+            return
         if path is not None and not path.is_file():
             ctx.log.warning("[tg_outreach] CV-файл не найден: %s", path)
             ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
             await ctx.notifier.send(f"CV-файл не найден: {path} — поправь cv_path")
             return
+        ctx.db.update_tg_vacancy(vac_id, outreach_status="sending")
         try:
             if path is None:
                 await ctx.tg_client.send_message(ent, text)
@@ -323,9 +358,13 @@ async def autopilot_tick(ctx):
             ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
             return
         best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
-        draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
-                                        ctx.app.profile_for(best_key),
-                                        with_signature=False)
+        profile = ctx.app.profile_for(best_key)
+        try:
+            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
+                                            profile, with_signature=False)
+        except RuntimeError as exc:
+            ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
+            draft = ""
         if not draft or not draft.strip():
             ctx.log.warning("[tg_outreach] пустой черновик автопилота")
             current = ctx.db.get_tg_vacancy(vacancy["id"])
@@ -336,6 +375,20 @@ async def autopilot_tick(ctx):
             ctx.db.set_meta(attempts_key, str(attempts))
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            return
+        violations = _guard_draft(ctx, profile, draft)
+        numbers = [v for v in violations if v.startswith("число вне профиля:")]
+        if numbers:
+            ctx.log.warning("[tg_outreach] числа вне профиля %s: %s", username, numbers)
+        blocking = _blocking_violations(violations)
+        if blocking:
+            async with _send_lock:
+                current = ctx.db.get_tg_vacancy(vacancy["id"])
+                if current is None or current["outreach_status"] not in (None, "pending"):
+                    return
+                ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            ctx.log.warning("[tg_outreach] подозрительный черновик %s: %s", username, blocking)
+            await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
         await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
                        cv_path=effective_cv_path(ctx, best_key))
@@ -348,8 +401,10 @@ async def mail_task(ctx, vac_id):
     if vacancy is None or vacancy["apply_method"] != "email":
         await ctx.notifier.send("Email-вакансия не найдена.")
         return
-    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile_for_vacancy(ctx, vacancy, "[tg_outreach]"))
-    await ctx.notifier.send(f"Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
+    profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
+    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile)
+    warning = _guard_warning(_guard_draft(ctx, profile, draft))
+    await ctx.notifier.send(f"{warning}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 
 
 async def deferred_mail(ctx, vac_id):

@@ -18,7 +18,7 @@ import math
 import re
 from collections import Counter
 
-from part_tg_monitor.filtering import _kw_hit, kw_pattern
+from core.text_match import _kw_hit, kw_pattern
 
 # Маркеры жанра «объявление о работе». НЕ привязаны к профессии.
 # Делятся на две группы, потому что это разные по силе сигналы.

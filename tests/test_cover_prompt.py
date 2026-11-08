@@ -1,6 +1,17 @@
 ﻿from core.text_gen import COVER_PROMPT, cover_style_warning
 
 
+def test_workplace_rule_in_both_rendered_prompts():
+    from core.text_gen import _STYLE_RULES, OUTREACH_PROMPT
+
+    rule = ("Одно утверждение = одно место работы: каждый факт привязывай к той компании/проекту, "
+            "где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт "
+            "разных компаний и не переноси тип бизнеса или продукт одной компании на другую.")
+    for template in (COVER_PROMPT, OUTREACH_PROMPT):
+        rendered = template.format(style=_STYLE_RULES, closing="До связи", profile="Profile", vacancy_text="Vacancy")
+        assert rule in rendered
+
+
 def test_cover_prompt_constraints():
     assert 'не X, а Y' in COVER_PROMPT
     assert 'ровно на 3 коротких абзаца' in COVER_PROMPT

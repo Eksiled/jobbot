@@ -13,6 +13,9 @@ from core.cv_read import read_cv
 from core.direction import MARKERS
 from core.text_gen import build_textgen
 
+_LOG = logging.getLogger(__name__)
+_NUMBER = re.compile(r'\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?')
+
 ONBOARD_PROMPT = '''Ты помогаешь кандидату настроить ассистента поиска работы по его РЕЗЮМЕ.
 Из текста CV извлеки структуру и верни СТРОГО один JSON-объект — без markdown, без пояснений.
 
@@ -40,12 +43,17 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "target_domains": ["<ЦЕЛЕВЫЕ отрасли/домены, если явно хочет; иначе из сильного релевантного опыта>"],
  "experience_domains": ["<отрасли ОПЫТА кандидата>"],
  "skills": ["<ключевые навыки/инструменты, 5-12>"],
+ "metrics": ["<3-8 конкретных достижений с цифрами; каждое начинается с названия компании/проекта, где оно было, формат 'Компания: факт'>"],
+ "experience": [{{"company": "...", "role": "...", "period": "...", "highlights": ["<2-4 факта именно этого места работы>"]}}],
  "filter_keywords": ["<слова-маркеры целевых ролей для keyword-гейта, РУС и АНГЛ, 8-20>"],
  "role_exclude": ["<слова для жёсткого отсева нецелевого, если явно; иначе пусто>"],
  "hh_role_names": ["<2-5 названий ролей для поиска на HH, строго ПО-РУССКИ как в справочнике hh.ru, напр. 'Руководитель проектов', 'Менеджер по персоналу', 'Специалист по подбору персонала'>"]
 }}
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
-роли, которые легко спутать, но кандидат их НЕ ищет.'''
+роли, которые легко спутать, но кандидат их НЕ ищет.
+Факты бери ТОЛЬКО из текста CV, никогда не выдумывай числа, компании или результаты. Если в CV нет цифр, metrics = [].
+Опыт перечисляй от последнего места работы к более ранним. Один факт = одно место работы: никогда не объединяй
+достижения разных компаний в одном пункте и не переноси тип бизнеса или продукт одной компании на другую.'''
 
 _STRINGS = ("name", "headline", "summary", "location", "work_format", "salary_expectation",
             "target_sphere", "seniority")
@@ -53,9 +61,59 @@ _LISTS = ("target_roles", "relevant_examples", "reject_examples", "target_domain
           "experience_domains", "skills", "filter_keywords", "role_exclude", "hh_role_names")
 
 
+def _numbers(text: str) -> set[str]:
+    return {re.sub(r'[ \u00a0\u202f]', '', number).replace(',', '.')
+            for number in _NUMBER.findall(text)}
+
+
+def _clean_metrics(items, cv_text: str) -> list:
+    if not isinstance(items, list):
+        _LOG.warning("Invalid metrics in CV extraction; discarded")
+        return []
+    cv_numbers = _numbers(cv_text)
+    result = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            _LOG.warning("Invalid metrics item in CV extraction; discarded")
+        elif not _numbers(item) <= cv_numbers:
+            _LOG.warning("Unsupported number in metrics item; discarded")
+        else:
+            result.append(item)
+    return result
+
+
+def _clean_experience(items, cv_text: str) -> list:
+    if not isinstance(items, list):
+        _LOG.warning("Invalid experience in CV extraction; discarded")
+        return []
+    cv_numbers = _numbers(cv_text)
+    result = []
+    for item in items:
+        if not isinstance(item, dict):
+            _LOG.warning("Invalid experience item in CV extraction; discarded")
+            continue
+        entry = {key: item.get(key, "") for key in ("company", "role", "period")}
+        entry["highlights"] = item.get("highlights", [])
+        if (not all(isinstance(entry[key], str) for key in ("company", "role", "period"))
+                or not isinstance(entry["highlights"], list)
+                or not all(isinstance(fact, str) for fact in entry["highlights"])
+                or not entry["company"].strip()):
+            _LOG.warning("Invalid experience item in CV extraction; discarded")
+            continue
+        highlights = []
+        for fact in entry["highlights"]:
+            if not _numbers(fact) <= cv_numbers:
+                _LOG.warning("Unsupported number in experience highlight; discarded")
+            else:
+                highlights.append(fact)
+        entry["highlights"] = highlights
+        result.append(entry)
+    return result
+
+
 def extract_from_cv(cv_text: str, textgen) -> dict:
     prompt = ONBOARD_PROMPT.format(cv_text=cv_text)
-    raw = textgen._call(textgen.relevance_model, prompt, max_tokens=2800,
+    raw = textgen._call(textgen.relevance_model, prompt, max_tokens=4000,
                         effort="low", temperature=0.2)
     if not isinstance(raw, str):
         raise ValueError(f"Некорректный ответ LLM: {str(raw)[:200]}")
@@ -82,6 +140,8 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
     return {**{key: data.get(key, "") for key in _STRINGS},
             "direction": data.get("direction") if isinstance(data.get("direction"), str) and data["direction"] in MARKERS else "",
             **{key: data.get(key, []) for key in _LISTS},
+            "metrics": _clean_metrics(data.get("metrics", []), cv_text),
+            "experience": _clean_experience(data.get("experience", []), cv_text),
             **({"contacts": data["contacts"]} if "contacts" in data else {})}
 
 
@@ -93,7 +153,8 @@ def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
     if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
         result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
-                   ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills")})
+                   ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills",
+                    "metrics", "experience")})
     result["domains"] = data.get("experience_domains", [])
     result["contacts"] = dict(data.get("contacts") or (base_contacts if isinstance(base_contacts, dict) else {}))
     return result

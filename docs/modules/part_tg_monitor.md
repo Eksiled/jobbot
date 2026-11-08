@@ -136,22 +136,38 @@
   `channel_candidates` (только `broadcast`-каналы с username; `posts_seen/job_posts/real_posts/avg_views/spam_share`) ·
   `score_candidate` (`channel_quality`/`catalog_tier`; тир информативный, очередь по нему НЕ гейтится) · `select_new`
   (минус каталог/мониторинг/`removed_channels.txt`/любая строка `channel_onboard`) · `quota_verdict(before, after)` /
-  `baseline_verdict(baseline, before)` (ok/paid/unknown) · `calls_left` · `enqueue_room`.
+  **`attribute_quota(before, page_remains)`** → `(verdict, external_drops)` (11d, 08.11: окно страницы k = remains до/после
+  неё; окно без падения при `before>0` = доказательство «наш хэштег-поиск бесплатен» → `ok`, падения в других окнах —
+  ЧУЖИЕ; падение во всех известных окнах → `paid`; нет известных окон → `unknown`; рост = суточный сброс, нейтрально) ·
+  `calls_left` · `enqueue_room`.
 - **I/O (`hashtag_discovery_io.py`):** `check_remains(ctx, client)` (`CheckSearchPostsFlood()` без query — квоту не
-  тратит; сбой → None, FloodWait → общий бэкофф) · `search_tag` (пагинация `next_rate` + `InputPeerChannel` последнего
+  тратит; сбой → None, FloodWait → общий бэкофф; внутренний `_check_remains_locked` — без лока, для вызова изнутри
+  уже взятого лока) · `search_tag` (пагинация `next_rate` + `InputPeerChannel` последнего
   поста + id; стоп без `access_hash`; каждый запрос под `ctx.tg_onboard_lock`, НЕ во время пауз 20–40 с;
-  `flood_sleep_threshold=0`; учёт вызова в `action_log tg_hashtag/search_call`) · `hashtag_tick` · `hashtag_loop`
+  `flood_sleep_threshold=0`; учёт вызова в `action_log tg_hashtag/search_call`; **сразу после каждой страницы в том же
+  локе — одна проверка квоты**, remains → meta `hashtag_quota_baseline`; сбой проверки → стоп пагинации, FloodWait →
+  бэкофф; возвращает 5-й элемент `page_remains`) · `hashtag_tick` · `register_hashtag_handlers(ctx)` (колбэк
+  `htg:resume`, только владелец; регистрируется в начале `part_tg_monitor.setup`) · `hashtag_loop`
   (фон `tg_hashtag`, `interval_hours`±jitter; стартует из `setup` только при `cfg.hashtag.enabled` и `onboard.enabled`).
 - **Тик:** гейты (enabled, мониторинг, флуд, meta `hashtag_paid_guard`, дневной кап вызовов) → `remains` ДО (None →
   пропуск тика, класс B) → сверка с неразрешённым baseline → тег по кругу (meta `hashtag_next_index`) → `pages_per_run`
-  страниц → `remains` ПОСЛЕ → фильтр → новые каналы: запись в `channel_catalog` (`insert_hashtag_catalog_channel`,
+  страниц (квота после каждой) → `attribute_quota` → фильтр → новые каналы: запись в `channel_catalog` (`insert_hashtag_catalog_channel`,
   `source='tg_hashtag'`, существующие строки НЕ трогаются) + в очередь **pull** с `peer_id`/`access_hash`
   (`onboard_enqueue_with_peer`) — ТОЛЬКО пока есть место в дневном капе автопостановки (сверх — не пишем вовсе, найдутся
   следующим проходом) → одно сводное уведомление.
-- **Защита от платного поиска:** `query=` и `allow_paid_stars` не используются никогда. `remains` уменьшился за тик →
-  meta `hashtag_paid_guard` + один алерт, цикл встаёт (снять — вручную удалить meta). Если `remains` после поиска
-  неизвестен или поиск ушёл во флуд — `remains` ДО (пишется в meta `hashtag_quota_baseline` ещё ПЕРЕД первым запросом — защита от крэша) остаётся и сверяется в следующем
-  тике (рост = суточный сброс, не платность).
+- **Защита от платного поиска (атрибуция, 11d 08.11):** `query=` и `allow_paid_stars` не используются никогда. Квота
+  проверяется до тика и после КАЖДОЙ страницы (pages+1 проверок, лишних нет). Инцидент 07.11: ручной поиск юзера по
+  постам с того же акка во время такта уронил remains 10→9 → бот отключился. Теперь: падение не на нашем вызове —
+  до первого вызова (baseline > `before`) или в окне, когда другое окно доказало бесплатность — WARN в лог, поиск НЕ
+  выключается. Падение во всех окнах (в т.ч. единственная страница — неоднозначно) → meta `hashtag_paid_guard` + алерт
+  с цифрами и кнопкой **«Это был я — включить обратно»** (`htg:resume` → сброс `hashtag_paid_guard` +
+  `hashtag_quota_baseline`, `action_log tg_hashtag/guard_reset`, сообщение-подтверждение; цикл не останавливается,
+  тики с guard — no-op, поэтому рестарт не нужен). Алерт не доставлен (сбой Bot API) → guard остаётся (fail-closed),
+  детали в meta `hashtag_guard_alert_pending`, тик с guard переотправляет алерт с кнопкой, пока не уйдёт.
+  `hashtag_quota_baseline` пишется ДО первого запроса и после каждой страницы (защита от крэша), при `ok` = последний
+  известный remains (чтобы следующий тик увидел чужое падение между тактами → WARN). Остаточный риск (принят): окно
+  первой страницы включает ожидание `tg_onboard_lock` после стартовой проверки — чужой поиск в эти секунды на
+  1-страничном такте даст guard (снимается кнопкой); на ≥2 страницах разрулит окно-доказательство. Совет юзеру: ручной поиск по постам — со 2-го акка.
 - Конфиг `cfg.hashtag` (`HashtagDiscoveryCfg`), **по умолчанию `enabled: false`** — включается после живого прогона.
 - `scripts/tg_hashtag.py` импортирует чистые функции отсюда (единый источник фильтра).
 
@@ -167,7 +183,8 @@
 - **Класс A** во всех классификаторах (через `_kw_hit`), не подстрокой.
 - **Класс B:** LLM-сбой → `error` (не пересылаем); FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.
 - Дедуп по `content_hash`/`tg_seen`.
-- **Хэштег-поиск:** только `hashtag=`, никогда `query=`/`allow_paid_stars`; падение `remains` = стоп + алерт.
+- **Хэштег-поиск:** только `hashtag=`, никогда `query=`/`allow_paid_stars`; падение `remains` на НАШИХ вызовах (во всех
+  окнах страниц) = стоп + алерт с кнопкой «Это был я»; чужое падение (вне наших вызовов) = WARN, не стоп.
 
 ## Связи
 - **Зовёт:** Telethon, `core/text_gen` (relevance), `core/db`, `core/background`, `core/flood`, `ctx.notifier`.

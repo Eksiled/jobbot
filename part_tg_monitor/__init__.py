@@ -82,6 +82,11 @@ async def _connect_with_retry(
 
 
 async def setup(ctx: AppContext) -> None:
+    try:
+        from part_tg_monitor.hashtag_discovery_io import register_hashtag_handlers
+        register_hashtag_handlers(ctx)
+    except Exception:
+        ctx.log.warning('[tg_hashtag] handler registration failed', exc_info=True)
     cfg = ctx.app.cfg.tg_monitor
     s = ctx.app.settings
 

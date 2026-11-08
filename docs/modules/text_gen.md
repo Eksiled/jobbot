@@ -21,7 +21,10 @@
     ЯЗЫКЕ ВАКАНСИИ. `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
     флаг пробрасывается в `_finalize_contacts` И в fallback.
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
-- `cover_style_warning(text) -> bool` — детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
+- `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
+  словами»…), без противопоставлений (их ведёт `core/letter_flags`, код `contrast`). Его зовут `_draft` и confirm-предупреждения.
+- `DEFAULT_COVER_CLOSING` — дефолтный финал сопровода (если в профиле нет `style.closing_cover`); общий для генерации и детектора.
+- `cover_style_warning(text) -> bool` — (старый, API сохранён) детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
   наверстаю» по границам слов (RU+EN). Используется и частями (пометка владельцу «проверь стиль»).
 - `render_profile` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта.
 
@@ -34,8 +37,10 @@
   склеивается, тип бизнеса/продукт одной компании не переносится на другую. Работает только если в профиле есть
   `metrics`/`experience` (онбординг их теперь извлекает, см. `part_onboard`).
 - **Текст вакансии = атакующий вход (промпт-инъекция)** → письма проходят `letter_guard` (ниже).
-- **`_draft` — один авторетрай при стилевом флаге + нормализация.** `_call(gen)` → если
-  `cover_style_warning` → догенерация с корректирующей инструкцией → `normalize_typography`. Применён
+- **`_draft(prompt, max_tokens, vacancy_text, allowed_phrases)` — поведение «в» (P0 3 шаг 2, 08.11).** `_call(gen)` →
+  `letter_flags.detect_flags` + `cover_gap_warning` → если есть флаг кроме `dash` (тире чинит `normalize_typography`) или
+  пробел → ОДНА перепись: черновик подаётся как данные (`<<< … >>>`) + `flags_instruction` → `normalize_typography`. Сбой
+  переписи (`RuntimeError`) → WARN, остаётся первый черновик. `cover_letter` передаёт финал профиля в `allowed_phrases`. Применён
   к `cover_letter` И `outreach`; fallback-пути тоже нормализуются.
 - **Фолбэк ловит только `RuntimeError`** (обёрнутый сбой провайдера) → переключение на Ollama; иные
   исключения не глушатся. `None`/пустой ответ ≠ «не прошло» — парсеры (`_parse_*`) трактуют отдельно.
@@ -53,6 +58,15 @@
   `autopilot_tick` зовут `outreach(..., with_signature=False)`); email-путь (`mail_task`) оставляет подпись.
 
 ## Свёрнутые хелперы
+- **`core/letter_flags.py` (08.11, P0 3 шаг 2)** — ЧИСТЫЙ детектор «нейро-флагов» письма (stdlib, без LLM). `Flag(code,label,snippet)`;
+  `detect_flags(text, vacancy_text, allowed_phrases, mirror_min_words=5)` — коды по порядку: `dash`, `markdown`, `contrast`
+  («не X, а Y»; аддитивные «не только…, а также/но и» — НЕ флаг), `metaphor`, `mirror` (≥5 слов подряд из вакансии),
+  `company_pitch`, `template_open` (первые 200 симв.), `template_close` (последние 250), `motivation`; ≤1 флаг на код,
+  границы слов, ё=е. `allowed_phrases` маскируются целыми фразами ДО всех проверок (финал профиля; в шаге 3 — кодовая
+  фраза работодателя, чтобы не ловить её как зеркало). `flags_instruction` (текст для переписи), `flag_lines`/`warning_lines`
+  (строки «нейро: <флаг> («цитата»)»), `display_warnings` (кап 10 + «… и ещё N»). Флаги НИКОГДА не блокируют отправку.
+  Срез по истории 08.11 (35 писем): без флагов 14 (1 собес), тире 12 (2), markdown 5, «не X, а Y» 4, зачин 3, привязка 2,
+  зеркало 2/6 TG — выборка мала для выводов.
 - **`core/text_norm.py`** — `normalize_typography(text)`: детерминированный `str.translate`
   (ё→е, —/–→-, «»→", стрелки→/, `;`→`,`). Идемпотентен. Применяется ко всему исходящему тексту.
 - **`core/letter_guard.py`** — `LetterGuard`/`from_profile(profile)`: пост-валидация письма на ЧУЖИЕ

@@ -13,6 +13,7 @@ from telethon.tl.types import User
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
 from core.scoring import (
@@ -22,7 +23,7 @@ from core.scoring import (
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
-from core.text_gen import cover_style_warning
+from core.text_gen import cover_gap_warning
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
@@ -48,7 +49,15 @@ def _guard_draft(ctx, profile, draft):
 def _guard_warning(violations):
     if not violations:
         return ""
-    return "⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• " + "\n• ".join(violations[:6]) + "\n\n"
+    return "⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• " + "\n• ".join(display_warnings(violations)) + "\n\n"
+
+
+def _draft_warnings(ctx, profile, draft, vacancy_text):
+    flags = detect_flags(draft, vacancy_text)
+    return (_guard_draft(ctx, profile, draft)
+            + (["стиль: проверь шаблоны/оправдательные перефразы"]
+               if cover_gap_warning(draft) else [])
+            + flag_lines(flags))
 
 
 def _blocking_violations(violations):
@@ -219,7 +228,7 @@ async def outreach_task(ctx, vac_id):
             profile = ctx.app.profile_for(chosen)
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile,
                                             with_signature=False)
-            draft_header = _guard_warning(_guard_draft(ctx, profile, draft)) + ("⚠️ Проверь стиль. " if cover_style_warning(draft) else "") + header
+            draft_header = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"])) + header
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
                 continue
@@ -376,6 +385,7 @@ async def autopilot_tick(ctx):
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
             return
+        ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username, detect_flags(draft, vacancy["text"]))
         violations = _guard_draft(ctx, profile, draft)
         numbers = [v for v in violations if v.startswith("число вне профиля:")]
         if numbers:
@@ -403,7 +413,7 @@ async def mail_task(ctx, vac_id):
         return
     profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
     draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile)
-    warning = _guard_warning(_guard_draft(ctx, profile, draft))
+    warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     await ctx.notifier.send(f"{warning}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 
 

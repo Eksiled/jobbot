@@ -20,6 +20,7 @@ from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
 from core.hh_delivery import tg_hh_block_reason
+from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
 from core.scoring import (
     best_key_from_scores,
@@ -30,7 +31,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.text_gen import cover_style_warning
+from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -141,15 +142,15 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
             else:
                 if not text:
                     text = await parser.fetch_vacancy_text(page, url)
+                profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
                     await nf.send('✍️ Пишу сопроводительное…')
-                    profile = ctx.app.profile_for(chosen)
                     cover_cache[chosen] = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
                 cover = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
-                warns = _guard_cover(ctx, cover, salary)
+                warns = _guard_cover(ctx, cover, salary, text, profile)
                 header = _cover_header('Сопроводительное — отправляем отклик?', warns)
                 if warning:
                     header = f'{warning}\n\n{header}'
@@ -446,7 +447,7 @@ async def list_hh_resumes(ctx) -> list[tuple[str, str]]:
 from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (поздний импорт против циклической зависимости)
 
 
-def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
+def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "", profile=None) -> list[str]:
     """LetterGuard: проверка письма на чужие числа/ссылки/контакты (инъекция из вакансии).
     Возвращает список нарушений (пусто = чисто). Не блокирует — только предупреждает."""
     from core.letter_guard import extract_numbers, from_profile
@@ -456,8 +457,12 @@ def _guard_cover(ctx, cover: str, salary_text: str = "") -> list[str]:
     except Exception as exc:
         ctx.log.exception("[part_hh] LetterGuard check failed")
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
-    if cover_style_warning(cover):
-        warns.insert(0, "стиль: проверь шаблоны/оправдательные перефразы")
+    profile = profile if profile is not None else ctx.app.profile
+    closing = (profile.style or {}).get("closing_cover", DEFAULT_COVER_CLOSING)
+    flags = detect_flags(cover, vacancy_text, [closing])
+    if cover_gap_warning(cover):
+        warns.append("стиль: проверь шаблоны/оправдательные перефразы")
+    warns.extend(flag_lines(flags))
     return warns
 
 
@@ -465,7 +470,7 @@ def _cover_header(base: str, warns: list[str]) -> str:
     if not warns:
         return base
     return ("⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• "
-            + "\n• ".join(warns[:6]) + "\n\n" + base)
+            + "\n• ".join(display_warnings(warns)) + "\n\n" + base)
 
 
 def _apply_kb(vac_id: str):

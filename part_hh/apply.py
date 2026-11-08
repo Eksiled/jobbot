@@ -495,7 +495,11 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "failed", "detail": "страница не соответствует выбранной вакансии; отклик не отправлен",
                 "screenshot": ""}
 
-    if await is_blocked(page):
+    block_state = await is_blocked(page)
+    if block_state is None:
+        _log.warning("HH block state unknown; skipping application")
+        return {"status": "check_unknown", "detail": "не удалось проверить блокировку HH; отклик пропущен", "screenshot": ""}
+    if block_state:
         return {"status": "blocked", "detail": "капча/логин", "screenshot": ""}
     if await is_logged_out(page):
         # Страница вакансии разлогиненному отдаётся как есть (is_blocked её не ловит):

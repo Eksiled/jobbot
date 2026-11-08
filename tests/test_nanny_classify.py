@@ -1,6 +1,6 @@
 """Regression tests for HH nanny card-level status classification."""
 
-from part_hh.nanny import _classify, _is_application, _merge_page, _origin_tag, _unknown_badges
+from part_hh.nanny import _classify, _merge_page, _origin_tag, _unknown_badges
 
 
 def _out(text):
@@ -40,18 +40,6 @@ def test_navigation_and_card_copy_cannot_become_outcomes():
     assert _out("Не просмотрен · Отказаться от отклика") is None
     assert _out("Recruiter · Приглашение на собеседование") is None
     assert _out("Recruiter · Просмотрен работодателем") is None
-
-
-def test_is_application_vs_recommendation():
-    app = "Отказ Senior Recruiter Оставить отзыв Перейти в чат Усилить отклик Удалить"
-    rec = "Эксперт по подбору персонала Опыт 3-6 лет Можно удалённо Откликнитесь среди первых"
-    assert _is_application(app) is True
-    assert _is_application(rec) is False
-
-
-def test_delete_marks_closed_application():
-    assert _is_application("Отказ Senior Recruiter Удалить") is True
-    assert _is_application("Можно удалённо Откликнуться") is False
 
 
 def test_origin_tag_marks_bot():

@@ -219,6 +219,9 @@ async def _fetch_hh_resumes(ctx, message, flow):
         reason = "HH сейчас занят."
     except runner.HHPaused:
         reason = "HH сейчас на паузе."
+    except parser.HHCheckUnknown:
+        _LOG.warning("HH block state unknown; skip this run")
+        reason = "Не удалось проверить блокировку HH; повтори позже."
     except parser.HHLoggedOut:
         _LOG.warning("Не удалось прочитать резюме HH: вход или капча", exc_info=True)
         try:

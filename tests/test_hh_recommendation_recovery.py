@@ -23,7 +23,8 @@ def _resume_ctx(meta=None):
     )
 
 
-@pytest.mark.parametrize('error', [runner.parser.HHBlocked, runner.parser.HHLoggedOut])
+@pytest.mark.parametrize('error', [runner.parser.HHBlocked, runner.parser.HHLoggedOut,
+                                  runner.parser.HHCheckUnknown])
 def test_resume_ids_blocked_propagates(monkeypatch, error):
     ctx = _resume_ctx()
     monkeypatch.setattr(runner.parser, 'collect_resume_ids', AsyncMock(side_effect=error('x')))

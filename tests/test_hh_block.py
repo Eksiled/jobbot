@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -47,6 +47,11 @@ def test_normal_content(url, body):
     assert not parser.blocked_content(url, body)
 
 
+@pytest.mark.parametrize("body", ["невы не роботизированный", "are you a robots"])
+def test_strong_markers_require_word_boundaries(body):
+    assert not parser.blocked_content("https://hh.ru/", body)
+
+
 def test_block_alert_deduplicated():
     ctx = context()
     async def run():
@@ -70,12 +75,38 @@ def test_paused_ticks_do_not_open_hh(monkeypatch):
     browser.assert_not_called()
 
 
-def test_detection_exception_is_not_block():
+def test_detection_exception_is_unknown():
     ctx = context()
     page = SimpleNamespace(url="https://hh.ru/", locator=lambda _: SimpleNamespace(
         inner_text=AsyncMock(side_effect=TimeoutError())))
-    assert not asyncio.run(parser.is_blocked(page))
+    assert asyncio.run(parser.is_blocked(page)) is None
     assert not ctx.db.get_meta("hh_blocked")
+
+
+def test_guarded_navigation_stops_on_unknown(monkeypatch):
+    page = SimpleNamespace(url="https://hh.ru/", goto=AsyncMock(), wait_for_timeout=AsyncMock())
+    monkeypatch.setattr(parser, "is_blocked", AsyncMock(return_value=None))
+    with pytest.raises(parser.HHCheckUnknown, match="unknown"):
+        asyncio.run(parser._goto_guarded(page, page.url, wait_ms=0, block_msg="blocked"))
+
+
+def test_cycle_unknown_skips_without_crash_alert(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(hh=object())),
+                          notifier=SimpleNamespace(send=AsyncMock()), db=Mock(), log=Mock(),
+                          textgen=object(), hh_deferred_active=False, run_id='run')
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+    monkeypatch.setattr(runner, 'paused', lambda ctx: False)
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock(side_effect=parser.HHCheckUnknown()))
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    ctx.db.hh_release_unsent_batch.assert_called_once_with('run')
+    ctx.log.warning.assert_called_once()
+    ctx.log.exception.assert_not_called()
+    ctx.notifier.send.assert_not_awaited()
 
 
 @pytest.mark.parametrize("body, expected", [

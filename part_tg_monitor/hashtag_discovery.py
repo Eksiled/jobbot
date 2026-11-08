@@ -132,14 +132,19 @@ def select_new(candidates, *, catalog_names, monitored, removed, queued):
     return result
 
 
-def quota_verdict(before, after):
-    if before is None or after is None:
-        return 'unknown'
-    return 'paid' if after < before else 'ok'
-
-
-def baseline_verdict(baseline, before):
-    return 'paid' if baseline is not None and before < baseline else 'ok'
+def attribute_quota(before, page_remains):
+    proof = False
+    drops = 0
+    for after in page_remains:
+        if before is not None and after is not None:
+            if after < before:
+                drops += before - after
+            elif before > 0 and after == before:
+                proof = True
+        before = after
+    if proof:
+        return 'ok', drops
+    return ('paid', 0) if drops else ('unknown', 0)
 
 
 def calls_left(calls_today, daily_cap):

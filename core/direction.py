@@ -5,13 +5,13 @@ from core.text_match import _kw_hit
 
 DIRECTIONS = (
     "hr", "engineering", "data", "product", "design", "marketing", "sales",
-    "finance", "support_ops", "other",
+    "finance", "support_ops", "mixed", "other",
 )
 
 DIRECTION_LABELS = {
     'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
     'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
-    'finance': 'Финансы', 'support_ops': 'Поддержка / операции',
+    'finance': 'Финансы', 'support_ops': 'Поддержка / операции', 'mixed': 'Смешанные',
 }
 
 
@@ -82,6 +82,35 @@ def classify_direction(
         return "other", 0.0
     margin = (top - second) / top
     confidence = (top / sum(scores.values())) * margin
-    if top < min_hits or margin < min_margin:
-        return "other", 0.0
-    return ranked[0], confidence
+    if top >= min_hits and margin >= min_margin:
+        return ranked[0], confidence
+    if sum(value > 0 for value in scores.values()) >= 2 and sum(scores.values()) >= min_hits:
+        return "mixed", 0.0
+    return "other", 0.0
+
+
+DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "none")
+TARGET_DOMAINS = ("hft", "fintech", "crypto", "web3")
+# Bare "defi" also matches "definition" under prefix matching.
+DOMAIN_MARKERS = {
+    "hft": ("hft", "high-frequency", "high frequency", "algorithmic trading", "алготрейдинг", "алгоритмическая торговля", "quantitative trading", "quantitative trader", "quant trader", "quant developer", "quant researcher", "market making", "market maker", "маркет-мейкер", "маркетмейкер", "prop trading", "проп-трейдинг"),
+    "fintech": ("fintech", "финтех", "payment provider", "payment processing", "payment gateway", "payments company", "payment system", "платежная система", "платёжная система", "платежный сервис", "платёжный сервис", "платежных систем", "платёжных систем", "эквайринг", "merchant acquiring", "neobank", "необанк"),
+    "crypto": ("crypto", "крипт", "blockchain", "блокчейн", "bitcoin", "биткоин", "defi protocol", "nft", "cryptocurrency"),
+    "web3": ("web3", "web 3.0", "smart contract", "смарт-контракт"),
+    "igaming": ("igaming", "gambling", "гемблинг", "гэмблинг", "casino", "казино", "betting", "беттинг", "букмекер", "sportsbook"),
+}
+
+
+def domain_scores(posts: list[str]) -> dict[str, int]:
+    return {domain: sum(any(_kw_hit(post, marker) for marker in markers) for post in posts)
+            for domain, markers in DOMAIN_MARKERS.items()}
+
+
+def classify_domain(posts: list[str], category: str | None = None, *,
+                    min_hits: int = 2, min_share: float = 0.2) -> str:
+    scores = domain_scores(posts)
+    best = max(DOMAINS[:-1], key=scores.get)
+    if posts and scores[best] >= min_hits and scores[best] / len(posts) >= min_share:
+        return best
+    return {"Криптовалюты": "crypto", "Букмекерство": "igaming"}.get(
+        (category or "").strip(), "none")

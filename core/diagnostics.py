@@ -96,7 +96,8 @@ _cleanup_previews = {}
 
 
 async def show_onboard(ctx: AppContext, msg: Message) -> None:
-    rows = _onboard_candidates(ctx)
+    from core.direction import direction_label
+    rows, breakdown = _onboard_candidates(ctx, with_breakdown=True)
     if not rows:
         await msg.answer('Подходящих каналов для очереди не найдено.')
         return
@@ -106,8 +107,11 @@ async def show_onboard(ctx: AppContext, msg: Message) -> None:
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
         callback_data='onb:go')]])
+    detail = ('push по направлениям: ' + ' · '.join(
+        f'{direction_label(key)} {value}' for key, value in breakdown.items()) + '\n'
+        if breakdown else '')
     sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
-                            f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n'
+                            f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n{detail}'
                             'Подключение идёт фоном по одному каналу за тик; '
                             'статус — /channels_status',
                             reply_markup=kb)
@@ -663,15 +667,25 @@ def _channel_file_lines(path):
             if line.strip() and not line.lstrip().startswith('#')]
 
 
-def _onboard_candidates(ctx):
+def _onboard_candidates(ctx, *, with_breakdown=False):
     from core.config import REMOVED_CHANNELS_PATH
-    from part_tg_monitor.channel_onboard import assign_modes, select_candidates
+    from core.direction import active_directions
+    from part_tg_monitor.channel_onboard import (
+        assign_modes_with_breakdown,
+        select_candidates,
+    )
     cfg = ctx.app.cfg.onboard
     selected = select_candidates(ctx.db.onboard_catalog_candidates(cfg.spam_cutoff),
                                  ctx.app.cfg.tg_monitor.channels,
                                  _channel_file_lines(REMOVED_CHANNELS_PATH),
                                  ctx.db.onboard_list())
-    return assign_modes(selected, cfg.push_count)
+    directions = active_directions(ctx.app)
+    assigned, breakdown = assign_modes_with_breakdown(
+        selected, directions, push_per_direction=cfg.push_per_direction,
+        mixed_push=cfg.mixed_push, push_count=cfg.push_count)
+    if with_breakdown:
+        return assigned, breakdown
+    return assigned
 
 
 def _unlisten_choice(ctx, username):

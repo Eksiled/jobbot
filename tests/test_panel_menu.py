@@ -156,7 +156,8 @@ def test_start_onboard_cancels_profile_flow(monkeypatch):
 def test_queue_preview_confirmation_and_hint(monkeypatch):
     ctx = context()
     rows = [('example', 'push', 1)]
-    monkeypatch.setattr(diagnostics, '_onboard_candidates', lambda ctx: rows)
+    monkeypatch.setattr(diagnostics, '_onboard_candidates',
+                        lambda ctx, with_breakdown=False: (rows, None) if with_breakdown else rows)
     asyncio.run(diagnostics.setup(ctx))
     onb = next(c.args[0] for c in ctx.notifier.dp.callback_query.register.call_args_list
                if c.args[0].__name__ == 'on_onboard_cb')
@@ -171,6 +172,26 @@ def test_queue_preview_confirmation_and_hint(monkeypatch):
     ctx.db.onboard_enqueue.assert_called_once_with(rows)
     asyncio.run(handler(callback('do_onb_unlisten', message)))
     assert message.answer.await_args.args[0] == 'Чтобы убрать канал из прослушки, пришли: /unlisten @username'
+
+
+def test_queue_preview_direction_breakdown(monkeypatch):
+    ctx = context()
+    rows = [('example', 'push', 1)]
+    monkeypatch.setattr(diagnostics, '_onboard_candidates',
+                        lambda ctx, with_breakdown=False: (rows, {'hr': 1, 'mixed': 2}))
+    message = NS(answer=AsyncMock(return_value=NS(message_id=9124)))
+    asyncio.run(diagnostics.show_onboard(ctx, message))
+    assert 'push по направлениям: HR / рекрутинг 1 · Смешанные 2' in message.answer.await_args.args[0]
+
+
+def test_queue_preview_omits_empty_breakdown(monkeypatch):
+    ctx = context()
+    rows = [('example', 'pull', 1)]
+    monkeypatch.setattr(diagnostics, '_onboard_candidates',
+                        lambda ctx, with_breakdown=False: (rows, {}))
+    message = NS(answer=AsyncMock(return_value=NS(message_id=9125)))
+    asyncio.run(diagnostics.show_onboard(ctx, message))
+    assert 'push по направлениям:' not in message.answer.await_args.args[0]
 
 
 def test_onboard_command_and_panel_share_start(monkeypatch):

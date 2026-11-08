@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from collections import Counter
@@ -21,7 +22,13 @@ for _s in (sys.stdout, sys.stderr):
 from core.catalog import looks_like_job_post  # noqa: E402
 from core.config import DB_PATH, Settings  # noqa: E402
 from core.db import DB, cache_key, connect_readonly  # noqa: E402
-from core.direction import DIRECTIONS, classify_direction  # noqa: E402
+from core.direction import (  # noqa: E402
+    DIRECTIONS,
+    DOMAINS,
+    classify_direction,
+    classify_domain,
+    direction_scores,
+)
 from core.text_gen import TextGen  # noqa: E402
 from scripts.catalog_build import POOL_GLOB, collect_from_pools  # noqa: E402
 
@@ -46,7 +53,8 @@ def build_prompt(posts: list[str]) -> str:
     sample = "\n\n---\n\n".join(post[:1200] for post in posts[:8])
     return (
         "Определи преобладающее семейство профессий в вакансиях канала, "
-        "не отрасль компании. При неоднозначности или смеси выбери other. "
+        "не отрасль компании. Если несколько семейств ролей без явного лидера, выбери mixed; "
+        "если нет известного семейства ролей, выбери other. "
         "Ответь ровно одной меткой из списка: " + ", ".join(DIRECTIONS)
         + "\n\nВакансии:\n" + sample
     )
@@ -81,6 +89,7 @@ def main() -> None:
             log.warning("DeepSeek недоступен, остаётся keyword-разметка: %s", exc)
 
     counts: Counter[str] = Counter()
+    domains: Counter[str] = Counter()
     skipped = 0
     try:
         for row in rows:
@@ -98,6 +107,9 @@ def main() -> None:
                 skipped += 1
                 continue
             label, confidence = classify_direction(job_texts)
+            domain = classify_domain(job_texts, row['category'] if 'category' in row.keys() else None)
+            hits = json.dumps({key: value for key, value in direction_scores(job_texts).items() if value},
+                              ensure_ascii=False, sort_keys=True)
             if args.llm and row["tier"] == "shortlist" and llm is not None:
                 try:
                     answer = classify_with_llm(llm, build_prompt(job_texts))
@@ -108,14 +120,16 @@ def main() -> None:
                 except Exception as exc:
                     log.warning("@%s: ошибка LLM; оставлена keyword-метка: %s", uname, exc)
             counts[label] += 1
-            print(f"@{uname}: {label} (keyword confidence={confidence:.2f})")
+            domains[domain] += 1
+            print(f"@{uname}: {label}, domain={domain} (keyword confidence={confidence:.2f})")
             if db is not None:
-                db.upsert_catalog_channel(uname, direction=label)
+                db.upsert_catalog_channel(uname, direction=label, domain=domain, direction_hits=hits)
     finally:
         if db is not None:
             db.close()
     print(f"Размечено: {sum(counts.values())}; пропущено: {skipped}")
     print("По направлениям: " + ", ".join(f"{key}={counts[key]}" for key in DIRECTIONS))
+    print("По доменам: " + ", ".join(f"{key}={domains[key]}" for key in DOMAINS))
 
 
 if __name__ == "__main__":

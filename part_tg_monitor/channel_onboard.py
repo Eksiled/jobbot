@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from core.direction import TARGET_DOMAINS
+
 
 class JoinOutcome(Enum):
     JOINED = 'joined'
@@ -75,6 +77,93 @@ def select_candidates(catalog_rows, monitored, removed, already_queued):
 def assign_modes(candidates, push_count):
     return [(normalize(row['username']), 'push' if i < push_count else 'pull',
              row['quality_score']) for i, row in enumerate(candidates)]
+
+
+def _optional(row, key):
+    return row[key] if key in row.keys() else None
+
+
+def _parse_hits(row):
+    import json
+
+    try:
+        hits = json.loads(_optional(row, 'direction_hits'))
+        if isinstance(hits, dict) and all(isinstance(k, str) and type(v) is int
+                                          for k, v in hits.items()):
+            return hits
+    except (ValueError, TypeError):
+        pass
+    return {}
+
+
+def _direction_mode(candidates, directions):
+    return bool(directions) and any(
+        _optional(row, 'direction') in directions
+        or (_optional(row, 'direction') == 'mixed'
+            and any(_parse_hits(row).get(d, 0) > 0 for d in directions))
+        for row in candidates)
+
+
+def assign_modes_by_direction(candidates, directions, *, push_per_direction, mixed_push,
+                              push_count, target_domains=TARGET_DOMAINS):
+    return assign_modes_with_breakdown(
+        candidates, directions, push_per_direction=push_per_direction, mixed_push=mixed_push,
+        push_count=push_count, target_domains=target_domains)[0]
+
+
+def assign_modes_with_breakdown(candidates, directions, *, push_per_direction, mixed_push,
+                                push_count, target_domains=TARGET_DOMAINS):
+
+    unique = []
+    seen = set()
+    for row in candidates:
+        name = normalize(row['username'])
+        if name not in seen:
+            unique.append(row)
+            seen.add(name)
+    candidates = unique
+    directions = list(dict.fromkeys(directions))
+    if not _direction_mode(candidates, directions):
+        return assign_modes(candidates, push_count), None
+    buckets = {direction: [] for direction in directions}
+    buckets['mixed'] = []
+    pulls = []
+    for row in candidates:
+        name = normalize(row['username'])
+        if not name:
+            continue
+        direction = _optional(row, 'direction')
+        hits = _parse_hits(row)
+        relevant = any(hits.get(d, 0) > 0 for d in directions)
+        if direction in directions:
+            buckets[direction].append(row)
+        elif direction == 'mixed':
+            if relevant:
+                buckets['mixed'].append(row)
+        elif direction is None or direction == 'other' or relevant:
+            pulls.append(row)
+    pushes = []
+    for bucket in [*directions, 'mixed']:
+        ordered = sorted(buckets[bucket], key=lambda row: (
+            _optional(row, 'domain') not in target_domains, -(row['quality_score'] or 0),
+            normalize(row['username'])))
+        quota = mixed_push if bucket == 'mixed' else push_per_direction
+        pushes.extend(ordered[:quota])
+        pulls.extend(ordered[quota:])
+    pulls.sort(key=lambda row: (-(row['quality_score'] or 0), normalize(row['username'])))
+    assigned = [(normalize(row['username']), mode, row['quality_score'])
+                for mode, rows in (('push', pushes), ('pull', pulls)) for row in rows]
+    return assigned, _push_breakdown(candidates, assigned)
+
+
+def _push_breakdown(candidates, assigned):
+    directions = {normalize(row['username']): _optional(row, 'direction') for row in candidates}
+    counts = {}
+    for name, mode, _ in assigned:
+        if mode == 'push':
+            bucket = directions.get(name) or 'top'
+            counts[bucket] = counts.get(bucket, 0) + 1
+    return counts
 
 
 def may_process(attempts_today, daily_cap, in_flood):

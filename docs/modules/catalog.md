@@ -52,12 +52,12 @@
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`
-  (разметка направлений, спам-кап), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
+  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет только направление), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
   `core/settings_menu.py` (команды каталога в боте). `part_tg_monitor/hashtag_discovery.py` (07.11: гейт `job_signal`,
   скоринг `channel_quality`/`catalog_tier`, `looks_like_job_post` — только в `job_posts`). Результаты пишутся в БД через `core/db.py`.
 
 ## Таблицы БД
 Сам модуль БД **не трогает** (чистые функции). Его выходы персистятся в таблицу **`channel_catalog`**
 через `core/db.py`: `upsert_catalog_channel()`, читаются `get_catalog()` / `catalog_stats()`.
-Ключевые колонки: `quality_score`, `tier`, `direction`, `spam_share`, `job_posts`, `posts_seen`.
+Ключевые колонки: `quality_score`, `tier`, `direction`, `domain`, `direction_hits`, `spam_share`, `job_posts`, `posts_seen`.
 Индексы (`ix_catalog_tier/direction/score`) создаются в `_migrate` ПОСЛЕ ALTER, не в SCHEMA.

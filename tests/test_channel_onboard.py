@@ -16,6 +16,8 @@ from part_tg_monitor.channel_onboard import (
     JoinOutcome,
     JoinResult,
     assign_modes,
+    assign_modes_by_direction,
+    assign_modes_with_breakdown,
     cleanup_sets,
     may_process,
     next_onboard_action,
@@ -51,6 +53,74 @@ def test_selection_and_modes():
     selected = select_candidates(rows, {'a'}, {'@B'}, {'c'})
     assert assign_modes(selected, 1) == [('d', 'push', 6)]
     assert assign_modes(rows[:2], 1) == [('a', 'push', 9), ('b', 'pull', 8)]
+
+
+def test_direction_modes_and_fallback():
+    def row(name, score, direction=None, domain=None, hits=None):
+        return dict(username=name, quality_score=score, direction=direction,
+                    domain=domain, direction_hits=hits)
+    rows = [row('hr1', 10, 'hr'), row('hr2', 8, 'hr', 'crypto'),
+            row('product', 9, 'product'), row('mix', 7, 'mixed', hits='{"hr": 1}'),
+            row('mixbad', 6, 'mixed', hits='{"sales": 2}'),
+            row('mixunknown', 5, 'mixed', hits='invalid'),
+            row('mixnull', 5, 'mixed'), row('mixwrongtype', 5, 'mixed', hits='{"hr": "1"}'),
+            row('mixzero', 5, 'mixed', hits='{"hr": 0}'),
+            row('foreign', 4, 'engineering', hits='{"hr": 1}'),
+            row('excluded', 3, 'sales'), row('none', 2), row('other', 1, 'other'),
+            row('@HR2', 0, 'hr')]
+    result = assign_modes_by_direction(rows, ['hr', 'product'], push_per_direction=1,
+                                       mixed_push=1, push_count=2)
+    assert result == [('hr2', 'push', 8), ('product', 'push', 9), ('mix', 'push', 7),
+                      ('hr1', 'pull', 10),
+                      ('foreign', 'pull', 4), ('none', 'pull', 2), ('other', 'pull', 1)]
+    single = assign_modes_by_direction(rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=2)
+    assert 'product' not in [name for name, _, _ in single]
+    plain = [row('a', 2), row('b', 1)]
+    for directions in ([], ['hr']):
+        assert assign_modes_by_direction(plain, directions, push_per_direction=1, mixed_push=1,
+                                         push_count=1) == assign_modes(plain, 1)
+
+
+def test_direction_fallback_deduplicates_normalized_usernames():
+    rows = [dict(username=' @Alpha ', quality_score=3),
+            dict(username='alpha', quality_score=2),
+            dict(username='Beta', quality_score=1)]
+    for directions in ([], ['hr']):
+        assert assign_modes_by_direction(rows, directions, push_per_direction=1, mixed_push=1,
+                                         push_count=1) == [('alpha', 'push', 3),
+                                                           ('beta', 'pull', 1)]
+
+
+def test_irrelevant_mixed_rows_use_exact_fallback():
+    rows = [dict(username='mixed', quality_score=3, direction='mixed',
+                 direction_hits='{"sales": 2}'),
+            dict(username='plain', quality_score=2, direction=None, direction_hits=None)]
+    assigned, breakdown = assign_modes_with_breakdown(
+        rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=1)
+    assert assigned == assign_modes(rows, 1)
+    assert breakdown is None
+
+
+def test_direction_modes_sqlite_rows(tmp_path):
+    db = DB(tmp_path / 'catalog.sqlite')
+    try:
+        db.upsert_catalog_channel('a', direction='hr', domain='fintech', direction_hits='{"hr": 2}',
+                                  quality_score=5)
+        row = db.get_catalog()[0]
+        assert row['domain'] == 'fintech' and row['direction_hits'] == '{"hr": 2}'
+        assert assign_modes_by_direction([row], ['hr'], push_per_direction=1, mixed_push=0,
+                                         push_count=0) == [('a', 'push', 5)]
+    finally:
+        db.close()
+
+
+def test_mixed_target_direction_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from core.config import HashtagDiscoveryCfg
+    with pytest.raises(ValidationError):
+        HashtagDiscoveryCfg(target_direction='mixed')
 
 
 def test_pacing_and_cleanup():

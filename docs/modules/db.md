@@ -60,7 +60,7 @@
 
 - **Очередь онбординга каналов (`channel_onboard`, 07.11):** `onboard_enqueue` (INSERT OR IGNORE — повтор
   не сбрасывает статус), `onboard_next_queued` (сначала `joining`, затем `queued` по `attempts` ASC,
-  `quality_score` DESC), `onboard_mark` (белый список колонок), `onboard_list`, `onboard_counts`,
+  затем push перед pull, `quality_score` DESC, `queued_at`, `username`), `onboard_mark` (белый список колонок), `onboard_list`, `onboard_counts`,
   `onboard_done_since`, `onboard_attempts_since` (дневной кап по попыткам из `action_log`),
 `onboard_next_queued(skip_push, cached_only)` (`cached_only` — только pull с `peer_id`+`access_hash`, когда дневной кап
   исчерпан), `onboard_enqueue_with_peer(rows)` (pull + peer/hash, INSERT OR IGNORE, возвращает число вставленных), `last_relevant_vacancies()`
@@ -83,6 +83,7 @@
 ## Таблицы
 `tg_vacancies` · `hh_applications` (+`hh_delivered`, `hh_canonical_delivered`) · `linkedin_actions` ·
 `action_log` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
+`channel_catalog`: миграционные поля `domain` (метка домена) и `direction_hits` (JSON числа постов по направлениям), обновляются через `upsert_catalog_channel`.
 `channel_onboard`: username PK · mode push|pull · status queued|joining|requested|active|failed|left · was_member ·
 attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (курсор pull) · quality_score ·
 settings_ok (0 нет / 1 mute+archive применены / 2 канала нет в диалогах) · last_attempt_at · missing_in_dialogs/missing_observed_at (страйк ручной отписки) · queued_at/done_at/left_at.

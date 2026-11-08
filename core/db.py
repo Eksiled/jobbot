@@ -210,7 +210,7 @@ _MIGRATIONS = {
     # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
                         "category": "TEXT", "language": "TEXT", "country": "TEXT",
-                        "spam_share": "REAL"},
+                        "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -220,7 +220,8 @@ _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
 _CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts",
                       "job_rate", "avg_views", "posts_per_day", "first_post_ts",
                       "last_post_ts", "direction", "quality_score", "tier", "status",
-                      "subscribers", "peer_type", "category", "language", "country", "spam_share"}
+                      "subscribers", "peer_type", "category", "language", "country", "spam_share",
+                      "domain", "direction_hits"}
 
 
 def utcnow_iso() -> str:
@@ -1284,7 +1285,8 @@ class DB:
             "AND (?=0 OR mode='pull') "
             "AND (?=0 OR (mode='pull' AND peer_id IS NOT NULL AND access_hash IS NOT NULL)) "
             "ORDER BY CASE WHEN status='joining' THEN 0 ELSE 1 END, "
-            "attempts ASC, quality_score DESC, queued_at, username LIMIT 1",
+            "attempts ASC, CASE WHEN mode='push' THEN 0 ELSE 1 END, "
+            "quality_score DESC, queued_at, username LIMIT 1",
             (int(skip_push), int(cached_only))
         ).fetchone()
 

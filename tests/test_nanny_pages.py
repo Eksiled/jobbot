@@ -136,6 +136,16 @@ async def test_unknown_block_state_skips_page(monkeypatch, caplog):
 
 
 @run_async
+async def test_unknown_exception_skips_without_crash_alert(monkeypatch, caplog):
+    ctx, page = setup(monkeypatch, [[]], max_pages=1)
+    page.goto = AsyncMock(side_effect=nanny.HHCheckUnknown())
+    result = await nanny.run_nanny(ctx)
+    assert result == {'items': 0, 'changes': 0, 'partial': True}
+    assert 'skip this run' in caplog.text
+    ctx.notifier.send.assert_not_awaited()
+
+
+@run_async
 async def test_first_page_failure_keeps_original_error_behavior(monkeypatch):
     ctx, page = setup(monkeypatch, [[]], max_pages=1)
     async def fail(*args, **kwargs):

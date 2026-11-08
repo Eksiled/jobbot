@@ -45,6 +45,12 @@ def test_structural_response_and_challenge_detection():
                 await page.set_content('''<title>Вакансия</title><h1 data-qa="vacancy-title">Роль</h1>
                     <div data-qa="vacancy-description">Доступ ограничен для отдельных разделов.</div>''')
                 assert await is_blocked(page) is False
+                await page.set_content('''<h1 data-qa="vacancy-title">Роль</h1>
+                    <div data-qa="captcha-widget" style="display:none">widget</div>
+                    <form action="/captcha" hidden></form><div id="captcha-widget">normal</div>''')
+                assert await is_blocked(page) is False
+                await page.set_content('<div data-qa="captcha-widget">check</div>')
+                assert await is_blocked(page) is True
                 await page.set_content('''<title>Вакансия</title><h1 data-qa="vacancy-title">Роль</h1>
                     <div>Описание вакансии</div><div>Подтвердите, что вы не робот</div>''')
                 assert await is_blocked(page) is True

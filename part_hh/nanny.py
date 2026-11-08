@@ -15,7 +15,7 @@ from collections import defaultdict
 from core.context import AppContext
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page, is_logged_out
-from part_hh.parser import is_blocked, is_login_redirect
+from part_hh.parser import HHCheckUnknown, is_blocked, is_login_redirect
 from part_hh.runner import _HH_LOCK
 
 NEG_URL = "https://hh.ru/applicant/negotiations"
@@ -68,10 +68,12 @@ _EXTRACT_JS = r"""() => {
   const ids = el => new Set([...el.querySelectorAll('a[href*="/vacancy/"]')]
     .map(link => (link.href.match(/\/vacancy\/(\d+)/) || [])[1]).filter(Boolean));
   const actions = ['перейти в чат', 'усилить отклик', 'оставить отзыв', 'удалить'];
-  const hasActions = el => !!el.querySelector('[data-qa="negotiations-delete"], [data-qa="open_chat"], [data-qa="negotiations-decline"]')
-    || (!el.querySelector('[data-qa*="vacancy-serp__vacancy_response"]')
-      && ![...el.querySelectorAll('button, a, [role="button"]')].some(action => norm(action.innerText) === 'откликнуться')
-      && [...el.querySelectorAll('button, a, [role="button"]')].some(action => actions.includes(norm(action.innerText))));
+  const hasActions = el => {
+    if (el.querySelector('[data-qa="negotiations-delete"], [data-qa="open_chat"], [data-qa="negotiations-decline"]')) return true;
+    if (el.querySelector('[data-qa*="vacancy-serp__vacancy_response"]')) return false;
+    const labels = [...el.querySelectorAll('button, a, [role="button"]')].map(action => norm(action.innerText));
+    return !labels.includes('откликнуться') && labels.some(label => actions.includes(label));
+  };
   const statusLabels = new Set([
     'приглашение', 'приглашение на собеседование', 'собеседование', 'выход на работу', 'отказ',
     'работодатель отказал', 'работодатель отказал вам', 'вам отказали', 'вам отказано',
@@ -144,6 +146,8 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                         url = NEG_URL if page_num == 0 else f"{NEG_URL}?page={page_num}"
                         await page.goto(url, wait_until="domcontentloaded", timeout=60000)
                         await page.wait_for_timeout(2500)
+                    except HHCheckUnknown:
+                        raise
                     except Exception:
                         if not page_num:
                             raise
@@ -162,7 +166,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                         break
                     block_state = await is_blocked(page)
                     if block_state is None:
-                        ctx.log.warning("[nanny] could not determine HH block state on page %s", page_num)
+                        ctx.log.warning("[nanny] could not determine HH block state on page %s; skip this run", page_num)
                         partial = True
                         break
                     if block_state:
@@ -183,6 +187,8 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                         break
                     try:
                         items = await page.evaluate(_EXTRACT_JS)
+                    except HHCheckUnknown:
+                        raise
                     except Exception:
                         if not page_num:
                             raise
@@ -244,6 +250,9 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 if partial:
                     result["partial"] = True
                 return result
+        except HHCheckUnknown:
+            ctx.log.warning('[nanny] HH block state unknown; skip this run')
+            return {"items": 0, "changes": 0, "partial": True}
         except Exception as e:
             ctx.log.exception("[nanny]")
             await nf.send(f"🧷 HH-няня: ошибка — {e}")

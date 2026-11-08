@@ -35,6 +35,10 @@ class HHBlocked(RuntimeError):
     """HH явно запросил проверку или вход."""
 
 
+class HHCheckUnknown(RuntimeError):
+    """Не удалось определить состояние блокировки HH."""
+
+
 class HHLoggedOut(HHBlocked):
     """Частный случай: сессия разлогинена (редирект на вход) — нужен перелогин, а не капча.
     Подкласс HHBlocked: существующие `except HHBlocked` ловят как фолбэк, но специфичный
@@ -95,8 +99,10 @@ async def is_blocked(page) -> bool | None:
         url = (page.url or "").lower()
         if blocked_content(url, ""):
             return True
-        if await page.locator('[data-qa*="captcha"], [id*="captcha"], form[action*="captcha"]').count():
-            return True
+        challenges = page.locator('[data-qa*="captcha"], form[action*="captcha"]')
+        for i in range(await challenges.count()):
+            if await challenges.nth(i).is_visible():
+                return True
         body = await page.locator("body").inner_text(timeout=5000)
         if _has_marker(body, _STRONG_MARKERS):
             return True
@@ -116,8 +122,7 @@ async def _goto_guarded(page, url, *, wait_ms, block_msg):
         raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
     block_state = await is_blocked(page)
     if block_state is None:
-        logging.getLogger(__name__).warning("HH block state unknown; skipping run")
-        raise RuntimeError("HH block state unknown; skipping run")
+        raise HHCheckUnknown("HH block state unknown; skip this run")
     if block_state:
         raise HHBlocked(block_msg)
 

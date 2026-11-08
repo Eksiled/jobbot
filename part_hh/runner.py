@@ -422,7 +422,7 @@ async def ensure_resume_ids(ctx, page) -> None:
         ctx.db.set_meta('hh_resume_ids', json.dumps(ctx.resume_ids))
         ctx.hh_resume_ids_resolved = True
         ctx.log.info('[part_hh] Найдено ID резюме: %d', len(resolved))
-    except parser.HHBlocked:
+    except (parser.HHBlocked, parser.HHCheckUnknown):
         raise
     except Exception as exc:
         ctx.log.warning('[part_hh] Не удалось получить ID резюме: %s', type(exc).__name__)
@@ -772,7 +772,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     await report_block(ctx)
                     break
                 elif st == "check_unknown":
-                    await nf.send(f"⚠️ {res['detail']}")
+                    await nf.send(f"⚠️ Не удалось проверить блокировку HH — отклик на «{v['title']}» пропущен, повтори позже:\n{v['url']}")
                     break
                 elif st == "questionnaire":
                     ctx.db.update_hh(v["id"], status="needs_manual",
@@ -816,6 +816,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     except HHPaused:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)
+    except parser.HHCheckUnknown:
+        if screen_only and not delivery_started:
+            ctx.db.hh_release_unsent_batch(ctx.run_id)
+        ctx.log.warning('[part_hh] HH block state unknown; skip this run')
     except parser.HHLoggedOut:
         if screen_only and not delivery_started:
             ctx.db.hh_release_unsent_batch(ctx.run_id)
@@ -890,6 +894,8 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             await _handle_apply_result(ctx, vac_id, title, url, res)
     except HHPaused:
         return
+    except parser.HHCheckUnknown:
+        ctx.log.warning('[part_hh] HH block state unknown; skip this run')
     except parser.HHLoggedOut:
         await report_relogin(ctx)
     except parser.HHBlocked:
@@ -930,7 +936,7 @@ async def _handle_apply_result(ctx, vac_id, title, url, res):
     elif st == "blocked":
         await report_block(ctx)
     elif st == "check_unknown":
-        await nf.send(f"⚠️ {res['detail']}")
+        await nf.send(f"⚠️ Не удалось проверить блокировку HH — отклик на «{title}» пропущен, повтори позже:\n{url}")
     elif st == "questionnaire":
         ctx.db.update_hh(vac_id, status="needs_manual",
                          skip_reason="анкета работодателя")
@@ -1040,6 +1046,9 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 page, url, outcome.cover_text, SCREENSHOTS, dry_run=False,
                 resume_hash=rh, resume_title=rt,
                 on_status=lambda status: ctx.db.hh_set_apply_status(hh_id, status))
+            if res['status'] == 'check_unknown':
+                if not ctx.db.hh_update_pre_send(hh_id, status='matched'):
+                    ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
             await _handle_apply_result(ctx, hh_id, title, url, res)
     except HHPaused:
         return
@@ -1050,7 +1059,9 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                     ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
             except Exception:
                 ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id, exc_info=True)
-        if isinstance(exc, parser.HHLoggedOut):
+        if isinstance(exc, parser.HHCheckUnknown):
+            ctx.log.warning('[part_hh] HH block state unknown; skip this run')
+        elif isinstance(exc, parser.HHLoggedOut):
             await report_relogin(ctx)
         elif isinstance(exc, parser.HHBlocked):
             await report_block(ctx)

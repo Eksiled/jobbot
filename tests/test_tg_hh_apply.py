@@ -99,7 +99,7 @@ def test_callback_parse(data, expected):
     assert parse_tg_hh_callback(data) == expected
 
 
-@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'different', 'error', 'empty', 'cancel'])
+@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'different', 'error', 'empty', 'cancel', 'check_unknown'])
 def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     db = DB(tmp_path / 'db.sqlite')
     if scenario == 'sent':
@@ -136,7 +136,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('hash', 'title')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
-    apply = AsyncMock(return_value={'status': 'sent'})
+    apply = AsyncMock(return_value={'status': 'check_unknown' if scenario == 'check_unknown' else 'sent'})
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
@@ -155,6 +155,10 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
         elif scenario == 'cancel':
             assert claims == [('drafted', False)]
             assert db.hh_get('42')['status'] == 'deferred'
+        elif scenario == 'check_unknown':
+            assert db.hh_get('42')['status'] == 'matched'
+            assert 'Title' in nf.send.await_args.args[0]
+            assert 'https://hh.ru/vacancy/42' in nf.send.await_args.args[0]
         else:
             assert claims == [('drafted', False)]
             apply.assert_awaited_once()

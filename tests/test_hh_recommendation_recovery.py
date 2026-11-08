@@ -299,6 +299,28 @@ def test_guard_cover_exposes_style_warning_in_header():
     )
 
 
+def test_guard_cover_flags_letter_but_allows_selected_profile_closing():
+    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
+    profile = Profile(style={'closing_cover': 'Буду рад обсудить детали.'})
+    warns = runner._guard_cover(ctx, 'Мне близка ваша миссия. Буду рад обсудить детали.', '', '', profile)
+    assert any('нейро: притянутая привязка' in line for line in warns)
+    assert not any('шаблонный финал' in line for line in warns)
+
+
+def test_cover_warning_priority_truncation_and_contrast():
+    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
+    warns = runner._guard_cover(ctx, 'Не слова, а дела, а не просто подбор.')
+    assert any('нейро: противопоставление' in line for line in warns)
+    assert not any(line.startswith('стиль:') for line in warns)
+    warns = runner._guard_cover(ctx, 'Не слова, а дела. У меня нет опыта.')
+    assert any('нейро: противопоставление' in line for line in warns)
+    assert 'стиль: проверь шаблоны/оправдательные перефразы' in warns
+    assert any(line.startswith('стиль:') for line in runner._guard_cover(ctx, 'Это значит, что я полезен.'))
+    header = runner._cover_header('base', ['нейро: ' + str(i) for i in range(11)] + ['email: чужой'])
+    assert header.index('email: чужой') < header.index('нейро:')
+    assert '… и ещё 2' in header and 'нейро: 9' not in header
+
+
 def test_deferred_card_handles_sparse_sqlite_rows():
     with sqlite3.connect(':memory:') as conn:
         conn.row_factory = sqlite3.Row

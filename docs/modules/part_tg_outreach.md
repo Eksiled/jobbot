@@ -10,7 +10,8 @@
 ### `__init__.py` — задачи и доставка
 - `outreach_task(ctx, vac_id)` — ручной путь, **цикл состояний choose→confirm (паритет с HH-отк­ликом)**:
   `_prepare` (валидация+резолв) → `choose(allow_cancel=True)` пикер профиля → `outreach` черновик →
-  «проверь стиль» если `cover_style_warning` → `confirm(allow_back=True)` → `_deliver`. **⬅ Назад** на
+  `_draft_warnings` (08.11: guard + «стиль: …» по `cover_gap_warning` + «нейро: …» из `letter_flags`, в одном блоке ⚠️,
+  кап 10; автопилот флаги только логирует INFO, `_blocking_violations` их игнорирует) → `confirm(allow_back=True)` → `_deliver`. **⬅ Назад** на
   confirm → пере-выбор профиля (перегенерация письма). **Отмена** (CHOOSE_CANCEL на выборе ИЛИ skip на
   confirm) → **триаж** `triage(TG_TRIAGE_OPTIONS)`: Написать→рестарт диалога; Отложить→`outreach_status='deferred'`;
   Не интересно→`'declined'`. Статусную запись триажа держит `_send_lock` + ре-чек `expected_status`
@@ -113,7 +114,7 @@
 - Шаг 7 роадмапа: masked-mention `tg://user?id=<число>` (без юзернейма) — ЛС без резолва невозможна (B71).
 
 ## Связи
-- **Зовёт:** Telethon (`send_message`/**`send_file`**/`get_entity`), `core/text_gen.outreach`+`cover_style_warning`,
+- **Зовёт:** Telethon (`send_message`/**`send_file`**/`get_entity`), `core/text_gen.outreach`+`cover_gap_warning`, `core/letter_flags`,
   `core/scoring` (`profile_choices_for_vacancy`/`profile_for_vacancy`/**`effective_cv_path`**/`best_key_from_scores`/`_scores_of`), `core/notify` (confirm/choose/**triage**),
   `core/db` (статусы/meta/лимиты/`tg_deferred`; трекер — `tg_reply_candidates`/`tg_thread_upsert`/`tg_threads_for_peer`/
   `tg_mark_applied_manual`/`tg_set_outcome_if`), `core/flood`, `core/text_gen.classify_short`; Telethon `iter_dialogs`/`iter_messages` (чтение).

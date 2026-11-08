@@ -488,9 +488,56 @@ def test_style_warning_is_visible_and_does_not_block(monkeypatch):
 
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     ctx = context()
-    ctx.textgen.outreach.return_value = 'Это значит, что я полезен.'
+    ctx.textgen.outreach.return_value = 'Это значит, что я полезен. Мне близка ваша миссия.'
     run(ctx)
-    assert 'Проверь стиль' in ctx.notifier.confirm.await_args.kwargs['header']
+    header = ctx.notifier.confirm.await_args.kwargs['header']
+    assert 'стиль: проверь' in header and 'нейро:' in header
+    assert '⚠️ Проверь стиль. ' not in header
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+def test_mail_shows_style_and_neuro_warnings():
+    from part_tg_outreach import mail_task
+    ctx = context()
+    ctx.db.row['apply_method'] = 'email'
+    ctx.textgen.outreach.return_value = 'Это значит, что я полезен. Мне близка ваша миссия.'
+    asyncio.run(mail_task(ctx, 1))
+    message = ctx.notifier.send.await_args.args[0]
+    assert 'стиль: проверь' in message and 'нейро:' in message
+
+
+def test_autopilot_ignores_neuro_and_style_warnings():
+    from part_tg_outreach import _blocking_violations
+    assert _blocking_violations(['нейро: метафора', 'стиль: проверь']) == []
+    assert _blocking_violations(['нейро: метафора', 'email: чужой']) == ['email: чужой']
+
+
+def test_draft_warning_priority_truncation_and_contrast():
+    from part_tg_outreach import _draft_warnings, _guard_warning
+    ctx = context()
+    warns = _draft_warnings(ctx, ctx.app.profile, 'Не слова, а дела, а не просто подбор.', '')
+    assert any('нейро: противопоставление' in line for line in warns)
+    assert not any(line.startswith('стиль:') for line in warns)
+    warns = _draft_warnings(ctx, ctx.app.profile, 'Не слова, а дела. У меня нет опыта.', '')
+    assert any('нейро: противопоставление' in line for line in warns)
+    assert 'стиль: проверь шаблоны/оправдательные перефразы' in warns
+    assert any(line.startswith('стиль:') for line in _draft_warnings(ctx, ctx.app.profile, 'Это значит, что я полезен.', ''))
+    header = _guard_warning(['нейро: ' + str(i) for i in range(11)] + ['email: чужой'])
+    assert header.index('email: чужой') < header.index('нейро:')
+    assert '… и ещё 2' in header and 'нейро: 9' not in header
+
+
+def test_autopilot_logs_neuro_flags_and_sends(monkeypatch, caplog):
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.textgen.outreach.return_value = 'Мне близка ваша миссия.'
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    with caplog.at_level(logging.INFO, logger='test'):
+        asyncio.run(outreach.autopilot_tick(ctx))
+    assert '[tg_outreach] нейро-флаги' in caplog.text
+    assert 'company_pitch' in caplog.text
     ctx.tg_client.send_message.assert_awaited_once()
 
 

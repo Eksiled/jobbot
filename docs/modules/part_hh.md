@@ -64,8 +64,9 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
-- `_guard_cover` — прогон письма через `letter_guard`; `_cover_header` добавляет пометку «проверь стиль»
-  (из `cover_style_warning`), НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
+- `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
+  «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
+  + «… и ещё N» (08.11). НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
 - **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по
   `scoring.build_hh_search(cfg, resumes, profiles, resolve_hh_area)` — роли из всех биндингов,
   `area`/`schedule` производны от формата (remote→все страны). Порог — `scoring.threshold_for_key`

@@ -1,3 +1,14 @@
+## 2026-11-08 (P0 3 шаг 2 — детектор нейро-флагов, поведение «в» + доправка шага 1 «Фриланс») [ветка claude/cover-letters-502ea5]
+- Новый чистый модуль `core/letter_flags.py`: 9 кодов флагов (dash/markdown/contrast/metaphor/mirror/company_pitch/template_open/
+  template_close/motivation), границы слов, ё=е, `allowed_phrases` маскируются целыми фразами.
+- `TextGen._draft`: одна LLM-перепись при флагах (кроме только-тире) или пробелах (`cover_gap_warning` — новый, без противопоставлений);
+  черновик подаётся как данные; сбой переписи → первый черновик. `DEFAULT_COVER_CLOSING` общий.
+- Confirm HH (`_guard_cover`) и TG (`_draft_warnings`): «нейро: <флаг> («цитата»)» в блоке ⚠️, guard первыми, кап 10 + «… и ещё N»;
+  автопилот TG флаги только логирует. Ничего не блокирует.
+- Онбординг: company-less опыт → «Фриланс», если маркер фриланса в записи И в CV.
+- Срез флаги vs исход по истории (read-only, 35 писем): см. ROADMAP P0 3 шаг (2).
+- Ревью: Codex read-only ×3 + `/code-review high` (10 находок → fixed) + корневой фикс дубля contrast/style. 1325 passed, ruff чисто.
+
 ## 2026-11-08 (P0 3 шаг 1 — факты в онбординге + правило «одно место работы») [ветка claude/cover-letters-502ea5, не в dev]
 - `core/onboard.py`: ONBOARD_PROMPT извлекает `metrics` («Компания: факт») и `experience` (company/role/period/highlights) — только
   из CV; чистые хелперы `_clean_metrics`/`_clean_experience`: число вне текста CV → пункт/хайлайт выкидывается, опыт без компании →

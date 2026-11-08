@@ -73,3 +73,6 @@
   (сколько страниц откликов HH читает няня).
 - **07.11:** `TgOutreachCfg.replies: TgRepliesCfg` — `enabled=True`, `every_hours=3`, `dialogs_limit=300`,
   `messages_per_dialog=100`, `delay_seconds=[1,3]`, `pre_ingest_grace_hours=48`, `max_classify_failures=3` (трекер TG-ответов `/tg_replies`).
+
+- `Profile.direction` — направление профиля; некорректное значение заменяется пустым с предупреждением.
+- `HashtagDiscoveryCfg.direction_tags` и `direction_weights` — теги и доли запросов по направлениям. Для `target_direction` всегда используются `tags`; `direction_tags` задаёт теги остальных направлений.

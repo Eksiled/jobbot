@@ -267,7 +267,7 @@ async def setup(ctx: AppContext) -> None:
         kb: InlineKeyboardMarkup | None = None
 
         if data in ("prof", "profdel", "profedit") or data.startswith(
-                ("profdel:", "profdelok:", "profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:")):
+                ("profdel:", "profdelok:", "profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:", "profdir:")):
             from part_onboard import profile_menu
             await profile_menu(ctx, cb, data)
             return

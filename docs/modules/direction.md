@@ -25,3 +25,7 @@ marketing/sales/finance/support_ops/other), **независимо от жанр
 - **Зовёт:** `part_tg_monitor.filtering._kw_hit`.
 - **Кто зовёт:** `scripts/catalog_label_directions.py` (keyword-метка + LLM-уточнение shortlist).
   Результат пишется в колонку `channel_catalog.direction` через `core/db`.
+
+- `profile_direction(profile)` — явное или выведенное по ролям направление профиля.
+- `active_directions(app)` — текущие направления профилей с резервным target_direction.
+- `DIRECTION_LABELS` и `direction_label(direction)` — русские названия для интерфейса; неизвестный код возвращается без изменений.

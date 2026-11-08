@@ -3,11 +3,11 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config, HashtagDiscoveryCfg
+from core.config import Config, HashtagDiscoveryCfg, Profile
 from core.db import DB
 from part_tg_monitor.channel_onboard import may_activate, pull_pause, silent_pull_rows
 from part_tg_monitor.hashtag_discovery import (
@@ -17,14 +17,17 @@ from part_tg_monitor.hashtag_discovery import (
     channel_candidates,
     clean_tag,
     direction_hit,
+    direction_tag_lists,
     enqueue_room,
     next_tag,
     norm_text,
+    pick_direction,
     post_rows,
     quota_verdict,
     real_rows,
     score_candidate,
     select_new,
+    target_shares,
 )
 from part_tg_monitor.hashtag_discovery_io import hashtag_tick, search_tag
 
@@ -44,6 +47,165 @@ def test_tags_and_limits():
         'ok', 'paid', 'ok', 'ok']
     assert [quota_verdict(*x) for x in [(None, 1), (2, None), (2, 1), (1, 1), (1, 2)]] == [
         'unknown', 'unknown', 'paid', 'ok', 'ok']
+
+
+def test_profile_and_active_directions(caplog):
+    from core.direction import active_directions, profile_direction
+
+    assert profile_direction(Profile(direction='data', headline='Recruiter')) == 'data'
+    assert profile_direction(Profile(target_roles=['Product manager'])) == 'product'
+    assert profile_direction(Profile(headline='Recruiter and designer')) is None
+    assert profile_direction(Profile(headline='through')) is None
+    assert Profile(direction='other').direction == ''
+    assert 'Invalid profile direction' in caplog.text
+    app = NS(profile=Profile(), profiles={}, cfg=Config())
+    assert active_directions(app) == ['hr']
+    app.profiles = {'p': Profile(direction='product'), 'h': Profile(direction='hr')}
+    assert active_directions(app) == ['product', 'hr']
+    app.profile = Profile(direction='hr')
+    assert active_directions(app) == ['product', 'hr']
+    app.profile = Profile()
+    app.profiles = {}
+    app.cfg.hashtag.target_direction = None
+    assert active_directions(app) == []
+
+
+def test_direction_scheduler():
+    counts = {'hr': 0, 'product': 0}
+    for _ in range(1000):
+        direction = pick_direction(['hr', 'product'], {'hr': .6, 'product': .4}, counts)
+        counts[direction] += 1
+    assert counts == {'hr': 600, 'product': 400}
+    assert pick_direction(['product'], {}, counts) == 'product'
+    assert pick_direction([], {}, counts) is None
+
+
+def test_direction_tag_lists_and_target_shares():
+    cfg = HashtagDiscoveryCfg(tags=['#HR', 'bad tag'], direction_tags={
+        'hr': ['ignored'], 'product': ['bad tag'], 'data': ['#DATA']})
+    eligible = direction_tag_lists(cfg, ['hr', 'product', 'data', 'sales'])
+    assert eligible == {'hr': ['#HR', 'bad tag'], 'data': ['#DATA']}
+    assert target_shares([], {}) == {}
+    assert target_shares(list(eligible), {'hr': .6}) == pytest.approx({'hr': 6 / 11, 'data': 5 / 11})
+
+
+def test_missing_tag_warning_once_per_direction(tmp_path, monkeypatch, caplog):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.profiles = {'p': Profile(direction='product'), 'd': Profile(direction='data')}
+    ctx.app.cfg.hashtag.direction_tags = {'product': ['bad tag'], 'data': []}
+    monkeypatch.setattr(io, '_warned_missing_tags', set())
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(hashtag_tick(ctx, None))
+        asyncio.run(hashtag_tick(ctx, None))
+    assert caplog.text.count('no valid tags for direction product') == 1
+    assert caplog.text.count('no valid tags for direction data') == 1
+
+
+def test_active_directions_after_reload(tmp_path):
+    from core.config import reload_profiles
+    from core.direction import active_directions
+
+    path = tmp_path / 'profile.yaml'
+    path.write_text('direction: hr\n', encoding='utf-8')
+    cfg = Config(resumes=[{'key': 'first', 'title': 'First', 'profile': 'profile.yaml'}])
+    app = NS(root=tmp_path, cfg=cfg, profile=Profile(direction='hr'), profiles={})
+    assert reload_profiles(app)
+    path.write_text('direction: product\n', encoding='utf-8')
+    assert reload_profiles(app)
+    assert active_directions(app) == ['product']
+
+
+def test_target_direction_uses_legacy_tags(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.cfg.hashtag.tags = ['legacy']
+    ctx.app.cfg.hashtag.direction_tags = {'hr': ['override']}
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    run = AsyncMock(return_value={})
+    monkeypatch.setattr(io, '_run_tag', run)
+    asyncio.run(hashtag_tick(ctx, None))
+    assert run.await_args.args[4] == 'legacy'
+    assert run.await_args.args[-1] == 'hr'
+
+
+def test_no_direction_uses_legacy_rotation_and_filter(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.cfg.hashtag.target_direction = None
+    ctx.app.cfg.hashtag.tags = ['one', 'two', 'three']
+    ctx.db.set_meta('hashtag_next_index', '1')
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    search = AsyncMock(return_value=([], 1, False, None))
+    monkeypatch.setattr(io, 'search_tag', search)
+    filter_rows = Mock(wraps=io.real_rows)
+    monkeypatch.setattr(io, 'real_rows', filter_rows)
+    asyncio.run(hashtag_tick(ctx, None))
+    assert search.await_args.args[2] == 'two'
+    assert search.await_args.args[-1] is None
+    assert filter_rows.call_args.kwargs['direction'] is None
+    assert ctx.db.get_meta('hashtag_next_index') == '2'
+    assert ctx.db.get_meta('hashtag_next_index:None') is None
+
+
+def test_direction_configuration_validation():
+    with pytest.raises(ValueError):
+        HashtagDiscoveryCfg(direction_tags={'other': ['x']})
+    with pytest.raises(ValueError):
+        HashtagDiscoveryCfg(direction_weights={'hr': 0})
+
+
+def test_product_tick_and_legacy_rotation(tmp_path, monkeypatch):
+    import part_tg_monitor.hashtag_discovery_io as io
+
+    ctx = context(tmp_path)
+    ctx.app.profile = Profile(direction='hr')
+    ctx.app.profiles = {'product': Profile(direction='product')}
+    ctx.db.log('tg_hashtag', 'search_call', detail='dir=hr')
+    monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed')
+    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    chat = NS(id=1, username='channel1', title='title', access_hash=101, broadcast=True)
+    msg = NS(peer_id=NS(channel_id=1), id=1, date=None,
+             message='vacancy product manager remote', views=50)
+    client = AsyncMock(return_value=NS(messages=[msg], chats=[chat], next_rate=None))
+    result = asyncio.run(hashtag_tick(ctx, client))
+    assert result['catalog'] == result['enqueued'] == 1
+    assert ctx.db.get_catalog(direction='product')[0]['username'] == 'channel1'
+    assert ctx.db.hashtag_action_count_by_direction_since('search_call', '2000') == {'hr': 1, 'product': 1}
+    assert ctx.db.hashtag_action_count_by_direction_since('enqueue', '2000') == {'product': 1}
+    assert json.loads(ctx.db.get_meta('hashtag_last_run'))['direction'] == 'product'
+    ctx.app.profiles = {}
+    ctx.app.cfg.hashtag.tags = ['one', 'two', 'three']
+    ctx.db.set_meta('hashtag_next_index', '1')
+    asyncio.run(hashtag_tick(ctx, client))
+    assert ctx.db.get_meta('hashtag_next_index:hr') == '2'
+    assert json.loads(ctx.db.get_meta('hashtag_last_run'))['tag'] == 'two'
+
+
+def test_status_direction_funnel(tmp_path):
+    from core.diagnostics import _read_hashtag_status
+
+    ctx = context(tmp_path)
+    ctx.background_status = {}
+    ctx.app.profile = Profile(direction='hr')
+    ctx.app.profiles = {'h': Profile(direction='hr'), 'p': Profile(direction='product')}
+    ctx.db.log('tg_hashtag', 'search_call')  # legacy entries belong to target_direction
+    ctx.db.log('tg_hashtag', 'search_call', detail='dir=product')
+    ctx.db.log('tg_hashtag', 'enqueue', detail='dir=product')
+    ctx.db.insert_hashtag_catalog_channel('prod', source='tg_hashtag', direction='product')
+    ctx.db.insert_hashtag_catalog_channel('unlabeled', source='other')
+    text = _read_hashtag_status(ctx)
+    assert 'HR / рекрутинг: запросы 1 (50% / 60%)' in text
+    assert 'Продукт / проекты: запросы 1 (50% / 40%) · каталог +1 · очередь +1' in text
+    assert 'не размечено 1' in text
+    ctx.app.cfg.hashtag.direction_tags['product'] = ['bad tag']
+    text = _read_hashtag_status(ctx)
+    assert 'Продукт / проекты: запросы 1 (50% / 0%) · нет тегов' in text
+    assert 'HR / рекрутинг: запросы 1 (50% / 100%)' in text
 
 
 def test_filter_and_candidates():
@@ -122,7 +284,7 @@ def context(tmp_path):
     cfg.hashtag.enabled = True
     cfg.hashtag.tags = ['job']
     cfg.hashtag.page_delay_seconds = [0, 0]
-    return NS(db=db, app=NS(cfg=cfg), monitoring_active=True, tg_flood_until=0,
+    return NS(db=db, app=NS(cfg=cfg, profile=Profile(), profiles={}), monitoring_active=True, tg_flood_until=0,
               tg_onboard_lock=asyncio.Lock(), log=logging.getLogger('test-hashtag'),
               notifier=NS(send=AsyncMock()))
 

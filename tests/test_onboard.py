@@ -155,6 +155,13 @@ def test_profile_inherits_base_contacts_only_when_empty():
     assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@cv"}
 
 
+@pytest.mark.parametrize('direction, expected', [('product', 'product'), ('other', ''), ([], ''), (None, '')])
+def test_onboard_direction(direction, expected):
+    extracted = extract_from_cv('cv', textgen(json.dumps({'direction': direction})))
+    assert extracted['direction'] == expected
+    assert build_profile_yaml(extracted)['direction'] == expected
+
+
 @pytest.mark.parametrize('contacts', ['invalid', ['invalid'], {'telegram': 42}])
 def test_extract_ignores_malformed_optional_contacts(contacts):
     extracted = extract_from_cv('cv', textgen(json.dumps({

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -240,6 +241,11 @@ class HashtagDiscoveryCfg(BaseModel):
     broadcast_min_channels: int = Field(default=3, ge=1)
     min_job_signal: int = Field(default=1, ge=0)
     target_direction: str | None = 'hr'
+    # tags always controls target_direction; direction_tags supplies other directions.
+    direction_tags: dict[str, list[str]] = Field(default_factory=lambda: {
+        'product': ['productmanager', 'product_manager', 'projectmanager', 'project_manager',
+                    'pm', 'продакт', 'проджект', 'hrtech']})
+    direction_weights: dict[str, float] = Field(default_factory=lambda: {'hr': 0.6, 'product': 0.4})
     auto_enqueue_daily_cap: int = Field(default=25, ge=0, le=100)
 
     @field_validator('target_direction')
@@ -249,6 +255,17 @@ class HashtagDiscoveryCfg(BaseModel):
 
         if value is not None and (value not in DIRECTIONS or value == 'other'):
             raise ValueError('target_direction must be a supported direction other than other')
+        return value
+
+    @field_validator('direction_tags', 'direction_weights')
+    @classmethod
+    def validate_directions(cls, value, info):
+        from core.direction import MARKERS
+
+        if any(key not in MARKERS for key in value):
+            raise ValueError('unsupported direction')
+        if info.field_name == 'direction_weights' and any(not math.isfinite(v) or v <= 0 for v in value.values()):
+            raise ValueError('direction weights must be positive and finite')
         return value
 
 
@@ -314,6 +331,16 @@ class Profile(BaseModel):
 
     name: str = ""
     headline: str = ""
+    direction: str = ""
+
+    @field_validator('direction', mode='before')
+    @classmethod
+    def validate_direction(cls, value):
+        from core.direction import MARKERS
+        if value == '' or (isinstance(value, str) and value in MARKERS):
+            return value
+        logging.getLogger(__name__).warning('Invalid profile direction %r; using automatic inference', value)
+        return ''
     summary: str = ""
     location: str = ""
     work_format: str = ""

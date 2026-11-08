@@ -1275,6 +1275,31 @@ class DB:
             (action, since)).fetchone()[0]
 
     @_db_locked
+    def hashtag_action_count_by_direction_since(self, action, since, target_direction='hr'):
+        counts = {}
+        for row in self.conn.execute(
+                "SELECT detail FROM action_log WHERE module='tg_hashtag' AND action=? AND ts>=?",
+                (action, since)):
+            match = re.search(r'(?:^|\s)dir=([a-z_]+)(?:\s|$)', row[0] or '')
+            direction = match.group(1) if match else target_direction
+            if direction is not None:
+                counts[direction] = counts.get(direction, 0) + 1
+        return counts
+
+    @_db_locked
+    def catalog_direction_counts(self, since=None, source=None):
+        where, params = [], []
+        if since is not None:
+            where.append('first_seen>=?')
+            params.append(since)
+        if source is not None:
+            where.append('source=?')
+            params.append(source)
+        clause = ' WHERE ' + ' AND '.join(where) if where else ''
+        return {row[0]: row[1] for row in self.conn.execute(
+            'SELECT direction, COUNT(*) FROM channel_catalog' + clause + ' GROUP BY direction', params)}
+
+    @_db_locked
     def catalog_names(self):
         return [row[0] for row in self.conn.execute('SELECT username FROM channel_catalog')]
 

@@ -8,6 +8,17 @@ DIRECTIONS = (
     "finance", "support_ops", "other",
 )
 
+DIRECTION_LABELS = {
+    'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
+    'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
+    'finance': 'Финансы', 'support_ops': 'Поддержка / операции',
+}
+
+
+def direction_label(direction: str) -> str:
+    """Return the display label, falling back to the direction code."""
+    return DIRECTION_LABELS.get(direction, direction)
+
 # Только профессии и специализации, а не слова вроде crypto или fintech: сфера
 # компании сама по себе не говорит, кого именно она нанимает.
 MARKERS: dict[str, tuple[str, ...]] = {
@@ -21,6 +32,30 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "finance": ("finance", "financial analyst", "accountant", "accounting", "trader", "trading", "финанс", "бухгалтер", "трейдер", "торговля криптовалют"),
     "support_ops": ("customer support", "support specialist", "operations manager", "office manager", "администратор", "поддержка клиентов", "операционный менеджер", "офис менеджер"),
 }
+
+
+def profile_direction(profile) -> str | None:
+    explicit = getattr(profile, 'direction', '')
+    if explicit in MARKERS:
+        return explicit
+    text = ' '.join([getattr(profile, 'headline', '') or '',
+                     *(getattr(profile, 'target_roles', None) or [])])
+    scores = {direction: sum(bool(_kw_hit(text, marker)) for marker in markers)
+              for direction, markers in MARKERS.items()}
+    best = max(scores.values(), default=0)
+    winners = [direction for direction, score in scores.items() if score == best]
+    return winners[0] if best and len(winners) == 1 else None
+
+
+def active_directions(app) -> list[str]:
+    directions = []
+    for profile in app.profiles.values() if app.profiles else [app.profile]:
+        direction = profile_direction(profile)
+        if direction and direction not in directions:
+            directions.append(direction)
+    if not directions and app.cfg.hashtag.target_direction is not None:
+        directions.append(app.cfg.hashtag.target_direction)
+    return directions
 
 
 def direction_scores(posts: list[str]) -> dict[str, int]:

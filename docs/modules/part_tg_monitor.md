@@ -174,3 +174,6 @@
 - **Кто зовёт:** `main.PARTS`; `core/diagnostics` (`/new_channels`,`/similar`,`/review` → discovery;
   `/channels`,`/channels_status`,`/cleanup` → очередь онбординга через `ctx.tg_cleanup_channel`/`tg_onboard_lock`);
   `part_tg_outreach` читает вакансии из БД, что пишет монитор.
+
+- `pick_direction(active, weights, calls_today)` выбирает направление по отставанию от доли; вызывающий исключает направления без тегов. Индексы тегов раздельны, старый индекс переносится для target_direction; общий лимит сохраняется.
+- `direction_tag_lists(cfg, directions)` выбирает списки тегов с хотя бы одним валидным тегом; `target_shares(active, weights)` нормализует веса доступных направлений. Их используют тик и диагностика. Отсутствие валидных тегов логируется не более раза на направление за процесс.

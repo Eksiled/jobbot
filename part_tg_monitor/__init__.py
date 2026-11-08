@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import UTC
+from datetime import UTC, datetime
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon import TelegramClient, events
 from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl, PeerUser, User
@@ -34,9 +35,13 @@ from part_tg_monitor.filtering import (
     keyword_match,
     work_format,
 )
+from part_tg_monitor.retry import retry_decision
 from part_tg_outreach.routing import button_route, hh_apply_route, target_username
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
+_sent_ids: set[int] = set()
+_RETRY_BATCH = 10
+_RETRY_ALERT_KEY = "tg_retry_alert_pending"
 
 
 def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids):
@@ -419,6 +424,9 @@ async def setup(ctx: AppContext) -> None:
         except Exception:
             ctx.log.exception("[part_tg_monitor] health-check reconnect не удался")
     ctx.scheduler.add_job(_health_check, "interval", minutes=3, id="tg_health")
+    ctx.scheduler.add_job(_retry_pending, "interval",
+                          minutes=getattr(ctx.app.cfg.tg_monitor, "retry_interval_minutes", 20),
+                          args=[ctx], id="tg_retry", max_instances=1, coalesce=True)
 
     global _client
     _client = client
@@ -575,113 +583,272 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             apply_method=apply_method, apply_url=apply_url, status="new",
             sender_id=sender_id, sender_username=sender_username,
             origin_kind=origin_kind, origin_label=origin_label,
+            published_at=_published_iso(getattr(msg, "date", None)),
+            retry_last_at=utcnow_iso() if relevance == "error" else None,
         )
         ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
                    target=f"{source}/{mid}", result=relevance,
                    detail=(reason or matched or "")[:500])
 
         if relevance in ("relevant", "maybe"):
-            hh_ids = extract_hh_ids(apply_text)
-            rows = [ctx.db.hh_get(i) for i in hh_ids]
-            apply_ids = _hh_apply_ids(hh_ids, rows)
-            show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
-                                               [row["status"] for row in rows if row])
-            if not show:
-                ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-                return False
-            # дедуп по содержимому: тот же пост из другого канала уже пересылали
-            from core.db import content_hash
-            if (ctx.db.tg_content_digested(content_hash(text), apply_url)
-                    or ctx.db.tg_similar_digested(source, contact, text, apply_url)):
-                ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-                ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
-                return False
-            score = None
-            match_reason = None
-            if ctx.textgen is not None:
-                try:
-                    profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
-                    result = await asyncio.to_thread(
-                        score_profiles, ctx.textgen.match_score, apply_text, profiles)
-                    match_scores = json.dumps(result.scores, ensure_ascii=False)
-                    score, match_reason = result.best_score, result.best_reason
-                except Exception:
-                    ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
-            if score is not None:
-                if score < ctx.app.cfg.tg_monitor.min_match_score:
-                    ctx.db.update_tg_vacancy(vac_id, match_score=score,
-                                             match_reason=match_reason, match_scores=match_scores,
-                                             status="low_match")
-                    return False
-                ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
-                                         match_scores=match_scores)
-            if origin_kind == "original":
-                resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
-                if resolved_username and resolved_username != sender_username:
-                    sender_username = resolved_username
-                    origin_label = sender_username
-                    ctx.db.update_tg_vacancy(vac_id, sender_username=sender_username)
-            # Автор-юзер оригинального поста без цели отклика или с телефоном: поднимаем метод
-            # до telegram, чтобы появилась кнопка. apply_url НЕ трогаем — он входит в ключ
-            # контент-дедупа (tg_content_digested); аутрич берёт адресата
-            # из sender_username, кнопка telegram — callback (url не нужен), _note — из contact.
-            if (apply_method in ("none", "phone") and origin_kind == "original"
-                    and isinstance(sender_id, int) and sender_id > 0 and sender_username):
-                if target_username(None, sender_username):
-                    apply_method = "telegram"
-                    ctx.db.update_tg_vacancy(vac_id, apply_method=apply_method)
-            # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
-            # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
-            import html
-            note = _note(source, matched, reason, contact, apply_method, apply_url)
-            link = f"https://t.me/{source.lstrip('@')}/{mid}" if source.startswith("@") else ""
-            # Дата/время публикации поста — жирной строкой в каждой карточке (и live, и догон):
-            # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
-            when = _fmt_published(getattr(msg, "date", None), ctx.app.cfg.general.timezone)
-            parts = []
-            if when:
-                parts.append(when)
-            # parse_mode=HTML -> чужой текст (note/link/вакансия) обязательно экранируем.
-            # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
-            # HTML не парсит &#x27;, апострофы бы ломали карточку.
-            parts.append(html.escape(note, quote=False))
-            if score is not None:
-                parts.append(html.escape(f"🎯 Мэтч с CV: {score}%", quote=False))
-            for status in statuses:
-                parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
-            label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"
-            parts.append(html.escape(f"{label}: {origin_label}", quote=False))
-            if apply_method == "none":
-                parts.append(html.escape("⚠️ Способ отклика не распознан — проверьте пост вручную.", quote=False))
-            if link:
-                parts.append(html.escape(link, quote=False))
-            parts.append("")
-            parts.append(html.escape(text.strip(), quote=False))
             try:
-                rows = []
-                try:
-                    first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids)
-                    if first_row:
-                        rows.append(first_row)
-                except (ValueError, TypeError):
-                    ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
-                rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
-                             InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
-                markup = InlineKeyboardMarkup(inline_keyboard=rows)
-                try:
-                    await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
-                except Exception:
-                    # markup всегда непустой (кнопка «не интересно» есть на каждой карточке) —
-                    # при сбое доставки с кнопкой повторяем без неё.
-                    ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
-                    await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
-                for hh_id in hh_ids:
-                    ctx.db.mark_hh_delivered(hh_id)
-                ctx.db.update_tg_vacancy(vac_id, status="digested")
-                return True
+                result = await _deliver_row(
+                    ctx, vac_id, text=text, apply_text=apply_text, source=source, mid=mid,
+                    matched=matched, reason=reason, contact=contact, apply_method=apply_method,
+                    apply_url=apply_url, sender_id=sender_id, sender_username=sender_username,
+                    origin_kind=origin_kind, origin_label=origin_label,
+                    published_dt=getattr(msg, "date", None), msg=msg)
             except Exception:
-                ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
+                ctx.log.exception("[tg_monitor] delivery failed")
+                result = "failed"
+            if result == "failed":
+                ctx.db.update_tg_vacancy(vac_id, retry_last_at=utcnow_iso())
+            return result == "delivered"
         return False
+
+
+async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
+                       contact, apply_method, apply_url, sender_id, sender_username,
+                       origin_kind, origin_label, published_dt, msg=None, retry=False):
+    """Deliver or terminally discard a row; caller holds _delivery_lock."""
+    hh_ids = extract_hh_ids(apply_text)
+    rows = [ctx.db.hh_get(i) for i in hh_ids]
+    apply_ids = _hh_apply_ids(hh_ids, rows)
+    show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
+                                       [row["status"] for row in rows if row])
+    if not show:
+        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+        return "terminal"
+    # дедуп по содержимому: тот же пост из другого канала уже пересылали
+    from core.db import content_hash
+    if (ctx.db.tg_content_digested(content_hash(text), apply_url)
+            or ctx.db.tg_similar_digested(source, contact, text, apply_url)):
+        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+        ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+        return "terminal"
+    score = None
+    match_reason = None
+    if ctx.textgen is not None:
+        try:
+            profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+            result = await asyncio.to_thread(
+                score_profiles, ctx.textgen.match_score, apply_text, profiles)
+            match_scores = json.dumps(result.scores, ensure_ascii=False)
+            score, match_reason = result.best_score, result.best_reason
+        except Exception:
+            ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
+    if score is not None:
+        if score < ctx.app.cfg.tg_monitor.min_match_score:
+            ctx.db.update_tg_vacancy(vac_id, match_score=score,
+                                     match_reason=match_reason, match_scores=match_scores,
+                                     status="low_match")
+            return "terminal"
+        ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
+                                 match_scores=match_scores)
+    if origin_kind == "original" and msg is not None:
+        resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
+        if resolved_username and resolved_username != sender_username:
+            sender_username = resolved_username
+            origin_label = sender_username
+            ctx.db.update_tg_vacancy(vac_id, sender_username=sender_username)
+    # Автор-юзер оригинального поста без цели отклика или с телефоном: поднимаем метод
+    # до telegram, чтобы появилась кнопка. apply_url НЕ трогаем — он входит в ключ
+    # контент-дедупа (tg_content_digested); аутрич берёт адресата
+    # из sender_username, кнопка telegram — callback (url не нужен), _note — из contact.
+    if (apply_method in ("none", "phone") and origin_kind == "original"
+            and isinstance(sender_id, int) and sender_id > 0 and sender_username):
+        if target_username(None, sender_username):
+            apply_method = "telegram"
+            ctx.db.update_tg_vacancy(vac_id, apply_method=apply_method)
+    # Всё релевантное шлём В БОТА (как и HH-карточки), не в Избранное.
+    # Бот не состоит в каналах, поэтому шлём текст + ссылку на оригинал.
+    import html
+    note = _note(source, matched, reason, contact, apply_method, apply_url)
+    link = f"https://t.me/{source.lstrip('@')}/{mid}" if source.startswith("@") else ""
+    # Дата/время публикации поста — жирной строкой в каждой карточке (и live, и догон):
+    # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
+    when = _fmt_published(published_dt, ctx.app.cfg.general.timezone)
+    parts = []
+    if retry:
+        parts.append("🔁 Доставлено повторно (сбой при первой обработке)")
+    if when:
+        parts.append(when)
+    # parse_mode=HTML -> чужой текст (note/link/вакансия) обязательно экранируем.
+    # quote=False: в HTML-body экранируем только & < >; ' и " трогать нельзя — Telegram
+    # HTML не парсит &#x27;, апострофы бы ломали карточку.
+    parts.append(html.escape(note, quote=False))
+    if score is not None:
+        parts.append(html.escape(f"🎯 Мэтч с CV: {score}%", quote=False))
+    for status in statuses:
+        parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
+    label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"
+    parts.append(html.escape(f"{label}: {origin_label}", quote=False))
+    if apply_method == "none":
+        parts.append(html.escape("⚠️ Способ отклика не распознан — проверьте пост вручную.", quote=False))
+    if link:
+        parts.append(html.escape(link, quote=False))
+    parts.append("")
+    parts.append(html.escape(text.strip(), quote=False))
+    try:
+        rows = []
+        try:
+            first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids)
+            if first_row:
+                rows.append(first_row)
+        except (ValueError, TypeError):
+            ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
+        rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
+                     InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
+        markup = InlineKeyboardMarkup(inline_keyboard=rows)
+        try:
+            await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
+        except TelegramBadRequest:
+            # markup всегда непустой (кнопка «не интересно» есть на каждой карточке) —
+            # при сбое доставки с кнопкой повторяем без неё.
+            ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
+            await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
+    except Exception:
+        ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
+        return "failed"
+    try:
+        for hh_id in hh_ids:
+            ctx.db.mark_hh_delivered(hh_id)
+        ctx.db.update_tg_vacancy(vac_id, status="digested")
+    except Exception:
+        _sent_ids.add(vac_id)
+        ctx.log.warning("[tg_monitor] bookkeeping failed for sent vacancy %s", vac_id, exc_info=True)
+    return "delivered"
+
+
+def _published_iso(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+async def _retry_pending(ctx, now=None):
+    """Retry durable TG rows without accessing Telethon."""
+    try:
+        now = now or datetime.now(UTC)
+        cfg = ctx.app.cfg.tg_monitor
+        interval = getattr(cfg, "retry_interval_minutes", 20)
+        max_age = getattr(cfg, "retry_max_age_hours", 48)
+        cap = getattr(cfg, "retry_max_attempts", 5)
+        expired = 0
+        processed = 0
+        for candidate in ctx.db.tg_retry_candidates():
+            row = dict(candidate)
+            vac_id = row["id"]
+            count = row["retry_count"] or 0
+            try:
+                if vac_id in _sent_ids:
+                    async with _delivery_lock:
+                        try:
+                            ctx.db.update_tg_vacancy(vac_id, status="digested")
+                            _sent_ids.discard(vac_id)
+                        except Exception:
+                            ctx.log.warning("[tg_retry] bookkeeping failed for %s", vac_id, exc_info=True)
+                    continue
+                decision = retry_decision(row["created_at"], row["retry_last_at"], count, now,
+                                          interval_min=interval, max_age_h=max_age,
+                                          max_attempts=cap)
+                if decision == "wait":
+                    continue
+                if decision == "due":
+                    if processed >= _RETRY_BATCH:
+                        continue
+                    processed += 1
+                relevance, matched, reason = row["relevance"], row["matched_keywords"], ""
+                if decision == "due" and relevance == "error":
+                    relevance, matched, reason = await _classify(ctx, row["text"])
+                async with _delivery_lock:
+                    if vac_id in _sent_ids:
+                        try:
+                            ctx.db.update_tg_vacancy(vac_id, status="digested")
+                            _sent_ids.discard(vac_id)
+                        except Exception:
+                            ctx.log.warning("[tg_retry] bookkeeping failed for %s", vac_id, exc_info=True)
+                        continue
+                    current = ctx.db.get_tg_vacancy(vac_id)
+                    if (not current or current["status"] != "new"
+                            or (current["retry_count"] or 0) != count
+                            or current["relevance"] != row["relevance"]):
+                        continue
+                    if decision == "expire":
+                        ctx.db.update_tg_vacancy(vac_id, status="failed")
+                        expired += 1
+                        continue
+                    if decision == "cap":
+                        _retry_cap(ctx, row, count)
+                        continue
+                    if relevance == "rejected":
+                        ctx.db.update_tg_vacancy(vac_id, relevance=relevance, matched_keywords=matched)
+                        continue
+                    if relevance in ("relevant", "maybe"):
+                        ctx.db.update_tg_vacancy(vac_id, relevance=relevance, matched_keywords=matched)
+                        published = datetime.fromisoformat(row["published_at"]) if row["published_at"] else None
+                        result = await _deliver_row(
+                            ctx, vac_id, text=row["text"],
+                            apply_text="\n".join(filter(None, (row["text"], row["apply_url"]))),
+                            source=row["source_channel"], mid=row["message_id"], matched=matched,
+                            reason=reason, contact=row["recruiter_contact"],
+                            apply_method=row["apply_method"], apply_url=row["apply_url"],
+                            sender_id=row["sender_id"], sender_username=row["sender_username"],
+                            origin_kind=row["origin_kind"], origin_label=row["origin_label"],
+                            published_dt=published, retry=True)
+                        if result != "failed":
+                            continue
+                    _retry_failure(ctx, row, count, cap, now)
+            except Exception:
+                ctx.log.warning("[tg_retry] row %s failed", vac_id, exc_info=True)
+                try:
+                    async with _delivery_lock:
+                        current = ctx.db.get_tg_vacancy(vac_id)
+                        if (current and current["status"] == "new"
+                                and (current["retry_count"] or 0) == count):
+                            _retry_failure(ctx, row, count, cap, now)
+                except Exception:
+                    ctx.log.warning("[tg_retry] could not record failure for %s", vac_id, exc_info=True)
+        if expired:
+            ctx.log.info("[tg_retry] expired %d vacancies", expired)
+        alerts = json.loads(ctx.db.get_meta(_RETRY_ALERT_KEY) or "[]")
+        if alerts:
+            total = alerts[0].get("total", len(alerts))
+            message = f"⚠️ {total} вакансий не обработаны после исчерпания попыток"
+            links = [f"https://t.me/{r['source'].lstrip('@')}/{r['mid']}"
+                     for r in alerts if r["source"].startswith("@")][:10]
+            try:
+                await ctx.notifier.send("\n".join([message, *links]))
+                ctx.db.set_meta(_RETRY_ALERT_KEY, "[]")
+            except Exception:
+                ctx.log.warning("[tg_retry] alert delivery failed", exc_info=True)
+    except Exception:
+        ctx.log.exception("[tg_retry] job failed")
+
+
+def _retry_cap(ctx, row, count, **fields):
+    alerts = json.loads(ctx.db.get_meta(_RETRY_ALERT_KEY) or "[]")
+    if not any(item["id"] == row["id"] for item in alerts) and (
+            not alerts or alerts[0].get("last_id") != row["id"]):
+        total = alerts[0].get("total", len(alerts)) + 1 if alerts else 1
+        if len(alerts) < 50:
+            alerts.append({"id": row["id"], "source": row["source_channel"], "mid": row["message_id"]})
+        alerts[0]["total"] = total
+        alerts[0]["last_id"] = row["id"]
+        ctx.db.set_meta(_RETRY_ALERT_KEY, json.dumps(alerts, ensure_ascii=False))
+    ctx.db.update_tg_vacancy(row["id"], status="failed", **fields)
+    ctx.log.warning("[tg_retry] vacancy %s failed after %d attempts", row["id"], count)
+
+
+def _retry_failure(ctx, row, count, cap, now):
+    count += 1
+    fields = {"retry_count": count, "retry_last_at": now.isoformat()}
+    if count >= cap:
+        _retry_cap(ctx, row, count, **fields)
+    else:
+        ctx.db.update_tg_vacancy(row["id"], **fields)
 
 
 # Бэкфилл истории: догнать посты, вышедшие пока мониторинг был офлайн (стоп/сон/обрыв).

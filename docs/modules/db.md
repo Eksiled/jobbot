@@ -25,7 +25,8 @@
 - **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta`,
   `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested` (дедуп),
-  `get/update_tg_vacancy`, `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`
+  `get/update_tg_vacancy`, `tg_retry_candidates` (A1: `status='new'` + relevance `error/relevant/maybe`; колонки
+  `retry_count`/`retry_last_at`/`published_at` — миграция `_MIGRATIONS`, статус `failed` = ретраи исчерпаны/старше окна), `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`
   (фильтр `outreach_status IS NULL OR ='pending'` — первичная защита отложенных от автопилота),
   `tg_deferred` (список `outreach_status='deferred'` для единого `/deferred`; `tg_no_contact_list` отложенные исключает), `tg_status_counts`.
   Статусы аутрича: `pending`/`sent`/`skipped`/`needs_manual`/`no_contact` + **триаж отмены: `deferred`/`declined`**.

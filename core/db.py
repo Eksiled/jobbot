@@ -33,11 +33,11 @@ SCHEMA: list[str] = [
         text              TEXT,
         content_hash      TEXT,                 -- хэш нормализованного текста (дедуп репостов)
         matched_keywords  TEXT,
-        relevance         TEXT,                 -- relevant / rejected / maybe
+        relevance         TEXT,                 -- relevant / rejected / maybe / error
         recruiter_contact TEXT,
         apply_method      TEXT,                 -- telegram/email/hh/linkedin/site/none
         apply_url         TEXT,                 -- ссылка/почта для отклика (если не telegram)
-        status            TEXT NOT NULL DEFAULT 'new',  -- new / digested / processed
+        status            TEXT NOT NULL DEFAULT 'new',  -- new / digested / processed / failed
         outreach_text     TEXT,
         outreach_status   TEXT,                 -- pending / sent / skipped / no_contact
         outreach_sent_at  TEXT,
@@ -183,7 +183,7 @@ _TG_UPDATABLE = {
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at", "outreach_by",
     "outcome", "outcome_at", "match_score", "match_reason", "match_scores", "sender_username",
-    "user_feedback", "feedback_at",
+    "user_feedback", "feedback_at", "retry_count", "retry_last_at", "published_at",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
@@ -195,7 +195,8 @@ _MIGRATIONS = {
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
                      "user_feedback": "TEXT", "feedback_at": "TEXT",
-                     "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT"},
+                     "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT",
+                     "retry_count": "INTEGER DEFAULT 0", "retry_last_at": "TEXT", "published_at": "TEXT"},
     "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
@@ -438,16 +439,17 @@ class DB:
                        apply_url: str | None = None,
                        status: str = "new", sender_id: int | None = None,
                        sender_username: str | None = None,
-                       origin_kind: str | None = None, origin_label: str | None = None) -> int:
+                       origin_kind: str | None = None, origin_label: str | None = None,
+                       published_at: str | None = None, retry_last_at: str | None = None) -> int:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO tg_vacancies"
             "(source_channel, message_id, text, content_hash, matched_keywords, relevance, "
             " recruiter_contact, apply_method, apply_url, status, created_at, "
-            " sender_id, sender_username, origin_kind, origin_label) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source_channel, message_id, text, content_hash(text), matched_keywords,
              relevance, recruiter_contact, apply_method, apply_url, status, utcnow_iso(),
-             sender_id, sender_username, origin_kind, origin_label),
+             sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at),
         )
         self.conn.commit()
         if cur.lastrowid:
@@ -489,6 +491,13 @@ class DB:
     @_db_locked
     def get_tg_vacancy(self, vac_id: int):
         return self.conn.execute("SELECT * FROM tg_vacancies WHERE id=?", (vac_id,)).fetchone()
+
+    @_db_locked
+    def tg_retry_candidates(self):
+        return self.conn.execute(
+            "SELECT * FROM tg_vacancies WHERE status='new' "
+            "AND relevance IN ('error','relevant','maybe') ORDER BY id"
+        ).fetchall()
 
     @_db_locked
     def tg_deferred(self) -> list[sqlite3.Row]:

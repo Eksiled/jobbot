@@ -145,6 +145,95 @@ def test_larger_discovery_sample_is_chosen(monkeypatch, tmp_path):
     assert (row["source"], row["posts_seen"], row["job_posts"]) == ("discovery", 30, 5)
 
 
+def test_preview_scores_unknown_genre_and_preserves_source(monkeypatch, tmp_path):
+    def setup(db):
+        db.conn.execute("INSERT INTO discovered_channels "
+                        "(username, first_seen, screened_posts, relevant_posts) "
+                        "VALUES ('chan', 'today', 20, 0)")
+        db.conn.commit()
+        db.upsert_catalog_channel("chan", source="tg_hashtag")
+
+    posts = [{"link": f"t.me/chan/{i}", "text": "Hiring: salary",
+              "channel_id": None} for i in range(5)]
+    row = _run_build(monkeypatch, tmp_path, posts, setup)["chan"]
+    assert (row["source"], row["posts_seen"], row["job_posts"], row["job_rate"]) == (
+        "tg_hashtag", 5, 5, 1.0)
+    assert row["tier"] is not None
+
+
+def test_short_preview_leaves_unknown_genre_unrated(monkeypatch, tmp_path):
+    def setup(db):
+        db.conn.execute("INSERT INTO discovered_channels "
+                        "(username, first_seen, screened_posts, relevant_posts) "
+                        "VALUES ('chan', 'today', 20, 0)")
+        db.conn.commit()
+
+    posts = [{"link": f"t.me/chan/{i}", "text": "News update"} for i in range(3)]
+    row = _run_build(monkeypatch, tmp_path, posts, setup)["chan"]
+    assert (row["source"], row["posts_seen"], row["tier"]) == ("discovery", 20, None)
+
+
+def test_lower_bound_preserves_existing_source(monkeypatch, tmp_path):
+    def setup(db):
+        db.conn.execute("INSERT INTO discovered_channels "
+                        "(username, first_seen, screened_posts, relevant_posts) "
+                        "VALUES ('chan', 'today', 20, 3)")
+        db.conn.commit()
+        db.upsert_catalog_channel("chan", source="tg_hashtag")
+
+    row = _run_build(monkeypatch, tmp_path,
+                     [{"link": "t.me/chan/1", "text": "Hiring: salary"}], setup)["chan"]
+    assert (row["source"], row["posts_seen"], row["job_posts"]) == ("tg_hashtag", 20, 3)
+
+
+@pytest.mark.parametrize("count, expected_seen", [(1, 20), (20, 20)])
+def test_discovery_username_matches_catalog_key(monkeypatch, tmp_path, count, expected_seen):
+    def setup(db):
+        db.conn.execute("INSERT INTO discovered_channels "
+                        "(username, first_seen, screened_posts, relevant_posts) "
+                        "VALUES ('  @ChAn  ', 'today', 20, 3)")
+        db.conn.commit()
+        db.upsert_catalog_channel("chan", source="tg_hashtag", subscribers=1234)
+
+    posts = [{"link": f"t.me/chan/{i}", "text": "Hiring: salary"} for i in range(count)]
+    rows = _run_build(monkeypatch, tmp_path, posts, setup)
+    assert set(rows) == {"chan"}
+    assert (rows["chan"]["source"], rows["chan"]["posts_seen"],
+            rows["chan"]["subscribers"]) == ("tg_hashtag", expected_seen, 1234)
+    assert rows["chan"]["job_posts"] == (3 if count == 1 else 20)
+
+
+def test_new_pool_channel_has_tgstat_source(monkeypatch, tmp_path):
+    row = _run_build(monkeypatch, tmp_path,
+                     [{"link": "t.me/chan/1", "text": "Hiring: salary"}])["chan"]
+    assert row["source"] == "tgstat"
+
+
+def test_report_only_does_not_write(monkeypatch, tmp_path):
+    path = tmp_path / "test.sqlite"
+    pool = tmp_path / "pool.jsonl"
+    pool.write_text(json.dumps({"link": "t.me/chan/1", "text": "Hiring: salary"}),
+                    encoding="utf-8")
+    db = DB(path)
+    db.upsert_catalog_channel("chan", source="tg_hashtag")
+    db.conn.execute("INSERT INTO discovered_channels "
+                    "(username, first_seen, screened_posts, relevant_posts) "
+                    "VALUES ('other', 'today', 20, 2)")
+    db.conn.commit()
+    before = [dict(row) for row in db.get_catalog(limit=100)]
+    db.close()
+    monkeypatch.setattr(catalog_build, "DB_PATH", path)
+    monkeypatch.setattr(sys, "argv", ["catalog_build", "--pools", str(pool), "--report-only"])
+    def forbidden_db(*args, **kwargs):
+        pytest.fail("report-only must not construct DB")
+
+    monkeypatch.setattr(catalog_build, "DB", forbidden_db)
+    catalog_build.main()
+    db = DB(path)
+    assert [dict(row) for row in db.get_catalog(limit=100)] == before
+    db.close()
+
+
 def test_failed_upsert_rolls_back_insert(tmp_path):
     db = DB(tmp_path / "db.sqlite")
     with pytest.raises(sqlite3.IntegrityError):

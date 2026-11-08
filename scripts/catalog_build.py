@@ -23,6 +23,7 @@ import logging
 import re
 import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,10 +46,12 @@ from core.catalog import (  # noqa: E402
     name_suggests_job,
 )
 from core.config import DB_PATH  # noqa: E402
-from core.db import DB  # noqa: E402
+from core.db import DB, connect_readonly  # noqa: E402
 
 _TAGS = re.compile(r"<[^>]+>")
 POOL_GLOB = str(ROOT / "data" / "tgstat_pool" / "*.jsonl")
+# Minimum pool sample for rating discovery candidates with no relevant posts.
+MIN_PREVIEW_POSTS = 5
 log = logging.getLogger(__name__)
 
 
@@ -170,27 +173,46 @@ def main() -> None:
     ap.add_argument("--report-only", action="store_true", help="не писать в БД, только отчёт")
     args = ap.parse_args()
 
-    db = DB(DB_PATH)
+    db = None if args.report_only else DB(DB_PATH)
     pools = collect_from_pools(args.pools)
     pool_jobs = {uname: [text for text in rec["texts"] if looks_like_job_post(text)]
                  for uname, rec in pools.items()}
     broadcasts = broadcast_texts(pool_jobs, min_channels=3)
     meta = load_channel_meta(args.pools)
-    rows = db.get_candidates(limit=100000)
-    candidates = {(r["username"] or "").lower(): r for r in rows if r["username"]}
-    existing = {r["username"]: r for r in db.get_catalog(limit=100000)}
+    if args.report_only:
+        with closing(connect_readonly(DB_PATH)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM discovered_channels ORDER BY relevance_rate DESC LIMIT ?",
+                (100000,)).fetchall()
+            catalog = conn.execute(
+                "SELECT * FROM channel_catalog ORDER BY quality_score DESC, job_posts DESC LIMIT ?",
+                (100000,)).fetchall()
+    else:
+        rows = db.get_candidates(limit=100000)
+        catalog = db.get_catalog(limit=100000)
+    candidates = {(r["username"] or "").strip().lstrip("@").lower(): r
+                  for r in rows if (r["username"] or "").strip().lstrip("@")}
+    existing = {(r["username"] or "").strip().lstrip("@").lower(): r for r in catalog}
     print(f"пулы TGStat: {len(pools)} уникальных каналов "
           f"(метаданные есть у {sum(1 for u in pools if u in meta)})")
 
     new_cnt = upd_cnt = 0
     tiers: dict[str, int] = defaultdict(int)
+    processed_pools: set[str] = set()
 
     # --- 1. каналы с текстами: полноценная жанровая оценка ---
     for uname, rec in pools.items():
         texts = rec["texts"]
         candidate = candidates.get(uname)
-        if candidate and (candidate["screened_posts"] or 0) > len(texts):
+        # A zero-relevance candidate needs a sufficient sample to establish genre.
+        if candidate and (not texts or (
+            (candidate["relevant_posts"] or 0) == 0 and len(texts) < MIN_PREVIEW_POSTS
+        ) or (
+            (candidate["relevant_posts"] or 0) > 0
+            and (candidate["screened_posts"] or 0) > len(texts)
+        )):
             continue
+        processed_pools.add(uname)
         job_posts = pool_jobs[uname]
         jobs = len(job_posts)
         spam = channel_spam_share(job_posts, broadcasts) if job_posts else None
@@ -215,7 +237,7 @@ def main() -> None:
             "category": m.get("category"), "language": m.get("language"),
             "country": m.get("country")}.items() if value is not None}
         is_new = db.upsert_catalog_channel(
-            uname, source="tgstat", **metadata,
+            uname, **({"source": "tgstat"} if uname not in existing else {}), **metadata,
             posts_seen=len(texts), job_posts=jobs,
             job_rate=round(job_rate(texts), 3), avg_views=avg_views, posts_per_day=ppd,
             first_post_ts=_iso(min(rec["dates"])) if rec["dates"] else None,
@@ -226,9 +248,8 @@ def main() -> None:
 
     # --- 2. кандидаты discovery: текстов нет, оцениваем по нижней границе ---
     unrated = 0
-    for r in rows:
-        uname = (r["username"] or "").lower()
-        if not uname or (uname in pools and len(pools[uname]["texts"]) >= (r["screened_posts"] or 0)):
+    for uname, r in candidates.items():
+        if uname in processed_pools:
             continue
         screened = r["screened_posts"] or 0
         relevant = r["relevant_posts"] or 0
@@ -263,7 +284,7 @@ def main() -> None:
             "spam_share": spam,
         }.items() if value is not None}
         is_new = db.upsert_catalog_channel(
-            uname, source="discovery", **metadata,
+            uname, **({"source": "discovery"} if uname not in existing else {}), **metadata,
             posts_seen=screened, job_posts=relevant,
             job_rate=round(relevant / screened, 3) if screened else 0.0,
             quality_score=score, tier=tier)
@@ -304,7 +325,8 @@ def main() -> None:
         for row in pending[:15]:
             print(f"  @{row['username']:<28} {(row['title'] or '')[:40]}")
 
-    db.close()
+    if db is not None:
+        db.close()
 
 
 if __name__ == "__main__":

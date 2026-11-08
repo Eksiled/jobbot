@@ -771,6 +771,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 elif st == "blocked":
                     await report_block(ctx)
                     break
+                elif st == "check_unknown":
+                    await nf.send(f"⚠️ {res['detail']}")
+                    break
                 elif st == "questionnaire":
                     ctx.db.update_hh(v["id"], status="needs_manual",
                                      skip_reason="анкета работодателя")
@@ -926,6 +929,8 @@ async def _handle_apply_result(ctx, vac_id, title, url, res):
         await report_relogin(ctx)
     elif st == "blocked":
         await report_block(ctx)
+    elif st == "check_unknown":
+        await nf.send(f"⚠️ {res['detail']}")
     elif st == "questionnaire":
         ctx.db.update_hh(vac_id, status="needs_manual",
                          skip_reason="анкета работодателя")

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC
 from urllib.parse import urlencode
@@ -20,9 +21,14 @@ SEL_DESCRIPTION = "[data-qa='vacancy-description']"
 SEL_VAC_TITLE = "[data-qa='vacancy-title']"
 SEL_VAC_COMPANY = "[data-qa='vacancy-company-name']"
 
-_CAPTCHA_MARKERS = ("подтвердите, что вы не робот", "вы не робот",
-                    "подозрительная активность", "необычную активность",
-                    "доступ ограничен", "ошибка доступа", "are you a robot")
+_STRONG_MARKERS = ("подтвердите, что вы не робот", "вы не робот", "are you a robot")
+_WEAK_MARKERS = ("подозрительная активность", "необычную активность",
+                 "доступ ограничен", "ошибка доступа")
+
+
+def _has_marker(text: str, markers: tuple[str, ...]) -> bool:
+    return any(re.search(r"(?<!\w)" + re.escape(marker) + r"(?!\w)", text, re.IGNORECASE)
+               for marker in markers)
 
 
 class HHBlocked(RuntimeError):
@@ -46,7 +52,7 @@ def blocked_content(url: str, body: str) -> bool:
         return True
     if "/account/login" in url:
         return True
-    return (any(marker in body for marker in _CAPTCHA_MARKERS)
+    return (_has_marker(body, _STRONG_MARKERS + _WEAK_MARKERS)
             or bool(re.search(r"(?m)^[^\S\n]*(?:ошибка\s+|error\s+)?403\b[^\n]*\b(?:forbidden\b|доступ\w*|запрещ\w*)", body)))
 
 
@@ -83,16 +89,24 @@ async def read_vacancy_header(page) -> tuple[str, str]:
     return tuple(values)
 
 
-async def is_blocked(page) -> bool:
-    """Капча/челлендж/разлогин — признак, что надо остановиться."""
+async def is_blocked(page) -> bool | None:
+    """Капча/челлендж/разлогин; None означает ошибку проверки."""
     try:
         url = (page.url or "").lower()
         if blocked_content(url, ""):
             return True
-        body = (await page.locator("body").inner_text(timeout=5000)).lower()
+        if await page.locator('[data-qa*="captcha"], [id*="captcha"], form[action*="captcha"]').count():
+            return True
+        body = await page.locator("body").inner_text(timeout=5000)
+        if _has_marker(body, _STRONG_MARKERS):
+            return True
+        if await page.locator(SEL_VAC_TITLE).count():
+            headings = await page.locator('title, h1').all_text_contents()
+            return blocked_content(url, '\n'.join(headings))
         return blocked_content(url, body)
     except Exception:
-        return False
+        logging.getLogger(__name__).warning("HH block check failed", exc_info=True)
+        return None
 
 
 async def _goto_guarded(page, url, *, wait_ms, block_msg):
@@ -100,7 +114,11 @@ async def _goto_guarded(page, url, *, wait_ms, block_msg):
     await page.wait_for_timeout(wait_ms)
     if is_login_redirect(page.url):
         raise HHLoggedOut("HH редиректнул на вход — сессия разлогинена")
-    if await is_blocked(page):
+    block_state = await is_blocked(page)
+    if block_state is None:
+        logging.getLogger(__name__).warning("HH block state unknown; skipping run")
+        raise RuntimeError("HH block state unknown; skipping run")
+    if block_state:
         raise HHBlocked(block_msg)
 
 

@@ -125,6 +125,17 @@ async def test_pending_only_clears_viewed(monkeypatch):
 
 
 @run_async
+async def test_unknown_block_state_skips_page(monkeypatch, caplog):
+    ctx, page = setup(monkeypatch, [[card(1)]], max_pages=1)
+    monkeypatch.setattr(nanny, 'is_blocked', AsyncMock(return_value=None))
+    result = await nanny.run_nanny(ctx)
+    assert result['items'] == 0 and result['partial'] is True
+    assert not ctx.db.rows
+    assert 'could not determine' in caplog.text
+    nanny.report_block.assert_not_awaited()
+
+
+@run_async
 async def test_first_page_failure_keeps_original_error_behavior(monkeypatch):
     ctx, page = setup(monkeypatch, [[]], max_pages=1)
     async def fail(*args, **kwargs):

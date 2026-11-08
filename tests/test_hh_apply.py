@@ -14,6 +14,15 @@ from part_hh.ranking import parse_hh_date
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def test_unknown_block_check_stops_application(monkeypatch, tmp_path, caplog):
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock(), wait_for_timeout=AsyncMock())
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=None))
+    result = asyncio.run(hh_apply.apply_to_vacancy(page, page.url, "letter", tmp_path, dry_run=False))
+    assert result["status"] == "check_unknown"
+    assert "unknown" in caplog.text
+    page.locator.assert_not_called()
+
+
 def test_application_confirmation_requires_positive_hh_marker():
     assert application_confirmed("Вы откликнулись на вакансию")
     assert application_confirmed("Отклик\u00a0доставлен работодателю")

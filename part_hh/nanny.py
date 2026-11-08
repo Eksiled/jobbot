@@ -51,15 +51,6 @@ _EXPLICIT_STATUSES = {
 # Карточка = ТВОЙ отклик (а не рекомендованная вакансия на той же странице), если есть
 # кнопки отклика: у рекомендации — «Откликнуться», у отклика — чат/усилить/отзыв/удалить
 # («Удалить» есть на КАЖДОЙ карточке отклика, в т.ч. по закрытой вакансии без чата/усиления).
-_NEG_MARKERS = ("перейти в чат", "усилить отклик", "оставить отзыв", "удалить")
-
-
-def _is_application(text: str) -> bool:
-    """True, если карточка — твой отклик (кнопки чат/усилить/отзыв), а не рекомендация. Чистая."""
-    low = _normalize_text(text)
-    return any(m in low for m in _NEG_MARKERS)
-
-
 def _normalize_text(text: str) -> str:
     """Normalize HH whitespace, including NBSP and narrow NBSP, before matching."""
     return " ".join((text or "").replace("\u00a0", " ").replace("\u202f", " ").split()).casefold()
@@ -77,7 +68,10 @@ _EXTRACT_JS = r"""() => {
   const ids = el => new Set([...el.querySelectorAll('a[href*="/vacancy/"]')]
     .map(link => (link.href.match(/\/vacancy\/(\d+)/) || [])[1]).filter(Boolean));
   const actions = ['перейти в чат', 'усилить отклик', 'оставить отзыв', 'удалить'];
-  const hasActions = el => actions.some(label => norm(el.innerText).includes(label));
+  const hasActions = el => !!el.querySelector('[data-qa="negotiations-delete"], [data-qa="open_chat"], [data-qa="negotiations-decline"]')
+    || (!el.querySelector('[data-qa*="vacancy-serp__vacancy_response"]')
+      && ![...el.querySelectorAll('button, a, [role="button"]')].some(action => norm(action.innerText) === 'откликнуться')
+      && [...el.querySelectorAll('button, a, [role="button"]')].some(action => actions.includes(norm(action.innerText))));
   const statusLabels = new Set([
     'приглашение', 'приглашение на собеседование', 'собеседование', 'выход на работу', 'отказ',
     'работодатель отказал', 'работодатель отказал вам', 'вам отказали', 'вам отказано',
@@ -119,7 +113,7 @@ def _classify(text: str):
 def _merge_page(collected: dict, items: list) -> int:
     added = 0
     for item in items:
-        if _is_application(item.get("text", "")) and item.get("id") and item["id"] not in collected:
+        if item.get("id") and item["id"] not in collected:
             collected[item["id"]] = item
             added += 1
     return added
@@ -166,7 +160,12 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                             return {"items": 0, "changes": 0, "blocked": True}
                         blocked = True
                         break
-                    if await is_blocked(page):
+                    block_state = await is_blocked(page)
+                    if block_state is None:
+                        ctx.log.warning("[nanny] could not determine HH block state on page %s", page_num)
+                        partial = True
+                        break
+                    if block_state:
                         from core.background import mark_progress
                         mark_progress(ctx, "hh_access", "няня: HH просит вход/капчу")
                         await report_block(ctx)

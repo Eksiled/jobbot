@@ -47,6 +47,11 @@ def test_normal_content(url, body):
     assert not parser.blocked_content(url, body)
 
 
+@pytest.mark.parametrize("body", ["невы не роботизированный", "are you a robots"])
+def test_strong_markers_require_word_boundaries(body):
+    assert not parser.blocked_content("https://hh.ru/", body)
+
+
 def test_block_alert_deduplicated():
     ctx = context()
     async def run():
@@ -70,12 +75,19 @@ def test_paused_ticks_do_not_open_hh(monkeypatch):
     browser.assert_not_called()
 
 
-def test_detection_exception_is_not_block():
+def test_detection_exception_is_unknown():
     ctx = context()
     page = SimpleNamespace(url="https://hh.ru/", locator=lambda _: SimpleNamespace(
         inner_text=AsyncMock(side_effect=TimeoutError())))
-    assert not asyncio.run(parser.is_blocked(page))
+    assert asyncio.run(parser.is_blocked(page)) is None
     assert not ctx.db.get_meta("hh_blocked")
+
+
+def test_guarded_navigation_stops_on_unknown(monkeypatch):
+    page = SimpleNamespace(url="https://hh.ru/", goto=AsyncMock(), wait_for_timeout=AsyncMock())
+    monkeypatch.setattr(parser, "is_blocked", AsyncMock(return_value=None))
+    with pytest.raises(RuntimeError, match="unknown"):
+        asyncio.run(parser._goto_guarded(page, page.url, wait_ms=0, block_msg="blocked"))
 
 
 @pytest.mark.parametrize("body, expected", [

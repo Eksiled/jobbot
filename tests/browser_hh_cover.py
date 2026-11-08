@@ -11,10 +11,70 @@ from playwright.async_api import async_playwright
 
 from part_hh import apply as hh
 from part_hh.nanny import _EXTRACT_JS
+from part_hh.parser import is_blocked
 
 VACANCY = "https://hh.ru/vacancy/123"
 CHAT = "https://chatik.hh.ru/chat/456?dest=iframe"
 LETTER = "Approved test cover letter"
+
+
+def test_structural_response_and_challenge_detection():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                channel=os.environ.get("JOBBOT_BROWSER_CHANNEL", "chrome"), headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content('''<div data-qa="negotiations-list">
+                  <div data-qa="negotiations-item" role="button" class="magritte-card">
+                    <span data-qa="negotiations-item-vacancy"><a href="https://hh.ru/vacancy/101">Роль</a></span>
+                    <span data-qa="negotiations-tag negotiations-item-viewed">Просмотрено</span>
+                    <button data-qa="open_chat">Чат</button><button data-qa="negotiations-delete">Удалить</button>
+                  </div>
+                  <div data-qa="negotiations-item" role="button" class="magritte-card">
+                    <a href="https://hh.ru/vacancy/102">Другая роль</a>
+                    <span data-qa="negotiations-tag negotiations-item-discard">Отказ</span>
+                    <button data-qa="negotiations-delete">Удалить</button>
+                  </div>
+                  <div data-qa="vacancy-serp__vacancy"><a href="https://hh.ru/vacancy/103">Рекомендация</a>
+                    <div data-qa="vacancy-serp__vacancy_snippet_requirement">Удалить устаревшие записи</div>
+                    <button data-qa="vacancy-serp__vacancy_response">Откликнуться</button>
+                  </div></div>''')
+                items = await page.evaluate(_EXTRACT_JS)
+                assert [(x['id'], x['status']) for x in items] == [('101', 'просмотрено'), ('102', 'отказ')]
+                await page.set_content('''<title>Вакансия</title><h1 data-qa="vacancy-title">Роль</h1>
+                    <div data-qa="vacancy-description">Доступ ограничен для отдельных разделов.</div>''')
+                assert await is_blocked(page) is False
+                await page.set_content('''<title>Вакансия</title><h1 data-qa="vacancy-title">Роль</h1>
+                    <div>Описание вакансии</div><div>Подтвердите, что вы не робот</div>''')
+                assert await is_blocked(page) is True
+                await page.set_content('''<title>Проверка</title><form action="/captcha">
+                    <h1>Подтвердите, что вы не робот</h1></form>''')
+                assert await is_blocked(page) is True
+            finally:
+                await browser.close()
+    asyncio.run(run())
+
+
+def test_nanny_recommendation_apply_button_excludes_label_fallback():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                channel=os.environ.get("JOBBOT_BROWSER_CHANNEL", "chrome"), headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content('''
+                  <div><a href="https://hh.ru/vacancy/201">Роль</a>
+                    <button>Удалить</button><button>Откликнуться</button></div>
+                  <div><a href="https://hh.ru/vacancy/202">Роль</a>
+                    <button>Удалить</button><button data-qa="vacancy-serp__vacancy_response-extra">Подать заявку</button></div>
+                  <div><a href="https://hh.ru/vacancy/203">Роль</a>
+                    <button data-qa="negotiations-delete">Удалить</button><button>Откликнуться</button></div>''')
+                assert [item['id'] for item in await page.evaluate(_EXTRACT_JS)] == ['203']
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
 
 
 def test_nanny_badges_exclude_nested_title_and_actions():

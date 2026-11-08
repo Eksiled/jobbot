@@ -113,7 +113,11 @@ CV, загруженный в бот, сохраняется как файл д�
   (LLM) → `build_profile_yaml` + `build_config_suggestions` + `resolve_hh_roles`. Пишет
   `*.local.proposed.yaml` в `config/` (предложение, не авторитетный файл), возвращает
   `{profile, config, hh_roles, proposed_paths}`. Дефолт `out_dir` = `config/` (прод-вызовы пишут туда же).
-- `extract_from_cv(cv_text, textgen)` — LLM-извлечение структуры из текста резюме.
+- `extract_from_cv(cv_text, textgen)` — LLM-извлечение структуры из текста резюме. **С 08.11 (P0 3 шаг 1)**
+  извлекает и ФАКТЫ: `metrics` (достижения «Компания: факт») и `experience` (`company/role/period/highlights`) —
+  только из текста CV, ничего не выдумывать, один факт = одно место работы (иначе письма склеивают опыт разных
+  компаний, кейс BUZZ.io/SaaS ↔ RaaS). Битые `metrics` → `[]`, битые элементы `experience` выкидываются (WARN),
+  онбординг не падает. `build_profile_yaml` переносит оба поля в профиль (их рендерит `text_gen.render_profile`).
 - `resolve_hh_roles(names, catalog)` → для каждой роли ≤3 кандидата из каталога HH
   (`api.hh.ru/professional_roles`). **Включение ТОЛЬКО по точному/подстрочному совпадению**; overlap
   общих слов — лишь для сортировки, не для включения (иначе «руководитель/отдела» тащит чужие роли).

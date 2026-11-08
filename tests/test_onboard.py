@@ -6,6 +6,7 @@ import pytest
 import yaml
 from docx import Document
 
+from core.config import Profile
 from core.cv_read import read_cv
 from core.onboard import (
     ONBOARD_PROMPT,
@@ -92,7 +93,80 @@ def test_extract(fenced):
     assert result["target_roles"] == ["Recruiter"]
     assert result["skills"] == [] and result["summary"] == ""
     generator._call.assert_called_once_with("model", ONBOARD_PROMPT.format(cv_text="CV {text}"),
-                                            max_tokens=2800, effort="low", temperature=0.2)
+                                            max_tokens=4000, effort="low", temperature=0.2)
+
+
+def test_onboard_prompt_requests_workplace_facts():
+    for text in ('"metrics"', '"experience"', 'ТОЛЬКО из текста CV',
+                 'никогда не выдумывай числа, компании или результаты', 'metrics = []',
+                 'Один факт = одно место работы', 'не переноси тип бизнеса или продукт'):
+        assert text in ONBOARD_PROMPT
+
+
+def test_extract_and_profile_keep_workplace_facts():
+    data = {"metrics": ["BUZZ.io: 20 проектов"],
+            "experience": [{"company": "BUZZ.io", "role": "PM", "period": "2020–2022",
+                            "highlights": ["SaaS lead-gen"]}, {"role": "Recruiter"}]}
+    extracted = extract_from_cv("CV 20", textgen(json.dumps(data)))
+    assert extracted["metrics"] == data["metrics"]
+    assert extracted["experience"] == [data["experience"][0]]
+    profile = build_profile_yaml(extracted)
+    assert profile["metrics"] == extracted["metrics"]
+    assert profile["experience"] == extracted["experience"]
+    loaded = yaml.safe_load(yaml.safe_dump(profile, allow_unicode=True))
+    assert Profile.model_validate(loaded).experience == extracted["experience"]
+
+
+@pytest.mark.parametrize("metrics", [None, "bad"])
+def test_extract_discards_malformed_metrics(metrics, caplog):
+    result = extract_from_cv("CV", textgen(json.dumps({"metrics": metrics, "name": "Test"})))
+    assert result["metrics"] == [] and result["name"] == "Test"
+    assert "Invalid metrics" in caplog.text
+
+
+def test_extract_keeps_valid_metrics_from_partial_list(caplog):
+    result = extract_from_cv("CV", textgen(json.dumps({"metrics": ["valid", 42, "  ", "also valid"]})))
+    assert result["metrics"] == ["valid", "also valid"]
+    assert "Invalid metrics item" in caplog.text
+
+
+def test_extract_drops_experience_without_company(caplog):
+    items = [{"company": " ", "role": "PM", "highlights": ["Fact"]}, {"role": "Recruiter"}]
+    result = extract_from_cv("CV", textgen(json.dumps({"experience": items})))
+    assert result["experience"] == []
+    assert "Invalid experience item" in caplog.text
+
+
+def test_extract_drops_unsupported_numbers_in_facts(caplog):
+    data = {"metrics": ["Company: 10 hires", "Company: 10 and 99 hires", "No numbers"],
+            "experience": [{"company": "Company", "highlights": ["10 hires", "99 hires", "Led team"]}]}
+    result = extract_from_cv("CV: 10 hires", textgen(json.dumps(data)))
+    assert result["metrics"] == ["Company: 10 hires", "No numbers"]
+    assert result["experience"][0]["highlights"] == ["10 hires", "Led team"]
+    assert "Unsupported number in metrics" in caplog.text
+    assert "Unsupported number in experience highlight" in caplog.text
+
+
+@pytest.mark.parametrize("cv_number", ["22 742", "22\u00a0742"])
+def test_extract_normalizes_number_formatting(cv_number):
+    metrics = ["Company: 22742", "Company: 22 742", "Company: 1.5"]
+    result = extract_from_cv(f"CV: {cv_number}; 1,5", textgen(json.dumps({"metrics": metrics})))
+    assert result["metrics"] == metrics
+
+
+def test_extract_discards_malformed_experience_items(caplog):
+    valid = {"company": "Company", "role": "PM", "period": "2024", "highlights": ["Fact"]}
+    items = [valid, "bad", {"company": 1}, {"role": "PM", "period": None},
+             {"company": "Company", "highlights": [42]}, {"company": "", "role": "  "}]
+    result = extract_from_cv("CV", textgen(json.dumps({"experience": items})))
+    assert result["experience"] == [valid]
+    assert "Invalid experience item" in caplog.text
+
+
+def test_extract_discards_malformed_experience_list(caplog):
+    result = extract_from_cv("CV", textgen(json.dumps({"experience": {}})))
+    assert result["experience"] == []
+    assert "Invalid experience" in caplog.text
 
 
 @pytest.mark.parametrize("raw", ["bad answer", "[]", '{"skills": "bad"}'])

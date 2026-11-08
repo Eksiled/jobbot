@@ -19,6 +19,17 @@ def next_tag(tags, index):
     return (cleaned[index % len(cleaned)], (index + 1) % len(cleaned)) if cleaned else (None, index)
 
 
+def pick_direction(active: list[str], weights: dict, calls_today: dict[str, int]) -> str | None:
+    """Pick the greatest deficit against the target share of the next call."""
+    if not active:
+        return None
+    effective = {d: weights.get(d, 1 / len(active)) for d in active}
+    total_weight = sum(effective.values())
+    total_calls = sum(calls_today.get(d, 0) for d in active)
+    return max(active, key=lambda d: effective[d] / total_weight * (total_calls + 1)
+               - calls_today.get(d, 0))
+
+
 def post_rows(messages, chats):
     by_id = {chat.id: chat for chat in chats}
     rows = []

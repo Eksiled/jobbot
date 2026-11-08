@@ -10,6 +10,7 @@ import yaml
 
 from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
+from core.direction import MARKERS
 from core.text_gen import build_textgen
 
 ONBOARD_PROMPT = '''Ты помогаешь кандидату настроить ассистента поиска работы по его РЕЗЮМЕ.
@@ -26,6 +27,7 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 {{
  "name": "<имя>",
  "headline": "<позиционирование одной строкой>",
+ "direction": "<one of: hr, engineering, data, product, design, marketing, sales, finance, support_ops>",
  "summary": "<2-3 предложения о кандидате>",
  "location": "<город; готовность к релокации/удалёнке если есть>",
  "work_format": "<remote, office или hybrid; если неизвестно — пусто>",
@@ -78,12 +80,15 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Некорректный ответ LLM: {raw[:200]}") from exc
     return {**{key: data.get(key, "") for key in _STRINGS},
+            "direction": data.get("direction") if isinstance(data.get("direction"), str) and data["direction"] in MARKERS else "",
             **{key: data.get(key, []) for key in _LISTS},
             **({"contacts": data["contacts"]} if "contacts" in data else {})}
 
 
 def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
     result = {key: data.get(key, "") for key in _STRINGS}
+    direction = data.get('direction')
+    result['direction'] = direction if isinstance(direction, str) and direction in MARKERS else ''
     result["work_format"] = result["work_format"] or "remote"
     if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
         result["location"] = "TODO: укажите город или страну для HH"
@@ -174,6 +179,7 @@ def main() -> None:
         print(f"Записано: {path}")
     profile = result["profile"]
     print(f"Целевая сфера: {profile['target_sphere']}")
+    print(f"Направление: {profile['direction'] or 'авто'}")
     print(f"Целевые роли: {', '.join(profile['target_roles'])}")
     print(f"Целевые домены: {', '.join(profile['target_domains'])}")
     for item in result["hh_roles"]:

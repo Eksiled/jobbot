@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from core import config
 from core.background import background_sleep, mark_progress
+from core.direction import active_directions
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
 from part_tg_monitor.hashtag_discovery import (
@@ -18,6 +19,7 @@ from part_tg_monitor.hashtag_discovery import (
     clean_tag,
     enqueue_room,
     next_tag,
+    pick_direction,
     post_rows,
     quota_verdict,
     real_rows,
@@ -48,7 +50,7 @@ async def check_remains(ctx, client):
         return None
 
 
-async def search_tag(ctx, client, tag, pages, delay_range):
+async def search_tag(ctx, client, tag, pages, delay_range, direction=None):
     from telethon.tl.functions.channels import SearchPostsRequest
     from telethon.tl.types import InputPeerChannel, InputPeerEmpty
 
@@ -66,7 +68,7 @@ async def search_tag(ctx, client, tag, pages, delay_range):
             async with ctx.tg_onboard_lock:
                 if in_flood_backoff(ctx):
                     return rows, calls, True, 'flood'
-                ctx.db.log('tg_hashtag', 'search_call', target=tag)
+                ctx.db.log('tg_hashtag', 'search_call', target=tag, detail=f'dir={direction}' if direction else None)
                 calls += 1
                 try:
                     result = await client(SearchPostsRequest(offset_rate=rate, offset_peer=peer,
@@ -102,8 +104,8 @@ async def _paid_guard(ctx):
                             'поиск каналов по хэштегам отключён.')
 
 
-def _initial_stats(tag, before, after=None, stopped=None):
-    return dict(ts=datetime.now(UTC).isoformat(), tag=tag or '', pages=0, posts=0,
+def _initial_stats(tag, before, after=None, stopped=None, direction=None):
+    return dict(ts=datetime.now(UTC).isoformat(), tag=tag or '', direction=direction, pages=0, posts=0,
                 passed=0, new_channels=0, enqueued=0, remains_before=before,
                 remains_after=after, stopped=stopped)
 
@@ -115,6 +117,29 @@ async def hashtag_tick(ctx, client):
             or ctx.db.get_meta('hashtag_paid_guard') or not calls_left(
                 ctx.db.hashtag_action_count_since('search_call', since), cfg.daily_call_cap)):
         return None
+    available = {}
+    directions = active_directions(ctx.app)
+    for direction in directions:
+        tags = cfg.tags if direction == cfg.target_direction else cfg.direction_tags.get(direction, [])
+        if not any(clean_tag(tag) for tag in tags):
+            ctx.log.warning('[tg_hashtag] no valid tags for direction %s', direction)
+            continue
+        available[direction] = tags
+    direction = pick_direction(list(available), cfg.direction_weights,
+        ctx.db.hashtag_action_count_by_direction_since('search_call', since, cfg.target_direction))
+    legacy = not directions and cfg.target_direction is None
+    tags = cfg.tags if legacy else available.get(direction, [])
+    index_key = 'hashtag_next_index' if legacy else f'hashtag_next_index:{direction}'
+    raw_index = ctx.db.get_meta(index_key)
+    if direction is not None and raw_index is None and direction == cfg.target_direction:
+        raw_index = ctx.db.get_meta('hashtag_next_index')
+        if raw_index is not None:
+            ctx.db.set_meta(index_key, raw_index)
+    try:
+        index = int(raw_index or 0)
+    except ValueError:
+        ctx.log.warning('[tg_hashtag] invalid tag index', exc_info=True)
+        index = 0
     before = await check_remains(ctx, client)
     if before is None:
         return None
@@ -126,36 +151,28 @@ async def hashtag_tick(ctx, client):
             ctx.log.warning('[tg_hashtag] invalid quota baseline', exc_info=True)
             return None
         if baseline_verdict(baseline, before) == 'paid':
-            try:
-                index = int(ctx.db.get_meta('hashtag_next_index') or 0)
-            except ValueError:
-                ctx.log.warning('[tg_hashtag] invalid tag index', exc_info=True)
-                index = 0
-            tag, _ = next_tag(cfg.tags, index)
-            stats = _initial_stats(tag, baseline, before, 'paid')
+            tag, _ = next_tag(tags, index)
+            stats = _initial_stats(tag, baseline, before, 'paid', direction)
             try:
                 ctx.db.set_meta('hashtag_last_run', json.dumps(stats, ensure_ascii=False))
             except Exception:
                 ctx.log.warning('[tg_hashtag] failed to save last run', exc_info=True)
             await _paid_guard(ctx)
             return {'paid': True}
-    for raw in cfg.tags:
+    if direction is None and not legacy:
+        return None
+    for raw in tags:
         if not clean_tag(raw):
             ctx.log.warning('[tg_hashtag] invalid tag: %r', raw)
-    try:
-        index = int(ctx.db.get_meta('hashtag_next_index') or 0)
-    except ValueError:
-        ctx.log.warning('[tg_hashtag] invalid tag index', exc_info=True)
-        index = 0
-    tag, index = next_tag(cfg.tags, index)
+    tag, index = next_tag(tags, index)
     if tag is None:
         return None
-    ctx.db.set_meta('hashtag_next_index', str(index))
+    ctx.db.set_meta(index_key, str(index))
     if not ctx.db.get_meta('hashtag_quota_baseline'):
         ctx.db.set_meta('hashtag_quota_baseline', str(before))
-    stats = _initial_stats(tag, before)
+    stats = _initial_stats(tag, before, direction=direction)
     try:
-        return await _run_tag(ctx, client, cfg, since, tag, before, stats)
+        return await _run_tag(ctx, client, cfg, since, tag, before, stats, direction)
     except Exception:
         stats['stopped'] = 'error'
         raise
@@ -166,9 +183,9 @@ async def hashtag_tick(ctx, client):
             ctx.log.warning('[tg_hashtag] failed to save last run', exc_info=True)
 
 
-async def _run_tag(ctx, client, cfg, since, tag, before, stats):
+async def _run_tag(ctx, client, cfg, since, tag, before, stats, direction):
     rows, calls, flooded, stop = await search_tag(ctx, client, tag, cfg.pages_per_run,
-                                                  cfg.page_delay_seconds)
+                                                  cfg.page_delay_seconds, direction)
     stats.update(pages=calls, posts=len(rows))
     if flooded:
         stats['stopped'] = 'flood'
@@ -191,7 +208,7 @@ async def _run_tag(ctx, client, cfg, since, tag, before, stats):
         ctx.db.set_meta('hashtag_quota_baseline', '')
     real = real_rows(rows, min_views=cfg.min_views,
                      broadcast_min_channels=cfg.broadcast_min_channels,
-                     min_job_signal=cfg.min_job_signal, direction=cfg.target_direction)
+                     min_job_signal=cfg.min_job_signal, direction=direction)
     stats['passed'] = len(real)
     candidates = channel_candidates(rows, real, cfg.broadcast_min_channels)
     try:
@@ -219,18 +236,20 @@ async def _run_tag(ctx, client, cfg, since, tag, before, stats):
                 c['username'], source='tg_hashtag', channel_id=str(c['channel_id']),
                 title=c['title'], posts_seen=c['posts_seen'], job_posts=c['job_posts'],
                 job_rate=c['job_posts'] / c['posts_seen'], avg_views=c['avg_views'],
-                spam_share=c['spam_share'], quality_score=score, tier=tier):
+                spam_share=c['spam_share'], quality_score=score, tier=tier, direction=direction):
             added += 1
             if room and c['channel_id'] is not None and c['access_hash'] is not None:
                 inserted = ctx.db.onboard_enqueue_with_peer(
                     [(c['username'], score, c['channel_id'], c['access_hash'])])
                 if inserted:
-                    ctx.db.log('tg_hashtag', 'enqueue', target=c['username'])
+                    ctx.db.log('tg_hashtag', 'enqueue', target=c['username'],
+                               detail=f'dir={direction}' if direction else None)
                     enqueued += 1
                     stats['enqueued'] = enqueued
                     room -= 1
     if added:
-        await ctx.notifier.send(f'#{tag}: {len(rows)} постов, {len(candidates)} реальных каналов, '
+        prefix = f'[{direction}] ' if direction else ''
+        await ctx.notifier.send(f'{prefix}#{tag}: {len(rows)} постов, {len(candidates)} реальных каналов, '
                                 f'+{added} в каталог, +{enqueued} в pull-очередь')
     return dict(tag=tag, calls=calls, posts=len(rows), channels=len(candidates),
                 catalog=added, enqueued=enqueued)

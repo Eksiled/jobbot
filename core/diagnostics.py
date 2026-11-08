@@ -384,7 +384,8 @@ def _hashtag_status(enabled, run, enqueued, enqueue_cap, calls, call_cap, next_m
     elif run == 'invalid':
         last = 'нет данных'
     else:
-        tag = f"#{run['tag']}, " if run['tag'] else ''
+        direction = f"[{run['direction']}] " if run.get('direction') else ''
+        tag = direction + (f"#{run['tag']}, " if run['tag'] else '')
         last = (f"последний — {tag}{run['time']}\n"
                 f"   постов {number(run['posts'])} → прошли фильтр {number(run['passed'])} → "
                 f"новых каналов {number(run['new_channels'])}")
@@ -438,8 +439,33 @@ def _read_hashtag_status(ctx):
         log.warning('[status] hashtag counters unavailable', exc_info=True)
         enqueued = calls = 'нет данных'
         minutes = None
-    return _hashtag_status(True, run, enqueued, cfg.auto_enqueue_daily_cap,
-                           calls, cfg.daily_call_cap, minutes, paid_guard)
+    result = _hashtag_status(True, run, enqueued, cfg.auto_enqueue_daily_cap,
+                             calls, cfg.daily_call_cap, minutes, paid_guard)
+    try:
+        from core.direction import active_directions
+        from part_tg_monitor.hashtag_discovery import clean_tag
+        directions = active_directions(ctx.app)
+        eligible = [d for d in directions if any(clean_tag(t) for t in
+                    (cfg.tags if d == cfg.target_direction else cfg.direction_tags.get(d, [])))]
+        weights = {d: cfg.direction_weights.get(d, 1 / len(eligible)) for d in eligible} if eligible else {}
+        weight_sum = sum(weights.values())
+        calls_by = ctx.db.hashtag_action_count_by_direction_since('search_call', since, cfg.target_direction)
+        queued_by = ctx.db.hashtag_action_count_by_direction_since('enqueue', since, cfg.target_direction)
+        new_by = ctx.db.catalog_direction_counts(since=since, source='tg_hashtag')
+        totals = ctx.db.catalog_direction_counts()
+        total_calls = sum(calls_by.values())
+        for d in directions:
+            share = 100 * calls_by.get(d, 0) / total_calls if total_calls else 0
+            target = 100 * weights.get(d, 0) / weight_sum if weight_sum else 0
+            result += (f'\n   {d}: запросы {calls_by.get(d, 0)} ({share:.0f}% / {target:.0f}%)'
+                       f' · каталог +{new_by.get(d, 0)} · очередь +{queued_by.get(d, 0)}')
+        result += '\n   Каталог: ' + (' · '.join(
+            f'{direction or "не размечено"} {count}' for direction, count in
+            sorted(totals.items(), key=lambda item: item[0] or '')) or 'пусто')
+    except Exception:
+        log.warning('[status] hashtag direction counters unavailable', exc_info=True)
+        result += '\n   По направлениям: нет данных'
+    return result
 
 
 def _classify_background_tasks(bg):

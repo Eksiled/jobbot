@@ -23,6 +23,30 @@ MARKERS: dict[str, tuple[str, ...]] = {
 }
 
 
+def profile_direction(profile) -> str | None:
+    explicit = getattr(profile, 'direction', '')
+    if explicit in MARKERS:
+        return explicit
+    text = ' '.join([getattr(profile, 'headline', '') or '',
+                     *(getattr(profile, 'target_roles', None) or [])])
+    scores = {direction: sum(bool(_kw_hit(text, marker)) for marker in markers)
+              for direction, markers in MARKERS.items()}
+    best = max(scores.values(), default=0)
+    winners = [direction for direction, score in scores.items() if score == best]
+    return winners[0] if best and len(winners) == 1 else None
+
+
+def active_directions(app) -> list[str]:
+    directions = []
+    for profile in app.profiles.values() if app.profiles else [app.profile]:
+        direction = profile_direction(profile)
+        if direction and direction not in directions:
+            directions.append(direction)
+    if not directions and app.cfg.hashtag.target_direction is not None:
+        directions.append(app.cfg.hashtag.target_direction)
+    return directions
+
+
 def direction_scores(posts: list[str]) -> dict[str, int]:
     """Считаем посты с маркером, а не повторения слова внутри одного поста."""
     return {

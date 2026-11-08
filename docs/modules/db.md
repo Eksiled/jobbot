@@ -99,3 +99,6 @@ meta хэштег-discovery: `hashtag_paid_guard` (стоп при платно�
   в `_migrate`). Методы: `tg_reply_candidates()`, `tg_thread_upsert(...)`, `tg_replies_save_cursor(peer, cursor, vacancy)`,
   `tg_mark_applied_manual(vac, at)` (идемпотентно, только если не `sent`), `tg_set_outcome_if(vac, outcome, prev)`
   (compare-and-set, NULL-safe). `funnel.applied_by.tg_manual`.
+
+- `hashtag_action_count_by_direction_since(action, since, target_direction)` — счётчики по направлениям; старые записи относятся к target_direction.
+- `catalog_direction_counts(since=None, source=None)` — группировка каталога по направлениям для воронки и итогов.

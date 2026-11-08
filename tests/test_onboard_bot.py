@@ -8,6 +8,27 @@ import yaml
 import part_onboard as module
 
 
+def test_direction_menu_writes_and_reloads(tmp_path, monkeypatch):
+    from core.config import Profile
+
+    path = tmp_path / 'profile.yaml'
+    path.write_text('headline: Recruiter\n', encoding='utf-8')
+    binding = SimpleNamespace(key='x', profile='profile.yaml')
+    app = SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding]),
+                          profiles={'x': Profile(headline='Recruiter')})
+    ctx = SimpleNamespace(app=app, notifier=SimpleNamespace(owner_id=1))
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
+    monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
+    def reload(app):
+        app.profiles['x'] = Profile.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
+        return True
+    monkeypatch.setattr(module, 'reload_profiles', reload)
+    asyncio.run(module.profile_menu(ctx, cb, 'profdir:x:product'))
+    assert yaml.safe_load(path.read_text(encoding='utf-8'))['direction'] == 'product'
+    assert app.profiles['x'].direction == 'product'
+    assert 'Продукт' in cb.message.edit_text.await_args.args[0]
+
+
 @pytest.mark.parametrize('contents, warning', [
     (b'scalar', False), (b'- item\n', False), (b'contacts: [item]\n', False),
     (b'contacts: scalar\n', False), (b'\xff', True), (b'contacts: [\n', True),

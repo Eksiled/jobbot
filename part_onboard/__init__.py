@@ -32,6 +32,7 @@ from core.cv_store import (
     safe_cv_filename,
     write_cv_atomic,
 )
+from core.direction import MARKERS, profile_direction
 from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
 from core.scoring import effective_roles
 
@@ -245,13 +246,47 @@ def _profiles_text(resumes, hh):
 
 async def profile_menu(ctx, cb, action):
     cfg = ctx.app.cfg
+    labels = {'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
+              'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
+              'finance': 'Финансы', 'support_ops': 'Поддержка / операции'}
+    if action.startswith('profdir:'):
+        parts = action.split(':')
+        if len(parts) != 3 or parts[2] not in MARKERS:
+            await cb.answer('Некорректное направление.', show_alert=True)
+            return
+        _, key, direction = parts
+        binding = next((b for b in cfg.resumes if b.key == key), None)
+        if not binding or not _profile_allowed(ctx.app.root, cfg.resumes):
+            await cb.answer('Профиль не найден.', show_alert=True)
+            return
+        try:
+            path = ctx.app.root / binding.profile
+            original = path.read_text(encoding='utf-8')
+            profile = yaml.safe_load(original)
+            if not isinstance(profile, dict):
+                raise ValueError('Профиль должен быть YAML-словарём')
+            profile['direction'] = direction
+            Profile.model_validate(profile)
+            _atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
+            if not reload_profiles(ctx.app):
+                try:
+                    _atomic_profile_write(path, original)
+                except Exception:
+                    _LOG.warning('Не удалось восстановить профиль при откате', exc_info=True)
+                raise ValueError('Не удалось перезагрузить профили')
+        except Exception:
+            _LOG.warning('Не удалось изменить направление профиля', exc_info=True)
+            await cb.answer('Не удалось сохранить профиль; проверь лог.', show_alert=True)
+            return
+        await profile_menu(ctx, cb, f'profedit:{key}')
+        return
     if action == "prof":
         _profile_flow.pop(ctx.notifier.owner_id, None)
         await cb.message.edit_text(_profiles_text(cfg.resumes, cfg.hh), reply_markup=_kb([
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
-    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:")):
+    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:")):
         if not _profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
             return
@@ -265,12 +300,21 @@ async def profile_menu(ctx, cb, action):
                 await cb.answer("Профиль не найден.", show_alert=True)
                 return
             if field == "profedit":
-                await cb.message.edit_text("Что изменить?", reply_markup=_kb([
+                profile = getattr(ctx.app, 'profiles', {}).get(key)
+                explicit = getattr(profile, 'direction', '')
+                inferred = profile_direction(profile) if profile else None
+                current = labels.get(explicit, explicit) if explicit else f"авто: {labels.get(inferred, 'не определено')}"
+                await cb.message.edit_text(f"Что изменить?\nНаправление: {current}", reply_markup=_kb([
                     [("Название", f"set:profedit_title:{key}"),
                      ("Headline", f"set:profedit_headline:{key}"),
                      ("Роли", f"set:rolesp:{key}")],
                     [("🔗 HH-резюме", f"set:profedit_hh:{key}")],
+                    [("🧭 Направление", f"set:profedit_dir:{key}")],
                     [("✖ Отмена", "set:prof")]]))
+            elif field == 'profedit_dir':
+                await cb.message.edit_text('Выбери направление:', reply_markup=_kb(
+                    [[(label, f'set:profdir:{key}:{direction}')] for direction, label in labels.items()]
+                    + [[('⬅ Назад', f'set:profedit:{key}')]]))
             elif field == "profedit_hh":
                 flow = {"step": "profedit_hh_loading", "key": key}
                 _profile_flow[ctx.notifier.owner_id] = flow
@@ -486,6 +530,7 @@ async def _profile_review(ctx, message, hh_title):
     if not b.professional_role:
         roles = ["⚠️ Не найдены: будут использованы базовые роли HH; настрой роли после добавления"]
     sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
+                                f"Направление: {flow['data'].get('direction') or 'авто'}\n"
                                 f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}\n"
                                 f"CV: data/cv/{b.key}/{flow['cv_name']}",
                                 reply_markup=_kb([[("✅ Добавить", "profile:apply"),
@@ -636,6 +681,7 @@ def summary_text(result: dict) -> str:
     def items(values):
         return ", ".join(str(value) for value in (values or [])) or "—"
     lines = ["📋 Предложенные настройки", f"Целевая сфера: {profile.get('target_sphere') or '—'}",
+             f"Направление: {profile.get('direction') or 'авто'}",
              f"Целевые роли: {items(profile.get('target_roles'))}",
              f"Целевые домены: {items(profile.get('target_domains'))}",
              f"Ключевые слова: {items(keywords[:12])}", "HH — роли-кандидаты:"]

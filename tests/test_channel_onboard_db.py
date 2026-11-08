@@ -62,6 +62,14 @@ def test_queued_order_prefers_joining_then_fewer_attempts(tmp_path):
     db.close()
 
 
+def test_queued_order_prefers_push_at_equal_attempts(tmp_path):
+    db = DB(tmp_path / 'order.sqlite')
+    db.onboard_enqueue([('pull', 'pull', 100), ('push', 'push', 1)])
+    assert db.onboard_next_queued()['username'] == 'push'
+    assert db.onboard_next_queued(skip_push=True)['username'] == 'pull'
+    db.close()
+
+
 def test_original_first_schema_entry_is_tg_vacancies():
     from core.db import SCHEMA
 

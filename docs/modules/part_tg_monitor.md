@@ -66,6 +66,14 @@
   `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested` (чтобы ретрай mute или проверка
   заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
   `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»).
+- `assign_modes_by_direction` распределяет push по квотам активных направлений и mixed; внутри квоты
+  целевые домены впереди, затем качество и username. Mixed включается только при корректных попаданиях
+  хотя бы в одно активное направление; NULL, некорректные или только чужие попадания исключают его.
+  Чужое направление включается в pull только при попадании в активное, other/NULL — в pull.
+  Дубли username удаляются до выбора режима; при отсутствии активных направлений или подходящих меток
+  к уникальным строкам применяется прежний `assign_modes`.
+  `assign_modes_with_breakdown` возвращает распределение и число push по меткам для превью;
+  при резервном режиме breakdown равен `None`.
 - **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
   сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·
   `retry_one_settings` (дозаливка mute/archive из диалогов, без резолва) · `onboard_loop` (фон `tg_onboard`,
@@ -83,7 +91,8 @@
 - **Инварианты:** (1) никаких пачек резолва — один канал за тик, флуд → бэкофф, строка остаётся `queued`;
   (2) транзиентная ошибка НИКОГДА не даёт `failed` (класс B) — только явные permanent (`ChannelPrivate`,
   `UsernameNotOccupied/Invalid`, `InviteRequestSent`, `ChannelsTooMuch`, `ChannelInvalid`); попытки → в
-  конец очереди (`ORDER BY attempts`); (3) `was_member=1` (канал был в диалогах ДО попытки) → не трогаем
+  конец очереди (`ORDER BY attempts`); при равном числе попыток push идёт перед pull, затем качество по убыванию,
+  время постановки и username; `joining` всегда обрабатывается первым; (3) `was_member=1` (канал был в диалогах ДО попытки) → не трогаем
   настройки, `/cleanup` и пруннинг НЕ отписывают; (4) `joining` переживает крэш: после рестарта найденный в
   диалогах `joining`-канал = подписан БОТОМ (`was_member=0`); (5) mute/archive применяются ко ВСЕМ
   подпискам бота (discovery/ручное — решение юзера 07.11); (6) pull-каналы не в live-хендлере и не в

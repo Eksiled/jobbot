@@ -216,6 +216,8 @@ class DiscoveryCfg(BaseModel):
 class OnboardCfg(BaseModel):
     enabled: bool = True
     push_count: int = 30
+    push_per_direction: int = Field(default=15, ge=0)
+    mixed_push: int = Field(default=10, ge=0)
     daily_cap: int = Field(default=30, ge=1, le=60)
     tick_minutes: int = 40
     tick_jitter_minutes: int = 10
@@ -255,8 +257,8 @@ class HashtagDiscoveryCfg(BaseModel):
     def validate_target_direction(cls, value):
         from core.direction import DIRECTIONS
 
-        if value is not None and (value not in DIRECTIONS or value == 'other'):
-            raise ValueError('target_direction must be a supported direction other than other')
+        if value is not None and (value not in DIRECTIONS or value in ('other', 'mixed')):
+            raise ValueError('target_direction must be a concrete supported direction')
         return value
 
     @field_validator('direction_tags', 'direction_weights')

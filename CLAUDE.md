@@ -20,7 +20,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 08.11.26 — 1078 тестов).
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 08.11.26 день — 1216 тестов).
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки `schtasks`
   над задачей «Jobbot», двойной клик; саму задачу Планировщика «Jobbot» под свои пути создаёт каждый оператор,
@@ -60,7 +60,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - **Human-in-the-loop по умолчанию:** подтверждение черновика кнопкой перед любой отправкой; автопилот —
   флаг в config по модулю. `confirm()` НЕЛЬЗЯ `await` в хендлере сообщений (дедлок поллинга) — только
   из задач планировщика/отдельных тасков.
-- **Идемпотентность:** дедуп по платформенному id (HH — `hh_seen`; TG — `content_hash`).
+- **Идемпотентность:** дедуп по платформенному id (HH — `UNIQUE(hh_applications.vacancy_id)`, `hh_seen()` мёртвый — аудит 08.11; TG — `content_hash`).
 - **Дисциплина кода (best-practices сейчас, не потом):** отделять доменную логику от I/O (чистые
   правила — матчинг/фильтр/скоринг/дедуп/LetterGuard/классификатор — без зависимостей, с тестами;
   Telethon/Playwright/БД/aiogram/LLM — по краям). **Тест на каждый баг.**

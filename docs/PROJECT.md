@@ -99,6 +99,13 @@ Telegram и ждёт подтверждения кнопкой.
   и скринятся через `InputPeerChannel` БЕЗ резолва и вне бюджета (`screen_hashed_per_tick`),
   `add_auto_tier` (авто-добавление тира `auto` по одному + пауза + FloodWait-бэкофф),
   `prune_stale_channels`, `discovery_loop`. Все резолвы под `DISCOVERY_LOCK` (не параллелятся).
+- **08.11 (день):** хэштег-discovery по НАПРАВЛЕНИЯМ профилей (`Profile.direction`, `core.direction.profile_direction/
+  active_directions`, такт выбирает направление `pick_direction` по `hashtag.direction_weights` hr 0.6/product 0.4; теги
+  target_direction = legacy `tags`, остальные — `direction_tags`; direction → `channel_catalog`/`action_log.detail`; `/status`
+  по направлениям); квота хэштега проверяется постранично (`attribute_quota`), guard → кнопка «Это был я». Фон: чужой
+  `CancelledError` (обрыв Telethon) = ретрай+алерт, не stop; APScheduler `misfire_grace_time=60`+`coalesce`. TG-карточка с
+  ссылкой hh.ru → «🟦 Откликнуться через HH» (`part_hh.runner.apply_from_tg` + `part_hh/link_check`). HH: маркеры няни/капчи
+  по data-qa, `is_blocked` трёхзначный (`HHCheckUnknown`). Аудит 08.11 — `docs/audit/2026-11-08.md`, хвосты — ROADMAP «Аудит 08.11».
 - `channel_onboard.py` (чистое) + `channel_onboard_io.py` (Telethon) — **очередь онбординга каналов (шаг 4, 07.11)**.
   Источник — `channel_catalog` (tier shortlist/keep, `spam_share < 0.5`, минус мониторимые/removed). Топ-30 →
   **push** (join + mute навсегда + archive в одной операции), хвост → **pull** (чтение без подписки по кэшу

@@ -1,3 +1,17 @@
+## 2026-11-08 ~13:25 (P0 1c направления + фикс фоновых задач; рестарт) [в dev, запушено 965c51a]
+- **P0 1c:** `Profile.direction` (из CV при онборде, «🧭 Направление» в ✏️, иначе вывод по ролям/headline — `profile_direction`);
+  хэштег-поиск по направлениям активных профилей: `pick_direction` (дефицитный round-robin по `direction_weights` hr 0.6/product 0.4),
+  теги: target_direction = legacy `tags`, остальные — `direction_tags` (product: productmanager/product_manager/projectmanager/
+  project_manager/pm/продакт/проджект/hrtech); ротация `hashtag_next_index:<dir>` с миграцией legacy-индекса; direction в
+  `action_log.detail` и `channel_catalog`; `/status` — строки по направлениям + каталог по направлениям. Профиль ПМа:
+  `direction: product` (вывод по ролям давал ничью hr/product). Ревью Codex (3 fixed) + `/code-review` (5 fixed, 1 skipped).
+- **Фикс (инцидент 08.11 ~12:20):** при обрыве сети Telethon отменял запрос → чужой `CancelledError` → `_run_supervised` ставил
+  discovery `stopped` навсегда, молча. Теперь стоп только при реальной отмене задачи (`cancelling()>0`), иначе — ретрай+алерт
+  (и при CancelledError из алерта). Планировщик: `misfire_grace_time=60`, `coalesce` (autopilot_tick пропускался при задержке 2–7 с).
+- Рестарт 13:24 через Планировщик (1 экземпляр), все фоновые задачи стартовали. 1102 теста.
+- P0 1b: сбор постов `t.me/s/` для 1507 каналов каталога (tier NULL/keep/shortlist без постов) идёт в фоне пачками по 300
+  → `data/tgstat_pool/catalog_preview_20261108_chunk_NN.jsonl`; `catalog_build`/разметка — по апруву после сбора.
+
 ## 2026-11-08 ~01:15 (дрейф-чек доков в CI; фиксация)
 - `scripts/check_docs_drift.py` (AST: публичные символы core/part_*/main ↔ `docs/modules/*.md` целым словом; allowlist
   `docs/modules/_drift_allow.txt` — 31 свёрнутый хелпер; `--map` — модули на локальной копии карты; fail-closed) + шаг

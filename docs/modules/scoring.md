@@ -11,6 +11,9 @@
   по порядку. Пустые `profiles` → `ValueError` (нечего скорить — не молчать).
 - `best_key_from_scores(scores) -> str|None` — ключ с макс. `score`. **Только `type(score) is int`**
   участвует (не `bool`, не `float`, не строки) — битые/частичные оценки не влияют на выбор.
+  **Ничья по `score` (09.11)** — побеждает больший `entry['raw_score']` (int; иначе берётся сам `score`); `raw_score` пишет
+  `core.agency.apply_agency_cap` при срезе потолком, поэтому профиль с сырым 95 обходит профиль с сырым 80 при обоих 75 — и
+  воспроизводимо из сохранённого `match_scores`. Полная ничья — первый, как раньше.
 - `profile_for_vacancy(ctx, vacancy, tag) -> Profile` — профиль-победитель по `match_scores`;
   дефолт при отсутствии/битом JSON (WARN в лог, не падаем).
 - `profile_choices_for_vacancy(ctx, vacancy, tag) -> (options, best_key)` — варианты для пикера.

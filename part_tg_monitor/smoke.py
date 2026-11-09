@@ -20,6 +20,7 @@ FIXTURES = (
     Fixture('phone', 'Телефон вместо TG', 'HR-менеджер / рекрутер — удалённо\nHFT-компания, команда в нескольких странах.\nЗадачи: подбор трейдеров и разработчиков, онбординг, HR-администрирование.\nОпыт в рекрутинге от 2 лет.\nРезюме и вопросы: +7 999 000-00-00 (звонки, WhatsApp)'),
     Fixture('relocation', 'Кипр, офис без релокации', 'Senior Talent Acquisition Specialist\nLocation: Limassol, Cyprus — office, hybrid possible.\nFintech / payments company, 300+ employees.\nYou will run full-cycle hiring for tech and business roles and work closely with hiring managers.\nRequirements: 4+ years in recruitment, fintech experience is a plus.\nContact: @smoke_recruiter_4'),
     Fixture('plain_remote', 'Обычная HR-удалёнка', 'Рекрутер — удалённо\nWeb3-компания, продукт для криптокошельков.\nЗадачи: подбор маркетологов и специалистов поддержки, полный цикл, работа с кандидатами и нанимающими менеджерами.\nУправление командой не требуется.\nФормат: удалённо, гибкий график.\nПишите: @smoke_recruiter_5'),
+    Fixture('agency', 'Рекрутёр в кадровое агентство', 'Senior IT-рекрутер — удалённо\nМы — кадровое агентство полного цикла (executive search и IT-подбор), работаем с финтех- и крипто-компаниями.\nЗадачи: закрывать вакансии наших клиентов — от middle до C-level, сорсинг, интервью, презентация кандидатов заказчику.\nТребования: опыт IT-рекрутинга от 3 лет.\nФормат: полностью удалённо, оклад + бонус за закрытие.\nОтклик: @smoke_recruiter_6'),
 )
 
 _LEADERSHIP = re.compile(r'\b(?:возглавил\w*|руководил\w*|led|headed)\b', re.I)
@@ -51,7 +52,7 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
               CheckResult('доставлена в дайджест', row.get('status') == 'digested')]
     checks.append(CheckResult('оценка мэтча', type(row.get('match_score')) is int))
     method = {'code_phrase': 'telegram', 'hh_link': 'hh', 'phone': 'phone',
-              'relocation': 'telegram', 'plain_remote': 'telegram'}[fixture.key]
+              'relocation': 'telegram', 'plain_remote': 'telegram', 'agency': 'telegram'}[fixture.key]
     checks.append(CheckResult('способ отклика: ' + method, row.get('apply_method') == method))
     buttons = info.get('buttons', ())
     if fixture.key == 'hh_link':
@@ -67,6 +68,13 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
                        CheckResult('штраф релокации', type(raw) is int and row.get('match_score') == expected)])
     if fixture.key == 'plain_remote':
         checks.append(CheckResult('уровень IC', vacancy_grade(grade_source(None, fixture.text)) == 'ic'))
+    if fixture.key == 'agency':
+        checks.append(CheckResult('плашка «🏢 Агентство»', info.get('agency') is True))
+        cap = info.get('agency_cap')
+        if type(cap) is int:
+            checks.append(CheckResult(f'потолок мэтча {cap}', type(row.get('match_score')) is int and row['match_score'] <= cap))
+        else:
+            checks.append(CheckResult('потолок не задан в профиле', False))
     return checks
 
 

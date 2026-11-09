@@ -7,6 +7,8 @@
 
 name: "Виктор Сафонов"
 headline: "HR Tech Project Manager / Recruitment Automation Lead, 6 лет: автоматизация рекрутмента (RaaS, Codex Optimus) + delivery в B2B SaaS (BUZZ.io)"
+# Потолок мэтча для работы в кадровом агентстве
+agency_cap: 75
 summary: >-
   Project Manager в HR Tech с 6-летним опытом в IT-рекрутменте: от full-cycle
   подбора и Executive Search до управления hiring-функциями и проектирования

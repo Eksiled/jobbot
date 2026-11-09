@@ -89,6 +89,23 @@
   `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH). Штраф —
   `cfg.general.relocation_penalty` (15). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles`, `part_tg_outreach`
   (`tg_deferred_card`, `autopilot_tick`), `TextGen.cover_letter/outreach` (`RELOCATION_ASK_RULE`).
+- **`core/agency.py` (09.11, потолок для роли внутри агентства)** — ЧИСТЫЙ: `agency_verdict(text, domain='', company='')` →
+  `AGENCY` / `AGENCY_CLIENT` / `AGENCY_UNKNOWN`. Порядок: (1) маркер найма ЗА клиента в тексте или `company` («наш клиент»/
+  «нашего заказчика» — только ед. ч., «ищем … для клиента», our client — не clients/client base, on behalf of) → CLIENT;
+  (2) САМОпредставление работодателя в тексте (`_SELF`/`_SELF_START`: «мы — (до 2 определений) кадровое агентство», «Кадровое
+  агентство X ищет/в поиске», «рекрутер в кадровое агентство» (вин. п.), «в нашем кадровом агентстве», «IT SCOUT — кадровое
+  агентство» (префикс = имя из слов с заглавной), we are a(n) … recruitment agency / executive search firm / RPO provider,
+  join our recruitment agency) или агентский маркер в HH-поле `domain` (кадровое/рекрутинговое/HR-агентство, staffing
+  agency/company, RPO, аутстафф; голые executive search/хедхантинг в domain — НЕ достаточно) → AGENCY; (3) маркер в `company` +
+  рекрутинговый `domain` → AGENCY; иначе UNKNOWN. Между (1) и (2) — предохранитель: явный in-house маркер в тексте (in-house,
+  internal recruiter/team, «внутренний рекрутер», «в штат компании») → UNKNOWN; EN-агентство с хвостом partners/client/vendor —
+  не самоописание (класс B: без потолка). Требования («опыт работы в кадровом агентстве»,
+  experience in a recruitment agency), отрицания («мы не кадровое агентство»), чужие агентства (недвижимости/маркетинговое) —
+  НЕ агентство (тесты). Всё по границе слова (класс A). `apply_agency_cap(scores, verdict, caps)` — новый dict, `min(score,
+  cap)` только при AGENCY и int-cap, «; потолок N: роль внутри кадрового агентства» в reason + `raw_score` в срезанной записи;
+  `AGENCY_BADGE` = «🏢 Агентство». Порядок (решение юзера): ПОТОЛОК → потом штраф релокации (92 → 75 → 60). Автопилот — без
+  отдельного гейта (75 ≥ 70). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles` / `apply_from_tg`,
+  `part_tg_outreach.tg_deferred_card`, `smoke.check_pipeline`.
 - **`core/vacancy_grade.py` (09.11)** — ЧИСТЫЙ: `GRADE_LEAD`/`GRADE_IC`, `grade_source(title, text)` (title, иначе первые 3 непустые
   строки; `None`-безопасно), `vacancy_grade(source)` — lead, если есть маркер по границе слова (lead/team lead/head/director/chief/vp/
   chro/hrd, руководитель/директор/начальник/тимлид/лид — только словоформы существительного); иначе IC. Решения юзера 09.11: без явного

@@ -6,6 +6,8 @@
 
 name: "Виктор Сафонов"
 headline: "Recruitment Lead / Executive Search — 6 лет, C-level и hard-to-fill в финтехе, крипте, HFT"
+# Потолок мэтча для работы в кадровом агентстве
+agency_cap: 75
 summary: >-
   Recruitment Lead с 6-летним опытом. Специализация — C-level и редкие вакансии
   в финтехе, крипте, HFT и высоконагруженных продуктах. Выстроил и возглавил

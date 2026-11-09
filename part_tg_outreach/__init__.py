@@ -11,6 +11,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
+from core.agency import AGENCY, AGENCY_BADGE, agency_verdict
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
@@ -95,6 +96,8 @@ def tg_deferred_card(row, candidate_location: str = ""):
         parts.append(f'🎯 Мэтч: {score}%')
     if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location) == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
+    if agency_verdict(row['text'] if 'text' in keys and row['text'] else '') == AGENCY:
+        parts.append(AGENCY_BADGE)
     text_index = len(parts) + int('source_channel' in keys and bool(row['source_channel']))
     for key in ('source_channel', 'apply_url'):
         if key in keys and row[key]:

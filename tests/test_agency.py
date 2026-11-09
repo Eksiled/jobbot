@@ -1,0 +1,353 @@
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import yaml
+
+import part_tg_monitor as monitor
+from core.agency import (
+    AGENCY,
+    AGENCY_BADGE,
+    AGENCY_CLIENT,
+    AGENCY_UNKNOWN,
+    agency_verdict,
+    apply_agency_cap,
+)
+from core.config import GeneralCfg, Profile
+from core.db import DB
+from core.relocation import RELOC_ABROAD, apply_relocation_penalty
+from core.scoring import best_key_from_scores
+from part_hh import runner
+from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
+from part_tg_monitor.smoke import FIXTURES, check_pipeline
+from part_tg_outreach import tg_deferred_card
+
+POST = 'Кадровое агентство match ищет Senior-рекрутера для закрытия IT-вакансий клиентов (PM, Lead, Head, C-level)'
+
+
+@pytest.mark.parametrize('text', [
+    'Мы — кадровое агентство', 'мы рекрутинговое агентство', POST,
+    'рекрутер в кадровое агентство', 'в наше кадровое агентство', 'в нашем кадровом агентстве',
+    'нашего кадрового агентства', 'наше HR-агентство', 'мы — executive search компания',
+    'мы — RPO-провайдер', 'RPO-компания ищет', 'аутстафф-компания ищет',
+    'we are a recruitment agency', 'we are an executive search firm',
+    "we're a staffing company", 'join our recruitment agency', 'our recruitment agency',
+    'recruiting agency is hiring', 'staffing firm is looking', 'executive search firm seeks',
+    'Мы — кадровое агентство. наши клиенты — IT-компании',
+    'IT SCOUT — кадровое агентство. Ищем рекрутера',
+    'Компания IT SCOUT — кадровое агентство полного цикла',
+    '«Хантер» — рекрутинговое агентство', 'Our executive search firm is hiring',
+    'Кадровое агентство IT SCOUT в поиске рекрутера',
+    'We are an RPO provider', 'we are an RPO company',
+    'Мы — международное кадровое агентство', 'мы — небольшое HR-агентство',
+    'We are an international recruitment agency', 'we are a boutique executive search firm',
+    'Our recruitment agency is hiring',
+    'Мы — кадровое агентство. Задачи: готовить shortlist для клиента',
+    'Мы — кадровое агентство, закрываем вакансии для наших клиентов',
+])
+def test_self_identification(text):
+    assert agency_verdict(text) == AGENCY
+
+
+@pytest.mark.parametrize('text', [
+    'Our recruitment agency partners help us fill vacancies. We are hiring an in-house recruiter.',
+    'Do not join our recruitment agency partners; this is an in-house recruiter role.',
+    'An external recruitment agency is hiring for us. This HR manager will join our internal team.',
+    'Мы — кадровое агентство. Ищем in-house рекрутера в штат компании',
+    'We are a recruitment agency client looking for an internal HR manager.',
+    'We are a recruitment agency client looking for an HR manager.',
+])
+def test_in_house_and_agency_client_are_unknown(text):
+    assert agency_verdict(text, 'recruitment agency' if 'in-house' in text else '') == AGENCY_UNKNOWN
+
+
+@pytest.mark.parametrize('marker', [
+    'in-house', 'inhouse', 'инхаус', 'ин-хаус', 'internal recruiter', 'internal team',
+    'internal hr', 'internal talent', 'internal role', 'internal position', 'our internal team',
+    'внутренний рекрутер', 'внутреннего рекрутёра', 'внутренняя команда', 'внутренний hr',
+    'внутреннего подбора', 'в штат компании', 'в штат продукта',
+])
+def test_in_house_markers_override_agency(marker):
+    assert agency_verdict(f'We are a recruitment agency. {marker}') == AGENCY_UNKNOWN
+
+
+@pytest.mark.parametrize('suffix', ['partner', 'partners', 'client', 'clients', 'vendor', 'vendors', 'services'])
+def test_english_agency_noun_modifiers_are_not_self_identification(suffix):
+    assert agency_verdict(f'We are a recruitment agency {suffix} looking for an HR manager.') == AGENCY_UNKNOWN
+
+
+def test_in_house_boundaries_and_client_priority():
+    assert agency_verdict('We are a recruitment agency. in-housekeeper') == AGENCY
+    assert agency_verdict('Our client needs an in-house recruiter', 'recruitment agency') == AGENCY_CLIENT
+    assert agency_verdict(POST) == AGENCY
+    assert agency_verdict(POST, 'IT-рекрутмент, executive search (кадровое агентство)') == AGENCY
+    assert agency_verdict(FIXTURES[-1].text) == AGENCY
+
+
+@pytest.mark.parametrize('text', [
+    'опыт работы в кадровом агентстве — плюс', 'experience in a recruitment agency is a plus',
+    'опыт executive search', 'experience with RPO vendors', 'работали с кадровыми агентствами',
+    'superpower agencyx', 'shortlist для клиента',
+    'Требования: опыт работы рекрутером в кадровом агентстве от 2 лет',
+    'рекрутер в кадровом агентстве', 'работа с кадровым агентством',
+    'Experience working with our recruitment agency is required',
+    'Experience working through our recruitment agency is required',
+    'Мы не кадровое агентство, а продуктовая финтех-компания. Ищем рекрутера',
+    'Мы — не кадровое агентство', 'Мы — ни кадровое агентство',
+    'We are not a recruitment agency', "We're not a recruitment agency",
+    'We are a not recruitment agency', 'We are a no recruitment agency',
+    'Опыт работы в HR — кадровое агентство или in-house',
+    'Предыдущее место — кадровое агентство, плюс',
+    'В нашем агентстве недвижимости ищем HR-менеджера',
+    'Join our agency! Digital marketing agency is hiring a recruiter',
+    'Our agency is hiring a recruiter', 'Join our staffing team',
+])
+def test_ambiguous_text_is_not_agency(text):
+    assert agency_verdict(text) == AGENCY_UNKNOWN
+
+
+@pytest.mark.parametrize('text', [
+    'Наш клиент — финтех-компания, ищем рекрутера в штат',
+    'Our client, a crypto exchange, is looking for a Talent Acquisition Lead',
+    'Мы — кадровое агентство, ищем для нашего клиента',
+    'нашего клиента', 'нашему клиенту', 'нашим клиентом', 'нашем клиенте',
+    'наш заказчик', 'нашего заказчика', 'в компанию клиента', 'в команду нашего клиента',
+    'компания-клиент', 'on behalf of the client', 'for a client',
+    'Мы — кадровое агентство. Ищем рекрутера для клиента',
+    'We are a recruitment agency hiring for the client',
+])
+def test_client_priority(text):
+    assert agency_verdict(text, 'executive search', 'кадровое агентство') == AGENCY_CLIENT
+
+
+@pytest.mark.parametrize('suffix', [
+    'base', 'list', 'portfolio', 'roster', 'network', 'pool', 'companies', 'side', '-facing',
+])
+def test_client_modifier_is_not_client_verdict(suffix):
+    separator = '' if suffix.startswith('-') else ' '
+    assert agency_verdict(f'We are a recruitment agency. Our client{separator}{suffix} includes fintech') == AGENCY
+
+
+@pytest.mark.parametrize('verb', ['ищем', 'ищет', 'подбираем', 'нанимаем', 'в поиске'])
+def test_russian_client_hiring_phrases(verb):
+    assert agency_verdict(f'Мы — кадровое агентство. {verb} специалиста для заказчика') == AGENCY_CLIENT
+
+
+@pytest.mark.parametrize('verb', ['hiring', 'looking', 'recruiting', 'seeking'])
+def test_english_client_hiring_phrases(verb):
+    assert agency_verdict(f'We are a recruitment agency {verb} for the client') == AGENCY_CLIENT
+    assert agency_verdict(f'We are a recruitment agency {verb} for the clients') == AGENCY
+
+
+def test_client_hiring_is_confined_to_one_sentence_and_distance():
+    assert agency_verdict('Мы — кадровое агентство. Ищем рекрутера. Для клиента') == AGENCY
+    assert agency_verdict('Мы — кадровое агентство. Ищем ' + 'x' * 61 + ' для клиента') == AGENCY
+
+
+def test_fields_and_real_case():
+    domain = 'IT-рекрутмент, executive search (кадровое агентство)'
+    company = 'Кадровое агентство match'
+    assert agency_verdict(POST, domain, company) == AGENCY
+    assert agency_verdict('', 'финтех', company) == AGENCY_UNKNOWN
+    assert agency_verdict('', '', company) == AGENCY_UNKNOWN
+    assert agency_verdict('', 'IT-рекрутмент', company) == AGENCY
+    for domain in ('fintech, executive search', 'хедхантинг', 'staffing'):
+        assert agency_verdict('', domain) == AGENCY_UNKNOWN
+        assert agency_verdict('', domain, company) == AGENCY
+    for domain in ('КАДРОВОЕ АГЕНТСТВО', 'рекрутинговое агентство', 'HR-агентство',
+                   'агентство по подбору', 'recruitment agency', 'recruiting agency',
+                   'staffing agency', 'staffing company', 'staffing firm', 'RPO',
+                   'аутстаффинг', 'outstaffing', 'аутсорсинг подбора',
+                   'аутсорсинг персонала', 'аутсорсинг рекрутинга'):
+        assert agency_verdict('', domain) == AGENCY
+    scores = {key: {'score': score, 'reason': 'match'} for key, score in
+              [('senior_ta', 92), ('lead', 88), ('pm_hrtech', 55)]}
+    capped = apply_agency_cap(scores, AGENCY, dict.fromkeys(scores, 75))
+    assert [entry['score'] for entry in capped.values()] == [75, 75, 55]
+    assert capped['senior_ta']['raw_score'] == 92 and capped['lead']['raw_score'] == 88
+    assert 'потолок 75' in capped['senior_ta']['reason']
+    assert 'потолок 75' in capped['lead']['reason']
+    assert capped['pm_hrtech']['reason'] == 'match' and scores['senior_ta']['score'] == 92
+    result = apply_relocation_penalty(capped, {'senior_ta': RELOC_ABROAD}, 15)
+    assert result['senior_ta']['score'] == 60
+    assert 'потолок 75' in result['senior_ta']['reason'] and 'штраф −15' in result['senior_ta']['reason']
+
+
+def test_cap_edges():
+    scores = {'none': {'score': 90}, 'bool': {'score': 90}, 'equal': {'score': 75},
+              'text': {'score': '90'}, 'invalid': None}
+    caps = {'none': None, 'bool': True, 'equal': 75, 'text': 75, 'invalid': 75}
+    assert apply_agency_cap(scores, AGENCY, caps) == scores
+    assert apply_agency_cap({'x': {'score': 90}}, AGENCY_CLIENT, {'x': 75})['x']['score'] == 90
+    assert apply_agency_cap({'x': {'score': 90, 'raw_score': 95}}, AGENCY, {'x': 75})['x']['raw_score'] == 95
+
+
+def test_best_key_breaks_capped_ties_with_integer_raw_score():
+    scores = {'low': {'score': 75, 'raw_score': 80}, 'high': {'score': 75, 'raw_score': 95}}
+    assert best_key_from_scores(json.loads(json.dumps(scores))) == 'high'
+    assert best_key_from_scores({'first': {'score': 75}, 'second': {'score': 75, 'raw_score': True}}) == 'first'
+    assert best_key_from_scores({'first': {'score': 75}, 'second': {'score': 75, 'raw_score': '95'}}) == 'first'
+    assert best_key_from_scores({'first': {'score': 76}, 'second': {'score': 75, 'raw_score': 95}}) == 'first'
+
+
+def test_analysis_conflict_and_capped_tie():
+    profiles = {'low': Profile(agency_cap=75), 'high': Profile(agency_cap=75)}
+    analyses = [{'score': 80, 'reason': 'low', 'domain': 'IT-рекрутмент (кадровое агентство)'},
+                {'score': 95, 'reason': 'high', 'company': 'наш клиент — финтех'}]
+    ctx = NS(app=NS(profiles=profiles, cfg=NS(general=GeneralCfg())),
+             textgen=NS(analyze_vacancy=Mock(side_effect=analyses)))
+    result, info = asyncio.run(_analyze_profiles(ctx, 'Recruiter'))
+    assert result.best_score == 95 and not info['agency_flag']
+    ctx.textgen.analyze_vacancy.side_effect = [dict(score=80, reason='low'), dict(score=95, reason='high')]
+    result, info = asyncio.run(_analyze_profiles(ctx, POST))
+    assert result.best_key == 'high' and result.best_score == 75 and info['raw_score'] == 95
+    assert best_key_from_scores(json.loads(json.dumps(result.scores))) == 'high'
+
+
+@pytest.mark.parametrize('value', ['75', 150, -1, True])
+def test_invalid_profile_cap(value):
+    assert Profile(agency_cap=value).agency_cap is None
+
+
+def test_profile_caps():
+    assert Profile(agency_cap=75).agency_cap == 75
+    assert Profile().agency_cap is None
+    root = Path(__file__).resolve().parents[1] / 'config'
+    for name in ('profile.yaml', 'profile.senior_ta.yaml', 'profile.pm_hrtech.yaml', 'profile.project.yaml'):
+        assert Profile.model_validate(yaml.safe_load((root / name).read_text(encoding='utf-8'))).agency_cap == 75
+
+
+def test_hh_analysis_and_cards():
+    profile = Profile(location='Ереван', agency_cap=75)
+    ctx = NS(app=NS(profiles={'one': profile}, cfg=NS(general=GeneralCfg())),
+             textgen=NS(analyze_vacancy=lambda text, profile: {'score': 92, 'reason': 'ok', 'domain': 'executive search'}))
+    text = POST + '. Кипр, работа в офисе'
+    scores, info = asyncio.run(_analyze_profiles(ctx, text))
+    assert scores.best_score == 60 and info['raw_score'] == 92 and info['agency_flag']
+    assert AGENCY_BADGE in _format_card({'title': 'Recruiter', 'company': 'X', 'url': 'url'}, info)
+    assert AGENCY_BADGE in _deferred_card({'title': 'X', 'recommendation_data': json.dumps(info)})
+    assert AGENCY_BADGE in tg_deferred_card({'id': 1, 'text': text}, 'Ереван')
+    scores, info = asyncio.run(_analyze_profiles(ctx, 'Наш клиент — финтех, удалённо'))
+    assert scores.best_score == 92 and not info['agency_flag']
+
+
+@pytest.mark.parametrize(('text', 'expected', 'badge'), [(POST, 75, True),
+    ('Наш клиент — финтех, удалённо', 92, False)])
+def test_monitor_caps_after_raw_gate(tmp_path, monkeypatch, text, expected, badge):
+    db = DB(tmp_path / 'agency.sqlite')
+    profile = Profile(agency_cap=75)
+    sent = AsyncMock()
+    ctx = NS(db=db, log=Mock(), notifier=NS(send=sent), textgen=NS(match_score=Mock(return_value=(92, 'ok'))),
+             app=NS(profile=profile, profiles={'default': profile}, cfg=NS(
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90))))
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+        row = db.get_tg_vacancy(vac_id)
+        assert row['status'] == 'digested' and row['match_score'] == expected
+        assert json.loads(row['match_scores'])['default']['score'] == expected
+        assert (AGENCY_BADGE in sent.await_args.args[0]) is badge
+    finally:
+        db.close()
+
+
+def test_monitor_capped_tie_persists_best_profile(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'tie.sqlite')
+    low, high = Profile(agency_cap=75), Profile(agency_cap=75)
+    ctx = NS(db=db, log=Mock(), notifier=NS(send=AsyncMock()),
+             textgen=NS(match_score=Mock(side_effect=[(80, 'low'), (95, 'high')])),
+             app=NS(profile=low, profiles={'low': low, 'high': high}, cfg=NS(
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90))))
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, POST, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=POST, apply_text=POST, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+        row = db.get_tg_vacancy(vac_id)
+        assert row['status'] == 'digested' and row['match_reason'].startswith('high')
+        assert best_key_from_scores(json.loads(row['match_scores'])) == 'high'
+    finally:
+        db.close()
+
+
+def test_apply_from_tg_scoring_failure_shows_text_agency(tmp_path, monkeypatch):
+    from core.config import Config
+
+    db = DB(tmp_path / 'failure.sqlite')
+    db.get_tg_vacancy = Mock(return_value={'text': 'Telegram post'})
+    nf = NS(send=AsyncMock())
+    ctx = NS(db=db, notifier=nf, log=logging.getLogger('test'), app=NS(cfg=Config()),
+             textgen=object(), hh_stop_requested=False, run_id='run')
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, 'paused', lambda ctx: False)
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value=POST))
+    monkeypatch.setattr(runner.parser, 'read_vacancy_header', AsyncMock(return_value=('Title', 'Company')))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=RuntimeError('unavailable')))
+    monkeypatch.setattr(runner, '_link_check', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, 'run_apply_dialog', AsyncMock(return_value=NS(action='handled')))
+    try:
+        asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
+        card = next(call.args[0] for call in nf.send.await_args_list if call.args[0].startswith('🟦 Title'))
+        assert AGENCY_BADGE in card
+        assert db.hh_get('42')['recommendation_data'] is None
+    finally:
+        db.close()
+
+
+def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch):
+    from core.config import Config, ResumeBinding
+
+    db = DB(tmp_path / 'gate.sqlite')
+    cfg = Config()
+    cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=90),
+                   ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=90)]
+    profiles = {'low': Profile(agency_cap=75), 'high': Profile(agency_cap=75)}
+    vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[vacancy]))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value=POST))
+    monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, '_send_screen_results', AsyncMock(return_value=0))
+    ctx = NS(db=db, log=logging.getLogger('test'), app=NS(cfg=cfg, profiles=profiles),
+             textgen=NS(analyze_vacancy=Mock(side_effect=[{'score': 80, 'reason': 'low'},
+                                                           {'score': 95, 'reason': 'high'}])),
+             notifier=NS(send=AsyncMock()), run_id='run', hh_running=False,
+             hh_deferred_active=False, hh_stop_requested=False)
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        row = db.hh_get('1')
+        assert row['status'] == 'matched'
+        assert json.loads(row['recommendation_data'])['raw_score'] == 95
+        assert best_key_from_scores(json.loads(row['match_scores'])) == 'high'
+    finally:
+        db.close()
+
+
+def test_agency_smoke_checks():
+    fixture = next(f for f in FIXTURES if f.key == 'agency')
+    assert agency_verdict(fixture.text) == AGENCY
+    row = dict(id=1, relevance='relevant', status='digested', match_score=75, apply_method='telegram')
+    info = dict(agency=True, agency_cap=75, buttons=['tgout:1'])
+    assert all(check.passed for check in check_pipeline(fixture, row, info=info))
+    assert not check_pipeline(fixture, row, info=dict(info, agency_cap=None))[-1].passed

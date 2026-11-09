@@ -15,6 +15,14 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from core import catalogs
+from core.agency import (
+    AGENCY,
+    AGENCY_BADGE,
+    AGENCY_CLIENT,
+    AGENCY_UNKNOWN,
+    agency_verdict,
+    apply_agency_cap,
+)
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import PROJECT_ROOT, LettersCfg
 from core.context import AppContext
@@ -69,7 +77,10 @@ async def _analyze_profiles(ctx, text):
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
     verdicts = {key: relocation_verdict(text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
-    scores = apply_relocation_penalty(result.scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+    agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
+    agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
+    caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
+    scores = apply_relocation_penalty(apply_agency_cap(result.scores, agency, caps), verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
     best_key = best_key_from_scores(scores)
     raw_score = result.scores[best_key]['score']
     for key, analysis in zip(profiles, analyses, strict=False):
@@ -77,6 +88,7 @@ async def _analyze_profiles(ctx, text):
     info = dict(zip(profiles, analyses, strict=False))[best_key]
     info['raw_score'] = raw_score
     info['relocation_flag'] = verdicts[best_key] == RELOC_ABROAD
+    info['agency_flag'] = agency == AGENCY
     return ProfileScores(scores, best_key, scores[best_key]['score'], scores[best_key]['reason']), info
 
 
@@ -267,6 +279,8 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
              f"🏢 {v['company']}"]
     if info.get('relocation_flag'):
         lines.insert(1, RELOCATION_BADGE)
+    if info.get('agency_flag'):
+        lines.insert(2 if info.get('relocation_flag') else 1, AGENCY_BADGE)
     if info.get("summary"):
         lines.append(f"📝 {info['summary']}")
     meta = []
@@ -299,6 +313,8 @@ def _deferred_card(row) -> str:
         recommendation = json.loads((row['recommendation_data'] if 'recommendation_data' in keys else None) or '{}')
         if isinstance(recommendation, dict) and recommendation.get('relocation_flag'):
             lines.append(RELOCATION_BADGE)
+        if isinstance(recommendation, dict) and recommendation.get('agency_flag'):
+            lines.append(AGENCY_BADGE)
     except (ValueError, TypeError):
         pass
     if 'company' in keys and row['company']:
@@ -1090,7 +1106,7 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                     return
             except Exception as exc:
                 ctx.log.warning('[part_hh] scoring failed: %s', type(exc).__name__)
-                info, score = {}, None
+                info, score = {'agency_flag': agency_verdict(text) == AGENCY}, None
                 if not ctx.db.hh_update_pre_send(
                     hh_id, match_scores=None, match_score=None, match_reason=None,
                     recommendation_data=None,
@@ -1103,6 +1119,8 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 card += f'\n🎯 Мэтч с CV: {score}%'
             if info.get('relocation_flag'):
                 card += f'\n{RELOCATION_BADGE}'
+            if info.get('agency_flag'):
+                card += f'\n{AGENCY_BADGE}'
             if warning:
                 card += f'\n{warning}'
             await nf.send(card)

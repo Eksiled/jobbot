@@ -402,6 +402,15 @@ class Profile(BaseModel):
     name: str = ""
     headline: str = ""
     direction: str = ""
+    agency_cap: int | None = None
+
+    @field_validator('agency_cap', mode='before')
+    @classmethod
+    def validate_agency_cap(cls, value):
+        if value is None or (type(value) is int and 0 <= value <= 100):
+            return value
+        logging.getLogger(__name__).warning('Invalid profile agency_cap %r; cap disabled', value)
+        return None
 
     @field_validator('direction', mode='before')
     @classmethod

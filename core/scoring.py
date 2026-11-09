@@ -61,10 +61,14 @@ def best_key_from_scores(scores: dict | None) -> str | None:
         return None
     best_key = None
     best_score = None
+    best_raw = None
     for key, entry in scores.items():
         score = entry.get("score") if isinstance(entry, dict) else None
-        if type(score) is int and (best_score is None or score > best_score):
-            best_key, best_score = key, score
+        if type(score) is int:
+            raw = entry.get('raw_score')
+            raw = raw if type(raw) is int else score
+            if best_score is None or score > best_score or (score == best_score and raw > best_raw):
+                best_key, best_score, best_raw = key, score, raw
     return best_key
 
 

@@ -77,6 +77,10 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `RELOC_ABROAD` (по тексту описания; локацию со страницы HH не читаем) и кладёт в `info` `raw_score` (сырой скор победителя) +
   `relocation_flag`; порог `threshold_for_key` и skip_reason — по `raw_score`; плашка `RELOCATION_BADGE` в `_format_card`,
   `_deferred_card` (из `recommendation_data`) и карточке `apply_single`.
+  **Потолок агентства (09.11):** `_analyze_profiles` — `agency_verdict(text, analysis.domain, analysis.company)` по каждому
+  анализу; AGENCY только если хоть один AGENCY и ни одного CLIENT (противоречие → без потолка); `apply_agency_cap` ДО штрафа
+  релокации; `info['agency_flag']` → `recommendation_data`; плашка `AGENCY_BADGE` в `_format_card`, `_deferred_card`, карточке
+  `apply_from_tg` (при сбое скоринга — по тексту, без записи в БД). Кейс #7470 (IT SCOUT, domain «…(кадровое агентство)»).
 - **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по
   `scoring.build_hh_search(cfg, resumes, profiles, resolve_hh_area)` — роли из всех биндингов,
   `area`/`schedule` производны от формата (remote→все страны). Порог — `scoring.threshold_for_key`

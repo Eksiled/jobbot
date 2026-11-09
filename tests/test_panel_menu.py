@@ -13,12 +13,12 @@ def context():
                    daily_limit=5, screen_enabled=True, nanny_enabled=True),
              tg_monitor=NS(channels=[], min_match_score=40, filter=NS(require_remote=True)),
              tg_outreach=NS(autopilot_min_match=70),
-             general=NS(autopilot=NS(hh=False, tg_outreach=False)),
+             general=NS(autopilot=NS(hh=False, tg_outreach=False, tg_outreach_mode='off')),
              discovery=NS(auto_enabled=False), models=NS(provider='deepseek'), resumes=[],
              onboard=NS(spam_cutoff=0.5, daily_cap=30))
     dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))
     db = NS(count_candidates=Mock(return_value=0), count_candidates_by_tier=Mock(return_value=0),
-            onboard_enqueue=Mock())
+            onboard_enqueue=Mock(), get_meta=Mock(return_value=None))
     return NS(app=NS(cfg=cfg), notifier=NS(dp=dp, owner_id=123), db=db, log=Mock())
 
 
@@ -159,6 +159,30 @@ def test_hh_autopilot_is_disabled(monkeypatch):
     assert ctx.app.cfg.general.autopilot.hh is False
     override.assert_not_called()
     assert cb.answer.await_args.kwargs['show_alert']
+
+
+def test_tg_autopilot_menu_cycle_and_legacy(monkeypatch):
+    ctx = context()
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    handler = router(ctx)
+    for mode, label, toast in [('shadow', '👻 тень', 'тень'), ('on', 'вкл ✅', 'вкл'),
+                               ('off', 'выкл', 'выкл')]:
+        cb = callback('auto_tgout')
+        asyncio.run(handler(cb))
+        assert ctx.app.cfg.general.autopilot.tg_outreach_mode == mode
+        assert ctx.app.cfg.general.autopilot.tg_outreach is False
+        assert menu._tg_set_kb(ctx).inline_keyboard[1][0].text == f'🤖 Автопилот TG: {label}'
+        cb.answer.assert_awaited_once_with(f'Автопилот TG: {toast}')
+        assert override.call_args_list[-2:] == [call(['general', 'autopilot', 'tg_outreach_mode'], mode),
+                                               call(['general', 'autopilot', 'tg_outreach'], False)]
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.get_meta.return_value = 'stopped'
+    assert menu._tg_set_kb(ctx).inline_keyboard[1][0].text == (
+        '🤖 Автопилот TG: вкл ✅ (стоп-кран /autopilot_off)')
+    asyncio.run(handler(callback('auto_tgout')))
+    assert ctx.app.cfg.general.autopilot.tg_outreach_mode == 'off'
+    assert ctx.app.cfg.general.autopilot.tg_outreach is False
 
 
 def test_keyboard_callbacks_have_router_branches():

@@ -1,4 +1,4 @@
-﻿"""Manual, owner-confirmed Telegram outreach."""
+"""Manual, owner-confirmed Telegram outreach."""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +12,14 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
 from core.agency import AGENCY, AGENCY_BADGE, agency_verdict
+from core.autopilot import (
+    effective_mode,
+    in_quiet_hours,
+    owner_decision,
+    pre_score_block,
+    shadow_ready,
+    shadow_stats,
+)
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
@@ -23,7 +31,6 @@ from core.notify import CHOOSE_CANCEL
 from core.relocation import (
     RELOC_ABROAD,
     RELOCATION_BADGE,
-    autopilot_relocation_block,
     relocation_verdict,
 )
 from core.scoring import (
@@ -34,7 +41,7 @@ from core.scoring import (
     profile_for_vacancy,
 )
 from core.text_gen import LETTER_VARIANT, cover_gap_warning, pick_variant, render_profile
-from core.timeutils import local_day_bounds_utc
+from core.timeutils import local_day_bounds_utc, tz_of
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
@@ -308,6 +315,14 @@ def _tg_len(s: str) -> int:
     return len(s.encode('utf-16-le')) // 2
 
 
+def _autopilot_mode(ctx):
+    return effective_mode(ctx.app.cfg.general.autopilot, bool(ctx.db.get_meta('tg_autopilot_stopped')))
+
+
+def _auto_day_key(ctx):
+    return 'tg_outreach_auto_sent:' + local_day_bounds_utc(ctx.app.cfg)[2]
+
+
 async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None, letter_variant=LETTER_VARIANT):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
@@ -317,7 +332,11 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
             ctx.log.error('[tg_outreach] refused unsafe test vacancy target')
             await ctx.notifier.send('🧪 Отправка тестовой вакансии остановлена: неверный адресат.')
             return
-        if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
+        if auto and (_autopilot_mode(ctx) != 'on' or
+                     in_quiet_hours(datetime.now(tz_of(ctx.app.cfg)).hour,
+                                    ctx.app.cfg.tg_outreach.autopilot_quiet_start,
+                                    ctx.app.cfg.tg_outreach.autopilot_quiet_end) or
+                     _count(ctx, _auto_day_key(ctx)) >= ctx.app.cfg.tg_outreach.autopilot_daily_limit):
             return
         if auto:
             available = _can_send(ctx)
@@ -384,6 +403,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 ctx.db.update_tg_vacancy(vac_id, outreach_status="needs_manual")
                 await ctx.notifier.send("Отправка не удалась, проверьте вручную.")
             return
+        if auto:
+            ctx.db.set_meta(_auto_day_key(ctx), str(_count(ctx, _auto_day_key(ctx)) + 1))
         # Record the sent status before notifying: notification failure must not cause a resend.
         pair = {"bot_draft": bot_draft, "letter_variant": letter_variant} if bot_draft is not None else {}
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
@@ -402,9 +423,96 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
     await ctx.notifier.send(f"Отправлено {username}.")
 
 
+_shadow_attempts = {}
+
+
+def _autopilot_draft_block(ctx, profile, draft, vacancy_text, username=None):
+    flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text), profile_text=render_profile(profile))
+    if username is not None:
+        ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username, flags)
+    leak = next((flag for flag in flags if flag.code == 'sample_leak'), None)
+    violations = _guard_draft(ctx, profile, draft)
+    numbers = [v for v in violations if v.startswith('число вне профиля:')]
+    if numbers and username is not None:
+        ctx.log.warning("[tg_outreach] числа вне профиля %s: %s", username, numbers)
+    blocking = _blocking_violations(violations)
+    _, phrase_warns = confirm_lines(draft, vacancy_text)
+    if leak:
+        return 'leak', leak.snippet
+    if phrase_warns:
+        return 'phrase', phrase_warns
+    if blocking:
+        return 'blocking', blocking
+    return None
+
+
+async def _shadow_tick(ctx):
+    cfg = ctx.app.cfg.tg_outreach
+    since = (datetime.now(UTC) - timedelta(days=cfg.shadow_silence_days)).isoformat()
+    rows = ctx.db.tg_autopilot_shadow_candidates(cfg.autopilot_min_match, since, limit=1)
+    if not rows:
+        return
+    vacancy = rows[0]
+    scores = _scores_of(ctx, vacancy, "[tg_outreach]")
+    best_key = best_key_from_scores(scores)
+    profile = ctx.app.profile_for(best_key)
+    score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
+    text = vacancy['text'] or ''
+    reason = pre_score_block(text, getattr(profile, 'location', ''))
+    verdict, draft = 'block', None
+    username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+    if not reason and not username:
+        reason = 'нет юзернейма рекрутёра'
+    if not reason:
+        contacted = ctx.db.get_meta('tg_outreach_contacted:' + contact_key(username))
+        if contacted is not None and contacted != str(vacancy['id']):
+            reason = 'рекрутёру уже писали'
+    if not reason:
+        start, end, _ = local_day_bounds_utc(ctx.app.cfg)
+        if ctx.db.tg_autopilot_shadow_send_count(start, end) >= cfg.autopilot_daily_limit:
+            ctx.log.info('[tg_outreach] shadow daily cap reached; candidate deferred')
+            return
+    if not reason:
+        letters = getattr(ctx.app.cfg, 'letters', None) or LettersCfg()
+        variant = pick_variant(letters.variant_mode, letters.voice_share)
+        try:
+            draft = await asyncio.to_thread(ctx.textgen.outreach, text, profile,
+                                            with_signature=False, variant=variant)
+        except RuntimeError:
+            ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
+            draft = None
+        if not draft or not draft.strip():
+            attempts = _shadow_attempts.get(vacancy['id'], 0) + 1
+            _shadow_attempts[vacancy['id']] = attempts
+            if attempts < 3:
+                return
+            reason = 'черновик не сгенерировался'
+        else:
+            block = _autopilot_draft_block(ctx, profile, draft, text)
+            if block and block[0] == 'leak':
+                reason = 'деталь из образца голоса'
+            elif block and block[0] == 'phrase':
+                reason = 'кодовая фраза требует проверки'
+            elif block:
+                reason = 'подозрительное содержимое: ' + '; '.join(block[1][:3])
+            else:
+                verdict = 'send'
+    ctx.db.add_tg_autopilot_shadow(vacancy['id'], verdict, reason, score, best_key, draft)
+    _shadow_attempts.pop(vacancy['id'], None)
+    ctx.log.info('[tg_outreach] shadow %s: %s', vacancy['id'], verdict)
+
 async def autopilot_tick(ctx):
     try:
-        if not ctx.app.cfg.general.autopilot.tg_outreach or not _can_send(ctx):
+        mode = _autopilot_mode(ctx)
+        cfg = ctx.app.cfg.tg_outreach
+        if mode == 'off' or in_quiet_hours(datetime.now(tz_of(ctx.app.cfg)).hour, cfg.autopilot_quiet_start, cfg.autopilot_quiet_end):
+            return
+        if mode == 'shadow':
+            if not _can_send(ctx):
+                return
+            await _shadow_tick(ctx)
+            return
+        if not _can_send(ctx) or _count(ctx, _auto_day_key(ctx)) >= cfg.autopilot_daily_limit:
             return
         rows = ctx.db.tg_outreach_autopilot_candidates(ctx.app.cfg.tg_outreach.autopilot_min_match, limit=1)
         if not rows:
@@ -417,7 +525,7 @@ async def autopilot_tick(ctx):
             return
         best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
         profile = ctx.app.profile_for(best_key)
-        block_reason = autopilot_relocation_block(relocation_verdict(vacancy["text"], getattr(profile, 'location', '')))
+        block_reason = pre_score_block(vacancy["text"] or '', getattr(profile, 'location', ''))
         if block_reason:
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])
@@ -456,28 +564,22 @@ async def autopilot_tick(ctx):
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
             return
-        flags = detect_flags(draft, vacancy["text"], safe_phrases(vacancy["text"]),
-                             profile_text=render_profile(profile))
-        ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username, flags)
-        leak = next((flag for flag in flags if flag.code == "sample_leak"), None)
-        violations = _guard_draft(ctx, profile, draft)
-        numbers = [v for v in violations if v.startswith("число вне профиля:")]
-        if numbers:
-            ctx.log.warning("[tg_outreach] числа вне профиля %s: %s", username, numbers)
-        blocking = _blocking_violations(violations)
-        _, phrase_warns = confirm_lines(draft, vacancy["text"])
-        if blocking or phrase_warns or leak:
+        block = _autopilot_draft_block(ctx, profile, draft, vacancy["text"], username)
+        if block:
+            kind, detail = block
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])
                 if current is None or current["outreach_status"] not in (None, "pending"):
                     return
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
-            if leak:
-                await ctx.notifier.send(f"Автопилот не отправил черновик {username}: в письме деталь из образца голоса («{leak.snippet}»). Проверь вручную.")
-            elif phrase_warns:
+            if kind == 'leak':
+                await ctx.notifier.send(f"Автопилот не отправил черновик {username}: в письме деталь из образца голоса («{detail}»). Проверь вручную.")
+            elif kind == 'phrase':
+                phrase_warns = detail
                 ctx.log.warning("[tg_outreach] кодовая фраза требует проверки %s: %s", username, phrase_warns)
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: кодовая фраза работодателя требует ручной проверки ({phrase_warns[0]}). Проверь вручную.")
             else:
+                blocking = detail
                 ctx.log.warning("[tg_outreach] подозрительный черновик %s: %s", username, blocking)
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
@@ -560,6 +662,38 @@ async def setup(ctx):
     ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
                           minutes=ctx.app.cfg.tg_outreach.autopilot_interval_min,
                           id="tg_outreach_autopilot")
+    async def autopilot_off(message):
+        ctx.db.set_meta('tg_autopilot_stopped', utcnow_iso())
+        await message.answer('🛑 Автопилот TG остановлен (режим off). Вернуть: /autopilot_on')
+
+    async def autopilot_on(message):
+        ctx.db.set_meta('tg_autopilot_stopped', '')
+        await message.answer(f'Автопилот TG: режим {_autopilot_mode(ctx)} (из config)')
+
+    async def shadow_report(message):
+        cfg = ctx.app.cfg.tg_outreach
+        now = datetime.now(UTC)
+        since = (now - timedelta(days=cfg.shadow_window_days)).isoformat()
+        rows = ctx.db.tg_autopilot_shadow_rows(since)
+        stats = shadow_stats(rows, now, cfg.shadow_silence_days)
+        percent = '—' if stats['precision'] is None else f"{stats['precision']:.0%}"
+        ready = shadow_ready(stats, cfg.shadow_min_samples, cfg.shadow_target)
+        reasons = ', '.join(f'{reason}: {count}' for reason, count in stats['top_reasons']) or '—'
+        lines = [f'Автопилот TG: режим {_autopilot_mode(ctx)}',
+                 f"Отправил бы: {stats['would_send']} · решено: {stats['decided']} · совпало: {stats['agreed']} ({percent})",
+                 f"Пропущено: {stats['missed']} · заблокировано: {stats['blocked']} ({reasons}) · кап: {stats['capped']}",
+                 '✅ критерий включения выполнен' if ready else
+                 f'⏳ нужно ≥{cfg.shadow_min_samples} решённых и ≥{cfg.shadow_target:.0%}']
+        for row in [row for row in rows if row['verdict'] == 'send'][:10]:
+            decision = owner_decision(row['outreach_status'], row['vacancy_created_at'], now, cfg.shadow_silence_days)
+            label = {'yes': '✅ отправил', 'no': '❌ нет', None: '… ждёт'}[decision]
+            score = f"{row['score']}%" if row['score'] is not None else '—'
+            lines.append(f"#{row['vacancy_id']} · {score} · {label}")
+        await message.answer('\n'.join(lines))
+
+    ctx.notifier.dp.message.register(autopilot_off, Command('autopilot_off'))
+    ctx.notifier.dp.message.register(autopilot_on, Command('autopilot_on'))
+    ctx.notifier.dp.message.register(shadow_report, Command('shadow'))
     async def callback(cb):
         try:
             kind, raw_id = cb.data.split(":", 1)

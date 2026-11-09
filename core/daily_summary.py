@@ -4,8 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime, time, tzinfo
+from datetime import UTC, datetime, time, timedelta, tzinfo
 
+from core.autopilot import effective_mode, shadow_ready, shadow_stats
 from core.scoring import best_key_from_scores
 
 
@@ -59,6 +60,16 @@ def _optional_blocks(data: dict) -> list[str]:
     channels = c.get('new_channels', {})
     if any(channels.values()):
         blocks.append(f"🆕 Новые каналы: discovery {channels.get('discovery', 0)} · хэштеги {channels.get('hashtag', 0)} · подключено {channels.get('onboarded', 0)}")
+    auto = data.get('autopilot')
+    if auto and auto['mode'] == 'on':
+        blocks.append(f"🤖 Автопилот TG: отправил вчера {auto['sent']}")
+    elif auto and auto['mode'] == 'shadow':
+        stats = auto['shadow']
+        percent = '—' if stats['precision'] is None else f"{stats['precision']:.0%}"
+        line = (f"🤖 Тень автопилота ({auto['window']} дн): отправил бы {stats['would_send']}"
+                f" · совпало с тобой {stats['agreed']}/{stats['decided']} ({percent})"
+                f" · ты отправил, а он нет: {stats['missed']} · заблокировал {stats['blocked']}")
+        blocks.append(line + (' · ✅ можно включать' if auto['ready'] else ''))
     return blocks
 
 
@@ -169,7 +180,18 @@ def collect(ctx) -> dict:
         history.append({'funnel': db.funnel(start, until),
                         'applied': sum(day_counts[k] for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email'))})
     now = datetime.now(tz_of(cfg))
-    return {'date': date, 'funnel': db.funnel(s, u), 'counts': counts, 'invites': db.invite_counts(),
+    try:
+        acfg = cfg.tg_outreach
+        mode = effective_mode(cfg.general.autopilot, bool(db.get_meta('tg_autopilot_stopped')))
+        since = (datetime.now(UTC) - timedelta(days=acfg.shadow_window_days)).isoformat()
+        stats = shadow_stats(db.tg_autopilot_shadow_rows(since), datetime.now(UTC), acfg.shadow_silence_days)
+        autopilot = {'mode': mode, 'sent': int(db.get_meta('tg_outreach_auto_sent:' + date) or 0),
+                     'shadow': stats, 'ready': shadow_ready(stats, acfg.shadow_min_samples, acfg.shadow_target),
+                     'window': acfg.shadow_window_days}
+    except Exception:
+        ctx.log.warning('[daily_summary] не удалось собрать данные автопилота', exc_info=True)
+        autopilot = None
+    return {'autopilot': autopilot, 'date': date, 'funnel': db.funnel(s, u), 'counts': counts, 'invites': db.invite_counts(),
             'history': history,
             'profiles': profile_breakdown(counts['profile_scores'], counts['habr_best_keys']),
             'habr_enabled': cfg.habr.enabled,

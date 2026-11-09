@@ -16,6 +16,7 @@ general:
   autopilot:
     hh: false
     tg_outreach: false
+    # tg_outreach_mode: off  # off | shadow | on
     linkedin: false
 
 # Профили резюме и соответствующие названия на HH; первое — профиль по умолчанию.
@@ -276,6 +277,13 @@ tg_outreach:
   delay_seconds: [120, 600] # пауза между сообщениями (2-10 мин, рандом)
   autopilot_min_match: 70   # минимальный мэтч для автоотправки
   autopilot_interval_min: 20 # интервал автопилота в минутах
+  # autopilot_daily_limit: 4 # суточный лимит автопилота
+  # autopilot_quiet_start: 22 # начало тихих часов
+  # autopilot_quiet_end: 9 # конец тихих часов
+  # shadow_silence_days: 3 # срок ожидания решения
+  # shadow_window_days: 7 # окно отчёта
+  # shadow_min_samples: 10 # минимум решений
+  # shadow_target: 0.9 # целевая точность
 
 # ---------------------- ЧАСТЬ 4: LinkedIn (Playwright) --------------------
 linkedin:

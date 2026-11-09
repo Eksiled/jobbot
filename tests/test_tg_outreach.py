@@ -256,8 +256,8 @@ def test_deferred_mail_releases_key_on_failure(monkeypatch):
 class DB:
     def __init__(self):
         self.row = dict(id=1, apply_method='telegram', origin_kind='user', outreach_status=None,
-                        recruiter_contact='@recruiter', sender_username=None, apply_url=None, text='vacancy',
-                        match_scores=None)
+                        recruiter_contact='@recruiter', sender_username=None, apply_url=None, text='vacancy remote',
+                        match_scores=None, match_score=90)
         self.meta = {}
     def get_tg_vacancy(self, _):
         return self.row.copy()
@@ -271,8 +271,10 @@ class DB:
 
 def context():
     db = DB()
-    cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False)),
-                          tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20),
+    cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False, tg_outreach_mode='off')),
+                          tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20,
+                              autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
+                              shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9),
                           resumes=[])
     app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)
@@ -688,7 +690,7 @@ def test_autopilot_unsafe_code_phrase_requires_manual_review(monkeypatch, vacanc
     import part_tg_outreach as outreach
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    ctx.db.row['text'] = vacancy
+    ctx.db.row['text'] = vacancy + ' Удалённо.'
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     deliver = AsyncMock()

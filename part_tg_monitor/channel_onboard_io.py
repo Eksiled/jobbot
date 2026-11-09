@@ -484,7 +484,12 @@ async def prune_silent_pull(ctx, read_ok):
             if key:
                 name = str(key).strip().lstrip('@').lower()
                 relevant[name] = max(relevant.get(name, ''), value or '')
-        rows = silent_pull_rows(ctx.db.onboard_list(status='active', mode='pull'), relevant, cutoff, read_ok)
+        recent = {}
+        for key, posts in ctx.db.tg_recent_texts_by_source(cutoff.isoformat()).items():
+            if key:
+                recent.setdefault(str(key).strip().lstrip('@').lower(), []).extend(posts)
+        rows = silent_pull_rows(ctx.db.onboard_list(status='active', mode='pull'), relevant, cutoff,
+                                read_ok, recent_posts=recent, filter_cfg=ctx.app.cfg.tg_monitor.filter)
         for row in rows:
             add_removed_channel(row['username'])
             ctx.db.onboard_mark(row['username'], status='left', left_at=now.isoformat(),

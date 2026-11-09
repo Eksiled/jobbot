@@ -232,7 +232,7 @@ class DiscoveryCfg(BaseModel):
     # --- Discovery v2: ценность-за-хит + два тира (auto / review / skip) ---
     value_relevant_min: int = 1           # МИНИМУМ HR-постов, чтобы канал вообще имел ценность (нет хитов → нет ценности, домен/размер не спасают)
     value_relevant_full: int = 5          # столько HR-постов в выборке → полный балл релевантности (0..60)
-    value_domain_full: int = 3            # столько постов целевого домена → полный домен-балл (0..30)
+    value_domain_full: int = 3            # informational only since B85 — not used in score
     value_size_full: int = 50000          # подписчиков на «полный» размер-балл (лог-шкала, 0..10)
     auto_add_min_score: float = 55.0      # скор ≥ этого → тир 'auto' (авто-добавление)
     review_min_score: float = 30.0        # скор в [review, auto) → тир 'review' (очередь ревью); ниже → skip

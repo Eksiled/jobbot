@@ -757,6 +757,49 @@ def test_prune_paces_and_stops_on_flood(tmp_path, monkeypatch):
     ctx.db.close()
 
 
+def test_generic_liveness_and_both_pruners(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as io
+    import part_tg_monitor.discovery as discovery
+    from part_tg_monitor.channel_onboard import has_recent_generic_vacancy
+
+    ctx = _runtime_context(tmp_path)
+    filt = ctx.app.cfg.tg_monitor.filter
+    filt.keywords = ['recruiter']
+    filt.stop_words = []
+    filt.role_exclude = ['mass hiring']
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=14)
+    vacancy = 'Vacancy: recruiter, mass hiring, onsite office'
+    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff, filt)
+    assert not has_recent_generic_vacancy([(now.isoformat(), 'recruiter says hello')], cutoff, filt)
+    assert not has_recent_generic_vacancy([((cutoff - timedelta(days=1)).isoformat(), vacancy)], cutoff, filt)
+    assert has_recent_generic_vacancy([(now.replace(tzinfo=None).isoformat(), vacancy)], cutoff, filt)
+    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff.replace(tzinfo=None), filt)
+    assert not has_recent_generic_vacancy([('invalid', vacancy), (None, vacancy)], cutoff, filt)
+
+    ctx.app.cfg.tg_monitor.channels = ['alive', 'silent']
+    ctx.db.tg_channel_activity = lambda _: ('2000', None)
+    ctx.db.tg_recent_texts_by_source = lambda _: {'@Alive': [(now.isoformat(), vacancy)]}
+    removed = []
+    ctx.tg_remove_channel = AsyncMock(side_effect=lambda name: removed.append(name))
+    asyncio.run(discovery.prune_stale_channels(ctx))
+    assert removed == ['silent']
+
+    rows = [dict(username=name, mode='pull', status='active', done_at='2000-01-01T00:00:00+00:00')
+            for name in ('alive', 'silent')]
+    ctx.db.get_meta = lambda _: None
+    ctx.db.set_meta = lambda *_: None
+    ctx.db.last_relevant_vacancies = lambda: {}
+    ctx.db.onboard_list = lambda **_: rows
+    marks = []
+    ctx.db.onboard_mark = lambda name, **_: marks.append(name)
+    monkeypatch.setattr(io, 'add_removed_channel', lambda _: None)
+    ctx.notifier.send = AsyncMock()
+    asyncio.run(io.prune_silent_pull(ctx, {'alive', 'silent'}))
+    assert marks == ['silent']
+    ctx.db.close()
+
+
 def test_cleanup_confirmation_is_single_use(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 

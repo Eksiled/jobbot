@@ -36,15 +36,16 @@ def test_count_domain_posts_empty():
 def test_value_score_strong_channel_caps_high():
     s = value_score(relevant_posts=5, screened_posts=30, relevance_rate=0.17,
                     subscribers=50000, domain_posts=3, cfg=CFG)
-    assert s == 100.0   # 60 релевантность + 30 домен + 10 размер
+    assert s == 70.0
 
 
-def test_value_score_domain_bonus_moves_score():
+def test_value_score_and_tier_ignore_domain():
     base = dict(relevant_posts=3, screened_posts=30, relevance_rate=0.1,
                 subscribers=1000)
     no_domain = value_score(**base, domain_posts=0, cfg=CFG)
     with_domain = value_score(**base, domain_posts=3, cfg=CFG)
-    assert round(with_domain - no_domain, 1) == 30.0   # домен-фит добавляет ровно 0..30
+    assert with_domain == no_domain
+    assert classify_tier(with_domain, 1000, CFG) == classify_tier(no_domain, 1000, CFG)
 
 
 def test_value_score_counts_absolute_not_density():
@@ -71,7 +72,7 @@ def test_value_score_one_hr_post_passes_gate():
     s = value_score(relevant_posts=1, screened_posts=30, relevance_rate=0.03,
                     subscribers=5000, domain_posts=3, cfg=CFG)
     assert s > 0
-    assert classify_tier(s, 5000, CFG) in ("review", "auto")
+    assert classify_tier(s, 5000, CFG) == "skip"
 
 
 def test_classify_tier_thresholds():

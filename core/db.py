@@ -1041,6 +1041,16 @@ class DB:
         return row["first_seen"], row["last_relevant"]
 
     @_db_locked
+    def tg_recent_texts_by_source(self, since: str) -> dict[str, list[tuple[str, str]]]:
+        """Return non-test TG posts since the cutoff, grouped by source."""
+        result = {}
+        for source, published_at, text in self.conn.execute(
+                "SELECT source_channel, COALESCE(published_at, created_at), text FROM tg_vacancies "
+                "WHERE is_test=0 AND COALESCE(published_at, created_at)>=?", (since,)):
+            result.setdefault(source, []).append((published_at, text))
+        return result
+
+    @_db_locked
     def action_log_milestones(self, limit: int = 6) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT ts, detail FROM action_log WHERE module='core' "
@@ -1631,7 +1641,7 @@ class DB:
     def last_relevant_vacancies(self):
         return {row[0]: row[1] for row in self.conn.execute(
             "SELECT source_channel, MAX(created_at) FROM tg_vacancies "
-            "WHERE is_test=0 AND relevance='relevant' GROUP BY source_channel")}
+            "WHERE is_test=0 AND (relevance='relevant' OR status='digested') GROUP BY source_channel")}
 
     @_db_locked
     def onboard_attempts_since(self, since):

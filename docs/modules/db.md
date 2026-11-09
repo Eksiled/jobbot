@@ -134,3 +134,6 @@ meta хэштег-discovery: `hashtag_paid_guard` (стоп при платно�
 
 - `hashtag_action_count_by_direction_since(action, since, target_direction)` — счётчики по направлениям; старые записи относятся к target_direction.
 - `catalog_direction_counts(since=None, source=None)` — группировка каталога по направлениям для воронки и итогов.
+
+
+- `tg_recent_texts_by_source(since)` — одним запросом возвращает по источникам пары (время публикации или created_at при его отсутствии, text) нетестовых TG-постов с указанного времени для проверки активности пула. `last_relevant_vacancies` также учитывает digested.

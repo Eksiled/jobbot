@@ -2,6 +2,9 @@
 
 Чистые функции (без сети/БД/LLM) — тестируемо, по дисциплине проекта.
 
+Adult-набор и OTC-спам маскируются под вакансии рекрутера и попадали в HR-каталог,
+поэтому для них применяется отдельное анти-жанровое вето.
+
 Жанр определяется структурой вакансии: полями, наймом в начале, зарплатой,
 контактом для отклика и карточкой. Формы «вакансия» объединяются при подсчёте
 маркеров прозы; заголовки статей требуют сильной структуры, соискатели исключаются.
@@ -200,6 +203,45 @@ def _label_pattern(labels: tuple[str, ...], *, core: bool) -> re.Pattern[str]:
 
 _LABEL_PATTERNS = {group: _label_pattern(labels, core=group in _CORE) for group, labels in _LABELS.items()}
 
+_ADULT_PLATFORM = re.compile(
+    r"(?<!\w)(?:only[\s-]?fans|онлифанс\w*|fansly|manyvids|loyalfans|chaturbate|stripchat|"
+    r"стрипчат|вебкам(?!ер)\w*|webcam\s+(?:model|studio|agency)\w*|cam\s*model\w*|вебк[аиуе])(?!\w)", re.I,
+)
+_ADULT_MODEL = re.compile(r"(?<!\w)модел\w*(?!\w)", re.I)
+_ADULT_COMPANION = re.compile(
+    r"(?<!\w)(?:скаут\w*|чаттер\w*|чат-оператор\w*|"
+    r"смен\w*\s+модели|оператор\w*\s+стрим\w*)(?!\w)", re.I,
+)
+_ADULT_COMBO = re.compile(
+    rf"(?:{_ADULT_MODEL.pattern}[\s\S]{{0,80}}?{_ADULT_COMPANION.pattern}|"
+    rf"{_ADULT_COMPANION.pattern}[\s\S]{{0,80}}?{_ADULT_MODEL.pattern}|"
+    rf"(?={_ADULT_COMPANION.pattern})[\s\S]{{0,80}}?{_ADULT_MODEL.pattern})", re.I,
+)
+_EXCHANGE_SPAM = re.compile(
+    r"(?<!\w)(?:fiat\s+first|we\s+pay\s+fiat|pay\s+fiat\s+first|"
+    r"p2p[-\s]+арбитраж\w*|арбитраж\w*\s+(?:на\s+)?p2p|"
+    r"связк\w*\s+p2p|p2p\s+связк\w*)(?!\w)|(?<!\w)usdt(?!\w)\s*⇄", re.I,
+)
+_EXCHANGE_CONDITIONAL = re.compile(
+    r"(?<!\w)(?:обмен\w*\s+usdt|обменя\w*\s+usdt|sell\s+usdt|прода\w*\s+usdt)(?!\w)", re.I,
+)
+_OTC = re.compile(r"(?<!\w)otc(?!\w)", re.I)
+_USDT = re.compile(r"(?<!\w)usdt(?!\w)", re.I)
+_EXCHANGE_TERMS = re.compile(
+    r"(?<!\w)(?:fiat|фиат|exchange\s+rates?|курс\s+обмена|commissions?)(?!\w)", re.I,
+)
+
+
+def _is_adult_or_otc(text: str, groups: set[str]) -> bool:
+    """Распознать adult-набор и обменный спам, попадавшие в HR-каталог."""
+    if _ADULT_PLATFORM.search(text) or _ADULT_COMBO.search(text):
+        return True
+    if _EXCHANGE_SPAM.search(text):
+        return True
+    return bool((_EXCHANGE_CONDITIONAL.search(text)
+                 or (_OTC.search(text) and _USDT.search(text) and _EXCHANGE_TERMS.search(text)))
+                and not groups & _CORE)
+
 
 def _phrases(phrases: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(f"(?:{kw_pattern(phrase).pattern})" for phrase in phrases), re.I)
@@ -345,7 +387,8 @@ def job_post_features(text: str | None) -> dict:
     """Вернуть признаки вакансии: группы полей, заголовок, оплату, контакт и карточку.
 
     Также возвращаются признаки формата и обязанностей, статьи/вопроса/события,
-    соискателя и число маркеров прозы после объединения форм слова «вакансия».
+    соискателя, анти-жанра (adult-набор и OTC-спам) и число маркеров прозы
+    после объединения форм слова «вакансия».
     Хэштег вакансии учитывается в любом месте текста; контакт — только вместе
     со словом отклика в той же строке. Карточка требует двух разных ключевых
     эмодзи (📍, 💼, 🏢) или одного ключевого и одного денежного (💰, 💵, 💲)
@@ -364,8 +407,9 @@ def _features(text: str | None, *, with_prose: bool) -> dict:
     head_zone = " ".join(lines[:3])[:300]
     card_emoji = set(_CARD.findall(text))
     key_emoji = card_emoji & {"📍", "💼", "🏢"}
+    groups = {group for group, pattern in _LABEL_PATTERNS.items() if pattern.search(text)}
     return {
-        "groups": {group for group, pattern in _LABEL_PATTERNS.items() if pattern.search(text)},
+        "groups": groups,
         "head": bool(_HEAD.search(head_zone) or _HEAD_AT.search(first) or _JOB_HASHTAG.search(text)),
         "first_line_marker": bool(_HEAD.search(first) or _JOB_HASHTAG.search(first)
                                   or any(pattern.match(first) for pattern in _LABEL_PATTERNS.values())),
@@ -378,6 +422,7 @@ def _features(text: str | None, *, with_prose: bool) -> dict:
         "question_title": bool(_QUESTION.search(first)),
         "event_title": bool(_EVENT.search(first)),
         "seeker": bool(_SEEKER.search(first) or re.search(r"\bish joyi kerak\b", text, re.I)),
+        "anti_genre": _is_adult_or_otc(text, groups),
         # job_signal намеренно не меняем: он служит гейтом хэштегового discovery.
         "prose_markers": job_signal(_VACANCY_INFLECTION.sub("вакансия", text)) if with_prose else 0,
     }
@@ -389,7 +434,8 @@ def looks_like_job_post(text: str, *, min_signals: int = 2) -> bool:
     Учитываются поля, найм в начале, зарплата, контакт для отклика и карточка;
     формы «вакансия» объединяются. Заголовки статей, вопросов и событий требуют
     сильной структуры, если в первой строке нет маркера вакансии. Анти-жанр
-    и сообщения соискателей сразу исключаются. min_signals — порог
+    (adult-набор и OTC-спам, маскирующиеся под вакансии рекрутера) и сообщения
+    соискателей сразу исключаются. min_signals — порог
     структурного балла или числа маркеров прозы в обычной ветке классификации. Фраза об обязанностях
     добавляет балл, но сама по себе не служит структурным якорем.
     """
@@ -399,6 +445,8 @@ def looks_like_job_post(text: str, *, min_signals: int = 2) -> bool:
         return False
     features = _features(text, with_prose=False)
     if features["seeker"]:
+        return False
+    if features["anti_genre"]:
         return False
     groups = features["groups"]
     core = len(groups & _CORE)

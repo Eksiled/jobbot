@@ -197,3 +197,20 @@
 - **Пустые направления:** engineering (12 spam + разработчик dead), support_ops, customer_success — 0 новых.
 - Новые каналы — много гео-досок (Бишкек/Алматы/Ереван/Калининград); качество решит штатный catalog_build.
 - yaml почищен: активны 19 keep-тегов, spam/dead — в комментарии с датой. Следующий шаг (по апруву): бэкап БД → `collect` → preview `--source tg_hashtag2` → catalog_build → label.
+
+## 09.11 ~16:00–16:30 — сборщик: `collect` + штатный пайплайн (апрув юзера «Оба шага, с бэкапом»)
+- Бэкапы перед каждой записью: `data/backups/db.sqlite.20261109-155615` (до collect), `-162445` (до preview), `-162916` (до catalog_build), `-163053` (до label).
+- **collect --pages 3** (2-й акк, 19 keep-тегов): 57 вызовов, 0 FloodWait, remains не падал; **вставлено 44 канала** `source=tg_hashtag2`
+  (legal 12, ops 7, design 6, finance 5, marketing 3, content 3, education 3, data 2, sales 2, security 1). Лог `data/tg_hashtag_pool/collector_collect_20261109.log`.
+  #sales и #сценарист дали 0 новых на 3 страницах (на validate было по 1). Состояние: next_index=0, calls 57/300.
+- **preview** `--source tg_hashtag2 --since 2026-11-09`: 44 канала, 804 поста.
+  ⚠️ **ГРАБЛЯ:** `fetch_channel_preview` без `--out` ПЕРЕЗАПИСЫВАЕТ `data/tgstat_pool/discovery_preview.jsonl` (temp+replace), старое превью discovery потеряно
+  (вне git, не в бэкапе БД). Ущерб замерен: только 3 канала каталога (`careerlaboratory`, `web30job`, `careers_crypto`, все tgstat/shortlist) держали оценку на этом файле —
+  их превью перекачано в `restore_preview_20261109.jsonl`, тиры не пострадали. Новое превью переименовано в `collector_preview_tg_hashtag2_20261109.jsonl`.
+  → **Впредь ВСЕГДА `--out data/tgstat_pool/<уникальное_имя>.jsonl`.** (Фикс дефолта/append — follow-up, не делал.)
+- **catalog_build**: обновлено 2918, новых 3 (discovery-кандидаты бота). Сменились тиры ТОЛЬКО у tg_hashtag2 (32 drop→shortlist, 4 keep→shortlist, 4 drop→keep) + 1 discovery drop→NULL.
+  Итог tg_hashtag2: **shortlist 37 / keep 4 / drop 3**. Каталог 2977 (shortlist 527, keep 282, drop 1855, NULL 313).
+- **catalog_label_directions** (БЕЗ `--llm` — платное уточнение юзер здесь не апрувил): размечено 635. Метка тега перезаписана контентной (так задумано):
+  tg_hashtag2 → other 12, mixed 11, sales 5, engineering 4, design 3, finance 3, legal 2, marketing 2, content 1, education 1. Многие — гео-доски «работа в <город>» (other/mixed).
+  Попутно переразмечено ~200 discovery/tgstat-каналов (в основном X↔mixed; 2 hr→mixed, 1 tgstat engineering→hr) — штатное поведение скрипта на обновлённых пулах.
+- Вывод: тег-сборщик ≈ 0.77 нового канала/вызов на collect, но ценность для HR-поиска низкая (широкие направления, гео-доски) — это и есть задача «широкого каталога».

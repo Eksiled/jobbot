@@ -1,0 +1,19 @@
+# Теги сборщика широкого каталога (2-й акк, scripts/catalog_collector.py).
+# Направление -> хэштеги (без #). Коды направлений = core.direction.DIRECTIONS.
+# HR и product здесь НЕТ — их ищет основной акк (cfg.hashtag в боте).
+# Кандидаты утверждены юзером 09.11; после `validate` мёртвые / спам-захваченные теги
+# закомментировать с пометкой даты и причины (как ревизия 09.11 в data/tgstat_runs.md).
+directions:
+  engineering: [python, frontend, backend, devops, qa, golang, java, php, javascript, android, ios, разработчик, developer]
+  data: [datascience, data_science, аналитик, analyst, dataanalyst, sql, ml]
+  design: [дизайнер, designer, uxui, ui_ux, figma, графическийдизайнер]
+  marketing: [маркетолог, smm, таргетолог, marketing, digitalmarketing, seo, mediabuyer]
+  sales: [продажи, sales, менеджерпопродажам, bizdev, businessdevelopment, accountmanager]
+  finance: [бухгалтер, финансы, accountant, finance, экономист]
+  support_ops: [поддержка, support, customersupport, саппорт]
+  legal: [юрист, lawyer, legal, юрисконсульт]
+  content: [копирайтер, copywriter, редактор, монтажер, видеомонтаж, сценарист]
+  customer_success: [customersuccess, csm]
+  security: [infosec, кибербезопасность, cybersecurity, appsec, пентест]
+  ops: [офисменеджер, officemanager, администратор, ассистентруководителя, operations]
+  education: [преподаватель, репетитор, методист, teacher, tutor]

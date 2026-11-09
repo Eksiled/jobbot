@@ -8,7 +8,9 @@
   `hh_canary_candidates`, `hh_has_sent`; `core/config.py` — `canary_enabled/canary_hours/canary_keep_runs`.
 - Класс B: сбой/капча/разлогин/архив/пусто ≠ смена разметки; кнопка отклика пропала → подтверждение на 2-й вакансии.
 - Ревью: Codex read-only (7 → fixed) + своё (4 → fixed) + `/code-review` (8 → fixed). 1836 passed + 1 skipped, ruff чисто, docs-drift OK.
-  Живой прогон против HH — НЕ делался (ждёт апрува).
+  Живой прогон 09.11 14:53 (апрув юзера; бот остановлен на время, код ветки скриптом `run_canary(manual=True)` на боевом
+  `.hh_profile`/БД, без Telegram): 3 страницы (вакансия 139262584, отклики, резюме) → **ok**, все маркеры на месте, капчи нет;
+  снимки `data/hh_snapshots/canary_20261109-1453/`. Бот поднят через Планировщик 14:54 (код dev — канарейка в бою после свода).
 
 ## 2026-11-09 (P0 HH: детект Яндекс SmartCaptcha, B76) [ветка claude/hh-smartcaptcha-bd7f4d]
 - `part_hh/parser.py`: `CAPTCHA_SELECTORS` + iframe `smartcaptcha`/`captcha-api.yandex`, `[class*="smart-captcha"]` (только видимые);

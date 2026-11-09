@@ -54,6 +54,9 @@
 - Воронка HH показывает отдельный бакет **`отложено: N`** (`deferred`) — триаж-отмена не схлопывается с
   `declined`/`skipped` (разные вердикты не путать).
 
+- **🧪 Тестовые записи смоука (`tg_vacancies.is_test=1`, 09.11) не считаются нигде:** `funnel` (через `_count`), `interviews_since`,
+  `no_reaction`/`no_reaction_items`, `daily_summary_counts`, `letter_variant_stats` фильтруют `is_test=0` на уровне `core/db`.
+
 ## Свёрнутые хелперы
 - **`core/anomaly_job.py`** — `check_anomalies(ctx)`: cron 23:55, сравнивает воронку с историей;
   при просадке (напр. `min_scanned`/`consecutive_days` из `AnomaliesCfg`) шлёт алерт. Защита от

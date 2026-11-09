@@ -227,6 +227,27 @@
   WARN, тег пропущен; БД недоступна → стоп до вызовов; locked после ретраев → стоп без сдвига ротации.
 - Дальше штатно: `fetch_channel_preview.py --source tg_hashtag2 [--since]` → `catalog_build` → `catalog_label_directions`.
 
+### `smoke.py` + `smoke_io.py` — 🧪 смоук-режим `/smoke` (09.11)
+Зачем: в межсезонье вакансии редки → фичи пайплайна проверяются синтетикой без ожидания (ROADMAP «Очередь» п.2, первый шаг
+плана автопилота). Решения юзера: маркировка `tg_vacancies.is_test`, удаление прошлых при следующем `/smoke`, отчёт = пайплайн +
+авто-черновики, запуск сразу по команде (владелец, без расписания, один прогон за раз).
+- **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 5 штук: `code_phrase` («Бирюза», @smoke_recruiter_1) ·
+  `hh_link` (hh.ru/vacancy/100000001) · `phone` (+7 999 000-00-00) · `relocation` (Limassol office/hybrid без релокации) ·
+  `plain_remote` (линейный рекрутер web3); `CheckResult`/`FixtureResult`; `check_pipeline(fixture, row, info, penalty)` (фильтр,
+  `digested`, мэтч, `apply_method`, кнопки по `info['buttons']` — реально построенный ряд карточки, плашка + штраф релокации через
+  `apply_relocation_penalty`, грейд ic) · `check_draft(fixture, draft, contacts, cv_exists)` (🔑 через `code_phrase.confirm_lines`;
+  вопрос о релокации = последнее предложение с «?» в двух последних абзацах; нет «возглавил/руководил/led/headed»; нет контактов
+  профиля; CV) · `render_report(results)` (≤4000, сноска про кэш релевантности).
+- **I/O (`smoke_io.py`):** `register_smoke(ctx)` (команда `/smoke` из `setup` ДО подключения Telethon; таска в `_SMOKE_TASKS`,
+  повтор во время прогона → «Смоук уже идёт») · `run_smoke(ctx)` под `_SMOKE_LOCK`: `db.delete_test_tg_vacancies()` → каждая
+  фикстура как фейковое сообщение (`SimpleNamespace`, источник `🧪smoke`, уникальный `mid`) через `_process_message(...,
+  is_test=True, smoke_title, smoke_info)` → для 1/4/5 черновик `textgen.outreach(with_signature=False, pick_variant)` без
+  отправки и без `bot_draft`, CV победителя через `cv_path_allowed` → отчёт. Падение вне фикстуры → `log.exception` + «🧪 Смоук
+  прервался: <класс>».
+- **`is_test` в общем пути:** `_process_message`/`_deliver_row(is_test=True)` — без discovery `harvest`, без `_sender_username`,
+  без записи `action_log`, контент-/similar-дедуп обходится, `mark_hh_delivered` не ставится, карточка с 🧪-заголовком; HH-дедуп,
+  скоринг, штраф/плашка релокации, порог по сырому и кнопки — как у живых. Ретрая нет (тестовые вне `tg_retry_candidates`).
+
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
 
 ### Общий хелпер доставки — `core/hh_delivery.py`

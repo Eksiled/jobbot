@@ -254,6 +254,27 @@ def test_callbacks_guard_before_changes(monkeypatch):
     ctx.db.hh_begin_apply.assert_not_called()
 
 
+def test_smoke_hh_callback_never_applies(monkeypatch):
+    from core import background
+    ctx = context()
+    handlers = {}
+    def register(fn, *filters):
+        handlers[fn.__name__] = fn
+    ctx.notifier.dp = SimpleNamespace(message=SimpleNamespace(register=register),
+                                     callback_query=SimpleNamespace(register=register))
+    ctx.notifier.owner_id = 1
+    ctx.db.get_tg_vacancy = Mock(return_value={'is_test': 1})
+    monkeypatch.setattr(background, 'start_background_loop', Mock())
+    monkeypatch.setattr(part_hh, 'paused', lambda ctx: False)
+    apply = AsyncMock()
+    monkeypatch.setattr(part_hh, 'apply_from_tg', apply)
+    asyncio.run(part_hh.setup(ctx))
+    cb = SimpleNamespace(data='tghh:1:2', answer=AsyncMock())
+    asyncio.run(handlers['on_tg_hh_cb'](cb))
+    assert 'отклик НЕ выполняется' in cb.answer.await_args.args[0]
+    apply.assert_not_awaited()
+
+
 def test_candidates(tmp_path):
     db = DB(tmp_path / 'test.db')
     for vacancy, status, reason, created in [('1', 'matched', None, '2026-01-01'),

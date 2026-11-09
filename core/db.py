@@ -201,7 +201,7 @@ _MIGRATIONS = {
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
-    "tg_vacancies": {"bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
+    "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
@@ -330,6 +330,7 @@ class DB:
                                           "WHERE status='matched'")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():
             self.conn.execute("UPDATE tg_vacancies SET outreach_by=CASE WHEN COALESCE(outreach_text,'')<>'' THEN 'bot' ELSE 'manual' END WHERE outreach_status='sent' AND outreach_by IS NULL")
             self.conn.execute("INSERT INTO kv(key,value,updated_at) VALUES (?,?,?)", ("migr_tg_outreach_by_v1", "1", utcnow_iso()))
@@ -453,16 +454,17 @@ class DB:
                        status: str = "new", sender_id: int | None = None,
                        sender_username: str | None = None,
                        origin_kind: str | None = None, origin_label: str | None = None,
-                       published_at: str | None = None, retry_last_at: str | None = None) -> int:
+                       published_at: str | None = None, retry_last_at: str | None = None,
+                       is_test: bool = False) -> int:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO tg_vacancies"
             "(source_channel, message_id, text, content_hash, matched_keywords, relevance, "
             " recruiter_contact, apply_method, apply_url, status, created_at, "
-            " sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, is_test) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source_channel, message_id, text, content_hash(text), matched_keywords,
              relevance, recruiter_contact, apply_method, apply_url, status, utcnow_iso(),
-             sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at),
+             sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, int(is_test)),
         )
         self.conn.commit()
         if cur.lastrowid:
@@ -474,13 +476,20 @@ class DB:
         return row["id"]
 
     @_db_locked
+    def delete_test_tg_vacancies(self) -> int:
+        with self.conn:
+            self.conn.execute("DELETE FROM tg_threads WHERE vacancy_id IN "
+                              "(SELECT id FROM tg_vacancies WHERE is_test=1)")
+            return self.conn.execute("DELETE FROM tg_vacancies WHERE is_test=1").rowcount
+
+    @_db_locked
     def tg_content_digested(self, content_hash_val: str, apply_url: str | None = None) -> bool:
         """Был ли уже переслан в дайджест пост с таким же содержимым (из любого
         канала)? Для дедупа кросс-канальных репостов. Пустой хэш -> False."""
         if not content_hash_val:
             return False
         row = self.conn.execute(
-            "SELECT 1 FROM tg_vacancies WHERE content_hash=? AND status='digested' "
+            "SELECT 1 FROM tg_vacancies WHERE is_test=0 AND content_hash=? AND status='digested' "
             "AND apply_url IS ? LIMIT 1",
             (content_hash_val, apply_url),
         ).fetchone()
@@ -493,7 +502,7 @@ class DB:
         if not contact or len(text or "") < 400:
             return False
         rows = self.conn.execute(
-            "SELECT text, apply_url FROM tg_vacancies WHERE source_channel=? COLLATE NOCASE "
+            "SELECT text, apply_url FROM tg_vacancies WHERE is_test=0 AND source_channel=? COLLATE NOCASE "
             "AND recruiter_contact=? COLLATE NOCASE AND status='digested' "
             "AND created_at >= datetime('now', '-90 days') ORDER BY id DESC LIMIT 100",
             (source, contact),
@@ -508,14 +517,14 @@ class DB:
     @_db_locked
     def tg_retry_candidates(self):
         return self.conn.execute(
-            "SELECT * FROM tg_vacancies WHERE status='new' "
+            "SELECT * FROM tg_vacancies WHERE is_test=0 AND status='new' "
             "AND relevance IN ('error','relevant','maybe') ORDER BY id"
         ).fetchall()
 
     @_db_locked
     def tg_deferred(self) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT * FROM tg_vacancies WHERE outreach_status='deferred' ORDER BY created_at DESC"
+            "SELECT * FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred' ORDER BY created_at DESC"
         ).fetchall()
 
     @_db_locked
@@ -524,7 +533,7 @@ class DB:
 
     @_db_locked
     def tg_reply_candidates(self):
-        return self.conn.execute("SELECT id,recruiter_contact,sender_username,created_at,outreach_status,outreach_sent_at,outreach_by,outcome FROM tg_vacancies WHERE status='digested' AND apply_method='telegram' AND COALESCE(origin_kind,'')<>'forward'").fetchall()
+        return self.conn.execute("SELECT id,recruiter_contact,sender_username,created_at,outreach_status,outreach_sent_at,outreach_by,outcome FROM tg_vacancies WHERE is_test=0 AND status='digested' AND apply_method='telegram' AND COALESCE(origin_kind,'')<>'forward'").fetchall()
 
     @_db_locked
     def tg_thread_upsert(self, peer_id, username, vacancy_id, *, first_out_msg_id=None,
@@ -566,7 +575,7 @@ class DB:
     def tg_pending_outreach(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies "
-            "WHERE relevance='relevant' AND recruiter_contact IS NOT NULL "
+            "WHERE is_test=0 AND relevance='relevant' AND recruiter_contact IS NOT NULL "
             "AND (outreach_status IS NULL OR outreach_status='pending') "
             "ORDER BY created_at"
         ).fetchall()
@@ -575,14 +584,14 @@ class DB:
     def tg_without_contact(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM tg_vacancies "
-            "WHERE relevance='relevant' AND recruiter_contact IS NULL "
+            "WHERE is_test=0 AND relevance='relevant' AND recruiter_contact IS NULL "
             "ORDER BY created_at DESC"
         ).fetchall()
 
     @_db_locked
     def tg_outreach_autopilot_candidates(self, min_score: int, limit: int = 1) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT * FROM tg_vacancies WHERE apply_method='telegram' "
+            "SELECT * FROM tg_vacancies WHERE is_test=0 AND apply_method='telegram' "
             "AND (origin_kind IS NULL OR origin_kind!='forward') "
             "AND match_score IS NOT NULL AND match_score>=? "
             "AND (outreach_status IS NULL OR outreach_status='pending') "
@@ -592,7 +601,7 @@ class DB:
     @_db_locked
     def tg_no_contact_list(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT * FROM tg_vacancies WHERE relevance='relevant' "
+            "SELECT * FROM tg_vacancies WHERE is_test=0 AND relevance='relevant' "
             "AND (outreach_status='no_contact' OR recruiter_contact IS NULL) "
             "AND (outreach_status IS NULL OR outreach_status NOT IN ('sent', 'skipped', 'deferred')) "
             "ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
@@ -603,7 +612,7 @@ class DB:
         row = self.conn.execute(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN status='digested' THEN 1 ELSE 0 END) AS digested "
-            "FROM tg_vacancies"
+            "FROM tg_vacancies WHERE is_test=0"
         ).fetchone()
         return row["total"], row["digested"] or 0
 
@@ -698,7 +707,7 @@ class DB:
         ).rowcount
         tg = self.conn.execute(
             "UPDATE tg_vacancies SET outreach_status='needs_manual' "
-            "WHERE outreach_status='sending'"
+            "WHERE is_test=0 AND outreach_status='sending'"
         ).rowcount
         if hh or tg:
             self.conn.commit()
@@ -922,7 +931,7 @@ class DB:
             "SELECT MIN(created_at) AS first_seen, "
             "MAX(CASE WHEN relevance='relevant' OR status='digested' "
             "THEN created_at END) AS last_relevant "
-            "FROM tg_vacancies WHERE source_channel=?", (source_channel,)
+            "FROM tg_vacancies WHERE is_test=0 AND source_channel=?", (source_channel,)
         ).fetchone()
         return row["first_seen"], row["last_relevant"]
 
@@ -1033,6 +1042,8 @@ class DB:
     @_db_locked
     def _count(self, table: str, extra: str, since: str, until: str) -> int:
         sql = f"SELECT COUNT(*) AS c FROM {table} WHERE created_at>=? AND created_at<?"
+        if table == "tg_vacancies":
+            sql += " AND is_test=0"
         if extra:
             sql += " AND " + extra
         return self.conn.execute(sql, (since, until)).fetchone()["c"]
@@ -1045,7 +1056,7 @@ class DB:
             "SELECT letter_variant, bot_draft, cover_letter AS final, outcome FROM hh_applications "
             "WHERE status='sent' AND applied_by='bot' AND COALESCE(letter_variant,'') <> 'undelivered' UNION ALL "
             "SELECT letter_variant, bot_draft, outreach_text AS final, outcome FROM tg_vacancies "
-            "WHERE outreach_status='sent' AND outreach_by='bot' AND COALESCE(letter_variant,'') <> 'undelivered'"
+            "WHERE is_test=0 AND outreach_status='sent' AND outreach_by='bot' AND COALESCE(letter_variant,'') <> 'undelivered'"
         ).fetchall()
         grouped = {}
         for row in rows:
@@ -1079,7 +1090,7 @@ class DB:
             "rejected": self._count("tg_vacancies", "relevance='rejected'", s, u),
             "error": self._count("tg_vacancies", "relevance='error'", s, u),
             "declined": self.conn.execute(
-                "SELECT COUNT(*) FROM tg_vacancies WHERE user_feedback='disliked' "
+                "SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND user_feedback='disliked' "
                 "AND feedback_at>=? AND feedback_at<?", (s, u)).fetchone()[0],
         }
         hh = {
@@ -1121,14 +1132,14 @@ class DB:
         row = self.conn.execute(
             "SELECT COUNT(*) AS interviews, COALESCE(SUM(outcome='offer'), 0) AS offers FROM ("
             "SELECT outcome FROM hh_applications WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<? "
-            "UNION ALL SELECT outcome FROM tg_vacancies WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<?)",
+            "UNION ALL SELECT outcome FROM tg_vacancies WHERE is_test=0 AND outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<?)",
             (since_iso, until_iso, since_iso, until_iso)).fetchone()
         return {"interviews": row["interviews"], "offers": row["offers"]}
 
     @_db_locked
     def no_reaction(self, cutoff_iso: str, since_iso: str = "") -> dict:
         """Count old unhandled recommendations and unanswered applications."""
-        tg_where = ("status='digested' AND user_feedback IS NULL AND outcome IS NULL "
+        tg_where = ("is_test=0 AND status='digested' AND user_feedback IS NULL AND outcome IS NULL "
                     "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) "
                     "AND created_at < ?")
         tg_params = (cutoff_iso,)
@@ -1145,7 +1156,7 @@ class DB:
         hh = count("SELECT COUNT(*) FROM hh_applications WHERE status IN ('matched','needs_manual','drafted') AND created_at < ?")
         silence = self.conn.execute(
             "SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND (outcome IS NULL OR outcome='viewed') AND sent_at < ?) + "
-            "(SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND (outcome IS NULL OR outcome='viewed') AND outreach_sent_at < ?)",
+            "(SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND (outcome IS NULL OR outcome='viewed') AND outreach_sent_at < ?)",
             (cutoff_iso, cutoff_iso)).fetchone()[0]
         return {"tg": tg, "tg_no_contact": no_contact, "hh": hh, "silence": silence, "total": tg + hh}
 
@@ -1158,16 +1169,16 @@ class DB:
         result = {
             "hh_sent_bot": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND applied_by='bot' AND sent_at>=? AND sent_at<?"),
             "hh_sent_manual": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND COALESCE(applied_by,'')<>'bot' AND sent_at>=? AND sent_at<?"),
-            "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
-            "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
-            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='deferred')", ()),
-            "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='needs_manual')", ()),
+            "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred')", ()),
+            "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
             "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?"),
         }
         result["outcomes"] = {outcome: count(
             "SELECT (SELECT COUNT(*) FROM hh_applications WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
-            "(SELECT COUNT(*) FROM tg_vacancies WHERE outcome=? AND outcome_at>=? AND outcome_at<?)",
+            "(SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outcome=? AND outcome_at>=? AND outcome_at<?)",
             (outcome, s, u, outcome, s, u)) for outcome in ("reply", "interview", "offer", "reject", "viewed")}
         result["new_channels"] = {
             "discovery": count("SELECT COUNT(*) FROM action_log WHERE module='discovery' AND action IN ('add_channel','auto_add') AND ts>=? AND ts<?"),
@@ -1175,7 +1186,7 @@ class DB:
             "onboarded": count("SELECT COUNT(*) FROM channel_onboard WHERE done_at>=? AND done_at<?"),
         }
         result["profile_scores"] = [row[0] for row in self.conn.execute(
-            "SELECT match_scores FROM tg_vacancies WHERE status='digested' AND created_at>=? AND created_at<? "
+            "SELECT match_scores FROM tg_vacancies WHERE is_test=0 AND status='digested' AND created_at>=? AND created_at<? "
             "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
         result["habr_best_keys"] = [row[0] for row in self.conn.execute(
             "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?", (s, u))]
@@ -1184,7 +1195,7 @@ class DB:
     @_db_locked
     def no_reaction_items(self, cutoff_iso: str, since_iso: str = "", limit: int = 15) -> list[dict]:
         sql = ("SELECT 'tg' AS source, id, COALESCE(text,'') AS title, NULL AS company, apply_url AS url, created_at "
-               "FROM tg_vacancies WHERE status='digested' AND user_feedback IS NULL AND outcome IS NULL "
+               "FROM tg_vacancies WHERE is_test=0 AND status='digested' AND user_feedback IS NULL AND outcome IS NULL "
                "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) AND created_at < ?")
         params = [cutoff_iso]
         if since_iso:
@@ -1458,7 +1469,7 @@ class DB:
     def last_relevant_vacancies(self):
         return {row[0]: row[1] for row in self.conn.execute(
             "SELECT source_channel, MAX(created_at) FROM tg_vacancies "
-            "WHERE relevance='relevant' GROUP BY source_channel")}
+            "WHERE is_test=0 AND relevance='relevant' GROUP BY source_channel")}
 
     @_db_locked
     def onboard_attempts_since(self, since):

@@ -66,6 +66,12 @@
   `rejects`, `viewed`; старые ключи сохранены — их читают `anomalies`/снапшоты), `interviews_since(since, until)`
   (собесы/офферы по `outcome_at`), `no_reaction(cutoff, since="")` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`; `phone` считается «без контакта»; непустой `since` — нижняя граница `created_at` ТОЛЬКО для TG-части, HH/silence не трогает), `daily_summary_counts(since, until)` (ежедневная сводка: отклики по `sent_at`/`outreach_sent_at` с разбивкой HH бот/руками · TG ЛС/email по `apply_method`, исходы по `outcome_at`, Habr, новые каналы из `action_log`+`channel_onboard.done_at`, сырьё для разбивки по профилям; `needs_manual`/`deferred` — текущие, без окна), `no_reaction_items(cutoff, since='', limit=15)` (список для кнопки «⏳ Без реакции» — та же выборка, что `no_reaction`; TG-заголовок = первая непустая строка ≤80), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
   `mark_outcome`/`clear_hh_outcome`/`mark_applied`, `action_log_milestones`/`last_version_milestone`.
+- **🧪 Смоук (09.11):** колонка `tg_vacancies.is_test INTEGER NOT NULL DEFAULT 0` (`_MIGRATIONS`, индекс `ix_tg_is_test` в
+  `_migrate`); `add_tg_vacancy(..., is_test=False)`; `delete_test_tg_vacancies()` → число удалённых (+ строки `tg_threads` этих
+  вакансий). **Инвариант:** любой запрос по `tg_vacancies`, который агрегирует / листает / дедупит / выбирает кандидатов, обязан
+  фильтровать `is_test=0` (контент-/similar-дедуп, ретрай, `/deferred`, трекер ответов, `pending`/`no_contact`, автопилот,
+  `tg_status_counts`, `recover_interrupted_outbound`, `last_relevant_vacancies`/тишина pull, `_count`, воронка, сводка, пары писем);
+  точечные `get/update_tg_vacancy`, `tg_seen` — без фильтра. Тест `tests/test_smoke_db.py`.
 - **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
   (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.
 

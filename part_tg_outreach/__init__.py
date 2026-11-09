@@ -155,8 +155,9 @@ def _limited(ctx, key):
     return _count(ctx, key) >= ctx.app.cfg.tg_outreach.daily_limit
 
 
-async def _available(ctx):
-    if _can_send(ctx):
+async def _available(ctx, *, skip_limit=False):
+    if ((skip_limit and not ctx.db.get_meta("tg_outreach_disabled") and not in_flood_backoff(ctx))
+            or (not skip_limit and _can_send(ctx))):
         return True
     if ctx.db.get_meta("tg_outreach_disabled"):
         await ctx.notifier.send("Аутрич отключён после спам-флага. Разберись с аккаунтом и включи: /outreach_on")
@@ -164,7 +165,7 @@ async def _available(ctx):
     if in_flood_backoff(ctx):
         await ctx.notifier.send("Telegram-бэкофф активен, попробуйте позже.")
         return False
-    if _limited(ctx, _day_key(ctx)):
+    if not skip_limit and _limited(ctx, _day_key(ctx)):
         await ctx.notifier.send("Дневной лимит аутрича исчерпан.")
         return False
     return True
@@ -238,13 +239,22 @@ async def _prepare(ctx, vacancy, *, silent=False):
 
 async def outreach_task(ctx, vac_id):
     vacancy = ctx.db.get_tg_vacancy(vac_id)
-    prepared = await _prepare(ctx, vacancy)
+    if vacancy is None:
+        await ctx.notifier.send('Вакансия не найдена.')
+        return
+    is_test = vacancy is not None and bool(dict(vacancy).get('is_test', 0))
+    if is_test and (vacancy['apply_method'] != 'telegram' or vacancy['origin_kind'] == 'forward'
+                    or vacancy['outreach_status'] in ('sent', 'needs_manual', 'declined')):
+        await ctx.notifier.send('Вакансия недоступна для TG-аутрича.')
+        return
+    prepared = ('me', 'Saved Messages') if is_test else await _prepare(ctx, vacancy)
     if not prepared:
         return
     ent, username = prepared
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
-    prev = ctx.db.get_meta(contact_meta_key)
-    header = f"Аутрич рекрутёру {username}"
+    prev = None if is_test else ctx.db.get_meta(contact_meta_key)
+    header = ("🧪 Смоук: письмо уйдёт в Избранное (Saved Messages), НЕ рекрутёру"
+              if is_test else f"Аутрич рекрутёру {username}")
     if prev is not None:
         header = f"⚠️ Контакту {username} уже писали (вакансия #{prev}). {header}"
     options, default_key = profile_choices_for_vacancy(ctx, vacancy, "[tg_outreach]")
@@ -298,18 +308,28 @@ def _tg_len(s: str) -> int:
 async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None, letter_variant=LETTER_VARIANT):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
+        current = ctx.db.get_tg_vacancy(vac_id)
+        is_test = current is not None and bool(dict(current).get('is_test', 0))
+        if is_test and (ent != 'me' or auto):
+            ctx.log.error('[tg_outreach] refused unsafe test vacancy target')
+            await ctx.notifier.send('🧪 Отправка тестовой вакансии остановлена: неверный адресат.')
+            return
         if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
             return
-        if not (_can_send(ctx) if auto else await _available(ctx)):
+        if auto:
+            available = _can_send(ctx)
+        elif is_test:
+            available = await _available(ctx, skip_limit=True)
+        else:
+            available = await _available(ctx)
+        if not available:
             return
         if not auto:
-            current = ctx.db.get_tg_vacancy(vac_id)
             if current is None or current["outreach_status"] != expected_status:
                 await ctx.notifier.send("Вакансия уже обработана; проверьте её вручную.")
                 return
         if auto:
-            vacancy = ctx.db.get_tg_vacancy(vac_id)
-            if vacancy is None or vacancy["outreach_status"] not in (None, "pending"):
+            if current is None or current["outreach_status"] not in (None, "pending"):
                 return
             if ctx.db.get_meta(contact_meta_key) is not None:
                 ctx.db.update_tg_vacancy(vac_id, outreach_status="skipped")
@@ -365,8 +385,9 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
         pair = {"bot_draft": bot_draft, "letter_variant": letter_variant} if bot_draft is not None else {}
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
                                  outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot", **pair)
-        ctx.db.set_meta(contact_meta_key, str(vac_id))
-        ctx.db.set_meta(key, str(_count(ctx, key) + 1))
+        if not is_test:
+            ctx.db.set_meta(contact_meta_key, str(vac_id))
+            ctx.db.set_meta(key, str(_count(ctx, key) + 1))
         if auto:
             ctx.db.set_meta("tg_outreach_auto_attempts:" + str(vac_id), "0")
         if path is not None and _tg_len(text) > 1024:
@@ -386,6 +407,9 @@ async def autopilot_tick(ctx):
         if not rows:
             return
         vacancy = rows[0]
+        if dict(vacancy).get('is_test', 0):
+            ctx.log.error('[tg_outreach] test vacancy returned by autopilot query')
+            return
         if vacancy["outreach_status"] not in (None, "pending"):
             return
         best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
@@ -583,10 +607,11 @@ async def setup(ctx):
                 ctx.log.warning("[tg_outreach] не удалось сохранить отзыв", exc_info=True)
                 await cb.answer("Не удалось сохранить отметку, попробуйте ещё раз")
                 return
-            try:
-                ctx.db.log("tg", "declined", target=str(vac_id), result="ok")
-            except Exception:
-                ctx.log.warning("[tg_outreach] не удалось записать метрику отказа", exc_info=True)
+            if not dict(vacancy).get('is_test', 0):
+                try:
+                    ctx.db.log("tg", "declined", target=str(vac_id), result="ok")
+                except Exception:
+                    ctx.log.warning("[tg_outreach] не удалось записать метрику отказа", exc_info=True)
             try:
                 await cb.message.edit_reply_markup(reply_markup=None)
             except Exception:
@@ -635,10 +660,11 @@ async def setup(ctx):
             if result == "changed":
                 await cb.answer("Статус уже изменился; не откладываю.", show_alert=True)
                 return
-            try:
-                ctx.db.log("tg", "deferred", target=str(vac_id), result="ok")
-            except Exception:
-                ctx.log.warning("[tg_outreach] не удалось записать метрику отложения", exc_info=True)
+            if not dict(vacancy).get('is_test', 0):
+                try:
+                    ctx.db.log("tg", "deferred", target=str(vac_id), result="ok")
+                except Exception:
+                    ctx.log.warning("[tg_outreach] не удалось записать метрику отложения", exc_info=True)
             try:
                 await cb.message.edit_reply_markup(reply_markup=None)
             except Exception:

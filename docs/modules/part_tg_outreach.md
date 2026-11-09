@@ -60,6 +60,11 @@
   голоса) → НЕ отправляет, needs_manual + уведомление.
 - **Пара черновик→итог (09.11):** `_deliver(..., bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
   при `sent` пишутся `bot_draft` + `letter_variant=LETTER_VARIANT` (итог — `outreach_text`); `mail_task` не пишет.
+- **🧪 Тестовые вакансии (`is_test=1`, 09.11, `/smoke`):** `outreach_task` не зовёт `_prepare`/`_resolve` — адресат `me`
+  (Избранное), заголовок confirm «🧪 Смоук: письмо уйдёт в Избранное (Saved Messages), НЕ рекрутёру»; `_available(skip_limit=True)`
+  (спам-флаг и флуд проверяются, дневной лимит — нет); при `sent` НЕ пишутся `tg_outreach_contacted:*` и дневной счётчик. Второй
+  барьер в `_deliver`: тестовая строка + адресат не `me` ИЛИ `auto` → ERROR + уведомление, отправки нет. `autopilot_tick` отбрасывает
+  тестовую, даже если запрос её вернул. `tgdefer:`/`tgskip:` меняют статус, но не пишут `action_log`. CV-аттач — как у живых.
 - `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`; **гейт релокации ДО `_prepare`** (09.11; без резолва
   юзернейма): `autopilot_relocation_block(verdict)` для профиля-победителя → под `_send_lock` `needs_manual` + уведомление
   «Автопилот не отправил вакансию #id: <причина>»; ручное «Написать» не гейтится; `silent`-подготовка, НЕ писать

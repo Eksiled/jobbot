@@ -116,6 +116,11 @@ async def setup(ctx: AppContext) -> None:
         register_hashtag_handlers(ctx)
     except Exception:
         ctx.log.warning('[tg_hashtag] handler registration failed', exc_info=True)
+    try:
+        from part_tg_monitor.post_search_io import register_post_search_handlers
+        register_post_search_handlers(ctx)
+    except Exception:
+        ctx.log.warning('[tg_post_search] handler registration failed', exc_info=True)
     cfg = ctx.app.cfg.tg_monitor
     s = ctx.app.settings
 
@@ -452,6 +457,9 @@ async def setup(ctx: AppContext) -> None:
     from core.background import start_background_loop
     from part_tg_monitor.discovery import discovery_loop
     start_background_loop(ctx, "discovery", lambda: discovery_loop(ctx))
+    if ctx.app.cfg.post_search.enabled:
+        from part_tg_monitor.post_search_io import post_search_loop
+        start_background_loop(ctx, 'tg_post_search', lambda: post_search_loop(ctx, client))
     if ctx.app.cfg.onboard.enabled:
         from part_tg_monitor.channel_onboard_io import onboard_loop, pull_loop
         start_background_loop(ctx, 'tg_onboard',

@@ -267,6 +267,30 @@ class OnboardCfg(BaseModel):
     pull_prune_days: float = Field(default=14, gt=0)
 
 
+class PostSearchDiscoveryCfg(BaseModel):
+    enabled: bool = False
+    queries: list[str] = Field(default_factory=lambda: [
+        'рекрутер', 'рекрутинг', 'подбор персонала', 'hrbp', 'сорсер',
+        'recruiter', 'talent acquisition', 'sourcer', 'hr generalist', 'people partner'])
+    daily_queries: int = Field(default=10, ge=1, le=100)
+    run_hour_local: int = Field(default=11, ge=0, le=23)
+    jitter_minutes: int = Field(default=40, ge=0, le=180)
+    max_age_days: int = Field(default=60, ge=1)
+    max_pages: int = Field(default=30, ge=1, le=100)
+    page_delay_seconds: IntPair = Field(default_factory=lambda: [3, 8])
+    preview_cap: int = Field(default=20, ge=0, le=100)
+    card_max: int = Field(default=10, ge=1, le=10)
+    min_hr_share: float = Field(default=0.15, ge=0, le=1)
+    max_ad_share: float = Field(default=0.5, ge=0, le=1)
+    max_silence_days: int = Field(default=30, ge=1)
+    @field_validator('page_delay_seconds')
+    @classmethod
+    def validate_page_delay(cls, value):
+        if value[0] < 0:
+            raise ValueError('page delay must be nonnegative')
+        return value
+
+
 class HashtagDiscoveryCfg(BaseModel):
     enabled: bool = False
     tags: list[str] = Field(default_factory=lambda: [
@@ -389,6 +413,7 @@ class Config(BaseModel):
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
     onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     hashtag: HashtagDiscoveryCfg = Field(default_factory=HashtagDiscoveryCfg)
+    post_search: PostSearchDiscoveryCfg = Field(default_factory=PostSearchDiscoveryCfg)
     resumes: list[ResumeBinding] = Field(default_factory=list)
 
     _cv_path_validator = field_validator("cv_path")(_validate_cv_path)

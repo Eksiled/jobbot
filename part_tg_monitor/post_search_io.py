@@ -1,0 +1,339 @@
+"""Guarded, paced global post search and owner approval."""
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+from datetime import UTC, datetime, timedelta
+from html import unescape
+
+from aiogram import F
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from core import config
+from core.background import background_sleep, mark_progress
+from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.timeutils import local_day_start_utc, tz_of
+from part_tg_monitor.channel_onboard import normalize
+from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
+from part_tg_monitor.hashtag_discovery import post_rows
+from part_tg_monitor.hashtag_discovery_io import _check_remains_locked
+from part_tg_monitor.post_search import aggregate_hits, build_card, preview_eligible, preview_stats
+
+_RUN_LOCK = asyncio.Lock()
+_MANUAL_TASKS = set()
+
+
+def _read_json(ctx, key, expected):
+    raw = ctx.db.get_meta(key)
+    if not raw:
+        return expected()
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, expected):
+            raise ValueError('unexpected type')
+        return value
+    except (ValueError, TypeError):
+        ctx.log.warning('[tg_post_search] invalid %s', key, exc_info=True)
+        value = expected()
+        if key == 'post_search_pending':
+            _save_json(ctx, key, value)
+        return value
+
+
+def _save_json(ctx, key, value):
+    ctx.db.set_meta(key, json.dumps(value, ensure_ascii=False))
+
+
+async def _guard_alert(ctx):
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text='Это был я — включить обратно', callback_data='psd:resume')]])
+    try:
+        await ctx.notifier.send('Квота поиска по постам снизилась неожиданно. '
+                                'Поиск отключён до подтверждения.', reply_markup=keyboard)
+        ctx.db.set_meta('post_search_guard_alert_pending', '')
+    except Exception:
+        ctx.log.warning('[tg_post_search] guard alert failed', exc_info=True)
+
+
+async def _paid_guard(ctx):
+    ctx.db.set_meta('post_search_paid_guard', 'paid')
+    ctx.db.set_meta('post_search_guard_alert_pending', '1')
+    await _guard_alert(ctx)
+
+
+async def search_query(ctx, client, query, stats):
+    """Search one query, checking quota after each page; never request paid Stars."""
+    from telethon.tl.functions.channels import SearchPostsRequest
+    from telethon.tl.types import InputPeerChannel, InputPeerEmpty
+
+    cfg = ctx.app.cfg.post_search
+    rows = []
+    rate, peer, offset = 0, InputPeerEmpty(), 0
+    previous = None
+    cutoff = datetime.now(UTC) - timedelta(days=cfg.max_age_days)
+    for page in range(cfg.max_pages):
+        if in_flood_backoff(ctx):
+            return rows, 'flood'
+        try:
+            async with ctx.tg_onboard_lock:
+                if in_flood_backoff(ctx):
+                    return rows, 'flood'
+                if page == 0:
+                    if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
+                        return rows, 'cap'
+                    previous = await _check_remains_locked(client)
+                    if stats['remains_before'] is None:
+                        stats['remains_before'] = previous
+                    stats['remains_after'] = previous
+                    if previous is None or previous <= 0:
+                        return rows, 'quota' if previous is not None else 'error'
+                    ctx.db.log('tg_post_search', 'search_call', target=query)
+                    stats['queries'] += 1
+                else:
+                    before = await _check_remains_locked(client)
+                    stats['remains_after'] = before
+                    if before is None:
+                        return rows, 'error'
+                    if before != previous:
+                        ctx.log.warning('[tg_post_search] quota changed between pages: %s -> %s',
+                                        previous, before)
+                        return rows, 'quota_changed'
+                result = await client(SearchPostsRequest(query=query, offset_rate=rate,
+                                      offset_peer=peer, offset_id=offset, limit=50),
+                                      flood_sleep_threshold=0)
+                stats['pages'] += 1
+                fresh_messages = [m for m in result.messages
+                                  if getattr(m, 'date', None) and m.date >= cutoff]
+                page_rows = post_rows(fresh_messages, result.chats)
+                rows.extend({**row, 'query': query} for row in page_rows)
+                stats['posts'] += len(page_rows)
+                ctx.db.log('tg_post_search', 'page', target=query, detail=str(len(page_rows)))
+                after = await _check_remains_locked(client)
+                stats['remains_after'] = after
+                if after is None:
+                    return rows, 'error'
+                paid = previous - after > (1 if page == 0 else 0)
+                previous = after
+        except Exception as exc:
+            if re.search(r'STARS|PAID', f'{type(exc).__name__} {exc}', re.I):
+                ctx.log.warning('[tg_post_search] paid search requirement', exc_info=True)
+                await _paid_guard(ctx)
+                return rows, 'paid'
+            seconds = flood_seconds(exc)
+            if seconds is not None:
+                set_flood_backoff(ctx, seconds)
+            ctx.log.warning('[tg_post_search] search or quota check failed', exc_info=True)
+            return rows, 'flood' if seconds is not None else 'error'
+        if paid:
+            await _paid_guard(ctx)
+            return rows, 'paid'
+        dates = [m.date for m in result.messages if getattr(m, 'date', None)]
+        if not result.messages or (dates and min(dates) < cutoff) or not getattr(result, 'next_rate', None):
+            break
+        last = result.messages[-1]
+        cid = getattr(getattr(last, 'peer_id', None), 'channel_id', None)
+        chat = next((c for c in result.chats if c.id == cid), None)
+        if chat is None or getattr(chat, 'access_hash', None) is None:
+            break
+        rate, peer, offset = result.next_rate, InputPeerChannel(chat.id, chat.access_hash), last.id
+        if page + 1 < cfg.max_pages:
+            await asyncio.sleep(random.uniform(*cfg.page_delay_seconds))
+    return rows, None
+
+
+def _subscribers(html):
+    match = re.search(r'<div class="tgme_page_extra">([^<]+)', html)
+    return unescape(match.group(1)).strip() if match else None
+
+
+async def run_post_search(ctx, client):
+    """Run discovery once, save statistics and send one owner approval card."""
+    stats = dict(ts=datetime.now(UTC).isoformat(), queries=0, pages=0, posts=0, hits=0,
+                 candidates=0, previewed=0, carded=0, remains_before=None, remains_after=None, stopped=None)
+    if _RUN_LOCK.locked():
+        stats['stopped'] = 'running'
+        return stats
+    async with _RUN_LOCK:
+        try:
+            if ctx.db.get_meta('post_search_paid_guard'):
+                if ctx.db.get_meta('post_search_guard_alert_pending'):
+                    await _guard_alert(ctx)
+                stats['stopped'] = 'paid_guard'
+                return stats
+            cfg = ctx.app.cfg.post_search
+            queries = [q.strip() for q in cfg.queries if q.strip()]
+            if queries:
+                day = datetime.now(tz_of(ctx.app.cfg)).date().toordinal()
+                start = (day * cfg.daily_queries) % len(queries)
+                queries = (queries[start:] + queries[:start])[:cfg.daily_queries]
+            rows = []
+            for query in queries:
+                found, stop = await search_query(ctx, client, query, stats)
+                rows.extend(found)
+                if stop:
+                    stats['stopped'] = stop
+                    break
+            if stats['stopped'] in ('paid', 'flood', 'error', 'quota_changed'):
+                return stats
+            try:
+                removed = (config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
+                           if config.REMOVED_CHANNELS_PATH.exists() else [])
+            except OSError:
+                ctx.log.warning('[tg_post_search] removed channels unavailable', exc_info=True)
+                stats['stopped'] = 'error'
+                return stats
+            rejected = _read_json(ctx, 'post_search_rejected', list)
+            candidates = aggregate_hits(rows, ctx.app.cfg.tg_monitor.filter,
+                monitored=ctx.app.cfg.tg_monitor.channels, queued=ctx.db.onboard_list(),
+                removed=removed, rejected=rejected, min_views=ctx.app.cfg.hashtag.min_views,
+                broadcast_min_channels=ctx.app.cfg.hashtag.broadcast_min_channels)
+            stats['hits'] = sum(c['hits'] for c in candidates)
+            stats['candidates'] = len(candidates)
+            ctx.db.log('tg_post_search', 'candidates', detail=str(len(candidates)))
+            if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
+                stats['stopped'] = 'card_already_sent'
+                return stats
+            selected = []
+            preview_used = ctx.db.post_search_action_count_since(
+                'preview', local_day_start_utc(ctx.app.cfg))
+            for index, candidate in enumerate(candidates[:max(0, cfg.preview_cap - preview_used)]):
+                if index or preview_used:
+                    await asyncio.sleep(random.uniform(2, 5))
+                try:
+                    ctx.db.log('tg_post_search', 'preview', target=candidate['username'])
+                    html = await asyncio.to_thread(fetch_preview, candidate['username'])
+                    if not html:
+                        continue
+                    posts = parse_preview_html(html)
+                    stats['previewed'] += 1
+                    info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter)
+                    if preview_eligible(info, cfg):
+                        selected.append({**candidate, **info, 'subscribers': _subscribers(html),
+                                         'tier': ctx.db.catalog_tier(candidate['username'])})
+                except Exception:
+                    ctx.log.warning('[tg_post_search] preview failed', exc_info=True)
+            # Choices can arrive while web previews are being fetched.
+            rejected_now = {normalize(name) for name in _read_json(ctx, 'post_search_rejected', list)}
+            queued_now = {normalize(row['username']) for row in ctx.db.onboard_list()}
+            selected = [c for c in selected if c['username'] not in rejected_now | queued_now]
+            if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
+                stats['stopped'] = 'card_already_sent'
+                return stats
+            selected = sorted(selected, key=lambda c: (-c['distinct_queries'], -c['hits'],
+                              -c['hr_vacancy_share'], c['username']))[:cfg.card_max]
+            while selected and len(build_card(selected, cfg.card_max)[0]) > 3900:
+                selected.pop()
+            if selected:
+                pending = _read_json(ctx, 'post_search_pending', dict)
+                pending.update({c['username']: c for c in selected})
+                _save_json(ctx, 'post_search_pending', pending)
+                text, buttons = build_card(selected, cfg.card_max)
+                markup = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
+                    for row in buttons])
+                await ctx.notifier.send(text, parse_mode='HTML', reply_markup=markup)
+                stats['carded'] = len(selected)
+                ctx.db.log('tg_post_search', 'card_sent', detail=str(len(selected)))
+            return stats
+        except Exception:
+            stats['stopped'] = 'error'
+            raise
+        finally:
+            _save_json(ctx, 'post_search_last_run', stats)
+
+
+async def handle_post_search_choice(ctx, action, username):
+    """Persist an owner's add/reject choice; return a callback response."""
+    name = normalize(username)
+    pending = _read_json(ctx, 'post_search_pending', dict)
+    candidate = pending.get(name)
+    if not candidate:
+        return 'Уже обработано или карточка устарела'
+    if action == 'no':
+        rejected = _read_json(ctx, 'post_search_rejected', list)
+        if name not in rejected:
+            rejected.append(name)
+            _save_json(ctx, 'post_search_rejected', rejected)
+    elif action == 'add':
+        ctx.db.insert_hashtag_catalog_channel(name, source='tg_post_search',
+            channel_id=str(candidate['peer_id']), title=candidate['title'],
+            posts_seen=candidate['posts_in_preview'], job_rate=candidate['hr_vacancy_share'],
+            avg_views=candidate['avg_views'])
+        ctx.db.onboard_enqueue_with_peer([(name, 50.0, candidate['peer_id'], candidate['access_hash'])])
+    else:
+        return 'Неизвестное действие'
+    pending.pop(name)
+    _save_json(ctx, 'post_search_pending', pending)
+    ctx.db.log('tg_post_search', action, target=name)
+    return 'добавлен в чтение' if action == 'add' else 'Канал отклонён'
+
+
+def register_post_search_handlers(ctx):
+    """Register owner-only approval, guard reset and manual search handlers."""
+    @ctx.notifier.dp.callback_query(F.data.startswith('psd:'), F.from_user.id == ctx.notifier.owner_id)
+    async def choice(cb):
+        parts = cb.data.split(':')
+        if parts == ['psd', 'resume']:
+            ctx.db.set_meta('post_search_paid_guard', '')
+            ctx.db.set_meta('post_search_guard_alert_pending', '')
+            ctx.db.log('tg_post_search', 'guard_reset')
+            await cb.answer('Включено')
+            try:
+                await cb.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                ctx.log.warning('[tg_post_search] cannot remove guard keyboard', exc_info=True)
+        elif len(parts) == 3 and parts[1] in ('add', 'no'):
+            await cb.answer(await handle_post_search_choice(ctx, parts[1], parts[2]))
+
+    @ctx.notifier.dp.message(Command('post_search'), F.from_user.id == ctx.notifier.owner_id)
+    async def manual(message):
+        client = getattr(ctx, 'tg_client', None)
+        if client is None:
+            await message.answer('Telegram недоступен')
+            return
+        if _RUN_LOCK.locked() or any(not task.done() for task in _MANUAL_TASKS):
+            await message.answer('Поиск по постам уже идёт')
+            return
+
+        async def run_manual():
+            try:
+                stats = await run_post_search(ctx, client)
+                stop_reason = {
+                    None: 'нет', 'running': 'поиск уже идёт', 'paid_guard': 'защита квоты',
+                    'paid': 'снижение квоты', 'flood': 'ограничение Telegram',
+                    'error': 'ошибка', 'quota': 'квота исчерпана', 'cap': 'дневной лимит',
+                    'quota_changed': 'квота изменилась',
+                    'card_already_sent': 'карточка уже была сегодня',
+                }.get(stats['stopped'], 'неизвестная причина')
+                await ctx.notifier.send(
+                    f"Поиск по постам завершён: запросов: {stats['queries']}, "
+                    f"страниц: {stats['pages']}, постов: {stats['posts']}, "
+                    f"совпадений: {stats['hits']}, кандидатов: {stats['candidates']}, "
+                    f"превью: {stats['previewed']}, в карточке: {stats['carded']}, "
+                    f"остановка: {stop_reason}")
+            except Exception:
+                ctx.log.warning('[tg_post_search] manual run failed', exc_info=True)
+                await ctx.notifier.send('Ошибка поиска по постам')
+
+        task = asyncio.create_task(run_manual())
+        _MANUAL_TASKS.add(task)
+        task.add_done_callback(_MANUAL_TASKS.discard)
+        await message.answer('Поиск по постам запущен…')
+
+
+async def post_search_loop(ctx, client):
+    """Run at most once per local day at the configured hour plus jitter."""
+    while True:
+        mark_progress(ctx, 'tg_post_search', 'ожидание')
+        now = datetime.now(tz_of(ctx.app.cfg))
+        cfg = ctx.app.cfg.post_search
+        target = now.replace(hour=cfg.run_hour_local, minute=0, second=0, microsecond=0)
+        target += timedelta(minutes=random.uniform(0, cfg.jitter_minutes))
+        if target <= now:
+            target += timedelta(days=1)
+        await background_sleep(ctx, 'tg_post_search', (target - now).total_seconds())
+        mark_progress(ctx, 'tg_post_search', 'поиск')
+        await run_post_search(ctx, client)

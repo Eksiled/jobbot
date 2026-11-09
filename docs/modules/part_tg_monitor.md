@@ -7,6 +7,34 @@
 `tg_pause/resume`, `tg_add/remove_channel`, `tg_backfill`).
 
 ## Под-сервисы
+### `post_search.py` — чистые правила поиска каналов по постам
+- `phrase_matches(text, query)` требует все слова фразы по границе слова с нормализацией ё/е.
+- `generic_vacancy(text, filter_cfg)` применяет только общие ключи, стоп-слова и жанровый сигнал вакансии;
+  личные настройки формата и исключений не участвуют.
+- `aggregate_hits(rows, filter_cfg, ...)` исключает известные каналы и межканальные повторы, собирает
+  статистику уникальных постов и запросов с сохранением peer_id/access_hash.
+- `preview_stats(posts, filter_cfg)` считает доли HR-вакансий, удалёнки и рекламы; `preview_eligible(stats, cfg, now)`
+  применяет общие отсечения, не отбрасывая каналы по доле удалёнки. Это чистые функции без I/O и БД.
+
+### `post_search_io.py` + `channel_preview.py` — поиск каналов по постам
+Назначение: раз в день собрать кандидатов по общим HR-вакансиям и показать владельцу одну карточку;
+включение `PostSearchDiscoveryCfg.enabled` по умолчанию выключено. `/post_search` запускает вручную.
+- `build_card(candidates, card_max)` в `post_search.py` сортирует и строит текст и кнопки.
+- `search_query(ctx, client, query, stats)` постранично вызывает `SearchPostsRequest(query=...)`, с
+  общей блокировкой Telethon и проверкой остатка до первого вызова и после каждой страницы.
+- `run_post_search(ctx, client)` применяет дневной лимит, обогащает публичным превью и сохраняет статистику.
+- `handle_post_search_choice(ctx, action, username)` сохраняет отказ либо добавляет в каталог и pull-очередь с peer.
+- `register_post_search_handlers(ctx)` регистрирует только для владельца команду и кнопки, включая сброс guard.
+- `post_search_loop(ctx, client)` запускает поиск по локальному времени с jitter через общий background supervisor.
+- `parse_preview_html(html)` разбирает публичные посты; `fetch_preview(username, ...)` загружает страницу;
+  их также использует совместимый CLI `scripts/fetch_channel_preview.py`.
+- `DB.post_search_action_count_since(action, since)` считает дневные запросы по action_log.
+
+Инварианты: никогда не передавать `allow_paid_stars` и не платить Stars; неожиданный расход квоты —
+постоянный guard и уведомление с кнопкой сброса, неизвестная квота и FloodWait — остановка без вердикта.
+Личные фильтры, предпочтение удалёнки и LLM не отбрасывают каналы. До кнопки владельца подписок и
+очереди нет. Связи: `core/flood`, `core/background`, `ctx.notifier`, Telethon, публичный t.me/s.
+Таблицы: `action_log`, `kv` (pending, rejected, guard, last_run), `channel_catalog`, `channel_onboard`.
 ### `__init__.py` — хендлер и жизненный цикл
 - `setup` поднимает Telethon, **берёт entity из `get_dialogs()` (НЕ пачка `get_entity`)** — корень
   рецидивных FloodWait (B29); мониторинг встаёт даже во время resolve-флуда. Недостающие каналы —

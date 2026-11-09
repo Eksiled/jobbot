@@ -160,3 +160,18 @@ def test_monitor_registers_smoke_before_telethon_configuration_check(monkeypatch
              log=logging.getLogger('smoke-test'))
     asyncio.run(monitor.setup(ctx))
     registered.assert_called_once_with(ctx)
+
+
+def test_monitor_tolerates_post_search_registration_failure(monkeypatch):
+    from part_tg_monitor import post_search_io
+
+    def fail_registration(ctx):
+        raise RuntimeError('registration failed')
+
+    monkeypatch.setattr(smoke_io, 'register_smoke', Mock())
+    monkeypatch.setattr(post_search_io, 'register_post_search_handlers', fail_registration)
+    log = Mock()
+    ctx = NS(app=NS(cfg=NS(tg_monitor=NS(), onboard=NS(enabled=False)),
+                    settings=NS(tg_api_id=None, tg_api_hash=None)), log=log)
+    asyncio.run(monitor.setup(ctx))
+    log.warning.assert_any_call('[tg_post_search] handler registration failed', exc_info=True)

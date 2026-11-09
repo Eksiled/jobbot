@@ -181,3 +181,19 @@
 - product в БД (16): product_jobs, ya_jobs_pm, cliquejobs, top_proit, productjobgo, juniors_managers_jobs, workfortop_pro,
   product_manager_find_dreamoffer, kesmaty_outstaff, jobs_pm, product_project_job, careerhub_pm, productvacancy, job_for_relocation,
   talentatweb3, products_jobs_projects.
+
+## 09.11 ~15:30 — сборщик широкого каталога (2-й акк): ВАЛИДАЦИЯ тегов (ГОТОВО ~16:50)
+- Код: `scripts/catalog_collector.py` + `part_tg_monitor/catalog_collector.py` (ветка claude/catalog-collector-9e557b, `179d654`).
+- Теги: `config/catalog_collector_tags.yaml` — ~75 тегов, 13 направлений (без hr/product, их ищет основной акк). Апрув юзера 09.11.
+- Прогон `validate --pages 2` со 2-го акка (`data/second.session`), ≈150 вызовов `hashtag=`, паузы 20–40 с, БД read-only, без записи.
+  Лог: `data/tg_hashtag_pool/collector_validate_20261109.log`, отчёт `collector_validate_<ts>.json`, сырьё `<тег>_collector_<ts>.jsonl`.
+- **ИТОГ:** 150 вызовов, **0 FloodWait**, квота remains не падала (hashtag= бесплатен подтверждено), БД не тронута.
+  Отчёт `collector_validate_20261109_103237_903007.json`. 75 тегов: **keep 19 / spam 43 / dead 13**; **38 новых каналов** (≈0.25/вызов).
+- **Англ. теги почти ВСЕ спам-захвачены:** 100 постов за минуты, ~100 разных каналов, views≤1 у 95–100% (сеть бот-релеев).
+  Исключения: `ui_ux` (15 каналов, история с 05.09, 4 новых), `sales`/`dataanalyst`/`appsec` (по 1 новому — на грани).
+- **Рабочие — русские профессии:** юрисконсульт 6 (история с 26.08), ассистентруководителя 5 (с 11.01), бухгалтер 4, юрист 3,
+  офисменеджер 2, преподаватель 2; по 1 — аналитик, дизайнер, маркетолог, таргетолог, менеджерпопродажам, редактор, монтажер,
+  сценарист, репетитор. Глубокая история = признак не-спамного тега.
+- **Пустые направления:** engineering (12 spam + разработчик dead), support_ops, customer_success — 0 новых.
+- Новые каналы — много гео-досок (Бишкек/Алматы/Ереван/Калининград); качество решит штатный catalog_build.
+- yaml почищен: активны 19 keep-тегов, spam/dead — в комментарии с датой. Следующий шаг (по апруву): бэкап БД → `collect` → preview `--source tg_hashtag2` → catalog_build → label.

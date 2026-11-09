@@ -84,7 +84,7 @@
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`
-  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет направление и домен независимыми полями JSON; кэш `direction_domain`), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
+  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет направление и домен независимыми полями JSON; кэш `direction_domain`), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`; `--source`/`--since`/`--db` — выборка по источнику, напр. `tg_hashtag2`), `part_tg_monitor/catalog_collector.py` (сборщик 2-го акка, 09.11),
   `core/settings_menu.py` (команды каталога в боте). `part_tg_monitor/hashtag_discovery.py` (07.11: гейт `job_signal`,
   скоринг `channel_quality`/`catalog_tier`, `looks_like_job_post` — только в `job_posts`). Результаты пишутся в БД через `core/db.py`.
 

@@ -151,21 +151,34 @@ def _delay_range(value: str) -> tuple[float, float]:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Собрать публичные превью каналов")
     ap.add_argument("--usernames", help="имена каналов через запятую вместо выборки из БД")
+    ap.add_argument("--source", help="catalog source; default uses discovery shortlist/keep")
+    ap.add_argument("--since", help="first_seen lower bound (YYYY-MM-DD)")
+    ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--limit", type=int, help="максимум каналов")
     ap.add_argument("--delay-seconds", type=_delay_range, default=_delay_range("2,5"))
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "tgstat_pool" /
                     "discovery_preview.jsonl")
     args = ap.parse_args()
+    if args.since is not None and args.source is None:
+        ap.error("--since requires --source")
     if args.limit is not None and args.limit < 0:
         ap.error("--limit должен быть неотрицательным")
     logging.basicConfig(level=logging.WARNING)
     if args.usernames is not None:
         usernames = [name.strip().lstrip("@") for name in args.usernames.split(",") if name.strip()]
     else:
-        with closing(connect_readonly(DB_PATH)) as conn:
-            usernames = [row[0] for row in conn.execute(
-                "SELECT username FROM channel_catalog WHERE source='discovery' "
-                "AND tier IN ('shortlist','keep') AND spam_share IS NULL") if row[0]]
+        with closing(connect_readonly(args.db)) as conn:
+            if args.source is None:
+                sql = ("SELECT username FROM channel_catalog WHERE source='discovery' "
+                       "AND tier IN ('shortlist','keep') AND spam_share IS NULL")
+                params = []
+            else:
+                sql = "SELECT username FROM channel_catalog WHERE source=?"
+                params = [args.source]
+                if args.since:
+                    sql += " AND first_seen >= ?"
+                    params.append(args.since)
+            usernames = [row[0] for row in conn.execute(sql, params) if row[0]]
     if args.limit is not None:
         usernames = usernames[:args.limit]
     args.out.parent.mkdir(parents=True, exist_ok=True)

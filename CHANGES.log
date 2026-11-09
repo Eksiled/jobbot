@@ -56,6 +56,14 @@
   (10: 9 fixed, 1 skipped) + повторное ревью фиксов. Тесты 1771 passed, ruff чисто, дрейф-чек OK. Живой прогон — не делался.
 - Фикс poison pill (просьба мейна): исключение LLM → +1 `llm_errors` у вакансии (attempts не трогаем), кап `habr.max_llm_errors`=6 →
   терминальный `error` + WARN; `habr_pending` сортирует по `llm_errors ASC` (упавшая не блокирует очередь); за проход максимум 1 инкремент.
+## 2026-11-09 ~15:30 (P1: 2-й акк = сборщик широкого каталога) [ветка claude/catalog-collector-9e557b, НЕ в dev]
+- `part_tg_monitor/catalog_collector.py` (чистое) + `scripts/catalog_collector.py` (CLI validate/collect, вне бота): 2-й акк гоняет
+  бесплатный `SearchPostsRequest(hashtag=)` по ~75 тегам 13 направлений (`config/catalog_collector_tags.yaml`, без hr/product) → только
+  `channel_catalog` (source=tg_hashtag2, direction тега, без access_hash). Анти-бан: паузы 20–40 с (и между запусками), квота после
+  каждой страницы, стоп на FloodWait/падении квоты, дневной кап, ротация тегов; locked-ретрай; без миграций живой БД.
+- `scripts/fetch_channel_preview.py`: `--source`/`--since`/`--db` (дочитка каналов сборщика).
+- Ревью: Codex read-only (4 находки → fixed) + `/code-review` (7: 5 fixed, 2 skipped — обход миграций и guard по имени сессии осознанны).
+  1785 passed, ruff чисто. Решения юзера 09.11: теги как предложено, формат «отдельный скрипт», метка = направление тега.
 
 ## 2026-11-09 ~14:15 (мейн-пульт 09.11 день: P0 3 сл.3–5, распознаватель вакансий, хэштеги, рестарт, каталог; фиксация) [в dev, запушено]
 - **P0 3 закрыт:** сл.3 кодовые фразы `core/code_phrase.py` (`66f2276`), сл.4 пары черновик→итог `core/letter_pairs.py` + «✍️ Письма по

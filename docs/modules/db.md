@@ -100,7 +100,7 @@ attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (ку
 settings_ok (0 нет / 1 mute+archive применены / 2 канала нет в диалогах) · last_attempt_at · missing_in_dialogs/missing_observed_at (страйк ручной отписки) · queued_at/done_at/left_at.
 meta `onboard_push_paused` — пауза push при лимите подписок.
 meta хэштег-discovery: `hashtag_paid_guard` (стоп при платности), `hashtag_quota_baseline` (неразрешённый `remains`),
-`hashtag_next_index` (ротация тегов); `pull_pruned_at` (чистка pull раз в сутки). `channel_catalog.source` += `tg_hashtag`.
+`hashtag_next_index` (ротация тегов); `pull_pruned_at` (чистка pull раз в сутки). `channel_catalog.source` += `tg_hashtag`, `tg_hashtag2` (сборщик 2-го акка `scripts/catalog_collector.py`, пишет через `insert_hashtag_catalog_channel`).
 Индексы: `ix_tg_content`, `ix_catalog_tier/direction/score`, `ix_onboard_status_mode` — создаются в `_migrate`.
 
 ## Связи

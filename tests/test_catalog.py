@@ -36,6 +36,92 @@ def test_seeker_hashtag_after_blank_lines():
     assert job_post_features("\n\nIsh joyi kerak")["seeker"]
 
 
+@pytest.mark.parametrize("text", [
+    "⭐ ВАКАНСИИ В АГЕНТСТВЕ ⭐\nИщем кандидатов в команду!\n• Чаттеры (Операторы OnlyFans)\n • Доход: ставка $150 + 20% с продаж\n • График: смены на выбор\n • Обязанности: ведение диалогов",
+    "Привет! Я представляю вебкам-студию.\nРасширяем команду и приглашаем операторов и рекрутеров к удалённой работе.\nУсловия оплаты, график и обязанности обсуждаются.\nTelegram: @somestudio",
+    "🩷 Вакансия: тимлид рекрутеров (скаутов) 🩷\n💲 Пассивный заработок с каждой смены модели\n💲 Бонусы за количество моделей\n🩷 куча оферов для вебки, of / fansly 🩷\nписать: @someone",
+    "Ищем скаутов моделей!\nЗ/п от $1000, обучение\n📍 Удалённо\n💼 Агентство",
+    "Оператор стримов без опыта\nРаботаем с моделями\nЗ/п от 00",
+    "🔥 GLOBAL OTC — FIAT FIRST ➡️ USDT SECOND!\nВакансия: менеджер\nWe pay fiat first, best exchange rates",
+    "Требуется помощник для P2P-арбитража\nДоход от 3000 $ в месяц\nОбязанности: сделки на биржах",
+    "Обменяем USDT по лучшему курсу!\nПиши @someexchange",
+])
+def test_anti_genre_vetoes_disguised_posts(text):
+    assert job_post_features(text)["anti_genre"]
+    assert not looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("text", [
+    "ML Engineer\nОбязанности: обучать ML-модели, деплоить модели в прод\nТребования: Python, PyTorch\nЗарплата: от 300 000 ₽",
+    "AI / ML Engineer (Python)\nОпыт работы: 1–3 года\nЗадачи: обучение и верификация модели, стриминг данных\nЗарплата: от 250 000 ₽",
+    "Product Manager — финтех платежи\nЗаработная плата: 2 000 – 2 500 USDT\nЗадачи: верификация моделей скоринга, OTC-провайдеры\nФормат: удалённо",
+    "Бизнес-аналитик\nЗадачи: описывать бизнес-модель продукта\nУсловия: удалённо",
+    "Ищем операторов колл-центра\nОбязанности: входящие звонки\nЗарплата: от 50 000 ₽\nГрафик: 5/2",
+    "Backend Engineer, P2P payments (fintech)\nRequirements: Go, PostgreSQL\nWe offer: remote, $5000",
+    "OTC Trader\nТребования: опыт на крипто-рынке, понимание ликвидности USDT\nУсловия: удалённо, бонусы\nКонтакты: резюме @somefund",
+    "#вакансия #HR #рекрутер #удаленка\n💰 HR-специалист / рекрутер в онлайн-школу\n🎯 Что нужно делать:\n▪️ Искать менеджеров по продажам\n▪️ Проводить собеседования",
+    "#Вакансия\n\nМы — криптоброкер. Через нас можно легально покупать и продавать USDT.\nИщем персональных менеджеров с клиентской базой в крипте, OTC.\n\nЧто важно:\n• опыт продаж\nУсловия: % от оборота",
+])
+def test_anti_genre_preserves_vacancies(text):
+    assert not job_post_features(text)["anti_genre"]
+    assert looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("marker", [
+    "onlyfans", "ОНЛИФАНСЕ", "fansly", "manyvids", "loyalfans", "chaturbate",
+    "stripchat", "стрипчат", "вебкам-студия", "webcam studio", "cam model", "вебки", "вебка", "вебку", "вебке",
+    "моделей и чаттеров", "модель чат-оператор", "модели и оператор стримов",
+    "смены модели", "fiat first", "we pay fiat", "pay fiat first", "обмен usdt",
+    "обменяем usdt", "usdt ⇄", "sell usdt", "продать usdt", "p2p-арбитраж", "p2p-арбитражный бизнес",
+    "p2p арбитраж", "арбитраж p2p", "арбитраж на p2p", "связки p2p", "p2p связками",
+    "OTC USDT fiat", "OTC USDT фиат", "OTC USDT exchange rates", "OTC USDT курс обмена",
+    "OTC USDT commissions",
+])
+def test_anti_genre_marker_variants(marker):
+    assert job_post_features(marker)["anti_genre"]
+
+
+@pytest.mark.parametrize("text", [
+    "xonlyfansx", "супервебкам", "модели данных", "моделирование", "скаутов",
+    "fiat firsthand", "обмен usdtcoin", "отцом usdt fiat",
+    "OTC USDT fiat\nТребования: опыт", "OTC fiat", "OTC USDT",
+])
+def test_anti_genre_requires_word_boundaries_and_combinations(text):
+    assert not job_post_features(text)["anti_genre"]
+
+
+@pytest.mark.parametrize("text", [
+    "Оператор поддержки (удалённо)\nТребования: ПК с вебкамерой и гарнитурой\nЗарплата: 60 000 ₽",
+    "Support Agent (remote)\nRequirements: laptop with a webcam\nSalary: $800",
+    "ML Engineer\nОбязанности: обучать модели ранжирования и деплоить их в прод, писать пайплайны данных и следить за метриками качества.\nО продукте: платформа для скаутов футбольных талантов\nЗарплата: $5000",
+])
+def test_anti_genre_preserves_device_and_distant_scout_vacancies(text):
+    assert not job_post_features(text)["anti_genre"]
+    assert looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Вакансия: вебкам-студия", "Vacancy: webcam studio",
+    "Скаут— поиск моделей", "Ищем скаутов моделей!",
+    "Ищем моделей для Only Fans. Зарплата: $3000", "Only-Fans",
+    "модели" + " " * 80 + "скаут", "скаут" + " " * 80 + "модели",
+])
+def test_anti_genre_platform_and_nearby_companion_variants(text):
+    assert job_post_features(text)["anti_genre"]
+
+
+@pytest.mark.parametrize("text", [
+    "модели" + " " * 81 + "скаут", "скаут" + " " * 81 + "модели",
+])
+def test_anti_genre_companion_outside_proximity(text):
+    assert not job_post_features(text)["anti_genre"]
+
+
+def test_anti_genre_uses_precomputed_core_groups():
+    assert catalog._is_adult_or_otc("sell USDT", set())
+    assert not catalog._is_adult_or_otc("sell USDT", catalog._CORE)
+
+
 def test_hyphenated_top_is_not_article():
     assert looks_like_job_post("Топ-менеджер в финтех\nЗадачи: стратегия\nЗарплата: 500 000 ₽")
 

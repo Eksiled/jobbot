@@ -99,6 +99,53 @@ def test_deferred_card_truncates_text_to_fit_budget():
     assert card.endswith('…\ncontact')
 
 
+def test_deferred_card_shows_best_profile_score():
+    from part_tg_outreach import tg_deferred_card
+
+    row = {'id': 1, 'match_scores': '{"senior_ta":{"score":92},"hrbp":{"score":70}}',
+           'source_channel': 'channel', 'text': 'vacancy'}
+    assert tg_deferred_card(row).splitlines() == ['#1', '🎯 Мэтч: 92%', 'channel', 'vacancy']
+
+
+@pytest.mark.parametrize('scores, fallback, expected', [
+    ('broken', 81, '🎯 Мэтч: 81%'),
+    ('', None, None),
+    ('broken', None, None),
+    ('[]', 81, '🎯 Мэтч: 81%'),
+    ('{"profile":{"score":true}}', True, None),
+])
+def test_deferred_card_score_fallback(scores, fallback, expected):
+    from part_tg_outreach import tg_deferred_card
+
+    row = {'match_scores': scores}
+    if fallback is not None:
+        row['match_score'] = fallback
+    card = tg_deferred_card(row)
+    assert (card.splitlines()[1] if '🎯' in card else None) == expected
+
+
+def test_deferred_card_score_counts_towards_budget():
+    from part_tg_outreach import tg_deferred_card
+
+    card = tg_deferred_card({'id': 1, 'source_channel': 'channel', 'text': 'a' * 10000,
+                             'apply_url': 'contact', 'match_score': 92})
+    assert len(card) <= 3800
+    assert card.splitlines()[:3] == ['#1', '🎯 Мэтч: 92%', 'channel']
+    assert card.endswith('…\ncontact')
+
+
+def test_deferred_card_accepts_sqlite_row():
+    from part_tg_outreach import tg_deferred_card
+
+    with sqlite3.connect(':memory:') as db:
+        db.row_factory = sqlite3.Row
+        db.execute('CREATE TABLE vacancy (id INTEGER, match_scores TEXT, text TEXT)')
+        db.execute('INSERT INTO vacancy VALUES (?, ?, ?)',
+                   (1, '{"profile":{"score":92}}', 'vacancy'))
+        row = db.execute('SELECT * FROM vacancy').fetchone()
+        assert tg_deferred_card(row) == '#1\n🎯 Мэтч: 92%\nvacancy'
+
+
 def test_tg_deferred_open_falls_back_when_send_rejects_url():
     url = 'https://example.com/jobs/1'
     send = AsyncMock(side_effect=[ValueError('rejected'), None])

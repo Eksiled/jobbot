@@ -37,9 +37,9 @@
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
 - **Хабр Карьера (09.11, `part_habr`):** таблица `habr_vacancies` (habr_id UNIQUE, статусы pending/filtered/matched/below/
-  deferred/declined/gone/failed, attempts, match_scores/best_key/best_score/analysis_info, delivered_at; индекс `ix_habr_status` в
+  deferred/declined/gone/failed/error, attempts, llm_errors, match_scores/best_key/best_score/analysis_info, delivered_at; индекс `ix_habr_status` в
   `_migrate`). Методы `habr_seen_ids`, `habr_insert` (INSERT OR IGNORE), `habr_pending`, `habr_undelivered`, `habr_count`,
-  `habr_bump_attempt` (кап → `failed`), `habr_save_score` (только из `pending`), `habr_mark_delivered`, `habr_set_status`
+  `habr_bump_attempt` (кап → `failed`), `habr_bump_llm_error` (кап `max_llm_errors` → `error`; `habr_pending` по `llm_errors ASC`), `habr_save_score` (только из `pending`), `habr_mark_delivered`, `habr_set_status`
   (атомарный гард `from_statuses`), `habr_get`; read-only `hh_status_by_key(norm_key)` — статус ПОСЛЕДНЕЙ строки
   `hh_applications` с тем же ключом компания+название (`core/vacancy_key.norm_key`), только для пометки карточки.
 - **Пары «черновик бота → итог» (09.11, P0 3 шаг 4):** колонки `bot_draft`/`letter_variant` в `hh_applications` и

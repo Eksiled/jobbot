@@ -38,7 +38,9 @@
   пишутся** (переоценка в следующем проходе, счётчик `incomplete`) → `pending`. Сначала дослать недоставленные
   `matched`, затем до `max_details` `pending`: HTML → описание (нет → +попытка, на `max_attempts` → `failed`) →
   скоринг `core.scoring.score_profiles` + `textgen.analyze_vacancy` (нераспознанный ответ → +попытка; **исключение LLM
-  = сбой провайдера → стоп обработки БЕЗ траты попыток**) → порог `scoring.threshold_for_key` (как HH) → `matched`
+  → стоп обработки БЕЗ траты `attempts`, но +1 к `llm_errors` этой вакансии** (сбой провайдера и сбой на конкретной вакансии
+  надёжно не различить — `text_gen` бросает `RuntimeError` в обоих случаях; поэтому щедрый кап `max_llm_errors`=6 ≈ 36 ч, затем
+  терминальный `error` + WARN; очередь `pending` сортируется по `llm_errors ASC` → упавшая уходит в конец, poison pill не блокирует)) → порог `scoring.threshold_for_key` (как HH) → `matched`
   (карточка) / `below`. `textgen is None` → WARN, pending остаются. Пауза `request_pause` между ВСЕМИ HTTP-запросами,
   модульный `asyncio.Lock` (один проход). INFO-лог `[habr] unmatched divisions: …` — для сверки дефолтного списка
   специализаций на первом живом прогоне. Итог → `action_log` (`habr`/`pass`).
@@ -61,7 +63,7 @@
 
 ## Конфиг — `habr:` (`core/config.HabrCfg`)
 `enabled` (false) · `base_url` · `interval_hours` (6) · `hours` ([9,23]) · `per_page` (25) · `max_pages` (4) ·
-`max_details` (15) · `request_pause` ([4,9]) · `max_age_days` (14) · `max_attempts` (3) · `divisions`.
+`max_details` (15) · `request_pause` ([4,9]) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `divisions`.
 
 ## Связи
 - **Зовёт:** `core/scoring` (`score_profiles`, `threshold_for_key`), `core/text_gen` (`analyze_vacancy`), `core/notify`
@@ -69,7 +71,7 @@
 - **Кто зовёт:** `main.PARTS` (после `part_hh`).
 
 ## Таблицы БД
-`habr_vacancies` (habr_id UNIQUE; статусы `pending/filtered/matched/below/deferred/declined/gone/failed`; attempts;
+`habr_vacancies` (habr_id UNIQUE; статусы `pending/filtered/matched/below/deferred/declined/gone/failed/error`; attempts, llm_errors;
 match_scores/best_key/best_score/analysis_info; delivered_at). Индекс `ix_habr_status` — в `_migrate`. Методы:
-`habr_seen_ids`, `habr_insert`, `habr_pending`, `habr_undelivered`, `habr_count`, `habr_bump_attempt`, `habr_save_score`,
+`habr_seen_ids`, `habr_insert`, `habr_pending`, `habr_undelivered`, `habr_count`, `habr_bump_attempt`, `habr_bump_llm_error`, `habr_save_score`,
 `habr_mark_delivered`, `habr_set_status`, `habr_get`; read-only `hh_status_by_key` по `hh_applications`.

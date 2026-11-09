@@ -49,7 +49,7 @@ SCHEMA: list[str] = [
         title TEXT, company TEXT, url TEXT, divisions TEXT, grade TEXT, salary TEXT,
         predicted_salary TEXT, skills TEXT, locations TEXT, remote INTEGER,
         published_at TEXT, norm_key TEXT, status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0, match_scores TEXT, best_key TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, llm_errors INTEGER NOT NULL DEFAULT 0, match_scores TEXT, best_key TEXT,
         best_score INTEGER, analysis_info TEXT, delivered_at TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac ON tg_vacancies(source_channel, message_id)",
@@ -198,6 +198,7 @@ _TG_UPDATABLE = {
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
+    "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
     "tg_vacancies": {"bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
@@ -1494,7 +1495,7 @@ class DB:
 
     @_db_locked
     def habr_pending(self, limit):
-        return self.conn.execute("SELECT * FROM habr_vacancies WHERE status='pending' ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
+        return self.conn.execute("SELECT * FROM habr_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at, id LIMIT ?", (limit,)).fetchall()
 
     @_db_locked
     def habr_count(self, status):
@@ -1507,6 +1508,13 @@ class DB:
     @_db_locked
     def habr_bump_attempt(self, habr_id, max_attempts):
         self.conn.execute("UPDATE habr_vacancies SET attempts=attempts+1, status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END, updated_at=? WHERE habr_id=? AND status='pending'", (max_attempts, utcnow_iso(), habr_id))
+        row = self.conn.execute('SELECT status FROM habr_vacancies WHERE habr_id=?', (habr_id,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def habr_bump_llm_error(self, habr_id, max_llm_errors) -> str:
+        self.conn.execute("UPDATE habr_vacancies SET llm_errors=llm_errors+1, status=CASE WHEN llm_errors+1>=? THEN 'error' ELSE 'pending' END, updated_at=? WHERE habr_id=? AND status='pending'", (max_llm_errors, utcnow_iso(), habr_id))
         row = self.conn.execute('SELECT status FROM habr_vacancies WHERE habr_id=?', (habr_id,)).fetchone()
         self.conn.commit()
         return row['status'] if row else None

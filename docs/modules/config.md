@@ -27,7 +27,7 @@
 - `TgMonitorCfg` ретрай (A1, 08.11): `retry_interval_minutes`=20 (интервал job `tg_retry` и база бэкоффа) ·
   `retry_max_attempts`=5 · `retry_max_age_hours`=48 (старше — `failed` без доставки).
 - `HabrCfg` (`cfg.habr`, 09.11) — источник Хабр Карьера (`part_habr`): `enabled`=**false** · `base_url` · `interval_hours`=6 ·
-  `hours`=[9,23] · `per_page`=25 · `max_pages`=4 · `max_details`=15 · `request_pause`=[4,9] · `max_age_days`=14 · `max_attempts`=3 ·
+  `hours`=[9,23] · `per_page`=25 · `max_pages`=4 · `max_details`=15 · `request_pause`=[4,9] · `max_age_days`=14 · `max_attempts`=3 · `max_llm_errors`=6 ·
   `divisions` (PM/продукт/HR, точное совпадение названий; сверить по INFO-логу первого прогона). См. `part_habr.md`.
 - `HashtagDiscoveryCfg` (`cfg.hashtag`, 07.11, P0.1) — хэштег-discovery каналов: `enabled`=**false** (вкл. после живого
   прогона) · `tags` (вакансия, вакансии, vacancy, job, hiring, remote, удаленка, работа, рекрутер, hr, cryptojobs, web3jobs) ·

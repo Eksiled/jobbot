@@ -134,6 +134,7 @@ class HabrCfg(BaseModel):
     request_pause: IntPair = Field(default_factory=lambda: [4, 9])
     max_age_days: int = 14
     max_attempts: int = Field(3, ge=1)
+    max_llm_errors: int = Field(6, ge=1)
     divisions: list[str] = Field(default_factory=lambda: [
         "Менеджер проекта", "Менеджер продукта", "Руководитель проектов",
         "Руководитель продукта", "Product owner", "Рекрутер", "IT-рекрутер",

@@ -123,6 +123,42 @@ def test_analysis_outage_preserves_attempts_and_stops_pass(setup):
         assert all(ctx.db.habr_get(str(i))['attempts'] == 0 for i in (1, 2))
         assert all(ctx.db.habr_get(str(i))['status'] == 'pending' for i in (1, 2))
     assert detail.await_count == ctx.app.cfg.habr.max_attempts + 1
+    assert sum(ctx.db.habr_get(str(i))['llm_errors'] for i in (1, 2)) == detail.await_count
+
+
+def test_analysis_failure_moves_behind_healthy_vacancy(setup):
+    ctx, listing, detail = setup
+    listing.return_value['list'].append(dict(listing.return_value['list'][0], id=2, title='Healthy'))
+
+    def analyze(text, profile):
+        if 'Healthy' not in text:
+            raise RuntimeError('vacancy failure')
+        return {'score': 90, 'reason': 'yes'}
+
+    ctx.textgen.analyze_vacancy = analyze
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert ctx.db.habr_get('1')['llm_errors'] == 1
+    assert ctx.db.habr_get('1')['attempts'] == 0
+    assert ctx.db.habr_get('2')['status'] == 'pending'
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert ctx.db.habr_get('2')['status'] == 'matched'
+    assert ctx.db.habr_get('1')['attempts'] == 0
+
+
+def test_analysis_failure_eventually_sets_error(setup):
+    ctx, listing, detail = setup
+    ctx.app.cfg.habr.max_llm_errors = 3
+
+    def fail(*args):
+        raise RuntimeError('vacancy failure')
+
+    ctx.textgen.analyze_vacancy = fail
+    for count in range(1, 4):
+        asyncio.run(runner.run_habr_pass(ctx))
+        row = ctx.db.habr_get('1')
+        assert row['llm_errors'] == count and row['attempts'] == 0
+        assert row['status'] == ('error' if count == 3 else 'pending')
+    assert not ctx.db.habr_pending(10)
 
 
 def test_unparsed_analysis_bumps_attempts(setup):

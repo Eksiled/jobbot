@@ -147,6 +147,9 @@ async def run_habr_pass(ctx):
                 except Exception as exc:
                     ctx.log.warning('[habr] analysis failed: %s', type(exc).__name__)
                     counts['errors'] += 1
+                    status = ctx.db.habr_bump_llm_error(row['habr_id'], cfg.max_llm_errors)
+                    if status == 'error':
+                        ctx.log.warning('[habr] vacancy %s set to error after %s LLM errors', row['habr_id'], cfg.max_llm_errors)
                     break
                 counts['scored'] += 1
                 threshold = threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key)

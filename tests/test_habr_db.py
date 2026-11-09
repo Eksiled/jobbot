@@ -1,5 +1,45 @@
+import sqlite3
+
 from core.db import DB, utcnow_iso
 from core.vacancy_key import norm_key
+
+
+def test_habr_migrates_llm_errors_on_existing_table(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    with sqlite3.connect(path) as conn:
+        conn.execute('''CREATE TABLE habr_vacancies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, habr_id TEXT NOT NULL UNIQUE,
+            title TEXT, company TEXT, url TEXT, divisions TEXT, grade TEXT, salary TEXT,
+            predicted_salary TEXT, skills TEXT, locations TEXT, remote INTEGER,
+            published_at TEXT, norm_key TEXT, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, match_scores TEXT, best_key TEXT,
+            best_score INTEGER, analysis_info TEXT, delivered_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)''')
+        conn.execute("INSERT INTO habr_vacancies (habr_id, status, created_at, updated_at) "
+                     "VALUES ('1', 'pending', '2026-01-01', '2026-01-01')")
+
+    db = DB(path)
+    columns = {row['name'] for row in db.conn.execute('PRAGMA table_info(habr_vacancies)')}
+    assert 'llm_errors' in columns
+    pending = db.habr_pending(10)
+    assert len(pending) == 1
+    assert pending[0]['habr_id'] == '1'
+    assert pending[0]['llm_errors'] == 0
+    db.close()
+
+
+def test_habr_llm_error_cap_and_pending_order(tmp_path):
+    db = DB(tmp_path / 'test.sqlite')
+    for ident in ('1', '2', '3'):
+        assert db.habr_insert({'habr_id': ident}, 'pending')
+    assert db.habr_bump_llm_error('1', 2) == 'pending'
+    assert [row['habr_id'] for row in db.habr_pending(10)] == ['2', '3', '1']
+    assert db.habr_bump_llm_error('1', 2) == 'error'
+    assert db.habr_bump_llm_error('1', 2) == 'error'
+    assert db.habr_get('1')['llm_errors'] == 2
+    assert db.habr_get('1')['attempts'] == 0
+    assert [row['habr_id'] for row in db.habr_pending(10)] == ['2', '3']
+    db.close()
 
 
 def test_habr_db(tmp_path):

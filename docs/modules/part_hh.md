@@ -110,6 +110,41 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   Бейдж «ожидание/не просмотрен» снимает ТОЛЬКО исход `viewed` — ручные `reply/interview/offer/reject` не трёт.
 
 ### `block.py` — `paused`/`report_block`/`report_relogin` (пауза по капче/блоку + relogin-алерт, B73).
+- **Пауза «только отправка» по разметке (09.11, канарейка):** meta `hh_markup_broken` (+ `hh_markup_broken_source` =
+  `canary`|`modal`). `markup_paused(ctx)` · `report_markup_broken(ctx, *, text, source)` (дедуп: уже на паузе → тихо; сбой
+  доставки → WARN, пауза остаётся) · `clear_markup_pause(ctx)` · `markup_resume_keyboard()` (кнопка `hhmarkup:resume`) ·
+  `MARKUP_PAUSE_NOTICE`. Блокирует ТОЛЬКО реальную отправку: колбэки `hhapply:`/`tghh:` (алерт, кнопки карточки остаются),
+  `run_hh_cycle(dry_run=False)`, `apply_single`, `apply_from_tg` (гарды на входе И перед `apply_to_vacancy`; черновик
+  `drafted` → `deferred` + «найдёшь в /deferred», TG-захват → `matched`). Скрининг, няня, `/hh_test`, канарейка, `list_hh_resumes`
+  работают. Снимается кнопкой «▶️ Возобновить отклики» или `/hh_on` (он же снимает `hh_blocked`).
+
+### `canary.py` (чистое) + `canary_io.py` (Playwright) — ежедневная самопроверка разметки (09.11, ROADMAP P1)
+- **Зачем:** HH меняет DOM (B72 04.11: пропал тоггл письма → отклики без письма). Раз в сутки read-only открыть свои страницы и
+  убедиться, что ключевые `data-qa` на месте; нет → алерт + пауза отправки, чтобы не слать брак.
+- **Чистое `canary.py`:** `Marker`, `MARKERS` (vacancy: `vacancy-title`/`vacancy-description`/`vacancy-response-link-top`;
+  negotiations: `negotiations-item` + действия `negotiations-delete`/`open_chat`/`negotiations-decline` (как у няни); resumes:
+  `a[href*='/resume/']`), `APPLICANT_MENU` (логин-признак, не вердикт разметки), `MODAL_LETTER_MARKER`, `PAGE_TITLES`;
+  `PageFacts` (counts/http_status/not_found/archived/already_applied/expect_items/error) → `evaluate` → `PageVerdict(status, code,
+  missing, reason)`; `CanaryReport.status` (broken > inconclusive > ok); тексты `format_broken_alert`/`format_inconclusive`/
+  `format_ok`/`format_recovered`/`format_modal_alert`; `vacancy_page_flags` (архив/удалена, граница слова); расписание
+  `pick_run_time` (случайный момент окна `hh.canary_hours`, по умолчанию 10–20 локально) + `should_retry`; ротация
+  `run_stamp`/`runs_to_delete` (только папки `canary_YYYYmmdd-HHMM`, ручные снимки 08.11 не трогает).
+- **I/O `canary_io.py`:** `run_canary(ctx, manual=False, retry=False)` — под `_guarded_page` (лок одного доступа): вакансия-кандидат
+  из `db.hh_canary_candidates(limit=3)` (свежая без отклика, канонический URL `/vacancy/<id>`) → `/applicant/negotiations` →
+  `/applicant/resumes`; пауза 20–60 с между страницами, 3 открытия (4 — только для подтверждения пропажи кнопки). Снимки HTML →
+  `data/hh_snapshots/canary_<stamp>/`, хранится `hh.canary_keep_runs` (7) прогонов. Вердикт broken → `report_markup_broken(source=
+  'canary')` ДО отпускания лока (иначе ждущий отклик проскочит). `canary_loop` — фон `hh_canary`: раз в локальные сутки (`kv.
+  hh_canary_last_date` пишется ДО прогона — рестарт/крэш не даёт второго прогона), пропуск при `/stop`, «HH занят» → повтор через
+  8–15 мин (не тратит повтор), прочее inconclusive → один повтор через 60–120 мин, потом одно сообщение; занят весь день → одно
+  сообщение. `/hh_canary` — ручной прогон, всегда отвечает вердиктом (не двигает `hh_canary_last_date`).
+- **Класс B (инварианты):** сбой загрузки/HTTP≠2xx/нет меню соискателя/`is_blocked` None/капча (`report_block`)/разлогин
+  (`report_relogin`)/вакансия архивная-удалена-уже откликались/пусто в БД (`hh_has_sent`, кэш `hh_resume_ids`) → `inconclusive`,
+  пауза НЕ ставится. Пропажа кнопки «Откликнуться» = broken только если подтверждена на ВТОРОЙ вакансии. Пропажа описания при
+  заголовке — broken сразу.
+- **Модалка (тоггл/поле письма/выбор резюме) read-only НЕ видна** — она только после клика «Откликнуться», а клик на безлетровой
+  ветке сам шлёт отклик. Поэтому пассивно: `apply_to_vacancy` при открытой модалке без поля письма (тоггл нажался без исключения)
+  возвращает `markup_missing='letter_field'` → runner ставит паузу `source='modal'` + `format_modal_alert`. Успешная канарейка
+  такую паузу НЕ объявляет «починенной» (она модалку не видит).
 ### `browser.py` — `hh_page`/`launch_hh` (Playwright, персистентный `.hh_profile`), `is_logged_in`/`is_logged_out`.
 ### `login.py` — разовая интерактивная авторизация в профиль HH.
 
@@ -117,6 +152,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - Няня распознаёт отклики по действиям карточки (`negotiations-delete`, `open_chat`, `negotiations-decline`) или точной надписи кнопки; текст описания не является признаком отклика. Статус извлекается внутри той же карточки.
 - `is_blocked` возвращает `True` (блок), `False` (проверка пройдена) или `None` (ошибка проверки): неизвестное состояние останавливает текущую операцию с WARN. Текст описания вакансии не является маркером капчи; учитываются URL, DOM капчи и заголовок либо текст страницы без вакансии. DOM капчи = `CAPTCHA_SELECTORS` (HH `data-qa`/form + Яндекс SmartCaptcha: iframe `smartcaptcha`/`captcha-api.yandex`, `[class*="smart-captcha"]`), считается только видимый элемент; «я не робот» — слабый маркер (на странице вакансии — только title/h1), B76. `_goto_guarded` при `None` бросает `HHCheckUnknown` (RuntimeError): вызывающие ловят его раньше общего except — WARN «пропуск прогона» без крэш-алерта; `apply_to_vacancy` → `check_unknown` (захват `drafted` снимается, сообщение с вакансией).
 - **Отклик ТОЛЬКО с непустым сопроводом + инвариант «страница = та вакансия» перед submit** (B72).
+- **Смена разметки ≠ сбой загрузки/капча/разлогин** (канарейка, класс B): пауза разметки (`hh_markup_broken`) блокирует только отправку.
 - **Разлогин ≠ «нет вакансий»** — отдельный статус `relogin` + алерт, не `failed`/пустой результат (B73, класс B).
 - **dry_run не нажимает отправку** (HH шлёт сразу на безлетровой ветке).
 - Анти-бот: человеческие задержки, один доступ к профилю (`_guarded_page` лок), nanny не чаще интервала.

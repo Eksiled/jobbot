@@ -25,6 +25,7 @@ from core.background import background_sleep, mark_progress
 from core.config import set_override
 from core.context import AppContext
 from core.timeutils import local_hour
+from part_hh import block
 from part_hh.block import paused
 from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import (
@@ -35,6 +36,8 @@ from part_hh.runner import (
     apply_single,
     run_hh_cycle,
 )
+
+_CANARY_TASKS: set[asyncio.Task] = set()
 
 
 def parse_tg_hh_callback(data):
@@ -50,7 +53,26 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_hh_on(msg: Message) -> None:
         ctx.db.set_meta("hh_blocked", "")
+        block.clear_markup_pause(ctx)
         await msg.answer("HH-операции возобновлены")
+
+    async def on_canary(msg: Message) -> None:
+        if any(not task.done() for task in _CANARY_TASKS):
+            await msg.answer('Канарейка уже идёт')
+            return
+        from part_hh.canary_io import run_canary
+        task = asyncio.create_task(run_canary(ctx, manual=True))
+        _CANARY_TASKS.add(task)
+        task.add_done_callback(_CANARY_TASKS.discard)
+        await msg.answer('🐤 Канарейка HH: проверяю разметку (3–4 страницы, ~2 мин)…')
+
+    async def on_markup_resume(cb: CallbackQuery) -> None:
+        block.clear_markup_pause(ctx)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            ctx.log.warning('HH: не удалось убрать кнопку возобновления', exc_info=True)
+        await cb.answer('Отклики возобновлены')
 
     async def on_hh_test(msg: Message) -> None:
         await msg.answer("HH: безопасный dry-run. Покажу подходящую вакансию и письмо, "
@@ -78,11 +100,17 @@ async def setup(ctx: AppContext) -> None:
             await msg.answer("🔎 Фоновый скрининг ВЫКЛЮЧЕН. /screen — включить снова.")
 
     async def on_apply_cb(cb: CallbackQuery) -> None:
+        if block.markup_paused(ctx):
+            await cb.answer(block.MARKUP_PAUSE_NOTICE, show_alert=True)
+            return
         if paused(ctx):
             await cb.answer("HH на паузе из-за блока. Реши капчу и введи /hh_on.", show_alert=True)
             return
         vac_id = cb.data.split(":", 1)[1]
         async with _HH_CARD_LOCK:
+            if block.markup_paused(ctx):
+                await cb.answer(block.MARKUP_PAUSE_NOTICE, show_alert=True)
+                return
             if not ctx.db.hh_begin_apply(vac_id, ctx.run_id):
                 await cb.answer("Статус уже изменился; отклик не запускаю.", show_alert=True)
                 return
@@ -94,6 +122,9 @@ async def setup(ctx: AppContext) -> None:
         asyncio.create_task(apply_single(ctx, vac_id, dry_run=False))
 
     async def on_tg_hh_cb(cb: CallbackQuery) -> None:
+        if block.markup_paused(ctx):
+            await cb.answer(block.MARKUP_PAUSE_NOTICE, show_alert=True)
+            return
         parsed = parse_tg_hh_callback(cb.data)
         if parsed is None:
             await cb.answer('Некорректная кнопка', show_alert=True)
@@ -153,12 +184,14 @@ async def setup(ctx: AppContext) -> None:
         await cb.answer("📌 Отложено — смотри /deferred")
 
     dp.message.register(on_hh_test, Command("hh_test"))
+    dp.message.register(on_canary, Command("hh_canary"))
     dp.message.register(on_hh_on, Command("hh_on"))
     dp.message.register(on_hh, Command("hh"))
     dp.message.register(on_screen, Command("screen"))
     dp.message.register(on_nanny, Command("nanny"))
     dp.callback_query.register(on_apply_cb, F.data.startswith("hhapply:"),
                                F.from_user.id == owner)
+    dp.callback_query.register(on_markup_resume, F.data == 'hhmarkup:resume', F.from_user.id == owner)
     dp.callback_query.register(on_tg_hh_cb, F.data.startswith("tghh:"),
                                F.from_user.id == owner)
     dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
@@ -170,6 +203,8 @@ async def setup(ctx: AppContext) -> None:
     from core.background import start_background_loop
     start_background_loop(ctx, "hh_screen", lambda: _screen_loop(ctx))
     start_background_loop(ctx, "hh_nanny", lambda: nanny_loop(ctx))
+    from part_hh.canary_io import canary_loop
+    start_background_loop(ctx, "hh_canary", lambda: canary_loop(ctx))
 
     ctx.log.info("[part_hh] команды /hh_test /hh /screen /nanny + скрининг + няня зарегистрированы")
 

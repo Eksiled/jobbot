@@ -75,7 +75,7 @@
 `data/removed_channels.txt` · `.env`. **`*.local`/`*.proposed`/`.env`/`.session` — НЕ в git**
 (паттерны `.gitignore` без слэша матчат и внутри `config/`). `resumes.profile` в `config.yaml` указывает
 `config/profile*.yaml` (резолв `PROJECT_ROOT/binding.profile`). БД не трогает.
-- **07.11:** `MetricsCfg.no_reaction_days=3` (порог корзины «без реакции» в `/metrics`) + `MetricsCfg.no_reaction_since="2026-11-01T00:00:00+00:00"` (нижняя граница TG-части корзины; валидатор нормализует в UTC, naive = UTC, пусто = без границы), `HhCfg.nanny_max_pages=6`
+- **07.11:** `MetricsCfg.no_reaction_days=3` (порог корзины «без реакции» в `/metrics`) + `MetricsCfg.no_reaction_since="2026-11-01T00:00:00+00:00"` (нижняя граница TG-части корзины; валидатор нормализует в UTC, naive = UTC, пусто = без границы), `HhCfg.nanny_max_pages=6`; **09.11:** `HhCfg.canary_enabled=True`, `canary_hours=[10,20]` (валидатор `validate_canary_hours`: 0 ≤ start < end ≤ 24), `canary_keep_runs=7` — канарейка разметки HH (см. part_hh.md)
   (сколько страниц откликов HH читает няня).
 - **07.11:** `TgOutreachCfg.replies: TgRepliesCfg` — `enabled=True`, `every_hours=3`, `dialogs_limit=300`,
   `messages_per_dialog=100`, `delay_seconds=[1,3]`, `pre_ingest_grace_hours=48`, `max_classify_failures=3` (трекер TG-ответов `/tg_replies`).

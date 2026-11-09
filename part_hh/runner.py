@@ -34,7 +34,7 @@ from core.scoring import (
 )
 from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning, pick_variant, render_profile
 from core.timeutils import local_day_start_utc
-from part_hh import parser, ranking
+from part_hh import block, canary, parser, ranking
 from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
@@ -554,6 +554,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
+    if not dry_run and not screen_only and block.markup_paused(ctx):
+        await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
+        return
     if paused(ctx):
         return
     cfg = ctx.app.cfg.hh
@@ -746,6 +749,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if outcome.action == 'handled':
                     continue
 
+                if not dry_run and block.markup_paused(ctx):
+                    await _defer_markup_draft(ctx, v['id'])
+                    break
                 rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
                 res = await apply_to_vacancy(
                     page, v["url"], outcome.cover_text, SCREENSHOTS, dry_run=dry_run,
@@ -801,6 +807,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 else:
                     ctx.db.update_hh(v["id"], status="failed", skip_reason=res.get("detail", ""))
                     await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
+                if res.get('markup_missing'):
+                    await block.report_markup_broken(ctx, source='modal', text=canary.format_modal_alert(v['url'], res.get('screenshot', '')))
+                    break
                 await _human_delay(cfg.delay_seconds)
 
             # Итог полуавтомата — внутри with (браузер/карточка-пример под рукой).
@@ -855,9 +864,20 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             ctx.hh_stop_requested = False
 
 
+async def _defer_markup_draft(ctx, vac_id):
+    row = ctx.db.hh_get(vac_id)
+    if row and row['status'] == 'drafted':
+        if not ctx.db.hh_update_pre_send(vac_id, status='deferred'):
+            ctx.log.warning('[part_hh] could not defer drafted vacancy %s', vac_id)
+    await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE + '\nВакансия отложена — найдёшь в /deferred.')
+
+
 async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:
     """Отклик на одну вакансию по кнопке из фонового скрининга: открыть, написать
     сопроводительное, показать на подтверждение, отправить. Сериализовано через лок."""
+    if not dry_run and block.markup_paused(ctx):
+        await _defer_markup_draft(ctx, vac_id)
+        return
     if paused(ctx):
         return
     nf = ctx.notifier
@@ -900,6 +920,9 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 triage_card=None, salary='', score=score_val, canonical_key=None,
                 include_decide=False, text=text)
             if outcome.action in ('handled', 'stopped'):
+                return
+            if not dry_run and block.markup_paused(ctx):
+                await _defer_markup_draft(ctx, vac_id)
                 return
             rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
             res = await apply_to_vacancy(
@@ -966,9 +989,14 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
     else:
         ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
         await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")
+    if res.get('markup_missing'):
+        await block.report_markup_broken(ctx, source='modal', text=canary.format_modal_alert(url, res.get('screenshot', '')))
 
 
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
+    if block.markup_paused(ctx):
+        await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
+        return
     if paused(ctx):
         return
     if not getattr(ctx, 'hh_running', False) and not getattr(ctx, 'hh_deferred_active', False):
@@ -1056,6 +1084,11 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 triage_card=None, salary=info.get('salary', ''), score=score,
                 canonical_key=None, include_decide=False, text=text, warning=warning)
             if outcome.action in ('handled', 'stopped'):
+                return
+            if block.markup_paused(ctx):
+                if claimed and not ctx.db.hh_update_pre_send(hh_id, status='matched'):
+                    ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
+                await nf.send(block.MARKUP_PAUSE_NOTICE)
                 return
             rh, rt = resume_binding_for_key(ctx, outcome.chosen_key)
             submit_started = True

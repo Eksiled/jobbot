@@ -254,18 +254,75 @@ def cache_key(*parts: str) -> str:
 
 _URL_RE = re.compile(r"https?://\S+")
 _NONWORD_RE = re.compile(r"[^0-9a-zа-яё]+")
+CONTAINMENT_MIN_LEN = 200
+CONTAINMENT_MAX_EXTRA = 0.20
+CONTAINMENT_WINDOW_HOURS = 48
+CONTAINMENT_MAX_CANDIDATES = 500
+
+
+def _normalize_content(text: str) -> str:
+    text = (text or "").lower().replace("ё", "е")
+    return _NONWORD_RE.sub("", _URL_RE.sub("", text))
 
 
 def content_hash(text: str) -> str:
     """Хэш нормализованного текста поста — для дедупа кросс-канальных репостов.
     Нормализация: lower, убрать ссылки (часто с трекингом канала), оставить только
     буквы/цифры (эмодзи, пунктуация, пробелы игнорируются). Пустой текст -> ''."""
-    t = (text or "").lower().replace("ё", "е")
-    t = _URL_RE.sub("", t)
-    t = _NONWORD_RE.sub("", t)
+    t = _normalize_content(text)
     if not t:
         return ""
     return hashlib.sha256(t.encode("utf-8")).hexdigest()
+
+
+def _containment_parts(text: str) -> tuple[str, str]:
+    plain = _normalize_content(text)
+    text = _URL_RE.sub("", (text or "").lower().replace("ё", "е"))
+    aware = re.sub(
+        r"[^0-9a-zа-яё]+",
+        lambda m: "|" if (m.start() > 0 and m.end() < len(text)
+                          and text[m.start() - 1] in "0123456789"
+                          and text[m.end()] in "0123456789") else "",
+        text,
+    )
+    return plain, aware
+
+
+def _contained_same_vacancy(first: tuple[str, str], second: tuple[str, str]) -> bool:
+    shorter, longer = sorted((first, second), key=lambda parts: len(parts[0]))
+    shorter_aware = shorter[1]
+    pattern = ((r"(?<!\d)" if shorter_aware[:1].isdigit() else "")
+               + re.escape(shorter_aware)
+               + (r"(?!\d)" if shorter_aware[-1:].isdigit() else ""))
+    return (len(shorter[0]) >= CONTAINMENT_MIN_LEN and shorter[0] in longer[0]
+            and (len(longer[0]) - len(shorter[0])) / len(longer[0]) <= CONTAINMENT_MAX_EXTRA
+            and bool(re.search(pattern, longer[1])))
+
+
+def _contained_apply_urls_compatible(
+    first_text: str, first_url: str | None, first_parts: tuple[str, str],
+    second_text: str, second_url: str | None, second_parts: tuple[str, str],
+) -> bool:
+    if first_url == second_url:
+        return True
+    shorter, longer = sorted(
+        ((first_text, first_url, first_parts), (second_text, second_url, second_parts)),
+        key=lambda post: len(post[2][0]),
+    )
+
+    def occurs(target: str, text: str) -> bool:
+        target = target.rstrip("/")
+        return bool(target and re.search(
+            r"(?<![\w@./-])" + re.escape(target) + r"(?![\w/?#&=%-])", text or "", re.I,
+        ))
+
+    return ((longer[1] is None or not occurs(longer[1], shorter[0]))
+            and (shorter[1] is None or occurs(shorter[1], longer[0])))
+
+
+def contained_same_vacancy(first: str, second: str) -> bool:
+    """Match long posts containing the same vacancy with a small addition."""
+    return _contained_same_vacancy(_containment_parts(first), _containment_parts(second))
 
 
 def nearly_same_vacancy(first: str, second: str) -> bool:
@@ -498,6 +555,29 @@ class DB:
             (content_hash_val, apply_url),
         ).fetchone()
         return row is not None
+
+    @_db_locked
+    def tg_contained_digested(self, text: str, apply_url: str | None = None) -> bool:
+        """Find a recently delivered cross-channel post containing the same vacancy."""
+        incoming = _containment_parts(text)
+        if len(incoming[0]) < CONTAINMENT_MIN_LEN:
+            return False
+        cutoff = (datetime.now(UTC) - timedelta(hours=CONTAINMENT_WINDOW_HOURS)).isoformat()
+        # Raw posts can include URLs, emoji and punctuation removed by normalization;
+        # allow substantially more variation than the normalized 20% rule.
+        raw_len = len(text or "")
+        rows = self.conn.execute(
+            "SELECT text, apply_url FROM tg_vacancies WHERE is_test=0 AND status='digested' "
+            "AND created_at >= ? AND length(text) BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
+            (cutoff, int(raw_len * 0.5), int(raw_len * 2) + 200, CONTAINMENT_MAX_CANDIDATES),
+        ).fetchall()
+        for row in rows:
+            candidate = _containment_parts(row["text"])
+            if (_contained_same_vacancy(incoming, candidate)
+                    and _contained_apply_urls_compatible(
+                        text, apply_url, incoming, row["text"], row["apply_url"], candidate)):
+                return True
+        return False
 
     @_db_locked
     def tg_similar_digested(self, source: str, contact: str | None, text: str,

@@ -578,7 +578,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     apply_text = text
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
-    apply_method, apply_url = classify_apply(apply_text, contact)
+    apply_method, apply_url = classify_apply(apply_text, contact, body_text=text)
     if apply_method in ("none", "phone"):
         tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
         if tg:
@@ -640,7 +640,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     # дедуп по содержимому: тот же пост из другого канала уже пересылали
     from core.db import content_hash
     if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
-            or ctx.db.tg_similar_digested(source, contact, text, apply_url)):
+            or ctx.db.tg_similar_digested(source, contact, text, apply_url)
+            or ctx.db.tg_contained_digested(text, apply_url)):
         ctx.db.update_tg_vacancy(vac_id, status="duplicate")
         ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
         return "terminal"

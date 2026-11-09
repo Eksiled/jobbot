@@ -1,6 +1,27 @@
 from core.db import DB, content_hash
 
 
+def test_recent_texts_use_publication_time_with_created_fallback(tmp_path):
+    db = DB(tmp_path / 'publication.sqlite')
+    try:
+        old = db.add_tg_vacancy('old', 1, 'old post')
+        recent = db.add_tg_vacancy('recent', 2, 'recent post')
+        fallback = db.add_tg_vacancy('fallback', 3, 'undated post')
+        db.conn.execute("UPDATE tg_vacancies SET published_at=?, created_at=? WHERE id=?",
+                        ('2020-01-01', '2026-01-03', old))
+        db.conn.execute("UPDATE tg_vacancies SET published_at=?, created_at=? WHERE id=?",
+                        ('2026-01-02', '2020-01-01', recent))
+        db.conn.execute("UPDATE tg_vacancies SET published_at=NULL, created_at=? WHERE id=?",
+                        ('2026-01-03', fallback))
+        db.conn.commit()
+        assert db.tg_recent_texts_by_source('2026-01-01') == {
+            'recent': [('2026-01-02', 'recent post')],
+            'fallback': [('2026-01-03', 'undated post')],
+        }
+    finally:
+        db.close()
+
+
 def test_test_rows_are_excluded_and_cleaned_up(tmp_path):
     db = DB(tmp_path / 'smoke.sqlite')
     test_id = db.add_tg_vacancy('test', 1, 'test vacancy', relevance='relevant',
@@ -18,6 +39,8 @@ def test_test_rows_are_excluded_and_cleaned_up(tmp_path):
     assert [r['id'] for r in db.tg_outreach_autopilot_candidates(0)] == [real_id]
     assert db.tg_status_counts() == (1, 1)
     assert set(db.last_relevant_vacancies()) == {'real'}
+    assert set(db.tg_recent_texts_by_source('2000')) == {'real'}
+    assert db.tg_recent_texts_by_source('9999') == {}
     assert db.funnel('2000', '9999')['tg']['seen'] == 1
     db.tg_thread_upsert(10, 'test', test_id)
     assert db.delete_test_tg_vacancies() == 1

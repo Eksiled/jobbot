@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from core.direction import TARGET_DOMAINS
+from part_tg_monitor.filtering import generic_vacancy
 
 
 class JoinOutcome(Enum):
@@ -185,7 +186,24 @@ def pull_pause(delay_range, requests_per_min, rng):
     return max(rng.uniform(*delay_range), 60 / requests_per_min)
 
 
-def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None):
+def has_recent_generic_vacancy(posts, cutoff, filter_cfg):
+    """Check dated posts against the generic channel liveness signal."""
+    from datetime import UTC, datetime
+
+    cutoff = cutoff.replace(tzinfo=UTC) if cutoff.tzinfo is None else cutoff.astimezone(UTC)
+
+    for created_at, text in posts:
+        try:
+            published = datetime.fromisoformat(created_at)
+        except (TypeError, ValueError):
+            continue
+        published = published.replace(tzinfo=UTC) if published.tzinfo is None else published.astimezone(UTC)
+        if published >= cutoff and generic_vacancy(text or '', filter_cfg):
+            return True
+    return False
+
+
+def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None, *, recent_posts=None, filter_cfg=None):
     from datetime import datetime
 
     def old(value):
@@ -201,6 +219,9 @@ def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None):
         if row['mode'] != 'pull' or row['status'] != 'active' or not old(row['done_at']):
             continue
         latest = last_relevant.get(normalize(row['username']))
+        if recent_posts is not None and has_recent_generic_vacancy(
+                recent_posts.get(normalize(row['username']), ()), cutoff, filter_cfg):
+            continue
         if latest is None or old(latest):
             result.append(row)
     return result

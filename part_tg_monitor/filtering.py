@@ -8,10 +8,17 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from core.catalog import job_signal
 from core.relocation import has_relocation as has_relocation
 from core.relocation import work_format as work_format
 from core.text_match import _kw_hit as _kw_hit
 from core.text_match import kw_pattern as kw_pattern
+
+
+def generic_vacancy(text, filter_cfg):
+    """Apply only generic keyword, stop-word and job-signal gates."""
+    return (keyword_match(text, filter_cfg.keywords, filter_cfg.stop_words)[0] == 'pass'
+            and job_signal(text) >= 1)
 
 # @username (Telegram: 5-32 символа, начинается с буквы)
 _RE_USERNAME = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{3,31})")

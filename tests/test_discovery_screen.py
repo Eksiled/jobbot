@@ -167,7 +167,8 @@ def test_similar_stops_if_backoff_starts_during_resolve():
 
 
 @pytest.mark.parametrize("cached", [False, True])
-def test_llm_error_leaves_candidate_for_retry(monkeypatch, cached):
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verdict):
     class FakeChannel:
         broadcast = True
         title = "Test"
@@ -178,29 +179,29 @@ def test_llm_error_leaves_candidate_for_retry(monkeypatch, cached):
             return FakeChannel()
 
         async def get_messages(self, *_args, **_kwargs):
-            return [SimpleNamespace(message="HR remote recruiter"),
-                    SimpleNamespace(message="Recruiter remote")]
+            return [SimpleNamespace(message="Vacancy: recruiter, mass hiring, onsite"),
+                    SimpleNamespace(message="ordinary chatter")]
 
-    class BrokenLLM:
-        calls = 0
+    class LLM:
+        calls = []
 
-        def relevance(self, *_args):
-            self.calls += 1
-            raise TimeoutError("LLM unavailable")
+        def relevance(self, text, profile):
+            self.calls.append((text, profile))
+            if verdict is None:
+                raise TimeoutError("LLM unavailable")
+            return verdict, "verdict"
 
     saved = {}
     monkeypatch.setattr(discovery, "Channel", FakeChannel)
-    monkeypatch.setattr(discovery, "keyword_match", lambda *_: ("pass", ["hr"], []))
-    monkeypatch.setattr(discovery, "work_format", lambda _: "remote")
-    monkeypatch.setattr(discovery, "has_relocation", lambda _: False)
     monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
     monkeypatch.setattr(discovery.channel_value, "value_score",
                         lambda **kw: float(kw["relevant_posts"]))
     monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "skip")
-    dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[])
-    filt = SimpleNamespace(keywords=[], stop_words=[], role_exclude=[], require_remote=True)
-    db = SimpleNamespace(update_candidate=lambda _u, **kw: saved.update(kw))
-    llm = BrokenLLM()
+    dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=5)
+    filt = SimpleNamespace(keywords=["recruiter"], stop_words=[], role_exclude=["mass hiring"], require_remote=True)
+    db = _MetaDB()
+    db.update_candidate = lambda _u, **kw: saved.update(kw)
+    llm = LLM()
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg), profile={}),
@@ -211,9 +212,77 @@ def test_llm_error_leaves_candidate_for_retry(monkeypatch, cached):
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer if cached else None))
 
-    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
-    assert saved == {}
-    assert llm.calls == 1
+    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", discovery.NEUTRAL_HR_PROFILE)]
+    assert llm.calls[0][1] is not ctx.app.profile
+    if verdict is None:
+        assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+        assert not saved
+    else:
+        assert result["status"] == "screened" and result["rate"] == (0.5 if verdict else 0)
+        assert saved
+        assert db.get_meta(discovery._SCREEN_RULES_KEY) <= saved["screened_at"]
+
+
+@pytest.mark.parametrize("use_llm", [False, True])
+def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_llm):
+    class Client:
+        async def get_messages(self, *_args, **_kwargs):
+            return [SimpleNamespace(message=text) for text in (
+                "chatter", "vacancy one", "vacancy two", "vacancy three")]
+
+    calls = []
+    def relevance(text, _profile):
+        calls.append(text)
+        return True, "verdict"
+
+    saved = {}
+    db = _MetaDB()
+    db.update_candidate = lambda _u, **kw: saved.update(kw)
+    dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=2)
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg)),
+        tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
+        db=db, log=SimpleNamespace(warning=lambda *args: None),
+    )
+    monkeypatch.setattr(discovery, "generic_vacancy", lambda text, _: text.startswith("vacancy"))
+    monkeypatch.setattr(discovery.channel_value, "value_score", lambda **kw: kw["relevant_posts"])
+    monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
+    peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
+
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer))
+
+    assert result["status"] == "screened"
+    assert (saved["relevant_posts"], saved["screened_posts"], saved["relevance_rate"]) == (2, 4, 0.5)
+    assert calls == (["vacancy one", "vacancy two"] if use_llm else [])
+
+
+def test_auto_add_rescreens_old_and_missing_timestamps(tmp_path):
+    db = DB(tmp_path / "discovery.sqlite")
+    try:
+        db.set_meta(discovery._SCREEN_RULES_KEY, "2026-01-02T00:00:00+00:00")
+        for name, screened_at in [("old", "2026-01-01T00:00:00+00:00"),
+                                  ("missing", None), ("new", "2026-01-03T00:00:00+00:00")]:
+            db.add_candidate(name, "similar")
+            db.update_candidate(name, status="screened", tier="auto", screened_at=screened_at)
+        calls = []
+
+        async def add(username):
+            calls.append(username)
+            return False
+
+        ctx = _ctx(0)
+        ctx.db, ctx.tg_add_channel = db, add
+        ctx.app.cfg.discovery.auto_add_delay_seconds = [0, 0]
+        ctx.app.cfg.discovery.auto_daily_cap = 0
+        assert asyncio.run(discovery.add_auto_tier(ctx, limit=1)) == 0
+        assert calls == ["new"]
+        rows = {row["username"]: row for row in db.get_candidates()}
+        assert all(rows[name]["status"] == "candidate" and rows[name]["tier"] is None
+                   for name in ("old", "missing"))
+        assert rows["new"]["status"] == "screened"
+    finally:
+        db.close()
 
 
 def test_cached_retry_stops_screen_batch(monkeypatch):

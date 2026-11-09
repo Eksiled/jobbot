@@ -19,17 +19,47 @@ from datetime import UTC, datetime, timedelta
 from telethon.tl.types import Channel, InputPeerChannel, MessageEntityTextUrl
 
 from core.background import background_sleep, mark_progress
+from core.config import Profile
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
-from part_tg_monitor.filtering import has_relocation, keyword_match, work_format
+from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
+from part_tg_monitor.filtering import generic_vacancy
 
 # Один доступ к резолвам discovery за раз (анти-флуд): фон-цикл и ручные триггеры
 # (/new_channels, /similar, кнопки, добавление из ревью) НЕ гоняют get_entity параллельно —
 # как _HH_LOCK у HH. Параллельные ResolveUsername = усиление FloodWait-риска (инциденты 23–24.10).
 DISCOVERY_LOCK = asyncio.Lock()
+SCREEN_RULES_VERSION = 2
+_SCREEN_RULES_KEY = f"discovery_screen_rules_v{SCREEN_RULES_VERSION}_since"
+NEUTRAL_HR_PROFILE = Profile(
+    target_sphere="Any HR or recruiting vacancy, any grade and work format, including mass hiring",
+    relevant_examples=["Recruiter", "Talent Acquisition", "Sourcer", "HRBP", "HR generalist",
+                       "HR manager", "HRD", "Compensation and Benefits", "Learning and Development",
+                       "HR Operations", "People Operations", "HRIS"],
+    reject_examples=["Sales", "Developer", "Marketer", "Designer", "Accountant",
+                     "Non-vacancy content such as salary surveys or industry news"],
+    seniority="Any seniority, from entry level to executive",
+)
+
+
+def _screen_rules_since(db) -> str:
+    since = db.get_meta(_SCREEN_RULES_KEY)
+    if since is None:
+        since = utcnow_iso()
+        db.set_meta(_SCREEN_RULES_KEY, since)
+    return since
+
+
+def _screen_is_current(screened_at, since: str) -> bool:
+    try:
+        screened = datetime.fromisoformat(screened_at)
+        cutoff = datetime.fromisoformat(since)
+        return screened > cutoff
+    except (TypeError, ValueError):
+        return False
 
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
@@ -165,33 +195,26 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
 
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
-    relevance_failed = False
     for text in posts:
-        decision, matched, _ = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
-        if decision != "pass" or not matched:
+        if not generic_vacancy(text, f):
             continue
-        if f.require_remote and work_format(text) == "onsite" and not has_relocation(text):
-            continue
-        if ctx.textgen is not None:
-            try:
-                rel, _ = await asyncio.to_thread(ctx.textgen.relevance, text, ctx.app.profile)
-                if rel:
-                    relevant += 1
-            except Exception as e:
-                # Ошибка модели не является вердиктом: оставляем канал кандидатом для повтора.
-                relevance_failed = True
-                ctx.log.warning("[discovery] LLM relevance failed for %s: %s", username,
-                                type(e).__name__)
-                break
+        if ctx.textgen is None:
+            is_relevant = True
         else:
-            relevant += 1
-
-    if relevance_failed:
-        return {"username": username, "status": "candidate", "retry": True}
+            try:
+                is_relevant, _ = await asyncio.to_thread(ctx.textgen.relevance, text, NEUTRAL_HR_PROFILE)
+                if is_relevant is None:
+                    raise ValueError("unknown relevance verdict")
+            except Exception as exc:
+                ctx.log.warning("[discovery] %s LLM screening deferred: %s", username, type(exc).__name__)
+                return {"username": username, "status": "candidate", "retry": True}
+        relevant += bool(is_relevant)
+        if relevant >= dcfg.value_relevant_full:
+            break
 
     screened = len(posts)
     rate = (relevant / screened) if screened else 0.0
-    # Discovery v2: ценность-за-хит (релевантность + домен-фит + размер) -> тир.
+    # Pool value depends on generic HR volume and channel size.
     domain_posts = channel_value.count_domain_posts(posts, dcfg.value_domain_keywords)
     vscore = channel_value.value_score(
         relevant_posts=relevant, screened_posts=screened, relevance_rate=rate,
@@ -200,6 +223,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     credentials = {}
     if not cached and getattr(ent, "id", None) is not None and getattr(ent, "access_hash", None) is not None:
         credentials = {"channel_id": ent.id, "access_hash": ent.access_hash, "peer_rejected_at": None}
+    _screen_rules_since(ctx.db)
     ctx.db.update_candidate(username, title=title, subscribers=subs,
                             screened_posts=screened, relevant_posts=relevant,
                             relevance_rate=round(rate, 3), value_score=vscore,
@@ -386,6 +410,7 @@ async def add_auto_tier(ctx: AppContext, limit: int = 1) -> int:
     dcfg = ctx.app.cfg.discovery
     if ctx.tg_add_channel is None or limit <= 0:
         return 0
+    rules_since = _screen_rules_since(ctx.db)
     lo, hi = dcfg.auto_add_delay_seconds
     added = tried = 0
     max_tries = limit + 3   # терпим пару неудачных подписок (приват/удалён), но не churn-им весь список
@@ -394,6 +419,9 @@ async def add_auto_tier(ctx: AppContext, limit: int = 1) -> int:
             break
         if in_flood_backoff(ctx):   # Telegram просил ждать — не подписываемся
             break
+        if not _screen_is_current(r["screened_at"], rules_since):
+            ctx.db.update_candidate(r["username"], status="candidate", tier=None)
+            continue
         if dcfg.auto_daily_cap:      # дневной лимит авто-добавлений (0 = без лимита)
             start = local_day_start_utc(ctx.app.cfg)
             added_today = ctx.db.discovery_auto_add_count_since(start)
@@ -434,6 +462,10 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
     if not dcfg.prune_enabled or ctx.tg_remove_channel is None:
         return {"pruned": 0}
     cutoff = (datetime.now(UTC) - timedelta(days=dcfg.prune_days)).isoformat()
+    recent = {}
+    for source, posts in ctx.db.tg_recent_texts_by_source(cutoff).items():
+        recent.setdefault(normalize(source), []).extend(posts)
+    cutoff_dt = datetime.fromisoformat(cutoff)
     to_prune: list[str] = []
     for ch in list(ctx.app.cfg.tg_monitor.channels):
         src = "@" + ch.lstrip("@")
@@ -441,7 +473,8 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
         if first is None or first > cutoff:
             continue   # нет данных или наблюдаем меньше порога — рано судить
         ref = last_rel or first
-        if ref < cutoff:   # последний релевантный (или вообще первый пост) старше порога
+        if (ref < cutoff and not has_recent_generic_vacancy(
+                recent.get(normalize(src), ()), cutoff_dt, ctx.app.cfg.tg_monitor.filter)):   # последний релевантный (или вообще первый пост) старше порога
             to_prune.append(ch.lstrip("@"))
     pruned = 0
     for i, u in enumerate(to_prune):

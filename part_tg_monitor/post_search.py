@@ -6,9 +6,9 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
-from core.catalog import job_signal
 from part_tg_monitor.channel_onboard import normalize
-from part_tg_monitor.filtering import keyword_match, work_format
+from part_tg_monitor.filtering import generic_vacancy as generic_vacancy
+from part_tg_monitor.filtering import work_format
 from part_tg_monitor.hashtag_discovery import broadcast_keys, norm_text
 
 
@@ -18,12 +18,6 @@ def phrase_matches(text, query):
     body = (text or '').lower().replace('ё', 'е')
     return bool(words) and all(re.search(r'\b' + re.escape(word) + r'\w*', body)
                                for word in words)
-
-
-def generic_vacancy(text, filter_cfg):
-    """Apply only generic keyword, stop-word and job-signal gates."""
-    return (keyword_match(text, filter_cfg.keywords, filter_cfg.stop_words)[0] == 'pass'
-            and job_signal(text) >= 1)
 
 
 def aggregate_hits(rows, filter_cfg, *, monitored=(), queued=(), removed=(), rejected=(),

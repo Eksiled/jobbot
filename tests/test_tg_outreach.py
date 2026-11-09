@@ -294,6 +294,35 @@ def test_mail_task_keeps_signature():
     assert ctx.textgen.outreach.call_args.kwargs.get('with_signature', True) is True
 
 
+def test_mail_task_selects_variant_without_recording(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.db.row['apply_method'] = 'email'
+    before = ctx.db.row.copy(), ctx.db.meta.copy()
+    pick = Mock(return_value='voice')
+    monkeypatch.setattr(outreach, 'pick_variant', pick)
+    asyncio.run(outreach.mail_task(ctx, 1))
+    pick.assert_called_once_with('split', 0.5)
+    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert (ctx.db.row, ctx.db.meta) == before
+
+
+def test_sample_leak_confirmation_warnings_use_profile():
+    from part_hh.runner import _guard_cover
+    from part_tg_outreach import _draft_warnings
+
+    ctx = context()
+    draft = 'Работал в Узбекистане.'
+    expected = 'нейро: деталь из образца голоса («Узбекистане»)'
+    for warnings in (_draft_warnings(ctx, Profile(), draft, ''),
+                     _guard_cover(ctx, draft, profile=Profile())):
+        assert expected in warnings
+    profile = Profile(summary='Работал в Узбекистане')
+    assert expected not in _draft_warnings(ctx, profile, draft, '')
+    assert expected not in _guard_cover(ctx, draft, profile=profile)
+
+
 def test_deliver_missing_cv_blocks_send(tmp_path):
     import part_tg_outreach as outreach
 
@@ -470,13 +499,15 @@ def test_profile_for_vacancy_missing_match_scores_uses_default():
 
 def test_happy_and_duplicate(monkeypatch):
     import part_tg_outreach as outreach
+    monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
     monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.row['outreach_text'] == 'edited'
     assert ctx.db.row['bot_draft'] == 'draft'
-    assert ctx.db.row['letter_variant'] == 'base'
+    assert ctx.db.row['letter_variant'] == 'voice'
+    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
     assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
     assert '⚠️' not in ctx.notifier.confirm.await_args.kwargs['header']
     assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1

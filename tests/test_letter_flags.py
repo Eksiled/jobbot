@@ -86,3 +86,21 @@ def test_single_asterisk_requires_emphasis_boundaries():
 def test_allowed_phrase_requires_whole_word_boundaries():
     assert 'metaphor' in codes('Очень passionate about hiring', allowed_phrases=['passion'])
     assert 'metaphor' not in codes('(passionate about) hiring', allowed_phrases=['passionate about'])
+
+
+@pytest.mark.parametrize('marker', [
+    'Узбекистане', 'азербайджанского', 'рестрикте', 'маркетологов', 'саппортов',
+    'филиал', '10 человек в день', 'пулл с HH', 'ASAP',
+])
+def test_sample_leak_markers_and_sources(marker):
+    flags = detect_flags(f'Опыт: {marker}.')
+    assert flags[-1] == Flag('sample_leak', 'деталь из образца голоса', marker)
+    assert 'sample_leak' not in codes(f'Опыт: {marker}.', vacancy_text=marker.lower())
+    assert 'sample_leak' not in codes(f'Опыт: {marker}.', profile_text=marker.lower())
+
+
+def test_sample_leak_boundaries_order_and_independent_sources():
+    assert 'sample_leak' not in codes('антисаппорт филиалы xasap')
+    flags = detect_flags('— Узбекистане и саппортов', vacancy_text='Узбекистан')
+    assert flags[-1] == Flag('sample_leak', 'деталь из образца голоса', 'саппортов')
+    assert sum(flag.code == 'sample_leak' for flag in flags) == 1

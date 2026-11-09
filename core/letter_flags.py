@@ -62,6 +62,12 @@ _RULES = (
     )),
 )
 
+_SAMPLE_MARKERS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\bузбекистан\w*\b", r"\bазербайджан\w*\b", r"\bрестрикт\w*\b",
+    r"\bмаркетолог\w*\b", r"\bсаппорт\w*\b", r"\bфилиал\b",
+    r"\b10\s+человек\s+в\s+день\b", r"\bпулл\s+с\s+hh\b", r"\basap\b",
+))
+
 
 def _normalized(text: str) -> str:
     return text.replace("ё", "е").replace("Ё", "Е")
@@ -97,7 +103,7 @@ def _mirror(text: str, vacancy: str, minimum: int) -> str:
 
 
 def detect_flags(text: str, vacancy_text: str = "", allowed_phrases: Iterable[str] = (),
-                 mirror_min_words: int = 5) -> list[Flag]:
+                 mirror_min_words: int = 5, profile_text: str = "") -> list[Flag]:
     if not text:
         return []
     original = _remove_allowed(text, allowed_phrases)
@@ -122,6 +128,13 @@ def detect_flags(text: str, vacancy_text: str = "", allowed_phrases: Iterable[st
         if match:
             offset = len(text) - len(section) if code == "template_close" else 0
             result.append(Flag(code, label, _snippet(original[offset + match.start():offset + match.end()])))
+    sources = _normalized((vacancy_text or "") + "\n" + (profile_text or ""))
+    leaks = [match for pattern in _SAMPLE_MARKERS if not pattern.search(sources)
+             for match in pattern.finditer(text)]
+    if leaks:
+        match = min(leaks, key=lambda m: m.start())
+        result.append(Flag("sample_leak", "деталь из образца голоса",
+                           original[match.start():match.end()]))
     return result
 
 
@@ -139,8 +152,12 @@ def display_warnings(warnings) -> list[str]:
 
 
 def flags_instruction(flags) -> str:
+    flags = list(flags or ())
     items = [f"{flag.label} («{flag.snippet}»)" for flag in flags or ()]
     if not items:
         return ""
-    return ("Перепиши письмо, убрав: " + "; ".join(items)
-            + ". Сохрани факты, язык письма и длину; не добавляй новых фактов.")
+    instruction = ("Перепиши письмо, убрав: " + "; ".join(items)
+                   + ". Сохрани факты, язык письма и длину; не добавляй новых фактов.")
+    if any(flag.code == "sample_leak" for flag in flags):
+        instruction += " Убери детали из образцов голоса (они не относятся к кандидату)."
+    return instruction

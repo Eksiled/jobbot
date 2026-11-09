@@ -14,7 +14,7 @@ import os
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import AfterValidator, BaseModel, Field, field_validator
@@ -327,7 +327,13 @@ class MetricsCfg(BaseModel):
         return value
 
 
+class LettersCfg(BaseModel):
+    variant_mode: Literal["split", "base", "voice"] = "split"
+    voice_share: float = Field(0.5, ge=0, le=1)
+
+
 class Config(BaseModel):
+    letters: LettersCfg = Field(default_factory=LettersCfg)
     metrics: MetricsCfg = Field(default_factory=MetricsCfg)
     cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)

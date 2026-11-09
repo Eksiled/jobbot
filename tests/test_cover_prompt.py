@@ -8,7 +8,7 @@ def test_workplace_rule_in_both_rendered_prompts():
             "где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт "
             "разных компаний и не переноси тип бизнеса или продукт одной компании на другую.")
     for template in (COVER_PROMPT, OUTREACH_PROMPT):
-        rendered = template.format(style=_STYLE_RULES, closing="До связи", profile="Profile", vacancy_text="Vacancy")
+        rendered = template.format(style=_STYLE_RULES, closing="До связи", profile="Profile", vacancy_text="Vacancy", voice="")
         assert rule in rendered
 
 

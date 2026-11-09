@@ -79,3 +79,4 @@
 
 - `Profile.direction` — направление профиля; некорректное значение заменяется пустым с предупреждением.
 - `HashtagDiscoveryCfg.direction_tags` и `direction_weights` — теги и доли запросов по направлениям. Для `target_direction` всегда используются `tags`; `direction_tags` задаёт теги остальных направлений.
+- **09.11:** `LettersCfg` (`Config.letters`): `variant_mode` = `split`|`base`|`voice` (дефолт `split` — случайно base/voice на каждое письмо; `voice` — голос дефолтом одной строкой), `voice_share=0.5` (0..1, доля voice в split). P0 3 шаг 5.

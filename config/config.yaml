@@ -3,6 +3,10 @@
 # Секреты сюда НЕ пишем — они в .env.
 # ====================================================================
 
+letters:
+  variant_mode: "split"   # split = случайно base/voice на каждое письмо; base / voice = всегда один вариант
+  voice_share: 0.5        # доля voice в режиме split
+
 general:
   timezone: "Asia/Yerevan"
   # Полный автопилот по модулям. По умолчанию ВСЁ false -> human-in-the-loop:

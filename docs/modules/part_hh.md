@@ -91,7 +91,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +
   `remote`. `collect_vacancies`/`fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
-  `blocked_content`/`is_login_redirect`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
+  `blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
 с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —
   читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
 
@@ -115,7 +115,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 
 ## Инварианты-грабли (сводно)
 - Няня распознаёт отклики по действиям карточки (`negotiations-delete`, `open_chat`, `negotiations-decline`) или точной надписи кнопки; текст описания не является признаком отклика. Статус извлекается внутри той же карточки.
-- `is_blocked` возвращает `True` (блок), `False` (проверка пройдена) или `None` (ошибка проверки): неизвестное состояние останавливает текущую операцию с WARN. Текст описания вакансии не является маркером капчи; учитываются URL, DOM капчи и заголовок либо текст страницы без вакансии. `_goto_guarded` при `None` бросает `HHCheckUnknown` (RuntimeError): вызывающие ловят его раньше общего except — WARN «пропуск прогона» без крэш-алерта; `apply_to_vacancy` → `check_unknown` (захват `drafted` снимается, сообщение с вакансией).
+- `is_blocked` возвращает `True` (блок), `False` (проверка пройдена) или `None` (ошибка проверки): неизвестное состояние останавливает текущую операцию с WARN. Текст описания вакансии не является маркером капчи; учитываются URL, DOM капчи и заголовок либо текст страницы без вакансии. DOM капчи = `CAPTCHA_SELECTORS` (HH `data-qa`/form + Яндекс SmartCaptcha: iframe `smartcaptcha`/`captcha-api.yandex`, `[class*="smart-captcha"]`), считается только видимый элемент; «я не робот» — слабый маркер (на странице вакансии — только title/h1), B76. `_goto_guarded` при `None` бросает `HHCheckUnknown` (RuntimeError): вызывающие ловят его раньше общего except — WARN «пропуск прогона» без крэш-алерта; `apply_to_vacancy` → `check_unknown` (захват `drafted` снимается, сообщение с вакансией).
 - **Отклик ТОЛЬКО с непустым сопроводом + инвариант «страница = та вакансия» перед submit** (B72).
 - **Разлогин ≠ «нет вакансий»** — отдельный статус `relogin` + алерт, не `failed`/пустой результат (B73, класс B).
 - **dry_run не нажимает отправку** (HH шлёт сразу на безлетровой ветке).

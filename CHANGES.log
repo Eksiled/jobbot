@@ -1,3 +1,9 @@
+## 2026-11-09 (P0 HH: детект Яндекс SmartCaptcha, B76) [ветка claude/hh-smartcaptcha-bd7f4d]
+- `part_hh/parser.py`: `CAPTCHA_SELECTORS` + iframe `smartcaptcha`/`captcha-api.yandex`, `[class*="smart-captcha"]` (только видимые);
+  «я не робот» в `_WEAK_MARKERS` (граница слова; слабый — чтобы фраза в описании вакансии не давала ложный блок).
+  Семантика `is_blocked` True/False/None и реакция на блок без изменений.
+- Тесты `tests/test_hh_block.py` (синтетические снимки). Ревью: Codex read-only (1 → fixed) + `/code-review low` (0). 1773 passed, ruff чисто.
+
 ## 2026-11-09 ~14:15 (мейн-пульт 09.11 день: P0 3 сл.3–5, распознаватель вакансий, хэштеги, рестарт, каталог; фиксация) [в dev, запушено]
 - **P0 3 закрыт:** сл.3 кодовые фразы `core/code_phrase.py` (`66f2276`), сл.4 пары черновик→итог `core/letter_pairs.py` + «✍️ Письма по
   вариантам» в /metrics (`97f4da4`), сл.5 голос base/voice 50/50 скрыто + `sample_leak` (`3e315ca`). Решения юзера: только фразы в

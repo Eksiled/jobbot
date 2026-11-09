@@ -226,7 +226,7 @@ def test_claim_recovery(tmp_path, monkeypatch, failure, after_submit):
 def test_apply_resets_only_stale_stop(monkeypatch, running, deferred, expected):
     ctx = SimpleNamespace(hh_running=running, hh_deferred_active=deferred,
         hh_stop_requested=True, notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(cfg=Config()), textgen=None)
+        app=SimpleNamespace(cfg=Config()), textgen=None, db=SimpleNamespace(get_meta=lambda _: None))
     monkeypatch.setattr(runner, 'paused', lambda _: False)
     asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
     assert ctx.hh_stop_requested is expected

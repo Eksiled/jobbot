@@ -1,5 +1,35 @@
 """Общая долговременная пауза HH после явного блока."""
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from core.db import utcnow_iso
+
+MARKUP_PAUSE_NOTICE = 'HH поменял разметку — отклики на паузе. Проверь и нажми «Возобновить» или /hh_on.'
+
+
+def markup_paused(ctx):
+    return bool(ctx.db.get_meta('hh_markup_broken'))
+
+
+def markup_resume_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text='▶️ Возобновить отклики', callback_data='hhmarkup:resume')]])
+
+
+async def report_markup_broken(ctx, *, text: str, source: str):
+    if markup_paused(ctx):
+        ctx.log.info('HH markup pause already active')
+        return
+    ctx.db.set_meta('hh_markup_broken', utcnow_iso())
+    ctx.db.set_meta('hh_markup_broken_source', source)
+    try:
+        await ctx.notifier.send(text, reply_markup=markup_resume_keyboard())
+    except Exception:
+        ctx.log.warning('HH markup alert delivery failed', exc_info=True)
+
+
+def clear_markup_pause(ctx):
+    ctx.db.set_meta('hh_markup_broken', '')
+    ctx.db.set_meta('hh_markup_broken_source', '')
 
 
 def paused(ctx):

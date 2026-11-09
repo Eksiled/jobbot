@@ -1,3 +1,15 @@
+## 2026-11-09 (P1 HH: ежедневная канарейка разметки) [ветка claude/hh-canary-57c68f]
+- Решения юзера: модалку (тоггл/поле письма/резюме) — пассивно в реальном отклике (read-only её не видно: клик «Откликнуться» может
+  сразу отправить); пауза — только отправка, снимается кнопкой «▶️ Возобновить отклики» или /hh_on; вакансия — свежая из БД без
+  отклика; раз в сутки в случайный момент 10–20 ч, снимки 7 прогонов.
+- `part_hh/canary.py` (чистое: маркеры, `evaluate`, тексты, расписание, ротация) + `part_hh/canary_io.py` (`run_canary`, фон
+  `hh_canary`, команда `/hh_canary`); `part_hh/block.py` — пауза `hh_markup_broken` (+source canary|modal); гарды отправки в
+  `part_hh/__init__`/`runner`; `apply.py` — `markup_missing='letter_field'` при модалке без поля письма; `core/db.py` —
+  `hh_canary_candidates`, `hh_has_sent`; `core/config.py` — `canary_enabled/canary_hours/canary_keep_runs`.
+- Класс B: сбой/капча/разлогин/архив/пусто ≠ смена разметки; кнопка отклика пропала → подтверждение на 2-й вакансии.
+- Ревью: Codex read-only (7 → fixed) + своё (4 → fixed) + `/code-review` (8 → fixed). 1836 passed + 1 skipped, ruff чисто, docs-drift OK.
+  Живой прогон против HH — НЕ делался (ждёт апрува).
+
 ## 2026-11-09 (P0 HH: детект Яндекс SmartCaptcha, B76) [ветка claude/hh-smartcaptcha-bd7f4d]
 - `part_hh/parser.py`: `CAPTCHA_SELECTORS` + iframe `smartcaptcha`/`captcha-api.yandex`, `[class*="smart-captcha"]` (только видимые);
   «я не робот» в `_WEAK_MARKERS` (граница слова; слабый — чтобы фраза в описании вакансии не давала ложный блок).

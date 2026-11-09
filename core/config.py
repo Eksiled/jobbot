@@ -124,6 +124,17 @@ IntPair = Annotated[list[int], AfterValidator(_validate_pair)]
 
 
 class HhCfg(BaseModel):
+    canary_enabled: bool = True
+    canary_hours: IntPair = Field(default_factory=lambda: [10, 20])
+    canary_keep_runs: int = Field(default=7, ge=1)
+
+    @field_validator('canary_hours')
+    @classmethod
+    def validate_canary_hours(cls, value):
+        if not 0 <= value[0] < value[1] <= 24:
+            raise ValueError('canary_hours must satisfy 0 <= start < end <= 24')
+        return value
+
     dedup_region_days: int = Field(default=14, ge=0)
     base_url: str = "https://hh.ru"
     search: HhSearchCfg = Field(default_factory=HhSearchCfg)

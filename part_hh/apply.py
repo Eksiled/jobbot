@@ -590,13 +590,15 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     shot = await _shot(page, screenshots_dir, "letter_form")
 
     # если прячется поле письма за тоглом — раскрыть
+    toggle_error = False
     try:
         toggle = page.locator(SEL_LETTER_TOGGLE).first
         if await toggle.count() > 0 and await toggle.is_visible():
             await toggle.click()
             await page.wait_for_timeout(800)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("[part_hh] тоггл письма не нажался (%s)", type(exc).__name__)
+        toggle_error = True
 
     # вставить сопроводительное, если есть поле
     letter_filled = False
@@ -610,8 +612,11 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
             break
         await page.wait_for_timeout(min(250, max(1, int(remaining * 1000))))
     if cover_letter and letter is None:
-        return {"status": "failed", "detail": "поле сопроводительного не раскрылось; отклик не отправлен",
-                "screenshot": shot}
+        result = {"status": "failed", "detail": "поле сопроводительного не раскрылось; отклик не отправлен",
+                  "screenshot": shot}
+        if not toggle_error:
+            result["markup_missing"] = "letter_field"
+        return result
     if cover_letter:
         try:
             if not _same_vacancy(vacancy_url, page.url):

@@ -33,7 +33,7 @@
 - **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
   (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
   машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_defer_if_matched`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
-  `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), восстановление
+  `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), канарейка разметки (09.11, read-only: `hh_canary_candidates(limit)` — свежие vacancy_id без отклика в статусах matched/skipped/declined/deferred, кроме «уже откликались»; `hh_has_sent()` — есть ли хоть один `sent`, иначе пустые «Мои отклики» ≠ смена разметки), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
 - **Пары «черновик бота → итог» (09.11, P0 3 шаг 4):** колонки `bot_draft`/`letter_variant` в `hh_applications` и

@@ -599,6 +599,18 @@ class DB:
 
     # ---------------- Часть 2: hh_applications ----------------
     @_db_locked
+    def hh_has_sent(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM hh_applications WHERE status='sent' LIMIT 1").fetchone() is not None
+
+    @_db_locked
+    def hh_canary_candidates(self, limit: int = 2) -> list[str]:
+        return [row[0] for row in self.conn.execute(
+            "SELECT vacancy_id FROM hh_applications WHERE status IN ('matched','skipped','declined','deferred') "
+            "AND (skip_reason IS NULL OR skip_reason != 'уже откликались') "
+            "AND vacancy_id GLOB '[0-9]*' ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()]
+
+    @_db_locked
     def hh_get(self, vacancy_id: str):
         return self.conn.execute(
             "SELECT * FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)

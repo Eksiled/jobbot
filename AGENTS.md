@@ -172,7 +172,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Python: `C:\Users\1\AppData\Local\Programs\Python\Python312\python.exe` (3.12). venv:
   `.venv\Scripts\python.exe` (venv НЕ переносим — абсолютные пути внутри).
 - Запуск: `cd C:\Users\1\Desktop\jobbot; .\.venv\Scripts\python.exe main.py` (нужен заполненный `.env`).
-- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 10.11.26 ночь — 2279 тестов). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
+- Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 10.11.26 утро — 2343 теста). Отдельные браузерные HH-регрессии: `python -m pytest tests/browser_hh_cover.py -q`.
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки
   `schtasks` над задачей «Jobbot», двойной клик; саму задачу Планировщика под свои пути создаёт

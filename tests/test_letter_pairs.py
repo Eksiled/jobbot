@@ -84,7 +84,7 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
             async def page_context(_ctx):
                 yield object()
 
-            monkeypatch.setattr(runner, 'LETTER_VARIANT', 'base')
+            monkeypatch.setattr(runner, 'pick_variant', Mock(return_value='base'))
             monkeypatch.setattr(runner, '_guarded_page', page_context)
             monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[]))
             monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))

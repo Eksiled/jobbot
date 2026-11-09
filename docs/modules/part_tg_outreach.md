@@ -54,6 +54,9 @@
   не слать молча без обещанного CV). Длина caption меряется в UTF-16 (`_tg_len`, лимит Telegram 1024): при
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
   при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
+- **Вариант письма (09.11, шаг 5):** `outreach_task`/`autopilot_tick`/`mail_task` выбирают `pick_variant(cfg.letters…)` на каждую
+  генерацию, `_deliver(letter_variant=)` пишет его в БД; в confirm не показывается. Автопилот: флаг `sample_leak` (деталь образца
+  голоса) → НЕ отправляет, needs_manual + уведомление.
 - **Пара черновик→итог (09.11):** `_deliver(..., bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
   при `sent` пишутся `bot_draft` + `letter_variant=LETTER_VARIANT` (итог — `outreach_text`); `mail_task` не пишет.
 - `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`, `silent`-подготовка, НЕ писать

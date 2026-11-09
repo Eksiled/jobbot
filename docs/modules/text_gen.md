@@ -23,6 +23,12 @@
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
   словами»…), без противопоставлений (их ведёт `core/letter_flags`, код `contrast`). Его зовут `_draft` и confirm-предупреждения.
+- **Голос (09.11, P0 3 шаг 5):** `VOICE_VARIANT="voice"`, `VOICE_BLOCK` — черты голоса кандидата + 2 обезличенных фрагмента
+  («образец, НЕ шаблон; цифры/детали к кандидату не относятся») + правки «было → стало» (эталон CareerGo); вставляется в
+  `COVER_PROMPT`/`OUTREACH_PROMPT` (`{voice}`) только при `variant="voice"`. `cover_letter(..., variant="base")`/
+  `outreach(..., variant="base")` — вариант пробрасывается и в фолбэк. `pick_variant(mode, voice_share, rand)` — чистый выбор по
+  `cfg.letters` (зовут `part_hh`/`part_tg_outreach`, вариант пишется в БД, в confirm СКРЫТ — правки вслепую). Утечка деталей
+  образцов ловится флагом `sample_leak` (`letter_flags`, `_draft(profile_text=render_profile)` → перепись).
 - `LETTER_VARIANT = "base"` (09.11) — метка текущего генератора писем; пишется в БД рядом с черновиком (`voice` — шаг 5).
 - `DEFAULT_COVER_CLOSING` — дефолтный финал сопровода (если в профиле нет `style.closing_cover`); общий для генерации и детектора.
 - `cover_style_warning(text) -> bool` — (старый, API сохранён) детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
@@ -74,7 +80,8 @@
 - **`core/letter_flags.py` (08.11, P0 3 шаг 2)** — ЧИСТЫЙ детектор «нейро-флагов» письма (stdlib, без LLM). `Flag(code,label,snippet)`;
   `detect_flags(text, vacancy_text, allowed_phrases, mirror_min_words=5)` — коды по порядку: `dash`, `markdown`, `contrast`
   («не X, а Y»; аддитивные «не только…, а также/но и» — НЕ флаг), `metaphor`, `mirror` (≥5 слов подряд из вакансии),
-  `company_pitch`, `template_open` (первые 200 симв.), `template_close` (последние 250), `motivation`; ≤1 флаг на код,
+  `company_pitch`, `template_open` (первые 200 симв.), `template_close` (последние 250), `motivation`, `sample_leak` (09.11: маркер
+  образца голоса — Узбекистан/азербайджанский/рестрикт/маркетолог/саппорт/… — которого нет в вакансии и `profile_text`); ≤1 флаг на код,
   границы слов, ё=е. `allowed_phrases` маскируются целыми фразами ДО всех проверок (финал профиля; в шаге 3 — кодовая
   фраза работодателя, чтобы не ловить её как зеркало). `flags_instruction` (текст для переписи), `flag_lines`/`warning_lines`
   (строки «нейро: <флаг> («цитата»)»), `display_warnings` (кап 10 + «… и ещё N»). Флаги НИКОГДА не блокируют отправку.

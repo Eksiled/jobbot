@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
 from typing import Any
 
@@ -21,6 +22,43 @@ from core.letter_flags import detect_flags, flags_instruction
 from core.text_norm import normalize_typography
 
 LETTER_VARIANT = "base"
+VOICE_VARIANT = "voice"
+
+
+def pick_variant(mode, voice_share=0.5, rand=random.random):
+    if mode == "split":
+        return VOICE_VARIANT if rand() < voice_share else LETTER_VARIANT
+    if mode in (LETTER_VARIANT, VOICE_VARIANT):
+        return mode
+    logging.getLogger("jobbot").warning("[textgen] неизвестный вариант письма: %s", mode)
+    return LETTER_VARIANT
+
+
+VOICE_BLOCK = """ГОЛОС КАНДИДАТА (пиши так, как пишет сам кандидат; это образец голоса, НЕ шаблон письма — содержание, имена и факты из образцов НЕ копируй; для английского письма перенеси те же черты на английский):
+Цифры и детали из образцов к кандидату НЕ относятся.
+- заход сразу с сути: обращение + цель одной фразой;
+- ограничения и решения называет прямо, причину — коротко в скобках или через двоеточие;
+- честно про пределы, без самовосхваления;
+- конкретные цифры вместо оценок;
+- разговорные связки («И есть ещё…», «+ …», «Ну и…»), короткие строки-абзацы;
+- дефис « - », не длинное тире; без метафор, без «не X, а Y»;
+- простой финал без пафоса.
+Образец 1 (просьба коллеге):
+<<<
+[Имя], я к вам за рекомендациями. В моей новой компании есть филиал в Узбекистане - хотел узнать, сможете ли порекомендовать хороших маркетологов и саппортов.
+И есть ещё отдельный запрос на ребят из саппорта со знанием азербайджанского. Такие вообще есть на рынке?
+Если сможете кого-то рекомендовать - буду очень признателен.
+>>>
+Образец 2 (статус заказчику с ограничением):
+<<<
+Их на LinkedIn в активном поиске довольно много. Но больше 10 человек в день добавлять не могу: аккаунт свежий, могу улететь в рестрикт.
+Сегодня ещё будет пулл с HH, но там почти всё выгребено, дальше буду понемногу наращивать на LinkedIn.
+Понимаю, что нужно ASAP, но быстрее, чем сейчас, точно не сделаю.
+>>>
+Как кандидат правит письма бота (было → стало):
+- «Знаю изнутри, где у рекрутеров рвется процесс» → «Знаю изнутри боли рекрутеров» (без метафор);
+- «…, поэтому AI-часть [Компания] мне близка не по презентациям» → удалено целиком (без притянутой привязки к компании и «не X, а Y»);
+- факты двух разных мест работы, склеенные в одно утверждение → разведены, каждый факт при своей компании."""
 
 DEFAULT_COVER_CLOSING = "Буду рад созвону, если мой профиль подойдёт."
 
@@ -106,7 +144,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 
-ПРОФИЛЬ КАНДИДАТА:
+{voice}ПРОФИЛЬ КАНДИДАТА:
 {profile}
 
 ТЕКСТ ВАКАНСИИ:
@@ -148,7 +186,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Те же стилевые запреты, что для сопроводительного:
 {style}
 
-ПРОФИЛЬ: {profile}
+{voice}ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}
 Верни только текст сообщения."""
 
@@ -472,10 +510,11 @@ class TextGen:
         return "\n".join(chunks).strip()
 
     # ---------------- публичное API ----------------
-    def _draft(self, prompt: str, max_tokens: int, vacancy_text: str = "", allowed_phrases=()) -> str:
+    def _draft(self, prompt: str, max_tokens: int, vacancy_text: str = "", allowed_phrases=(),
+               profile_text: str = "") -> str:
         result = self._call(self.generation_model, prompt, max_tokens=max_tokens,
                             temperature=0.6)
-        flags = detect_flags(result, vacancy_text, allowed_phrases)
+        flags = detect_flags(result, vacancy_text, allowed_phrases, profile_text=profile_text)
         gap = cover_gap_warning(result)
         if any(flag.code != "dash" for flag in flags) or gap:
             logging.getLogger("jobbot").warning("[textgen] проблемы стиля %s; повторная генерация", [flag.code for flag in flags])
@@ -492,7 +531,7 @@ class TextGen:
                 logging.getLogger("jobbot").warning("[textgen] повторная генерация не удалась; сохранён первый вариант", exc_info=True)
         return normalize_typography(result)
 
-    def cover_letter(self, vacancy_text: str, profile: Profile) -> str:
+    def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT) -> str:
         phrases = safe_phrases(vacancy_text)
         closing = (profile.style or {}).get(
             "closing_cover", DEFAULT_COVER_CLOSING
@@ -502,31 +541,33 @@ class TextGen:
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
         prompt = COVER_PROMPT.format(
-            style=style, closing=closing,
+            style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         prompt += _phrase_instruction(phrases)
         try:
-            result = self._draft(prompt, max_tokens=2000, vacancy_text=vacancy_text, allowed_phrases=[closing] + phrases)
+            result = self._draft(prompt, max_tokens=2000, vacancy_text=vacancy_text,
+                                 allowed_phrases=[closing] + phrases, profile_text=render_profile(profile))
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile)), phrases)
+            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant)), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile)
 
-    def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True) -> str:
+    def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True, variant: str = LETTER_VARIANT) -> str:
         phrases = safe_phrases(vacancy_text)
         prompt = OUTREACH_PROMPT.format(
-            style=_STYLE_RULES,
+            style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
         )
         prompt += _phrase_instruction(phrases)
         try:
-            result = self._draft(prompt, max_tokens=1000, vacancy_text=vacancy_text, allowed_phrases=phrases)
+            result = self._draft(prompt, max_tokens=1000, vacancy_text=vacancy_text,
+                                 allowed_phrases=phrases, profile_text=render_profile(profile))
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature)), phrases)
+            return _ensure_code_phrases(normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature, variant=variant)), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

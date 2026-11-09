@@ -1,3 +1,11 @@
+## 2026-11-09 (P0 3 шаг 5 — голос кандидата, вариант voice 50/50) [ветка claude/cover-letters-502ea5]
+- `core/text_gen.py`: `VOICE_BLOCK` (черты голоса + 2 обезличенных фрагмента из памяти + правки CareerGo), `VOICE_VARIANT`,
+  `pick_variant`; `cover_letter`/`outreach(variant=)`. Исходный docx не читался.
+- `core/config.py`: `LettersCfg` (`letters.variant_mode` split/base/voice, `voice_share`); `config/config.yaml` — секция `letters`.
+- HH/TG/email: вариант выбирается на каждое письмо, пишется в БД (`letter_variant`), в confirm скрыт.
+- `core/letter_flags.py`: флаг `sample_leak` (детали образцов голоса вне вакансии/профиля) → перепись, ⚠️; автопилот TG блокирует.
+- Ревью: Codex read-only (2 находки → fixed) + `/code-review high`; флейки-тест на случайный вариант починен. 1558 passed, ruff чисто.
+
 ## 2026-11-09 (P0 3 шаг 4 — пары «черновик → итог» + вариант письма в /metrics) [ветка claude/cover-letters-502ea5]
 - Миграция (`_MIGRATIONS`): `bot_draft`, `letter_variant` в `hh_applications` и `tg_vacancies`; живая БД не мигрировалась
   (колонки появятся при старте бота).

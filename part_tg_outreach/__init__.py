@@ -11,6 +11,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
+from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -24,7 +25,7 @@ from core.scoring import (
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
-from core.text_gen import LETTER_VARIANT, cover_gap_warning
+from core.text_gen import LETTER_VARIANT, cover_gap_warning, pick_variant, render_profile
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
@@ -54,7 +55,8 @@ def _guard_warning(violations):
 
 
 def _draft_warnings(ctx, profile, draft, vacancy_text):
-    flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text))
+    flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text),
+                         profile_text=render_profile(profile))
     _, phrase_warns = confirm_lines(draft, vacancy_text)
     return (_guard_draft(ctx, profile, draft)
             + (["стиль: проверь шаблоны/оправдательные перефразы"]
@@ -228,8 +230,10 @@ async def outreach_task(ctx, vac_id):
                                            default_key=default_key, allow_cancel=True, allow_back=False)
         if chosen != CHOOSE_CANCEL:
             profile = ctx.app.profile_for(chosen)
+            letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
+            variant = pick_variant(letters.variant_mode, letters.voice_share)
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile,
-                                            with_signature=False)
+                                            with_signature=False, variant=variant)
             draft_header = (_guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
                             + phrase_keys(draft, vacancy["text"]) + header)
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
@@ -238,7 +242,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action == "send" and decision.text.strip():
                 await _deliver(ctx, vac_id, ent, username, decision.text,
                                expected_status=vacancy['outreach_status'], cv_path=effective_cv_path(ctx, chosen),
-                               bot_draft=draft)
+                               bot_draft=draft, letter_variant=variant)
                 return
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
@@ -268,7 +272,7 @@ def _tg_len(s: str) -> int:
     return len(s.encode('utf-16-le')) // 2
 
 
-async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None):
+async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None, letter_variant=LETTER_VARIANT):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
@@ -335,7 +339,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 await ctx.notifier.send("Отправка не удалась, проверьте вручную.")
             return
         # Record the sent status before notifying: notification failure must not cause a resend.
-        pair = {"bot_draft": bot_draft, "letter_variant": LETTER_VARIANT} if bot_draft is not None else {}
+        pair = {"bot_draft": bot_draft, "letter_variant": letter_variant} if bot_draft is not None else {}
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
                                  outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot", **pair)
         ctx.db.set_meta(contact_meta_key, str(vac_id))
@@ -373,9 +377,11 @@ async def autopilot_tick(ctx):
             return
         best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
         profile = ctx.app.profile_for(best_key)
+        letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
+        variant = pick_variant(letters.variant_mode, letters.voice_share)
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
-                                            profile, with_signature=False)
+                                            profile, with_signature=False, variant=variant)
         except RuntimeError as exc:
             ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
             draft = ""
@@ -390,21 +396,25 @@ async def autopilot_tick(ctx):
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
             return
-        ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username,
-                     detect_flags(draft, vacancy["text"], safe_phrases(vacancy["text"])))
+        flags = detect_flags(draft, vacancy["text"], safe_phrases(vacancy["text"]),
+                             profile_text=render_profile(profile))
+        ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username, flags)
+        leak = next((flag for flag in flags if flag.code == "sample_leak"), None)
         violations = _guard_draft(ctx, profile, draft)
         numbers = [v for v in violations if v.startswith("число вне профиля:")]
         if numbers:
             ctx.log.warning("[tg_outreach] числа вне профиля %s: %s", username, numbers)
         blocking = _blocking_violations(violations)
         _, phrase_warns = confirm_lines(draft, vacancy["text"])
-        if blocking or phrase_warns:
+        if blocking or phrase_warns or leak:
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])
                 if current is None or current["outreach_status"] not in (None, "pending"):
                     return
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
-            if phrase_warns:
+            if leak:
+                await ctx.notifier.send(f"Автопилот не отправил черновик {username}: в письме деталь из образца голоса («{leak.snippet}»). Проверь вручную.")
+            elif phrase_warns:
                 ctx.log.warning("[tg_outreach] кодовая фраза требует проверки %s: %s", username, phrase_warns)
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: кодовая фраза работодателя требует ручной проверки ({phrase_warns[0]}). Проверь вручную.")
             else:
@@ -412,7 +422,7 @@ async def autopilot_tick(ctx):
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
         await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
-                       cv_path=effective_cv_path(ctx, best_key), bot_draft=draft)
+                       cv_path=effective_cv_path(ctx, best_key), bot_draft=draft, letter_variant=variant)
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 
@@ -423,7 +433,9 @@ async def mail_task(ctx, vac_id):
         await ctx.notifier.send("Email-вакансия не найдена.")
         return
     profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
-    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile)
+    letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
+    variant = pick_variant(letters.variant_mode, letters.voice_share)
+    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile, variant=variant)
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])
     await ctx.notifier.send(f"{warning}{keys}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")

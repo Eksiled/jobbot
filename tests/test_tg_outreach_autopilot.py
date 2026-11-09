@@ -62,6 +62,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     import part_tg_outreach as outreach
 
     ctx = context()
+    monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
     ctx.app.cfg.general.autopilot.tg_outreach = True
     chosen_profile = Profile()
     select = AsyncMock()
@@ -75,6 +76,8 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     ctx.notifier.confirm.assert_not_awaited()
     select.assert_not_awaited()
     assert ctx.textgen.outreach.call_args.args[1] is chosen_profile
+    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert ctx.db.row['letter_variant'] == 'voice'
     ctx.app.profile_for.assert_called_once()
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == '0'
@@ -152,3 +155,17 @@ def test_number_only_violation_is_sent(monkeypatch, caplog):
     ctx.tg_client.send_message.assert_awaited_once()
     assert ctx.db.row['outreach_status'] == 'sent'
     assert '5000' in caplog.text
+
+
+def test_autopilot_blocks_sample_leak(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.textgen.outreach.return_value = 'Работал в Узбекистане.'
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(autopilot_tick(ctx))
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    ctx.notifier.send.assert_awaited_with('Автопилот не отправил черновик @recruiter: в письме деталь из образца голоса («Узбекистане»). Проверь вручную.')

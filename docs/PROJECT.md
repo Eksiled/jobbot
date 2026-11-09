@@ -92,6 +92,12 @@ Telegram и ждёт подтверждения кнопкой.
   порог `models.deepseek_low_balance_usd`; ключ не логируется; transient-ошибка ≠ ложный алерт).
 - `hh_delivery.py` — чистая логика дедупа доставки HH↔TG (B56): извлечение HH-ID по границе слова,
   `delivery_decision`, общий `delivery_lock` для HH и TG путей (атомарность показа/пометки).
+- **09.11 вечер (скоринг/письма/наблюдаемость):** `vacancy_grade.py` (грейд вакансии lead/ic → рамка письма
+  `LEAD/IC_FRAMING_RULE`; HH-подпись без Email) · `relocation.py` (офис/гибрид за рубежом без релокации → штраф
+  `general.relocation_penalty`=15, плашка ⚠️, гейт TG-автопилота, вопрос о релокации в письме) · `agency.py` (роль ВНУТРИ
+  кадрового агентства → потолок `Profile.agency_cap`=75 до штрафа релокации, плашка 🏢) · `vacancy_key.py` (ключ
+  компания+название для кросс-дедупа Habr↔HH) · `daily_summary.py` (📊 сводка 09:30 за вчера + `/summary`). Подробно —
+  `docs/modules/{text_gen,scoring,metrics,config}.md`. Чек-лист живых проверок — `docs/LIVE_CHECKS.md`.
 
 ### part_tg_monitor/
 - `__init__.py` — Telethon-листенер: `_process_message` (фильтр → бот),
@@ -129,6 +135,10 @@ Telegram и ждёт подтверждения кнопкой.
   бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
   раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
   `/channels_status`, `/cleanup`, `/unlisten @канал`. Таблица `channel_onboard`, конфиг `cfg.onboard` (§5).
+- `smoke.py` (чистое) + `smoke_io.py` (09.11) — 🧪 `/smoke`: 6 синтетических вакансий через реальный пайплайн
+  (`tg_vacancies.is_test`, исключены из метрик/дедупа/автопилота; «Написать» → только Saved Messages).
+- `catalog_collector.py` (чистое, 09.11) + `scripts/catalog_collector.py` (CLI, ТОЛЬКО 2-й акк) — сборщик широкого каталога
+  по хэштегам → `channel_catalog` (`source=tg_hashtag2`); разметку `catalog_label_directions` гонять ТОЛЬКО с `--llm`.
 - `hashtag_discovery.py` (чистое) + `hashtag_discovery_io.py` (Telethon) — **хэштег-discovery (07.11)**: фон `tg_hashtag`
   (такт сразу при старте + раз в ~2 ч, один тег по кругу, `pages_per_run`, суточный кап вызовов), только
   `SearchPostsRequest(hashtag=)` (никогда `query=`/Stars); гейт: views>20 · не бродкаст · job_signal · **direction-гейт**
@@ -194,6 +204,9 @@ Telegram и ждёт подтверждения кнопкой.
 - **«📌 Отложить» на первой карточке (07.11):** фоновая карточка `hhdefer:` → `db.hh_defer_if_matched` (строго из
   `matched`); ручной `/hh` DECIDE = `triage` (Да/Отложить/Пропустить), Skip через гард `hh_update_pre_send`.
 - `browser.py`, `parser.py`, `login.py`, `selectors.yaml` — браузер, парсинг, вход, селекторы.
+  `parser.CAPTCHA_SELECTORS` (09.11, B76) — + виджет Яндекс SmartCaptcha (iframe/контейнер, «я не робот» — слабый маркер).
+- `canary.py` (чистое) + `canary_io.py` (09.11) — 🐤 канарейка разметки: раз в сутки 10–20 ч + `/hh_canary`, read-only
+  3 страницы, broken → пауза ТОЛЬКО отправки (`hhmarkup:resume` / `/hh_on`); капча/разлогин = inconclusive.
 
 ### part_tg_outreach/ (Часть 3 — первый круг готов), part_linkedin/ (заглушка)
 - **part_tg_outreach** — TG-аутрич: `routing.py` (чистая логика — таргет/гейт типа/кнопка),
@@ -210,7 +223,7 @@ Telegram и ждёт подтверждения кнопкой.
   Конфиг `tg_outreach.replies`.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
 
-### part_habr/ (Хабр Карьера, read-only, 09.11, `habr.enabled=false`)
+### part_habr/ (Хабр Карьера, read-only, 09.11; ВКЛЮЧЁН в бою 09.11 16:37 через `data/overrides.yaml`)
 - Фон раз в ~6 ч: открытый JSON `career.habr.com/api/frontend/vacancies` (remote) → фильтр divisions (PM/продукт/HR) → описание из
   JSON-LD страницы → мультипрофильный скоринг как HH → карточка «Открыть/Отложить/Не интересно» (отклик руками). Таблица
   `habr_vacancies`; дубль с HH только помечается. Подробно — `docs/modules/part_habr.md`.

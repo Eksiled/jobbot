@@ -37,6 +37,8 @@ def test_seeker_hashtag_after_blank_lines():
 
 
 @pytest.mark.parametrize("text", [
+    "Ищем рекрутера / чат-оператора!\nНе колл-центр, без опыта — обучим!\nЗ/п от 600, выплаты каждую неделю\nЖильё, переезд за наш счёт\n📩 @someone",
+    "Открыт набор: Рекрутер/чат-менеджер\nОпыт не обязателен\n900+ в месяц",
     "⭐ ВАКАНСИИ В АГЕНТСТВЕ ⭐\nИщем кандидатов в команду!\n• Чаттеры (Операторы OnlyFans)\n • Доход: ставка $150 + 20% с продаж\n • График: смены на выбор\n • Обязанности: ведение диалогов",
     "Привет! Я представляю вебкам-студию.\nРасширяем команду и приглашаем операторов и рекрутеров к удалённой работе.\nУсловия оплаты, график и обязанности обсуждаются.\nTelegram: @somestudio",
     "🩷 Вакансия: тимлид рекрутеров (скаутов) 🩷\n💲 Пассивный заработок с каждой смены модели\n💲 Бонусы за количество моделей\n🩷 куча оферов для вебки, of / fansly 🩷\nписать: @someone",
@@ -52,6 +54,8 @@ def test_anti_genre_vetoes_disguised_posts(text):
 
 
 @pytest.mark.parametrize("text", [
+    "💻 Оператор чата интернет-магазина (удалённо)\n💰 Заработная плата: 50 000 – 100 000 ₽\nОбязанности: ответы клиентам",
+    "💼 ВАКАНСИЯ: ЧАТ-МЕНЕДЖЕР В СФЕРЕ ТУРИЗМА\nОбязанности: переписка с клиентами\nЗарплата: от 60 000 ₽",
     "ML Engineer\nОбязанности: обучать ML-модели, деплоить модели в прод\nТребования: Python, PyTorch\nЗарплата: от 300 000 ₽",
     "AI / ML Engineer (Python)\nОпыт работы: 1–3 года\nЗадачи: обучение и верификация модели, стриминг данных\nЗарплата: от 250 000 ₽",
     "Product Manager — финтех платежи\nЗаработная плата: 2 000 – 2 500 USDT\nЗадачи: верификация моделей скоринга, OTC-провайдеры\nФормат: удалённо",
@@ -68,6 +72,7 @@ def test_anti_genre_preserves_vacancies(text):
 
 
 @pytest.mark.parametrize("marker", [
+    "ЧАТ ОПЕРАТОРОВ", "рекрутер | чат-менеджеры",
     "onlyfans", "ОНЛИФАНСЕ", "fansly", "manyvids", "loyalfans", "chaturbate",
     "stripchat", "стрипчат", "вебкам-студия", "webcam studio", "cam model", "вебки", "вебка", "вебку", "вебке",
     "моделей и чаттеров", "модель чат-оператор", "модели и оператор стримов",
@@ -81,7 +86,27 @@ def test_anti_genre_marker_variants(marker):
     assert job_post_features(marker)["anti_genre"]
 
 
+@pytest.mark.parametrize("separator", ["-", "–", " — ", " "])
+def test_chat_operator_separators(separator):
+    assert job_post_features(f"чат{separator}оператора")["anti_genre"]
+
+
+def test_online_chat_operator_is_a_vacancy():
+    text = "Требуется онлайн-чат оператор банка\nОбязанности: консультации клиентов\nЗарплата: 55 000 ₽"
+    assert looks_like_job_post(text)
+    assert not job_post_features(text)["anti_genre"]
+
+
+@pytest.mark.parametrize("compound_separator", ["-", "–", " — ", " "])
+@pytest.mark.parametrize("role_separator", ["/", "|", "\\", "-", "–", "—"])
+@pytest.mark.parametrize("space", ["", " "])
+def test_recruiter_chat_manager_separators(compound_separator, role_separator, space):
+    text = f"рекрутеры{space}{role_separator}{space}чат{compound_separator}менеджеры"
+    assert job_post_features(text)["anti_genre"]
+
+
 @pytest.mark.parametrize("text", [
+    "суперчат-оператор", "чат-менеджер", "оператор чата",
     "xonlyfansx", "супервебкам", "модели данных", "моделирование", "скаутов",
     "fiat firsthand", "обмен usdtcoin", "отцом usdt fiat",
     "OTC USDT fiat\nТребования: опыт", "OTC fiat", "OTC USDT",
@@ -236,7 +261,6 @@ def test_card_requires_distinct_key_emoji_or_key_and_money(text, expected):
     "Порекомендуйте экспертов в компанию! Бонус 35 000 рублей",
     "Финтех-компания (HFT фонд) в поиске\n\n🔸 HR-бизнес-партнера и\n"
     "🔸 Head of Talent Acquisition\n\nс релокацией в Дубай.",
-    "Ищем рекрутера / чат-оператора!\nЗ/п от $1600, выплаты каждую неделю",
     "Xodim kerak:\n\n🏢 Idora: Apex Print\n💰 Maosh: 5 000 000 so'm\n📍 Manzil: Toshkent",
     "Шукаємо HR-менеджера\n\nОбов'язки: підбір персоналу\nУмови: віддалено, 30 000 грн",
     "Role: Senior React UI Developer\nLocation: Columbus, OH\nWork Model: Hybrid\n"

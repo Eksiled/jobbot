@@ -208,6 +208,10 @@ _ADULT_PLATFORM = re.compile(
     r"стрипчат|вебкам(?!ер)\w*|webcam\s+(?:model|studio|agency)\w*|cam\s*model\w*|вебк[аиуе])(?!\w)", re.I,
 )
 _ADULT_MODEL = re.compile(r"(?<!\w)модел\w*(?!\w)", re.I)
+_CHAT_OPERATOR = re.compile(
+    r"(?<![\w-])(?:чат(?:\s*[-–—]\s*|\s+)оператор\w*|"
+    r"рекрутер\w*\s*[/|\\–—-]\s*чат(?:\s*[-–—]\s*|\s+)менеджер\w*)(?!\w)", re.I,
+)
 _ADULT_COMPANION = re.compile(
     r"(?<!\w)(?:скаут\w*|чаттер\w*|чат-оператор\w*|"
     r"смен\w*\s+модели|оператор\w*\s+стрим\w*)(?!\w)", re.I,
@@ -233,8 +237,8 @@ _EXCHANGE_TERMS = re.compile(
 
 
 def _is_adult_or_otc(text: str, groups: set[str]) -> bool:
-    """Распознать adult-набор и обменный спам, попадавшие в HR-каталог."""
-    if _ADULT_PLATFORM.search(text) or _ADULT_COMBO.search(text):
+    """Распознать adult-набор, чат-операторов и обменный спам в HR-каталоге."""
+    if _CHAT_OPERATOR.search(text) or _ADULT_PLATFORM.search(text) or _ADULT_COMBO.search(text):
         return True
     if _EXCHANGE_SPAM.search(text):
         return True

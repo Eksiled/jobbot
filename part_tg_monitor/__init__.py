@@ -823,6 +823,7 @@ async def _retry_pending(ctx, now=None):
                             or current["relevance"] != row["relevance"]):
                         continue
                     if decision == "expire":
+                        _retry_alert(ctx, row, "expire")
                         ctx.db.update_tg_vacancy(vac_id, status="failed")
                         expired += 1
                         continue
@@ -858,11 +859,18 @@ async def _retry_pending(ctx, now=None):
                 except Exception:
                     ctx.log.warning("[tg_retry] could not record failure for %s", vac_id, exc_info=True)
         if expired:
-            ctx.log.info("[tg_retry] expired %d vacancies", expired)
+            ctx.log.warning("[tg_retry] expired %d vacancies", expired)
         alerts = json.loads(ctx.db.get_meta(_RETRY_ALERT_KEY) or "[]")
         if alerts:
             total = alerts[0].get("total", len(alerts))
-            message = f"⚠️ {total} вакансий не обработаны после исчерпания попыток"
+            expired_total = alerts[0].get("expired_total", 0)
+            capped_total = total - expired_total
+            reasons = []
+            if capped_total:
+                reasons.append(f"{capped_total} — исчерпаны попытки")
+            if expired_total:
+                reasons.append(f"{expired_total} — устарели (старше {max_age} ч без доставки)")
+            message = f"⚠️ {total} вакансий не обработаны: {', '.join(reasons)}"
             links = [f"https://t.me/{r['source'].lstrip('@')}/{r['mid']}"
                      for r in alerts if r["source"].startswith("@")][:10]
             try:
@@ -874,16 +882,23 @@ async def _retry_pending(ctx, now=None):
         ctx.log.exception("[tg_retry] job failed")
 
 
-def _retry_cap(ctx, row, count, **fields):
+def _retry_alert(ctx, row, reason):
     alerts = json.loads(ctx.db.get_meta(_RETRY_ALERT_KEY) or "[]")
     if not any(item["id"] == row["id"] for item in alerts) and (
             not alerts or alerts[0].get("last_id") != row["id"]):
         total = alerts[0].get("total", len(alerts)) + 1 if alerts else 1
+        expired_total = alerts[0].get("expired_total", 0) if alerts else 0
         if len(alerts) < 50:
-            alerts.append({"id": row["id"], "source": row["source_channel"], "mid": row["message_id"]})
+            alerts.append({"id": row["id"], "source": row["source_channel"],
+                           "mid": row["message_id"], "reason": reason})
         alerts[0]["total"] = total
+        alerts[0]["expired_total"] = expired_total + (reason == "expire")
         alerts[0]["last_id"] = row["id"]
         ctx.db.set_meta(_RETRY_ALERT_KEY, json.dumps(alerts, ensure_ascii=False))
+
+
+def _retry_cap(ctx, row, count, **fields):
+    _retry_alert(ctx, row, "cap")
     ctx.db.update_tg_vacancy(row["id"], status="failed", **fields)
     ctx.log.warning("[tg_retry] vacancy %s failed after %d attempts", row["id"], count)
 

@@ -33,8 +33,8 @@
   возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job
   APScheduler `tg_retry` (каждые `retry_interval_minutes`, `max_instances=1`): берёт `status='new'` с relevance
   `error/relevant/maybe` (`db.tg_retry_candidates`), решение — чистый `retry.retry_decision` →
-  `wait`/`due`/`expire` (старше `retry_max_age_hours`=48 → `failed` без алерта)/`cap` (≥`retry_max_attempts`=5 →
-  `failed` + алерт). Бэкофф `interval·2^(n-1)`. `error` переклассифицируется ВНЕ лока, доставка — под локом с CAS-
+  `wait`/`due`/`expire` (старше `retry_max_age_hours`=48 → `failed` + алерт)/`cap` (≥`retry_max_attempts`=5 →
+  `failed` + алерт). Сводный алерт отдельно считает причины, включая накопленные при сбое отправки. Бэкофф `interval·2^(n-1)`. `error` переклассифицируется ВНЕ лока, доставка — под локом с CAS-
   перечиткой строки (`status`/`retry_count`/`relevance`). Не больше `_RETRY_BATCH=10` due-строк за тик. Карточка
   помечена «🔁 Доставлено повторно», дата из `published_at`. Без Telethon: `apply_text`=text+apply_url (скрытые
   entity-ссылки и резолв автора на повторе недоступны — решение юзера 08.11). Сводный алерт копится в kv

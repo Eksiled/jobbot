@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -72,7 +73,7 @@ def test_retry_success_and_idempotence(env, monkeypatch):
     assert "Опубликовано" in sent[0]
 
 
-def test_cap_aggregates_and_excludes_rejected_and_expired(env, monkeypatch):
+def test_cap_aggregates_and_excludes_rejected(env, monkeypatch):
     ctx, sent = env
     ids = [insert(ctx, mid=i) for i in (1, 2)]
     rejected = insert(ctx, "rejected", 3)
@@ -88,7 +89,59 @@ def test_cap_aggregates_and_excludes_rejected_and_expired(env, monkeypatch):
     assert all(ctx.db.get_tg_vacancy(i)["status"] == "failed" for i in ids)
     assert ctx.db.get_tg_vacancy(expired)["status"] == "failed"
     assert ctx.db.get_tg_vacancy(rejected)["status"] == "new"
+    assert len(sent) == 2
+    assert "1 — устарели" in sent[0] and "2 — исчерпаны попытки" in sent[1]
+
+
+def test_expired_alert_and_status(env, caplog):
+    ctx, sent = env
+    vac_id = insert(ctx, created=NOW - timedelta(hours=49))
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(monitor._retry_pending(ctx, NOW))
+    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "failed"
+    assert len(sent) == 1 and "1 — устарели (старше 48 ч" in sent[0]
+    assert "https://t.me/jobs/1" in sent[0]
+    assert "[tg_retry] expired 1 vacancies" in caplog.text
+
+
+def test_mixed_cap_and_expire_alert(env):
+    ctx, sent = env
+    capped = insert(ctx, mid=1)
+    expired = insert(ctx, mid=2, created=NOW - timedelta(hours=49))
+    ctx.db.update_tg_vacancy(capped, retry_count=2)
+    asyncio.run(monitor._retry_pending(ctx, NOW))
+    assert ctx.db.get_tg_vacancy(expired)["status"] == "failed"
     assert len(sent) == 1 and "2 вакансий" in sent[0]
+    assert "1 — исчерпаны попытки" in sent[0] and "1 — устарели" in sent[0]
+    assert "https://t.me/jobs/1" in sent[0] and "https://t.me/jobs/2" in sent[0]
+
+
+def test_legacy_pending_alert_counts_as_cap(env):
+    ctx, sent = env
+    ctx.db.set_meta(monitor._RETRY_ALERT_KEY, json.dumps([
+        {"id": 999, "source": "@jobs", "mid": 1, "total": 52, "last_id": 998},
+    ]))
+    insert(ctx, mid=2, created=NOW - timedelta(hours=49))
+    asyncio.run(monitor._retry_pending(ctx, NOW))
+    assert len(sent) == 1 and "53 вакансий" in sent[0]
+    assert "52 — исчерпаны попытки" in sent[0] and "1 — устарели" in sent[0]
+
+
+def test_expired_alert_send_failure_resends(env):
+    ctx, sent = env
+    vac_id = insert(ctx, created=NOW - timedelta(hours=49))
+    async def offline(*args, **kwargs):
+        raise OSError("offline")
+    original_send = ctx.notifier.send
+    ctx.notifier.send = offline
+    asyncio.run(monitor._retry_pending(ctx, NOW))
+    pending = json.loads(ctx.db.get_meta(monitor._RETRY_ALERT_KEY))
+    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "failed"
+    assert pending[0]["reason"] == "expire" and pending[0]["expired_total"] == 1
+    ctx.notifier.send = original_send
+    asyncio.run(monitor._retry_pending(ctx, NOW))
+    assert len(sent) == 1 and "1 — устарели" in sent[0]
+    assert ctx.db.get_meta(monitor._RETRY_ALERT_KEY) == "[]"
 
 
 def test_live_error_and_failed_delivery_retry(env, monkeypatch):
@@ -263,13 +316,14 @@ def test_batch_limit(env):
 def test_alert_stores_at_most_50_and_reports_total(env):
     ctx, sent = env
     for i in range(1, 53):
-        vac_id = insert(ctx, "relevant", i)
-        ctx.db.update_tg_vacancy(vac_id, retry_count=2)
+        created = NOW - timedelta(hours=49) if i == 52 else NOW - timedelta(hours=1)
+        vac_id = insert(ctx, "relevant", i, created=created)
+        if i != 52:
+            ctx.db.update_tg_vacancy(vac_id, retry_count=2)
     async def offline(*args, **kwargs):
         raise OSError("offline")
     ctx.notifier.send = offline
     asyncio.run(monitor._retry_pending(ctx, NOW))
-    import json
     pending = json.loads(ctx.db.get_meta("tg_retry_alert_pending"))
     assert len(pending) == 50 and pending[0]["total"] == 52
     async def send(text, **kwargs):
@@ -277,6 +331,7 @@ def test_alert_stores_at_most_50_and_reports_total(env):
     ctx.notifier.send = send
     asyncio.run(monitor._retry_pending(ctx, NOW))
     assert len(sent) == 1 and "52 вакансий" in sent[0]
+    assert "51 — исчерпаны попытки" in sent[0] and "1 — устарели" in sent[0]
 
 
 def test_row_exception_does_not_stop_tick(env, monkeypatch):

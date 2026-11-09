@@ -108,6 +108,8 @@ async def _connect_with_retry(
 
 
 async def setup(ctx: AppContext) -> None:
+    from part_tg_monitor.smoke_io import register_smoke
+    register_smoke(ctx)
     try:
         from part_tg_monitor.hashtag_discovery_io import register_hashtag_handlers
         register_hashtag_handlers(ctx)
@@ -543,7 +545,8 @@ def _make_handler(ctx: AppContext, digest, monitored: set[str]):
 
 
 async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
-                           chat, msg, *, backfill: bool = False) -> bool:
+                           chat, msg, *, backfill: bool = False, is_test: bool = False,
+                           smoke_title: str = '', smoke_info: dict | None = None) -> bool:
     """Обработать одно сообщение: фильтр -> запись в БД -> пересылка в дайджест.
     Общий путь для live-обработчика и бэкфилла. Возвращает True, если переслано."""
     text = msg.message or ""
@@ -553,7 +556,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     mid = msg.id
 
     # снежный ком: собрать упомянутые/форварднутые каналы в кандидаты (только live)
-    if not backfill:
+    if not backfill and not is_test:
         dcfg = ctx.app.cfg.discovery
         if dcfg.enabled and dcfg.snowball:
             try:
@@ -566,6 +569,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         return False
 
     relevance, matched, reason = await _classify(ctx, text)
+    if smoke_info is not None:
+        smoke_info.update(relevance=relevance, reason=reason)
     # ссылки отклика бывают спрятаны за гиперссылкой (entities), не в тексте
     contact = extract_contact(text)
     hidden = _entity_urls(msg)
@@ -591,10 +596,14 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             origin_kind=origin_kind, origin_label=origin_label,
             published_at=_published_iso(getattr(msg, "date", None)),
             retry_last_at=utcnow_iso() if relevance == "error" else None,
+            **({'is_test': True} if is_test else {}),
         )
-        ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
-                   target=f"{source}/{mid}", result=relevance,
-                   detail=(reason or matched or "")[:500])
+        if smoke_info is not None:
+            smoke_info['vac_id'] = vac_id
+        if not is_test:
+            ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
+                       target=f"{source}/{mid}", result=relevance,
+                       detail=(reason or matched or "")[:500])
 
         if relevance in ("relevant", "maybe"):
             try:
@@ -603,7 +612,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                     matched=matched, reason=reason, contact=contact, apply_method=apply_method,
                     apply_url=apply_url, sender_id=sender_id, sender_username=sender_username,
                     origin_kind=origin_kind, origin_label=origin_label,
-                    published_dt=getattr(msg, "date", None), msg=msg)
+                    published_dt=getattr(msg, "date", None), msg=msg,
+                    **({'is_test': True, 'smoke_title': smoke_title, 'smoke_info': smoke_info} if is_test else {}))
             except Exception:
                 ctx.log.exception("[tg_monitor] delivery failed")
                 result = "failed"
@@ -615,7 +625,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
 
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
-                       origin_kind, origin_label, published_dt, msg=None, retry=False):
+                       origin_kind, origin_label, published_dt, msg=None, retry=False,
+                       is_test=False, smoke_title='', smoke_info=None):
     """Deliver or terminally discard a row; caller holds _delivery_lock."""
     hh_ids = extract_hh_ids(apply_text)
     rows = [ctx.db.hh_get(i) for i in hh_ids]
@@ -627,7 +638,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         return "terminal"
     # дедуп по содержимому: тот же пост из другого канала уже пересылали
     from core.db import content_hash
-    if (ctx.db.tg_content_digested(content_hash(text), apply_url)
+    if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
             or ctx.db.tg_similar_digested(source, contact, text, apply_url)):
         ctx.db.update_tg_vacancy(vac_id, status="duplicate")
         ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
@@ -649,6 +660,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
+            if smoke_info is not None:
+                smoke_info.update(raw_score=result.scores[best_key]['score'], gate_raw_score=raw_score,
+                                  raw_scores=result.scores,
+                                  verdict=verdict, badge=verdict == RELOC_ABROAD)
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     if score is not None:
@@ -659,7 +674,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
                                  match_scores=match_scores)
-    if origin_kind == "original" and msg is not None:
+    if not is_test and origin_kind == "original" and msg is not None:
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
         if resolved_username and resolved_username != sender_username:
             sender_username = resolved_username
@@ -683,6 +698,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
     when = _fmt_published(published_dt, ctx.app.cfg.general.timezone)
     parts = []
+    if is_test:
+        parts.append(html.escape(smoke_title, quote=False))
     if retry:
         parts.append("🔁 Доставлено повторно (сбой при первой обработке)")
     if when:
@@ -707,12 +724,15 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     parts.append(html.escape(text.strip(), quote=False))
     try:
         rows = []
+        first_row = []
         try:
             first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids)
             if first_row:
                 rows.append(first_row)
         except (ValueError, TypeError):
             ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
+        if smoke_info is not None:
+            smoke_info['buttons'] = [button.callback_data or button.url for button in first_row]
         rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
                      InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
@@ -723,12 +743,15 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             # при сбое доставки с кнопкой повторяем без неё.
             ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
             await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
+            if smoke_info is not None:
+                smoke_info['buttons'] = []
     except Exception:
         ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
         return "failed"
     try:
-        for hh_id in hh_ids:
-            ctx.db.mark_hh_delivered(hh_id)
+        if not is_test:
+            for hh_id in hh_ids:
+                ctx.db.mark_hh_delivered(hh_id)
         ctx.db.update_tg_vacancy(vac_id, status="digested")
     except Exception:
         _sent_ids.add(vac_id)

@@ -290,6 +290,65 @@ def run(ctx):
     asyncio.run(outreach_task(ctx, 1))
 
 
+@pytest.mark.parametrize('handler_name,payload,field,value', [
+    ('on_skip_cb', 'tgskip:1', 'user_feedback', 'disliked'),
+    ('on_defer_cb', 'tgdefer:1', 'outreach_status', 'deferred'),
+])
+def test_smoke_callbacks_change_state_without_action_log(handler_name, payload, field, value):
+    import part_tg_outreach as outreach
+
+    async def scenario():
+        ctx = context()
+        ctx.db.row['is_test'] = 1
+        ctx.db.row['user_feedback'] = None
+        ctx.db.log = Mock()
+        callbacks = Mock()
+        ctx.notifier.dp = SimpleNamespace(message=Mock(), callback_query=callbacks)
+        await outreach.setup(ctx)
+        handler = next(call.args[0] for call in callbacks.register.call_args_list
+                       if call.args[0].__name__ == handler_name)
+        cb = SimpleNamespace(data=payload, answer=AsyncMock(),
+                             message=SimpleNamespace(edit_reply_markup=AsyncMock()))
+        await handler(cb)
+        assert ctx.db.row[field] == value
+        ctx.db.log.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_smoke_outreach_uses_saved_messages_and_skips_contact_bookkeeping(tmp_path):
+    ctx = context()
+    ctx.app.root = tmp_path
+    ctx.db.row['is_test'] = 1
+    run(ctx)
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_awaited_once_with('me', 'edited')
+    assert not any(k.startswith(('tg_outreach_contacted:', 'tg_outreach_sent:')) for k in ctx.db.meta)
+    assert 'Избранное' in ctx.notifier.confirm.await_args.kwargs['header']
+
+
+def test_smoke_deliver_refuses_other_recipient(tmp_path):
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.app.root = tmp_path
+    ctx.db.row['is_test'] = 1
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'text'))
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] is None
+
+
+def test_autopilot_rejects_test_row_even_if_query_returns_it():
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.row['is_test'] = 1
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=[ctx.db.row])
+    asyncio.run(outreach.autopilot_tick(ctx))
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
 @pytest.mark.parametrize('length', [1024, 1025])
 def test_deliver_with_cv(tmp_path, length):
     import part_tg_outreach as outreach

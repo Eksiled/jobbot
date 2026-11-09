@@ -129,10 +129,17 @@ async def setup(ctx: AppContext) -> None:
         if parsed is None:
             await cb.answer('Некорректная кнопка', show_alert=True)
             return
+        tg_id, hh_id = parsed
+        vacancy = ctx.db.get_tg_vacancy(tg_id)
+        if vacancy is None:
+            await cb.answer('Вакансия не найдена', show_alert=True)
+            return
+        if dict(vacancy).get('is_test', 0):
+            await cb.answer('🧪 Смоук: маршрут «Откликнуться через HH» работает, отклик НЕ выполняется', show_alert=True)
+            return
         if paused(ctx):
             await cb.answer('HH на паузе из-за блока. Реши капчу и введи /hh_on.', show_alert=True)
             return
-        tg_id, hh_id = parsed
         if hh_id in _TG_HH_ACTIVE:
             await cb.answer('Уже обрабатывается')
             return

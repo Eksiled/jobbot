@@ -209,6 +209,11 @@ Telegram и ждёт подтверждения кнопкой.
   `text_gen.classify_short` (собес/отказ/оффер/ответ). Раз в 3 ч + `/tg_replies`; тексты ЛС не логируются.
   Конфиг `tg_outreach.replies`.
 - **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
+
+### part_habr/ (Хабр Карьера, read-only, 09.11, `habr.enabled=false`)
+- Фон раз в ~6 ч: открытый JSON `career.habr.com/api/frontend/vacancies` (remote) → фильтр divisions (PM/продукт/HR) → описание из
+  JSON-LD страницы → мультипрофильный скоринг как HH → карточка «Открыть/Отложить/Не интересно» (отклик руками). Таблица
+  `habr_vacancies`; дубль с HH только помечается. Подробно — `docs/modules/part_habr.md`.
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
   → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:

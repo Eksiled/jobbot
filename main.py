@@ -22,6 +22,7 @@ from core.metrics import snapshot_today
 from core.notify import Notifier
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
+from part_habr import setup as habr_setup
 
 # части
 from part_hh import setup as hh_setup
@@ -34,6 +35,7 @@ PARTS = [
     ("part_onboard", onboard_setup),
     ("part_tg_monitor", tg_monitor_setup),
     ("part_hh", hh_setup),
+    ("part_habr", habr_setup),
     ("part_tg_outreach", tg_outreach_setup),
     ("part_linkedin", linkedin_setup),
 ]

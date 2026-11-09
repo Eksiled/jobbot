@@ -1,0 +1,257 @@
+{
+ "list": [
+  {
+   "id": 1000169524,
+   "href": "/vacancies/1000169524",
+   "title": "Продуктовый аналитик (ТОиР) ",
+   "isMarked": true,
+   "remoteWork": true,
+   "salaryQualification": {
+    "title": "Ведущий (Lead)",
+    "href": "/vacancies?qid=6"
+   },
+   "publishedDate": {
+    "date": "2026-11-09T12:56:19+03:00",
+    "title": "9 ноября"
+   },
+   "location": null,
+   "company": {
+    "id": 1000100058,
+    "alias_name": "nlmk",
+    "href": "/companies/nlmk",
+    "title": "НЛМК ИТ",
+    "accredited": true,
+    "logo": {
+     "src": "https://habrastorage.org/getpro/moikrug/uploads/company/100/006/162/1/logo/medium_87393113ec915a93250fc4f529ee48b0.png"
+    },
+    "rating": null
+   },
+   "employment": "full_time",
+   "salary": {
+    "from": null,
+    "to": null,
+    "currency": null,
+    "formatted": ""
+   },
+   "divisions": [
+    {
+     "title": "Продуктовый аналитик",
+     "href": "/vacancies/spec/analytics/product_analyst"
+    }
+   ],
+   "skills": [
+    {
+     "title": "SQL",
+     "href": "/vacancies/programmist_sql"
+    }
+   ],
+   "media": null,
+   "locations": [
+    {
+     "title": "Москва",
+     "href": "/vacancies?city_id=678"
+    }
+   ],
+   "favorite": false,
+   "archived": false,
+   "hidden": false,
+   "can_edit": false,
+   "userVacancyBanHref": "/api/frontend/user_vacancy_bans",
+   "quickResponseHref": "/api/frontend/quick_responses",
+   "qualification": "Lead",
+   "externalLink": null,
+   "predictedSalary": {
+    "from": 437000,
+    "to": 547000,
+    "currency": "rur",
+    "formatted": "от 437 000 до 547 000 ₽"
+   },
+   "response": {
+    "kind": "guest"
+   },
+   "hasPublishedCBP": false,
+   "color": null
+  },
+  {
+   "id": 1000168052,
+   "href": "/vacancies/1000168052",
+   "title": "Разработчик Hadoop ",
+   "isMarked": true,
+   "remoteWork": true,
+   "salaryQualification": {
+    "title": "Старший (Senior)",
+    "href": "/vacancies?qid=5"
+   },
+   "publishedDate": {
+    "date": "2026-11-09T12:53:54+03:00",
+    "title": "9 ноября"
+   },
+   "location": null,
+   "company": {
+    "id": 745010734,
+    "alias_name": "gnivc",
+    "href": "/companies/gnivc",
+    "title": "ГНИВЦ",
+    "accredited": true,
+    "logo": {
+     "src": "https://habrastorage.org/getpro/moikrug/uploads/company/744/972/297/logo/medium_0b6f3a319370c1b9ca1988477614b8b7.png"
+    },
+    "rating": {
+     "title": "Средняя оценка компании в 2026 году",
+     "value": "4.7",
+     "href": "/companies/gnivc/scores"
+    }
+   },
+   "employment": "full_time",
+   "salary": {
+    "from": null,
+    "to": null,
+    "currency": null,
+    "formatted": ""
+   },
+   "divisions": [
+    {
+     "title": "Бэкенд разработчик",
+     "href": "/vacancies/spec/development/backend"
+    }
+   ],
+   "skills": [
+    {
+     "title": "Java",
+     "href": "/vacancies/java_developer"
+    },
+    {
+     "title": "Scala",
+     "href": "/vacancies/skills/scala"
+    },
+    {
+     "title": "Linux",
+     "href": "/vacancies/skills/linux"
+    },
+    {
+     "title": "Apache Spark",
+     "href": "/vacancies/skills/spark"
+    },
+    {
+     "title": "Apache Hadoop",
+     "href": "/vacancies/skills/hadoop"
+    }
+   ],
+   "media": null,
+   "locations": [
+    {
+     "title": "Москва",
+     "href": "/vacancies?city_id=678"
+    }
+   ],
+   "favorite": false,
+   "archived": false,
+   "hidden": false,
+   "can_edit": false,
+   "userVacancyBanHref": "/api/frontend/user_vacancy_bans",
+   "quickResponseHref": "/api/frontend/quick_responses",
+   "qualification": "Senior",
+   "externalLink": null,
+   "predictedSalary": {
+    "from": 300000,
+    "to": 423000,
+    "currency": "rur",
+    "formatted": "от 300 000 до 423 000 ₽"
+   },
+   "response": {
+    "kind": "guest"
+   },
+   "hasPublishedCBP": true,
+   "color": "#8B55FF"
+  },
+  {
+   "id": 1000169701,
+   "href": "/vacancies/1000169701",
+   "title": "Разработчик BI",
+   "isMarked": false,
+   "remoteWork": true,
+   "salaryQualification": {
+    "title": "Средний (Middle)",
+    "href": "/vacancies?qid=4"
+   },
+   "publishedDate": {
+    "date": "2026-11-09T12:53:38+03:00",
+    "title": "9 ноября"
+   },
+   "location": null,
+   "company": {
+    "id": 1000099546,
+    "alias_name": "digitalleague",
+    "href": "/companies/digitalleague",
+    "title": "Лига Цифровой Экономики",
+    "accredited": true,
+    "logo": {
+     "src": "https://habrastorage.org/getpro/moikrug/uploads/company/100/006/110/9/logo/medium_816709d84d40b7407c91289045bc7d2a.png"
+    },
+    "rating": {
+     "title": "Средняя оценка компании в 2025 году",
+     "value": "4.24",
+     "href": "/companies/digitalleague/scores/2025"
+    }
+   },
+   "employment": "full_time",
+   "salary": {
+    "from": null,
+    "to": null,
+    "currency": null,
+    "formatted": ""
+   },
+   "divisions": [
+    {
+     "title": "BI-разработчик",
+     "href": "/vacancies/spec/analytics/bi_developer"
+    }
+   ],
+   "skills": [
+    {
+     "title": "DWH",
+     "href": "/vacancies/razrabotchik_dwh"
+    },
+    {
+     "title": "ETL",
+     "href": "/vacancies/razrabotchik_etl"
+    },
+    {
+     "title": "BI",
+     "href": "/vacancies/razrabotchik_bi"
+    },
+    {
+     "title": "Визуализация",
+     "href": "/vacancies/skills/vizualizatsiya"
+    }
+   ],
+   "media": null,
+   "locations": [
+    {
+     "title": "Москва",
+     "href": "/vacancies?city_id=678"
+    }
+   ],
+   "favorite": false,
+   "archived": false,
+   "hidden": false,
+   "can_edit": false,
+   "userVacancyBanHref": "/api/frontend/user_vacancy_bans",
+   "quickResponseHref": "/api/frontend/quick_responses",
+   "qualification": "Middle",
+   "externalLink": null,
+   "predictedSalary": null,
+   "response": {
+    "kind": "guest"
+   },
+   "hasPublishedCBP": true,
+   "color": "#D8EAF7"
+  }
+ ],
+ "meta": {
+  "totalResults": 509,
+  "perPage": 3,
+  "currentPage": 1,
+  "totalPages": 170
+ }
+}

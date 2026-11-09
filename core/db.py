@@ -44,6 +44,14 @@ SCHEMA: list[str] = [
         created_at        TEXT NOT NULL
     )
     """,
+    """CREATE TABLE IF NOT EXISTS habr_vacancies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, habr_id TEXT NOT NULL UNIQUE,
+        title TEXT, company TEXT, url TEXT, divisions TEXT, grade TEXT, salary TEXT,
+        predicted_salary TEXT, skills TEXT, locations TEXT, remote INTEGER,
+        published_at TEXT, norm_key TEXT, status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, match_scores TEXT, best_key TEXT,
+        best_score INTEGER, analysis_info TEXT, delivered_at TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac ON tg_vacancies(source_channel, message_id)",
     """CREATE TABLE IF NOT EXISTS tg_threads (
         id INTEGER PRIMARY KEY AUTOINCREMENT, peer_id INTEGER NOT NULL, username TEXT,
@@ -319,6 +327,7 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():
             self.conn.execute("UPDATE tg_vacancies SET outreach_by=CASE WHEN COALESCE(outreach_text,'')<>'' THEN 'bot' ELSE 'manual' END WHERE outreach_status='sent' AND outreach_by IS NULL")
@@ -1457,6 +1466,84 @@ class DB:
             f"UPDATE {table} SET {set_clause} WHERE {key_col}=?", values
         )
         self.conn.commit()
+
+
+    # ---------------- Habr Career ----------------
+    @_db_locked
+    def habr_seen_ids(self, ids):
+        if not ids:
+            return set()
+        result = set()
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            query = ','.join('?' for _ in batch)
+            result.update(row[0] for row in self.conn.execute(
+                f'SELECT habr_id FROM habr_vacancies WHERE habr_id IN ({query})', batch))
+        return result
+
+    @_db_locked
+    def habr_insert(self, vac_fields, status):
+        fields = ('habr_id', 'title', 'company', 'url', 'divisions', 'grade', 'salary',
+                  'predicted_salary', 'skills', 'locations', 'remote', 'published_at', 'norm_key')
+        now = utcnow_iso()
+        values = [vac_fields.get(key) for key in fields] + [status, now, now]
+        columns = ','.join(fields) + ',status,created_at,updated_at'
+        cursor = self.conn.execute(f"INSERT OR IGNORE INTO habr_vacancies ({columns}) VALUES ({','.join('?' for _ in values)})", values)
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    @_db_locked
+    def habr_pending(self, limit):
+        return self.conn.execute("SELECT * FROM habr_vacancies WHERE status='pending' ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def habr_count(self, status):
+        return self.conn.execute('SELECT COUNT(*) FROM habr_vacancies WHERE status=?', (status,)).fetchone()[0]
+
+    @_db_locked
+    def habr_undelivered(self, limit):
+        return self.conn.execute("SELECT * FROM habr_vacancies WHERE status='matched' AND delivered_at IS NULL ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def habr_bump_attempt(self, habr_id, max_attempts):
+        self.conn.execute("UPDATE habr_vacancies SET attempts=attempts+1, status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END, updated_at=? WHERE habr_id=? AND status='pending'", (max_attempts, utcnow_iso(), habr_id))
+        row = self.conn.execute('SELECT status FROM habr_vacancies WHERE habr_id=?', (habr_id,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def habr_save_score(self, habr_id, status, match_scores_json, best_key, best_score, analysis_info=None):
+        self.conn.execute("UPDATE habr_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,updated_at=? WHERE habr_id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, utcnow_iso(), habr_id))
+        self.conn.commit()
+
+    @_db_locked
+    def habr_mark_delivered(self, habr_id):
+        now = utcnow_iso()
+        self.conn.execute("UPDATE habr_vacancies SET delivered_at=?,updated_at=? WHERE habr_id=? AND status='matched'", (now, now, habr_id))
+        self.conn.commit()
+
+    @_db_locked
+    def habr_set_status(self, habr_id, from_statuses, to):
+        if not from_statuses:
+            return False
+        placeholders = ','.join('?' for _ in from_statuses)
+        cur = self.conn.execute(f'UPDATE habr_vacancies SET status=?,updated_at=? WHERE habr_id=? AND status IN ({placeholders})', (to, utcnow_iso(), habr_id, *from_statuses))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def habr_get(self, habr_id):
+        return self.conn.execute('SELECT * FROM habr_vacancies WHERE habr_id=?', (habr_id,)).fetchone()
+
+    @_db_locked
+    def hh_status_by_key(self, key):
+        from core.vacancy_key import norm_key
+        if not key:
+            return None
+        for row in self.conn.execute('SELECT title,company,status FROM hh_applications ORDER BY id DESC'):
+            if norm_key(row['company'], row['title']) == key:
+                return row['status']
+        return None
 
 
 if __name__ == "__main__":

@@ -1,0 +1,75 @@
+# part_habr — Хабр Карьера как источник вакансий (read-only, 09.11)
+
+## Назначение
+Фоновый сбор удалённых вакансий с career.habr.com из открытого фронтенд-JSON (без логина) →
+фильтр по специализации (divisions) → описание из HTML-страницы вакансии (JSON-LD `JobPosting`) →
+тот же мультипрофильный LLM-скоринг, что у HH → карточка владельцу. **Отклик — руками** (на Хабре нужен
+логин; автоотклика нет). Ценность — профиль `pm_hrtech` (PM/продукт; HR на Хабре почти нет). **Выключено по
+умолчанию** (`habr.enabled=false`) до первого живого прогона.
+
+Решения пользователя 09.11: опрос раз в 6 ч (джиттер ±20%, только в `habr.hours`); специализации PM + продукт + HR;
+описание дочитываем со страницы; карточка «🔗 Открыть» (URL-кнопка) + «📌 Отложить» + «👎 Не интересно»
+(отложенные — пока только статус в БД, в `/deferred` НЕ встроены); своя таблица `habr_vacancies`; кросс-дедуп с HH —
+**помечать, не скрывать**.
+
+## Под-сервисы
+### `logic.py` — чистое (без I/O), тесты `tests/test_habr_logic.py`
+- `HabrVacancy` (dataclass) · `parse_list(payload, base_url)` — терпимый парсинг элементов списка (без id/title →
+  пропуск; `remote = remoteWork is not False` — запрос и так `remote=true`) · `parse_meta(payload) -> (page, total)`.
+- `division_matches(vac, wanted)` / `normalize_division` — **структурное точное** совпадение нормализованных названий
+  специализаций (casefold, ё→е, тире), НЕ подстрока (класс A).
+- `parse_vacancy_page(html) -> str|None` — описание из `<script type="application/ld+json">` с `@type: JobPosting`
+  (в т.ч. список/`@graph`), HTML → текст. Нет/пусто → `None`.
+- `norm_key(company, title)` (реэкспорт из `core/vacancy_key`) — ключ кросс-дедупа с HH.
+- `is_fresh` (нет даты → свежая, не отсекаем на неизвестном) · `scoring_text` (поля + описание, кап 8000) ·
+  `format_card(vac, info, hh_status)` (стиль HH-карточки, «🟪 Хабр: … — мэтч N%», строка «⚠️ Похоже, есть на HH
+  (статус: …)», кап 3500 с сохранением ссылки) · `next_sleep_seconds` · `is_transient_analysis`.
+
+### `client.py` — HTTP (stdlib `urllib` в `asyncio.to_thread`, таймаут 20 с, браузерный UA, без личных данных)
+- `fetch_list_page(base_url, page, per_page)` → `GET /api/frontend/vacancies?type=all&remote=true&per_page&page`.
+- `fetch_vacancy_html(url)` → `GET /vacancies/<id>`; 404/410 → `""` (вакансия снята).
+- `HabrUnavailable` — 429/5xx/403/таймаут/сеть/битый JSON: **транзиент**, проход прерывается, ничего не помечается
+  отрицательно (класс B).
+
+### `runner.py` — оркестратор
+- `run_habr_pass(ctx) -> dict` (счётчики): страницы 1..`max_pages` (стоп на `totalPages`/пустой странице; ранний стоп
+  «всё уже видели» убран — иначе прерванный проход терял глубокие страницы) → новые id: `filtered` только по явным
+  признакам (archived, remoteWork=false, старше `max_age_days`, непустые divisions вне списка); **пустые divisions не
+  пишутся** (переоценка в следующем проходе, счётчик `incomplete`) → `pending`. Сначала дослать недоставленные
+  `matched`, затем до `max_details` `pending`: HTML → описание (нет → +попытка, на `max_attempts` → `failed`) →
+  скоринг `core.scoring.score_profiles` + `textgen.analyze_vacancy` (нераспознанный ответ → +попытка; **исключение LLM
+  = сбой провайдера → стоп обработки БЕЗ траты попыток**) → порог `scoring.threshold_for_key` (как HH) → `matched`
+  (карточка) / `below`. `textgen is None` → WARN, pending остаются. Пауза `request_pause` между ВСЕМИ HTTP-запросами,
+  модульный `asyncio.Lock` (один проход). INFO-лог `[habr] unmatched divisions: …` — для сверки дефолтного списка
+  специализаций на первом живом прогоне. Итог → `action_log` (`habr`/`pass`).
+- `habr_loop(ctx)` — фон (`core.background`): старт через 120 с; выключено/мониторинг на паузе → 10 мин; вне часов →
+  15 мин; иначе проход и сон ~6 ч; сбой → 30 мин.
+- `card_kb(habr_id, url)` — клавиатура карточки.
+
+### `__init__.py`
+- `setup(ctx)` — колбэки `habrdefer:<id>` (`matched`→`deferred`) и `habrskip:<id>` (`matched|deferred`→`declined`)
+  через атомарный `db.habr_set_status`; id валидируется строгим regex (`parse_habr_callback`); после действия на карточке
+  остаётся только «🔗 Открыть». Запуск фон-петли `habr`.
+
+## Инварианты-грабли
+- **Класс B:** сеть/HTTP/LLM-сбой ≠ вердикт. `below`/`filtered` ставятся только по реальному результату/признаку.
+- **Анти-бан:** ≤ `max_pages` + `max_details` запросов за проход (дефолт 4 + 15), пауза 4–9 с между запросами, раз в ~6 ч.
+- **Доставка at-least-once:** `delivered_at` ставится после `send`; крэш между ними → карточка повторится (осознанно:
+  лучше дубль, чем потеря).
+- Дефолтный список `habr.divisions` — по разведке + догадка для HR-названий; **сверить по INFO-логу** на первом прогоне.
+- Кросс-дедуп с HH только аннотирует карточку (статус ПОСЛЕДНЕЙ строки `hh_applications` с тем же ключом).
+
+## Конфиг — `habr:` (`core/config.HabrCfg`)
+`enabled` (false) · `base_url` · `interval_hours` (6) · `hours` ([9,23]) · `per_page` (25) · `max_pages` (4) ·
+`max_details` (15) · `request_pause` ([4,9]) · `max_age_days` (14) · `max_attempts` (3) · `divisions`.
+
+## Связи
+- **Зовёт:** `core/scoring` (`score_profiles`, `threshold_for_key`), `core/text_gen` (`analyze_vacancy`), `core/notify`
+  (`send` с клавиатурой), `core/db` (`habr_*`, `hh_status_by_key`), `core/background`, `core/timeutils`, `core/vacancy_key`.
+- **Кто зовёт:** `main.PARTS` (после `part_hh`).
+
+## Таблицы БД
+`habr_vacancies` (habr_id UNIQUE; статусы `pending/filtered/matched/below/deferred/declined/gone/failed`; attempts;
+match_scores/best_key/best_score/analysis_info; delivered_at). Индекс `ix_habr_status` — в `_migrate`. Методы:
+`habr_seen_ids`, `habr_insert`, `habr_pending`, `habr_undelivered`, `habr_count`, `habr_bump_attempt`, `habr_save_score`,
+`habr_mark_delivered`, `habr_set_status`, `habr_get`; read-only `hh_status_by_key` по `hh_applications`.

@@ -1,6 +1,6 @@
 """Synthetic vacancies and side-effect-free smoke assertions."""
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
 
 from core.code_phrase import confirm_lines
 from core.relocation import RELOC_ABROAD, apply_relocation_penalty

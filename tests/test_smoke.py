@@ -7,7 +7,14 @@ import part_tg_monitor as monitor
 from core.config import TgMonitorCfg
 from core.db import DB
 from part_tg_monitor import smoke_io
-from part_tg_monitor.smoke import FIXTURES, CheckResult, FixtureResult, check_draft, check_pipeline, render_report
+from part_tg_monitor.smoke import (
+    FIXTURES,
+    CheckResult,
+    FixtureResult,
+    check_draft,
+    check_pipeline,
+    render_report,
+)
 
 
 def test_draft_checks_pass_and_fail():

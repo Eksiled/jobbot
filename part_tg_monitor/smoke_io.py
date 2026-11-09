@@ -11,7 +11,14 @@ from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
 from core.scoring import best_key_from_scores, effective_cv_path, profile_for_vacancy
 from core.text_gen import pick_variant
-from part_tg_monitor.smoke import FIXTURES, CheckResult, FixtureResult, check_draft, check_pipeline, render_report
+from part_tg_monitor.smoke import (
+    FIXTURES,
+    CheckResult,
+    FixtureResult,
+    check_draft,
+    check_pipeline,
+    render_report,
+)
 
 _SMOKE_LOCK = asyncio.Lock()
 _SMOKE_TASKS = set()

@@ -50,7 +50,8 @@ def test_all_candidate_and_aggregate_queries_exclude_test_rows(tmp_path):
         return row
     real_id = insert('real', False)
     def snapshot():
-        rows = lambda items: [dict(item) for item in items]
+        def rows(items):
+            return [dict(item) for item in items]
         return [rows(db.tg_retry_candidates()), rows(db.tg_deferred()), rows(db.tg_reply_candidates()),
                 rows(db.tg_pending_outreach()), rows(db.tg_without_contact()), rows(db.tg_no_contact_list()),
                 rows(db.tg_outreach_autopilot_candidates(0, 10)), db.tg_status_counts(),

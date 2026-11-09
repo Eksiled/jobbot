@@ -79,7 +79,14 @@
 ## Свёрнутые хелперы
 - **`core/relocation.py` (09.11, релокация)** — ЧИСТЫЙ: `work_format`/`has_relocation` (переехали из `part_tg_monitor/filtering.py`,
   там ре-экспорт; словарь расширен: «помогаем с переездом», visa sponsorship, «оформим визу»; отрицания «без/не/no … релокации»,
-  «релокация … не предусмотрена» → НЕ предложение; onsite += work from the office / in-office / «офисная работа»);
+  «релокация … не предусмотрена» → НЕ предложение; onsite: work from the office / in-office / «офисная работа»,
+  хештеги `#office`/`#офис`, «офис(е) в [г.] <имя с заглавной>», `office (Cyprus)` / `office, Limassol`, `Office: Limassol` / «Офис: Лимассол»,
+  метки «формат/формат работы/локация/location/format/work format: офис/office» и office-based.
+  Границы слов исключают #officemanager, #backoffice и офис-менеджер; названия должностей, отрицания
+  «без офиса», «офис не нужен», «офиса нет», «no office» не являются признаками onsite;
+  `office (` / `office,` исключают программные названия (включая Teams, OneDrive, SharePoint) и квалификаторы MS/Microsoft/SCAD/Libre/Open/Google/back/middle/front;
+  необязательный офис («при необходимости», «по желанию», «опционально», `if needed`, `if you want`, `optional`)
+  в той же клаузе до или после совпадения (до 40 символов, с учётом сокращения «г.») не считается onsite);
   `COUNTRY_ALIASES` (ISO → RU/EN страны+города, только падежные окончания, «Кипр» ≠ «киприоты», без голого "US", "UK" — регистр);
   `vacancy_countries(text)` (без @/ссылок), `candidate_city(location)` / `candidate_country(location)` (только первый `;`-сегмент
   `Profile.location`, хвост «готов к переезду: …» не страна кандидата); `relocation_verdict(text, location)` → `RELOC_OK`

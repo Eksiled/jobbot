@@ -275,7 +275,7 @@ hh:
 tg_outreach:
   daily_limit: 15           # максимум сообщений рекрутерам в день (старт 10-20)
   delay_seconds: [120, 600] # пауза между сообщениями (2-10 мин, рандом)
-  autopilot_min_match: 70   # минимальный мэтч для автоотправки
+  autopilot_min_match: 80   # минимальный мэтч для автоотправки
   autopilot_interval_min: 20 # интервал автопилота в минутах
   # autopilot_daily_limit: 4 # суточный лимит автопилота
   # autopilot_quiet_start: 22 # начало тихих часов

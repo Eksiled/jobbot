@@ -193,7 +193,7 @@ class TgOutreachCfg(BaseModel):
     replies: TgRepliesCfg = Field(default_factory=TgRepliesCfg)
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
-    autopilot_min_match: int = Field(default=70, ge=0, le=100)
+    autopilot_min_match: int = Field(default=80, ge=0, le=100)
     autopilot_interval_min: int = Field(default=20, ge=1)
     autopilot_daily_limit: int = Field(default=4, ge=0)
     autopilot_quiet_start: int = Field(default=22, ge=0, le=23)

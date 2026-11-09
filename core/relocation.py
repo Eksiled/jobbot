@@ -8,7 +8,18 @@ RELOCATION_BADGE = "⚠️ Офис/гибрид за рубежом, релок
 
 _REMOTE = re.compile(r"\b(?:удал[её]н\w*|дистанционн\w*|remote|work from home|wfh|из любой точки|remote[\s-]?first|fully remote|можно из дома|work from anywhere)\b", re.I)
 _HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid)\b", re.I)
-_ONSITE = re.compile(r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b", re.I)
+_ONSITE = re.compile(
+    r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b"
+    r"|(?<!\w)#(?:office|офис)(?![\w-])"
+    r"|\bофис(?:е)?\s+в\s+(?:г\.\s*)?(?-i:[А-ЯЁA-Z])\w*"
+    r"|\boffice\s*[(,]\s*(?!(?:word|excel|teams|onedrive|sharepoint|outlook|powerpoint|project|access|bitrix\w*|1с)\b)(?-i:[А-ЯЁA-Z])\w*"
+    r"|\b(?:office|офис)\s*:\s*(?!(?:word|excel|teams|onedrive|sharepoint|outlook|powerpoint|project|access|bitrix\w*|1с)\b)(?-i:[А-ЯЁA-Z])\w*"
+    r"|\b(?:формат(?:\s+работы)?|локация|location|format|work\s+format)\s*:\s*#?(?:офис|office)(?![\w-])",
+    re.I,
+)
+_OFFICE_QUALIFIER = re.compile(r'(?<!\w)(?:ms|microsoft|scad|libre|open|google|back|middle|front)[\s-]*$', re.I)
+_OPTIONAL_OFFICE = re.compile(r'\b(?:при\s+необходимости|по\s+желанию|опционально|не\s+обязател\w*|необязател\w*|if\s+needed|if\s+you\s+want|not\s+required|not\s+mandatory|optional)\b', re.I)
+_CLAUSE_BREAK = re.compile(r'[,;!?\r\n]|(?<!\bг)\.', re.I)
 _RELOC = re.compile(r"\b(?:релокац\w*|relocation|релокейт\w*|(?:оплат\w*|оплачива\w*|компенсац\w*)\s+переезд\w*|помощ\w*\s+с\s+переезд\w*|(?:помога\w*|помож\w*)\s+с\s+переезд\w*|предоставля\w*\s+релокац\w*|оформ\w*\s+виз\w*|визов\w*\s+поддержк\w*|visa\s+(?:sponsorship|sponsor|support)|sponsor\s+visas?|help\s+(?:you\s+)?(?:to\s+)?relocate|work\s+permit|вид на жительство|переезд за сч[её]т)\b", re.I)
 _NEG_BEFORE = re.compile(r"\b(?:не|нет|no|not|without|без|do not offer|don't offer|cannot offer|can't offer|do not provide|do not|don't)\s+$", re.I)
 _NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*)|not\s+(?:provided|offered|available|supported))\b", re.I)
@@ -48,7 +59,14 @@ _COUNTRY_PATTERNS = {code: tuple(_alias_pattern(a) for a in aliases) for code, a
 
 def work_format(text: str) -> str:
     for pattern, name in ((_REMOTE, 'remote'), (_HYBRID, 'hybrid'), (_ONSITE, 'onsite')):
-        if pattern.search(text):
+        for match in pattern.finditer(text):
+            if name == 'onsite':
+                if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
+                    continue
+                before = _CLAUSE_BREAK.split(text[max(0, match.start() - 40):match.start()])[-1]
+                tail = _CLAUSE_BREAK.split(text[match.end():match.end() + 40], maxsplit=1)[0]
+                if _OPTIONAL_OFFICE.search(before) or _OPTIONAL_OFFICE.search(tail):
+                    continue
             return name
     return 'unclear'
 

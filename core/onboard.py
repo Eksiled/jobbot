@@ -76,9 +76,11 @@ def _clean_metrics(items, cv_text: str) -> list:
     result = []
     for item in items:
         if not isinstance(item, str) or not item.strip():
-            _LOG.warning("Invalid metrics item in CV extraction; discarded")
+            _LOG.warning("Invalid metrics item in CV extraction; discarded: %r", str(item)[:200])
         elif not _numbers(item) <= cv_numbers:
-            _LOG.warning("Unsupported number in metrics item; discarded")
+            missing = _numbers(item) - cv_numbers
+            _LOG.warning("Unsupported number(s) %s in metrics item; discarded: %r",
+                         sorted(missing), item[:200])
         else:
             result.append(item)
     return result
@@ -92,26 +94,28 @@ def _clean_experience(items, cv_text: str) -> list:
     result = []
     for item in items:
         if not isinstance(item, dict):
-            _LOG.warning("Invalid experience item in CV extraction; discarded")
+            _LOG.warning("Invalid experience item in CV extraction; discarded: %r", str(item)[:200])
             continue
         entry = {key: item.get(key, "") for key in ("company", "role", "period")}
         entry["highlights"] = item.get("highlights", [])
         if (not all(isinstance(entry[key], str) for key in ("company", "role", "period"))
                 or not isinstance(entry["highlights"], list)
                 or not all(isinstance(fact, str) for fact in entry["highlights"])):
-            _LOG.warning("Invalid experience item in CV extraction; discarded")
+            _LOG.warning("Invalid experience item in CV extraction; discarded: %r", str(item)[:200])
             continue
         if not entry["company"].strip():
             if _FREELANCE.search(cv_text) and any(_FREELANCE.search(value) for value in
                    [entry["role"], entry["period"], *entry["highlights"]]):
                 entry["company"] = "Фриланс"
             else:
-                _LOG.warning("Invalid experience item in CV extraction; discarded")
+                _LOG.warning("Invalid experience item in CV extraction; discarded: %r", str(item)[:200])
                 continue
         highlights = []
         for fact in entry["highlights"]:
             if not _numbers(fact) <= cv_numbers:
-                _LOG.warning("Unsupported number in experience highlight; discarded")
+                missing = _numbers(fact) - cv_numbers
+                _LOG.warning("Unsupported number(s) %s in experience highlight for company %r; discarded: %r",
+                             sorted(missing), entry["company"][:200], fact[:200])
             else:
                 highlights.append(fact)
         entry["highlights"] = highlights

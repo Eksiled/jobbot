@@ -36,6 +36,12 @@
   `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
+- **Хабр Карьера (09.11, `part_habr`):** таблица `habr_vacancies` (habr_id UNIQUE, статусы pending/filtered/matched/below/
+  deferred/declined/gone/failed/error, attempts, llm_errors, match_scores/best_key/best_score/analysis_info, delivered_at; индекс `ix_habr_status` в
+  `_migrate`). Методы `habr_seen_ids`, `habr_insert` (INSERT OR IGNORE), `habr_pending`, `habr_undelivered`, `habr_count`,
+  `habr_bump_attempt` (кап → `failed`), `habr_bump_llm_error` (кап `max_llm_errors` → `error`; `habr_pending` по `llm_errors ASC`), `habr_save_score` (только из `pending`), `habr_mark_delivered`, `habr_set_status`
+  (атомарный гард `from_statuses`), `habr_get`; read-only `hh_status_by_key(norm_key)` — статус ПОСЛЕДНЕЙ строки
+  `hh_applications` с тем же ключом компания+название (`core/vacancy_key.norm_key`), только для пометки карточки.
 - **Пары «черновик бота → итог» (09.11, P0 3 шаг 4):** колонки `bot_draft`/`letter_variant` в `hh_applications` и
   `tg_vacancies` (через `_MIGRATIONS`, не SCHEMA). HH: `cover_letter` = черновик до отправки, при `sent` перезаписывается
   ИТОГОМ (что ушло); TG: итог в `outreach_text`. `letter_variant='undelivered'` — HH принял отклик без письма
@@ -87,7 +93,7 @@
 
 ## Таблицы
 `tg_vacancies` · `hh_applications` (+`hh_delivered`, `hh_canonical_delivered`) · `linkedin_actions` ·
-`action_log` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
+`action_log` · `habr_vacancies` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
 `channel_catalog`: миграционные поля `domain` (метка домена) и `direction_hits` (JSON числа постов по направлениям), обновляются через `upsert_catalog_channel`.
 `channel_onboard`: username PK · mode push|pull · status queued|joining|requested|active|failed|left · was_member ·
 attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (курсор pull) · quality_score ·

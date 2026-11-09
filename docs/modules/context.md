@@ -34,7 +34,7 @@
 5. **Глобальный `set_exception_handler`** — проглоченные крэши asyncio-задач (баг B11) пишутся в лог
    И в Telegram (рейт-лимит 30 мин/тип, без спама).
 6. `balance_setup` + `check_balance`; затем `diagnostics` → `settings` → `metrics` → `PARTS`
-   (`part_onboard`, `part_tg_monitor`, `part_hh`, `part_tg_outreach`, `part_linkedin`).
+   (`part_onboard`, `part_tg_monitor`, `part_hh`, `part_habr`, `part_tg_outreach`, `part_linkedin`).
 7. Прогрев LLM (только Ollama: initial + keepwarm 25 мин). Снапшот метрик (60 мин) + аномалии (cron 23:55).
 8. `scheduler.start()` → `set_my_commands` (`/panel`,`/onboard`) → стартовое уведомление →
    `notifier.start_polling()` (блокирует). `finally`: shutdown scheduler + `stop_background_loops` +

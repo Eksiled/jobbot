@@ -289,3 +289,6 @@ anomalies:
   enabled: true
   min_scanned: 10
   consecutive_days: 2
+
+# habr:
+#   enabled: false

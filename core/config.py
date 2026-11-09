@@ -123,6 +123,25 @@ def _validate_pair(v: list[int]) -> list[int]:
 IntPair = Annotated[list[int], AfterValidator(_validate_pair)]
 
 
+class HabrCfg(BaseModel):
+    enabled: bool = False
+    base_url: str = "https://career.habr.com"
+    interval_hours: float = Field(6, gt=0)
+    hours: IntPair = Field(default_factory=lambda: [9, 23])
+    per_page: int = Field(25, ge=1, le=100)
+    max_pages: int = Field(4, ge=1, le=20)
+    max_details: int = Field(15, ge=1, le=50)
+    request_pause: IntPair = Field(default_factory=lambda: [4, 9])
+    max_age_days: int = 14
+    max_attempts: int = Field(3, ge=1)
+    max_llm_errors: int = Field(6, ge=1)
+    divisions: list[str] = Field(default_factory=lambda: [
+        "Менеджер проекта", "Менеджер продукта", "Руководитель проектов",
+        "Руководитель продукта", "Product owner", "Рекрутер", "IT-рекрутер",
+        "Менеджер по персоналу", "HR-менеджер", "HR BP", "HR-директор",
+        "Директор по персоналу"])
+
+
 class HhCfg(BaseModel):
     dedup_region_days: int = Field(default=14, ge=0)
     base_url: str = "https://hh.ru"
@@ -341,6 +360,7 @@ class Config(BaseModel):
     models: ModelsCfg = Field(default_factory=ModelsCfg)
     tg_monitor: TgMonitorCfg = Field(default_factory=TgMonitorCfg)
     hh: HhCfg = Field(default_factory=HhCfg)
+    habr: HabrCfg = Field(default_factory=HabrCfg)
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)

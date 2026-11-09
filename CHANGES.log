@@ -4,6 +4,19 @@
   Семантика `is_blocked` True/False/None и реакция на блок без изменений.
 - Тесты `tests/test_hh_block.py` (синтетические снимки). Ревью: Codex read-only (1 → fixed) + `/code-review low` (0). 1773 passed, ruff чисто.
 
+## 2026-11-09 вечер (P1 `part_habr` — Хабр Карьера как read-only источник вакансий) [ветка claude/part-habr-245a13, НЕ в dev]
+- Новая часть `part_habr/` (`logic.py` чистое · `client.py` urllib · `runner.py` фон `habr` · `__init__.py` колбэки), `core/vacancy_key.py`
+  (`norm_key` компания+название), `HabrCfg` (`cfg.habr`, **enabled=false**), таблица `habr_vacancies` + методы `habr_*` и read-only
+  `hh_status_by_key` в `core/db.py` (существующие методы не тронуты), `main.PARTS` += `part_habr`.
+- Решения юзера: раз в 6 ч (±20%, часы 9–23); divisions PM + продукт + HR (точное совпадение названий); описание — из JSON-LD `JobPosting`
+  HTML-страницы; карточка «🔗 Открыть» + «📌 Отложить» + «👎 Не интересно» (отложенные — только статус, в /deferred не встроены);
+  своя таблица; кросс-дедуп с HH — пометка на карточке, не скрытие.
+- Разведка API (3 GET): список JSON без описания, total remote 509; `/api/frontend/vacancies/<id>` = 404; описание в ld+json страницы.
+- Ревью: Codex read-only (6 находок: 4 fixed, at-least-once доставка — осознанно, /deferred — по решению юзера) + `/code-review`
+  (10: 9 fixed, 1 skipped) + повторное ревью фиксов. Тесты 1771 passed, ruff чисто, дрейф-чек OK. Живой прогон — не делался.
+- Фикс poison pill (просьба мейна): исключение LLM → +1 `llm_errors` у вакансии (attempts не трогаем), кап `habr.max_llm_errors`=6 →
+  терминальный `error` + WARN; `habr_pending` сортирует по `llm_errors ASC` (упавшая не блокирует очередь); за проход максимум 1 инкремент.
+
 ## 2026-11-09 ~14:15 (мейн-пульт 09.11 день: P0 3 сл.3–5, распознаватель вакансий, хэштеги, рестарт, каталог; фиксация) [в dev, запушено]
 - **P0 3 закрыт:** сл.3 кодовые фразы `core/code_phrase.py` (`66f2276`), сл.4 пары черновик→итог `core/letter_pairs.py` + «✍️ Письма по
   вариантам» в /metrics (`97f4da4`), сл.5 голос base/voice 50/50 скрыто + `sample_leak` (`3e315ca`). Решения юзера: только фразы в

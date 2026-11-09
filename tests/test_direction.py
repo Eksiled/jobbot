@@ -6,6 +6,8 @@ import pytest
 
 from core.db import DB
 from core.direction import (
+    _distinct_posts,
+    apply_job_share,
     classify_direction,
     classify_domain,
     direction_scores,
@@ -16,6 +18,140 @@ from core.direction import (
 from core.text_gen import TextGen
 from part_tg_monitor.hashtag_discovery import direction_hit
 from scripts.catalog_label_directions import classify_with_llm
+
+
+@pytest.mark.parametrize(("label", "jobs", "total", "expected"), [
+    ("hr", 3, 10, "hr"), ("engineering", 29, 100, "other"),
+    ("hr", 0, 0, "other"),
+])
+def test_apply_job_share_boundaries(label, jobs, total, expected):
+    assert apply_job_share(label, jobs, total, 0.3) == expected
+
+
+def test_job_share_counts_normalized_duplicates_once():
+    jobs = [" Recruiter\tjob ", "recruiter job", "another job"]
+    posts = jobs + [f"other post {i}" for i in range(8)] + [" OTHER  post 0 "] * 10
+    assert apply_job_share("hr", len(_distinct_posts(jobs)), len(_distinct_posts(posts)), 0.3) == "other"
+
+
+def test_label_script_applies_share_after_llm(monkeypatch, capsys):
+    import sys
+
+    from scripts import catalog_label_directions as script
+
+    row = {"tier": "shortlist", "posts_seen": 10, "spam_share": 0,
+           "username": "example", "category": None}
+    db = Mock()
+    db.get_catalog.return_value = [row]
+    posts = ["job one", "job two", " JOB  ONE "] + [f"article {i}" for i in range(8)]
+    monkeypatch.setattr(sys, "argv", ["label", "--llm"])
+    monkeypatch.setattr(script, "load_app", lambda: SimpleNamespace(
+        cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.3))))
+    monkeypatch.setattr(script, "Settings", lambda: SimpleNamespace(deepseek_api_key=""))
+    monkeypatch.setattr(script, "DB", lambda path: db)
+    monkeypatch.setattr(script, "TextGen", lambda **kwargs: Mock())
+    monkeypatch.setattr(script, "collect_from_pools", lambda pattern: {"example": {"texts": posts}})
+    monkeypatch.setattr(script, "looks_like_job_post", lambda text: "job" in text.lower())
+    monkeypatch.setattr(script, "classify_direction", lambda texts: ("hr", 1.0))
+    monkeypatch.setattr(script, "classify_domain", lambda texts, category: "crypto")
+    monkeypatch.setattr(script, "classify_with_llm", lambda llm, prompt: ("engineering", "fintech"))
+
+    script.main()
+
+    call = db.upsert_catalog_channel.call_args
+    assert call.kwargs["direction"] == "other"
+    assert call.kwargs["domain"] == "fintech"
+    assert "direction_hits" in call.kwargs
+    output = capsys.readouterr().out
+    assert "job share=2/10=20.00%" in output
+    assert "Понижено по доле вакансий: 1" in output
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("posts,category,domain", [(["article"], "Криптовалюты", "crypto")])
+def test_label_script_clears_stale_direction_without_jobs(monkeypatch, capsys, dry_run, posts, category, domain):
+    import sys
+
+    from scripts import catalog_label_directions as script
+
+    row = {"tier": "shortlist", "posts_seen": 5, "spam_share": 0,
+           "username": "example", "category": category}
+    db = Mock()
+    db.get_catalog.return_value = [row]
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = [row]
+    monkeypatch.setattr(sys, "argv", ["label", "--dry-run"] if dry_run else ["label"])
+    monkeypatch.setattr(script, "load_app", lambda: SimpleNamespace(
+        cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.3))))
+    monkeypatch.setattr(script, "DB", lambda path: db)
+    monkeypatch.setattr(script, "connect_readonly", lambda path: conn)
+    monkeypatch.setattr(script, "collect_from_pools", lambda pattern: {"example": {"texts": posts}})
+    monkeypatch.setattr(script, "looks_like_job_post", lambda text: False)
+
+    script.main()
+
+    if dry_run:
+        db.upsert_catalog_channel.assert_not_called()
+    else:
+        db.upsert_catalog_channel.assert_called_once_with(
+            "example", direction="other", domain=domain, direction_hits="{}")
+    output = capsys.readouterr().out
+    assert "Размечено: 1; пропущено: 0" in output
+    assert "без вакансий → other: 1" in output
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_label_script_skips_channels_without_pool_posts(monkeypatch, capsys, dry_run):
+    import sys
+
+    from scripts import catalog_label_directions as script
+
+    rows = [{"tier": "shortlist", "posts_seen": 5, "spam_share": 0,
+             "username": name, "category": None} for name in ("empty", "missing")]
+    db = Mock()
+    db.get_catalog.return_value = rows
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = rows
+    monkeypatch.setattr(sys, "argv", ["label", "--dry-run"] if dry_run else ["label"])
+    monkeypatch.setattr(script, "load_app", lambda: SimpleNamespace(
+        cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.3))))
+    monkeypatch.setattr(script, "DB", lambda path: db)
+    monkeypatch.setattr(script, "connect_readonly", lambda path: conn)
+    monkeypatch.setattr(script, "collect_from_pools", lambda pattern: {"empty": {"texts": []}})
+
+    script.main()
+
+    db.upsert_catalog_channel.assert_not_called()
+    output = capsys.readouterr().out
+    assert "Размечено: 0; пропущено: 2" in output
+    assert "нет постов в пулах: 2" in output
+    assert "без вакансий → other: 0" in output
+
+
+@pytest.mark.parametrize("text", ["Системный администратор Linux", "администратор баз данных"])
+def test_technical_administrators_are_not_ops(text):
+    assert direction_scores([text])["ops"] == 0
+
+
+@pytest.mark.parametrize("text", ["администратор офиса", "администратор салона",
+                                  "администратор ресепшн", "администратор клиники",
+                                  "администратор магазина", "office administrator"])
+def test_office_administrators_are_ops(text):
+    assert direction_scores([text])["ops"] == 1
+
+
+def test_customer_success_markers_exclude_generic_client_manager():
+    assert direction_scores(["менеджер по работе с клиентами"])["customer_success"] == 0
+    for role in ("customer success", "client success", "customer success менеджер"):
+        assert direction_scores([role])["customer_success"] == 1
+
+
+def test_profile_media_synonym_matches_whole_word():
+    from core.direction import map_target_domains
+
+    for value in ("медиабаинг", "медиабайер"):
+        assert map_target_domains([value]) == ([], [value])
+    assert map_target_domains(["Медиа / финтех"]) == (["media", "fintech"], [])
 
 
 @pytest.mark.parametrize(("posts", "expected"), [
@@ -217,6 +353,19 @@ def test_designation_is_not_a_design_role():
     assert classify_direction(posts)[0] != "design"
 
 
+def test_role_markers_do_not_match_editorial_or_tutorial():
+    posts = ["Hiring a recruiter. Editorial experience required",
+             "Hiring a recruiter. Editorial experience required remote"]
+    assert classify_direction(posts)[0] == "hr"
+    assert direction_scores(posts)["content"] == 0
+    assert direction_scores(["Python tutorial"])["education"] == 0
+    assert profile_direction(SimpleNamespace(headline="Python tutorial", target_roles=[])) is None
+    assert direction_scores(["English tutor"])["education"] == 1
+    for role in ("content editor", "copy editor", "video editor", "news editor",
+                 "managing editor", "editor-in-chief"):
+        assert direction_scores([role])["content"] == 1
+
+
 def test_confidence_reflects_ambiguity():
     clear = classify_direction(["recruiter", "senior recruiter", "lead recruiter"])[1]
     borderline = classify_direction(["recruiter", "senior recruiter", "backend developer"])[1]
@@ -229,13 +378,121 @@ def test_direction_llm_uses_persistent_cache(tmp_path):
     llm = TextGen.__new__(TextGen)
     llm.relevance_model = "model"
     llm.db = db
-    llm._call = Mock(return_value="HR")
+    llm._call = Mock(return_value='{"direction":"hr","domain":"crypto"}')
     try:
-        assert classify_with_llm(llm, "prompt") == "hr"
+        assert classify_with_llm(llm, "prompt") == ("hr", "crypto")
         db.close()
         db = DB(db_path)
         llm.db = db
-        assert classify_with_llm(llm, "prompt") == "hr"
+        assert classify_with_llm(llm, "prompt") == ("hr", "crypto")
         llm._call.assert_called_once()
     finally:
         db.close()
+
+
+def test_new_domain_and_direction_markers():
+    from core.direction import direction_scores, domain_scores
+
+    examples = {'edtech': 'online school', 'healthtech': 'digital health', 'traveltech': 'traveltech',
+                'proptech': 'proptech', 'foodtech': 'food delivery', 'hrtech': 'ATS platform',
+                'legaltech': 'legaltech', 'adtech': 'martech', 'ecommerce': 'retail',
+                'gamedev': 'game studio', 'ai_ml': 'ai startup', 'b2b_saas': 'saas',
+                'marketplace': 'marketplace platform', 'logistics': 'logistics company', 'telecom': 'telecom',
+                'cybersecurity': 'cybersecurity company', 'govtech': 'govtech', 'media': 'newsroom'}
+    for domain, text in examples.items():
+        assert domain_scores([text])[domain] == 1
+    assert domain_scores(['медиабайер'])['media'] == 0
+    assert domain_scores(['stats', 'hr'])['hrtech'] == 0
+    for direction, text in {'legal': 'юрист', 'content': 'copywriter',
+                            'customer_success': 'customer success manager',
+                            'security': 'security engineer', 'ops': 'office manager',
+                            'education': 'преподаватель', 'support_ops': 'customer support'}.items():
+        assert direction_scores([text])[direction] == 1
+    assert direction_scores(['office manager'])['support_ops'] == 0
+
+
+@pytest.mark.parametrize('text', [
+    'умение работать с нейросетями', 'использовать нейросети', 'с помощью нейросетей',
+    'интегрировать языковые модели (LLM)', 'использовать искусственный интеллект для аналитики',
+    'НейроПеро — нейросеть для копирайтеров', 'experience with machine learning and generative AI',
+])
+def test_ai_skills_and_tool_ads_are_not_ai_companies(text):
+    assert domain_scores([text])['ai_ml'] == 0
+
+
+@pytest.mark.parametrize('text', [
+    'AI startup', 'AI-компания', 'AI lab', 'LLM platform',
+    'разработчик нейросетей', 'AI-продукт', 'ML-платформа', 'computer vision company',
+])
+def test_ai_company_markers(text):
+    assert domain_scores([text])['ai_ml'] == 1
+
+
+@pytest.mark.parametrize(('text', 'domain'), [
+    ('Менеджер маркетплейсов (Wildberries, Ozon)', 'marketplace'),
+    ('работа с маркетплейсами', 'marketplace'),
+    ('опыт работы с ATS', 'hrtech'), ('supply chain manager', 'logistics'),
+    ('инженер по информационной безопасности', 'cybersecurity'),
+    ('cybersecurity skills', 'cybersecurity'), ('government relations manager', 'govtech'),
+    ('медиа-байер', 'media'), ('работа с недвижимостью', 'proptech'),
+    ('туристические поездки', 'traveltech'),
+])
+def test_domain_skills_and_roles_are_not_company_markers(text, domain):
+    assert domain_scores([text])[domain] == 0
+
+
+def test_marketplace_company_marker():
+    assert domain_scores(['Наш маркетплейс для продавцов'])['marketplace'] == 1
+
+
+def test_profile_domains_and_direction(caplog):
+    from types import SimpleNamespace as NS
+
+    from core.direction import map_target_domains, profile_direction, profile_target_domains
+
+    for values, expected in [
+        (['blockchain', 'блокчейн', 'web3'], (['crypto', 'web3'], [])),
+        (['крипта', 'финтех', 'HFT', 'web3', 'IT'], (['crypto', 'fintech', 'hft', 'web3'], ['IT'])),
+        (['IT', 'финтех', 'крипто', 'iGaming', 'trading / HFT', 'продуктовые IT-компании'],
+         (['fintech', 'crypto', 'igaming', 'hft'], ['IT', 'продуктовые IT-компании'])),
+        (['HR Tech', 'Recruitment Automation', 'AI / Automation', 'B2B SaaS', 'IT-рекрутмент'],
+         (['hrtech', 'ai_ml', 'b2b_saas'], ['IT-рекрутмент']))]:
+        assert map_target_domains(values) == expected
+    for headline in ['Senior IT Recruiter / Talent Acquisition', 'Recruitment Lead / Executive Search',
+                     'HR Tech Project Manager / Recruitment Automation Lead']:
+        assert profile_direction(NS(headline=headline)) == 'hr'
+    product = NS(direction='product', target_domains=['HR Tech'], headline='')
+    hr = NS(direction='hr', target_domains=['crypto', 'IT'], headline='')
+    app = NS(profiles={'product': product, 'hr': hr}, cfg=NS(hashtag=NS(target_direction=None)))
+    assert profile_target_domains(app) == {'product': ['hrtech'], 'hr': ['crypto'],
+                                           'mixed': ['hrtech', 'crypto']}
+    assert 'IT' in caplog.text
+
+
+def test_llm_json_validation_and_cache():
+    llm = Mock(relevance_model='model')
+    llm.db.cache_get.return_value = None
+    for answer, expected in [('```json\n{"direction":"product","domain":"hrtech"}\n```', ('product', 'hrtech')),
+                             ('{"direction":"invalid","domain":"crypto"}', (None, 'crypto')),
+                             ('garbage', (None, None))]:
+        llm.db.cache_set.reset_mock()
+        llm._call.return_value = answer
+        assert classify_with_llm(llm, 'prompt') == expected
+        assert llm.db.cache_set.called == all(value is not None for value in expected)
+    llm.db.cache_get.return_value = '{"direction":"hr","domain":null}'
+    llm._call.return_value = '{"direction":"hr","domain":"crypto"}'
+    assert classify_with_llm(llm, 'prompt') == ('hr', 'crypto')
+
+
+@pytest.mark.parametrize('partial', [
+    '{"direction":"hr","domain":"invalid"}',
+    '{"direction":"invalid","domain":"crypto"}',
+])
+def test_llm_partial_response_is_retried(partial):
+    llm = Mock(relevance_model='model')
+    llm.db.cache_get.return_value = None
+    llm._call.side_effect = [partial, '{"direction":"hr","domain":"crypto"}']
+    assert None in classify_with_llm(llm, 'prompt')
+    llm.db.cache_set.assert_not_called()
+    assert classify_with_llm(llm, 'prompt') == ('hr', 'crypto')
+    llm.db.cache_set.assert_called_once()

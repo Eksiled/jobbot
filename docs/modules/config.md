@@ -7,6 +7,7 @@
 через `AppContext.app`.
 
 ## Публичные сущности
+- `OnboardCfg.direction_min_job_share` — порог доли вакансий для направления каталога (0..1, по умолчанию 0.3); задаётся в `config.yaml` в секции `onboard`.
 - `load_app(config_path, profile_path, config_local_path, profile_local_path) -> App` — сборка.
   Порядок мёржа: `config.yaml` → `config.local.yaml` (оператор) → `data/overrides.yaml` (меню бота,
   поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.

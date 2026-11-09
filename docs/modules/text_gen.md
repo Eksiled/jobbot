@@ -23,6 +23,7 @@
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
   словами»…), без противопоставлений (их ведёт `core/letter_flags`, код `contrast`). Его зовут `_draft` и confirm-предупреждения.
+- `LETTER_VARIANT = "base"` (09.11) — метка текущего генератора писем; пишется в БД рядом с черновиком (`voice` — шаг 5).
 - `DEFAULT_COVER_CLOSING` — дефолтный финал сопровода (если в профиле нет `style.closing_cover`); общий для генерации и детектора.
 - `cover_style_warning(text) -> bool` — (старый, API сохранён) детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
   наверстаю» по границам слов (RU+EN). Используется и частями (пометка владельцу «проверь стиль»).
@@ -62,6 +63,8 @@
   тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
 
 ## Свёрнутые хелперы
+- **`core/letter_pairs.py` (09.11, P0 3 шаг 4)** — чистый: `normalize_letter` (регистр+пробелы), `was_edited(draft, final)`
+  → `bool | None` (None, если чего-то нет). Зовёт `DB.letter_variant_stats`.
 - **`core/code_phrase.py` (09.11, P0 3 шаг 3)** — ЧИСТЫЙ: `CodePhrase(phrase,safe,reason)`, `find_code_phrases(vacancy)` (глагол
   напишите/укажите/вставьте… + отсылка сопроводительн/письм/отклик или cover letter/application; фраза из кавычек — все в
   предложении — или после «:»; безопасна только в кавычках, ≤`MAX_CHARS`=80, ≤`MAX_WORDS`=12, без ссылок/контактов/телефонов;

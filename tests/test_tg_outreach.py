@@ -475,6 +475,8 @@ def test_happy_and_duplicate(monkeypatch):
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.row['outreach_text'] == 'edited'
+    assert ctx.db.row['bot_draft'] == 'draft'
+    assert ctx.db.row['letter_variant'] == 'base'
     assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
     assert '⚠️' not in ctx.notifier.confirm.await_args.kwargs['header']
     assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1

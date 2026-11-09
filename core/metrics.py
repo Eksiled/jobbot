@@ -72,6 +72,34 @@ def _fmt_funnel(f: dict) -> str:
     return "\n".join(lines)
 
 
+def _fmt_letter_variants(stats: list[dict]) -> str:
+    if not stats:
+        return ""
+
+    def sort_key(row):
+        variant = row['variant']
+        return (0 if variant == 'base' else 1 if variant == 'voice' else 3 if variant is None else 2,
+                variant or '')
+
+    def percent(value, total):
+        return f"{round(100 * value / total)}%" if total else "—"
+
+    lines = ["✍️ Письма по вариантам (всё время):"]
+    for row in sorted(stats, key=sort_key):
+        sent, paired = row['sent'], row['with_pair']
+        edited = (f"{row['edited']} ({percent(row['edited'], paired)} из {paired} с парой)"
+                  if paired else "—")
+        label = row['variant'] if row['variant'] is not None else "до разметки"
+        lines.append(f"  {label}: отправлено {sent} · правил {edited} · "
+                     f"ответили {row['replied']} ({percent(row['replied'], sent)}) · "
+                     f"собес {row['interviews']} ({percent(row['interviews'], sent)})")
+    sums = {key: sum(row[key] for row in stats) for key in
+            ('edited_sent', 'edited_interviews', 'unedited_sent', 'unedited_interviews')}
+    lines.append(f"  правленые vs неправленые: собес {sums['edited_interviews']}/{sums['edited_sent']} "
+                 f"vs {sums['unedited_interviews']}/{sums['unedited_sent']}")
+    return "\n".join(lines)
+
+
 def snapshot_today(ctx: AppContext) -> None:
     """Записать/обновить снапшот сегодняшней воронки (вызывается планировщиком)."""
     s, u, date = _local_day_bounds_utc(ctx, 0)
@@ -95,7 +123,11 @@ def render_metrics(ctx: AppContext) -> str:
         parts.append(
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
-    parts += ["", "Всего за всё время:", _fmt_funnel(total), "",
+    parts += ["", "Всего за всё время:", _fmt_funnel(total)]
+    letters = _fmt_letter_variants(db.letter_variant_stats())
+    if letters:
+        parts += ["", letters]
+    parts += ["",
               _fmt_no_reaction(db.no_reaction(no_reaction_cutoff(datetime.now(UTC), days),
                                              ctx.app.cfg.metrics.no_reaction_since), days)]
     vers = db.action_log_milestones(6)

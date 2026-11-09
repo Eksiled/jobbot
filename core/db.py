@@ -175,10 +175,12 @@ SCHEMA: list[str] = [
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
+                 "bot_draft", "letter_variant",
                  "sent_at", "outcome", "outcome_at", "applied_by", "published_at",
                  "last_attempt_run", "last_recommended_run", "recommendation_data",
                  "recommendation_delivered_at", "match_score", "match_reason", "match_scores"}
 _TG_UPDATABLE = {
+    "bot_draft", "letter_variant",
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at", "outreach_by",
@@ -190,14 +192,14 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
-    "tg_vacancies": {"outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
+    "tg_vacancies": {"bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
                      "user_feedback": "TEXT", "feedback_at": "TEXT",
                      "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT",
                      "retry_count": "INTEGER DEFAULT 0", "retry_last_at": "TEXT", "published_at": "TEXT"},
-    "hh_applications": {"outcome": "TEXT", "outcome_at": "TEXT",
+    "hh_applications": {"bot_draft": "TEXT", "letter_variant": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
                         "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
@@ -746,11 +748,11 @@ class DB:
         return cur.rowcount == 1
 
     @_db_locked
-    def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str) -> bool:
+    def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str, variant: str | None = None) -> bool:
         cur = self.conn.execute(
-            "UPDATE hh_applications SET cover_letter=?, status='drafted' "
+            "UPDATE hh_applications SET cover_letter=?, bot_draft=?, letter_variant=?, status='drafted' "
             "WHERE vacancy_id=? AND status IN ('matched','drafted','deferred')",
-            (cover_letter, vacancy_id),
+            (cover_letter, cover_letter, variant, vacancy_id),
         )
         self.conn.commit()
         return cur.rowcount == 1
@@ -1012,6 +1014,35 @@ class DB:
         if extra:
             sql += " AND " + extra
         return self.conn.execute(sql, (since, until)).fetchone()["c"]
+
+    @_db_locked
+    def letter_variant_stats(self) -> list[dict]:
+        from core.letter_pairs import was_edited
+
+        rows = self.conn.execute(
+            "SELECT letter_variant, bot_draft, cover_letter AS final, outcome FROM hh_applications "
+            "WHERE status='sent' AND applied_by='bot' AND COALESCE(letter_variant,'') <> 'undelivered' UNION ALL "
+            "SELECT letter_variant, bot_draft, outreach_text AS final, outcome FROM tg_vacancies "
+            "WHERE outreach_status='sent' AND outreach_by='bot' AND COALESCE(letter_variant,'') <> 'undelivered'"
+        ).fetchall()
+        grouped = {}
+        for row in rows:
+            variant = row['letter_variant']
+            stats = grouped.setdefault(variant, dict(variant=variant, sent=0, edited=0, with_pair=0,
+                replied=0, interviews=0, edited_sent=0, edited_interviews=0,
+                unedited_sent=0, unedited_interviews=0))
+            stats['sent'] += 1
+            interview = row['outcome'] in ('interview', 'offer')
+            stats['replied'] += row['outcome'] in ('reply', 'interview', 'offer')
+            stats['interviews'] += interview
+            edited = was_edited(row['bot_draft'], row['final'])
+            if edited is not None:
+                stats['with_pair'] += 1
+                stats['edited'] += edited
+                prefix = 'edited' if edited else 'unedited'
+                stats[prefix + '_sent'] += 1
+                stats[prefix + '_interviews'] += interview
+        return list(grouped.values())
 
     @_db_locked
     def funnel(self, since_iso: str, until_iso: str) -> dict:

@@ -20,6 +20,8 @@ from core.contacts import CONTACT_RE, EMAIL_RE
 from core.letter_flags import detect_flags, flags_instruction
 from core.text_norm import normalize_typography
 
+LETTER_VARIANT = "base"
+
 DEFAULT_COVER_CLOSING = "Буду рад созвону, если мой профиль подойдёт."
 
 

@@ -528,6 +528,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
                    for call in nf.send.await_args_list) == 1
         assert save.call_count == 2
         assert all(call.args == ('1', 'cover') for call in save.call_args_list)
+        assert all(call.kwargs == {'variant': 'base'} for call in save.call_args_list)
         mark.assert_called_once_with(runner.hh_canonical_key('Example', 'Recruiter'))
         binding.assert_called_once_with(ctx, 'a')
         apply.assert_awaited_once()

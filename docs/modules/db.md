@@ -64,7 +64,7 @@
 - **Каталог каналов:** `upsert_catalog_channel`, `get_catalog`, `catalog_stats` (выходы `core/catalog.py`).
 - **Метрики/воронка:** `funnel` (07.11 + ключи `shown{tg,hh,total}`, `applied_by{bot,manual,tg}`, `interviews`,
   `rejects`, `viewed`; старые ключи сохранены — их читают `anomalies`/снапшоты), `interviews_since(since, until)`
-  (собесы/офферы по `outcome_at`), `no_reaction(cutoff, since="")` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`; `phone` считается «без контакта»; непустой `since` — нижняя граница `created_at` ТОЛЬКО для TG-части, HH/silence не трогает), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
+  (собесы/офферы по `outcome_at`), `no_reaction(cutoff, since="")` (корзина «без реакции»: `tg`/`tg_no_contact`/`hh`/`silence`/`total`; `phone` считается «без контакта»; непустой `since` — нижняя граница `created_at` ТОЛЬКО для TG-части, HH/silence не трогает), `daily_summary_counts(since, until)` (ежедневная сводка: отклики по `sent_at`/`outreach_sent_at` с разбивкой HH бот/руками · TG ЛС/email по `apply_method`, исходы по `outcome_at`, Habr, новые каналы из `action_log`+`channel_onboard.done_at`, сырьё для разбивки по профилям; `needs_manual`/`deferred` — текущие, без окна), `no_reaction_items(cutoff, since='', limit=15)` (список для кнопки «⏳ Без реакции» — та же выборка, что `no_reaction`; TG-заголовок = первая непустая строка ≤80), `save_daily_metric`/`get_daily_metrics`, `alert_active`,
   `mark_outcome`/`clear_hh_outcome`/`mark_applied`, `action_log_milestones`/`last_version_milestone`.
 - **Внутреннее:** `_update(table, allowed, …)` — безопасный UPDATE с белым списком колонок
   (`_HH_UPDATABLE`/`_TG_UPDATABLE`) против SQL-инъекции в `SET`.

@@ -333,6 +333,17 @@ class AnomaliesCfg(BaseModel):
 
 
 class MetricsCfg(BaseModel):
+    daily_summary_enabled: bool = True
+    daily_summary_time: str = "09:30"
+
+    @field_validator("daily_summary_time")
+    @classmethod
+    def _validate_daily_summary_time(cls, value: str) -> str:
+        import re
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            raise ValueError("daily_summary_time must be HH:MM")
+        return value
+
     no_reaction_days: int = Field(default=3, ge=1)
     no_reaction_since: str = "2026-11-01T00:00:00+00:00"
 

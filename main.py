@@ -14,6 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from core.anomaly_job import check_anomalies
 from core.config import load_app
 from core.context import AppContext
+from core.daily_summary import setup as daily_summary_setup
 from core.db import DB
 from core.diagnostics import setup as diagnostics_setup
 from core.logging_setup import setup_logging
@@ -120,6 +121,10 @@ async def main() -> None:
     await diagnostics_setup(ctx)
     await settings_setup(ctx)
     await metrics_setup(ctx)
+    try:
+        await daily_summary_setup(ctx)
+    except Exception:
+        log.exception("Ошибка регистрации ежедневной сводки")
     for name, setup_fn in PARTS:
         try:
             await setup_fn(ctx)

@@ -22,6 +22,28 @@
   [reply|interview|offer|reject|viewed]` (отметить исход) · `/applied` · `/iter <label>` (веха итерации).
 - `_local_day_bounds_utc` — границы локального дня в UTC (корректный суточный срез при TZ).
 
+## 📊 Ежедневная сводка — `core/daily_summary.py` (09.11)
+Одно сообщение в день (`metrics.daily_summary_time`=09:30, локальная TZ) за **вчерашний локальный день**; тумблер
+`metrics.daily_summary_enabled` (конфиг, по умолчанию вкл). Зачем: set-and-forget без сводки = «бот молчит».
+- **Чистое:** `profile_breakdown(score_jsons, habr_best_keys)` (победитель по `best_key_from_scores`) · `avg`/`fmt_delta(value, avg)`
+  (↑/↓/= к среднему за 7 дн; нет истории → без дельты) · `is_empty_day(funnel, counts)` · `render_summary(data)` (блоки 📥 Нашёл ·
+  📤 Сделано · ⏳ Ждут тебя · ⚠️ Сбои · 🆕 Новые каналы; нулевой блок не выводится; Habr — только при `habr.enabled`; пустые сутки →
+  «работал, новых 0» + ненулевые ⏳/⚠️/🆕) · `failure_lines(hh_blocked, tg_flood_until, now, tz, log)` (ТЕКУЩЕЕ состояние пауз, время
+  в локальной TZ; мусор в meta → WARN) · `render_no_reaction_items(items, days)` · `should_send(now_local, hhmm, last_sent_date)`.
+- **I/O:** `collect(ctx)` (вчера: `db.funnel` + `db.daily_summary_counts`; история −8…−2 дн. тем же способом — дельта откликов по
+  времени отправки с обеих сторон) · `send_daily_summary(ctx, force=False)` (лок; текст собирается в `asyncio.to_thread`; meta
+  `daily_summary_last` ставится ТОЛЬКО после успешной отправки и НЕ при `force`; сбой → `log.exception` + один алерт в сутки, meta
+  `daily_summary_fail_alert`) · `summary_keyboard()` · `setup(ctx)`.
+- `setup`: cron в `daily_summary_time` (timezone=`tz_of(cfg)`) + догон: interval 30 мин + разовый через 60 с после старта (бот был
+  выключен в 09:30 → шлёт при подъёме; meta делает всё идемпотентным, рестарты не дублируют). Кнопки `dsum:deferred` (→
+  `part_hh.runner.show_deferred`, таском — блокирует на триаже) · `dsum:noreact` (→ `db.no_reaction_items`, до 15) · `dsum:metrics`
+  (→ `render_metrics`). Команда `/summary` — сводка вручную (force).
+- **Решения юзера 09.11:** окно = вчера целиком (сходится с /metrics «По дням»); догонять пропуск при старте; сбои — пока только
+  текущее состояние пауз (meta `hh_blocked`, `tg_flood_until_utc`), запись СОБЫТИЙ FloodWait/капчи/разлогина в `action_log` —
+  follow-up после свода hh-canary (она правит `part_hh/block.py`); «⏳ Без реакции» — новый список.
+- «📌 Отложено» = текущий размер очереди (HH `status='deferred'` + TG `outreach_status='deferred'`), не событие дня: часть путей
+  откладывания (`part_hh/runner.py`) не пишет `action_log`.
+
 ## Инварианты-грабли
 - **Снапшот обёрнут в `try/except` с `log.exception`** (в `main`) — сбой метрик не роняет цикл.
 - Суточные границы считаются по локальной TZ, а не наивным UTC-днём — иначе воронка «съезжает».
@@ -43,4 +65,4 @@
 
 ## Связи
 - **Зовёт:** `core/db` (`funnel`/`interviews_since`/`no_reaction`/`save_daily_metric`/`mark_outcome`/`get_daily_metrics`), `ctx.notifier`.
-- **Кто зовёт:** `main.py` (`metrics_setup` + снапшот-джоб + `check_anomalies` cron + `balance_setup`).
+- **Кто зовёт:** `core/daily_summary` (`render_metrics`, `no_reaction_cutoff`), `main.py` (`metrics_setup` + снапшот-джоб + `check_anomalies` cron + `balance_setup`).

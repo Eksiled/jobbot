@@ -181,3 +181,9 @@
 - product в БД (16): product_jobs, ya_jobs_pm, cliquejobs, top_proit, productjobgo, juniors_managers_jobs, workfortop_pro,
   product_manager_find_dreamoffer, kesmaty_outstaff, jobs_pm, product_project_job, careerhub_pm, productvacancy, job_for_relocation,
   talentatweb3, products_jobs_projects.
+
+## 09.11 ~15:30 — сборщик широкого каталога (2-й акк): ВАЛИДАЦИЯ тегов (идёт)
+- Код: `scripts/catalog_collector.py` + `part_tg_monitor/catalog_collector.py` (ветка claude/catalog-collector-9e557b, `179d654`).
+- Теги: `config/catalog_collector_tags.yaml` — ~75 тегов, 13 направлений (без hr/product, их ищет основной акк). Апрув юзера 09.11.
+- Прогон `validate --pages 2` со 2-го акка (`data/second.session`), ≈150 вызовов `hashtag=`, паузы 20–40 с, БД read-only, без записи.
+  Лог: `data/tg_hashtag_pool/collector_validate_20261109.log`, отчёт `collector_validate_<ts>.json`, сырьё `<тег>_collector_<ts>.jsonl`.

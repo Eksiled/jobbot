@@ -202,6 +202,27 @@
 - Конфиг `cfg.hashtag` (`HashtagDiscoveryCfg`), **по умолчанию `enabled: false`** — включается после живого прогона.
 - `scripts/tg_hashtag.py` импортирует чистые функции отсюда (единый источник фильтра).
 
+### `catalog_collector.py` + `scripts/catalog_collector.py` — сборщик ШИРОКОГО каталога со 2-го акка (09.11, ROADMAP P1)
+Вне процесса бота: отдельная Telethon-сессия 2-го аккаунта (`--session data/second`, бот-сессия `jobbot.session` отвергается)
+гоняет бесплатный `SearchPostsRequest(hashtag=…)` по тегам всех направлений (`config/catalog_collector_tags.yaml`, без hr/product)
+и пишет новые job-каналы ТОЛЬКО в `channel_catalog` (`source='tg_hashtag2'`, `direction` = направление тега как предварительная
+метка; без подписок/мониторинга/очереди/action_log/сообщений; `access_hash` в БД НЕ пишется — он per-account).
+- **Чистое (`part_tg_monitor/catalog_collector.py`):** `load_tag_map` (направления из `core.direction.DIRECTIONS`, тег — ровно в
+  одном направлении) · `tag_plan(tag_map, directions)` · `rotate` · `tag_result(rows, direction, catalog_names)` (гейт `real_rows`
+  с `direction`, `channel_candidates`/`select_new`; `zero_view_share` — сигнал спам-захвата; `catalog_names=None` → метрики «новых»
+  неизвестны, класс B) · `verdict` keep/spam/dead/unknown · `catalog_fields(candidate, direction)` (скоринг `score_candidate`) ·
+  `daily_calls_left` · `flood_blocked`.
+- **CLI (`scripts/catalog_collector.py`):** `--root` (база `data/` и `.env`; нужен при запуске из worktree) · `validate --pages 2`
+  (БД read-only, отчёт `data/tg_hashtag_pool/collector_validate_<ts>.json`) · `collect --pages 3 --max-calls 100 --daily-cap 300
+  [--dry-run]` (ротация `next_index`, каждый тег ≤1 раза за прогон). Хелперы: `session_path`, `catalog_names`, `load_state`/
+  `save_state` (`collector_state.json`: date/calls/next_index/flood_until/last_call_at, атомарно после каждого вызова),
+  `open_catalog` (соединение без миграций `DB.__init__` — запись в живую БД только INSERT OR IGNORE), `insert_candidate`
+  (inserted/exists/locked, ретрай `database is locked` 3×), `run`, `main_async`, `main`.
+- **Анти-бан:** пауза 20–40 с между любыми вызовами и между запусками (`last_call_at`); квота `CheckSearchPostsFlood()` до и после
+  каждой страницы — падение относительно предыдущего значения → стоп; FloodWait → стоп + `flood_until` (оба режима); иная RPC-ошибка →
+  WARN, тег пропущен; БД недоступна → стоп до вызовов; locked после ретраев → стоп без сдвига ротации.
+- Дальше штатно: `fetch_channel_preview.py --source tg_hashtag2 [--since]` → `catalog_build` → `catalog_label_directions`.
+
 ### `login.py` — разовая авторизация Telethon (`python -m part_tg_monitor.login`).
 
 ### Общий хелпер доставки — `core/hh_delivery.py`

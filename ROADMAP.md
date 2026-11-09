@@ -72,7 +72,7 @@ voice-дефолт — когда /metrics покажет меньше прав�
 @rff_channel) — проверить фильтр до отписки. Поток сконцентрирован: @job_in_hr = 37% релевантных за 14 дн, топ-5 > 50%.
 Отписка = живой TG, только по явному списку юзера.
 
-### ⬜ [P0] HH: детект Яндекс SmartCaptcha (юзер 09.11 — HH использует Яндекс-капчу; первым, после распознавателя)
+### ✅ [P0] HH: детект Яндекс SmartCaptcha (B76, ветка claude/hh-smartcaptcha-bd7f4d, 09.11) (юзер 09.11 — HH использует Яндекс-капчу; первым, после распознавателя)
 Дыра: `part_hh/parser.py` (`is_blocked`/`blocked_content`) ловит капчу по url (`captcha|challenge`), `[data-qa*="captcha"]`,
 `form[action*="captcha"]` и тексту «подтвердите, что вы не робот / вы не робот / are you a robot». SmartCaptcha встраивается
 ВИДЖЕТОМ без смены url (iframe `smartcaptcha.yandexcloud.net`/`captcha-api.yandex.ru`, контейнер `smart-captcha`, чекбокс

@@ -20,9 +20,12 @@ SEL_EMPLOYER = "[data-qa='vacancy-serp__vacancy-employer']"
 SEL_DESCRIPTION = "[data-qa='vacancy-description']"
 SEL_VAC_TITLE = "[data-qa='vacancy-title']"
 SEL_VAC_COMPANY = "[data-qa='vacancy-company-name']"
+CAPTCHA_SELECTORS = ('[data-qa*="captcha"], form[action*="captcha"], '
+                     'iframe[src*="smartcaptcha"], iframe[src*="captcha-api.yandex"], '
+                     '[class*="smart-captcha"]')
 
 _STRONG_MARKERS = ("подтвердите, что вы не робот", "вы не робот", "are you a robot")
-_WEAK_MARKERS = ("подозрительная активность", "необычную активность",
+_WEAK_MARKERS = ("я не робот", "подозрительная активность", "необычную активность",
                  "доступ ограничен", "ошибка доступа")
 
 
@@ -99,7 +102,7 @@ async def is_blocked(page) -> bool | None:
         url = (page.url or "").lower()
         if blocked_content(url, ""):
             return True
-        challenges = page.locator('[data-qa*="captcha"], form[action*="captcha"]')
+        challenges = page.locator(CAPTCHA_SELECTORS)
         for i in range(await challenges.count()):
             if await challenges.nth(i).is_visible():
                 return True

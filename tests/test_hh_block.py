@@ -28,6 +28,8 @@ def context():
 
 @pytest.mark.parametrize("url,body", [
     ("https://hh.ru/", "Подтвердите, что вы не робот"),
+    ("https://hh.ru/", "Я не робот"),
+    ("https://hh.ru/", "Подтвердите: Я не робот"),
     ("https://hh.ru/", "Подозрительная активность"),
     ("https://hh.ru/captcha?x=1", ""),
     ("https://hh.ru/challenge", ""),
@@ -47,9 +49,67 @@ def test_normal_content(url, body):
     assert not parser.blocked_content(url, body)
 
 
-@pytest.mark.parametrize("body", ["невы не роботизированный", "are you a robots"])
+@pytest.mark.parametrize("body", [
+    "невы не роботизированный", "are you a robots", "робототехника",
+    "Автоматизация роботизированных процессов", "Я не роботизированный", "не роботы",
+])
 def test_strong_markers_require_word_boundaries(body):
     assert not parser.blocked_content("https://hh.ru/", body)
+
+
+SMARTCAPTCHA_SELECTORS = (
+    'iframe[src*="smartcaptcha"]',
+    'iframe[src*="captcha-api.yandex"]',
+    '[class*="smart-captcha"]',
+)
+
+
+def fake_block_page(widget=None, visible=False, body="Рекрутер, удалённая работа", vacancy=True):
+    def locator(selector):
+        if selector == "body":
+            return SimpleNamespace(inner_text=AsyncMock(return_value=body))
+        if selector == parser.SEL_VAC_TITLE:
+            return SimpleNamespace(count=AsyncMock(return_value=int(vacancy)))
+        if selector == "title, h1":
+            return SimpleNamespace(all_text_contents=AsyncMock(return_value=["Рекрутер"]))
+        matched = widget is not None and widget in selector
+        return SimpleNamespace(
+            count=AsyncMock(return_value=int(matched)),
+            nth=lambda _: SimpleNamespace(is_visible=AsyncMock(return_value=visible)),
+        )
+    return SimpleNamespace(url="https://hh.ru/vacancy/123", locator=locator)
+
+
+@pytest.mark.parametrize("selector", SMARTCAPTCHA_SELECTORS)
+@pytest.mark.parametrize("visible", [True, False])
+def test_smartcaptcha_widget_visibility(selector, visible):
+    page = fake_block_page(widget=selector, visible=visible)
+    assert asyncio.run(parser.is_blocked(page)) is visible
+
+
+def test_vacancy_with_robotics_is_not_blocked():
+    page = fake_block_page(body="Вакансия: робототехника")
+    assert asyncio.run(parser.is_blocked(page)) is False
+
+
+def test_robot_phrase_in_vacancy_body_is_not_blocked():
+    page = fake_block_page(body="Подтвердите: Я не робот")
+    assert asyncio.run(parser.is_blocked(page)) is False
+
+
+def test_robot_phrase_on_non_vacancy_page_is_blocked():
+    page = fake_block_page(body="Я не робот", vacancy=False)
+    assert asyncio.run(parser.is_blocked(page)) is True
+
+
+def test_locator_exception_is_unknown(caplog):
+    def locator(_selector):
+        raise RuntimeError("locator failed")
+
+    page = SimpleNamespace(url="https://hh.ru/", locator=locator)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(parser.is_blocked(page)) is None
+    assert "HH block check failed" in caplog.text
 
 
 def test_block_alert_deduplicated():

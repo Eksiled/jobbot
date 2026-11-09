@@ -17,8 +17,12 @@
     для приоритизации.
   - `analyze_vacancy(text, profile) -> dict` — один вызов: score+summary+format+domain+company+
     salary+salary_fit (вместо отдельных match+описание).
-  - `cover_letter(text, profile)` / `outreach(text, profile, with_signature=True)` — генерация на
-    ЯЗЫКЕ ВАКАНСИИ. `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
+  - `cover_letter(text, profile, variant, title='')` / `outreach(text, profile, with_signature=True, variant, title='')` — генерация на
+    ЯЗЫКЕ ВАКАНСИИ. **Рамка под грейд (09.11):** `vacancy_grade(grade_source(title, text))` → в промпт `{grade_rule}`: lead →
+    `LEAD_FRAMING_RULE` (в cover — прежняя строка «позиционируй через руководство», в outreach — ничего, как было); иначе →
+    `IC_FRAMING_RULE` (лидерство не главный тезис, опыт через участие и результат, цифры сохраняются, факты не искажать) — в
+    обоих промптах, оба варианта base/voice, фолбэк получает `title`. HH передаёт `title` вакансии (текст HH = только описание);
+    TG `title` не передаёт → первые 3 непустые строки поста. **`cover_letter` = только HH → подпись без Email** (`include_email=False`). `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
     флаг пробрасывается в `_finalize_contacts` И в fallback.
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
@@ -60,7 +64,9 @@
   `profile.contacts`. Применён в `cover_letter`/`outreach` (норма+фолбэк). Закрывает регресс B67 (LLM
   выдумывал @-хэндл из имени «Виктор Сафонов») и email-утечку. Пустые `contacts` у профиля → подписи нет
   (онборд наследует контакты из базового `profile.yaml`, см. `core/onboard`).
-  **`_finalize_contacts(text, profile, with_signature=True)`:** при `with_signature=False` выдуманные
+  **`_finalize_contacts(text, profile, with_signature=True, include_email=True)`** (`_contact_signature(profile, include_email)`):
+  `include_email=False` — HH-сопровод (`cover_letter`, решение 09.11): Telegram-строка есть, Email нет; email модели стрипается всегда.
+   при `with_signature=False` выдуманные
   контакты всё равно вырезаются, но подпись НЕ приклеивается — используется TG-аутричем (`outreach_task`/
   `autopilot_tick` зовут `outreach(..., with_signature=False)`); email-путь (`mail_task`) оставляет подпись.
 
@@ -69,6 +75,11 @@
   тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
 
 ## Свёрнутые хелперы
+- **`core/vacancy_grade.py` (09.11)** — ЧИСТЫЙ: `GRADE_LEAD`/`GRADE_IC`, `grade_source(title, text)` (title, иначе первые 3 непустые
+  строки; `None`-безопасно), `vacancy_grade(source)` — lead, если есть маркер по границе слова (lead/team lead/head/director/chief/vp/
+  chro/hrd, руководитель/директор/начальник/тимлид/лид — только словоформы существительного); иначе IC. Решения юзера 09.11: без явного
+  грейда (HRBP, HR-менеджер, TA Manager, Executive Recruiter) → IC; смешанное название → lead побеждает. НЕ lead: «ведущий», senior,
+  manager, headhunter/head-hunter, lead gen/лид-генерация. Отдельный классификатор: в `analyze_vacancy` грейда нет.
 - **`core/letter_pairs.py` (09.11, P0 3 шаг 4)** — чистый: `normalize_letter` (регистр+пробелы), `was_edited(draft, final)`
   → `bool | None` (None, если чего-то нет). Зовёт `DB.letter_variant_stats`.
 - **`core/code_phrase.py` (09.11, P0 3 шаг 3)** — ЧИСТЫЙ: `CodePhrase(phrase,safe,reason)`, `find_code_phrases(vacancy)` (глагол

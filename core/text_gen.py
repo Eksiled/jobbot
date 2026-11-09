@@ -20,6 +20,7 @@ from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.letter_flags import detect_flags, flags_instruction
 from core.text_norm import normalize_typography
+from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
 
 LETTER_VARIANT = "base"
 VOICE_VARIANT = "voice"
@@ -99,24 +100,27 @@ def strip_foreign_contacts(text: str, own_telegram: str | None) -> str:
     return re.sub(r"(?im)^[ \t]*(?:telegram|телеграм|тг)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned)
 
 
-def _contact_signature(profile: Profile) -> str:
+def _contact_signature(profile: Profile, include_email: bool = True) -> str:
     contacts = profile.contacts or {}
     lines = []
     for key, label in (("telegram", "Telegram"), ("email", "Email")):
+        if key == "email" and not include_email:
+            continue
         value = (contacts.get(key) or "").strip()
         if value:
             lines.append(f"{label}: {value}")
     return "\n".join(lines)
 
 
-def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True) -> str:
+def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True,
+                       include_email: bool = True) -> str:
     # Strip every model-written Telegram contact; the profile signature re-adds the real one.
     cleaned = strip_foreign_contacts(text, None)
     cleaned = EMAIL_RE.sub("", cleaned)
     cleaned = re.sub(r"(?im)^[ \t]*(?:e-?mail|email|почта|мейл)[ \t]*:[ \t]*(?:\r?\n|$)", "", cleaned).rstrip()
     if not cleaned:
         return ""
-    signature = _contact_signature(profile) if with_signature else ''
+    signature = _contact_signature(profile, include_email=include_email) if with_signature else ''
     return f"{cleaned}\n\n{signature}" if signature else cleaned
 
 
@@ -128,6 +132,9 @@ _STYLE_RULES = """- Пиши как живой человек, коротко: 4
 - Без клише и общих самооценок ("командный игрок", "стрессоустойчив", "быстро обучаюсь", "ответственный").
 - Без длинного тире; без "резюме прикладываю"/"CV приложил"; не повторяй одну мысль двумя формулировками."""
 
+LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками»."
+IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство («возглавил», «руководил», «управлял командой») главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «работал в команде из N человек», «закрывал», «вывел»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
+
 COVER_PROMPT = """Напиши короткое, живое сопроводительное от лица кандидата на эту вакансию — как пишет человек, а не шаблон.
 
 {style}
@@ -137,7 +144,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
-- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками».
+{grade_rule}
 - Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
 - Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка).
 - Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
@@ -181,7 +188,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Разбей сообщение на 2-3 коротких абзаца с пустой строкой между ними.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
-- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
+{grade_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
@@ -531,8 +538,10 @@ class TextGen:
                 logging.getLogger("jobbot").warning("[textgen] повторная генерация не удалась; сохранён первый вариант", exc_info=True)
         return normalize_typography(result)
 
-    def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT) -> str:
+    def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT,
+                     title: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
+        grade = vacancy_grade(grade_source(title, vacancy_text))
         closing = (profile.style or {}).get(
             "closing_cover", DEFAULT_COVER_CLOSING
         )
@@ -543,6 +552,7 @@ class TextGen:
         prompt = COVER_PROMPT.format(
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
+            grade_rule=LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE,
         )
         prompt += _phrase_instruction(phrases)
         try:
@@ -551,14 +561,17 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant)), phrases)
-        return _finalize_contacts(_ensure_code_phrases(result, phrases), profile)
+            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title)), phrases)
+        return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
-    def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True, variant: str = LETTER_VARIANT) -> str:
+    def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
+                 variant: str = LETTER_VARIANT, title: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
+        grade = vacancy_grade(grade_source(title, vacancy_text))
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
+            grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
         )
         prompt += _phrase_instruction(phrases)
         try:
@@ -567,7 +580,7 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature, variant=variant)), phrases)
+            return _ensure_code_phrases(normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature, variant=variant, title=title)), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

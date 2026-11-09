@@ -7,6 +7,9 @@ from core.text_gen import (
     COVER_PROMPT,
     OUTREACH_PROMPT,
     TextGen,
+    IC_FRAMING_RULE,
+    LEAD_FRAMING_RULE,
+    _contact_signature,
     _finalize_contacts,
     cover_style_warning,
     strip_foreign_contacts,
@@ -31,7 +34,7 @@ def test_outreach_without_signature_and_fallback():
     gen.fallback = Mock()
     gen.fallback.outreach.return_value = 'Body'
     assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
-    gen.fallback.outreach.assert_called_once_with('vacancy', profile, False, variant='base')
+    gen.fallback.outreach.assert_called_once_with('vacancy', profile, False, variant='base', title='')
 
 
 @pytest.mark.parametrize('phrase', [
@@ -296,6 +299,8 @@ def test_deterministic_contact_signature(method, contacts, draft, expected):
     gen.generation_model = 'test'
     gen._draft = Mock(return_value=draft)
     gen.fallback = None
+    if method == 'cover_letter':
+        expected = expected.replace('\nEmail: user@example.com', '')
     assert getattr(gen, method)('vacancy', Profile(contacts=contacts)) == expected
 
 
@@ -312,9 +317,52 @@ def test_model_email_is_removed(method, contacts, draft, signature):
     result = getattr(gen, method)('vacancy', Profile(contacts=contacts))
     assert result.startswith('Body')
     assert 'fake@corp.com' not in result
+    if method == 'cover_letter' and 'email' in contacts:
+        assert result == 'Body please mail  now'
+        return
     assert result.endswith(signature)
     if 'email' in contacts:
         assert result.count(contacts['email']) == 1
+
+
+def test_cover_signature_excludes_email_and_strips_model_email():
+    gen = TextGen.__new__(TextGen)
+    gen._draft = Mock(return_value='Body\nEmail: fake@example.com')
+    gen.fallback = None
+    profile = Profile(contacts={'telegram': '@own', 'email': 'own@example.com'})
+    assert _contact_signature(profile, include_email=False) == 'Telegram: @own'
+    assert gen.cover_letter('vacancy', profile) == 'Body\n\nTelegram: @own'
+    assert gen.outreach('vacancy', profile) == 'Body\n\nTelegram: @own\nEmail: own@example.com'
+    assert gen.cover_letter('vacancy', Profile(contacts={'email': 'own@example.com'})) == 'Body'
+    gen._draft.return_value = 'fake@example.com'
+    assert gen.cover_letter('vacancy', profile) == ''
+
+
+@pytest.mark.parametrize(('method', 'vacancy', 'title', 'lead'), [
+    ('cover_letter', 'description', 'Рекрутер', False),
+    ('cover_letter', 'description', 'Head of Recruitment', True),
+    ('outreach', 'Ищем Team Lead рекрутинга', '', True),
+    ('outreach', 'Ищем рекрутера', '', False),
+])
+def test_grade_framing_in_generated_prompt(method, vacancy, title, lead):
+    gen = TextGen.__new__(TextGen)
+    gen.generation_model = 'test'
+    gen._call = Mock(return_value='Body')
+    gen.fallback = None
+    getattr(gen, method)(vacancy, Profile(), title=title)
+    prompt = gen._call.call_args.args[1]
+    assert (IC_FRAMING_RULE in prompt) is (not lead)
+    assert (LEAD_FRAMING_RULE in prompt) is (lead and method == 'cover_letter')
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+def test_fallback_receives_title(method):
+    gen = TextGen.__new__(TextGen)
+    gen._draft = Mock(side_effect=RuntimeError('unavailable'))
+    gen.fallback = Mock()
+    getattr(gen.fallback, method).return_value = 'Body'
+    getattr(gen, method)('vacancy', Profile(), title='Head of Recruitment')
+    assert getattr(gen.fallback, method).call_args.kwargs['title'] == 'Head of Recruitment'
 
 
 def test_draft_prompts_forbid_contacts():

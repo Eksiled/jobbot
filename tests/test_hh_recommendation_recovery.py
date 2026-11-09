@@ -220,6 +220,7 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
     cover_letter.assert_called_once()
     assert cover_letter.call_args.args == ("description", app.profiles["project"])
     assert cover_letter.call_args.kwargs['variant'] in ('base', 'voice')
+    assert cover_letter.call_args.kwargs['title'] == 'Project manager'
     assert cover_letter.call_args.args[1] is project
     assert cover_letter.call_args.args[1] is not app.profile
 

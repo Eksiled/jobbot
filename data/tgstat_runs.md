@@ -164,3 +164,20 @@
 - Применено (data/overrides.yaml, бэкап overrides.yaml.bak-20261109; в бою после рестарта): tags = hrjobs, сорсер, hrmanager,
   вакансияhr, рекрутер, рекрутинг, talent_acquisition, hrвакансия, hrвакансии, подбор; direction_tags.product = project_manager, продакт.
 - Риск: product-направление теперь 2 тега при весе 0.4 → повторы; пересмотреть по /status через 2–3 дня (вес или новые product-теги).
+
+## 09.11 ~14:05 — каталог пересобран и переразмечен на НОВОМ распознавателе (структурный looks_like_job_post + анти-жанр)
+- Бэкапы: db.sqlite.20261109-133910 (перед рестартом), db.sqlite.20261109-135219 (перед пересборкой). Бот рестартован 13:40.
+- `catalog_build` (запись): shortlist 484 · keep 270 · drop 1844 · NULL 309.
+- `catalog_label_directions --llm` (запись): размечено 622, пропущено 2285, понижено по доле вакансий 115; LLM-некорректный домен 4.
+  Направления: hr 16 · product 16 · mixed 102 · other 218 · engineering 94 · marketing 68 · content 26 · design 21 · sales 19 ·
+  finance 16 · data 9 · education 6 · support_ops 5 · legal/ops 2 · security/customer_success 1.
+  Домены: crypto 49 · fintech 30 · edtech 18 · ecommerce 18 · media 14 · hrtech 9 (было 34 — HR-блоги ушли) · gamedev 5 · ai_ml 3 · прочие ≤2.
+- 6 HR-блогов → other (@zametki_opitnogo_hr 15%, @heaad 15%, @hellonewjob 14%, @callme_back/@neuro_hr 5%); @irecommendwork_it → security;
+  adult/OTC-спам (@onlyboardtg @onlyfasly @onlyfans_live_board) из hr ушёл.
+- hr в БД (19): shtatno_hr, revacancy_global, runello_rus_hr, ingamejob_hr, hrorhr, hrhubvacancy, hrvacancy20, hrcampus, hr_jobs_rabota,
+  hrhubvacancy300, work_hr, hrhubworld, it_hr_vacancy, hrsoyuz, jobs_vacancy_cv, moskow_opinion, docrecruiting, zazovskaia,
+  ekaterina_arkharova. ⚠️ 3 последних — ЗАСТАРЕВШИЕ метки прошлых прогонов (в этом прогоне пропущены): скрипт не сбрасывает direction
+  у пропущенных каналов → follow-up (сброс или пометка устаревания).
+- product в БД (16): product_jobs, ya_jobs_pm, cliquejobs, top_proit, productjobgo, juniors_managers_jobs, workfortop_pro,
+  product_manager_find_dreamoffer, kesmaty_outstaff, jobs_pm, product_project_job, careerhub_pm, productvacancy, job_for_relocation,
+  talentatweb3, products_jobs_projects.

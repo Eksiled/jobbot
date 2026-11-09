@@ -148,7 +148,7 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
                     await nf.send('✍️ Пишу сопроводительное…')
                     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
                     variant = pick_variant(letters.variant_mode, letters.voice_share)
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant)
+                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title)
                     cover_cache[chosen] = (cover, variant)
                 cover, variant = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant):

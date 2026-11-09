@@ -214,3 +214,7 @@
   tg_hashtag2 → other 12, mixed 11, sales 5, engineering 4, design 3, finance 3, legal 2, marketing 2, content 1, education 1. Многие — гео-доски «работа в <город>» (other/mixed).
   Попутно переразмечено ~200 discovery/tgstat-каналов (в основном X↔mixed; 2 hr→mixed, 1 tgstat engineering→hr) — штатное поведение скрипта на обновлённых пулах.
 - Вывод: тег-сборщик ≈ 0.77 нового канала/вызов на collect, но ценность для HR-поиска низкая (широкие направления, гео-доски) — это и есть задача «широкого каталога».
+- **catalog_label_directions --llm** (апрув юзера «Да, прогони с --llm», бэкап `-165020`): размечено 635, 2 WARN «некорректный domain LLM → keyword-метка».
+  LLM вернул старым каналам прежние метки: **нетто vs до разметки (`-162916`) у старых каналов сменилось 1 направление** (`remotegeekjob` mixed→hr) и 2 домена —
+  переразметка ~200 каналов на keyword-проходе была откатом LLM-меток, а не реальным сдвигом. ⇒ label всегда гонять С `--llm`, иначе keyword-проход затирает LLM-метки.
+  tg_hashtag2 итог: mixed 17, other 6, engineering 4, marketing 4, design 3, finance 3, support_ops 2, ops/legal/content/sales/education по 1.

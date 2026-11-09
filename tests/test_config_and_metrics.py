@@ -91,6 +91,9 @@ def test_headline_uses_legacy_outcomes_when_interviews_missing():
 
 def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
     class FakeDB:
+        def letter_variant_stats(self):
+            return []
+
         def funnel(self, since, until):
             return _funnel(0, 0)
 

@@ -33,9 +33,14 @@
 - **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
   (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
   машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_defer_if_matched`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
-  `hh_save_cover_draft`), отложенные (`hh_deferred` — список `status='deferred'`), восстановление
+  `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
+- **Пары «черновик бота → итог» (09.11, P0 3 шаг 4):** колонки `bot_draft`/`letter_variant` в `hh_applications` и
+  `tg_vacancies` (через `_MIGRATIONS`, не SCHEMA). HH: `cover_letter` = черновик до отправки, при `sent` перезаписывается
+  ИТОГОМ (что ушло); TG: итог в `outreach_text`. `letter_variant='undelivered'` — HH принял отклик без письма
+  (`letter_attached=False`) → вне статистики. `letter_variant_stats()` — по вариантам среди бот-отправок обеих таблиц:
+  sent/with_pair/edited/replied/interviews + собесы правленых vs неправленых (правка — `core/letter_pairs.was_edited`).
 - **Статус `deferred` (триаж отмены HH):** `hh_save_cover_draft` принимает `deferred`→`drafted` (повтор
   отклика); `hh_decline_if_pre_send` допускает `deferred`→`declined`. ⚠️ **`hh_update_pre_send` НЕ расширен
   на `deferred`** — иначе скрининг вернул бы отложенную вакансию в обычный поток (инвариант отложки).

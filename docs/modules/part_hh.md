@@ -64,6 +64,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
+- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=LETTER_VARIANT)`; при `sent` (`run_hh_cycle` и
+  `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог; без письма → `letter_variant='undelivered'`.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
   + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в

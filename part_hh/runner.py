@@ -32,7 +32,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning
+from core.text_gen import DEFAULT_COVER_CLOSING, LETTER_VARIANT, cover_gap_warning
 from core.timeutils import local_day_start_utc
 from part_hh import parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -148,7 +148,7 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
                     await nf.send('✍️ Пишу сопроводительное…')
                     cover_cache[chosen] = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile)
                 cover = cover_cache[chosen]
-                if not ctx.db.hh_save_cover_draft(vac_id, cover):
+                if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=LETTER_VARIANT):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
                 warns = _guard_cover(ctx, cover, salary, text, profile)
@@ -754,7 +754,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     # skip_reason=None: инвариант «у отправленного отклика нет
                     # метки среза» (не тащить до-send заметки в воронку).
                     ctx.db.update_hh(v["id"], status="sent", sent_at=utcnow_iso(),
-                                     applied_by="bot", skip_reason=None)
+                                     applied_by="bot", skip_reason=None, cover_letter=outcome.cover_text,
+                                     **({'letter_variant': 'undelivered'} if res.get('letter_attached') is False
+                                        and not res.get('letter_delivery_uncertain') else {}))
                     applied += 1
                     if res.get("letter_delivery_uncertain"):
                         await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
@@ -900,7 +902,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
                 page, url, outcome.cover_text, SCREENSHOTS, dry_run=dry_run,
                 resume_hash=rh, resume_title=rt,
                 on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
-            await _handle_apply_result(ctx, vac_id, title, url, res)
+            await _handle_apply_result(ctx, vac_id, title, url, res, outcome.cover_text)
     except HHPaused:
         return
     except parser.HHCheckUnknown:
@@ -914,14 +916,16 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
         await nf.send(f"HH: ошибка отклика — {e}")
 
 
-async def _handle_apply_result(ctx, vac_id, title, url, res):
+async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
     nf = ctx.notifier
     st = res["status"]
     ctx.log.info("[part_hh] отклик vacancy=%s status=%s detail=%s",
                  vac_id, st, res.get("detail", ""))
     if st == "sent":
         ctx.db.update_hh(vac_id, status="sent", sent_at=utcnow_iso(),
-                         applied_by="bot", skip_reason=None)
+                         applied_by="bot", skip_reason=None, cover_letter=cover_text,
+                         **({'letter_variant': 'undelivered'} if res.get('letter_attached') is False
+                            and not res.get('letter_delivery_uncertain') else {}))
         if res.get("letter_delivery_uncertain"):
             await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
                           f"сопроводительного не подтверждён. Сначала проверь чат "
@@ -1058,7 +1062,7 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             if res['status'] == 'check_unknown':
                 if not ctx.db.hh_update_pre_send(hh_id, status='matched'):
                     ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
-            await _handle_apply_result(ctx, hh_id, title, url, res)
+            await _handle_apply_result(ctx, hh_id, title, url, res, outcome.cover_text)
     except HHPaused:
         return
     except Exception as exc:

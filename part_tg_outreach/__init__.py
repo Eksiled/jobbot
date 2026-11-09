@@ -24,7 +24,7 @@ from core.scoring import (
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
-from core.text_gen import cover_gap_warning
+from core.text_gen import LETTER_VARIANT, cover_gap_warning
 from core.timeutils import local_day_bounds_utc
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
@@ -237,7 +237,8 @@ async def outreach_task(ctx, vac_id):
                 continue
             if decision.action == "send" and decision.text.strip():
                 await _deliver(ctx, vac_id, ent, username, decision.text,
-                               expected_status=vacancy['outreach_status'], cv_path=effective_cv_path(ctx, chosen))
+                               expected_status=vacancy['outreach_status'], cv_path=effective_cv_path(ctx, chosen),
+                               bot_draft=draft)
                 return
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
@@ -267,7 +268,7 @@ def _tg_len(s: str) -> int:
     return len(s.encode('utf-16-le')) // 2
 
 
-async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path=""):
+async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None):
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         if auto and not ctx.app.cfg.general.autopilot.tg_outreach:
@@ -334,8 +335,9 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 await ctx.notifier.send("Отправка не удалась, проверьте вручную.")
             return
         # Record the sent status before notifying: notification failure must not cause a resend.
+        pair = {"bot_draft": bot_draft, "letter_variant": LETTER_VARIANT} if bot_draft is not None else {}
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
-                                 outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot")
+                                 outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot", **pair)
         ctx.db.set_meta(contact_meta_key, str(vac_id))
         ctx.db.set_meta(key, str(_count(ctx, key) + 1))
         if auto:
@@ -410,7 +412,7 @@ async def autopilot_tick(ctx):
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
         await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
-                       cv_path=effective_cv_path(ctx, best_key))
+                       cv_path=effective_cv_path(ctx, best_key), bot_draft=draft)
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 

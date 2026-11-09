@@ -83,5 +83,8 @@
   `messages_per_dialog=100`, `delay_seconds=[1,3]`, `pre_ingest_grace_hours=48`, `max_classify_failures=3` (трекер TG-ответов `/tg_replies`).
 
 - `Profile.direction` — направление профиля; некорректное значение заменяется пустым с предупреждением.
+- `Profile.agency_cap` (`int|None`, 09.11) — потолок мэтча для роли ВНУТРИ кадрового агентства (`core/agency.py`); у всех
+  профилей юзера в `config/profile*.yaml` = 75; нет поля → без потолка (новые профили из онборда — без поля, осознанно);
+  невалидное (не int / bool / вне 0..100) → WARN + `None`. CRUD-редактирование профиля (`_update_profile_yaml`) поле сохраняет.
 - `HashtagDiscoveryCfg.direction_tags` и `direction_weights` — теги и доли запросов по направлениям. Для `target_direction` всегда используются `tags`; `direction_tags` задаёт теги остальных направлений.
 - **09.11:** `LettersCfg` (`Config.letters`): `variant_mode` = `split`|`base`|`voice` (дефолт `split` — случайно base/voice на каждое письмо; `voice` — голос дефолтом одной строкой), `voice_share=0.5` (0..1, доля voice в split). P0 3 шаг 5.

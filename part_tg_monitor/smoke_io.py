@@ -43,7 +43,7 @@ async def run_smoke(ctx):
                     msg = SimpleNamespace(message=fixture.text, id=base + index, date=datetime.now(UTC), entities=None)
                     result.delivered = await _process_message(
                         ctx, None, None, set(), SimpleNamespace(id='🧪smoke'), msg,
-                        is_test=True, smoke_title=f'🧪 СМОУК — тестовая вакансия {index}/5: {fixture.title}',
+                        is_test=True, smoke_title=f'🧪 СМОУК — тестовая вакансия {index}/{len(FIXTURES)}: {fixture.title}',
                         smoke_info=info)
                     row = ctx.db.get_tg_vacancy(info['vac_id']) if 'vac_id' in info else None
                     if row:

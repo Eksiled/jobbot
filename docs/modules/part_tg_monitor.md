@@ -25,6 +25,9 @@
   на каждый профиль → `apply_relocation_penalty` (−`general.relocation_penalty`) → победитель пересчитан; порог `min_match_score`
   (`low_match`) — по СЫРОМУ скору (решение юзера: в ленте остаются), хранится/показывается штрафованный; карточка +
   `RELOCATION_BADGE`.
+- **Потолок агентства (09.11):** `_deliver_row` ДО скоринга считает `agency_verdict(apply_text)` (только текст поста; плашка
+  работает и при сбое LLM); скоры → `apply_agency_cap` (`Profile.agency_cap` каждого профиля) → `apply_relocation_penalty`;
+  порог `min_match_score` — по СЫРОМУ; при AGENCY на карточке `AGENCY_BADGE` «🏢 Агентство» (после плашки релокации).
 - **Ретрай транзиентов (A1, 08.11, B75):** `_deliver_row` — общий хвост доставки (HH-дедуп → контент-дедуп →
   мэтч → апгрейд метода → карточка → send → `digested`), зовётся под `_delivery_lock` из live-пути и из ретрая;
   возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job
@@ -231,7 +234,8 @@
 Зачем: в межсезонье вакансии редки → фичи пайплайна проверяются синтетикой без ожидания (ROADMAP «Очередь» п.2, первый шаг
 плана автопилота). Решения юзера: маркировка `tg_vacancies.is_test`, удаление прошлых при следующем `/smoke`, отчёт = пайплайн +
 авто-черновики, запуск сразу по команде (владелец, без расписания, один прогон за раз).
-- **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 5 штук: `code_phrase` («Бирюза», @smoke_recruiter_1) ·
+- **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 6 штук (6-я `agency` с 09.11 по решению юзера: «Мы — кадровое
+  агентство…», удалёнка, @smoke_recruiter_6; проверки — плашка 🏢 и мэтч ≤ `agency_cap` победителя, без поля → ❌; черновик не генерится): `code_phrase` («Бирюза», @smoke_recruiter_1) ·
   `hh_link` (hh.ru/vacancy/100000001) · `phone` (+7 999 000-00-00) · `relocation` (Limassol office/hybrid без релокации) ·
   `plain_remote` (линейный рекрутер web3); `CheckResult`/`FixtureResult`; `check_pipeline(fixture, row, info, penalty)` (фильтр,
   `digested`, мэтч, `apply_method`, кнопки по `info['buttons']` — реально построенный ряд карточки, плашка + штраф релокации через

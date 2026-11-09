@@ -18,7 +18,7 @@ from part_tg_monitor.smoke import (
 
 
 def test_draft_checks_pass_and_fail():
-    phrase, _, _, relocation, plain = FIXTURES
+    phrase, _, _, relocation, plain, _ = FIXTURES
     assert check_draft(phrase, 'Бирюза\nЗдравствуйте')[0].passed
     assert not check_draft(phrase, 'Здравствуйте')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?')[0].passed
@@ -94,8 +94,8 @@ def test_smoke_runs_pipeline_twice_without_dedup_or_hh_mark(tmp_path, monkeypatc
         textgen.outreach.side_effect = [RuntimeError('unavailable'), 'Is relocation supported?', 'draft']
         await smoke_io.run_smoke(ctx)
         cards = [c for c in notifier.send.await_args_list if '🧪 СМОУК — тестовая вакансия' in c.args[0]]
-        assert len(cards) == 10
-        assert db.conn.execute('SELECT COUNT(*) FROM tg_vacancies WHERE is_test=1').fetchone()[0] == 5
+        assert len(cards) == 2 * len(FIXTURES)
+        assert db.conn.execute('SELECT COUNT(*) FROM tg_vacancies WHERE is_test=1').fetchone()[0] == len(FIXTURES)
         assert textgen.outreach.call_count == 6
         db.mark_hh_delivered.assert_not_called()
         assert sum('проверок' in c.args[0] for c in notifier.send.await_args_list) == 2

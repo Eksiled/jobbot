@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from core import catalogs
+from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import PROJECT_ROOT
 from core.context import AppContext
 from core.db import utcnow_iso
@@ -151,7 +152,8 @@ async def run_apply_dialog(ctx, page, *, vac_id, url, title, decide_card, triage
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
                 warns = _guard_cover(ctx, cover, salary, text, profile)
-                header = _cover_header('Сопроводительное — отправляем отклик?', warns)
+                base = phrase_keys(cover, text)
+                header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:
                     header = f'{warning}\n\n{header}'
                 decision = await nf.confirm(
@@ -459,7 +461,9 @@ def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "",
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
     profile = profile if profile is not None else ctx.app.profile
     closing = (profile.style or {}).get("closing_cover", DEFAULT_COVER_CLOSING)
-    flags = detect_flags(cover, vacancy_text, [closing])
+    flags = detect_flags(cover, vacancy_text, [closing] + safe_phrases(vacancy_text))
+    _, phrase_warns = confirm_lines(cover, vacancy_text)
+    warns.extend(phrase_warns)
     if cover_gap_warning(cover):
         warns.append("стиль: проверь шаблоны/оправдательные перефразы")
     warns.extend(flag_lines(flags))

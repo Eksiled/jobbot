@@ -271,7 +271,7 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='lead'),
                          confirm=AsyncMock(return_value=Decision('skip', '')),
                          triage=AsyncMock(return_value=None))
-    cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен.')
+    cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен. банан')
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
                           notifier=nf, log=logging.getLogger('test'), hh_stop_requested=False)
 
@@ -281,11 +281,12 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
 
     apply = AsyncMock()
     monkeypatch.setattr(runner, '_guarded_page', page_context)
-    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='В отклике укажите «банан».'))
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     asyncio.run(runner.apply_single(ctx, '123', dry_run=True))
     nf.confirm.assert_awaited_once()
     assert 'стиль: проверь' in nf.confirm.await_args.kwargs['header']
+    assert '🔑 Кодовая фраза работодателя: «банан» — вставлена дословно' in nf.confirm.await_args.kwargs['header']
     assert 'Сопроводительное — отправляем отклик?' in nf.confirm.await_args.kwargs['header']
     apply.assert_not_awaited()
 

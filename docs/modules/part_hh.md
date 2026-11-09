@@ -66,7 +66,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
-  + «… и ещё N» (08.11). НЕ блокирует. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
+  + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в
+  `allowed_phrases` детектора; строки «🔑 …» (`phrase_keys`) — над вопросом confirm, после блока ⚠️. `gate_skip_reason`/`_format_card`/`_apply_kb` — UX.
 - **Profile-driven поиск (шаг 8, СДЕЛАНО):** фетч идёт не по плоскому `cfg.search`, а по
   `scoring.build_hh_search(cfg, resumes, profiles, resolve_hh_area)` — роли из всех биндингов,
   `area`/`schedule` производны от формата (remote→все страны). Порог — `scoring.threshold_for_key`

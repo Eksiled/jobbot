@@ -169,8 +169,13 @@ def test_extract_drops_unsupported_numbers_in_facts(caplog):
     result = extract_from_cv("CV: 10 hires", textgen(json.dumps(data)))
     assert result["metrics"] == ["Company: 10 hires", "No numbers"]
     assert result["experience"][0]["highlights"] == ["10 hires", "Led team"]
-    assert "Unsupported number in metrics" in caplog.text
-    assert "Unsupported number in experience highlight" in caplog.text
+    metrics_log = next(record.getMessage() for record in caplog.records
+                       if "in metrics item" in record.getMessage())
+    highlight_log = next(record.getMessage() for record in caplog.records
+                         if "in experience highlight" in record.getMessage())
+    assert "Company: 10 and 99 hires" in metrics_log and "['99']" in metrics_log
+    assert "99 hires" in highlight_log and "['99']" in highlight_log
+    assert "Company" in highlight_log
 
 
 @pytest.mark.parametrize("cv_number", ["22 742", "22\u00a0742"])

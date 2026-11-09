@@ -541,6 +541,45 @@ def test_autopilot_logs_neuro_flags_and_sends(monkeypatch, caplog):
     ctx.tg_client.send_message.assert_awaited_once()
 
 
+@pytest.mark.parametrize('vacancy', [
+    'В сопроводительном укажите «@hr»',
+    'В отклике укажите: ожидания по зарплате',
+])
+def test_autopilot_unsafe_code_phrase_requires_manual_review(monkeypatch, vacancy):
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.row['text'] = vacancy
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    deliver = AsyncMock()
+    monkeypatch.setattr(outreach, '_deliver', deliver)
+    asyncio.run(outreach.autopilot_tick(ctx))
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    assert 'кодовая фраза работодателя требует ручной проверки' in ctx.notifier.send.await_args.args[0]
+    deliver.assert_not_awaited()
+
+
+def test_outreach_code_phrase_confirmation_header(monkeypatch):
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.db.row['text'] = 'В отклике укажите «банан»'
+    ctx.textgen.outreach.return_value = 'Здравствуйте!\nбанан'
+    ctx.notifier.confirm.return_value = Decision('skip', '')
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    run(ctx)
+    assert '🔑 Кодовая фраза работодателя: «банан» — вставлена дословно' in ctx.notifier.confirm.await_args.kwargs['header']
+
+
+def test_mail_code_phrase_header():
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.db.row.update(apply_method='email', text='В отклике укажите «банан»')
+    ctx.textgen.outreach.return_value = 'Здравствуйте!\nбанан'
+    asyncio.run(outreach.mail_task(ctx, 1))
+    assert '🔑 Кодовая фраза работодателя: «банан» — вставлена дословно' in ctx.notifier.send.await_args.args[0]
+
+
 def test_repeat_contact_warns_but_can_send(monkeypatch):
     import part_tg_outreach as outreach
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))

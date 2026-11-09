@@ -135,7 +135,7 @@ def test_manual_hh_decide_skip_guard(db, changed):
     nf = NS(triage=AsyncMock(side_effect=triage), send=AsyncMock())
     ctx = NS(db=db, notifier=nf)
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='1', title='Title', url='url', decide_card='x' * 4000,
+        ctx, vac_id='1', title='Title', url='url', decide_card='x' * 4000,
         triage_card=None, score=85))
     assert outcome == runner.ApplyDialogOutcome('handled')
     assert len(nf.triage.await_args.args[0]) <= 3500
@@ -165,7 +165,7 @@ def test_manual_hh_decide_defer(db):
     nf = NS(triage=AsyncMock(return_value='defer'), send=AsyncMock())
     ctx = NS(db=db, notifier=nf, textgen=NS(cover_letter=cover))
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='1', title='Title', url='url', decide_card='',
+        ctx, vac_id='1', title='Title', url='url', decide_card='',
         triage_card=None, include_decide=True))
     assert outcome == runner.ApplyDialogOutcome('handled')
     assert db.hh_get('1')['status'] == 'deferred'
@@ -205,7 +205,7 @@ def test_manual_hh_decide_defer_after_status_changed(db):
     nf = NS(triage=AsyncMock(side_effect=triage), send=AsyncMock())
     ctx = NS(db=db, notifier=nf)
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='1', title='Title', url='url', decide_card='',
+        ctx, vac_id='1', title='Title', url='url', decide_card='',
         triage_card=None, include_decide=True))
     assert outcome == runner.ApplyDialogOutcome('handled')
     assert db.hh_get('1')['status'] == 'submitting'

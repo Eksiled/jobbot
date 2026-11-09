@@ -46,6 +46,29 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
   импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
   Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
+- **A4 (10.11): диалог с человеком — ВНЕ `_HH_LOCK`.** `run_apply_dialog(ctx, *, …)` больше не принимает `page` (фолбэк чтения
+  текста в COVER — короткий `_guarded_page`). Браузерная работа под локом, ожидание кнопок — без лока; отправка —
+  `_submit_locked(ctx, vac_id, url, cover, chosen_key, *, dry_run, release_claim=False)`: заново берёт лок, перечитывает статус
+  (только `matched`/`drafted`, иначе «статус уже изменился» → `None`), проверяет паузу разметки, зовёт `apply_to_vacancy`. Пауза
+  (HHPaused/разметка) → сентинел `_SUBMIT_PAUSED`: `drafted` → `deferred` + событие `auto_deferred` (для `apply_from_tg`
+  `release_claim=True` → захват назад в `matched`). `_dialog_guarded` + `_DIALOG_ACTIVE` — второй диалог по той же вакансии
+  отбивается «уже открыт диалог отклика». Двойной отклик закрыт CAS `hh_set_apply_status('submitting')` + перечиткой под локом.
+  **Интерактивный `/hh` — две фазы:** фаза 1 под локом сканирует/скорит и копит мэтчи (стоп при `len ≥ remaining`/`max_apply`;
+  `batch_keys` в интерактиве не копится — дубль-регион проверяется `hh_canonical_seen` перед диалогом фазы 2), фаза 2 без лока —
+  диалог → `_submit_locked` → разбор результата; `_SUBMIT_PAUSED` → стоп фазы. Недошедшие карточки → `db.hh_release_recommendations`.
+  ⚠️ Остаток: `ctx.hh_running=True` на всю фазу 2 → скрининг/няня/канарейка по-прежнему ждут интерактивный `/hh` (флаг держит
+  семантику /stop); для `apply_single`/`apply_from_tg` (кнопки карточек) фон свободен.
+- **A5 (10.11, класс B): нераспознанный анализ ≠ 0%.** `_analysis_unparsed(info)` (не dict / reason «ответ LLM не распознан» / score
+  не int) → `_analyze_profiles` бросает `HHAnalysisUnparsed`, если сбой хоть у одного профиля. `run_hh_cycle`: любой сбой анализа →
+  WARN + событие `hh/analysis_unparsed`, счётчик `_ANALYSIS_FAILS[vac_id]` (на процесс): <3 → `found` + `last_attempt_run=NULL`
+  (повтор в следующем цикле), 3-й → `failed` «анализ LLM не распознан (3 попытки)» (повтор после рестарта); 3 сбоя ПОДРЯД в цикле →
+  стоп цикла (LLM лежит — не жжём страницы HH). `apply_from_tg` — как «сбой скоринга» (без мэтча, диалог идёт) + событие.
+- **Капча посреди отклика (10.11, п.16):** `apply_to_vacancy` проверяет `is_blocked` в поллинге после «Откликнуться»
+  (`_wait_for_response_state` → `'blocked'`), в модалке (перед выбором резюме, перед письмом, перед «Отправить») и в поллинге после
+  «Отправить». Результат `blocked` несёт `sent_possible`: False (до клика/в модалке до submit) → `submitting→drafted→deferred`
+  (`skip_reason='капча HH'`, событие `auto_deferred`) + «🧩 … отклик НЕ ушёл … /deferred»; True (после клика без формы / после
+  submit) → `needs_manual` + «⚠️ … отклик мог уйти. Проверь «Мои отклики»». Переход статуса — ДО `report_block` (сбой алерта не
+  оставит `submitting`). `is_blocked=None` посреди шага — WARN, поток продолжается (не вердикт).
 - `apply_single(ctx, vac_id, dry_run)` — отклик по одной вакансии (путь кнопки карточки), через
   `run_apply_dialog(include_decide=False)` — **паритет с ручным `/hh`**: отмена → триаж, не «пропущено».
   ⚠️ фоновые карточки скрининга зовут `apply_single(dry_run=False)` — реальный путь.
@@ -137,6 +160,9 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - `outcome_at` при подтверждении НЕ меняется (время приглашения — решение юзера 09.11).
 
 ### `block.py` — `paused`/`report_block`/`report_relogin` (пауза по капче/блоку + relogin-алерт, B73).
+- **События (10.11, 1a):** при НОВОЙ паузе (после дедупа) `report_block` пишет `action_log hh/captcha`, `report_relogin` — `hh/relogin`
+  (`result='event'`, до отправки алерта; сбой записи → WARN). Авто-откладывания ботом (`_defer_markup_draft`, пауза при submit, капча) —
+  `hh/auto_deferred` (клик владельца «Отложить» — НЕ событие). Считает `db.failure_event_counts` → строка «За вчера» в «⚠️ Сбои».
 - **Пауза «только отправка» по разметке (09.11, канарейка):** meta `hh_markup_broken` (+ `hh_markup_broken_source` =
   `canary`|`modal`). `markup_paused(ctx)` · `report_markup_broken(ctx, *, text, source)` (дедуп: уже на паузе → тихо; сбой
   доставки → WARN, пауза остаётся) · `clear_markup_pause(ctx)` · `markup_resume_keyboard()` (кнопка `hhmarkup:resume`) ·

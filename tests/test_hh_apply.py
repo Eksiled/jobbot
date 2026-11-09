@@ -117,6 +117,39 @@ def _modal_form(monkeypatch, *, warning=False, value="Approved letter", field=Tr
     return page, respond, letter, submit, visible
 
 
+@pytest.mark.parametrize(('checks', 'sent_possible'), [
+    ([False, True], False),
+    ([False, False, False, False, True], True),
+])
+def test_captcha_during_modal_reports_send_uncertainty(monkeypatch, tmp_path, checks, sent_possible):
+    page, _, _, submit, _ = _modal_form(monkeypatch)
+    monkeypatch.setattr(hh_apply, 'is_blocked', AsyncMock(side_effect=checks))
+    result = asyncio.run(hh_apply.apply_to_vacancy(page, page.url, 'Approved letter', tmp_path, dry_run=False))
+    assert result['status'] == 'blocked'
+    assert result['sent_possible'] is sent_possible
+    assert submit.click.await_count == int(sent_possible)
+
+
+def test_captcha_after_respond_is_uncertain(monkeypatch, tmp_path):
+    page, _, _, _, _ = _modal_form(monkeypatch)
+    monkeypatch.setattr(hh_apply, '_wait_for_response_state', AsyncMock(return_value='blocked'))
+    result = asyncio.run(hh_apply.apply_to_vacancy(page, page.url, 'Approved letter', tmp_path, dry_run=False))
+    assert result['status'] == 'blocked'
+    assert result['sent_possible'] is True
+
+
+def test_captcha_after_respond_via_real_poll(monkeypatch, tmp_path):
+    page, respond, _, _, _ = _modal_form(monkeypatch)
+    monkeypatch.undo()
+    monkeypatch.setattr(hh_apply, 'is_blocked', AsyncMock(side_effect=[False, True]))
+    monkeypatch.setattr(hh_apply, 'is_logged_out', AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, '_visible_match', AsyncMock(return_value=respond))
+    monkeypatch.setattr(hh_apply, '_shot', AsyncMock(return_value=''))
+    result = asyncio.run(hh_apply.apply_to_vacancy(page, page.url, 'Approved letter', tmp_path, dry_run=False))
+    assert result['status'] == 'blocked' and result['sent_possible'] is True
+    respond.click.assert_awaited_once()
+
+
 def test_select_resume_cases():
     page = MagicMock(wait_for_timeout=AsyncMock())
     assert asyncio.run(hh_apply._select_resume(page, '', '')) == 'skipped'

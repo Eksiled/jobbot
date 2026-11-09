@@ -92,9 +92,15 @@ def render_summary(data: dict) -> str:
 
 def failure_lines(
     hh_blocked_since: str | None, tg_flood_until: str | None, now: datetime,
-    tz: tzinfo, log: logging.Logger | None = None,
+    tz: tzinfo, log: logging.Logger | None = None, *, events: dict[str, int] | None = None,
 ) -> list[str]:
     lines = []
+    labels = (('flood_wait', 'FloodWait TG'), ('captcha', 'капча HH'),
+              ('relogin', 'разлогин HH'), ('analysis_unparsed', 'анализ LLM не распознан'),
+              ('auto_deferred', 'авто-отложено HH'))
+    parts = [f'{label} {events[key]}' for key, label in labels if events and events.get(key)]
+    if parts:
+        lines.append('За вчера: ' + ' · '.join(parts))
     if hh_blocked_since:
         try:
             blocked = datetime.fromisoformat(hh_blocked_since)
@@ -175,7 +181,8 @@ def collect(ctx) -> dict:
             'habr_enabled': cfg.habr.enabled,
             'no_reaction': db.no_reaction(no_reaction_cutoff(now, cfg.metrics.no_reaction_days), cfg.metrics.no_reaction_since),
             'no_reaction_days': cfg.metrics.no_reaction_days,
-            'failures': failure_lines(db.get_meta('hh_blocked'), db.get_meta('tg_flood_until_utc'), now, tz_of(cfg), ctx.log)}
+            'failures': failure_lines(db.get_meta('hh_blocked'), db.get_meta('tg_flood_until_utc'),
+                                      now, tz_of(cfg), ctx.log, events=db.failure_event_counts(s, u))}
 
 
 async def send_daily_summary(ctx, *, force=False) -> bool:

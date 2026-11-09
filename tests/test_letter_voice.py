@@ -56,7 +56,7 @@ def test_hh_persists_variant_without_showing_it(monkeypatch):
     db = SimpleNamespace(hh_get=Mock(return_value={}), hh_save_cover_draft=Mock(return_value=True))
     ctx = SimpleNamespace(notifier=nf, db=db, app=SimpleNamespace(cfg=Config(), profile_for=lambda key: Profile()),
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))
-    asyncio.run(runner.run_apply_dialog(ctx, None, vac_id='1', url='url', title='Role',
+    asyncio.run(runner.run_apply_dialog(ctx, vac_id='1', url='url', title='Role',
                                       decide_card='', triage_card=None, include_decide=False, text='vacancy'))
     db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='voice')
     assert ctx.textgen.cover_letter.call_args.kwargs['variant'] == 'voice'

@@ -32,8 +32,9 @@
 - **Чистое:** `profile_breakdown(score_jsons, habr_best_keys)` (победитель по `best_key_from_scores`) · `avg`/`fmt_delta(value, avg)`
   (↑/↓/= к среднему за 7 дн; нет истории → без дельты) · `is_empty_day(funnel, counts)` · `render_summary(data)` (блоки 📥 Нашёл ·
   📤 Сделано · ⏳ Ждут тебя · ⚠️ Сбои · 🆕 Новые каналы; нулевой блок не выводится; Habr — только при `habr.enabled`; пустые сутки →
-  «работал, новых 0» + ненулевые ⏳/⚠️/🆕) · `failure_lines(hh_blocked, tg_flood_until, now, tz, log)` (ТЕКУЩЕЕ состояние пауз, время
-  в локальной TZ; мусор в meta → WARN) · `render_no_reaction_items(items, days)` · `should_send(now_local, hhmm, last_sent_date)`.
+  «работал, новых 0» + ненулевые ⏳/⚠️/🆕) · `failure_lines(hh_blocked, tg_flood_until, now, tz, log, *, events=None)` (10.11, 1a: первой строкой
+  «За вчера: FloodWait TG n · капча HH n · разлогин HH n · анализ LLM не распознан n · авто-отложено HH n» — фикс. порядок, только
+  ненулевые, из `db.failure_event_counts`; затем ТЕКУЩЕЕ состояние пауз, время в локальной TZ; мусор в meta → WARN) · `render_no_reaction_items(items, days)` · `should_send(now_local, hhmm, last_sent_date)`.
 - **I/O:** `collect(ctx)` (вчера: `db.funnel` + `db.daily_summary_counts`; история −8…−2 дн. тем же способом — дельта откликов по
   времени отправки с обеих сторон) · `send_daily_summary(ctx, force=False)` (лок; текст собирается в `asyncio.to_thread`; meta
   `daily_summary_last` ставится ТОЛЬКО после успешной отправки и НЕ при `force`; сбой → `log.exception` + один алерт в сутки, meta

@@ -457,6 +457,17 @@ class DB:
 
     # ---------------- durable key-value (мелкое состояние между рестартами) ----------------
     @_db_locked
+    def failure_event_counts(self, since: str, until: str) -> dict[str, int]:
+        rows = self.conn.execute(
+            """SELECT action, COUNT(*) AS n FROM action_log
+               WHERE result='event' AND ts >= ? AND ts < ?
+                 AND ((module='tg' AND action='flood_wait') OR
+                      (module='hh' AND action IN
+                       ('captcha', 'relogin', 'analysis_unparsed', 'auto_deferred')))
+               GROUP BY action""", (since, until)).fetchall()
+        return {row['action']: row['n'] for row in rows}
+
+    @_db_locked
     def get_meta(self, key: str) -> str | None:
         row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
         return row["value"] if row else None
@@ -780,6 +791,16 @@ class DB:
             "AND last_recommended_run=?", (run_id,))
         self.conn.commit()
         return cur.rowcount
+
+    @_db_locked
+    def hh_release_recommendations(self, ids: list[str]) -> None:
+        """Release only undelivered matched recommendations belonging to this batch."""
+        self.conn.executemany(
+            "UPDATE hh_applications SET last_recommended_run=NULL "
+            "WHERE vacancy_id=? AND status='matched' AND recommendation_delivered_at IS NULL",
+            ((vac_id,) for vac_id in ids),
+        )
+        self.conn.commit()
 
     @_db_locked
     def recover_interrupted_outbound(self) -> dict[str, int]:

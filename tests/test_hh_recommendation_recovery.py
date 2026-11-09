@@ -246,9 +246,22 @@ def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
 
     @asynccontextmanager
     async def page_context(_ctx):
-        yield object()
+        async with runner._HH_LOCK:
+            yield object()
 
-    apply = AsyncMock(return_value={'status': 'dry_run', 'detail': 'ok'})
+    async def choose(*args, **kwargs):
+        assert not runner._HH_LOCK.locked()
+        return 'project'
+    async def confirm(*args, **kwargs):
+        assert not runner._HH_LOCK.locked()
+        return Decision('send', 'cover')
+    async def submit(*args, **kwargs):
+        assert runner._HH_LOCK.locked()
+        return {'status': 'dry_run', 'detail': 'ok'}
+    nf.choose.side_effect = choose
+    nf.confirm.side_effect = confirm
+    apply = AsyncMock(side_effect=submit)
+    monkeypatch.setattr(runner, '_HH_LOCK', asyncio.Lock())
     monkeypatch.setattr(runner, '_guarded_page', page_context)
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
@@ -342,7 +355,7 @@ def test_apply_dialog_builds_triage_from_fresh_row(monkeypatch):
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='123', url='url', title='Role', decide_card=None,
+        ctx, vac_id='123', url='url', title='Role', decide_card=None,
         triage_card=None, include_decide=False))
     assert outcome.action == 'handled'
     assert nf.triage.await_args.args[0] == '📌 Fresh'
@@ -361,7 +374,7 @@ def test_recovery_url_uses_only_configured_host_and_numeric_id():
             runner._vacancy_url(base, vacancy_id)
 
 
-def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, monkeypatch):
+def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monkeypatch, caplog):
     db = DB(tmp_path / "db.sqlite")
     cfg = Config()
     vacancies = [{"id": "1", "title": "Recruiter", "company": "Example",
@@ -385,6 +398,7 @@ def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, mo
 
     monkeypatch.setattr(runner, "hh_page", page_context)
     monkeypatch.setattr(runner, "_HH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(runner, "_ANALYSIS_FAILS", {})
     monkeypatch.setattr(runner.asyncio, "sleep", no_sleep)
     monkeypatch.setattr(runner.parser, "collect_vacancies", AsyncMock(return_value=vacancies))
     monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="description"))
@@ -397,8 +411,17 @@ def test_screen_analysis_failure_releases_prepared_but_unsent_cards(tmp_path, mo
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
         assert db.hh_get("1")["status"] == "matched"
-        assert "1" in {r["vacancy_id"] for r in db.hh_recovery_candidates("current-run")}
-        send.assert_not_awaited()
+        assert db.hh_get('2')['status'] == 'found'
+        assert db.hh_get('2')['last_attempt_run'] is None
+        assert '2' in {r['vacancy_id'] for r in db.hh_recovery_candidates('current-run')}
+        assert db.failure_event_counts('0000', '9999') == {'analysis_unparsed': 1}
+        assert 'analysis failed vacancy=2' in caplog.text
+        send.assert_awaited_once()
+        monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=runner.HHAnalysisUnparsed()))
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        assert db.hh_get('2')['status'] == 'failed'
+        assert db.hh_get('2')['skip_reason'] == 'анализ LLM не распознан (3 попытки)'
     finally:
         db.close()
 

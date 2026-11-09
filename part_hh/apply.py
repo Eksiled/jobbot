@@ -101,7 +101,14 @@ async def _visible_match(locator):
 async def _wait_for_response_state(page, timeout_ms: int = _RESPONSE_FORM_TIMEOUT_MS) -> str | None:
     """Wait for one of HH's post-click outcomes: letter form, sent response, or questionnaire."""
     deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    warned = False
     while True:
+        blocked = await is_blocked(page)
+        if blocked is True:
+            return 'blocked'
+        if blocked is None and not warned:
+            _log.warning('[part_hh] HH block state unknown during response')
+            warned = True
         body = _normalized_body(await page.locator("body").inner_text())
         if has_questionnaire(page.url, body):
             return "questionnaire"
@@ -500,7 +507,7 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         _log.warning("HH block state unknown; skipping application")
         return {"status": "check_unknown", "detail": "не удалось проверить блокировку HH; отклик пропущен", "screenshot": ""}
     if block_state:
-        return {"status": "blocked", "detail": "капча/логин", "screenshot": ""}
+        return {"status": "blocked", "detail": "капча/логин", "sent_possible": False, "screenshot": ""}
     if await is_logged_out(page):
         # Страница вакансии разлогиненному отдаётся как есть (is_blocked её не ловит):
         # клик «Откликнуться» привёл бы к логин-модалке, а не к отправке.
@@ -535,6 +542,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                 "screenshot": ""}
     await respond.click()
     state = await _wait_for_response_state(page)
+    if state == 'blocked':
+        return {"status": "blocked", "detail": "капча во время отклика", "sent_possible": True,
+                "screenshot": await _shot(page, screenshots_dir, 'captcha')}
     if state == "questionnaire":
         return {"status": "questionnaire", "detail": "анкета работодателя — ответь вручную",
                 "screenshot": await _shot(page, screenshots_dir, "questionnaire")}
@@ -567,6 +577,22 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         }
 
     # A modal was positively detected, so no application has been sent yet.
+    warned_block_unknown = False
+
+    async def midflow_blocked(sent_possible):
+        nonlocal warned_block_unknown
+        state = await is_blocked(page)
+        if state is None and not warned_block_unknown:
+            _log.warning('[part_hh] HH block state unknown during application')
+            warned_block_unknown = True
+        if state is True:
+            return {"status": "blocked", "detail": "капча во время отклика",
+                    "sent_possible": sent_possible, "screenshot": await _shot(page, screenshots_dir, 'captcha')}
+        return None
+
+    blocked = await midflow_blocked(False)
+    if blocked:
+        return blocked
     warn = page.locator(SEL_HIDDEN_RESUME).first
     try:
         if await warn.count() > 0 and await warn.is_visible():
@@ -600,6 +626,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         _log.warning("[part_hh] тоггл письма не нажался (%s)", type(exc).__name__)
         toggle_error = True
 
+    blocked = await midflow_blocked(False)
+    if blocked:
+        return blocked
     # вставить сопроводительное, если есть поле
     letter_filled = False
     deadline = asyncio.get_running_loop().time() + _LETTER_FIELD_TIMEOUT_MS / 1000
@@ -650,6 +679,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     if not _same_vacancy(vacancy_url, page.url):
         return {"status": "unknown", "detail": "страница изменилась до отправки письма; проверь HH",
                 "screenshot": ""}
+    blocked = await midflow_blocked(False)
+    if blocked:
+        return blocked
     if on_status and on_status("submitting") is False:
         return {"status": "cancelled", "detail": "отклик отменён до отправки HH",
                 "screenshot": shot}
@@ -659,6 +691,9 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
     deadline = asyncio.get_running_loop().time() + _SUBMIT_CONFIRM_TIMEOUT_MS / 1000
     body2 = ""
     while True:
+        blocked = await midflow_blocked(True)
+        if blocked:
+            return blocked
         body2 = await page.locator("body").inner_text()
         if application_confirmed(body2) or has_questionnaire(page.url, _normalized_body(body2)):
             break

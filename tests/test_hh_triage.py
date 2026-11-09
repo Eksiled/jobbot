@@ -68,7 +68,7 @@ def test_apply_dialog_missing_row_uses_fallback_triage_card(monkeypatch):
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
 
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='missing', url='https://example.com/job', title='Recruiter',
+        ctx, vac_id='missing', url='https://example.com/job', title='Recruiter',
         decide_card=None, triage_card=None, include_decide=False, text='description'))
 
     assert outcome.action == 'handled'
@@ -89,7 +89,7 @@ def test_apply_dialog_stray_back_without_decide_requests_triage(monkeypatch):
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
 
     outcome = asyncio.run(runner.run_apply_dialog(
-        ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+        ctx, vac_id='1', url='url', title='Title', decide_card=None,
         triage_card='card', include_decide=False, text='description'))
 
     assert outcome.action == 'handled'
@@ -108,7 +108,7 @@ def test_apply_dialog_without_decide_disables_choose_back(tmp_path, monkeypatch)
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     try:
         outcome = asyncio.run(runner.run_apply_dialog(
-            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            ctx, vac_id='1', url='url', title='Title', decide_card=None,
             triage_card='card', include_decide=False, text='description'))
         assert outcome.action == 'handled'
         assert nf.choose.await_args.kwargs['allow_back'] is False
@@ -129,7 +129,7 @@ def test_apply_dialog_declines_deferred_after_resume_cancel(tmp_path, monkeypatc
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
     try:
         outcome = asyncio.run(runner.run_apply_dialog(
-            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            ctx, vac_id='1', url='url', title='Title', decide_card=None,
             triage_card='card', include_decide=False, text='description'))
         assert outcome.action == 'handled'
         nf.choose.assert_awaited_once()
@@ -155,7 +155,7 @@ def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
     try:
         outcome = asyncio.run(runner.run_apply_dialog(
-            ctx, object(), vac_id='1', url='url', title='Title', decide_card=None,
+            ctx, vac_id='1', url='url', title='Title', decide_card=None,
             triage_card='card', include_decide=False, text='description'))
         assert outcome.action == 'handled'
         nf.choose.assert_not_awaited()

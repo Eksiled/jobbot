@@ -62,7 +62,10 @@ Telegram и ждёт подтверждения кнопкой.
   TG по `content_hash` (нормализация текста → sha256). Квота HH считает только
   авто-отклики бота (`applied_by='bot'`), ручные — отдельно. Воронка `funnel()`.
 - `text_gen.py` — генерация сопроводительных/аутрича + двухгейтовый фильтр
-  релевантности. Провайдеры: deepseek (основной) / gemini / anthropic / ollama (фолбэк).
+  релевантности. **P0 3 (08–09.11):** правило «одно утверждение = одно место работы»; `letter_flags.py` (чистый детектор
+  нейро-флагов: тире, markdown, «не X, а Y», клише, зеркало вакансии ≥5 слов, привязка к компании, шаблонные зачин/финал,
+  мотивация) → `_draft` делает одну перепись, остаток → «нейро: …» в ⚠️ confirm HH/TG (не блокирует). Онбординг (`onboard.py`)
+  извлекает `metrics`/`experience` из CV (факт с числом не из CV выкидывается + WARN; фриланс → «Фриланс»). Провайдеры: deepseek (основной) / gemini / anthropic / ollama (фолбэк).
 - `notify.py` — `Notifier`: отправка владельцу + подтверждение кнопками (HITL-примитив).
 - `context.py` — `AppContext`: общий объект для всех частей (db, notifier, textgen,
   scheduler, флаги `monitoring_active`/`hh_running`/`tg_flood_until`, колбэки
@@ -106,10 +109,18 @@ Telegram и ждёт подтверждения кнопкой.
   `CancelledError` (обрыв Telethon) = ретрай+алерт, не stop; APScheduler `misfire_grace_time=60`+`coalesce`. TG-карточка с
   ссылкой hh.ru → «🟦 Откликнуться через HH» (`part_hh.runner.apply_from_tg` + `part_hh/link_check`). HH: маркеры няни/капчи
   по data-qa, `is_blocked` трёхзначный (`HHCheckUnknown`). Аудит 08.11 — `docs/audit/2026-11-08.md`, хвосты — ROADMAP «Аудит 08.11».
+- **08.11 вечер–09.11 (A1, B75):** `retry.py` (чистое `retry_decision` → wait/due/cap/expire) + job `tg_retry` (раз в
+  `tg_monitor.retry_interval_minutes`=20, ≤10 строк/тик, бэкофф 20·2^(n-1) мин, кап `retry_max_attempts`=5 → `failed` + один
+  сводный алерт; старше `retry_max_age_hours`=48 → `failed` без доставки). Транзиентный сбой LLM/сети и недоставленная карточка
+  (`status='new'`) больше не теряются; повторная карточка — «🔁 Доставлено повторно». Колонки `tg_vacancies.retry_count/
+  retry_last_at/published_at`. На повторе — текст/apply_url/sender из БД, без нового резолва (анти-флуд).
 - `channel_onboard.py` (чистое) + `channel_onboard_io.py` (Telethon) — **очередь онбординга каналов (шаг 4, 07.11)**.
   Источник — `channel_catalog` (tier shortlist/keep, `spam_share < 0.5`, минус мониторимые/removed). Топ-30 →
   **push** (join + mute навсегда + archive в одной операции), хвост → **pull** (чтение без подписки по кэшу
-  peer_id+access_hash, опрос раз в 30 мин, `min_id`-курсор). Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
+  peer_id+access_hash, опрос раз в 30 мин, `min_id`-курсор). **09.11 (P0 1c п.3):** топ-30 заменён на отбор по НАПРАВЛЕНИЯМ
+  (`assign_modes_with_breakdown`): `onboard.push_per_direction`=15 на каждое активное направление + `mixed_push`=10 (mixed только
+  с hr/product-хитами), внутри квоты сначала целевые домены из `target_domains` профилей этого направления, потом quality;
+  NULL/other → pull; чужие направления → pull только с хитами активного; без меток — старый топ-30. Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
   кап 30 попыток/день, FloodWait → бэкофф, лимит подписок (`ChannelsTooMuchError`) → пауза push + алерт. Канал,
   бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
   раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
@@ -141,10 +152,15 @@ Telegram и ждёт подтверждения кнопкой.
   `channel_spam_share` — пост дословно в ≥3 каналах = рассылка; канал, где таких ≥50% job-постов —
   спам-релей, `catalog_tier` капает его из shortlist в keep (колонка `spam_share`). Нашли: TGStat-пулы
   `рекрутер`/`TA` ~93% MLM/скам-бродкаст (один пост в 87 каналах).
-- `direction.py` (чистый, тестируемый) — метка НАПРАВЛЕНИЯ канала (role-family его вакансий):
-  10 меток (hr/engineering/data/product/design/marketing/sales/finance/support_ops/other), RU+EN маркеры
-  по границе слова, гейт неоднозначности → other. Используется `scripts/catalog_label_directions.py`
-  (keyword + LLM-уточнение shortlist через DeepSeek с кэшем; пропуск спам-релеев и каналов без job-постов).
+- `direction.py` (чистый, тестируемый) — метка НАПРАВЛЕНИЯ канала (role-family его вакансий) + **ДОМЕН** (индустрия):
+  направления hr/engineering/data/product/design/marketing/sales/finance/support_ops + (09.11) legal/content/customer_success/
+  security/ops/education, `mixed` (несколько без лидера) ≠ `other` (нет маркеров); метка только при доле job-постов ≥
+  `onboard.direction_min_job_share`=0.3. Маркеры hr = РОЛИ (не голое «hr»/«кадров»), контактные строки («Связаться с HR: @…»)
+  вырезаются `strip_contacts`. Домены (`classify_domain`, колонка `domain`): crypto/fintech/hft/web3/igaming + edtech/healthtech/
+  traveltech/proptech/foodtech/hrtech/legaltech/adtech/ecommerce/gamedev/ai_ml/b2b_saas/marketplace/logistics/telecom/
+  cybersecurity/govtech/media/none — по отрасли компании, не по навыку; TGStat category — запасной сигнал. `map_target_domains`/
+  `profile_target_domains` — `target_domains` профиля → коды. `direction_hits` (JSON) хранит хиты по направлениям. Используется `scripts/catalog_label_directions.py`
+  (keyword + LLM-уточнение shortlist через DeepSeek с кэшем — ответ JSON {direction, domain}; пропуск спам-релеев и каналов без job-постов).
 - Наполняется скриптом `scripts/catalog_build.py` из `data/tgstat_pool/*.jsonl` и `discovered_channels`
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.
   `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью

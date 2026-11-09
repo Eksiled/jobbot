@@ -48,6 +48,9 @@ marketing/sales/finance/support_ops/legal/content/customer_success/security/ops/
 ## Связи
 - **Зовёт:** `core.text_match._kw_hit` (08.11: `kw_pattern`/`_kw_hit` вынесены из `part_tg_monitor.filtering` в чистый `core/text_match.py` — ядро больше не зависит от части; `filtering` их ре-экспортирует).
 - **Кто зовёт:** `scripts/catalog_label_directions.py` (keyword-метка + LLM-уточнение shortlist).
+- **Грабля (09.11):** `catalog_label_directions` пишет `direction`/`domain` только размеченным в этом прогоне каналам; у
+  ПРОПУЩЕННЫХ (мало постов / tier drop / спам) остаётся метка прошлого прогона → застаревшие hr (@docrecruiting @zazovskaia
+  @ekaterina_arkharova 09.11) попадают в push-квоту. Follow-up в ROADMAP: сброс/пометка устаревания у пропущенных.
   Результат пишется в колонку `channel_catalog.direction` через `core/db`.
 
 - `profile_direction(profile)` — явное или выведенное по ролям направление профиля.

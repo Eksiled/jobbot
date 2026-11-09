@@ -151,6 +151,12 @@
 Зачем: similar/snowball замкнуты на свой пул (≈0 новых/день), а нативный глобальный поиск постов TG по хэштегу
 (`channels.SearchPostsRequest(hashtag=…)`) **бесплатен** и отдаёт посты ВСЕХ публичных каналов сразу с `access_hash`
 → новые job-каналы встают в pull-чтение без единого резолва. Разведка — память `tg-hashtag-search-probe`.
+- **Грабли выбора тегов (09.11, данные 2-го акка — `data/tgstat_runs.md`):** (1) СПАМ-ЗАХВАТ: популярные теги (#productmanager
+  #projectmanager #pm #talentacquisition #sourcer #hrbp) — свежие посты = крипто-курс-боты/реклама с 0 просмотров, гейт их режет
+  целиком → тег тратит квоту впустую; (2) крипто-теги (#cryptojobs #web3jobs) HR не дают вообще — там только dev; (3) широкие
+  (#hr #recruitment #hrd) — ≈0 HR-постов после гейта. **Правило:** новый тег сначала проверять на 2-м акке (`scripts/tg_hashtag.py
+  --session data/second.session search TAG --pages 2` → `analyze`; бесплатно, без упора), в бой (`data/overrides.yaml
+  hashtag.tags` / `direction_tags`) — только давшие новые каналы через тот же гейт.
 - **Чистое (`hashtag_discovery.py`):** `clean_tag` (`\w{1,64}`, без `#`, lower; мусор → None) · `next_tag(tags, index)`
   (round-robin) · `post_rows(messages, chats)` (страница выдачи → строки с `channel_id/access_hash/username/views/text/
   is_broadcast`) · `norm_text`/`broadcast_keys` (первые 120 норм. символов в ≥3 каналах = бродкаст-спам) ·

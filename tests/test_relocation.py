@@ -1,0 +1,265 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+import part_tg_monitor as monitor
+import part_tg_outreach as outreach
+from core.config import GeneralCfg, Profile
+from core.db import DB
+from core.letter_flags import detect_flags
+from core.letter_guard import from_profile
+from core.relocation import (
+    RELOC_ABROAD,
+    RELOC_OK,
+    RELOC_UNKNOWN,
+    RELOCATION_BADGE,
+    apply_relocation_penalty,
+    autopilot_relocation_block,
+    candidate_city,
+    candidate_country,
+    has_relocation,
+    relocation_verdict,
+    vacancy_countries,
+    work_format,
+)
+from core.text_gen import TextGen, cover_gap_warning, cover_style_warning
+from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
+from part_tg_outreach import tg_deferred_card
+
+LOCATION = 'Ереван; готов к переезду: Грузия, Кипр, Дубай, ЕС, Вьетнам'
+POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа в офисе, возможен гибрид. Контакт: @cyprusithr_hr'
+
+
+@pytest.mark.parametrize(('text', 'location', 'expected'), [
+    (POST, LOCATION, RELOC_ABROAD),
+    (POST + ' релокационный пакет', LOCATION, RELOC_OK),
+    (POST + ' помогаем с переездом', LOCATION, RELOC_OK),
+    (POST + ' релокация не предусмотрена', LOCATION, RELOC_ABROAD),
+    ('Remote, офис в Лимассоле', LOCATION, RELOC_OK),
+    ('Работа в офисе в Ереване', LOCATION, RELOC_OK),
+    ('Работа в офисе', LOCATION, RELOC_UNKNOWN),
+    (POST, 'неизвестно', RELOC_UNKNOWN),
+])
+def test_verdict(text, location, expected):
+    assert relocation_verdict(text, location) == expected
+
+
+def test_country_matching():
+    assert candidate_country(LOCATION) == 'AM'
+    assert candidate_city(LOCATION) == 'Ереван'
+    assert not vacancy_countries('@cyprusithr https://cyprus.com грузить trust us Римма')
+    assert vacancy_countries('Лимассоле, UK, Dubai') == {'CY', 'GB', 'AE'}
+    assert not vacancy_countries('trust us and uk')
+
+
+@pytest.mark.parametrize(('text', 'country'), [
+    ('в Дубае', 'AE'), ('в Лимассоле', 'CY'), ('на Кипре', 'CY'),
+    ('из Москвы', 'RU'), ('в Риге', 'LV'), ('в Таиланде', 'TH'), ('во Вьетнаме', 'VN'),
+])
+def test_declined_places(text, country):
+    assert vacancy_countries(text) == {country}
+
+
+def test_country_case_endings_do_not_match_demonyms():
+    for text in ('Кипре', 'Кипра', 'Лимасоле'):
+        assert vacancy_countries(text) == {'CY'}
+    for text in ('Ереване', 'Еревана'):
+        assert vacancy_countries(text) == {'AM'}
+    assert 'CY' not in vacancy_countries('киприотами')
+
+
+@pytest.mark.parametrize('text', ['work from office', 'working in the office', 'work in our office',
+                                  'in-office', 'in office', 'офисная работа', 'офисный режим'])
+def test_onsite_vocabulary_and_remote_precedence(text):
+    assert work_format(text) == 'onsite'
+    assert work_format('Remote; ' + text) == 'remote'
+    assert work_format('office / офис') == 'unclear'
+
+
+@pytest.mark.parametrize('letter', [
+    'Сейчас я в Ереване, предусмотрена ли помощь с релокацией?',
+    "I'm currently based in Yerevan. Is relocation support available?",
+])
+def test_relocation_question_has_no_letter_warnings(letter):
+    assert not detect_flags(letter)
+    assert not cover_style_warning(letter)
+    assert not cover_gap_warning(letter)
+    assert not from_profile(Profile(location='Ереван')).check(letter)
+
+
+@pytest.mark.parametrize(('text', 'raw_score', 'expected_score', 'badge'), [
+    (POST, 92, 77, True), (POST, 50, 35, True), ('Remote, Cyprus', 92, 92, False),
+])
+def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, expected_score, badge):
+    db = DB(tmp_path / 'delivery.sqlite')
+    profile = Profile(location='Ереван; готов к переезду: Кипр')
+    sent = AsyncMock()
+    ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=sent),
+        textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
+        app=SimpleNamespace(profile=profile, profiles={'default': profile}, cfg=SimpleNamespace(
+            general=SimpleNamespace(timezone='UTC', relocation_penalty=15),
+            tg_monitor=SimpleNamespace(min_match_score=40))))
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+        row = db.get_tg_vacancy(vac_id)
+        assert row['status'] == 'digested' and row['match_score'] == expected_score
+        assert ('штраф −15' in row['match_reason']) is badge
+        card = sent.await_args.args[0]
+        assert f'🎯 Мэтч с CV: {expected_score}%' in card
+        assert (RELOCATION_BADGE in card) is badge
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('text', ['поможем с переездом', 'компенсация переезда', 'оформим визу',
+                                  'visa sponsorship', 'help you to relocate', 'relocation support'])
+def test_offers(text):
+    assert has_relocation(text)
+
+
+@pytest.mark.parametrize('text', ['без релокации', 'релокация не предусмотрена', 'no relocation',
+                                  'relocation is not provided', 'no visa sponsorship', 'willing to relocate'])
+def test_no_offers(text):
+    assert not has_relocation(text)
+
+
+@pytest.mark.parametrize('text', [
+    'не помогаем с переездом', 'не оплачиваем переезд', 'не предоставляем релокацию',
+    'we do not offer relocation', "we don't sponsor visas", 'no visa sponsorship',
+    'relocation package is not provided', 'релокационный пакет не предоставляется',
+    'релокация, к сожалению, не предусмотрена', 'without relocation', 'нет релокации',
+])
+def test_negated_offers_with_context(text):
+    assert not has_relocation(text)
+
+
+def test_negation_does_not_cross_clause():
+    assert has_relocation('No benefits. Relocation package provided')
+
+
+def test_mixed_offers_and_penalty():
+    assert has_relocation('no relocation. visa support')
+    scores = {'a': {'score': 10, 'reason': 'x'}, 'b': {'score': 50, 'reason': ''}}
+    result = apply_relocation_penalty(scores, {'a': RELOC_ABROAD, 'b': RELOC_OK}, 15)
+    assert result['a']['score'] == 0 and result['a']['reason'].startswith('x; штраф −15')
+    assert scores['a']['score'] == 10 and result['b'] == scores['b']
+    assert autopilot_relocation_block(RELOC_OK) is None
+    assert autopilot_relocation_block(RELOC_ABROAD) and autopilot_relocation_block(RELOC_UNKNOWN)
+    assert GeneralCfg().relocation_penalty == 15
+
+
+def test_cards():
+    row = {'id': 1, 'text': POST, 'match_score': 35}
+    assert RELOCATION_BADGE in tg_deferred_card(row, LOCATION)
+    assert RELOCATION_BADGE not in tg_deferred_card(row, 'Кипр')
+    assert RELOCATION_BADGE in _format_card({'title': 'Recruiter', 'company': 'X', 'url': 'url'},
+                                             {'score': 35, 'relocation_flag': True})
+    assert RELOCATION_BADGE in _deferred_card({'title': 'X', 'recommendation_data': '{"relocation_flag": true}'})
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+@pytest.mark.parametrize(('text', 'expected'), [(POST, True), ('Remote, Limassol', False),
+    (POST + ' релокационный пакет', False), ('Работа в офисе в Ереване', False)])
+def test_letter_prompt(method, text, expected):
+    gen = TextGen.__new__(TextGen)
+    gen._draft = Mock(return_value='Draft')
+    gen.fallback = None
+    getattr(gen, method)(text, Profile(location=LOCATION))
+    prompt = gen._draft.call_args.args[0]
+    assert ('предусмотрена ли помощь с релокацией?' in prompt) is expected
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+@pytest.mark.parametrize('location', [None, 'missing'])
+def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch):
+    profile = SimpleNamespace(style={})
+    if location != 'missing':
+        profile.location = location
+    monkeypatch.setattr('core.text_gen.render_profile', lambda profile: '')
+    monkeypatch.setattr('core.text_gen._finalize_contacts', lambda text, *args, **kwargs: text)
+    gen = TextGen.__new__(TextGen)
+    gen._draft = Mock(return_value='Draft')
+    gen.fallback = None
+    getattr(gen, method)(POST, profile)
+    assert gen._draft.called
+
+
+def test_hh_analysis_preserves_raw_best_and_reselects_winner():
+    profiles = {'abroad': SimpleNamespace(location=LOCATION),
+                'local': SimpleNamespace(location='Кипр')}
+    ctx = SimpleNamespace(app=SimpleNamespace(profiles=profiles, cfg=SimpleNamespace(
+        general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
+        {'score': 50 if profile is profiles['abroad'] else 40, 'reason': 'match'}))
+    result, info = asyncio.run(_analyze_profiles(ctx, POST))
+    assert result.best_key == 'local' and info['score'] == 40
+    assert info['raw_score'] == 40 and not info['relocation_flag']
+    assert result.scores['abroad']['score'] == 35
+
+
+def test_hh_analysis_exposes_raw_score_for_threshold():
+    profile = SimpleNamespace(location=LOCATION)
+    ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
+        general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
+        {'score': 50, 'reason': 'match'}))
+    result, info = asyncio.run(_analyze_profiles(ctx, POST))
+    assert info['raw_score'] == 50 and info['score'] == result.best_score == 35
+    assert info['relocation_flag'] is True
+
+
+@pytest.mark.parametrize('text', [POST, 'Работа в офисе'])
+def test_autopilot_blocks_before_prepare(monkeypatch, text):
+    vacancy = {'id': 7, 'text': text, 'outreach_status': None, 'match_scores': '{}'}
+    db = Mock()
+    db.tg_outreach_autopilot_candidates.return_value = [vacancy]
+    db.get_tg_vacancy.return_value = vacancy
+    profile = SimpleNamespace(location=LOCATION)
+    ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
+        app=SimpleNamespace(profile_for=lambda key: profile, cfg=SimpleNamespace(
+            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
+            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+    prepare = AsyncMock()
+    monkeypatch.setattr(outreach, '_prepare', prepare)
+    monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
+    asyncio.run(outreach.autopilot_tick(ctx))
+    prepare.assert_not_awaited()
+    db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
+    ctx.notifier.send.assert_awaited_once()
+
+
+def test_autopilot_remote_reaches_prepare(monkeypatch):
+    vacancy = {'id': 7, 'text': 'Remote, Cyprus', 'outreach_status': None, 'match_scores': '{}'}
+    db = Mock()
+    db.tg_outreach_autopilot_candidates.return_value = [vacancy]
+    ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
+        profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=SimpleNamespace(
+            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
+            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+    prepare = AsyncMock(return_value=None)
+    monkeypatch.setattr(outreach, '_prepare', prepare)
+    monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
+    asyncio.run(outreach.autopilot_tick(ctx))
+    prepare.assert_awaited_once()
+
+
+def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
+    vacancy = {'id': 7, 'text': POST, 'outreach_status': None, 'match_scores': '{}'}
+    db = Mock()
+    db.tg_outreach_autopilot_candidates.return_value = [vacancy]
+    db.get_tg_vacancy.return_value = vacancy
+    ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
+        app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(), cfg=SimpleNamespace(
+            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
+            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+    prepare = AsyncMock()
+    monkeypatch.setattr(outreach, '_prepare', prepare)
+    monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
+    asyncio.run(outreach.autopilot_tick(ctx))
+    prepare.assert_not_awaited()
+    db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
+    ctx.notifier.send.assert_awaited_once()

@@ -21,6 +21,10 @@
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при
   `cfg.tg_monitor.filter.require_remote` (читается из живого cfg на каждом вызове; тот же флаг в discovery-скрининге).
   С 07.11 его переключает ЕДИНЫЙ тумблер «🖥 Формат» в ⚙️ Настройках вместе с `hh.search.schedule` (см. settings_menu).
+- **Релокация в скоринге (09.11):** `_deliver_row` после `score_profiles` — вердикт `relocation_verdict(apply_text, profile.location)`
+  на каждый профиль → `apply_relocation_penalty` (−`general.relocation_penalty`) → победитель пересчитан; порог `min_match_score`
+  (`low_match`) — по СЫРОМУ скору (решение юзера: в ленте остаются), хранится/показывается штрафованный; карточка +
+  `RELOCATION_BADGE`.
 - **Ретрай транзиентов (A1, 08.11, B75):** `_deliver_row` — общий хвост доставки (HH-дедуп → контент-дедуп →
   мэтч → апгрейд метода → карточка → send → `digested`), зовётся под `_delivery_lock` из live-пути и из ретрая;
   возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job
@@ -44,7 +48,7 @@
 - `keyword_match(text, keywords, stop_words)` → `(decision, matched, reason)`. Стоп-слова = подстрока;
   ключи = по границе слова. **@упоминания вырезаются перед матчем ключей** (контакт `@recruiterX` не
   должен ловиться на `recruit`).
-- `work_format` (remote приоритетен) · `has_relocation` · `extract_contact`/`extract_emails`/
+- `work_format` (remote приоритетен) · `has_relocation` (оба — ре-экспорт из `core/relocation.py`, 09.11) · `extract_contact`/`extract_emails`/
   `extract_urls` · `classify_apply` → канал отклика (telegram→hh→linkedin→email→site→**phone**→none; telegram — только при валидном @username в контакте, телефон = `phone` (только показ «📞», без кнопки и авто-ЛС; скрытая t.me и автор-юзер с username поднимают phone до telegram; `apply_url` для phone = вся строка контакта — ключ дедупа не меняется, 07.11), под job-seeker:
   прямой контакт > формы) · `first_telegram_contact` (контакт из скрытой гиперссылки).
 

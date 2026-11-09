@@ -1,5 +1,4 @@
 core/config.py:AutopilotCfg # configuration section
-core/config.py:GeneralCfg # configuration section
 core/config.py:ModelsCfg # configuration section
 core/config.py:TgFilterCfg # configuration section
 core/config.py:LinkedinCfg # configuration section

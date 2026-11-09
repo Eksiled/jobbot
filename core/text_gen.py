@@ -19,6 +19,7 @@ from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.letter_flags import detect_flags, flags_instruction
+from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict
 from core.text_norm import normalize_typography
 from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
 
@@ -135,6 +136,12 @@ _STYLE_RULES = """- Пиши как живой человек, коротко: 4
 LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками»."
 IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство («возглавил», «руководил», «управлял командой») главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «работал в команде из N человек», «закрывал», «вывел»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
 
+RELOCATION_ASK_RULE = ("- Вакансия предполагает офис или гибрид в другой стране, кандидат сейчас живёт в городе «{city}». "
+                       "В последнем абзаце перед закрытием задай один короткий вопрос на языке вакансии: "
+                       'где кандидат сейчас и предусмотрена ли помощь с релокацией? По смыслу: "Сейчас я в {city}, предусмотрена ли помощь с релокацией?" '
+                       "Название города согласуй "
+                       "по правилам языка письма. Других вопросов об условиях не задавай.\n")
+
 COVER_PROMPT = """Напиши короткое, живое сопроводительное от лица кандидата на эту вакансию — как пишет человек, а не шаблон.
 
 {style}
@@ -144,8 +151,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
-{grade_rule}
-- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
+{grade_rule}{relocation_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
 - Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка).
 - Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
@@ -188,7 +194,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Разбей сообщение на 2-3 коротких абзаца с пустой строкой между ними.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
-{grade_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
+{grade_rule}{relocation_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
@@ -552,7 +558,8 @@ class TextGen:
         prompt = COVER_PROMPT.format(
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
-            grade_rule=LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE,
+            grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
+            relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
         )
         prompt += _phrase_instruction(phrases)
         try:
@@ -572,6 +579,7 @@ class TextGen:
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
+            relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
         )
         prompt += _phrase_instruction(phrases)
         try:

@@ -19,6 +19,12 @@ from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
+from core.relocation import (
+    RELOC_ABROAD,
+    RELOCATION_BADGE,
+    autopilot_relocation_block,
+    relocation_verdict,
+)
 from core.scoring import (
     _scores_of,
     best_key_from_scores,
@@ -71,7 +77,7 @@ def _blocking_violations(violations):
     return [violation for violation in violations if violation.startswith(prefixes)]
 
 
-def tg_deferred_card(row):
+def tg_deferred_card(row, candidate_location: str = ""):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
     score = None
@@ -87,6 +93,8 @@ def tg_deferred_card(row):
         score = row['match_score']
     if type(score) is int:
         parts.append(f'🎯 Мэтч: {score}%')
+    if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location) == RELOC_ABROAD:
+        parts.append(RELOCATION_BADGE)
     text_index = len(parts) + int('source_channel' in keys and bool(row['source_channel']))
     for key in ('source_channel', 'apply_url'):
         if key in keys and row[key]:
@@ -262,7 +270,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
                 return
-        choice = await ctx.notifier.triage(tg_deferred_card(vacancy), TG_TRIAGE_OPTIONS,
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', '')), TG_TRIAGE_OPTIONS,
                                           header="Аутрич отменён — что делаем с вакансией?")
         if choice == "write":
             continue
@@ -380,6 +388,18 @@ async def autopilot_tick(ctx):
         vacancy = rows[0]
         if vacancy["outreach_status"] not in (None, "pending"):
             return
+        best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
+        profile = ctx.app.profile_for(best_key)
+        block_reason = autopilot_relocation_block(relocation_verdict(vacancy["text"], getattr(profile, 'location', '')))
+        if block_reason:
+            async with _send_lock:
+                current = ctx.db.get_tg_vacancy(vacancy["id"])
+                if current is None or current["outreach_status"] not in (None, "pending"):
+                    return
+                ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+            ctx.log.info("[tg_outreach] автопилот пропустил %s: %s", vacancy["id"], block_reason)
+            await ctx.notifier.send(f"Автопилот не отправил вакансию #{vacancy['id']}: {block_reason}. Проверь вручную.")
+            return
         prepared = await _prepare(ctx, vacancy, silent=True)
         if not prepared:
             return
@@ -390,8 +410,6 @@ async def autopilot_tick(ctx):
         if ctx.db.get_meta("tg_outreach_contacted:" + contact_key(username)) is not None:
             ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
             return
-        best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
-        profile = ctx.app.profile_for(best_key)
         letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
         variant = pick_variant(letters.variant_mode, letters.voice_share)
         try:

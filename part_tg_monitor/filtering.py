@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from core.relocation import has_relocation as has_relocation
+from core.relocation import work_format as work_format
 from core.text_match import _kw_hit as _kw_hit
 from core.text_match import kw_pattern as kw_pattern
 
@@ -44,42 +46,6 @@ def keyword_match(
     if keywords and not matched:
         return "reject", [], "нет ключевых слов"
     return "pass", matched, ""
-
-
-# Формат работы
-_RE_REMOTE = re.compile(
-    r"удал[её]н|дистанционн|\bremote\b|work from home|\bwfh\b|из любой точки|"
-    r"remote[\s-]?first|fully remote|100%\s*remote|можно из дома|work from anywhere",
-    re.I,
-)
-_RE_HYBRID = re.compile(r"гибрид|hybrid", re.I)
-_RE_ONSITE = re.compile(
-    r"on[\s-]?site|онсайт|в офисе|из офиса|только офис|office only|офисный формат|"
-    r"работа в офис|полный офис|office[- ]based", re.I
-)
-# Релокация/переезд предлагаются — для кандидата, открытого к переезду, это «оставить».
-_RE_RELOC = re.compile(
-    r"релокац|relocation|релокейт|оплат\w*\s+переезд|помощ\w*\s+с\s+переезд|"
-    r"визов\w*\s+поддержк|work\s+permit|вид на жительство|переезд за счёт", re.I
-)
-
-
-def work_format(text: str) -> str:
-    """Грубая эвристика формата: remote / hybrid / onsite / unclear.
-    Remote имеет приоритет (если есть явный сигнал удалёнки — это remote,
-    даже если упомянут офис как адрес компании)."""
-    if _RE_REMOTE.search(text):
-        return "remote"
-    if _RE_HYBRID.search(text):
-        return "hybrid"
-    if _RE_ONSITE.search(text):
-        return "onsite"
-    return "unclear"
-
-
-def has_relocation(text: str) -> bool:
-    """Предлагается ли релокация/переезд (рескью-сигнал для офисных вакансий)."""
-    return _RE_RELOC.search(text) is not None
 
 
 def _telegram_url_contact(url: str) -> str | None:

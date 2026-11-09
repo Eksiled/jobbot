@@ -1,19 +1,35 @@
 # Теги сборщика широкого каталога (2-й акк, scripts/catalog_collector.py).
 # Направление -> хэштеги (без #). Коды направлений = core.direction.DIRECTIONS.
 # HR и product здесь НЕТ — их ищет основной акк (cfg.hashtag в боте).
-# Кандидаты утверждены юзером 09.11; после `validate` мёртвые / спам-захваченные теги
-# закомментировать с пометкой даты и причины (как ревизия 09.11 в data/tgstat_runs.md).
+# Кандидаты утверждены юзером 09.11. Ревизия 09.11 по `validate --pages 2` (150 вызовов, 0 FloodWait,
+# отчёт data/tg_hashtag_pool/collector_validate_20261109_103237_903007.json, итог в data/tgstat_runs.md):
+# оставлены только теги с вердиктом keep (>=1 новый реальный канал). Отключённые — ниже в комментариях.
+#   spam = спам-захват: 100 постов за минуты, views<=1 у >=80%, 0 реальных постов (почти все англ. теги);
+#   dead = не спам, но 0 новых реальных каналов за 2 страницы.
+# Направления engineering / support_ops / customer_success — ВСЕ теги отключены (0 новых).
 directions:
-  engineering: [python, frontend, backend, devops, qa, golang, java, php, javascript, android, ios, разработчик, developer]
-  data: [datascience, data_science, аналитик, analyst, dataanalyst, sql, ml]
-  design: [дизайнер, designer, uxui, ui_ux, figma, графическийдизайнер]
-  marketing: [маркетолог, smm, таргетолог, marketing, digitalmarketing, seo, mediabuyer]
-  sales: [продажи, sales, менеджерпопродажам, bizdev, businessdevelopment, accountmanager]
-  finance: [бухгалтер, финансы, accountant, finance, экономист]
-  support_ops: [поддержка, support, customersupport, саппорт]
-  legal: [юрист, lawyer, legal, юрисконсульт]
-  content: [копирайтер, copywriter, редактор, монтажер, видеомонтаж, сценарист]
-  customer_success: [customersuccess, csm]
-  security: [infosec, кибербезопасность, cybersecurity, appsec, пентест]
-  ops: [офисменеджер, officemanager, администратор, ассистентруководителя, operations]
-  education: [преподаватель, репетитор, методист, teacher, tutor]
+  data: [аналитик, dataanalyst]
+  design: [дизайнер, ui_ux]
+  marketing: [маркетолог, таргетолог]
+  sales: [sales, менеджерпопродажам]
+  finance: [бухгалтер]
+  legal: [юрист, юрисконсульт]
+  content: [редактор, монтажер, сценарист]
+  security: [appsec]
+  ops: [офисменеджер, ассистентруководителя]
+  education: [преподаватель, репетитор]
+
+# Отключено 09.11 (validate):
+#   engineering: spam — python, frontend, backend, devops, qa, golang, java, php, javascript, android, ios, developer; dead — разработчик
+#   data: spam — datascience, data_science, analyst, sql, ml
+#   design: spam — uxui, figma; dead — designer, графическийдизайнер
+#   marketing: spam — smm, marketing, digitalmarketing, seo, mediabuyer
+#   sales: spam — bizdev, businessdevelopment, accountmanager; dead — продажи
+#   finance: spam — accountant, finance; dead — финансы, экономист
+#   support_ops: spam — support, customersupport, саппорт; dead — поддержка
+#   legal: spam — lawyer, legal
+#   content: spam — copywriter; dead — копирайтер, видеомонтаж
+#   customer_success: spam — customersuccess, csm
+#   security: spam — infosec, cybersecurity; dead — кибербезопасность, пентест
+#   ops: spam — officemanager, operations; dead — администратор
+#   education: spam — методист, teacher; dead — tutor

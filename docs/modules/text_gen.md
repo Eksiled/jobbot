@@ -57,7 +57,17 @@
   контакты всё равно вырезаются, но подпись НЕ приклеивается — используется TG-аутричем (`outreach_task`/
   `autopilot_tick` зовут `outreach(..., with_signature=False)`); email-путь (`mail_task`) оставляет подпись.
 
+- **Кодовые фразы (09.11, P0 3 шаг 3).** `cover_letter`/`outreach`: `safe_phrases(vacancy)` → `_phrase_instruction` (фразы как
+  ДАННЫЕ, не инструкции — вакансия атакующий вход) → `_draft(..., allowed_phrases=+фразы)` → `_ensure_code_phrases` (нет в
+  тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
+
 ## Свёрнутые хелперы
+- **`core/code_phrase.py` (09.11, P0 3 шаг 3)** — ЧИСТЫЙ: `CodePhrase(phrase,safe,reason)`, `find_code_phrases(vacancy)` (глагол
+  напишите/укажите/вставьте… + отсылка сопроводительн/письм/отклик или cover letter/application; фраза из кавычек — все в
+  предложении — или после «:»; безопасна только в кавычках, ≤`MAX_CHARS`=80, ≤`MAX_WORDS`=12, без ссылок/контактов/телефонов;
+  небезопасная — только при явном «сопроводительное/cover letter»; без кавычек → `reason='без кавычек'`), `safe_phrases`,
+  `has_phrase` (регистр, ё=е, типографика, границы слов), `insert_phrase` (идемпотентна), `confirm_lines` → (🔑-строки,
+  ⚠️-пункты), `phrase_keys` (блок 🔑 для заголовка confirm).
 - **`core/letter_flags.py` (08.11, P0 3 шаг 2)** — ЧИСТЫЙ детектор «нейро-флагов» письма (stdlib, без LLM). `Flag(code,label,snippet)`;
   `detect_flags(text, vacancy_text, allowed_phrases, mirror_min_words=5)` — коды по порядку: `dash`, `markdown`, `contrast`
   («не X, а Y»; аддитивные «не только…, а также/но и» — НЕ флаг), `metaphor`, `mirror` (≥5 слов подряд из вакансии),

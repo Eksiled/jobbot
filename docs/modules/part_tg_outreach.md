@@ -11,7 +11,8 @@
 - `outreach_task(ctx, vac_id)` — ручной путь, **цикл состояний choose→confirm (паритет с HH-отк­ликом)**:
   `_prepare` (валидация+резолв) → `choose(allow_cancel=True)` пикер профиля → `outreach` черновик →
   `_draft_warnings` (08.11: guard + «стиль: …» по `cover_gap_warning` + «нейро: …» из `letter_flags`, в одном блоке ⚠️,
-  кап 10; автопилот флаги только логирует INFO, `_blocking_violations` их игнорирует) → `confirm(allow_back=True)` → `_deliver`. **⬅ Назад** на
+  кап 10; автопилот флаги только логирует INFO, `_blocking_violations` их игнорирует; 09.11 + пункты кодовых фраз
+  `code_phrase.confirm_lines`, строки «🔑» `phrase_keys` над заголовком, и в `mail_task` тоже) → `confirm(allow_back=True)` → `_deliver`. **⬅ Назад** на
   confirm → пере-выбор профиля (перегенерация письма). **Отмена** (CHOOSE_CANCEL на выборе ИЛИ skip на
   confirm) → **триаж** `triage(TG_TRIAGE_OPTIONS)`: Написать→рестарт диалога; Отложить→`outreach_status='deferred'`;
   Не интересно→`'declined'`. Статусную запись триажа держит `_send_lock` + ре-чек `expected_status`
@@ -54,7 +55,8 @@
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
   при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
 - `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`, `silent`-подготовка, НЕ писать
-  повторно тому же контакту; пустой черновик → до 3 попыток → needs_manual. Только при
+  повторно тому же контакту; пустой черновик → до 3 попыток → needs_manual. **Кодовая фраза (09.11):** любой ⚠️-пункт
+  `confirm_lines` (небезопасная / без кавычек / нет в письме) → НЕ отправляет: needs_manual + уведомление. Только при
   `cfg.general.autopilot.tg_outreach`. Ключ-победитель (`best_key_from_scores(_scores_of(...))`) считается ОДИН раз →
   из него и профиль черновика (`ctx.app.profile_for(best_key)`), и CV (`effective_cv_path(ctx, best_key)`).
 - `mail_task` — черновик письма для email-вакансий (отправку делает человек).

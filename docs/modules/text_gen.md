@@ -22,7 +22,9 @@
     `LEAD_FRAMING_RULE` (в cover — прежняя строка «позиционируй через руководство», в outreach — ничего, как было); иначе →
     `IC_FRAMING_RULE` (лидерство не главный тезис, опыт через участие и результат, цифры сохраняются, факты не искажать) — в
     обоих промптах, оба варианта base/voice, фолбэк получает `title`. HH передаёт `title` вакансии (текст HH = только описание);
-    TG `title` не передаёт → первые 3 непустые строки поста. **`cover_letter` = только HH → подпись без Email** (`include_email=False`). `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
+    TG `title` не передаёт → первые 3 непустые строки поста. **Релокация (09.11):** `relocation_verdict(text, profile.location) ==
+    RELOC_ABROAD` → `{relocation_rule}` = `RELOCATION_ASK_RULE` (один короткий вопрос в конце на языке вакансии «Сейчас я в <город>,
+    предусмотрена ли помощь с релокацией?», без длинного тире; детектор флагов/LetterGuard его не режут — тесты), иначе пусто. **`cover_letter` = только HH → подпись без Email** (`include_email=False`). `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
     флаг пробрасывается в `_finalize_contacts` И в fallback.
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
@@ -75,6 +77,18 @@
   тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
 
 ## Свёрнутые хелперы
+- **`core/relocation.py` (09.11, релокация)** — ЧИСТЫЙ: `work_format`/`has_relocation` (переехали из `part_tg_monitor/filtering.py`,
+  там ре-экспорт; словарь расширен: «помогаем с переездом», visa sponsorship, «оформим визу»; отрицания «без/не/no … релокации»,
+  «релокация … не предусмотрена» → НЕ предложение; onsite += work from the office / in-office / «офисная работа»);
+  `COUNTRY_ALIASES` (ISO → RU/EN страны+города, только падежные окончания, «Кипр» ≠ «киприоты», без голого "US", "UK" — регистр);
+  `vacancy_countries(text)` (без @/ссылок), `candidate_city(location)` / `candidate_country(location)` (только первый `;`-сегмент
+  `Profile.location`, хвост «готов к переезду: …» не страна кандидата); `relocation_verdict(text, location)` → `RELOC_OK`
+  (remote/unclear, релокация есть, офис в стране кандидата) · `RELOC_ABROAD` (office/hybrid в другой стране, без релокации) ·
+  `RELOC_UNKNOWN` (office/hybrid, страну не определить — НЕ вердикт: без штрафа/плашки, только автопилот → needs_manual);
+  `apply_relocation_penalty(scores, verdicts, penalty)` (новый dict, clamp 0, «; штраф −N: …» в reason); `RELOCATION_BADGE`;
+  `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH). Штраф —
+  `cfg.general.relocation_penalty` (15). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles`, `part_tg_outreach`
+  (`tg_deferred_card`, `autopilot_tick`), `TextGen.cover_letter/outreach` (`RELOCATION_ASK_RULE`).
 - **`core/vacancy_grade.py` (09.11)** — ЧИСТЫЙ: `GRADE_LEAD`/`GRADE_IC`, `grade_source(title, text)` (title, иначе первые 3 непустые
   строки; `None`-безопасно), `vacancy_grade(source)` — lead, если есть маркер по границе слова (lead/team lead/head/director/chief/vp/
   chro/hrd, руководитель/директор/начальник/тимлид/лид — только словоформы существительного); иначе IC. Решения юзера 09.11: без явного

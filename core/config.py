@@ -70,6 +70,7 @@ class AutopilotCfg(BaseModel):
 
 class GeneralCfg(BaseModel):
     timezone: str = "UTC"
+    relocation_penalty: int = Field(15, ge=0, le=100)
     autopilot: AutopilotCfg = Field(default_factory=AutopilotCfg)
 
 

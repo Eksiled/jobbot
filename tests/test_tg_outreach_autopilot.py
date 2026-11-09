@@ -65,6 +65,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
     ctx.app.cfg.general.autopilot.tg_outreach = True
     chosen_profile = Profile()
+    ctx.db.row['match_scores'] = '{"other":{"score":40},"winner":{"score":90}}'
     select = AsyncMock()
     ctx.notifier.choose = select
     ctx.app.profile_for = Mock(return_value=chosen_profile)
@@ -78,7 +79,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     assert ctx.textgen.outreach.call_args.args[1] is chosen_profile
     assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
     assert ctx.db.row['letter_variant'] == 'voice'
-    ctx.app.profile_for.assert_called_once()
+    ctx.app.profile_for.assert_called_once_with('winner')
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == '0'
 

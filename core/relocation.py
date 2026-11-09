@@ -1,0 +1,87 @@
+"""Pure work-format and relocation-risk heuristics."""
+import re
+
+RELOC_OK = "ok"
+RELOC_ABROAD = "abroad"
+RELOC_UNKNOWN = "unknown"
+RELOCATION_BADGE = "⚠️ Офис/гибрид за рубежом, релокация не упомянута"
+
+_REMOTE = re.compile(r"\b(?:удал[её]н\w*|дистанционн\w*|remote|work from home|wfh|из любой точки|remote[\s-]?first|fully remote|можно из дома|work from anywhere)\b", re.I)
+_HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid)\b", re.I)
+_ONSITE = re.compile(r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b", re.I)
+_RELOC = re.compile(r"\b(?:релокац\w*|relocation|релокейт\w*|(?:оплат\w*|оплачива\w*|компенсац\w*)\s+переезд\w*|помощ\w*\s+с\s+переезд\w*|(?:помога\w*|помож\w*)\s+с\s+переезд\w*|предоставля\w*\s+релокац\w*|оформ\w*\s+виз\w*|визов\w*\s+поддержк\w*|visa\s+(?:sponsorship|sponsor|support)|sponsor\s+visas?|help\s+(?:you\s+)?(?:to\s+)?relocate|work\s+permit|вид на жительство|переезд за сч[её]т)\b", re.I)
+_NEG_BEFORE = re.compile(r"\b(?:не|нет|no|not|without|без|do not offer|don't offer|cannot offer|can't offer|do not provide|do not|don't)\s+$", re.I)
+_NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*)|not\s+(?:provided|offered|available|supported))\b", re.I)
+_LINKS = re.compile(r"(?:https?://|www\.|(?:t|telegram)\.me/)\S+|@\w+", re.I)
+
+COUNTRY_ALIASES = {
+    'AM': ('Армения', 'Армении', 'Ереван', 'Armenia', 'Yerevan'),
+    'GE': ('Грузия', 'Грузии', 'Тбилиси', 'Батуми', 'Georgia', 'Tbilisi', 'Batumi'),
+    'CY': ('Кипр', 'Лимассол', 'Лимасол', 'Никосия', 'Никосии', 'Ларнака', 'Ларнаке', 'Пафос', 'Cyprus', 'Limassol', 'Nicosia', 'Larnaca', 'Paphos'),
+    'AE': ('ОАЭ', 'Дубай', 'Дубае', 'Абу-Даби', 'UAE', 'Dubai', 'Abu Dhabi', 'United Arab Emirates'),
+    'RU': ('Россия', 'России', 'Москва', 'Москве', 'Москвы', 'Санкт-Петербург', 'Питер', 'Russia', 'Moscow', 'Saint Petersburg'),
+    'KZ': ('Казахстан', 'Алматы', 'Астана', 'Астане', 'Kazakhstan', 'Almaty', 'Astana'),
+    'RS': ('Сербия', 'Сербии', 'Белград', 'Serbia', 'Belgrade'), 'ME': ('Черногория', 'Черногории', 'Montenegro'),
+    'TR': ('Турция', 'Турции', 'Стамбул', 'Turkey', 'Türkiye', 'Istanbul'),
+    'IL': ('Израиль', 'Тель-Авив', 'Israel', 'Tel Aviv'), 'PL': ('Польша', 'Польше', 'Варшава', 'Варшаве', 'Poland', 'Warsaw'),
+    'DE': ('Германия', 'Германии', 'Берлин', 'Germany', 'Berlin'), 'NL': ('Нидерланды', 'Нидерландах', 'Амстердам', 'Netherlands', 'Amsterdam'),
+    'GB': ('Великобритания', 'Великобритании', 'Лондон', 'United Kingdom', 'UK', 'London'),
+    'ES': ('Испания', 'Испании', 'Барселона', 'Барселоне', 'Мадрид', 'Spain'), 'PT': ('Португалия', 'Португалии', 'Лиссабон', 'Portugal', 'Lisbon'),
+    'MT': ('Мальта', 'Мальте', 'Malta'), 'EE': ('Эстония', 'Эстонии', 'Таллин', 'Estonia', 'Tallinn'),
+    'LT': ('Литва', 'Литве', 'Lithuania', 'Vilnius', 'Вильнюс'), 'LV': ('Латвия', 'Латвии', 'Latvia', 'Рига', 'Риге', 'Riga'),
+    'CZ': ('Чехия', 'Чехии', 'Прага', 'Праге', 'Czech Republic', 'Prague'), 'FR': ('Франция', 'Франции', 'Париж', 'France', 'Paris'),
+    'IT': ('Италия', 'Италии', 'Italy'), 'CH': ('Швейцария', 'Швейцарии', 'Switzerland'), 'IE': ('Ирландия', 'Ирландии', 'Ireland'),
+    'BG': ('Болгария', 'Болгарии', 'Bulgaria'), 'VN': ('Вьетнам', 'Хошимин', 'Ханой', 'Ханое', 'Дананг', 'Vietnam'),
+    'TH': ('Таиланд', 'Таиланде', 'Бангкок', 'Пхукет', 'Thailand'), 'SG': ('Сингапур', 'Singapore'), 'HK': ('Гонконг', 'Hong Kong'),
+    'ID': ('Бали', 'Индонезия', 'Индонезии', 'Bali', 'Indonesia'), 'US': ('США', 'USA', 'United States', 'New York'),
+    'UZ': ('Узбекистан', 'Ташкент', 'Uzbekistan', 'Tashkent'), 'BY': ('Беларусь', 'Беларуси', 'Белоруссия', 'Белоруссии', 'Минск', 'Belarus', 'Minsk'),
+    'UA': ('Украина', 'Украине', 'Киев', 'Київ', 'Ukraine', 'Kyiv'), 'KG': ('Кыргызстан', 'Киргизия', 'Киргизии', 'Бишкек', 'Kyrgyzstan', 'Bishkek'),
+    'AZ': ('Азербайджан', 'Баку', 'Azerbaijan', 'Baku'),
+}
+
+def _alias_pattern(alias):
+    # Only selected consonant-ending Cyrillic names take declensional suffixes.
+    suffix = r'(?:а|у|ом|е|ы|и|ой|ей|ов|ам|ами|ах)?' if re.search(r'[А-Яа-яЁё]$', alias) and alias[-1].lower() not in 'аяыеиь' and len(alias) > 3 else ''
+    return re.compile(r'(?<!\w)' + re.escape(alias) + suffix + r'(?!\w)', 0 if alias == 'UK' else re.I)
+
+_COUNTRY_PATTERNS = {code: tuple(_alias_pattern(a) for a in aliases) for code, aliases in COUNTRY_ALIASES.items()}
+
+def work_format(text: str) -> str:
+    for pattern, name in ((_REMOTE, 'remote'), (_HYBRID, 'hybrid'), (_ONSITE, 'onsite')):
+        if pattern.search(text):
+            return name
+    return 'unclear'
+
+def has_relocation(text: str) -> bool:
+    return any(not _NEG_BEFORE.search(text[:m.start()]) and not _NEG_AFTER.search(text[m.end():]) for m in _RELOC.finditer(text))
+
+def vacancy_countries(text: str) -> set[str]:
+    text = _LINKS.sub(' ', text)
+    return {code for code, patterns in _COUNTRY_PATTERNS.items() if any(p.search(text) for p in patterns)}
+
+def candidate_city(location: str) -> str:
+    return (location or '').split(';', 1)[0].strip()
+
+def candidate_country(location: str) -> str | None:
+    countries = vacancy_countries(candidate_city(location))
+    return next(iter(countries)) if len(countries) == 1 else None
+
+def relocation_verdict(text: str, candidate_location: str) -> str:
+    if work_format(text) in ('remote', 'unclear') or has_relocation(text):
+        return RELOC_OK
+    country, countries = candidate_country(candidate_location), vacancy_countries(text)
+    if country and country in countries:
+        return RELOC_OK
+    return RELOC_ABROAD if country and countries else RELOC_UNKNOWN
+
+def apply_relocation_penalty(scores: dict[str, dict], verdicts: dict[str, str], penalty: int) -> dict:
+    result = {key: entry.copy() if isinstance(entry, dict) else entry for key, entry in scores.items()}
+    for key, entry in result.items():
+        if verdicts.get(key) == RELOC_ABROAD and isinstance(entry, dict) and type(entry.get('score')) is int:
+            entry['score'] = max(0, entry['score'] - penalty)
+            reason = entry.get('reason') or ''
+            entry['reason'] = (reason + '; ' if reason else '') + f'штраф −{penalty}: офис/гибрид за рубежом без релокации'
+    return result
+
+def autopilot_relocation_block(verdict: str) -> str | None:
+    return {RELOC_ABROAD: 'офис/гибрид за рубежом, релокация не упомянута', RELOC_UNKNOWN: 'офис/гибрид, страна вакансии не определена'}.get(verdict)

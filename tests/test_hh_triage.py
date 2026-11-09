@@ -281,6 +281,7 @@ def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
         task = AsyncMock()
         monkeypatch.setattr(outreach, 'outreach_task', task)
         asyncio.run(runner.show_deferred(ctx))
@@ -308,6 +309,7 @@ def test_tg_deferred_external_action(tmp_path, monkeypatch, method, choice):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
                               hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
         task, mail = AsyncMock(), AsyncMock()
         monkeypatch.setattr(outreach, 'outreach_task', task)
         monkeypatch.setattr(outreach, 'mail_task', mail)
@@ -340,6 +342,7 @@ def test_tg_deferred_mail_failure_continues(tmp_path, monkeypatch):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=['mail', 'write']))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
                               hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=Mock())
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
         mail, task = AsyncMock(side_effect=RuntimeError('failed')), AsyncMock()
         monkeypatch.setattr(outreach, 'mail_task', mail)
         monkeypatch.setattr(outreach, 'outreach_task', task)
@@ -367,6 +370,7 @@ def test_tg_deferred_task_and_notice_failure_continues(tmp_path, monkeypatch, ch
                              triage=AsyncMock(side_effect=[choice, 'write']))
         ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
                               hh_stop_requested=False, log=Mock())
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
         task = AsyncMock(side_effect=[RuntimeError('failed'), None] if choice == 'write' else [None])
         monkeypatch.setattr(outreach, 'outreach_task', task)
         monkeypatch.setattr(outreach, 'mail_task', AsyncMock(side_effect=RuntimeError('failed')))

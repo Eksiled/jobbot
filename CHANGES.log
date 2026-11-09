@@ -1,3 +1,21 @@
+## 2026-11-09 ночь (релокация: штраф, плашка, гейт автопилота, вопрос в письме) [ветка claude/relocation-rule-09736c]
+- Кейс #40638 (Лимассол, «офис, возможен гибрид», релок-пакета нет, мэтч 92). Новый чистый `core/relocation.py`: формат
+  (`work_format`/`has_relocation` переехали из `part_tg_monitor/filtering.py`, ре-экспорт), словарь стран/городов RU+EN по
+  границе слова с падежами, страна кандидата = первый `;`-сегмент `Profile.location`; вердикт OK / ABROAD / UNKNOWN.
+- ABROAD → штраф −`general.relocation_penalty` (15) всем профилям в `match_scores` + итог + причина в `match_reason`; порог
+  `min_match_score` (TG) / `threshold_for_key` (HH) — по СЫРОМУ скору (в ленте остаются); плашка «⚠️ Офис/гибрид за рубежом,
+  релокация не упомянута» на TG-карточке, `/deferred` (TG и HH), HH-карточках (`_format_card`, `apply_single`).
+- TG-автопилот: ABROAD и UNKNOWN → `needs_manual` + уведомление ДО `_prepare` (без резолва). HH — только предикат
+  `autopilot_relocation_block`. Сопровод (HH cover + TG outreach, base/voice): правило `RELOCATION_ASK_RULE` — один вопрос в
+  конце на языке вакансии «Сейчас я в <город>, предусмотрена ли помощь с релокацией?».
+- Решения юзера по развилкам: порог по сырому; размытые формулировки — в общий словарь (влияет и на фильтр формата);
+  офис в стране кандидата — ничего; страна не определена — только блок автопилота; HH — только по тексту описания.
+- `has_relocation` теперь учитывает отрицания («без релокации», «не помогаем с переездом», «релокация не предусмотрена»);
+  onsite += «work from the office», «in-office», «офисная работа» — фильтр `require_remote` режет такие без релокации.
+- Проверка на БД (read-only, 168 digested): ABROAD = 9, все истинные (Кипр ×6, Амстердам, Лондон/Малага, Белград).
+- 2015 passed + 1 skipped, ruff чисто, drift-чек OK. Ревью: Codex read-only (5 → fixed) + Claude + `/code-review medium`
+  (4: 3 fixed, 1 skipped — окно отрицания «Relocation bonus, visa not provided» ошибается в безопасную сторону).
+  Живой прогон генерации письма (DeepSeek) НЕ делался.
 ## 2026-11-09 (фикс: мэтч-скор в TG-карточке /deferred, B77) [ветка claude/intelligent-margulis-f06c27]
 - `part_tg_outreach.tg_deferred_card`: «🎯 Мэтч: N%» после `#id` (лучший из `match_scores`, фолбэк `match_score`; битое → без строки),
   в пределах бюджета 3800 — паритет с HH `_deferred_card`. БД не трогалась.

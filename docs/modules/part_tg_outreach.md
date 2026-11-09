@@ -27,7 +27,8 @@
   `expected_status` в `_deliver`; автопилот берёт только `None`/`pending`. `_prepare(silent=True)` после
   `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`;
   локальный хелпер `mark_needs_manual_if_pending`).
-- `tg_deferred_card(row)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; строка «🎯 Мэтч: N%» после `#id` — лучший из `match_scores`, фолбэк `match_score`, битое → без строки, B77 09.11; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
+- `tg_deferred_card(row, candidate_location='')` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (плашка `RELOCATION_BADGE` после
+  мэтча, если `relocation_verdict(text, location) == RELOC_ABROAD`; location — профиль-победитель через `profile_for_vacancy`, 09.11; полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; строка «🎯 Мэтч: N%» после `#id` — лучший из `match_scores`, фолбэк `match_score`, битое → без строки, B77 09.11; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
 - **`tg_deferred_options(row)` / `tg_deferred_open(ctx, row)` (07.11, «Открыть» в `/deferred`):** первая кнопка
   триажа по `routing.deferred_action` — `email` → «✉️ Черновик письма» (`mail`, зовёт `mail_task`; mailto Telegram в
@@ -59,7 +60,9 @@
   голоса) → НЕ отправляет, needs_manual + уведомление.
 - **Пара черновик→итог (09.11):** `_deliver(..., bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
   при `sent` пишутся `bot_draft` + `letter_variant=LETTER_VARIANT` (итог — `outreach_text`); `mail_task` не пишет.
-- `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`, `silent`-подготовка, НЕ писать
+- `autopilot_tick(ctx)` — фон: кандидаты с `match ≥ autopilot_min_match`; **гейт релокации ДО `_prepare`** (09.11; без резолва
+  юзернейма): `autopilot_relocation_block(verdict)` для профиля-победителя → под `_send_lock` `needs_manual` + уведомление
+  «Автопилот не отправил вакансию #id: <причина>»; ручное «Написать» не гейтится; `silent`-подготовка, НЕ писать
   повторно тому же контакту; пустой черновик → до 3 попыток → needs_manual. **Кодовая фраза (09.11):** любой ⚠️-пункт
   `confirm_lines` (небезопасная / без кавычек / нет в письме) → НЕ отправляет: needs_manual + уведомление. Только при
   `cfg.general.autopilot.tg_outreach`. Ключ-победитель (`best_key_from_scores(_scores_of(...))`) считается ОДИН раз →

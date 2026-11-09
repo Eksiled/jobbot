@@ -26,7 +26,13 @@ from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.hh_delivery import delivery_decision, extract_hh_ids, tg_hh_block_reason
 from core.hh_delivery import delivery_lock as _delivery_lock
-from core.scoring import score_profiles
+from core.relocation import (
+    RELOC_ABROAD,
+    RELOCATION_BADGE,
+    apply_relocation_penalty,
+    relocation_verdict,
+)
+from core.scoring import best_key_from_scores, score_profiles
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -627,18 +633,26 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
         return "terminal"
     score = None
+    raw_score = None
     match_reason = None
+    default_profile = getattr(ctx.app, 'profile', None)
+    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
     if ctx.textgen is not None:
         try:
             profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
             result = await asyncio.to_thread(
                 score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            match_scores = json.dumps(result.scores, ensure_ascii=False)
-            score, match_reason = result.best_score, result.best_reason
+            raw_score = result.best_score
+            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+            scores = apply_relocation_penalty(result.scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+            best_key = best_key_from_scores(scores)
+            verdict = verdicts[best_key]
+            match_scores = json.dumps(scores, ensure_ascii=False)
+            score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     if score is not None:
-        if score < ctx.app.cfg.tg_monitor.min_match_score:
+        if raw_score < ctx.app.cfg.tg_monitor.min_match_score:
             ctx.db.update_tg_vacancy(vac_id, match_score=score,
                                      match_reason=match_reason, match_scores=match_scores,
                                      status="low_match")
@@ -679,6 +693,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     parts.append(html.escape(note, quote=False))
     if score is not None:
         parts.append(html.escape(f"🎯 Мэтч с CV: {score}%", quote=False))
+    if verdict == RELOC_ABROAD:
+        parts.append(RELOCATION_BADGE)
     for status in statuses:
         parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
     label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"

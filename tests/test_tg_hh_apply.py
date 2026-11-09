@@ -99,7 +99,7 @@ def test_callback_parse(data, expected):
     assert parse_tg_hh_callback(data) == expected
 
 
-@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'different', 'error', 'empty', 'cancel', 'check_unknown'])
+@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'relocation', 'different', 'error', 'empty', 'cancel', 'check_unknown'])
 def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     db = DB(tmp_path / 'db.sqlite')
     if scenario == 'sent':
@@ -131,7 +131,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     async def analyze(_ctx, _text):
         claims.append((db.hh_get('42')['status'], db.hh_defer_if_matched('42')))
         return (SimpleNamespace(best_score=90, best_reason='ok', scores={'a': {'score': 90}}),
-                {'score': 90, 'salary': ''})
+                {'score': 90, 'salary': '', 'relocation_flag': scenario == 'relocation'})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=analyze))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('hash', 'title')))
@@ -140,6 +140,13 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
+        if scenario in ('new', 'relocation'):
+            card = next(call.args[0] for call in nf.send.await_args_list if call.args[0].startswith('🟦 Title'))
+            lines = card.splitlines()
+            assert lines[:3] == ['🟦 Title', 'Company', '🎯 Мэтч с CV: 90%']
+            assert (runner.RELOCATION_BADGE in lines) is (scenario == 'relocation')
+            if scenario == 'relocation':
+                assert lines[3] == runner.RELOCATION_BADGE
         if scenario == 'sent':
             opened.assert_not_called()
             assert 'Уже откликались' in nf.send.await_args.args[0]

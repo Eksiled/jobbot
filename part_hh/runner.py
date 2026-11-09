@@ -23,10 +23,18 @@ from core.hh_dedup import hh_canonical_key
 from core.hh_delivery import tg_hh_block_reason
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
+from core.relocation import (
+    RELOC_ABROAD,
+    RELOCATION_BADGE,
+    apply_relocation_penalty,
+    relocation_verdict,
+)
 from core.scoring import (
+    ProfileScores,
     best_key_from_scores,
     build_hh_search,
     profile_choices_for_vacancy,
+    profile_for_vacancy,
     resolve_resume_ids,
     resume_binding_for_key,
     score_profiles,
@@ -60,7 +68,16 @@ async def _analyze_profiles(ctx, text):
         return analysis.get('score', 0), analysis.get('reason', '')
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
-    return result, dict(zip(profiles, analyses, strict=False))[result.best_key]
+    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+    scores = apply_relocation_penalty(result.scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+    best_key = best_key_from_scores(scores)
+    raw_score = result.scores[best_key]['score']
+    for key, analysis in zip(profiles, analyses, strict=False):
+        analysis.update(scores[key])
+    info = dict(zip(profiles, analyses, strict=False))[best_key]
+    info['raw_score'] = raw_score
+    info['relocation_flag'] = verdicts[best_key] == RELOC_ABROAD
+    return ProfileScores(scores, best_key, scores[best_key]['score'], scores[best_key]['reason']), info
 
 
 async def _link_check(ctx, post_text, hh_title, hh_text) -> str | None:
@@ -248,6 +265,8 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
     Формат/домен/зарплата/компания — из analyze_vacancy. Без сопроводительного."""
     lines = [f"🟥 HH: {v['title']} — мэтч {info['score']}%",
              f"🏢 {v['company']}"]
+    if info.get('relocation_flag'):
+        lines.insert(1, RELOCATION_BADGE)
     if info.get("summary"):
         lines.append(f"📝 {info['summary']}")
     meta = []
@@ -276,6 +295,12 @@ def _deferred_card(row) -> str:
     lines = []
     if 'title' in keys:
         lines.append(f"📌 {row['title']}")
+    try:
+        recommendation = json.loads((row['recommendation_data'] if 'recommendation_data' in keys else None) or '{}')
+        if isinstance(recommendation, dict) and recommendation.get('relocation_flag'):
+            lines.append(RELOCATION_BADGE)
+    except (ValueError, TypeError):
+        pass
     if 'company' in keys and row['company']:
         lines.append(f"🏢 {row['company']}")
     try:
@@ -338,7 +363,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur), tg_deferred_options(cur),
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', '')), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -716,9 +741,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if best is None or score > best[0]:
                     best = (score, v, info)
                 threshold = threshold_for_key(cfg, ctx.app.cfg.resumes, best_key)
-                if score < threshold:
+                if info.get('raw_score', score) < threshold:
                     if not ctx.db.hh_update_pre_send(v["id"], status="skipped",
-                                     skip_reason=f"match {score}% < {threshold}%"):
+                                     skip_reason=f"match {info.get('raw_score', score)}% < {threshold}%"):
                         continue
                     ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
                     continue
@@ -1076,6 +1101,8 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             card = f'🟦 {title}\n{company}'
             if score is not None:
                 card += f'\n🎯 Мэтч с CV: {score}%'
+            if info.get('relocation_flag'):
+                card += f'\n{RELOCATION_BADGE}'
             if warning:
                 card += f'\n{warning}'
             await nf.send(card)

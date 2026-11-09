@@ -578,7 +578,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     apply_text = text
     if hidden:
         apply_text = text + "\n" + "\n".join(hidden)
-    apply_method, apply_url = classify_apply(apply_text, contact)
+    apply_method, apply_url = classify_apply(apply_text, contact, body_text=text)
     if apply_method in ("none", "phone"):
         tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
         if tg:

@@ -106,6 +106,7 @@ def extract_contact(text: str) -> str | None:
 
 _RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _RE_URL = re.compile(r"https?://[^\s)>\]\"']+")
+APPLY_TAIL_LINES = 2
 
 
 def extract_emails(text: str) -> list[str]:
@@ -124,7 +125,25 @@ def extract_urls(text: str) -> list[str]:
     return out
 
 
-def classify_apply(text: str, tg_contact: str | None) -> tuple[str, str | None]:
+def _telegram_contacts_only_in_tail(text: str) -> bool:
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) <= APPLY_TAIL_LINES:
+        return False
+    body = "\n".join(lines[:-APPLY_TAIL_LINES])
+    tail = "\n".join(lines[-APPLY_TAIL_LINES:])
+
+    def has_contact(part: str) -> bool:
+        return bool(_RE_APPLY_USERNAME.search(part)) or any(
+            not m.group(1).startswith("+") and not m.group(1).lower().startswith("joinchat")
+            for m in _RE_TME.finditer(part)
+        )
+
+    return not has_contact(body) and has_contact(tail)
+
+
+def classify_apply(
+    text: str, tg_contact: str | None, *, body_text: str | None = None,
+) -> tuple[str, str | None]:
     """Определяет основной канал отклика и цель.
 
     Возвращает (apply_method, apply_target):
@@ -142,7 +161,15 @@ def classify_apply(text: str, tg_contact: str | None) -> tuple[str, str | None]:
                                      "headhunter", "linkedin.com"))),
         None,
     )
-    if _RE_APPLY_USERNAME.search(tg_contact or ""):
+    if (_RE_APPLY_USERNAME.search(tg_contact or "") or _RE_TME.search(tg_contact or "")):
+        if (hh or li or site) and _telegram_contacts_only_in_tail(
+            text if body_text is None else body_text,
+        ):
+            if hh:
+                return "hh", hh
+            if li:
+                return "linkedin", li
+            return "site", site
         return "telegram", tg_contact
     if hh:
         return "hh", hh

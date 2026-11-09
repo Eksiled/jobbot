@@ -25,7 +25,8 @@
 - **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta`,
   `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested`/`tg_contained_digested` (дедуп; последний — B79: кросс-канальное «вложение»,
-  digested `is_test=0` за 48 ч, ≤500 кандидатов + префильтр по `length(text)`, тот же `apply_url`; сравнение — чистая
+  digested `is_test=0` за 48 ч, ≤500 кандидатов + префильтр по `length(text)`; `apply_url` равен либо отличающийся живёт только в шапке/хвосте длинного
+  (`_contained_apply_urls_compatible`); числа — только в общей части (позиционно, «числовая» нормализация в `_containment_parts`); сравнение — чистая
   `contained_same_vacancy` + константы `CONTAINMENT_*`, нормализация общая с `content_hash` через `_normalize_content`),
   `get/update_tg_vacancy`, `tg_retry_candidates` (A1: `status='new'` + relevance `error/relevant/maybe`; колонки
   `retry_count`/`retry_last_at`/`published_at` — миграция `_MIGRATIONS`, статус `failed` = ретраи исчерпаны/старше окна), `tg_pending_outreach`, `tg_without_contact`, `tg_outreach_autopilot_candidates`

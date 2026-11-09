@@ -275,17 +275,49 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(t.encode("utf-8")).hexdigest()
 
 
-def _containment_parts(text: str) -> tuple[str, list[str]]:
-    numbers = re.findall(r"\d+(?:[.,]\d+)?", _URL_RE.sub("", (text or "").lower()))
-    return _normalize_content(text), numbers
+def _containment_parts(text: str) -> tuple[str, str]:
+    plain = _normalize_content(text)
+    text = _URL_RE.sub("", (text or "").lower().replace("ё", "е"))
+    aware = re.sub(
+        r"[^0-9a-zа-яё]+",
+        lambda m: "|" if (m.start() > 0 and m.end() < len(text)
+                          and text[m.start() - 1] in "0123456789"
+                          and text[m.end()] in "0123456789") else "",
+        text,
+    )
+    return plain, aware
 
 
-def _contained_same_vacancy(first: tuple[str, list[str]], second: tuple[str, list[str]]) -> bool:
-    if first[1] != second[1]:
-        return False
-    shorter, longer = sorted((first[0], second[0]), key=len)
-    return (len(shorter) >= CONTAINMENT_MIN_LEN and shorter in longer
-            and (len(longer) - len(shorter)) / len(longer) <= CONTAINMENT_MAX_EXTRA)
+def _contained_same_vacancy(first: tuple[str, str], second: tuple[str, str]) -> bool:
+    shorter, longer = sorted((first, second), key=lambda parts: len(parts[0]))
+    shorter_aware = shorter[1]
+    pattern = ((r"(?<!\d)" if shorter_aware[:1].isdigit() else "")
+               + re.escape(shorter_aware)
+               + (r"(?!\d)" if shorter_aware[-1:].isdigit() else ""))
+    return (len(shorter[0]) >= CONTAINMENT_MIN_LEN and shorter[0] in longer[0]
+            and (len(longer[0]) - len(shorter[0])) / len(longer[0]) <= CONTAINMENT_MAX_EXTRA
+            and bool(re.search(pattern, longer[1])))
+
+
+def _contained_apply_urls_compatible(
+    first_text: str, first_url: str | None, first_parts: tuple[str, str],
+    second_text: str, second_url: str | None, second_parts: tuple[str, str],
+) -> bool:
+    if first_url == second_url:
+        return True
+    shorter, longer = sorted(
+        ((first_text, first_url, first_parts), (second_text, second_url, second_parts)),
+        key=lambda post: len(post[2][0]),
+    )
+
+    def occurs(target: str, text: str) -> bool:
+        target = target.rstrip("/")
+        return bool(target and re.search(
+            r"(?<![\w@./-])" + re.escape(target) + r"(?![\w/?#&=%-])", text or "", re.I,
+        ))
+
+    return ((longer[1] is None or not occurs(longer[1], shorter[0]))
+            and (shorter[1] is None or occurs(shorter[1], longer[0])))
 
 
 def contained_same_vacancy(first: str, second: str) -> bool:
@@ -539,9 +571,13 @@ class DB:
             "AND created_at >= ? AND length(text) BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
             (cutoff, int(raw_len * 0.5), int(raw_len * 2) + 200, CONTAINMENT_MAX_CANDIDATES),
         ).fetchall()
-        return any(row["apply_url"] == apply_url
-                   and _contained_same_vacancy(incoming, _containment_parts(row["text"]))
-                   for row in rows)
+        for row in rows:
+            candidate = _containment_parts(row["text"])
+            if (_contained_same_vacancy(incoming, candidate)
+                    and _contained_apply_urls_compatible(
+                        text, apply_url, incoming, row["text"], row["apply_url"], candidate)):
+                return True
+        return False
 
     @_db_locked
     def tg_similar_digested(self, source: str, contact: str | None, text: str,

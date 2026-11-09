@@ -39,6 +39,11 @@ def set_flood_backoff(ctx, secs: int | None) -> None:
     now = time.monotonic()
     ctx.tg_flood_until = max(getattr(ctx, "tg_flood_until", 0), now + duration)
     db = getattr(ctx, "db", None)
+    if callable(getattr(db, "log", None)):
+        try:
+            db.log('tg', 'flood_wait', result='event', detail=str(secs or 0))
+        except Exception:
+            ctx.log.warning('[flood] не удалось записать событие', exc_info=True)
     if db is not None and callable(getattr(db, "set_meta", None)):
         until = datetime.now(UTC) + timedelta(seconds=ctx.tg_flood_until - now)
         try:

@@ -100,6 +100,10 @@ def test_collect_history_uses_sent_event_counts(monkeypatch):
         def get_meta(self, key):
             return None
 
+        def failure_event_counts(self, start, until):
+            assert (start, until) == ('-1', '0')
+            return {'captcha': 2}
+
     db = FakeDB()
     cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC'), habr=SimpleNamespace(enabled=False),
                           metrics=SimpleNamespace(no_reaction_days=3, no_reaction_since=''))
@@ -107,6 +111,7 @@ def test_collect_history_uses_sent_event_counts(monkeypatch):
     assert db.counted == [('-1', '0')] + [(str(i), str(i + 1)) for i in range(-8, -1)]
     assert len(result['history']) == 7
     assert db.invite_calls == 1 and result['invites'] == {'pending': 2}
+    assert result['failures'] == ['За вчера: капча HH 2']
     assert all(day['applied'] == 10 and day['funnel']['applied'] == 99 for day in result['history'])
 
 

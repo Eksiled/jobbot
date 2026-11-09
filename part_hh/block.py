@@ -44,6 +44,10 @@ async def report_block(ctx):
     if ctx.db.get_meta("hh_blocked"):
         return
     ctx.db.set_meta("hh_blocked", utcnow_iso())
+    try:
+        ctx.db.log('hh', 'captcha', result='event')
+    except Exception:
+        ctx.log.warning('HH captcha event logging failed', exc_info=True)
     await ctx.notifier.send("HH: обнаружена капча/блок. HH-операции на паузе. "
                             "Реши капчу в браузере и включи: /hh_on")
 
@@ -54,6 +58,10 @@ async def report_relogin(ctx):
     if ctx.db.get_meta("hh_blocked"):
         return
     ctx.db.set_meta("hh_blocked", utcnow_iso())
+    try:
+        ctx.db.log('hh', 'relogin', result='event')
+    except Exception:
+        ctx.log.warning('HH relogin event logging failed', exc_info=True)
     await ctx.notifier.send(
         "HH: сессия разлогинена — авто-отклик на паузе. Перелогинься: останови бота "
         "(stop_bot.bat), запусти `.\\.venv\\Scripts\\python.exe scripts\\hh_login_wait.py`, "

@@ -29,6 +29,8 @@
 1. `setup_logging` → `load_app`; **гейт TG-секретов** (`TG_BOT_TOKEN`/`OWNER_TG_ID`) — без них останов.
 2. `DB` → `Notifier` → `build_textgen(cfg.models, settings)` (фабрика провайдера) → `AppContext`.
 3. `restore_flood_backoff` + `track_scheduler`.
+   (`core/flood`: `set_flood_backoff(ctx, secs)` — общий бэкофф резолва/подписок + meta `tg_flood_until_utc`; с 10.11 пишет
+   событие `action_log tg/flood_wait result='event'` для «⚠️ Сбои» сводки, сбой записи → WARN, бэкофф не ломается.)
 4. **Восстановление прерванного:** `db.recover_interrupted_outbound()` — неоднозначные отклики НЕ
    повторяет авто, шлёт владельцу «проверь вручную» (класс B).
 5. **Глобальный `set_exception_handler`** — проглоченные крэши asyncio-задач (баг B11) пишутся в лог

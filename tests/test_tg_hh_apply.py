@@ -99,7 +99,7 @@ def test_callback_parse(data, expected):
     assert parse_tg_hh_callback(data) == expected
 
 
-@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'relocation', 'different', 'error', 'empty', 'cancel', 'check_unknown'])
+@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'relocation', 'different', 'error', 'empty', 'cancel', 'check_unknown', 'unparsed'])
 def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     db = DB(tmp_path / 'db.sqlite')
     if scenario == 'sent':
@@ -120,7 +120,9 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     @asynccontextmanager
     async def page(_ctx):
         opened()
-        yield object()
+        async with runner._HH_LOCK:
+            yield object()
+    monkeypatch.setattr(runner, '_HH_LOCK', asyncio.Lock())
     monkeypatch.setattr(runner, 'paused', lambda ctx: False)
     monkeypatch.setattr(runner, '_guarded_page', page)
     monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
@@ -130,16 +132,29 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     claims = []
     async def analyze(_ctx, _text):
         claims.append((db.hh_get('42')['status'], db.hh_defer_if_matched('42')))
+        if scenario == 'unparsed':
+            raise runner.HHAnalysisUnparsed()
         return (SimpleNamespace(best_score=90, best_reason='ok', scores={'a': {'score': 90}}),
                 {'score': 90, 'salary': '', 'relocation_flag': scenario == 'relocation'})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=analyze))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('hash', 'title')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
-    apply = AsyncMock(return_value={'status': 'check_unknown' if scenario == 'check_unknown' else 'sent'})
+    async def confirm(*args, **kwargs):
+        assert not runner._HH_LOCK.locked()
+        return Decision('skip' if scenario == 'cancel' else 'send', 'cover')
+    nf.confirm.side_effect = confirm
+    async def submit(*args, **kwargs):
+        assert runner._HH_LOCK.locked()
+        return {'status': 'check_unknown' if scenario == 'check_unknown' else 'sent'}
+    apply = AsyncMock(side_effect=submit)
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
+        if scenario == 'unparsed':
+            card = next(call.args[0] for call in nf.send.await_args_list if call.args[0].startswith('🟦 Title'))
+            assert '🎯 Мэтч' not in card
+            assert db.failure_event_counts('0000', '9999') == {'analysis_unparsed': 1}
         if scenario in ('new', 'relocation'):
             card = next(call.args[0] for call in nf.send.await_args_list if call.args[0].startswith('🟦 Title'))
             lines = card.splitlines()
@@ -217,12 +232,47 @@ def test_claim_recovery(tmp_path, monkeypatch, failure, after_submit):
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     try:
         asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
-        assert db.hh_get('42')['status'] == ('drafted' if after_submit else 'matched')
+        assert db.hh_get('42')['status'] == 'matched'
         assert apply.await_count == int(after_submit)
         if isinstance(failure, runner.parser.HHLoggedOut):
             runner.report_relogin.assert_awaited_once()
         elif isinstance(failure, runner.parser.HHBlocked):
             runner.report_block.assert_awaited_once()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('status', ['drafted', 'submitting'])
+def test_submit_exception_releases_only_drafted_claim(tmp_path, monkeypatch, status):
+    db = DB(tmp_path / 'db.sqlite')
+    db.get_tg_vacancy = Mock(return_value={'text': 'post'})
+    ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()),
+        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config()),
+        textgen=object(), hh_stop_requested=False, run_id='run')
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    async def submit(*args, **kwargs):
+        if status == 'submitting':
+            assert db.hh_set_apply_status('42', 'submitting')
+        raise RuntimeError('browser launch failed')
+
+    monkeypatch.setattr(runner, 'paused', lambda _: False)
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='text'))
+    monkeypatch.setattr(runner.parser, 'read_vacancy_header', AsyncMock(return_value=('Title', 'Company')))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=RuntimeError('scoring')))
+    monkeypatch.setattr(runner, '_link_check', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, 'run_apply_dialog', AsyncMock(
+        return_value=runner.ApplyDialogOutcome('send', 'key', 'cover')))
+    monkeypatch.setattr(runner, '_submit_locked', AsyncMock(side_effect=submit))
+    try:
+        asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
+        assert db.hh_get('42')['status'] == ('matched' if status == 'drafted' else 'submitting')
+        runner._submit_locked.assert_awaited_once()
     finally:
         db.close()
 

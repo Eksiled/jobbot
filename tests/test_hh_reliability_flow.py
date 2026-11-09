@@ -1,0 +1,163 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from core.config import Config
+from core.db import DB
+from core.notify import Decision
+from part_hh import runner
+
+
+def cycle_setup(tmp_path, monkeypatch, vacancies):
+    db = DB(tmp_path / 'flow.db')
+    cfg = Config()
+    ctx = NS(db=db, app=NS(cfg=cfg, profile={}), notifier=NS(send=AsyncMock()),
+             textgen=object(), run_id='run', hh_running=False, hh_deferred_active=False,
+             hh_stop_requested=False, hh_resume_ids_resolved=True, resume_ids={},
+             log=logging.getLogger(__name__))
+
+    @asynccontextmanager
+    async def page():
+        yield object()
+
+    monkeypatch.setattr(runner, 'hh_page', page)
+    monkeypatch.setattr(runner, '_HH_LOCK', asyncio.Lock())
+    monkeypatch.setattr(runner, '_ANALYSIS_FAILS', {})
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner, 'paused', lambda _: False)
+    monkeypatch.setattr(runner, '_human_delay', AsyncMock())
+    monkeypatch.setattr(runner.asyncio, 'sleep', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=vacancies))
+    fetch = AsyncMock(return_value='description')
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fetch)
+    monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, 'keyword_match', Mock(return_value=('pass', None, '')))
+    result = NS(best_key=None, best_score=90, best_reason='ok', scores={})
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90})))
+    return ctx, fetch
+
+
+def vacancies(count, *, duplicate=False):
+    return [dict(id=str(i), title='Recruiter', company='Same' if duplicate else f'Company {i}',
+                 url=f'https://hh.ru/vacancy/{i}') for i in range(1, count + 1)]
+
+
+def test_interactive_limit_stops_scanning(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(3))
+    monkeypatch.setattr(runner, '_dialog_guarded', AsyncMock(return_value=runner.ApplyDialogOutcome('handled')))
+    asyncio.run(runner.run_hh_cycle(ctx, max_apply=1))
+    assert fetch.await_count == 1
+    assert ctx.db.hh_get('2') is None
+    ctx.db.close()
+
+
+def test_interactive_dialog_unlocks_and_submit_locks(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    ctx.app.profile_for = lambda _: object()
+    ctx.textgen = NS(cover_letter=Mock(return_value='cover'))
+
+    async def triage(*args, **kwargs):
+        assert not runner._HH_LOCK.locked()
+        return 'send'
+
+    async def confirm(*args, **kwargs):
+        assert not runner._HH_LOCK.locked()
+        return Decision('send', 'cover')
+
+    async def submit(*args, **kwargs):
+        assert runner._HH_LOCK.locked()
+        return {'status': 'dry_run', 'detail': 'ok'}
+
+    ctx.notifier.triage = AsyncMock(side_effect=triage)
+    ctx.notifier.confirm = AsyncMock(side_effect=confirm)
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
+    monkeypatch.setattr(runner, 'resume_binding_for_key', Mock(return_value=('', '')))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    monkeypatch.setattr(runner, 'apply_to_vacancy', AsyncMock(side_effect=submit))
+    asyncio.run(runner.run_hh_cycle(ctx))
+    ctx.notifier.triage.assert_awaited_once()
+    ctx.notifier.confirm.assert_awaited_once()
+    runner.apply_to_vacancy.assert_awaited_once()
+    ctx.db.close()
+
+
+def test_interactive_dialog_failure_after_decide_releases_recommendation(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    ctx.notifier.triage = AsyncMock(return_value='send')
+    ctx.app.profile_for = lambda _: object()
+    ctx.textgen = NS(cover_letter=Mock(side_effect=RuntimeError('cover failed')))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
+
+    asyncio.run(runner.run_hh_cycle(ctx))
+
+    row = ctx.db.hh_get('1')
+    assert row['status'] == 'matched'
+    assert row['recommendation_delivered_at'] is None
+    assert row['last_recommended_run'] is None
+    ctx.notifier.triage.assert_awaited_once()
+    ctx.db.close()
+
+
+def test_interactive_pause_releases_only_own_cards_and_keeps_duplicate(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(2, duplicate=True))
+    ctx.db.add_hh('99', status='matched')
+    ctx.db.hh_update_pre_send('99', last_recommended_run='run')
+    dialog = AsyncMock(return_value=runner.ApplyDialogOutcome('send', 'a', 'cover'))
+    monkeypatch.setattr(runner, '_dialog_guarded', dialog)
+    monkeypatch.setattr(runner, '_submit_locked', AsyncMock(return_value=runner._SUBMIT_PAUSED))
+    asyncio.run(runner.run_hh_cycle(ctx))
+    assert dialog.await_count == 1
+    assert ctx.db.hh_get('2')['status'] == 'matched'
+    assert ctx.db.hh_get('2')['last_recommended_run'] is None
+    assert ctx.db.hh_get('99')['last_recommended_run'] == 'run'
+    ctx.db.close()
+
+
+def test_three_analysis_failures_stop_before_fourth(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(4))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=runner.HHAnalysisUnparsed()))
+    asyncio.run(runner.run_hh_cycle(ctx))
+    assert fetch.await_count == 3
+    assert ctx.db.hh_get('4') is None
+    assert all(ctx.db.hh_get(str(i))['status'] == 'found' and
+               ctx.db.hh_get(str(i))['last_attempt_run'] is None for i in range(1, 4))
+    assert ctx.db.failure_event_counts('0000', '9999') == {'analysis_unparsed': 3}
+    ctx.db.close()
+
+
+def test_analysis_log_failure_still_releases_attempt(tmp_path, monkeypatch, caplog):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=runner.HHAnalysisUnparsed()))
+    monkeypatch.setattr(ctx.db, 'log', Mock(side_effect=RuntimeError('log unavailable')))
+    asyncio.run(runner.run_hh_cycle(ctx))
+    assert ctx.db.hh_get('1')['status'] == 'found'
+    assert ctx.db.hh_get('1')['last_attempt_run'] is None
+    assert 'HH analysis event logging failed' in caplog.text
+    ctx.db.close()
+
+
+@pytest.mark.parametrize('markup', [True, False])
+def test_submit_releases_tg_claim_on_pause(tmp_path, monkeypatch, markup):
+    db = DB(tmp_path / 'claim.db')
+    db.add_hh('1', status='drafted')
+    ctx = NS(db=db, notifier=NS(send=AsyncMock()), log=logging.getLogger(__name__))
+
+    @asynccontextmanager
+    async def page(_ctx):
+        if not markup:
+            raise runner.HHPaused()
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner.block, 'markup_paused', lambda _: markup)
+    result = asyncio.run(runner._submit_locked(ctx, '1', 'url', 'cover', 'a',
+                                               dry_run=False, release_claim=True))
+    assert result is runner._SUBMIT_PAUSED
+    assert db.hh_get('1')['status'] == 'matched'
+    assert db.failure_event_counts('0000', '9999') == {}
+    assert ctx.notifier.send.await_count == int(markup)
+    db.close()

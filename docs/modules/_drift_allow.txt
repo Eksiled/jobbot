@@ -16,7 +16,6 @@ core/flood.py:in_flood_backoff # folded helper
 core/hh_dedup.py:hh_canonical_key # folded helper
 core/letter_guard.py:extract_numbers # folded helper
 core/scoring.py:Score # folded result type
-core/timeutils.py:tz_of # folded helper
 core/timeutils.py:local_day_bounds_utc # folded helper
 core/timeutils.py:local_day_start_utc # folded helper
 core/timeutils.py:local_hour # folded helper

@@ -1150,6 +1150,56 @@ class DB:
         return {"tg": tg, "tg_no_contact": no_contact, "hh": hh, "silence": silence, "total": tg + hh}
 
     @_db_locked
+    def daily_summary_counts(self, since_iso: str, until_iso: str) -> dict:
+        s, u = since_iso, until_iso
+        def count(sql, params=(s, u)):
+            return self.conn.execute(sql, params).fetchone()[0]
+
+        result = {
+            "hh_sent_bot": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND applied_by='bot' AND sent_at>=? AND sent_at<?"),
+            "hh_sent_manual": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND COALESCE(applied_by,'')<>'bot' AND sent_at>=? AND sent_at<?"),
+            "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='deferred')", ()),
+            "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE outreach_status='needs_manual')", ()),
+            "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
+            "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?"),
+        }
+        result["outcomes"] = {outcome: count(
+            "SELECT (SELECT COUNT(*) FROM hh_applications WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
+            "(SELECT COUNT(*) FROM tg_vacancies WHERE outcome=? AND outcome_at>=? AND outcome_at<?)",
+            (outcome, s, u, outcome, s, u)) for outcome in ("reply", "interview", "offer", "reject", "viewed")}
+        result["new_channels"] = {
+            "discovery": count("SELECT COUNT(*) FROM action_log WHERE module='discovery' AND action IN ('add_channel','auto_add') AND ts>=? AND ts<?"),
+            "hashtag": count("SELECT COUNT(*) FROM action_log WHERE module='tg_hashtag' AND action='enqueue' AND ts>=? AND ts<?"),
+            "onboarded": count("SELECT COUNT(*) FROM channel_onboard WHERE done_at>=? AND done_at<?"),
+        }
+        result["profile_scores"] = [row[0] for row in self.conn.execute(
+            "SELECT match_scores FROM tg_vacancies WHERE status='digested' AND created_at>=? AND created_at<? "
+            "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
+        result["habr_best_keys"] = [row[0] for row in self.conn.execute(
+            "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?", (s, u))]
+        return result
+
+    @_db_locked
+    def no_reaction_items(self, cutoff_iso: str, since_iso: str = "", limit: int = 15) -> list[dict]:
+        sql = ("SELECT 'tg' AS source, id, COALESCE(text,'') AS title, NULL AS company, apply_url AS url, created_at "
+               "FROM tg_vacancies WHERE status='digested' AND user_feedback IS NULL AND outcome IS NULL "
+               "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) AND created_at < ?")
+        params = [cutoff_iso]
+        if since_iso:
+            sql += " AND created_at >= ?"
+            params.append(since_iso)
+        sql += (" UNION ALL SELECT 'hh' AS source, id, title, company, url, created_at FROM hh_applications "
+                "WHERE status IN ('matched','needs_manual','drafted') AND created_at < ? ORDER BY created_at DESC LIMIT ?")
+        params.extend((cutoff_iso, max(0, limit)))
+        items = [dict(row) for row in self.conn.execute(sql, params)]
+        for item in items:
+            if item['source'] == 'tg':
+                item['title'] = next((line.strip()[:80] for line in item['title'].splitlines() if line.strip()), '(без текста)')
+        return items
+
+    @_db_locked
     def save_daily_metric(self, date: str, version: str, data_json: str) -> None:
         self.conn.execute(
             "INSERT INTO metrics_daily(date, version, data, created_at) VALUES(?,?,?,?) "

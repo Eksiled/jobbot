@@ -151,3 +151,16 @@
   hr (часть ещё и domain=hrtech: HR-блоги ≠ HR-tech компании → hrtech=34, вероятно, завышен). Корень — `looks_like_job_post` принимает
   статьи за вакансии; LLM получает уже отфильтрованные «job-посты». Нужен фикс распознавателя (код, отдельная задача).
 - hr=27 ≥ 15 push-мест: 6 ложных могут занять HR-подписки → до фикса /channels в живую не запускать без ручной проверки превью.
+
+## 09.11 ~13:00 — ревизия хэштегов основного акка по данным 2-го акка
+- Анализ теста 24ч с боевым HR-гейтом (real = views>20 · не бродкаст · job_signal · direction_hit): мёртвые #hr(3 поста) #recruitment
+  #hrd #cryptojobs #web3jobs (0) — сняты; живые #hrjobs (15 новых HR-каналов, 3 remote), #рекрутер/#рекрутинг/#talent_acquisition
+  (живые, но вычерпаны — 0 новых), #подбор (2).
+- Проба кандидатов (2-й акк, 2 стр/тег, ~40 вызовов, 0 FloodWait, remains 10/10): HR — #сорсер 10 новых (4 remote), #hrmanager 10 (2),
+  #вакансияhr 7, #hrвакансия 3, #hrвакансии 2; 0 — #hrbp #sourcer #talentacquisition #remotehr #вакансии_hr #удаленкаhr #рекрутерудаленно.
+  Product — #project_manager 8 (3 remote), #продакт 1; 0 — #productmanager #product_manager #projectmanager #pm #проджект #hrtech.
+- **Спам-захват тегов:** #productmanager #projectmanager #pm #talentacquisition #sourcer #hrbp — свежие 100 постов = крипто-курс-боты /
+  персидская реклама, 0 просмотров (фильтр режет верно). Три из них стояли в product-тегах основного акка → ~40% бюджета впустую.
+- Применено (data/overrides.yaml, бэкап overrides.yaml.bak-20261109; в бою после рестарта): tags = hrjobs, сорсер, hrmanager,
+  вакансияhr, рекрутер, рекрутинг, talent_acquisition, hrвакансия, hrвакансии, подбор; direction_tags.product = project_manager, продакт.
+- Риск: product-направление теперь 2 тега при весе 0.4 → повторы; пересмотреть по /status через 2–3 дня (вес или новые product-теги).

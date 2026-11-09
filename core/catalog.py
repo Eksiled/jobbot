@@ -2,6 +2,10 @@
 
 Чистые функции (без сети/БД/LLM) — тестируемо, по дисциплине проекта.
 
+Жанр определяется структурой вакансии: полями, наймом в начале, зарплатой,
+контактом для отклика и карточкой. Формы «вакансия» объединяются при подсчёте
+маркеров прозы; заголовки статей требуют сильной структуры, соискатели исключаются.
+
 ОТЛИЧИЕ ОТ `part_tg_monitor/channel_value.py`: тот оценивает канал под ОДИН профиль
 (HR-релевантность конкретного пользователя). Здесь — ЖАНРОВАЯ оценка, независимая от
 направления: «постит ли канал вакансии вообще». Нужна для каталога по ВСЕМ направлениям
@@ -19,6 +23,265 @@ import re
 from collections import Counter
 
 from core.text_match import _kw_hit, kw_pattern
+
+# Структура отличает объявления от прозы, где те же слова встречаются в статьях.
+_LABELS = {
+    "duties": ("обязанности",
+        "задачи",
+        "функционал",
+        "что делать",
+        "что нужно делать",
+        "что предстоит делать",
+        "чем предстоит заниматься",
+        "чем заниматься",
+        "что ты будешь делать",
+        "что вы будете делать",
+        "чем ты будешь заниматься",
+        "чем вы будете заниматься",
+        "основные задачи",
+        "ключевые задачи",
+        "зона ответственности",
+        "направления ответственности",
+        "основные направления ответственности",
+        "обов'язки",
+        "обовʼязки",
+        "vazifalar",
+        "responsibilities",
+        "duties",
+        "tasks",
+        "what you will do",
+        "what you'll do",
+        "your role",
+        "about the role",
+        "key responsibilities",
+        "job description",
+        "job summary"),
+    "reqs": ("требования",
+        "ожидания",
+        "мы ожидаем",
+        "что мы ждем",
+        "что мы ждём",
+        "мы ждём",
+        "мы ждем",
+        "наш идеальный кандидат",
+        "идеальный кандидат",
+        "кого мы ищем",
+        "кого ищем",
+        "кто нам нужен",
+        "будет плюсом",
+        "плюсом будет",
+        "нам важно",
+        "что важно",
+        "вимоги",
+        "talablar",
+        "requirements",
+        "qualifications",
+        "must have",
+        "nice to have",
+        "what we expect",
+        "who you are",
+        "skills",
+        "about you",
+        "опыт",
+        "опыт работы",
+        "experience"),
+    "offer": ("условия",
+        "условия работы",
+        "мы предлагаем",
+        "что мы предлагаем",
+        "предлагаем",
+        "что предлагаем",
+        "что даём",
+        "что мы даём",
+        "что мы даем",
+        "что ты получишь",
+        "что вы получите",
+        "бонусы",
+        "умови",
+        "ми пропонуємо",
+        "sharoitlar",
+        "we offer",
+        "what we offer",
+        "benefits",
+        "perks",
+        "conditions"),
+    "format": ("формат",
+        "формат работы",
+        "график",
+        "график работы",
+        "занятость",
+        "тип занятости",
+        "локация",
+        "город",
+        "место работы",
+        "формат роботи",
+        "графік",
+        "ish vaqti",
+        "manzil",
+        "location",
+        "schedule",
+        "employment",
+        "employment type",
+        "work format",
+        "work model",
+        "job type"),
+    "pay": ("зарплата",
+        "заработная плата",
+        "зп",
+        "з/п",
+        "оклад",
+        "вилка",
+        "доход",
+        "компенсация",
+        "оплата",
+        "заробітна плата",
+        "maosh",
+        "salary",
+        "compensation",
+        "pay",
+        "rate"),
+    "stack": ("стек", "stack", "tech stack", "уровень английского"),
+    "company": ("компания",
+        "о компании",
+        "о нас",
+        "вакансия",
+        "должность",
+        "позиция",
+        "роль",
+        "компанія",
+        "посада",
+        "kompaniya",
+        "lavozim",
+        "company",
+        "about us",
+        "about the company",
+        "position",
+        "positions",
+        "role",
+        "vacancy",
+        "job title",
+        "title"),
+    "apply": ("контакты",
+        "контакт",
+        "отклик",
+        "для отклика",
+        "как откликнуться",
+        "резюме",
+        "связь",
+        "aloqa",
+        "contacts",
+        "contact",
+        "how to apply",
+        "to apply",
+        "apply",
+        "send cv"),
+}
+_CORE = frozenset(("duties", "reqs", "offer", "format", "pay", "stack"))
+_AUX = frozenset(("company", "apply"))
+
+
+_STRICT_LABELS = frozenset(("опыт", "задачи", "ожидания", "формат", "график", "город",
+    "доход", "оплата", "компенсация", "pay", "rate", "format", "experience", "skills",
+    "tasks", "schedule", "location", "employment"))
+
+
+def _label_pattern(labels: tuple[str, ...], *, core: bool) -> re.Pattern[str]:
+    alternatives = "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+    broad = "|".join(re.escape(label) for label in sorted(set(labels) - _STRICT_LABELS, key=len, reverse=True))
+    # Неоднозначные поля не принимают произвольный текст перед двоеточием.
+    broad_line = rf"|(?:{broad})(?!\w)[^\n:]{{0,40}}:" if core and broad else ""
+    return re.compile(
+        rf"(?:^[^\w\n]{{0,8}}(?:{alternatives})(?!\w)"
+        rf"(?:\s*[:—–-]|[^\n]{{0,30}}$)"
+        rf"|^[^\w\n]{{0,8}}(?:{broad_line[1:] if broad_line else '(?!)'})"
+        rf"|(?<![\w-])(?:{alternatives})\s*:)", re.I | re.M,
+    )
+
+
+_LABEL_PATTERNS = {group: _label_pattern(labels, core=group in _CORE) for group, labels in _LABELS.items()}
+
+
+def _phrases(phrases: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(f"(?:{kw_pattern(phrase).pattern})" for phrase in phrases), re.I)
+
+
+_HEAD = _phrases(("ищем",
+        "требуется",
+        "требуются",
+        "в поиске",
+        "набираем",
+        "открыта позиция",
+        "новая вакансия",
+        "приглашаем",
+        "шукаємо",
+        "потрібен",
+        "потрібна",
+        "kerak",
+        "ishga",
+        "hiring",
+        "we are hiring",
+        "we're hiring",
+        "now hiring",
+        "job opening",
+        "new vacancy",
+        "new position",
+        "open position",
+        "open role",
+        "looking for",
+        "we're looking for",
+        "we are looking for",
+        "we are seeking",
+        "join our team",
+        "ищет",
+        "ищут",
+        "is hiring",
+        "is looking for",
+        "xodim kerak",
+        "ishchi kerak",
+        "talab qilinadi",
+        "ищу сотрудника",
+        "ищу сотрудников",
+        "ищу специалиста",
+        "ищу в команду",
+        "ищу человека",
+        "приглашает на работу",
+        "приглашаем на работу",
+        "urgent recruitment",
+        "urgent hiring"))
+_FORMAT = _phrases(("полная занятость",
+        "частичная занятость",
+        "full-time",
+        "full time",
+        "part-time",
+        "part time",
+        "удалённ",
+        "удаленн",
+        "удалёнк",
+        "удаленк",
+        "гибрид",
+        "hybrid",
+        "remote",
+        "релокаци",
+        "relocation"))
+_DUTY = _phrases(("вам предстоит", "вы будете", "тебе предстоит", "ты будешь", "you will", "you'll"))
+_EVENT = re.compile(r"(?<!\w)(?:вебинар|вебинара|вебинаре|вебинары|курс|курса|курсе|курсы|курсов|эфир|эфира|эфире|конференция|конференции|конференцию|мастер-класс|мастер-класса|интенсив|интенсива|практикум|практикума|тренинг|тренинга|регистрация|регистрацию|зарегистрироваться|подкаст|подкаста|webinar|webinars|course|courses|podcast|conference|register)(?!\w)", re.I)
+_APPLY_WORD = _phrases(("откликнуться",
+        "откликайтесь",
+        "отклик",
+        "резюме",
+        "cv",
+        "resume",
+        "apply",
+        "rezyume"))
+_CONTACT = re.compile(r"@\w{4,}|t\.me/|https?://|\b[\w.+-]+@[\w-]+\.\w+", re.I)
+_SALARY = re.compile(r"(?<![\d.,])\d[\d\s.,]*\s?(?:k|к|тыс\.?|млн)?\s?(?:₽|руб\.?|рублей|р\.|\$|usd|usdt|€|eur|грн|₴|сум|so'?m|₸|тенге)(?!\w)|[\$€]\s?\d", re.I)
+_CARD = re.compile(r"^[^\S\n]*([📍💼🏢💰💵💲])", re.M)
+_ARTICLE = re.compile(r"^[^\w\n]{0,8}(?:как|почему|зачем|что делать,? если|\d+\s+(?:ошиб|совет|способ|причин|вопрос|правил|шаг|признак)\w*|ошибки|советы|топ|дайджест|подкаст|кейс|how to|why|\d+\s+(?:tips|mistakes|ways|reasons))(?![\w-])", re.I)
+_QUESTION = re.compile(r"[?❓⁉]\W*$")
+_SEEKER = re.compile(r"^[^\w#\n]*#(?:резюме|resume|rezyume|rezyumi|cv|ищуработу)|\bish joyi kerak\b", re.I)
+_VACANCY_INFLECTION = re.compile(r"\bвакансі?[яиюйе]\w*", re.I)
+_HEAD_AT = re.compile(r"[^\W\d_)]\)?\s@\s[A-ZА-ЯЁ]")
+_JOB_HASHTAG = re.compile(r"(?<![\w#])#(?:ваканси\w*|vacanc\w*|hiring\w*|jobs?\b|работа\b)", re.I)
 
 # Маркеры жанра «объявление о работе». НЕ привязаны к профессии.
 # Делятся на две группы, потому что это разные по силе сигналы.
@@ -78,22 +341,79 @@ def job_signal(text: str) -> int:
     return len(markers)
 
 
+def job_post_features(text: str | None) -> dict:
+    """Вернуть признаки вакансии: группы полей, заголовок, оплату, контакт и карточку.
+
+    Также возвращаются признаки формата и обязанностей, статьи/вопроса/события,
+    соискателя и число маркеров прозы после объединения форм слова «вакансия».
+    Хэштег вакансии учитывается в любом месте текста; контакт — только вместе
+    со словом отклика в той же строке. Карточка требует двух разных ключевых
+    эмодзи (📍, 💼, 🏢) или одного ключевого и одного денежного (💰, 💵, 💲)
+    в начале строк. Отдельно отмечается маркер вакансии в первой непустой
+    строке: фраза найма, поле в начале строки или хэштег вакансии. Хэштег
+    соискателя проверяется в первой непустой строке; пустой текст допустим.
+    """
+    return _features(text, with_prose=True)
+
+
+def _features(text: str | None, *, with_prose: bool) -> dict:
+    """Собрать признаки; подсчёт маркеров прозы выполнять только по запросу."""
+    text = text or ""
+    lines = [line for line in text.splitlines() if line.strip()]
+    first = lines[0] if lines else ""
+    head_zone = " ".join(lines[:3])[:300]
+    card_emoji = set(_CARD.findall(text))
+    key_emoji = card_emoji & {"📍", "💼", "🏢"}
+    return {
+        "groups": {group for group, pattern in _LABEL_PATTERNS.items() if pattern.search(text)},
+        "head": bool(_HEAD.search(head_zone) or _HEAD_AT.search(first) or _JOB_HASHTAG.search(text)),
+        "first_line_marker": bool(_HEAD.search(first) or _JOB_HASHTAG.search(first)
+                                  or any(pattern.match(first) for pattern in _LABEL_PATTERNS.values())),
+        "salary": bool(_SALARY.search(text)),
+        "contact": any(_CONTACT.search(line) and _APPLY_WORD.search(line) for line in lines),
+        "card": len(key_emoji) >= 2 or bool(key_emoji and card_emoji & {"💰", "💵", "💲"}),
+        "format_inline": bool(_FORMAT.search(text)),
+        "duty_inline": bool(_DUTY.search(text)),
+        "article_title": bool(_ARTICLE.search(first)),
+        "question_title": bool(_QUESTION.search(first)),
+        "event_title": bool(_EVENT.search(first)),
+        "seeker": bool(_SEEKER.search(first) or re.search(r"\bish joyi kerak\b", text, re.I)),
+        # job_signal намеренно не меняем: он служит гейтом хэштегового discovery.
+        "prose_markers": job_signal(_VACANCY_INFLECTION.sub("вакансия", text)) if with_prose else 0,
+    }
+
+
 def looks_like_job_post(text: str, *, min_signals: int = 2) -> bool:
-    """Пост похож на объявление о работе.
+    """Оценить структуру вакансии, а не только число слов-маркеров в прозе.
 
-    Порог 2 маркера НАМЕРЕННО: одиночный маркер даёт много ложных (слово «job» в
-    названии крипто-проекта, «ищем» в посте про поиск багов). Два независимых
-    маркера почти всегда означают вакансию.
-
-    Анти-жанр («ищу работу», «хочу порекомендовать специалиста») отсекается сразу:
-    это соискатель или рекомендация, а не предложение работы — такой пост в наш
-    пайплайн не нужен и канал по нему оценивать нельзя.
+    Учитываются поля, найм в начале, зарплата, контакт для отклика и карточка;
+    формы «вакансия» объединяются. Заголовки статей, вопросов и событий требуют
+    сильной структуры, если в первой строке нет маркера вакансии. Анти-жанр
+    и сообщения соискателей сразу исключаются. min_signals — порог
+    структурного балла или числа маркеров прозы в обычной ветке классификации. Фраза об обязанностях
+    добавляет балл, но сама по себе не служит структурным якорем.
     """
     if not text:
         return False
     if any(_kw_hit(text, kw) for kw in NOT_JOB_MARKERS):
         return False
-    return job_signal(text) >= min_signals
+    features = _features(text, with_prose=False)
+    if features["seeker"]:
+        return False
+    groups = features["groups"]
+    core = len(groups & _CORE)
+    aux = int(bool(groups & _AUX))
+    support = features["salary"] + features["format_inline"] + features["contact"] + aux
+    title_veto = features["article_title"] or features["question_title"] or features["event_title"]
+    if title_veto and not features["first_line_marker"]:
+        return core + features["card"] + features["contact"] + features["salary"] + features["format_inline"] >= 4
+    anchor = (features["head"] or features["card"]
+              or bool(groups & (_CORE - {"pay"})))
+    if not anchor:
+        return support >= 1 and job_signal(_VACANCY_INFLECTION.sub("вакансия", text)) >= min_signals
+    score = features["head"] + features["duty_inline"] + min(core, 3) + features["card"] + support
+    return score >= min_signals or (score >= 1 and
+        job_signal(_VACANCY_INFLECTION.sub("вакансия", text)) >= min_signals)
 
 
 def normalize_post(text: str) -> str:

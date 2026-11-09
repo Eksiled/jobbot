@@ -1,6 +1,8 @@
 """Тесты каталога каналов (core/catalog.py) — чистые правила, без сети/БД."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 import core.catalog as catalog
@@ -10,12 +12,70 @@ from core.catalog import (
     channel_quality,
     channel_spam_share,
     confidence,
+    job_post_features,
     job_rate,
     job_signal,
     looks_like_job_post,
     normalize_post,
 )
 from part_tg_monitor.filtering import _kw_hit
+
+
+def test_salary_long_number_without_currency_is_fast():
+    start = time.perf_counter()
+    assert not job_post_features(" " + "1" * 5000 + " ")["salary"]
+    assert time.perf_counter() - start < 0.5
+
+
+def test_structural_threshold_applies_to_prose_markers():
+    assert not looks_like_job_post("Responsibilities: hiring", min_signals=100)
+
+
+def test_seeker_hashtag_after_blank_lines():
+    assert not looks_like_job_post("\n\n#резюме\nОпыт работы: подбор\nЗарплата: $1000")
+    assert job_post_features("\n\nIsh joyi kerak")["seeker"]
+
+
+def test_hyphenated_top_is_not_article():
+    assert looks_like_job_post("Топ-менеджер в финтех\nЗадачи: стратегия\nЗарплата: 500 000 ₽")
+
+
+def test_event_words_are_complete_forms():
+    assert looks_like_job_post("Эфириум-разработчик (Solidity)\nТребования: опыт\nУсловия: удалённо")
+    assert not looks_like_job_post("Вебинар: как закрывать вакансии\n\nРегистрация по ссылке")
+    assert not job_post_features("Курсор для разработчика")["event_title"]
+
+
+def test_ambiguous_labels_do_not_anchor_article_sentences():
+    text = "Опыт показывает: кандидаты врут в резюме.\nЗадачи HR на 2026 год: автоматизация.\nЧитайте дальше"
+    assert not looks_like_job_post(text)
+    assert not job_post_features("Pay attention: this is an article with advice.")["groups"]
+    assert looks_like_job_post("Опыт: подбор\nЗадачи: найм")
+
+
+def test_classifier_calculates_prose_only_when_needed(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "job_signal", lambda text: calls.append(text) or 2)
+    assert looks_like_job_post("Ищем рекрутера\nТребования: опыт")
+    assert calls == []
+    assert looks_like_job_post("Зарплата: $1000")
+    assert len(calls) == 1
+    assert job_post_features("text")["prose_markers"] == 2
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("text", [None, ""])
+def test_empty_features(text):
+    features = job_post_features(text)
+    assert features == job_post_features("")
+    assert all(not value for value in features.values())
+    assert isinstance(features["groups"], set)
+    assert features["prose_markers"] == 0
+
+
+def test_head_at_requires_role_and_capitalized_company():
+    assert not job_post_features("BTC @ 76k\n$5 fee")["head"]
+    assert job_post_features("Digital Recruiter @ SomeCorp")["head"]
 
 VACANCY_RU = (
     "Вакансия: Product Manager в финтех-стартап. Обязанности: развитие продукта. "
@@ -25,6 +85,125 @@ VACANCY_EN = (
     "We are hiring a Talent Acquisition Partner. Responsibilities: full-cycle hiring. "
     "Requirements: 3+ years. Full-time, remote. Competitive salary."
 )
+
+
+@pytest.mark.parametrize("text", [
+    "😊😊😊| вакансия может быть открыта, хотя нанимать уже не планируют.\n\n"
+    "Есть неприятная правда о поиске работы: открытая вакансия ещё не означает оффер. "
+    "Расскажу кейс👇\nКомпания искала руководителя отдела. Вакансия была опубликована, "
+    "резюме приходили, требования менялись...",
+    "Почему опыт в известной компании больше не гарантирует интерес работодателя❓\n\n"
+    "Кандидат отправляет резюме на вакансию, а требования...",
+    "🚨 Вакансия висит 40+ дней: пора забирать у подрядчика\n\n"
+    "Собственники отдают поиск агентствам, а вакансию закрыть не могут. "
+    "Мы закроем вакансию быстрее...",
+    "🤖 Живые HR больше не нужны? Компания готовит ИИ для 10 тыс. собеседований\n\n"
+    "Агенты сами будут разбирать резюме и закрывать вакансии...",
+    "Вебинар: как сократить срок закрытия вакансий\n\nРегистрация по ссылке. "
+    "Расскажем про требования к резюме и зарплатные вилки. Опыт работы спикера 15 лет.",
+    "5 ошибок в резюме, из-за которых вас не зовут на вакансию\n\n"
+    "1. Требования не прочитаны...",
+    "#резюме\n\nРаботаю в подборе 2,5 года. Опыт работы: найм, адаптация.\n"
+    "Зарплата: от 100 000 ₽",
+    "Ish joyi kerak:\n\n👨‍💼 Xodim: Ali\n🕑 Yosh: 24\n💰 Maosh: 5 mln so'm",
+    "📢 GLOBAL FIAT OTC — WE PAY FIAT FIRST!\n\nStrictly for USDT holders.\n"
+    "Contact: @someotcdesk\nRates from $1000",
+    "Рынок сокращает HR.\n\nПо данным hh, число вакансий упало на треть, "
+    "резюме стало больше на 17%, зарплата не растёт.",
+])
+def test_structural_negatives(text):
+    assert not looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("text", [
+    "🎬 Streaming 4K Premium Plan 🔥\n\n💎 Plans & Pricing\n\n"
+    "📅 1 Month – $2\n📅 3 Months – $5\n\n💰 UPI\n🪙 Crypto\n🌍 Wise\n\n"
+    "📩 DM to Order: @someshopbot",
+    "📢 GLOBAL FIAT OTC — WE PAY FIAT FIRST!\n\n🛡 OUR CORE GUARANTEES:\n"
+    "⚡️ We Pay First\n🌍 SUPPORTING 100+ COUNTRIES\n💵 USD | EUR | GBP\n"
+    "💰 Higher Volume = Higher Returns",
+    "Сколько нужно заработать, чтобы больше не работать: считаем в рублях 💸\n\n"
+    "Вы будете удивлены: капитал 30 000 000 ₽ — это минимум.",
+])
+def test_spam_and_inline_duty_prose_are_not_vacancies(text):
+    assert not looks_like_job_post(text)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("📍 Place\n📍 Another", False),
+    ("💰 Pay\n💵 More", False),
+    ("🌍 Remote\n🗓 Schedule\n⏰ Time\n🕘 Hours", False),
+    ("  📍 Place\n\t💼 Company", True),
+    ("🏢 Company\n💲 Pay", True),
+    ("Text 📍 Place\n💰 Pay", False),
+])
+def test_card_requires_distinct_key_emoji_or_key_and_money(text, expected):
+    assert job_post_features(text)["card"] is expected
+
+
+@pytest.mark.parametrize("text", [
+    "Менеджер по подбору персонала\n\nЗадачи:\n— холодный поиск\n"
+    "Требования:\n— опыт в массовом подборе\nУсловия:\n— официальное трудоустройство",
+    "Digital Recruiter @ SomeCorp\n\nот 1 000 $/мес на руки\n"
+    "Полная удалёнка\n\nЧто делать: вести полный цикл подбора.",
+    "👩‍💼 Эксперт по информационной безопасности\n💼 КомпанияX\n📍 Санкт-Петербург\n\n"
+    "Порекомендуйте экспертов в компанию! Бонус 35 000 рублей",
+    "Финтех-компания (HFT фонд) в поиске\n\n🔸 HR-бизнес-партнера и\n"
+    "🔸 Head of Talent Acquisition\n\nс релокацией в Дубай.",
+    "Ищем рекрутера / чат-оператора!\nЗ/п от $1600, выплаты каждую неделю",
+    "Xodim kerak:\n\n🏢 Idora: Apex Print\n💰 Maosh: 5 000 000 so'm\n📍 Manzil: Toshkent",
+    "Шукаємо HR-менеджера\n\nОбов'язки: підбір персоналу\nУмови: віддалено, 30 000 грн",
+    "Role: Senior React UI Developer\nLocation: Columbus, OH\nWork Model: Hybrid\n"
+    "Experience: 11+ Years",
+    "Regional Growth Lead (APAC)\n\nA stablecoin neobank is hiring. You will own "
+    "acquisition across 45 countries. Send your CV to jobs@example.com (apply).",
+    "😎 Прямо сейчас компания в поиске специалистов в HR:\n\n1️⃣ Старший HR BP\n"
+    "Вам предстоит управлять HR-процессами...",
+    "Рекрутер\nОбязанности: подбор\nТребования: опыт\nУсловия: курсы английского",
+])
+def test_structural_vacancies(text):
+    assert looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("text", [
+    "🎙 Вакансия: редактор подкастов\n\nМы делаем подкасты.\n\n"
+    "Что нужно делать: полный цикл производства.\nЗарплата: от 150 000 ₽",
+    "Ищем редактора для подкаст-проекта\n\nЧто предстоит делать:\n"
+    "— писать сценарии\nТребования:\n— опыт от 2 лет",
+    "🔥Новая вакансия - мечтали работать в HR? Ваш час настал.\n\n"
+    "Менеджер по оценке персонала\n\nОткликаться в телеграме @somehr_contact, резюме туда же",
+])
+def test_vacancy_marker_in_first_line_bypasses_title_veto(text):
+    assert looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("phrase", [
+    "новая вакансия", "new vacancy", "new position",
+])
+def test_new_head_phrases_are_first_line_markers(phrase):
+    assert job_post_features(f"{phrase}: подкаст")["first_line_marker"]
+
+
+def test_open_vacancy_prose_is_not_a_job_post():
+    assert not looks_like_job_post("открытая вакансия ещё не означает оффер\nРасскажу об этом подробнее.")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Обязанности: подкаст", True),
+    ("Вакансия: подкаст", True),
+    ("Подкаст #vacancy", True),
+    ("Вебинар: как сократить срок закрытия вакансий", False),
+    ("Подкаст про обязанности: детали", False),
+    ("Подкаст\nВакансия: редактор", False),
+])
+def test_first_line_marker_scope(text, expected):
+    assert job_post_features(text)["first_line_marker"] is expected
+
+
+def test_prose_inflections_collapse_and_original_signal_is_unchanged():
+    assert job_post_features("вакансия, вакансии, вакансию")["prose_markers"] == 1
+    assert job_signal("Обязанности: вести подбор. Требования: английский B2. "
+                      "Полная занятость.") == 3
 
 
 def test_detects_russian_vacancy():
@@ -91,6 +270,11 @@ def test_job_seeker_post_is_not_a_vacancy():
     text = ("Ищу работу: рекрутер, опыт работы 5 лет, резюме по ссылке. "
             "Требования к позиции: удалённо.")
     assert not looks_like_job_post(text)
+
+
+@pytest.mark.parametrize("hashtag", ["#rezyume", "#rezyumi", "#rezyumeDizayner"])
+def test_uzbek_seeker_hashtags_are_not_vacancies(hashtag):
+    assert not looks_like_job_post(f"{hashtag}\nВакансия: дизайнер, удалённо. Зарплата $1000.")
 
 
 def test_recommendation_post_is_not_a_vacancy():

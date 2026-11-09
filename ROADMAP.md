@@ -56,7 +56,7 @@ voice-дефолт — когда /metrics покажет меньше прав�
 - **Видимость результата:** ✅ ежедневная сводка (в dev 09.11) · 13 учёт откликов сайт/email + IMAP · 12 ассистент чата HH.
 
 ### ⏭ Очередь на ближайший свободный слот (09.11 вечер, по порядку)
-1. ⬜ **[баг] Мэтч-скор не показан на TG-карточке `/deferred`** — `part_tg_outreach/__init__.py` `tg_deferred_card` не выводит
+1. ✅ (B77, в dev 09.11) **[баг] Мэтч-скор не показан на TG-карточке `/deferred`** — `part_tg_outreach/__init__.py` `tg_deferred_card` не выводит
    `match_scores` (у HH `_deferred_card` выводит «🎯 Мэтч: N%» через `best_key_from_scores`). Пример — #40638 (senior_ta 92). Тест на баг.
 1a. ⬜ **[follow-up сводки] События сбоев в `action_log`** — сейчас блок «⚠️ Сбои» показывает только ТЕКУЩЕЕ состояние пауз
    (`hh_blocked` / `tg_flood_until_utc`); писать события FloodWait/капчи/разлогина (`part_hh/block.py`, `core/flood.py`); +

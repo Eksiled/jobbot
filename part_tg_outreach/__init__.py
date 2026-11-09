@@ -542,14 +542,19 @@ async def _replies_job(ctx, announce=False):
             ctx.log.warning('[tg_replies] notification failed', exc_info=True)
 
 
+def start_replies_scan(ctx) -> asyncio.Task:
+    task = asyncio.create_task(_replies_job(ctx, announce=True))
+    _reply_tasks.add(task)
+    task.add_done_callback(_reply_tasks.discard)
+    return task
+
+
 async def setup(ctx):
     ctx.scheduler.add_job(_replies_job, "interval", hours=replies_config(ctx.app.cfg).every_hours,
                           id="tg_replies", args=[ctx], next_run_time=datetime.now(UTC) + timedelta(minutes=5))
 
     async def replies_command(_message):
-        task = asyncio.create_task(_replies_job(ctx, announce=True))
-        _reply_tasks.add(task)
-        task.add_done_callback(_reply_tasks.discard)
+        start_replies_scan(ctx)
 
     ctx.notifier.dp.message.register(replies_command, Command("tg_replies"))
     ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],

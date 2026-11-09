@@ -148,7 +148,8 @@ def _add_binding_role(resumes, key, rid, hh_cfg):
 def _panel_kb() -> InlineKeyboardMarkup:
     """Верхний уровень — по платформам (масштабируемо: новые кнопки идут в свой раздел)."""
     return InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics")],
+        [_btn("📊 Статус", "do_status"), _btn("📈 Метрики", "do_metrics"),
+         _btn("📊 Сводка", "do_summary")],
         [_btn("🩺 Диагностика", "do_health")],
         [_btn("📱 Telegram ▸", "p_tg"), _btn("💼 HH ▸", "p_hh")],
         [_btn("🔗 LinkedIn ▸", "p_li")],
@@ -171,6 +172,7 @@ def _tg_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
         [_btn("📥 Очередь каналов ▸", "p_tg_queue")],
         [_btn("🔗 Поиск каналов ▸", "p_tg_disc")],
         [_btn("⚙️ Настройки TG ▸", "p_tg_set")],
+        [_btn("💬 Проверить ответы рекрутёров", "do_tg_replies")],
         [_btn("⬅ В панель", "panel")],
     ])
     return header, kb
@@ -228,7 +230,7 @@ _TG_HELP = (
 def _hh_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn("🧪 Тест (dry-run)", "do_hhtest"), _btn("🟥 Реальный прогон", "do_hhreal")],
-        [_btn("🧷 Проверить отклики сейчас", "do_nanny")],
+        [_btn("🧷 Проверить отклики сейчас", "do_nanny"), _btn("📨 Приглашения", "do_invites")],
         [_btn("⚙️ Настройки HH ▸", "p_hh_set")],
         [_btn("⬅ В панель", "panel")],
     ])
@@ -415,6 +417,24 @@ async def setup(ctx: AppContext) -> None:
             await cb.message.answer("🟥 HH: реальный прогон — отклики по подтверждению.")
             asyncio.create_task(run_hh_cycle(ctx, dry_run=False))
             await cb.answer("Запускаю HH")
+            return
+        if data == "do_summary":
+            if not ctx.app.cfg.metrics.daily_summary_enabled:
+                await cb.answer("Ежедневная сводка выключена в конфиге", show_alert=True)
+                return
+            from core.daily_summary import send_daily_summary
+            await cb.answer("Сводка")
+            await send_daily_summary(ctx, force=True)
+            return
+        if data == "do_invites":
+            from part_hh.invites_io import show_invites
+            await show_invites(ctx, cb.message)
+            await cb.answer()
+            return
+        if data == "do_tg_replies":
+            from part_tg_outreach import start_replies_scan
+            start_replies_scan(ctx)
+            await cb.answer()
             return
         if data == "do_metrics":
             from core.metrics import render_metrics

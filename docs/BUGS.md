@@ -730,5 +730,9 @@ invisible-виджет ≠ блок); текст «я не робот» — в `
 **Фикс (юзер выбрал вариант 3):** `part_tg_monitor/filtering.py` — `_telegram_contacts_only_in_tail` + `APPLY_TAIL_LINES=2`;
 `classify_apply(..., body_text=)` предпочитает прямую ссылку (hh/linkedin/site; НЕ email/телефон), если в теле (всё, кроме 2 последних
 непустых строк ВИДИМОГО текста) нет ни одного TG-контакта (@username / t.me, кроме invite/joinchat), а в хвосте есть. `@` в теле
-(«пишите @hr_anna») → telegram как раньше; нет ссылки → telegram. Скрытые URL из entities хвост не сдвигают (`body_text=text`).
+(«пишите @hr_anna») → telegram как раньше; нет ссылки → telegram. **Призыв в хвосте (регрессия по прогону 83 прошлых постов,
+id 1619 «…напишите @laliy_u.»):** контакт в хвосте = промо, только если в его строке (без самих @/t.me) нет слова-призыва
+`_RE_APPLY_CTA` (граница слова: напиш/пиш/контакт/резюме/отклик/связ/обращ, apply/write/contact/send/resume/dm/cv); строка из
+одного контакта → призыв ищется и в предыдущей строке («Резюме присылайте:
+@hr_anna»). Предел: «связи» в промо оставит telegram. Скрытые URL из entities хвост не сдвигают (`body_text=text`).
 `recruiter_contact` не менялся (`@forchiefs` по-прежнему сохраняется как контакт). Тесты `tests/test_apply_tail_contact.py`.

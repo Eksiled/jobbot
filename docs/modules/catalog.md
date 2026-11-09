@@ -14,6 +14,7 @@
 отдельным шагом (`core/direction.py`).
 
 ## Публичные функции
+- Скрипт разметки применяет `onboard.direction_min_job_share` из `config.yaml` к доле уникальных вакансий для всех направлений, не меняя домен и попадания маркеров.
 - `job_signal(text) -> int` — сколько РАЗНЫХ жанровых маркеров в посте. Считает разные маркеры,
   не вхождения: одно «job» не делает пост вакансией, «обязанности»+«зарплата»+«требования» — делает.
 - `looks_like_job_post(text, *, min_signals=2) -> bool` — пост похож на вакансию. Порог 2 намеренно
@@ -52,7 +53,7 @@
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`
-  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет только направление), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
+  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет направление и домен независимыми полями JSON; кэш `direction_domain`), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`),
   `core/settings_menu.py` (команды каталога в боте). `part_tg_monitor/hashtag_discovery.py` (07.11: гейт `job_signal`,
   скоринг `channel_quality`/`catalog_tier`, `looks_like_job_post` — только в `job_posts`). Результаты пишутся в БД через `core/db.py`.
 

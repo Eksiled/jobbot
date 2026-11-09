@@ -1,19 +1,22 @@
 """Направление вакансий канала независимо от жанра и бизнес-домена."""
 from __future__ import annotations
 
+import logging
 import re
 
 from core.text_match import _kw_hit, kw_pattern
 
 DIRECTIONS = (
     "hr", "engineering", "data", "product", "design", "marketing", "sales",
-    "finance", "support_ops", "mixed", "other",
+    "finance", "support_ops", "legal", "content", "customer_success", "security", "ops", "education", "mixed", "other",
 )
 
 DIRECTION_LABELS = {
     'hr': 'HR / рекрутинг', 'product': 'Продукт / проекты', 'engineering': 'Разработка',
     'data': 'Данные', 'design': 'Дизайн', 'marketing': 'Маркетинг', 'sales': 'Продажи',
     'finance': 'Финансы', 'support_ops': 'Поддержка / операции', 'mixed': 'Смешанные',
+    'legal': 'Юристы', 'content': 'Контент / креатив', 'customer_success': 'Customer success',
+    'security': 'Безопасность', 'ops': 'Администрирование / офис', 'education': 'Образование',
 }
 
 
@@ -32,7 +35,13 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "marketing": ("marketing", "marketer", "smm", "content manager", "media buyer", "growth manager", "маркетолог", "маркетинг", "контент менеджер", "медиабайер"),
     "sales": ("sales", "business development", "account manager", "продаж", "менеджер по продажам", "аккаунт менеджер"),
     "finance": ("finance", "financial analyst", "accountant", "accounting", "trader", "trading", "финанс", "бухгалтер", "трейдер", "торговля криптовалют"),
-    "support_ops": ("customer support", "support specialist", "operations manager", "office manager", "администратор", "поддержка клиентов", "операционный менеджер", "офис менеджер"),
+    "support_ops": ("customer support", "support specialist", "поддержка клиентов", "оператор поддержки", "support agent"),
+    "legal": ("юрист", "lawyer", "legal counsel", "юрисконсульт", "attorney", "paralegal", "corporate lawyer"),
+    "content": ("copywriter", "копирайтер", "content writer", "content editor", "copy editor", "video editor", "news editor", "managing editor", "editor-in-chief", "редактор", "сценарист", "videographer", "видеограф", "монтажер", "монтажёр", "illustrator", "иллюстратор", "контент-мейкер"),
+    "customer_success": ("customer success", "client success", "customer success manager", "customer success менеджер"),
+    "security": ("security engineer", "information security", "специалист по информационной безопасности", "pentester", "пентестер", "soc analyst", "appsec", "devsecops"),
+    "ops": ("operations manager", "office manager", "администратор офиса", "администратор салона", "администратор ресепшн", "администратор клиники", "администратор магазина", "операционный менеджер", "офис менеджер", "executive assistant", "personal assistant", "ассистент руководителя", "office administrator"),
+    "education": ("teacher", "преподаватель", "учитель", "tutor", "репетитор", "методист", "instructional designer", "curriculum"),
 }
 
 # Profile inference retains the original broad vocabulary and scoring.
@@ -113,7 +122,13 @@ def direction_hit_post(text: str, direction: str) -> bool:
 
 
 def _direction_hit_body(body: str, direction: str) -> bool:
-    return any(_kw_hit(body, marker) for marker in POST_MARKERS[direction])
+    return any(_role_hit(body, marker) for marker in POST_MARKERS[direction])
+
+
+def _role_hit(text: str, marker: str) -> bool:
+    if marker == "tutor":
+        return bool(re.search(r'\btutor\b', text, re.IGNORECASE))
+    return _kw_hit(text, marker)
 
 
 def profile_direction(profile) -> str | None:
@@ -122,7 +137,7 @@ def profile_direction(profile) -> str | None:
         return explicit
     text = ' '.join([getattr(profile, 'headline', '') or '',
                      *(getattr(profile, 'target_roles', None) or [])])
-    scores = {direction: sum(bool(_kw_hit(text, marker)) for marker in markers)
+    scores = {direction: sum(bool(_role_hit(text, marker)) for marker in markers)
               for direction, markers in MARKERS.items()}
     best = max(scores.values(), default=0)
     winners = [direction for direction, score in scores.items() if score == best]
@@ -149,6 +164,13 @@ def _distinct_posts(posts: list[str]) -> list[str]:
             seen.add(key)
             distinct.append(post)
     return distinct
+
+
+def apply_job_share(label: str, job_posts: int, total_posts: int, min_share: float) -> str:
+    """Keep a direction only when enough distinct viewed posts are vacancies."""
+    if total_posts == 0 or job_posts / total_posts < min_share:
+        return "other"
+    return label
 
 
 def direction_scores(posts: list[str]) -> dict[str, int]:
@@ -183,7 +205,7 @@ def classify_direction(
     return "other", 0.0
 
 
-DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "none")
+DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "edtech", "healthtech", "traveltech", "proptech", "foodtech", "hrtech", "legaltech", "adtech", "ecommerce", "gamedev", "ai_ml", "b2b_saas", "marketplace", "logistics", "telecom", "cybersecurity", "govtech", "media", "none")
 TARGET_DOMAINS = ("hft", "fintech", "crypto", "web3")
 # Bare "defi" also matches "definition" under prefix matching.
 DOMAIN_MARKERS = {
@@ -192,12 +214,90 @@ DOMAIN_MARKERS = {
     "crypto": ("crypto", "крипт", "blockchain", "блокчейн", "bitcoin", "биткоин", "defi protocol", "nft", "cryptocurrency"),
     "web3": ("web3", "web 3.0", "smart contract", "смарт-контракт"),
     "igaming": ("igaming", "gambling", "гемблинг", "гэмблинг", "casino", "казино", "betting", "беттинг", "букмекер", "sportsbook"),
+    "edtech": ("edtech", "эдтех", "online school", "онлайн-школ", "образовательная платформа"),
+    "healthtech": ("healthtech", "medtech", "телемедицин", "digital health"),
+    # Avoid generic tourism and real-estate skills or roles.
+    "traveltech": ("traveltech", "travel tech", "online travel agency", "booking platform", "туристическая компания", "туристическое агентство"),
+    # A property mention alone does not identify a property business.
+    "proptech": ("proptech", "real estate platform", "платформа недвижимости"),
+    "foodtech": ("foodtech", "фудтех", "доставка еды", "food delivery"),
+    # ATS is often a tool requirement, not the employer's product.
+    "hrtech": ("hrtech", "hr tech", "hr-tech", "ats platform", "ats provider"),
+    "legaltech": ("legaltech", "legal tech", "легалтех"),
+    "adtech": ("adtech", "martech", "ad network", "рекламная сеть", "programmatic"),
+    "ecommerce": ("e-commerce", "ecommerce", "интернет-магазин", "retail", "ритейл"),
+    "gamedev": ("gamedev", "геймдев", "game studio", "игровая студия"),
+    # AI skills and tools alone do not identify an AI company.
+    "ai_ml": ("ai startup", "ai-стартап", "ai company", "ai-компания", "ai lab",
+              "ai product company", "llm platform", "foundation model", "разработчик нейросетей",
+              "ai-продукт", "ml-платформ", "computer vision company"),
+    "b2b_saas": ("b2b saas", "saas"),
+    # Sellers and marketplace managers are not necessarily marketplace operators.
+    "marketplace": ("маркетплейс для", "наш маркетплейс", "marketplace platform", "marketplace company"),
+    # Supply-chain and logistics skills occur outside logistics companies.
+    "logistics": ("logistics company", "logistics provider", "логистическая компания", "delivery service", "служба доставки"),
+    "telecom": ("telecom", "телеком", "оператор связи"),
+    # Security roles and skills do not imply a security-product company.
+    "cybersecurity": ("cybersecurity company", "cybersecurity platform", "infosec company", "компания по кибербезопасности", "платформа кибербезопасности"),
+    # Government clients or experience do not imply a govtech company.
+    "govtech": ("govtech", "government technology company", "платформа для госсектора"),
+    # Bare медиа can describe a skill or role, including медиа-байера.
+    "media": ("media company", "медийная компания", "медиа компания", "издательств", "newsroom"),
 }
+
+DOMAIN_SYNONYMS = {
+    "crypto": "crypto", "крипт": "crypto", "криптовалют": "crypto",
+    "fintech": "fintech", "финтех": "fintech", "hft": "hft", "high-frequency": "hft", "трейдинг": "hft",
+    "web3": "web3", "блокчейн": "crypto", "blockchain": "crypto",
+    "igaming": "igaming", "гемблинг": "igaming", "gambling": "igaming", "беттинг": "igaming", "betting": "igaming",
+    "hr tech": "hrtech", "hrtech": "hrtech", "hr-tech": "hrtech", "recruitment automation": "hrtech",
+    "ai": "ai_ml", "ai / automation": "ai_ml", "artificial intelligence": "ai_ml", "machine learning": "ai_ml", "ml": "ai_ml", "ии": "ai_ml",
+    "b2b saas": "b2b_saas", "saas": "b2b_saas",
+    "edtech": "edtech", "эдтех": "edtech", "healthtech": "healthtech", "medtech": "healthtech",
+    "e-commerce": "ecommerce", "ecommerce": "ecommerce", "ритейл": "ecommerce", "retail": "ecommerce",
+    "gamedev": "gamedev", "геймдев": "gamedev", "marketplace": "marketplace", "маркетплейс": "marketplace",
+    "logistics": "logistics", "логистик": "logistics", "telecom": "telecom", "телеком": "telecom",
+    "cybersecurity": "cybersecurity", "кибербезопасност": "cybersecurity", "govtech": "govtech",
+    "media": "media", "медиа": "media", "adtech": "adtech", "martech": "adtech",
+    "traveltech": "traveltech", "proptech": "proptech", "foodtech": "foodtech", "legaltech": "legaltech",
+}
+
+
+def map_target_domains(values: list[str]) -> tuple[list[str], list[str]]:
+    """Map profile phrases to ordered, unique domain codes and unknown inputs."""
+    codes, unknown = [], []
+    for value in values:
+        matches = [(match.start(), index, code) for index, (phrase, code) in enumerate(DOMAIN_SYNONYMS.items())
+                   if (match := (re.search(r'\bмедиа\b', value, re.IGNORECASE)
+                                 if phrase == 'медиа' else kw_pattern(phrase).search(value)))]
+        if not matches:
+            unknown.append(value)
+        for _, _, code in sorted(matches):
+            if code not in codes:
+                codes.append(code)
+    return codes, unknown
+
+
+def profile_target_domains(app) -> dict[str, list[str]]:
+    """Collect ordered profile domain priorities by direction and across profiles."""
+    result = {direction: [] for direction in active_directions(app)}
+    result['mixed'] = []
+    profiles = app.profiles.items() if app.profiles else [('default', app.profile)]
+    for profile_name, profile in profiles:
+        codes, unknown = map_target_domains(getattr(profile, 'target_domains', None) or [])
+        for value in unknown:
+            logging.getLogger(__name__).warning('[direction] target_domain не распознан: %r (profile %s)', value, profile_name)
+        direction = profile_direction(profile)
+        for bucket in dict.fromkeys((direction, 'mixed')):
+            if bucket in result:
+                result[bucket].extend(code for code in codes if code not in result[bucket])
+    return result
 
 
 def domain_scores(posts: list[str]) -> dict[str, int]:
     posts = _distinct_posts(posts)
-    return {domain: sum(any(_kw_hit(post, marker) for marker in markers) for post in posts)
+    return {domain: sum(any(_kw_hit(post, marker) for marker in markers)
+                        for post in posts)
             for domain, markers in DOMAIN_MARKERS.items()}
 
 

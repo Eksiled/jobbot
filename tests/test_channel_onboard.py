@@ -81,6 +81,20 @@ def test_direction_modes_and_fallback():
                                          push_count=1) == assign_modes(plain, 1)
 
 
+def test_direction_domain_priorities_and_fallback():
+    rows = [dict(username=name, quality_score=score, direction=direction, domain=domain)
+            for name, score, direction, domain in [
+                ('pm_sa', 100, 'product', 'b2b_saas'), ('pm_hr', 5, 'product', 'hrtech'),
+                ('hr_crypto', 90, 'hr', 'crypto'), ('hr_fintech', 1, 'hr', 'fintech')]]
+    def pushes(priority):
+        result = assign_modes_by_direction(rows, ['product', 'hr'], push_per_direction=1,
+                                           mixed_push=0, push_count=0, domain_priority=priority)
+        return [name for name, mode, _ in result if mode == 'push']
+    assert pushes({'product': ['hrtech', 'b2b_saas'], 'hr': ['fintech', 'crypto']}) == ['pm_hr', 'hr_fintech']
+    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_fintech']
+    assert pushes({}) == ['pm_sa', 'hr_fintech']
+
+
 def test_direction_fallback_deduplicates_normalized_usernames():
     rows = [dict(username=' @Alpha ', quality_score=3),
             dict(username='alpha', quality_score=2),

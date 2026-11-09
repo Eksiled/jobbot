@@ -669,7 +669,7 @@ def _channel_file_lines(path):
 
 def _onboard_candidates(ctx, *, with_breakdown=False):
     from core.config import REMOVED_CHANNELS_PATH
-    from core.direction import active_directions
+    from core.direction import active_directions, profile_target_domains
     from part_tg_monitor.channel_onboard import (
         assign_modes_with_breakdown,
         select_candidates,
@@ -682,7 +682,8 @@ def _onboard_candidates(ctx, *, with_breakdown=False):
     directions = active_directions(ctx.app)
     assigned, breakdown = assign_modes_with_breakdown(
         selected, directions, push_per_direction=cfg.push_per_direction,
-        mixed_push=cfg.mixed_push, push_count=cfg.push_count)
+        mixed_push=cfg.mixed_push, push_count=cfg.push_count,
+        domain_priority=profile_target_domains(ctx.app))
     if with_breakdown:
         return assigned, breakdown
     return assigned

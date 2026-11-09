@@ -1,12 +1,14 @@
 # core/direction.py — классификатор направления канала
 
 ## Назначение
-Чистый классификатор направления вакансий канала (11 категорий: hr/engineering/data/product/design/
-marketing/sales/finance/support_ops/mixed/other), **независимо от жанра и бизнес-домена**. Ось отдельная от
+Чистый классификатор направления вакансий канала: hr/engineering/data/product/design/
+marketing/sales/finance/support_ops/legal/content/customer_success/security/ops/education/mixed/other,
+**независимо от жанра и бизнес-домена**. Ось отдельная от
 `catalog.py` (тот судит «постит ли вакансии вообще»): здесь — «вакансии КОГО постит». Нужен для разметки
 каталога по всем направлениям, из которого при онборде берётся выборка под профиль.
 
 ## Публичные функции
+- `apply_job_share(label, job_posts, total_posts, min_share) -> str` — возвращает `other` при пустой выборке или доле уникальных вакансий ниже порога.
 - `strip_contacts(text) -> str` — удаляет контактные сегменты перед проверкой поста.
 - `direction_hit_post(text, direction) -> bool` — проверяет очищенный пост по `POST_MARKERS`.
 - `direction_scores(posts) -> dict[str,int]` — сколько ПОСТОВ с маркером направления (не повторения
@@ -27,14 +29,16 @@ marketing/sales/finance/support_ops/mixed/other), **независимо от ж
   если в ней самой нет признака найма. В остальных сегментах удаляются адреса (включая телефон
   с `+`) и непосредственно предшествующие им контактные роли при явном разделителе `:`, `-`,
   `–` или `—`; без него удаляется только адрес. `direction_scores` очищает каждый уникальный
-  пост один раз. Маркер `администратор` сохранён как название вакансии.
+  пост один раз. Для ops используются уточнённые роли администратора офиса, салона, ресепшн,
+  клиники и магазина; системные и администраторы баз данных не относятся к ops. Для customer_success
+  используются customer/client success и `customer success менеджер`, но не менеджер по работе с клиентами.
 - **Маркеры — только профессии/специализации, НЕ домены** (`crypto`/`fintech` НЕ маркеры): сфера
   компании не говорит, кого она нанимает. `media buyer` → marketing, `trader` → finance.
 - **Порог отрыва `min_margin` намеренный:** криптоканал с HR и dev вакансиями НЕ должен принудительно
   попасть в одну категорию — при неоднозначности отдаём `mixed`.
 - `domain_scores(posts)` считает посты по доменным маркерам; `classify_domain(posts, category=None, *,
   min_hits=2, min_share=0.2)` выбирает домен по числу и доле постов, при равенстве — по порядку
-  `DOMAINS` (hft, fintech, crypto, web3, igaming, none). Иначе категория TGStat «Криптовалюты» /
+  `DOMAINS`. Иначе категория TGStat «Криптовалюты» /
   «Букмекерство» даёт crypto / igaming, либо none. `TARGET_DOMAINS` исключает igaming. Вместо `defi`
   используется `defi protocol`: префикс `defi` ошибочно совпадает с definition. Для HFT и fintech
   используются уточнённые фразы quantitative trading/trader, merchant acquiring и payment provider/processing/gateway
@@ -48,4 +52,8 @@ marketing/sales/finance/support_ops/mixed/other), **независимо от ж
 
 - `profile_direction(profile)` — явное или выведенное по ролям направление профиля.
 - `active_directions(app)` — текущие направления профилей с резервным target_direction.
+- `map_target_domains(values)` — распознаёт домены профиля по синонимам, возвращает уникальные коды по порядку и нераспознанные строки.
+  Синоним `медиа` совпадает только с отдельным словом, не с `медиабаинг` или `медиабайер`.
+- `profile_target_domains(app)` — объединяет домены по направлениям профилей и в `mixed`, предупреждает о нераспознанных строках.
 - `DIRECTION_LABELS` и `direction_label(direction)` — русские названия для интерфейса; неизвестный код возвращается без изменений.
+- Домены: hft, fintech, crypto, web3, igaming, edtech, healthtech, traveltech, proptech, foodtech, hrtech, legaltech, adtech, ecommerce, gamedev, ai_ml, b2b_saas, marketplace, logistics, telecom, cybersecurity, govtech, media, none. LLM возвращает JSON с независимыми полями `direction` и `domain`.

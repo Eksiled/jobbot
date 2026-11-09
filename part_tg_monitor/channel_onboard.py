@@ -105,14 +105,14 @@ def _direction_mode(candidates, directions):
 
 
 def assign_modes_by_direction(candidates, directions, *, push_per_direction, mixed_push,
-                              push_count, target_domains=TARGET_DOMAINS):
+                              push_count, domain_priority: dict[str, list[str]] | None = None):
     return assign_modes_with_breakdown(
         candidates, directions, push_per_direction=push_per_direction, mixed_push=mixed_push,
-        push_count=push_count, target_domains=target_domains)[0]
+        push_count=push_count, domain_priority=domain_priority)[0]
 
 
 def assign_modes_with_breakdown(candidates, directions, *, push_per_direction, mixed_push,
-                                push_count, target_domains=TARGET_DOMAINS):
+                                push_count, domain_priority: dict[str, list[str]] | None = None):
 
     unique = []
     seen = set()
@@ -144,8 +144,10 @@ def assign_modes_with_breakdown(candidates, directions, *, push_per_direction, m
             pulls.append(row)
     pushes = []
     for bucket in [*directions, 'mixed']:
+        priorities = (domain_priority or {}).get(bucket) or TARGET_DOMAINS
+        ranks = {domain: i for i, domain in reversed(list(enumerate(priorities)))}
         ordered = sorted(buckets[bucket], key=lambda row: (
-            _optional(row, 'domain') not in target_domains, -(row['quality_score'] or 0),
+            ranks.get(_optional(row, 'domain'), len(priorities)), -(row['quality_score'] or 0),
             normalize(row['username'])))
         quota = mixed_push if bucket == 'mixed' else push_per_direction
         pushes.extend(ordered[:quota])

@@ -218,6 +218,8 @@ class DiscoveryCfg(BaseModel):
 
 class OnboardCfg(BaseModel):
     enabled: bool = True
+    # Доля job-постов среди просмотренных, ниже — direction=other.
+    direction_min_job_share: float = Field(default=0.3, ge=0, le=1)
     push_count: int = 30
     push_per_direction: int = Field(default=15, ge=0)
     mixed_push: int = Field(default=10, ge=0)

@@ -38,11 +38,43 @@ class FakeDB:
     def mark_outcome(self, vid, outcome):
         self.rows[vid]['outcome'] = outcome
 
+    def hh_set_invite_pending(self, vid, expected_prev):
+        assert self.rows[vid]['outcome'] == expected_prev
+        self.rows[vid]['outcome'] = 'invite_pending'
+        return True
+
     def clear_hh_outcome(self, vid):
         self.rows[vid]['outcome'] = None
 
     def log(self, *args, **kwargs):
         pass
+
+
+@run_async
+async def test_invite_cards_and_send_failure(monkeypatch, caplog):
+    outcomes = {'2': 'invite_pending', '3': 'interview'}
+    ctx, _ = setup(monkeypatch, [[card(i, 'Приглашение') for i in range(1, 5)]],
+                   max_pages=1, outcomes=outcomes)
+    ctx.notifier.send.side_effect = [None, RuntimeError('send failed'), None, None]
+    result = await nanny.run_nanny(ctx)
+    assert result['changes'] == 2
+    assert ctx.db.rows['1']['outcome'] == ctx.db.rows['4']['outcome'] == 'invite_pending'
+    assert ctx.db.rows['3']['outcome'] == 'interview'
+    assert ctx.notifier.send.await_count == 4
+    assert '→ подтвердить: кнопки ниже или /invites' in ctx.notifier.send.await_args_list[0].args[0]
+    assert ctx.notifier.send.await_args_list[2].kwargs['reply_markup']
+    assert 'Не все карточки приглашений дошли' in ctx.notifier.send.await_args.args[0]
+    assert any(record.exc_info for record in caplog.records)
+
+
+@run_async
+async def test_grouped_send_failure_still_sends_card_and_fallback(monkeypatch):
+    ctx, _ = setup(monkeypatch, [[card(1, 'Приглашение')]], max_pages=1)
+    ctx.notifier.send.side_effect = [RuntimeError('group failed'), None, None]
+    result = await nanny.run_nanny(ctx)
+    assert result['changes'] == 1 and 'error' not in result
+    assert ctx.notifier.send.await_args_list[1].kwargs['reply_markup']
+    assert 'Не все карточки приглашений дошли' in ctx.notifier.send.await_args_list[2].args[0]
 
 
 class FakePage:

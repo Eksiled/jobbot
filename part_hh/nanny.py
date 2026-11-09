@@ -15,6 +15,7 @@ from collections import defaultdict
 from core.context import AppContext
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page, is_logged_out
+from part_hh.invites import invite_card_text, invite_keyboard, nanny_invite_decision
 from part_hh.parser import HHCheckUnknown, is_blocked, is_login_redirect
 from part_hh.runner import _HH_LOCK
 
@@ -24,7 +25,7 @@ _WARNED_UNKNOWN_IDS: set[str] = set()
 # HH outcome is derived from an exact status badge extracted from one response card.
 # Кнопка «Отказаться от отклика» не является бейджем и не классифицируется.
 _STATUS_LABELS = {
-    "interview": "📞 Приглашение/интервью",
+    "interview": "📨 Приглашение HH — ждёт подтверждения",
     "reject": "❌ Отказ",
     "viewed": "👁 Просмотрено работодателем",
     "offer": "✅ Выход на работу",
@@ -209,6 +210,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                     ctx.log.warning('[nanny] unknown badges: %s', unknown)
                     _WARNED_UNKNOWN_IDS.update(it['id'] for it in logged_unknown)
                 groups: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+                invite_cards = []
                 for it in negs:
                     vid, title = it["id"], it["title"]
                     # это отклик -> фиксируем как «отправлен» (в т.ч. ручные), для воронки
@@ -219,6 +221,13 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                         continue
                     row = ctx.db.hh_get(vid)
                     prev = (row["outcome"] if row and "outcome" in row.keys() else None)
+                    if outcome == "interview":
+                        if nanny_invite_decision(prev) and ctx.db.hh_set_invite_pending(vid, prev):
+                            origin = row["applied_by"] if row and "applied_by" in row.keys() else None
+                            company = row["company"] if row and "company" in row.keys() else ""
+                            groups[label].append((title, origin))
+                            invite_cards.append((vid, title, company))
+                        continue
                     if outcome == "pending" and prev != "viewed":
                         continue
                     stored_outcome = None if outcome == "pending" else outcome
@@ -235,7 +244,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                 if changes:
                     lines = [f"🧷 HH-няня: изменений статуса — {changes} "
                              f"(всего откликов на HH {len(negs)}):"]
-                    for label in ("📞 Приглашение/интервью", "❌ Отказ", "👁 Просмотрено работодателем",
+                    for label in ("📨 Приглашение HH — ждёт подтверждения", "❌ Отказ", "👁 Просмотрено работодателем",
                                   "✅ Выход на работу", "⏳ Ожидание / не просмотрен"):
                         g = groups.get(label)
                         if g:
@@ -243,7 +252,26 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
                             lines += [f"  • {t[:55]}{_origin_tag(o)}" for t, o in g[:15]]
                             if len(g) > 15:
                                 lines.append(f"  …и ещё {len(g) - 15}")
-                    await nf.send("\n".join(lines))
+                            if label == "📨 Приглашение HH — ждёт подтверждения":
+                                lines.append("  → подтвердить: кнопки ниже или /invites")
+                    delivery_failed = False
+                    try:
+                        await nf.send("\n".join(lines))
+                    except Exception:
+                        delivery_failed = True
+                        ctx.log.warning("[nanny] failed to send grouped alert", exc_info=True)
+                    for vid, title, company in invite_cards:
+                        try:
+                            await nf.send(invite_card_text(title, company, f"https://hh.ru/vacancy/{vid}"),
+                                          reply_markup=invite_keyboard(vid))
+                        except Exception:
+                            delivery_failed = True
+                            ctx.log.warning("[nanny] failed to send invite card for %s", vid, exc_info=True)
+                    if delivery_failed:
+                        try:
+                            await nf.send("📨 Не все карточки приглашений дошли — открой /invites")
+                        except Exception:
+                            ctx.log.warning("[nanny] failed to send invite fallback", exc_info=True)
                 elif announce:
                     await nf.send(f"🧷 HH-няня: откликов на HH {len(negs)}, новых изменений нет.")
                 result = {"items": len(negs), "changes": changes, "blocked": blocked}

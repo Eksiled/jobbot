@@ -340,6 +340,10 @@ class DB:
             self.conn.execute("UPDATE hh_applications SET outcome='viewed' WHERE outcome='reply'")
             self.conn.execute("INSERT INTO kv(key, value, updated_at) VALUES (?,?,?)",
                               ("migr_hh_reply_to_viewed_v1", "1", utcnow_iso()))
+        if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_hh_interview_to_pending_v1",)).fetchone():
+            self.conn.execute("UPDATE hh_applications SET outcome='invite_pending' WHERE outcome='interview'")
+            self.conn.execute("INSERT INTO kv(key, value, updated_at) VALUES (?,?,?)",
+                              ("migr_hh_interview_to_pending_v1", "1", utcnow_iso()))
         # Классифицировать уже накопленные HH-отклики на бот/ручной (одноразово, после
         # ALTER applied_by). Эвристика: бот всегда генерит сопроводительное, ручной/няня — нет.
         self.conn.execute(
@@ -1124,7 +1128,10 @@ class DB:
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
                 "interviews": outcomes["interview"] + outcomes["offer"],
-                "rejects": outcomes["reject"], "viewed": outcomes["viewed"]}
+                "rejects": outcomes["reject"], "viewed": outcomes["viewed"],
+                "invites": {key: self._count("hh_applications", f"outcome='{value}'", s, u)
+                            for key, value in (("pending", "invite_pending"), ("form", "invite_form"),
+                                               ("auto", "invite_auto"))}}
 
     @_db_locked
     def interviews_since(self, since_iso: str, until_iso: str) -> dict:
@@ -1231,6 +1238,47 @@ class DB:
         return self.conn.execute(
             "SELECT date, version, data FROM metrics_daily ORDER BY date DESC LIMIT ?",
             (limit,)).fetchall()
+
+    @_db_locked
+    def hh_set_invite_pending(self, vacancy_id: str, expected_prev: str | None) -> bool:
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET outcome='invite_pending', outcome_at=? WHERE vacancy_id=? "
+            "AND outcome IS ? AND (outcome IS NULL OR outcome NOT IN ('invite_pending','interview','invite_form','invite_auto'))",
+            (utcnow_iso(), vacancy_id, expected_prev))
+        self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_db_locked
+    def hh_confirm_invite(self, vacancy_id: str, outcome: str) -> tuple[str, str | None]:
+        if outcome not in ('interview', 'invite_form', 'invite_auto'):
+            raise ValueError('invalid invite outcome')
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET outcome=? WHERE vacancy_id=? "
+            "AND outcome IN ('invite_pending','interview','invite_form','invite_auto') AND outcome<>?",
+            (outcome, vacancy_id, outcome))
+        if cur.rowcount:
+            self.conn.commit()
+            return 'changed', outcome
+        row = self.conn.execute("SELECT outcome FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)).fetchone()
+        if row is None:
+            return 'missing', None
+        return ('same' if row['outcome'] == outcome else 'locked'), row['outcome']
+
+    @_db_locked
+    def hh_pending_invites(self, limit: int = 20) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT vacancy_id,title,company,url,outcome_at FROM hh_applications "
+                                 "WHERE outcome='invite_pending' ORDER BY outcome_at LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def hh_pending_invites_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM hh_applications WHERE outcome='invite_pending'").fetchone()[0]
+
+    @_db_locked
+    def invite_counts(self) -> dict:
+        row = self.conn.execute("SELECT COUNT(*) FILTER (WHERE outcome='invite_pending'), "
+                                "COUNT(*) FILTER (WHERE outcome='invite_form'), "
+                                "COUNT(*) FILTER (WHERE outcome='invite_auto') FROM hh_applications").fetchone()
+        return dict(zip(('pending', 'form', 'auto'), row, strict=True))
 
     @_db_locked
     def mark_outcome(self, vac_id: str, outcome: str) -> str:

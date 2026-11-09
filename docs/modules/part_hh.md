@@ -3,7 +3,7 @@
 ## Назначение
 Поиск вакансий на HH (залогиненный профиль `.hh_profile`), скоринг под профиль(и), генерация
 сопроводительного и отклик — с подтверждением человеком. Фоновый скрининг шлёт карточки мэтчей.
-Точка входа `async def setup(ctx)` регистрирует команды `/hh`,`/hh_test`,`/nanny`,`/screen`,`/hh_on`
+Точка входа `async def setup(ctx)` регистрирует команды `/hh`,`/hh_test`,`/nanny`,`/screen`,`/hh_on`,`/invites` (+колбэк `hhinv:`, B78)
 и колбэки фоновой карточки (`_apply_kb`): `hhapply:` (→`hh_begin_apply`+`apply_single`), `hhskip:`
 (→`hh_decline_if_pre_send`), **`hhdefer:` (`on_defer_cb`, 07.11, «📌 Отложить» на первой карточке) → `hh_defer_if_matched`
 только из `matched`** (`drafted` = отклик уже начат, отложка затёрлась бы `hh_save_cover_draft`); повтор →
@@ -118,6 +118,23 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `_merge_page(collected, items)` (чистая, дедуп по id), `_unknown_badges(items)` (чистая) → WARN
   `[nanny] unknown badges` с короткими надписями карточек без известного бейджа (диагностика, не вердикт; только новые id за процесс).
   Бейдж «ожидание/не просмотрен» снимает ТОЛЬКО исход `viewed` — ручные `reply/interview/offer/reject` не трёт.
+- **09.11 (B78): бейдж «Приглашение» ≠ собес.** Бейдж пишет НЕ `interview`, а **`invite_pending`** (`db.hh_set_invite_pending(vid, prev)`,
+  compare-and-set от увиденного `prev`; повторный бейдж на строке из invite-семейства — без изменений и без карточки,
+  `nanny_invite_decision`). После сводного алерта — по карточке на каждое новое приглашение «Это реальный собес?» с 3 кнопками;
+  сбой сводного алерта не мешает карточкам, сбой карточки → WARN + подсказка «открой /invites».
+
+### `invites.py` (чистое) + `invites_io.py` (aiogram) — подтверждение HH-приглашений (09.11, B78)
+- Исходы invite-семейства: `invite_pending` (ждёт) → кнопка **✅ Реальный собес** = `interview` · **📋 Анкета/тест** = `invite_form` ·
+  **❌ Нет / автоотбивка** = `invite_auto`. В «ответили»/собесы идёт ТОЛЬКО `interview` (+`offer`); остальные — отдельной строкой.
+- Чистое: `parse_invite_callback(data)` (`hhinv:<vacancy_id>:r|f|n`, fullmatch) · `invite_keyboard(vid)` · `invite_card_text(title, company,
+  url, current_outcome=None)` · `nanny_invite_decision(prev)` · `human_outcome(value)` (подпись исхода для алерта) · константы
+  `INVITE_FAMILY`/`CHOICES`/`LABELS`/`OUTCOME_HUMAN`.
+- I/O: `handle_invite_callback(ctx, cb)` — персистентный хендлер `hhinv:` (owner-фильтр), состояние в БД → **кнопки живут после
+  рестарта** (НЕ `notifier.confirm()`); `db.hh_confirm_invite` атомарный: переход из `invite_pending` и **переклик внутри семейства
+  разрешён** (решение юзера 09.11), повтор той же кнопки → «Уже отмечено», исход вне семейства (reject/offer/viewed…) → «locked», кнопки
+  не меняют (правка — `/responded`). Карточка перерисовывается по текущему исходу из БД, клавиатура остаётся.
+  `show_invites(ctx, msg)` — команда **`/invites`**: список `invite_pending` (≤20 карточек + «…и ещё N»).
+- `outcome_at` при подтверждении НЕ меняется (время приглашения — решение юзера 09.11).
 
 ### `block.py` — `paused`/`report_block`/`report_relogin` (пауза по капче/блоку + relogin-алерт, B73).
 - **Пауза «только отправка» по разметке (09.11, канарейка):** meta `hh_markup_broken` (+ `hh_markup_broken_source` =

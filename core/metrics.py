@@ -36,8 +36,10 @@ def _interviews(data: dict) -> int:
 
 def _fmt_headline(total: dict, week: dict) -> str:
     interviews = _interviews(total)
+    pending = total.get('invites', {}).get('pending', 0)
     return (f"🎯 Собесы: всего {interviews} · за 7 дней {week.get('interviews', 0)} · "
-            f"офферы {total.get('outcomes', {}).get('offer', 0)}")
+            f"офферы {total.get('outcomes', {}).get('offer', 0)}"
+            + (f" · ⏳ ждут подтверждения {pending}" if pending else ""))
 
 
 def _fmt_no_reaction(data: dict, days: int) -> str:
@@ -67,6 +69,10 @@ def _fmt_funnel(f: dict) -> str:
         f"ответили {f['replied']} ({rate:.0f}% response) → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
         f"   отдельно: 👁 просмотрено {f.get('viewed', o.get('viewed', 0))} · ❌ отказы {f.get('rejects', o.get('reject', 0))}",
     ]
+    if 'invites' in f:
+        invites = f['invites']
+        lines.append(f"   приглашения HH: ⏳ ждут подтверждения {invites.get('pending', 0)} · "
+                     f"📋 анкеты {invites.get('form', 0)} · ❌ автоотбивки {invites.get('auto', 0)}")
     if f.get("errors"):
         lines.append(f"⚠️ ошибок: {f['errors']}")
     return "\n".join(lines)

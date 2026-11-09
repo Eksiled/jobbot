@@ -27,6 +27,7 @@ from core.context import AppContext
 from core.timeutils import local_hour
 from part_hh import block
 from part_hh.block import paused
+from part_hh.invites_io import handle_invite_callback, show_invites
 from part_hh.nanny import nanny_loop, run_nanny
 from part_hh.runner import (
     _HH_CARD_LOCK,
@@ -50,6 +51,12 @@ def parse_tg_hh_callback(data):
 async def setup(ctx: AppContext) -> None:
     dp = ctx.notifier.dp
     owner = ctx.notifier.owner_id
+
+    async def on_invite_cb(cb: CallbackQuery) -> None:
+        await handle_invite_callback(ctx, cb)
+
+    async def on_invites(msg: Message) -> None:
+        await show_invites(ctx, msg)
 
     async def on_hh_on(msg: Message) -> None:
         ctx.db.set_meta("hh_blocked", "")
@@ -191,6 +198,8 @@ async def setup(ctx: AppContext) -> None:
         await cb.answer("📌 Отложено — смотри /deferred")
 
     dp.message.register(on_hh_test, Command("hh_test"))
+    dp.message.register(on_invites, Command("invites"), F.from_user.id == owner)
+    dp.callback_query.register(on_invite_cb, F.data.startswith("hhinv:"), F.from_user.id == owner)
     dp.message.register(on_canary, Command("hh_canary"))
     dp.message.register(on_hh_on, Command("hh_on"))
     dp.message.register(on_hh, Command("hh"))

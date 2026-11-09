@@ -1,3 +1,9 @@
+## 2026-11-10 ~06:00 (мейн: свод hh-reliability) [в dev, запушено]
+- Ветка `claude/hh-reliability-0f49ef` (5f81732): B82 нераспознанный HH-анализ → повтор/failed, не 0%; B83 диалог подтверждения вне
+  `_HH_LOCK` (`_submit_locked`, `/hh` в две фазы); B84 капча посреди отклика → deferred/needs_manual + пауза и алерт; 1a события
+  flood_wait/captcha/relogin/analysis_unparsed/auto_deferred в action_log + «За вчера: …» в блоке «⚠️ Сбои» сводки.
+  Ревью в сессии: Codex ×2 + /code-review high (7 fixed). На объединённом дереве: тесты/ruff/дрейф зелёные. **В бою — после рестарта.**
+
 ## 2026-11-10 ~05:30 (мейн: автопоиск по постам влит) [в dev, запушено]
 - ecb927d: автопоиск каналов по постам (`part_tg_monitor/post_search.py` + `post_search_io.py`, `channel_preview.py` вынесен из
   `scripts/fetch_channel_preview.py`). 10 запросов/день основным акком, Stars не тратятся (остаток до/после каждой страницы, paid-guard),

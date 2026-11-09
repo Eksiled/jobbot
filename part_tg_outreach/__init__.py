@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -73,6 +74,20 @@ def _blocking_violations(violations):
 def tg_deferred_card(row):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
+    score = None
+    if 'match_scores' in keys and row['match_scores']:
+        try:
+            scores = json.loads(row['match_scores'])
+            best_key = best_key_from_scores(scores)
+            if best_key is not None:
+                score = scores[best_key]['score']
+        except (ValueError, TypeError, KeyError, IndexError):
+            pass
+    if type(score) is not int and 'match_score' in keys:
+        score = row['match_score']
+    if type(score) is int:
+        parts.append(f'🎯 Мэтч: {score}%')
+    text_index = len(parts) + int('source_channel' in keys and bool(row['source_channel']))
     for key in ('source_channel', 'apply_url'):
         if key in keys and row[key]:
             value = str(row[key])
@@ -81,7 +96,7 @@ def tg_deferred_card(row):
         value = str(row['text'])
         budget = 3800 - len('\n'.join(parts)) - 1
         text = value if len(value) <= budget else value[:budget - 1] + '…'
-        parts.insert(1 + int('source_channel' in keys and bool(row['source_channel'])), text)
+        parts.insert(text_index, text)
     return "\n".join(parts)
 
 

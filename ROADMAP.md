@@ -39,6 +39,18 @@ archive сразу), остальные → pull (чтение без подпи
 нет — ужесточать `looks_like_job_post`; (3) `/channels` — живой превью по направлениям (подписки = живой TG, апрув); (4) 1a:
 2-й акк лимитом не упирается — решать по качеству, только узкие теги; (5) аудит A2–A8. Проверить: `/status` 60/40.
 
+### ⏸ Чистка подписочных каналов — ОТЛОЖЕНА до ~16.11 (решение юзера 09.11, пн)
+Причина: бот меняется каждый день (новые фильтры/распознаватель/таксономия 09.11), ноябрь — НЕ сезон (тишину косвенно
+подтверждает поток алертов Hirify); как каналы ведут себя в межсезонье — неизвестно. Неделю слушаем под новыми фильтрами, потом
+пересчёт и решение. Срез 09.11 (96 подписок, 30 дн, только чтение): 54 с 0 релевантных (за 60 дн тоже 0); молчат совсем 11
+(@crypto_vacancyy @fintech_jobs @helloworldagency @hirockits @igaming_work @tolokawork @tonhunt @vakanser + свежие авто от 08.11
+@hrhubworld @hrvacancy20 @it_hr_vacancy — рано судить); доменные крипто/финтех/web3 (~15, редкие HR — ОСТАВИТЬ, ценность-за-хит);
+общие с потоком и 0 под юзера — кандидаты (@hmoffice 234 · @myjobit 179 · @mindset_jobs 174 · @rabota_udalennaya_vakansii_tg 113 ·
+@hiddengurus 108 · @getitrussia 93 · @digital_jobster 76 · @vakanser_digital_smm · @workayte · @perezvonyu · @normrabota ·
+@vakansii_it · @jobs_it_digital · @vacancy_it_ulbitv); «странные» 0 (@habr_career @itrecruiting @techrecfamily @forchiefs
+@rff_channel) — проверить фильтр до отписки. Поток сконцентрирован: @job_in_hr = 37% релевантных за 14 дн, топ-5 > 50%.
+Отписка = живой TG, только по явному списку юзера.
+
 ### ⬜ [P0] HH: детект Яндекс SmartCaptcha (юзер 09.11 — HH использует Яндекс-капчу; первым, после распознавателя)
 Дыра: `part_hh/parser.py` (`is_blocked`/`blocked_content`) ловит капчу по url (`captcha|challenge`), `[data-qa*="captcha"]`,
 `form[action*="captcha"]` и тексту «подтвердите, что вы не робот / вы не робот / are you a robot». SmartCaptcha встраивается

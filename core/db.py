@@ -1500,6 +1500,13 @@ class DB:
             "ORDER BY quality_score DESC, job_posts DESC LIMIT ?", params).fetchall()
 
     @_db_locked
+    def catalog_tier(self, username: str) -> str | None:
+        """Вернуть tier одного канала каталога или None, если он отсутствует."""
+        uname = (username or '').lstrip('@').strip().lower()
+        row = self.conn.execute('SELECT tier FROM channel_catalog WHERE username=?', (uname,)).fetchone()
+        return row['tier'] if row else None
+
+    @_db_locked
     def catalog_stats(self) -> dict:
         """Сводка по каталогу: сколько в каком тире/статусе (для отчёта и /health)."""
         rows = self.conn.execute(
@@ -1531,6 +1538,12 @@ class DB:
             "quality_score DESC, queued_at, username LIMIT 1",
             (int(skip_push), int(cached_only))
         ).fetchone()
+
+    @_db_locked
+    def post_search_action_count_since(self, action, since):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM action_log WHERE module='tg_post_search' AND action=? AND ts>=?",
+            (action, since)).fetchone()[0]
 
     @_db_locked
     def hashtag_action_count_since(self, action, since):

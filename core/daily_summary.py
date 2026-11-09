@@ -47,6 +47,9 @@ def is_empty_day(day_funnel, counts) -> bool:
 def _optional_blocks(data: dict) -> list[str]:
     c = data['counts']
     blocks = []
+    pending = data.get('invites', {}).get('pending', 0)
+    if pending:
+        blocks.append(f"⏳ HH-приглашений ждут подтверждения: {pending} — /invites")
     nr = data.get('no_reaction', {})
     if nr.get('total', 0) or nr.get('silence', 0) or c.get('needs_manual', 0) or c.get('deferred', 0):
         blocks.append(f"⏳ Ждут тебя\n  Без реакции (старше {data['no_reaction_days']} дн.): {nr.get('total', 0)} · тишина после отклика {nr.get('silence', 0)}\n  Руками (needs_manual): {c.get('needs_manual', 0)}\n  📌 Отложено: {c.get('deferred', 0)}")
@@ -82,7 +85,7 @@ def render_summary(data: dict) -> str:
     if applied or any(outcomes.values()):
         blocks.append("📤 Сделано\n"
                       f"  Отклики: HH {bot + manual} (бот {bot} · руками {manual}) · TG-ЛС {dm} · email {email}{delta(applied, lambda h: h['applied'])}\n"
-                      f"  💬 Ответы рекрутёров: {outcomes.get('reply', 0)} · приглашения/собесы {outcomes.get('interview', 0)} · офферы {outcomes.get('offer', 0)} · отказы {outcomes.get('reject', 0)}")
+                      f"  💬 Ответы рекрутёров: {outcomes.get('reply', 0)} · собесы (подтверждённые) {outcomes.get('interview', 0)} · офферы {outcomes.get('offer', 0)} · отказы {outcomes.get('reject', 0)}")
     blocks.extend(_optional_blocks(data))
     return '\n\n'.join(blocks)
 
@@ -166,7 +169,7 @@ def collect(ctx) -> dict:
         history.append({'funnel': db.funnel(start, until),
                         'applied': sum(day_counts[k] for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email'))})
     now = datetime.now(tz_of(cfg))
-    return {'date': date, 'funnel': db.funnel(s, u), 'counts': counts,
+    return {'date': date, 'funnel': db.funnel(s, u), 'counts': counts, 'invites': db.invite_counts(),
             'history': history,
             'profiles': profile_breakdown(counts['profile_scores'], counts['habr_best_keys']),
             'habr_enabled': cfg.habr.enabled,

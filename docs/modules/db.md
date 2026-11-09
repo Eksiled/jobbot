@@ -113,6 +113,12 @@ meta хэштег-discovery: `hashtag_paid_guard` (стоп при платно�
 - **Зовёт:** вспомогательные хелперы модуля (`content_hash`, `_rows_describe_same_offer`).
 - **Кто зовёт:** практически все части через `AppContext.db` — `part_tg_monitor`, `part_hh`,
   `part_tg_outreach`, `core/metrics`, `core/diagnostics`, `scripts/catalog_*`, `core/settings_menu`.
+- **HH-приглашения (09.11, B78):** `hh_set_invite_pending(vid, expected_prev)` (CAS, не трогает invite-семейство) ·
+  `hh_confirm_invite(vid, outcome) -> (status, current)` (`changed`/`same`/`locked`/`missing`; `outcome_at` не меняет) ·
+  `hh_pending_invites(limit=20)` / `hh_pending_invites_count()` · `invite_counts()` (текущие тоталы `pending/form/auto`).
+  `funnel()` → ключ `invites` (в окне `created_at`, как прочие исходы); `replied`/`interviews` invite_* НЕ считают.
+  **Миграция `migr_hh_interview_to_pending_v1`** (одноразовая, маркер в `kv`): все HH `interview` → `invite_pending` без рассылки
+  карточек (размечаются через `/invites`); `outcome_at` сохраняется; подтверждённые после неё `interview` не откатываются.
 - **Миграция `migr_hh_reply_to_viewed_v1` (07.11, одноразовая, маркер в `kv`):** HH `outcome='reply'` → `'viewed'`
   (няня писала «просмотрен» как ответ). Повторно не гоняется — новые `reply` не трогает.
 - **TG-трекер ответов (07.11, Слайс 2):** колонка `tg_vacancies.outreach_by` (`bot`/`manual`; одноразовая миграция

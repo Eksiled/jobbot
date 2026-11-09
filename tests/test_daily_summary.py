@@ -80,6 +80,11 @@ def test_collect_history_uses_sent_event_counts(monkeypatch):
     class FakeDB:
         def __init__(self):
             self.counted = []
+            self.invite_calls = 0
+
+        def invite_counts(self):
+            self.invite_calls += 1
+            return {'pending': 2}
 
         def daily_summary_counts(self, start, until):
             self.counted.append((start, until))
@@ -101,6 +106,7 @@ def test_collect_history_uses_sent_event_counts(monkeypatch):
     result = ds.collect(SimpleNamespace(app=SimpleNamespace(cfg=cfg), db=db, log=logging.getLogger(__name__)))
     assert db.counted == [('-1', '0')] + [(str(i), str(i + 1)) for i in range(-8, -1)]
     assert len(result['history']) == 7
+    assert db.invite_calls == 1 and result['invites'] == {'pending': 2}
     assert all(day['applied'] == 10 and day['funnel']['applied'] == 99 for day in result['history'])
 
 

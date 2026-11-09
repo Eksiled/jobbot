@@ -6,15 +6,15 @@
 комментарии) через `core/config.set_override`. Точка входа — `async def setup(ctx)`.
 
 ## Раскладка (перестройка 07.11 — «настройка живёт там, на что она влияет»)
-- **🎛 Панель** (`_panel_kb`, `/panel`, `/menu`): Статус · Метрики · Диагностика · 📱 Telegram ▸ · 💼 HH ▸ ·
+- **🎛 Панель** (`_panel_kb`, `/panel`, `/menu`): Статус · Метрики · 📊 Сводка (`do_summary` = `daily_summary.send_daily_summary(force=True)`, как `/summary`; при `metrics.daily_summary_enabled=false` — алерт «выключена», без отправки: команда тогда не зарегистрирована, кнопки сводки мертвы) · Диагностика · 📱 Telegram ▸ · 💼 HH ▸ ·
   LinkedIn ▸ · Стоп/Возобновить · ⚙️ Настройки ▸ · Ping · ❓ Команды · Закрыть.
 - **📱 Telegram ▸** (`p_tg`, `_tg_view` = шапка-счётчики + хаб): `📥 Очередь каналов ▸` (`p_tg_queue`,
   `_tg_queue_kb`: `do_onb_channels`/`do_onb_status`/`do_onb_cleanup` = те же `diagnostics.show_onboard`/
   `show_onboard_status`/`show_cleanup`, что и команды; `do_onb_unlisten` — ВРЕМЕННО подсказка «/unlisten @username»,
   пикер списка каналов — позже) · `🔗 Поиск каналов ▸` (`p_tg_disc`, `_tg_disc_kb`: авто-поиск, просветить,
   похожие, ревью, как работает) · `⚙️ Настройки TG ▸` (`p_tg_set`, `_tg_set_kb`: порог TG-вакансий, автопилот
-  TG-аутрич, порог автопилота TG).
-- **💼 HH ▸** (`p_hh`, `_hh_kb`): только действия — тест, реальный прогон, проверить отклики, `⚙️ Настройки HH ▸`
+  TG-аутрич, порог автопилота TG) · `💬 Проверить ответы рекрутёров` (`do_tg_replies` = `part_tg_outreach.start_replies_scan(ctx)`, та же фоновая задача, что `/tg_replies`; в хендлере не ждём).
+- **💼 HH ▸** (`p_hh`, `_hh_kb`): только действия — тест, реальный прогон, проверить отклики + `📨 Приглашения` (`do_invites` = `part_hh.invites_io.show_invites(ctx, cb.message)`, как `/invites`), `⚙️ Настройки HH ▸`
   (`p_hh_set`, `_hh_set_kb`: порог HH, лимит/день, скрининг фон, няня фон, «🤖 Автопилот HH: не реализован»). **С 07.11 `auto_hh` ничего не переключает и
   не пишет overrides** — только алерт «отклики всегда требуют подтверждения» (runner флаг не читает; поле
   `general.autopilot.hh` в конфиге сохранено под будущий автоотклик).

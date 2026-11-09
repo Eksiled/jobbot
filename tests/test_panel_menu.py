@@ -45,7 +45,7 @@ def test_navigation_keyboards():
         'set:do_onboard', 'set:do_deferred', 'set:llm']
     assert any(b.text == '👔 Роли' for row in menu._main_kb(ctx).inline_keyboard for b in row)
     expected = [
-        (menu._tg_view(ctx)[1], {'p_tg_queue', 'p_tg_disc', 'p_tg_set', 'panel'}),
+        (menu._tg_view(ctx)[1], {'p_tg_queue', 'p_tg_disc', 'p_tg_set', 'do_tg_replies', 'panel'}),
         (menu._tg_disc_kb(ctx), {'p_autodisc', 'do_channels', 'do_similar', 'do_review', 'do_tg_help', 'p_tg'}),
         (menu._tg_queue_kb(), {'do_onb_channels', 'do_onb_status', 'do_onb_cleanup', 'do_onb_unlisten', 'p_tg'}),
         (menu._tg_set_kb(ctx), {'tg_vac_thr_menu', 'auto_tgout', 'tg_thr_menu', 'p_tg'}),
@@ -56,6 +56,95 @@ def test_navigation_keyboards():
     for kb, parent in [(menu._thr_kb(ctx), 'p_hh_set'), (menu._lim_kb(ctx), 'p_hh_set'),
                        (menu._tg_thr_kb(ctx), 'p_tg_set'), (menu._tg_vac_thr_kb(ctx), 'p_tg_set')]:
         assert kb.inline_keyboard[-1][0].callback_data == 'set:' + parent
+
+
+def test_action_buttons_and_rows():
+    ctx = context()
+    panel = menu._panel_kb().inline_keyboard
+    hh = menu._hh_kb(ctx).inline_keyboard
+    tg = menu._tg_view(ctx)[1].inline_keyboard
+    assert [(b.text, b.callback_data) for b in panel[0]] == [
+        ('📊 Статус', 'set:do_status'), ('📈 Метрики', 'set:do_metrics'),
+        ('📊 Сводка', 'set:do_summary')]
+    assert [(b.text, b.callback_data) for b in hh[1]] == [
+        ('🧷 Проверить отклики сейчас', 'set:do_nanny'), ('📨 Приглашения', 'set:do_invites')]
+    assert [(b.text, b.callback_data) for b in tg[-2]] == [
+        ('💬 Проверить ответы рекрутёров', 'set:do_tg_replies')]
+    assert tg[-1][0].callback_data == 'set:panel'
+
+
+def test_action_callbacks_and_owner_filter(monkeypatch):
+    import core.daily_summary as daily_summary
+    import part_hh.invites_io as invites_io
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.metrics = NS(daily_summary_enabled=True)
+    summary = AsyncMock()
+    invites = AsyncMock()
+    scan = Mock()
+    monkeypatch.setattr(daily_summary, 'send_daily_summary', summary)
+    monkeypatch.setattr(invites_io, 'show_invites', invites)
+    monkeypatch.setattr(outreach, 'start_replies_scan', scan)
+    handler = router(ctx)
+    registration = ctx.notifier.dp.callback_query.register.call_args.args
+    for data in ('do_summary', 'do_invites', 'do_tg_replies'):
+        cb = callback(data)
+        cb.from_user = NS(id=ctx.notifier.owner_id)
+        assert all(f.resolve(cb) for f in registration[1:])
+        cb.from_user.id += 1
+        assert not all(f.resolve(cb) for f in registration[1:])
+        asyncio.run(handler(cb))
+        cb.answer.assert_awaited_once()
+        if data == 'do_summary':
+            cb.answer.assert_awaited_once_with('Сводка')
+            summary.assert_awaited_once_with(ctx, force=True)
+        elif data == 'do_invites':
+            invites.assert_awaited_once_with(ctx, cb.message)
+        else:
+            scan.assert_called_once_with(ctx)
+
+
+def test_summary_disabled(monkeypatch):
+    import core.daily_summary as daily_summary
+
+    ctx = context()
+    ctx.app.cfg.metrics = NS(daily_summary_enabled=False)
+    summary = AsyncMock()
+    monkeypatch.setattr(daily_summary, 'send_daily_summary', summary)
+    cb = callback('do_summary')
+
+    asyncio.run(router(ctx)(cb))
+
+    summary.assert_not_called()
+    cb.answer.assert_awaited_once_with('Ежедневная сводка выключена в конфиге', show_alert=True)
+
+
+def test_start_replies_scan_and_command(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.scheduler = NS(add_job=Mock())
+    ctx.app.cfg.tg_outreach.autopilot_interval_min = 10
+    monkeypatch.setattr(outreach, 'replies_config', lambda cfg: NS(every_hours=1))
+    job = AsyncMock()
+    monkeypatch.setattr(outreach, '_replies_job', job)
+
+    async def check():
+        task = outreach.start_replies_scan(ctx)
+        assert task in outreach._reply_tasks
+        await task
+        job.assert_awaited_once_with(ctx, announce=True)
+        await asyncio.sleep(0)
+        assert task not in outreach._reply_tasks
+        await outreach.setup(ctx)
+        command = ctx.notifier.dp.message.register.call_args_list[0].args[0]
+        start = Mock()
+        monkeypatch.setattr(outreach, 'start_replies_scan', start)
+        await command(NS())
+        start.assert_called_once_with(ctx)
+
+    asyncio.run(check())
 
 
 def test_hh_autopilot_is_disabled(monkeypatch):

@@ -1,8 +1,11 @@
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from core.config import PostSearchDiscoveryCfg
 from core.db import DB
@@ -280,6 +283,163 @@ def test_manual_search_reports_exception(monkeypatch):
         await next(iter(io._MANUAL_TASKS))
         ctx.notifier.send.assert_awaited_once_with('Ошибка поиска по постам')
         await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+
+def test_request_cancellation_keeps_first_page(monkeypatch):
+    async def scenario():
+        ctx = context()
+        monkeypatch.setattr(io, '_check_remains_locked',
+                            AsyncMock(side_effect=[10, 9, asyncio.CancelledError()]))
+        rows, stop = await io.search_query(
+            ctx, AsyncMock(return_value=page(datetime.now(UTC))), 'рекрутер', stats())
+        assert len(rows) == 1
+        assert rows[0]['query'] == 'рекрутер'
+        assert stop == 'network'
+
+    asyncio.run(scenario())
+
+
+def test_connection_error_is_network_stop(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(io, '_check_remains_locked', AsyncMock(side_effect=ConnectionError()))
+        rows, stop = await io.search_query(context(), AsyncMock(), 'рекрутер', stats())
+        assert rows == [] and stop == 'network'
+
+    asyncio.run(scenario())
+
+
+def test_task_cancellation_propagates(monkeypatch):
+    async def scenario():
+        entered = asyncio.Event()
+        never = asyncio.Event()
+
+        async def check(client):
+            entered.set()
+            await never.wait()
+
+        monkeypatch.setattr(io, '_check_remains_locked', check)
+        task = asyncio.create_task(io.search_query(context(), AsyncMock(), 'рекрутер', stats()))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('stop', ['network', 'error'])
+def test_partial_run_aggregates_and_saves_stop(monkeypatch, tmp_path, stop):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.post_search.queries = ['рекрутер']
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=None, channels=[])
+        ctx.app.cfg.hashtag = SimpleNamespace(min_views=20, broadcast_min_channels=3)
+        ctx.db.onboard_list = lambda: []
+        ctx.db.catalog_tier = lambda name: None
+        rows = [{'query': 'рекрутер'}]
+        received = []
+        monkeypatch.setattr(io, 'search_query', AsyncMock(return_value=(rows, stop)))
+        monkeypatch.setattr(io, 'aggregate_hits',
+                            lambda found, *args, **kwargs: received.append(found) or [])
+        monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'missing')
+        result = await io.run_post_search(ctx, object())
+        assert received == [rows]
+        assert result['stopped'] == stop
+        assert json.loads(ctx.db.get_meta('post_search_last_run'))['stopped'] == stop
+
+    asyncio.run(scenario())
+
+
+def test_flood_run_skips_aggregation(monkeypatch):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.post_search.queries = ['рекрутер']
+        monkeypatch.setattr(io, 'search_query', AsyncMock(return_value=([{'id': 1}], 'flood')))
+        aggregate = AsyncMock()
+        monkeypatch.setattr(io, 'aggregate_hits', aggregate)
+        result = await io.run_post_search(ctx, object())
+        assert result['stopped'] == 'flood'
+        aggregate.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_partial_alert_retries_and_clears_pending():
+    async def scenario():
+        ctx = context()
+        counts = dict(stopped=None, queries=1, pages=2, posts=3, candidates=4, carded=5,
+                      remains_before=10, remains_after=9)
+        await io._alert_partial_run(ctx, counts)
+        ctx.notifier.send.assert_not_awaited()
+        assert not ctx.db.get_meta('post_search_run_alert_pending')
+        counts['stopped'] = 'network'
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+        await io._alert_partial_run(ctx, counts)
+        pending = ctx.db.get_meta('post_search_run_alert_pending')
+        assert pending and 'обрыв связи' in pending
+        ctx.notifier.send.side_effect = None
+        assert await io.send_run_alert_pending(ctx)
+        ctx.notifier.send.assert_awaited_with(pending)
+        assert ctx.db.get_meta('post_search_run_alert_pending') == ''
+
+    asyncio.run(scenario())
+
+
+def test_partial_alert_appends_to_unsent_alert():
+    async def scenario():
+        ctx = context()
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+        counts = dict(stopped='network', queries=1, pages=2, posts=3, candidates=4, carded=5,
+                      remains_before=10, remains_after=9)
+        await io._alert_partial_run(ctx, counts)
+        first = ctx.db.get_meta('post_search_run_alert_pending')
+        counts['stopped'] = 'error'
+        await io._alert_partial_run(ctx, counts)
+        pending = ctx.db.get_meta('post_search_run_alert_pending')
+        assert pending.startswith(first + '\n\n')
+        assert 'прерван (ошибка)' in pending
+        assert ctx.notifier.send.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_processing_error_overrides_network_stop(monkeypatch, tmp_path):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.post_search.queries = ['рекрутер']
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=None, channels=[])
+        ctx.db.onboard_list = lambda: []
+        ctx.app.cfg.hashtag = SimpleNamespace(min_views=20, broadcast_min_channels=3)
+        monkeypatch.setattr(io, 'search_query', AsyncMock(return_value=([], 'network')))
+        monkeypatch.setattr(io, 'aggregate_hits', lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError('processing failed')))
+        monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'missing')
+        with pytest.raises(RuntimeError, match='processing failed'):
+            await io.run_post_search(ctx, object())
+        assert json.loads(ctx.db.get_meta('post_search_last_run'))['stopped'] == 'error'
+
+    asyncio.run(scenario())
+
+
+def test_loop_alerts_and_propagates_processing_error(monkeypatch):
+    async def scenario():
+        ctx = context()
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+        monkeypatch.setattr(io, 'mark_progress', lambda *args, **kwargs: None)
+        monkeypatch.setattr(io.asyncio, 'sleep', AsyncMock())
+
+        async def fail_run(ctx, client):
+            io._save_json(ctx, 'post_search_last_run', dict(queries=1, pages=2, posts=3))
+            raise RuntimeError('processing failed')
+
+        monkeypatch.setattr(io, 'run_post_search', fail_run)
+        with pytest.raises(RuntimeError, match='processing failed'):
+            await io.post_search_loop(ctx, object())
+        pending = ctx.db.get_meta('post_search_run_alert_pending')
+        assert 'упал при обработке (RuntimeError)' in pending
+        assert 'запросов 1, страниц 2, постов 3' in pending
 
     asyncio.run(scenario())
 

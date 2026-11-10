@@ -158,7 +158,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
         if scenario in ('new', 'relocation'):
             card = next(call.args[0] for call in nf.send.await_args_list if call.args[0].startswith('🟦 Title'))
             lines = card.splitlines()
-            assert lines[:3] == ['🟦 Title', 'Company', '🎯 Мэтч с CV: 90%']
+            assert lines[:3] == ['🟦 Title', 'Company', '🎯 Мэтч: 90% · a']
             assert (runner.RELOCATION_BADGE in lines) is (scenario == 'relocation')
             if scenario == 'relocation':
                 assert lines[3] == runner.RELOCATION_BADGE

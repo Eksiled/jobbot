@@ -17,7 +17,7 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
     db = DB(tmp_path / "match.sqlite")
     sent = []
     profile = object()
-    scorer = Mock(return_value=(score, "reason"))
+    scorer = Mock(return_value=(score, "reason <fit> & more"))
 
     async def classify(*args):
         return "relevant", "hr", ""
@@ -36,11 +36,11 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
         assert asyncio.run(monitor._process_message(ctx, None, None, set(),
                                                    NS(username="channel"), msg)) is delivered
         row = db.conn.execute("SELECT match_score, match_reason, status FROM tg_vacancies").fetchone()
-        assert tuple(row) == (score, "reason", "digested" if delivered else "low_match")
+        assert tuple(row) == (score, "reason <fit> & more", "digested" if delivered else "low_match")
         assert bool(sent) is delivered
         if delivered:
-            assert f"🎯 Мэтч с CV: {score}%" in sent[0][0]
-            assert "reason" not in sent[0][0]
+            assert f"🎯 Мэтч: {score}% · default" in sent[0][0]
+            assert "💬 reason &lt;fit&gt; &amp; more" in sent[0][0]
             rows = sent[0][1]["reply_markup"].inline_keyboard
             assert len(rows) == 1
             assert [button.callback_data for button in rows[0]] == ["tgdefer:1", "tgskip:1"]

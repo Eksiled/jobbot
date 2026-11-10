@@ -112,7 +112,7 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, exp
         assert row['status'] == 'digested' and row['match_score'] == expected_score
         assert ('штраф −15' in row['match_reason']) is badge
         card = sent.await_args.args[0]
-        assert f'🎯 Мэтч с CV: {expected_score}%' in card
+        assert f'🎯 Мэтч: {expected_score}%' in card
         assert (RELOCATION_BADGE in card) is badge
     finally:
         db.close()

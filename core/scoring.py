@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
@@ -82,6 +82,41 @@ def best_key_from_scores(scores: dict | None) -> str | None:
             if best_score is None or score > best_score or (score == best_score and raw > best_raw):
                 best_key, best_score, best_raw = key, score, raw
     return best_key
+
+
+def ctx_profiles(ctx):
+    return getattr(getattr(ctx, 'app', None), 'profiles', None)
+
+
+def match_lines(scores, profiles=None, score=None) -> list[str]:
+    """Format the winning profile's score and short reason for a vacancy card."""
+    try:
+        key = best_key_from_scores(scores)
+        if key is not None and isinstance(key, str):
+            entry = scores[key]
+            label = ' '.join(key.split())
+            if len(label) > 40:
+                label = label[:39].rstrip() + '…'
+            profile = profiles.get(key) if isinstance(profiles, Mapping) else None
+            headline = getattr(profile, 'headline', None)
+            if isinstance(headline, str):
+                headline = ' '.join(headline.split())
+                if len(headline) > 60:
+                    headline = headline[:59].rstrip() + '…'
+                if headline:
+                    label += f' ({headline})'
+            lines = [f"🎯 Мэтч: {entry['score']}% · {label}"]
+            reason = entry.get('reason')
+            if isinstance(reason, str):
+                reason = ' '.join(reason.split())
+                if len(reason) > 160:
+                    reason = reason[:159].rstrip() + '…'
+                if reason:
+                    lines.append(f'💬 {reason}')
+            return lines
+    except (TypeError, ValueError, KeyError, AttributeError):
+        pass
+    return [f'🎯 Мэтч: {score}%'] if type(score) is int else []
 
 
 def profile_for_vacancy(ctx, vacancy, tag=''):

@@ -44,7 +44,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   вызывающих модулей (GC). Сначала HH-строки (`hh_deferred()`, префикс «🌐 HH: », триаж → `apply_single`),
   затем TG-строки (`db.tg_deferred()`, префикс «✈️ TG: », триаж → `outreach_task`/`tg_deferred_open`/`mail_task` (по `tg_deferred_options`)/decline через
   `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
-  импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
+  импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке. Карточки скоринга, отложенного и `apply_from_tg` показывают профиль-победитель и причину через `match_lines`.
   Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
 - **`show_no_reaction(ctx, items, total, days)` (10.11) — карточки «⏳ Без реакции» (⚙️ Настройки → «⏳ Пропущенное» `set:do_noreact`; старый колбэк сводки `dsum:noreact` жив):** тот же
   реентранс-гард `hh_deferred_active`, что у `show_deferred` (один просмотр за раз); пусто → `NO_REACTION_EMPTY`; шапка с `total`

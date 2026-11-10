@@ -41,6 +41,8 @@ from core.scoring import (
     ProfileScores,
     best_key_from_scores,
     build_hh_search,
+    ctx_profiles,
+    match_lines,
     profile_choices_for_vacancy,
     profile_for_vacancy,
     resolve_resume_ids,
@@ -79,7 +81,7 @@ def _analysis_unparsed(info) -> bool:
 
 
 async def _analyze_profiles(ctx, text):
-    profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     analyses = []
 
     def analyze_profile(vacancy_text, profile):
@@ -226,7 +228,7 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 return ApplyDialogOutcome('stopped')
             if triage_card is None:
                 row = ctx.db.hh_get(vac_id)
-                triage_card = _deferred_card(row) if row else ''
+                triage_card = _deferred_card(row, ctx_profiles(ctx)) if row else ''
             if not triage_card:
                 triage_card = f'📌 {title}\n{url}'
             choice = await nf.triage(
@@ -287,11 +289,15 @@ def _fmt_pub(published_iso: str | None) -> str | None:
     return dt.strftime("%d.%m.%Y")
 
 
-def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
+def _format_card(v: dict, info: dict, published_at: str | None = None, row=None, profiles=None) -> str:
     """Карточка вакансии для подтверждения: ссылка + краткое описание (п.3/4).
     Формат/домен/зарплата/компания — из analyze_vacancy. Без сопроводительного."""
-    lines = [f"🟥 HH: {v['title']} — мэтч {info['score']}%",
-             f"🏢 {v['company']}"]
+    lines = [f"🟥 HH: {v['title']}", f"🏢 {v['company']}"]
+    try:
+        scores = json.loads(row['match_scores'] or '{}') if row is not None else None
+    except (ValueError, TypeError, KeyError, IndexError):
+        scores = None
+    lines.extend(match_lines(scores, profiles, info.get('score')))
     if info.get('relocation_flag'):
         lines.insert(1, RELOCATION_BADGE)
     if info.get('agency_flag'):
@@ -310,8 +316,6 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
     company = info.get("company") or ""
     if company and company.lower() != "не указана":
         lines.append(f"ℹ️ о компании: {company}")
-    if info.get("reason"):
-        lines.append(f"💡 {info['reason']}")
     pub = _fmt_pub(published_at)
     if pub:
         lines.append(f"📅 опубликовано {pub}")
@@ -319,7 +323,7 @@ def _format_card(v: dict, info: dict, published_at: str | None = None) -> str:
     return "\n".join(lines)
 
 
-def _deferred_card(row) -> str:
+def _deferred_card(row, profiles=None) -> str:
     keys = row.keys()
     lines = []
     if 'title' in keys:
@@ -336,11 +340,9 @@ def _deferred_card(row) -> str:
         lines.append(f"🏢 {row['company']}")
     try:
         scores = json.loads((row['match_scores'] if 'match_scores' in keys else None) or '{}')
-        key = best_key_from_scores(scores)
-        if key is not None:
-            lines.append(f"🎯 Мэтч: {scores[key]['score']}%")
+        lines.extend(match_lines(scores, profiles, row['match_score'] if 'match_score' in keys else None))
     except (ValueError, TypeError, KeyError, IndexError):
-        pass
+        lines.extend(match_lines(None, profiles, row['match_score'] if 'match_score' in keys else None))
     if 'url' in keys and row['url'] is not None:
         lines.append(row['url'])
     return "\n".join(lines)
@@ -366,7 +368,7 @@ async def show_deferred(ctx: AppContext) -> None:
             cur = ctx.db.hh_get(row['vacancy_id'])
             if cur is None or cur['status'] != 'deferred':
                 continue
-            choice = await nf.triage("🌐 HH: " + _deferred_card(cur), TRIAGE_OPTIONS,
+            choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), TRIAGE_OPTIONS,
                                      header="Отложенная вакансия:")
             if choice == 'apply':
                 if ctx.hh_stop_requested:
@@ -394,7 +396,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', '')), tg_deferred_options(cur),
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -477,7 +479,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 manual = cur['status'] == 'needs_manual'
                 options = ([('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
                            if manual else TRIAGE_OPTIONS)
-                choice = await nf.triage("🌐 HH: " + _deferred_card(cur), options, header="Без реакции:")
+                choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), options, header="Без реакции:")
                 if choice == 'apply':
                     if ctx.hh_stop_requested:
                         break
@@ -509,7 +511,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             options = ([('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
                        if previous_status == 'needs_manual' else tg_deferred_options(cur))
             choice = await nf.triage(
-                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', '')),
+                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)),
                 options, header="Без реакции:")
             if ctx.hh_stop_requested:
                 break
@@ -719,7 +721,7 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
                     f"это отклик сверх лимита." if is_hot and over_quota else "")
             prefix = "🔥 Горящая вакансия (свежая + высокий мэтч):\n" if is_hot else ""
-            await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub) + note,
+            await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub, row, ctx_profiles(ctx)) + note,
                                       reply_markup=_apply_kb(v["id"]))
             ctx.db.mark_hh_delivered(v["id"])
             ctx.db.mark_hh_canonical_delivered(key)
@@ -775,7 +777,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _guarded_page(ctx) as page:
             await ensure_resume_ids(ctx, page)
-            profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+            profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
             vacs = await parser.collect_vacancies(page, cfg.base_url, search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
@@ -954,10 +956,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 ctx.db.hh_update_pre_send(v['id'], status='skipped',
                                           skip_reason='дубль вакансии (другой регион)')
                 continue
-            card = _format_card(v, info, published_at)
+            card = _format_card(v, info, published_at, ctx.db.hh_get(v['id']), ctx_profiles(ctx))
             outcome = await _dialog_guarded(
                 ctx, vac_id=v['id'], url=v['url'], title=v['title'],
-                decide_card=card, triage_card=_format_card(v, info, published_at),
+                decide_card=card, triage_card=card,
                 salary=info.get('salary', ''), score=score, canonical_key=key,
                 include_decide=True, text=text)
             if outcome.action == 'stopped':
@@ -1037,7 +1039,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if preview and best is not None:
                     await nf.send("👀 Показываю лучшую для примера — как теперь выглядит "
                                   "карточка (она ниже порога, отклик не предлагаю):")
-                    await nf.send(_format_card(best[1], best[2]))
+                    await nf.send(_format_card(best[1], best[2], row=ctx.db.hh_get(best[1]['id']), profiles=ctx_profiles(ctx)))
             else:
                 await nf.send(f"HH: прогон завершён. "
                               f"{'Откликов' if not dry_run else 'DRY-RUN проб'}: {applied}. "
@@ -1328,9 +1330,10 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 updates['company'] = company
             if updates:
                 ctx.db.update_hh(hh_id, **updates)
-        info, score = {}, None
+        info, score, scores = {}, None, None
         try:
             result, info = await _analyze_profiles(ctx, text)
+            scores = result.scores
             score = result.best_score
             if not ctx.db.hh_update_pre_send(
                 hh_id, match_scores=json.dumps(result.scores, ensure_ascii=False),
@@ -1347,7 +1350,7 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                                detail=type(exc).__name__)
                 except Exception:
                     ctx.log.warning('HH analysis event logging failed', exc_info=True)
-            info, score = {'agency_flag': agency_verdict(text) == AGENCY}, None
+            info, score, scores = {'agency_flag': agency_verdict(text) == AGENCY}, None, None
             if not ctx.db.hh_update_pre_send(
                 hh_id, match_scores=None, match_score=None, match_reason=None,
                 recommendation_data=None,
@@ -1356,8 +1359,8 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 return
         warning = await _link_check(ctx, tg['text'], title, text)
         card = f'🟦 {title}\n{company}'
-        if score is not None:
-            card += f'\n🎯 Мэтч с CV: {score}%'
+        for line in match_lines(scores, ctx_profiles(ctx), score):
+            card += f'\n{line}'
         if info.get('relocation_flag'):
             card += f'\n{RELOCATION_BADGE}'
         if info.get('agency_flag'):

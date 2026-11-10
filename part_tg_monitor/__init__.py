@@ -34,7 +34,14 @@ from core.relocation import (
     apply_relocation_penalty,
     relocation_verdict,
 )
-from core.scoring import LOW_INFO_BADGE, apply_low_info_cap, best_key_from_scores, score_profiles
+from core.scoring import (
+    LOW_INFO_BADGE,
+    apply_low_info_cap,
+    best_key_from_scores,
+    ctx_profiles,
+    match_lines,
+    score_profiles,
+)
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -664,7 +671,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
     if ctx.textgen is not None:
         try:
-            profiles = getattr(ctx.app, "profiles", None) or {"default": ctx.app.profile}
+            profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             result = await asyncio.to_thread(
                 score_profiles, ctx.textgen.match_score, apply_text, profiles)
             raw_score = result.best_score
@@ -727,7 +734,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     # HTML не парсит &#x27;, апострофы бы ломали карточку.
     parts.append(html.escape(note, quote=False))
     if score is not None:
-        parts.append(html.escape(f"🎯 Мэтч с CV: {score}%", quote=False))
+        parts.extend(html.escape(line, quote=False) for line in
+                     match_lines(scores, ctx_profiles(ctx), score))
     if verdict == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency == AGENCY:

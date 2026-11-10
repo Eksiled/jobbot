@@ -27,8 +27,8 @@
   `expected_status` в `_deliver`; автопилот берёт только `None`/`pending`. `_prepare(silent=True)` после
   `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`;
   локальный хелпер `mark_needs_manual_if_pending`).
-- `tg_deferred_card(row, candidate_location='')` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (плашка `RELOCATION_BADGE` после
-  мэтча, если `relocation_verdict(text, location) == RELOC_ABROAD`; location — профиль-победитель через `profile_for_vacancy`, 09.11; + `AGENCY_BADGE` «🏢 Агентство», если `agency_verdict(text) == AGENCY`, 09.11; + `LOW_INFO_BADGE` «⚠️ мало данных», если `low_info_post(text + apply_url)` — признак в БД не хранится, вход как у ретрая, B87 10.11; полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; строка «🎯 Мэтч: N%» после `#id` — лучший из `match_scores`, фолбэк `match_score`, битое → без строки, B77 09.11; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
+- `tg_deferred_card(row, candidate_location='', profiles=None)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (мэтч с ключом профиля, headline и причиной через `match_lines`; плашка `RELOCATION_BADGE` после
+  мэтча, если `relocation_verdict(text, location) == RELOC_ABROAD`; location — профиль-победитель через `profile_for_vacancy`, 09.11; + `AGENCY_BADGE` «🏢 Агентство», если `agency_verdict(text) == AGENCY`, 09.11; + `LOW_INFO_BADGE` «⚠️ мало данных», если `low_info_post(text + apply_url)` — признак в БД не хранится, вход как у ретрая, B87 10.11; полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; фолбэк `match_score`, битое → без строки; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
 - **`tg_deferred_options(row)` / `tg_deferred_open(ctx, row)` (07.11, «Открыть» в `/deferred`):** первая кнопка
   триажа по `routing.deferred_action` — `email` → «✉️ Черновик письма» (`mail`, зовёт `mail_task`; mailto Telegram в

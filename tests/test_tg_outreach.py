@@ -104,7 +104,7 @@ def test_deferred_card_shows_best_profile_score():
 
     row = {'id': 1, 'match_scores': '{"senior_ta":{"score":92},"hrbp":{"score":70}}',
            'source_channel': 'channel', 'text': 'vacancy'}
-    assert tg_deferred_card(row).splitlines() == ['#1', '🎯 Мэтч: 92%', 'channel', 'vacancy']
+    assert tg_deferred_card(row).splitlines() == ['#1', '🎯 Мэтч: 92% · senior_ta', 'channel', 'vacancy']
 
 
 @pytest.mark.parametrize('scores, fallback, expected', [
@@ -143,7 +143,7 @@ def test_deferred_card_accepts_sqlite_row():
         db.execute('INSERT INTO vacancy VALUES (?, ?, ?)',
                    (1, '{"profile":{"score":92}}', 'vacancy'))
         row = db.execute('SELECT * FROM vacancy').fetchone()
-        assert tg_deferred_card(row) == '#1\n🎯 Мэтч: 92%\nvacancy'
+        assert tg_deferred_card(row) == '#1\n🎯 Мэтч: 92% · profile\nvacancy'
 
 
 def test_tg_deferred_open_falls_back_when_send_rejects_url():

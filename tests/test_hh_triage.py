@@ -254,7 +254,7 @@ def test_deferred_query_and_card(tmp_path):
         db.update_hh('3', match_scores='{"a": {"score": 72}, "b": {"score": 91}}')
         rows = db.hh_deferred()
         assert [row['vacancy_id'] for row in rows] == ['3', '1']
-        assert '91%' in runner._deferred_card(rows[0])
+        assert '91% · b' in runner._deferred_card(rows[0])
         assert 'Мэтч' not in runner._deferred_card({'title': 'T', 'company': '', 'url': 'U'})
         for scores in ('bad', '[]', '{"a": 99}', '{"a": {"score": true}}'):
             assert 'Мэтч' not in runner._deferred_card(
@@ -264,6 +264,14 @@ def test_deferred_query_and_card(tmp_path):
         assert '70%' in card and '99%' not in card
     finally:
         db.close()
+
+
+def test_screening_card_shows_profile_and_reason():
+    card = runner._format_card(
+        {'title': 'Role', 'company': 'Company', 'url': 'url'},
+        {'score': 72}, row={'match_scores': '{"senior_ta":{"score":72,"reason":"fit"}}'})
+    assert '🎯 Мэтч: 72% · senior_ta' in card
+    assert '💬 fit' in card
 
 
 @pytest.mark.parametrize('choice', ['defer', 'decline', 'write'])

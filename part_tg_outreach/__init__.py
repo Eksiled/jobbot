@@ -41,7 +41,9 @@ from core.scoring import (
     LOW_INFO_BADGE,
     _scores_of,
     best_key_from_scores,
+    ctx_profiles,
     effective_cv_path,
+    match_lines,
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
@@ -90,22 +92,17 @@ def _blocking_violations(violations):
     return [violation for violation in violations if violation.startswith(prefixes)]
 
 
-def tg_deferred_card(row, candidate_location: str = ""):
+def tg_deferred_card(row, candidate_location: str = "", profiles=None):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
-    score = None
+    scores = None
     if 'match_scores' in keys and row['match_scores']:
         try:
             scores = json.loads(row['match_scores'])
-            best_key = best_key_from_scores(scores)
-            if best_key is not None:
-                score = scores[best_key]['score']
         except (ValueError, TypeError, KeyError, IndexError):
             pass
-    if type(score) is not int and 'match_score' in keys:
-        score = row['match_score']
-    if type(score) is int:
-        parts.append(f'🎯 Мэтч: {score}%')
+    score = row['match_score'] if 'match_score' in keys else None
+    parts.extend(match_lines(scores, profiles, score))
     if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location) == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency_verdict(row['text'] if 'text' in keys and row['text'] else '') == AGENCY:
@@ -299,7 +296,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
                 return
-        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', '')), TG_TRIAGE_OPTIONS,
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx)), TG_TRIAGE_OPTIONS,
                                           header="Аутрич отменён — что делаем с вакансией?")
         if choice == "write":
             continue

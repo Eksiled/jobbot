@@ -282,7 +282,7 @@
 Зачем: в межсезонье вакансии редки → фичи пайплайна проверяются синтетикой без ожидания (ROADMAP «Очередь» п.2, первый шаг
 плана автопилота). Решения юзера: маркировка `tg_vacancies.is_test`, удаление прошлых при следующем `/smoke`, отчёт = пайплайн +
 авто-черновики, запуск сразу по команде (владелец, без расписания, один прогон за раз).
-- **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 6 штук (6-я `agency` с 09.11 по решению юзера: «Мы — кадровое
+- **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 7 штук (7-я `low_info` с 10.11 — хвост /code-review B87: «Нужен рекрутер на удалёнку, пишите в личку @smoke_recruiter_7», ориентир @job_in_hr/320778; проверки — плашка «⚠️ мало данных» по `info['low_info']` и мэтч ≤ `info['low_info_cap']` у ВСЕХ профилей из `match_scores` + у победителя, без капа/скоров → ❌; черновик не генерится; позиционный доступ к `FIXTURES` в тестах — только по `key`. 6-я `agency` с 09.11 по решению юзера: «Мы — кадровое
   агентство…», удалёнка, @smoke_recruiter_6; проверки — плашка 🏢 и мэтч ≤ `agency_cap` победителя, без поля → ❌; черновик не генерится): `code_phrase` («Бирюза», @smoke_recruiter_1) ·
   `hh_link` (hh.ru/vacancy/100000001) · `phone` (+7 999 000-00-00) · `relocation` (Limassol office/hybrid без релокации) ·
   `plain_remote` (линейный рекрутер web3); `CheckResult`/`FixtureResult`; `check_pipeline(fixture, row, info, penalty)` (фильтр,
@@ -291,7 +291,7 @@
   вопрос о релокации = последнее предложение с «?» в двух последних абзацах; нет «возглавил/руководил/led/headed»; нет контактов
   профиля; CV) · `render_report(results)` (≤4000, сноска про кэш релевантности).
 - **I/O (`smoke_io.py`):** `register_smoke(ctx)` (команда `/smoke` из `setup` ДО подключения Telethon; таска в `_SMOKE_TASKS`,
-  повтор во время прогона → «Смоук уже идёт») · `run_smoke(ctx)` под `_SMOKE_LOCK`: `db.delete_test_tg_vacancies()` → каждая
+  повтор во время прогона → «Смоук уже идёт») · `run_smoke(ctx)` под `_SMOKE_LOCK` (стартовое «прогоняю N» = `len(FIXTURES)`): `db.delete_test_tg_vacancies()` → каждая
   фикстура как фейковое сообщение (`SimpleNamespace`, источник `🧪smoke`, уникальный `mid`) через `_process_message(...,
   is_test=True, smoke_title, smoke_info)` → для 1/4/5 черновик `textgen.outreach(with_signature=False, pick_variant)` без
   отправки и без `bot_draft`, CV победителя через `cv_path_allowed` → отчёт. Падение вне фикстуры → `log.exception` + «🧪 Смоук

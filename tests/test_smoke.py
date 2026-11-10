@@ -1,9 +1,11 @@
 import asyncio
+import json
 import logging
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
 import part_tg_monitor as monitor
+from core.catalog import low_info_post
 from core.config import TgMonitorCfg
 from core.db import DB
 from part_tg_monitor import smoke_io
@@ -18,7 +20,7 @@ from part_tg_monitor.smoke import (
 
 
 def test_draft_checks_pass_and_fail():
-    phrase, _, _, relocation, plain, _ = FIXTURES
+    phrase, _, _, relocation, plain, _, _ = FIXTURES
     assert check_draft(phrase, 'Бирюза\nЗдравствуйте')[0].passed
     assert not check_draft(phrase, 'Здравствуйте')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?')[0].passed
@@ -60,6 +62,23 @@ def test_fixture_specific_pipeline_checks():
     assert all(c.passed for c in check_pipeline(FIXTURES[0], dict(base, apply_method='telegram'), info=info))
     assert not check_pipeline(FIXTURES[0], dict(base, apply_method='telegram'), info={'buttons': []})[-1].passed
     assert not check_pipeline(FIXTURES[2], phone, info={'buttons': ['tgout:1']})[-1].passed
+
+
+def test_low_info_pipeline_checks():
+    fixture = next(f for f in FIXTURES if f.key == 'low_info')
+    assert low_info_post(fixture.text)
+    assert all(not low_info_post(f.text) for f in FIXTURES if f.key != 'low_info')
+    row = dict(relevance='relevant', status='digested', match_score=30, apply_method='telegram',
+               match_scores=json.dumps({'a': {'score': 30, 'reason': ''}, 'b': {'score': 12, 'reason': ''}}))
+    info = dict(low_info=True, low_info_cap=30, buttons=['tgout:1'])
+    assert all(c.passed for c in check_pipeline(fixture, row, info=info))
+    assert not all(c.passed for c in check_pipeline(fixture, row, info=dict(info, low_info=False)))
+    assert not all(c.passed for c in check_pipeline(
+        fixture, dict(row, match_scores={'a': {'score': 30}, 'b': {'score': 85}}), info=info))
+    assert not all(c.passed for c in check_pipeline(fixture, dict(row, match_score=85), info=info))
+    assert not all(c.passed for c in check_pipeline(fixture, row, info={'low_info': True, 'buttons': ['tgout:1']}))
+    assert not all(c.passed for c in check_pipeline(fixture, dict(row, match_scores=None), info=info))
+    assert not all(c.passed for c in check_pipeline(fixture, dict(row, match_scores='{'), info=info))
 
 
 def test_deleted_smoke_outreach_is_reported_as_missing():
@@ -105,6 +124,15 @@ def test_smoke_runs_pipeline_twice_without_dedup_or_hh_mark(tmp_path, monkeypatc
         assert '❌ кнопка «Написать»' not in report
         assert '❌ кнопка «🟦 Откликнуться через HH»' not in report
         assert '❌ нет кнопки «Написать»' not in report
+        assert '✅ плашка «⚠️ мало данных»' in report
+        assert '✅ потолок мэтча' in report
+        assert '❌ потолок мэтча 30 у всех профилей' not in report and '❌ потолок low_info' not in report
+        low_info_row = db.conn.execute('SELECT match_score FROM tg_vacancies WHERE is_test=1 AND text=?',
+                                       (next(f for f in FIXTURES if f.key == 'low_info').text,)).fetchone()
+        assert low_info_row is not None and low_info_row[0] <= 30
+        low_info_cards = [c.args[0] for c in cards if 'Короткий пост без деталей' in c.args[0]]
+        assert len(low_info_cards) == 2 and all('⚠️ мало данных' in c for c in low_info_cards)
+        assert not any('⚠️ мало данных' in c for c in cards if 'Короткий пост без деталей' not in c)
         db.close()
     asyncio.run(scenario())
 

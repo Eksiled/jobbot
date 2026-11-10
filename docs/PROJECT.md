@@ -100,6 +100,10 @@ Telegram и ждёт подтверждения кнопкой.
   `docs/modules/{text_gen,scoring,metrics,config}.md`. Чек-лист живых проверок — `docs/LIVE_CHECKS.md`.
 
 ### part_tg_monitor/
+- 🔎 **10.11 `post_search.py` + `post_search_io.py`** — автопоиск каналов по постам (`SearchPostsRequest(query=)`, 10/день основным акком, Stars
+  не тратятся: остаток квоты до/после каждой страницы + paid-guard), строгий фильтр «все слова фразы + `filtering.generic_vacancy`», превью
+  `channel_preview` (t.me/s/), карточка кандидатов ➕/✖️, `/post_search`. Принцип (B85): решения о КАНАЛАХ (пруннинг, скрининг discovery,
+  кандидаты) — по общему признаку HR-вакансии / LLM с `NEUTRAL_HR_PROFILE`, НЕ по личным фильтрам. Хэштег-discovery выключен 10.11.
 - `__init__.py` — Telethon-листенер: `_process_message` (фильтр → бот),
   `_backfill` (догон истории, маркер `backfill_done`), `resume_backfill`,
   `_health_check` (пинг get_me раз в 3 мин, авто-reconnect), `add_channel`/`remove_channel`.
@@ -209,6 +213,8 @@ Telegram и ждёт подтверждения кнопкой.
   3 страницы, broken → пауза ТОЛЬКО отправки (`hhmarkup:resume` / `/hh_on`); капча/разлогин = inconclusive.
 
 ### part_tg_outreach/ (Часть 3 — первый круг готов), part_linkedin/ (заглушка)
+- 🤖 **10.11 автопилот** — `core/autopilot.autopilot_checks` (позитивный гейт: 10 явных плюсов, мэтч ≥80) + режим
+  `general.autopilot.tg_outreach_mode` off|shadow|on (дефолт off); тень → `tg_autopilot_shadow` → `/shadow`; кап 4/д, тихие 22–09, `/autopilot_off`.
 - **part_tg_outreach** — TG-аутрич: `routing.py` (чистая логика — таргет/гейт типа/кнопка),
   `__init__.py` (callback `tgout:`/`tgmail:`, таска отправки с confirm, анти-бан, `/outreach_on`).
   Кнопка «Откликнуться» на TG-карточке; ЛС рекрутёру по подтверждению владельца. HH/LinkedIn/site →
@@ -288,6 +294,8 @@ headless с временным профилем и перехватом всех
 
 ## 4. Команды и панель бота
 
+10.11: `/post_search` (ручной автопоиск каналов), `/shadow` (тень автопилота: точность по порогам), `/autopilot_on` / `/autopilot_off`.
+
 `/health` (также `/panel` → «🩺 Диагностика») выдаёт отчёт по месту:
 соединение Telethon и пауза мониторинга; Discovery, HH-скрининг, няня — существование
 задачи, фаза, возраст последнего прогресса, следующий шаг и рестарты; TG-догон;
@@ -343,6 +351,9 @@ headless с временным профилем и перехватом всех
 ---
 
 ## 5. Конфиг: ручки, которые реально крутим
+
+10.11: `post_search.*` (enabled, queries, daily_queries=10, max_age_days=60…), `general.autopilot.tg_outreach_mode` (off|shadow|on),
+`autopilot_min_match`=80, `hashtag.enabled` (в `data/overrides.yaml` = false с 10.11).
 
 Правим `config/config.yaml` напрямую **или** через меню бота (пишется в `data/overrides.yaml`,
 мёржится поверх). Значения ниже — текущие дефолты (`core/config.py`).

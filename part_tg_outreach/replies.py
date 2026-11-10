@@ -67,7 +67,7 @@ def merge_outcome(prev: str | None, new: str) -> str | None:
     if new == 'offer':
         return new
     if prev == 'reject':
-        return None
+        return new if new == 'interview' else None
     if new == 'reject':
         return new
     rank = {None: 0, 'viewed': 0, 'reply': 1, 'interview': 2, 'offer': 3}

@@ -38,7 +38,8 @@ def test_classification(raw, expected):
 
 
 @pytest.mark.parametrize('prev,new,expected', [(None, 'reply', 'reply'), ('viewed', 'interview', 'interview'),
-    ('reply', 'reject', 'reject'), ('interview', 'reject', 'reject'), ('reject', 'interview', None),
+    ('reply', 'reject', 'reject'), ('interview', 'reject', 'reject'), ('reject', 'interview', 'interview'),
+    ('reject', 'reply', None), ('reject', 'viewed', None), ('reject', 'reject', None),
     ('reject', 'offer', 'offer'), ('offer', 'reject', None), ('interview', 'reply', None), ('reply', 'reply', None)])
 def test_merge(prev, new, expected):
     assert merge_outcome(prev, new) == expected
@@ -167,6 +168,19 @@ def _scan_fixture(tmp_path):
 
 def _msg(id, month, out, text='', **kwargs):
     return SimpleNamespace(id=id, date=datetime(2026, month, 2, tzinfo=UTC), out=out, message=text, **kwargs)
+
+
+def test_scan_interview_after_reject_is_persisted(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.update_tg_vacancy(1, outcome='reject')
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/abc')]
+    original = ctx.db.tg_set_outcome_if
+    ctx.db.tg_set_outcome_if = Mock(wraps=original)
+
+    assert asyncio.run(scan_replies(ctx))['outcomes'] == 1
+    ctx.db.tg_set_outcome_if.assert_called_once_with(1, 'interview', 'reject')
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'interview'
+    assert ctx.db.interviews_since('2000-01-01', '9999-01-01') == {'interviews': 1, 'offers': 0}
 
 
 def test_outcome_cas_retry_and_failure(tmp_path):

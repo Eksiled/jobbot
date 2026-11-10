@@ -91,7 +91,7 @@
   `notzoom.us`/`zoom.us.evil.com` не матчатся) · `pick_vacancy(candidates, msg_at)` (самая свежая вакансия контакта,
   опубликованная ДО сообщения) · `build_classify_prompt`/`parse_classification` (ровно один токен
   INTERVIEW/REJECT/OFFER/QUESTION; мусор → `None`, не вердикт; B88: мягкий отказ — «скрининг на паузе / собрали пул / напишем, если изменится / резюме в базе / выбрали других» = REJECT, но приглашение/оффер в том же сообщении важнее; простое «спасибо, посмотрим» = QUESTION) · `merge_outcome(prev, new)` (не понижает; `reject`
-  перебивает всё, кроме `offer`; поверх `reject` — только `offer`) · `plan_dialog(...)` → `DialogPlan` (первое
+  перебивает всё, кроме `offer`; поверх `reject` — только `interview` или `offer`) · `plan_dialog(...)` → `DialogPlan` (первое
   исходящее после вакансии → «откликнулся вручную», если бот ещё не слал; входящие → вакансия ПОСЛЕДНЕГО исходящего;
   медиа-only исходящее (CV без подписи) = отклик; медиа-only входящее = `reply` без LLM; сервисные — игнор).
 - **I/O (`replies_io.py`):** `scan_replies(ctx, announce=False)` — под локом; пропуск, если выключено/нет клиента/

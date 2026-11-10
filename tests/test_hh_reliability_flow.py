@@ -37,7 +37,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
     monkeypatch.setattr(runner, 'keyword_match', Mock(return_value=('pass', None, '')))
     result = NS(best_key=None, best_score=90, best_reason='ok', scores={})
-    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90})))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90, 'salary': 'от 3000 USD'})))
     return ctx, fetch
 
 
@@ -81,6 +81,7 @@ def test_interactive_dialog_unlocks_and_submit_locks(tmp_path, monkeypatch):
     asyncio.run(runner.run_hh_cycle(ctx))
     ctx.notifier.triage.assert_awaited_once()
     ctx.notifier.confirm.assert_awaited_once()
+    assert ctx.textgen.cover_letter.call_args.kwargs['salary'] == 'от 3000 USD'
     runner.apply_to_vacancy.assert_awaited_once()
     ctx.db.close()
 

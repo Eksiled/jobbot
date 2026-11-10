@@ -17,7 +17,7 @@
     для приоритизации.
   - `analyze_vacancy(text, profile) -> dict` — один вызов: score+summary+format+domain+company+
     salary+salary_fit (вместо отдельных match+описание).
-  - `cover_letter(text, profile, variant, title='')` / `outreach(text, profile, with_signature=True, variant, title='')` — генерация на
+  - `cover_letter(text, profile, variant, title='', salary='')` / `outreach(text, profile, with_signature=True, variant, title='')` — генерация на
     ЯЗЫКЕ ВАКАНСИИ. **Рамка под грейд (09.11):** `vacancy_grade(grade_source(title, text))` → в промпт `{grade_rule}`: lead →
     `LEAD_FRAMING_RULE` (в cover — прежняя строка «позиционируй через руководство», в outreach — ничего, как было); иначе →
     `IC_FRAMING_RULE` (лидерство не главный тезис, опыт через участие и результат, цифры сохраняются, факты не искажать) — в
@@ -26,6 +26,7 @@
     RELOC_ABROAD` → `{relocation_rule}` = `RELOCATION_ASK_RULE` (один короткий вопрос в конце на языке вакансии «Сейчас я в <город>,
     предусмотрена ли помощь с релокацией?», без длинного тире; детектор флагов/LetterGuard его не режут — тесты), иначе пусто. **`cover_letter` = только HH → подпись без Email** (`include_email=False`). `with_signature=False` (TG-ЛС) не клеит подпись-контакт (пишем с того же аккаунта);
     флаг пробрасывается в `_finalize_contacts` И в fallback.
+    **Правила содержания (10.11):** `_STYLE_RULES` требует ответить на явное жёсткое требование одним фактом профиля или пропустить его; запрещает нерелевантные достижения и пересказ обязанностей. `salary_rule(profile, vacancy_text, salary_text='')` возвращает `SALARY_LINE_RULE`, если зарплата вакансии не указана и задано `profile.salary_expectation`, `NO_SALARY_RULE`, если указана, иначе пустую строку. `catalog.states_salary` ищет число с валютой или ограниченную границами слова метку зарплаты с числом. HH передаёт отдельное поле зарплаты в `cover_letter`; outreach требует строку закрытия и 2–4 абзаца.
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
   словами»…), без противопоставлений (их ведёт `core/letter_flags`, код `contrast`). Его зовут `_draft` и confirm-предупреждения.

@@ -353,3 +353,5 @@
 - Пайплайн 10.11 ~22:15 (апрув юзера): preview `--source tg_hashtag2 --since 2026-11-10 --out data/tgstat_pool/collector_preview_tg_hashtag2_20261110.jsonl` — 111 каналов, 2040 постов;
   бэкап `db.sqlite.20261110-222012` → catalog_build: новых 308 (discovery-кандидаты бота) + обновлено 3030; каталог **3419** (shortlist 598 / keep 303 / drop 1898 / NULL 620).
   Новые tg_hashtag2 (111): shortlist 80 / keep 8 / drop 22 / NULL 1. Label БЕЗ `--llm`: размечено 724. `--llm` уточняет ВЕСЬ shortlist (~600 вызовов DeepSeek, ~$0.1–0.3) — ждёт апрува.
+- 10.11 ~22:38 label `--llm` (апрув юзера, бэкап `db.sqlite.20261110-223813`): размечено 724, 2 WARN (некорректный domain от LLM → оставлена keyword-метка). Итог по 724: hr 16 (было 11), product 16 (11), marketing 80 (59), mixed 127 (160), other 243 (259).
+  Новые tg_hashtag2 (111): mixed 21, other 20, engineering 16, marketing 11, data 9, sales 8, design 7, **hr 6**, ops 5, product 4. HR во всём каталоге: shortlist 19 / keep 1 / drop 10.

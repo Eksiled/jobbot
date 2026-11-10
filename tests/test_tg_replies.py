@@ -63,6 +63,16 @@ def test_planning_and_prompt():
     assert 'recent\nMESSAGES>>>' in prompt and 'x' * 2001 not in prompt
 
 
+def test_prompt_soft_reject_guidance():
+    prompt = build_classify_prompt(['hi'])
+    instructions = prompt.split('<<<MESSAGES')[0]
+    assert 'answer INTERVIEW or OFFER, not REJECT' in instructions
+    for phrase in ('soft rejections', 'paused', 'candidate pool', 'if something changes',
+                   'keep your CV', 'other candidates', 'собрали пул кандидатов'):
+        assert phrase in instructions
+    assert prompt.index('QUESTION: ') < prompt.index('thanks, we will review your CV')
+
+
 def test_classify_short_fallback():
     gen = object.__new__(TextGen)
     gen.relevance_model = 'model'

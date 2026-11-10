@@ -31,7 +31,7 @@ def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, thre
              tg_monitor=TgMonitorCfg(min_match_score=threshold))
     ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
              log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=profile))
-    msg = NS(id=1, message="Recruiter remote", entities=[], date=None)
+    msg = NS(id=1, message="Recruiter remote\nОбязанности: подбор", entities=[], date=None)
     try:
         assert asyncio.run(monitor._process_message(ctx, None, None, set(),
                                                    NS(username="channel"), msg)) is delivered

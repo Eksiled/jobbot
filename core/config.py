@@ -100,6 +100,7 @@ class TgMonitorCfg(BaseModel):
     digest_chat: str = ""
     filter: TgFilterCfg = Field(default_factory=TgFilterCfg)
     min_match_score: int = 0
+    low_info_cap: int = Field(default=30, ge=0, le=100)  # B87: потолок без компании и деталей роли
     sender_resolve_daily_cap: int = Field(default=20, ge=0)
 
 

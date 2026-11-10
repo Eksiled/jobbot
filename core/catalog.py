@@ -327,6 +327,47 @@ _QUESTION = re.compile(r"[?❓⁉]\W*$")
 _SEEKER = re.compile(r"^[^\w#\n]*#(?:резюме|resume|rezyume|rezyumi|cv|ищуработу)|\bish joyi kerak\b", re.I)
 _VACANCY_INFLECTION = re.compile(r"\bвакансі?[яиюйе]\w*", re.I)
 _HEAD_AT = re.compile(r"[^\W\d_)]\)?\s@\s[A-ZА-ЯЁ]")
+LOW_INFO_MAX_CHARS = 400
+_LOW_INFO_DETAIL_MARKERS = (
+    'обязанности', 'требования', 'мы предлагаем', 'условия работы', 'график работы', 'опыт работы',
+    'зарплата', 'оклад', 'responsibilities', 'requirements', 'we offer', 'benefits', 'salary',
+    'what you will do', 'qualifications',
+)
+_LOW_INFO_EN_COMPANY = re.compile(
+    r"^[^\w\n]{0,8}(?!(?:We|You|They|I|It|This|Our|Hi|Hello)\b)"
+    r"[A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*){0,3}\s+"
+    r"(?:is|are)\s+(?:an?|the|one|hiring|looking|seeking|searching)\b", re.M,
+)
+_LOW_INFO_NAMED_COMPANY = re.compile(
+    r'(?<!\w)(?i:компани[яиюейё]\w*|стартап\w*|холдинг\w*|банк\w*|бренд\w*|'
+    r'студи[яиюей]\w*|company|startup|bank|brand)\s+[«"“]?[A-ZА-ЯЁ0-9]'
+)
+_LOW_INFO_QUOTED_NAME = re.compile(
+    r'(?<!\w)(?i:в|во|из|от|для|at|for|in|with)\s+[«"“][A-ZА-ЯЁ0-9][^»"”\n]{1,40}[»"”]'
+)
+_LOW_INFO_COMPANY_LINE = re.compile(
+    r'^[^\w\n]{0,8}(?:в|во|at)\s+[^\s—–\n][^\n—–]{0,40}?\s[—–]\s', re.I | re.M,
+)
+_LOW_INFO_EMAIL = re.compile(r'\b[\w.+-]+@([\w-]+(?:\.[\w-]+)+)\b', re.I)
+_LOW_INFO_FREE_MAIL = frozenset({
+    'gmail.com', 'googlemail.com', 'mail.ru', 'bk.ru', 'list.ru', 'inbox.ru', 'internet.ru',
+    'yandex.ru', 'yandex.com', 'ya.ru', 'rambler.ru', 'outlook.com', 'hotmail.com',
+    'live.com', 'yahoo.com', 'icloud.com', 'me.com', 'proton.me', 'protonmail.com',
+    'ukr.net', 'i.ua',
+})
+_LOW_INFO_EXPERIENCE = re.compile(
+    r'(?<!\w)(?:(?:нужен|нужна|важен|важно|требуется|обязателен)\s+опыт\w*|'
+    r'опыт\w*\s+(?:в|во|с|со|от|работы)|(?:experience|background)\s+(?:in|with)|'
+    r'\d+\+?\s*(?:years?|лет|года?)\s+(?:of\s+)?(?:опыт\w*|experience))(?!\w)', re.I,
+)
+_LOW_INFO_PAY_NUMBER = re.compile(
+    r'(?<!\w)(?:занятость|оплата|оплачиваем|доход|ставка|вознаграждение|компенсаци\w*|'
+    r'кост|rate|pay)\w*[^\n\d]{0,20}\d', re.I,
+)
+_LOW_INFO_HOURS = re.compile(
+    r'\d+\s*(?:[-–]\s*\d+\s*)?(?:час\w*|ч\.?|hours?|h)\s+'
+    r'(?:в|per|a)\s+(?:день|неделю|day|week)', re.I,
+)
 _JOB_HASHTAG = re.compile(r"(?<![\w#])#(?:ваканси\w*|vacanc\w*|hiring\w*|jobs?\b|работа\b)", re.I)
 
 # Маркеры жанра «объявление о работе». НЕ привязаны к профессии.
@@ -401,6 +442,24 @@ def job_post_features(text: str | None) -> dict:
     соискателя проверяется в первой непустой строке; пустой текст допустим.
     """
     return _features(text, with_prose=True)
+
+
+def low_info_post(text: str | None) -> bool:
+    """Определить короткий пост без названия компании и деталей роли."""
+    text = (text or '').strip()
+    if not text or len(text) > LOW_INFO_MAX_CHARS:
+        return False
+    features = _features(text, with_prose=False)
+    return not (features['groups'] & (_CORE | {'company'})
+                or features['salary'] or features['card'] or features['duty_inline']
+                or any(_kw_hit(text, kw) for kw in _LOW_INFO_DETAIL_MARKERS)
+                or any(_HEAD_AT.search(line) for line in text.splitlines())
+                or _LOW_INFO_EN_COMPANY.search(text) or _LOW_INFO_NAMED_COMPANY.search(text)
+                or _LOW_INFO_QUOTED_NAME.search(text) or _LOW_INFO_COMPANY_LINE.search(text)
+                or any(m.group(1).lower() not in _LOW_INFO_FREE_MAIL
+                       for m in _LOW_INFO_EMAIL.finditer(text))
+                or _LOW_INFO_EXPERIENCE.search(text) or _LOW_INFO_PAY_NUMBER.search(text)
+                or _LOW_INFO_HOURS.search(text))
 
 
 def _features(text: str | None, *, with_prose: bool) -> dict:

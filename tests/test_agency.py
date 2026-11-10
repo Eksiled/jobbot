@@ -239,12 +239,13 @@ def test_hh_analysis_and_cards():
 @pytest.mark.parametrize(('text', 'expected', 'badge'), [(POST, 75, True),
     ('Наш клиент — финтех, удалённо', 92, False)])
 def test_monitor_caps_after_raw_gate(tmp_path, monkeypatch, text, expected, badge):
+    text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'agency.sqlite')
     profile = Profile(agency_cap=75)
     sent = AsyncMock()
     ctx = NS(db=db, log=Mock(), notifier=NS(send=sent), textgen=NS(match_score=Mock(return_value=(92, 'ok'))),
              app=NS(profile=profile, profiles={'default': profile}, cfg=NS(
-                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90))))
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     try:
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
@@ -265,11 +266,12 @@ def test_monitor_capped_tie_persists_best_profile(tmp_path, monkeypatch):
     ctx = NS(db=db, log=Mock(), notifier=NS(send=AsyncMock()),
              textgen=NS(match_score=Mock(side_effect=[(80, 'low'), (95, 'high')])),
              app=NS(profile=low, profiles={'low': low, 'high': high}, cfg=NS(
-                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90))))
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
+    text = POST + '\nОбязанности: подбор'
     try:
-        vac_id = db.add_tg_vacancy('@jobs', 1, POST, relevance='relevant', apply_method='none')
-        asyncio.run(monitor._deliver_row(ctx, vac_id, text=POST, apply_text=POST, source='@jobs', mid=1,
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
             matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
             sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
         row = db.get_tg_vacancy(vac_id)

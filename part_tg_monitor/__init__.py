@@ -21,6 +21,7 @@ from telethon import TelegramClient, events
 from telethon.tl.types import InputPeerSelf, MessageEntityTextUrl, PeerUser, User
 
 from core.agency import AGENCY, AGENCY_BADGE, agency_verdict, apply_agency_cap
+from core.catalog import low_info_post
 from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
@@ -33,7 +34,7 @@ from core.relocation import (
     apply_relocation_penalty,
     relocation_verdict,
 )
-from core.scoring import best_key_from_scores, score_profiles
+from core.scoring import LOW_INFO_BADGE, apply_low_info_cap, best_key_from_scores, score_profiles
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -658,6 +659,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     match_reason = None
     default_profile = getattr(ctx.app, 'profile', None)
     agency = agency_verdict(apply_text)
+    low_info = low_info_post(apply_text)
+    low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
     verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
     if ctx.textgen is not None:
         try:
@@ -668,6 +671,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
             scores = apply_relocation_penalty(apply_agency_cap(result.scores, agency, caps), verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+            scores = apply_low_info_cap(scores, low_info, low_info_cap)
             best_key = best_key_from_scores(scores)
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
@@ -676,7 +680,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 smoke_info.update(raw_score=result.scores[best_key]['score'], gate_raw_score=raw_score,
                                   raw_scores=result.scores,
                                   verdict=verdict, badge=verdict == RELOC_ABROAD,
-                                  agency=agency == AGENCY, agency_cap=caps.get(best_key))
+                                  agency=agency == AGENCY, agency_cap=caps.get(best_key),
+                                  low_info=low_info, low_info_cap=low_info_cap)
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     if score is not None:
@@ -727,6 +732,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         parts.append(RELOCATION_BADGE)
     if agency == AGENCY:
         parts.append(AGENCY_BADGE)
+    if low_info:
+        parts.append(html.escape(LOW_INFO_BADGE, quote=False))
     for status in statuses:
         parts.append(html.escape(f"⚠️ На HH уже обработана как «{status}»", quote=False))
     label = "🔁 Исходный источник" if origin_kind == "forward" else "👤 Опубликовал"

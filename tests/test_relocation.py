@@ -215,7 +215,8 @@ def test_hh_analysis_exposes_raw_score_for_threshold():
 @pytest.mark.parametrize('text,reason', [(POST, 'релокация не упомянута'),
                                          ('HR Manager', 'формат работы не указан')])
 def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
-    vacancy = {'id': 7, 'text': text, 'outreach_status': None, 'match_scores': '{}'}
+    vacancy = {'id': 7, 'text': text, 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
     db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
@@ -237,7 +238,8 @@ def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
 
 
 def test_autopilot_remote_reaches_prepare(monkeypatch):
-    vacancy = {'id': 7, 'text': 'Remote, Cyprus', 'outreach_status': None, 'match_scores': '{}'}
+    vacancy = {'id': 7, 'text': 'Remote, Cyprus', 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
     db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
@@ -254,7 +256,8 @@ def test_autopilot_remote_reaches_prepare(monkeypatch):
 
 
 def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
-    vacancy = {'id': 7, 'text': POST, 'outreach_status': None, 'match_scores': '{}'}
+    vacancy = {'id': 7, 'text': POST, 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
     db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]

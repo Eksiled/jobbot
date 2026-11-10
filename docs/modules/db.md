@@ -136,3 +136,6 @@ meta хэштег-discovery: `hashtag_paid_guard` (стоп при платно�
 - `catalog_direction_counts(since=None, source=None)` — группировка каталога по направлениям для воронки и итогов.
 
 `tg_autopilot_shadow` хранит одно теневое решение на вакансию. Методы `tg_autopilot_shadow_candidates`, `add_tg_autopilot_shadow`, `tg_autopilot_shadow_rows`, `tg_autopilot_shadow_send_count` выбирают кандидатов, записывают вердикт, возвращают сравнение с решением владельца и считают симулированные отправки.
+
+`tg_autopilot_shadow.checks` — nullable TEXT, JSON-массив проверок `{name, ok, detail}`;
+старые записи без проверок не входят в таблицу порогов. Миграция добавляет колонку через PRAGMA.

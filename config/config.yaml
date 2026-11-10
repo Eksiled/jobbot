@@ -276,6 +276,10 @@ tg_outreach:
   daily_limit: 15           # максимум сообщений рекрутерам в день (старт 10-20)
   delay_seconds: [120, 600] # пауза между сообщениями (2-10 мин, рандом)
   autopilot_min_match: 80   # минимальный мэтч для автоотправки
+  # shadow_min_match: 70
+  # autopilot_min_salary_rub: null
+  # autopilot_min_salary_usd: null
+  # autopilot_forbidden_languages: [немец, german, испан, spanish, португал, portuguese, турец, turkish, француз, french, итальян, italian, араб, arabic, китай, chinese, mandarin, польск, polish]
   autopilot_interval_min: 20 # интервал автопилота в минутах
   # autopilot_daily_limit: 4 # суточный лимит автопилота
   # autopilot_quiet_start: 22 # начало тихих часов

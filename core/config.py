@@ -194,6 +194,14 @@ class TgOutreachCfg(BaseModel):
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
     autopilot_min_match: int = Field(default=80, ge=0, le=100)
+    shadow_min_match: int = Field(default=70, ge=0, le=100)
+    autopilot_min_salary_rub: int | None = None
+    autopilot_min_salary_usd: int | None = None
+    autopilot_forbidden_languages: list[str] = Field(default_factory=lambda: [
+        'немец', 'german', 'испан', 'spanish', 'португал', 'portuguese',
+        'турец', 'turkish', 'француз', 'french', 'итальян', 'italian',
+        'араб', 'arabic', 'китай', 'chinese', 'mandarin', 'польск', 'polish',
+    ])
     autopilot_interval_min: int = Field(default=20, ge=1)
     autopilot_daily_limit: int = Field(default=4, ge=0)
     autopilot_quiet_start: int = Field(default=22, ge=0, le=23)

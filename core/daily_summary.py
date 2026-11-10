@@ -69,6 +69,9 @@ def _optional_blocks(data: dict) -> list[str]:
         line = (f"🤖 Тень автопилота ({auto['window']} дн): отправил бы {stats['would_send']}"
                 f" · совпало с тобой {stats['agreed']}/{stats['decided']} ({percent})"
                 f" · ты отправил, а он нет: {stats['missed']} · заблокировал {stats['blocked']}")
+        reasons = ', '.join(f'{name} {count}' for name, count in stats.get('top_reasons', [])[:3])
+        if reasons:
+            line += ' · отказы: ' + reasons
         blocks.append(line + (' · ✅ можно включать' if auto['ready'] else ''))
     return blocks
 

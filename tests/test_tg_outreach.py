@@ -274,7 +274,7 @@ def context():
     cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False, tg_outreach_mode='off')),
                           tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20,
                               autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
-                              shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9),
+                              shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70, autopilot_forbidden_languages=[]),
                           resumes=[])
     app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)

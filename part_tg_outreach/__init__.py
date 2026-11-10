@@ -13,12 +13,15 @@ from telethon.tl.types import User
 
 from core.agency import AGENCY, AGENCY_BADGE, agency_verdict
 from core.autopilot import (
+    Check,
+    autopilot_checks,
     effective_mode,
+    first_failure,
     in_quiet_hours,
     owner_decision,
-    pre_score_block,
     shadow_ready,
     shadow_stats,
+    shadow_threshold_table,
 )
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import LettersCfg
@@ -449,30 +452,32 @@ def _autopilot_draft_block(ctx, profile, draft, vacancy_text, username=None):
 async def _shadow_tick(ctx):
     cfg = ctx.app.cfg.tg_outreach
     since = (datetime.now(UTC) - timedelta(days=cfg.shadow_silence_days)).isoformat()
-    rows = ctx.db.tg_autopilot_shadow_candidates(cfg.autopilot_min_match, since, limit=1)
+    rows = ctx.db.tg_autopilot_shadow_candidates(cfg.shadow_min_match, since, limit=20)
     if not rows:
         return
-    vacancy = rows[0]
-    scores = _scores_of(ctx, vacancy, "[tg_outreach]")
-    best_key = best_key_from_scores(scores)
-    profile = ctx.app.profile_for(best_key)
-    score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
-    text = vacancy['text'] or ''
-    reason = pre_score_block(text, getattr(profile, 'location', ''))
-    verdict, draft = 'block', None
-    username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
-    if not reason and not username:
-        reason = 'нет юзернейма рекрутёра'
-    if not reason:
-        contacted = ctx.db.get_meta('tg_outreach_contacted:' + contact_key(username))
-        if contacted is not None and contacted != str(vacancy['id']):
+    for vacancy in rows:
+        scores = _scores_of(ctx, vacancy, "[tg_outreach]")
+        best_key = best_key_from_scores(scores)
+        profile = ctx.app.profile_for(best_key)
+        score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
+        text = vacancy['text'] or ''
+        username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+        checks = autopilot_checks(text, getattr(profile, 'location', ''), cfg, score=score, username=username)
+        reason = None
+        if not username:
+            reason = 'нет юзернейма рекрутёра'
+        elif (contacted := ctx.db.get_meta('tg_outreach_contacted:' + contact_key(username))) is not None and contacted != str(vacancy['id']):
             reason = 'рекрутёру уже писали'
-    if not reason:
-        start, end, _ = local_day_bounds_utc(ctx.app.cfg)
-        if ctx.db.tg_autopilot_shadow_send_count(start, end) >= cfg.autopilot_daily_limit:
-            ctx.log.info('[tg_outreach] shadow daily cap reached; candidate deferred')
-            return
-    if not reason:
+        if reason is None and not first_failure(checks):
+            start, end, _ = local_day_bounds_utc(ctx.app.cfg)
+            if ctx.db.tg_autopilot_shadow_send_count(start, end) >= cfg.autopilot_daily_limit:
+                ctx.log.info('[tg_outreach] shadow daily cap reached; candidate deferred')
+                continue
+        break
+    else:
+        return
+    draft = None
+    if reason is None and not first_failure([c for c in checks if c.name != 'match']):
         letters = getattr(ctx.app.cfg, 'letters', None) or LettersCfg()
         variant = pick_variant(letters.variant_mode, letters.voice_share)
         try:
@@ -480,24 +485,24 @@ async def _shadow_tick(ctx):
                                             with_signature=False, variant=variant)
         except RuntimeError:
             ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
-            draft = None
         if not draft or not draft.strip():
             attempts = _shadow_attempts.get(vacancy['id'], 0) + 1
             _shadow_attempts[vacancy['id']] = attempts
             if attempts < 3:
                 return
-            reason = 'черновик не сгенерировался'
+            draft_reason = 'черновик не сгенерировался'
         else:
-            block = _autopilot_draft_block(ctx, profile, draft, text)
-            if block and block[0] == 'leak':
-                reason = 'деталь из образца голоса'
-            elif block and block[0] == 'phrase':
-                reason = 'кодовая фраза требует проверки'
-            elif block:
-                reason = 'подозрительное содержимое: ' + '; '.join(block[1][:3])
-            else:
-                verdict = 'send'
-    ctx.db.add_tg_autopilot_shadow(vacancy['id'], verdict, reason, score, best_key, draft)
+            block = _autopilot_draft_block(ctx, profile, draft, text, username)
+            draft_reason = ('деталь из образца голоса' if block and block[0] == 'leak' else
+                            'кодовая фраза требует проверки' if block and block[0] == 'phrase' else
+                            'подозрительное содержимое: ' + '; '.join(block[1][:3]) if block else '')
+        checks.append(Check('draft', not draft_reason, draft_reason or 'проверен'))
+    failure = first_failure(checks)
+    if failure:
+        reason = f'{failure.name}: {failure.detail}'
+    verdict = 'send' if not reason and any(c.name == 'draft' and c.ok for c in checks) else 'block'
+    ctx.db.add_tg_autopilot_shadow(vacancy['id'], verdict, reason, score, best_key, draft,
+                                   [c._asdict() for c in checks])
     _shadow_attempts.pop(vacancy['id'], None)
     ctx.log.info('[tg_outreach] shadow %s: %s', vacancy['id'], verdict)
 
@@ -523,9 +528,14 @@ async def autopilot_tick(ctx):
             return
         if vacancy["outreach_status"] not in (None, "pending"):
             return
-        best_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
+        scores = _scores_of(ctx, vacancy, "[tg_outreach]")
+        best_key = best_key_from_scores(scores)
         profile = ctx.app.profile_for(best_key)
-        block_reason = pre_score_block(vacancy["text"] or '', getattr(profile, 'location', ''))
+        score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
+        username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+        failure = first_failure(autopilot_checks(vacancy['text'] or '', getattr(profile, 'location', ''),
+                                                  cfg, score=score, username=username))
+        block_reason = f'{failure.name}: {failure.detail}' if failure else None
         if block_reason:
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])
@@ -684,6 +694,9 @@ async def setup(ctx):
                  f"Пропущено: {stats['missed']} · заблокировано: {stats['blocked']} ({reasons}) · кап: {stats['capped']}",
                  '✅ критерий включения выполнен' if ready else
                  f'⏳ нужно ≥{cfg.shadow_min_samples} решённых и ≥{cfg.shadow_target:.0%}']
+        for item in shadow_threshold_table(rows, now, cfg.shadow_silence_days):
+            pct = '—' if item['precision'] is None else f"{item['precision']:.0%}"
+            lines.append(f"порог {item['threshold']}: отправил бы {item['would_send']} · совпало {item['agreed']}/{item['decided']} ({pct})")
         for row in [row for row in rows if row['verdict'] == 'send'][:10]:
             decision = owner_decision(row['outreach_status'], row['vacancy_created_at'], now, cfg.shadow_silence_days)
             label = {'yes': '✅ отправил', 'no': '❌ нет', None: '… ждёт'}[decision]

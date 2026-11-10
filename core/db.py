@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -182,7 +183,7 @@ SCHEMA: list[str] = [
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
         created_at TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT,
-        score INTEGER, profile_key TEXT, draft TEXT
+        score INTEGER, profile_key TEXT, draft TEXT, checks TEXT
     )""",
 ]
 
@@ -203,6 +204,7 @@ _TG_UPDATABLE = {
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
+    "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
@@ -698,19 +700,19 @@ class DB:
         ).fetchall()
 
     @_db_locked
-    def add_tg_autopilot_shadow(self, vacancy_id, verdict, reason, score, profile_key, draft):
+    def add_tg_autopilot_shadow(self, vacancy_id, verdict, reason, score, profile_key, draft, checks=None):
         self.conn.execute(
             "INSERT OR IGNORE INTO tg_autopilot_shadow "
-            "(vacancy_id, created_at, verdict, reason, score, profile_key, draft) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (vacancy_id, utcnow_iso(), verdict, reason, score, profile_key, draft),
+            "(vacancy_id, created_at, verdict, reason, score, profile_key, draft, checks) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (vacancy_id, utcnow_iso(), verdict, reason, score, profile_key, draft, json.dumps(checks, ensure_ascii=False) if checks is not None else None),
         )
         self.conn.commit()
 
     @_db_locked
     def tg_autopilot_shadow_rows(self, since_iso):
         return self.conn.execute(
-            "SELECT s.verdict, s.reason, s.score, s.vacancy_id, s.created_at, "
+            "SELECT s.verdict, s.reason, s.score, s.vacancy_id, s.created_at, s.checks, "
             "v.outreach_status, v.created_at AS vacancy_created_at "
             "FROM tg_autopilot_shadow s JOIN tg_vacancies v ON v.id=s.vacancy_id "
             "WHERE v.is_test=0 AND s.created_at>=? ORDER BY s.created_at DESC, s.id DESC",

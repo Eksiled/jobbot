@@ -1356,15 +1356,16 @@ class DB:
 
     @_db_locked
     def no_reaction_items(self, cutoff_iso: str, since_iso: str = "", limit: int = 15) -> list[dict]:
-        sql = ("SELECT 'tg' AS source, id, COALESCE(text,'') AS title, NULL AS company, apply_url AS url, created_at "
+        sql = ("SELECT * FROM (SELECT 'tg' AS source, id, COALESCE(text,'') AS title, NULL AS company, apply_url AS url, created_at, match_score, NULL AS vacancy_id "
                "FROM tg_vacancies WHERE is_test=0 AND status='digested' AND user_feedback IS NULL AND outcome IS NULL "
                "AND (outreach_status IS NULL OR outreach_status IN ('pending','no_contact','needs_manual')) AND created_at < ?")
         params = [cutoff_iso]
         if since_iso:
             sql += " AND created_at >= ?"
             params.append(since_iso)
-        sql += (" UNION ALL SELECT 'hh' AS source, id, title, company, url, created_at FROM hh_applications "
-                "WHERE status IN ('matched','needs_manual','drafted') AND created_at < ? ORDER BY created_at DESC LIMIT ?")
+        sql += (" UNION ALL SELECT 'hh' AS source, id, title, company, url, created_at, match_score, vacancy_id FROM hh_applications "
+                "WHERE status IN ('matched','needs_manual','drafted') AND created_at < ?) "
+                "ORDER BY (match_score IS NULL), match_score DESC, created_at DESC LIMIT ?")
         params.extend((cutoff_iso, max(0, limit)))
         items = [dict(row) for row in self.conn.execute(sql, params)]
         for item in items:

@@ -274,6 +274,21 @@ def test_screening_card_shows_profile_and_reason():
     assert '💬 fit' in card
 
 
+def test_screening_card_falls_back_to_info_reason():
+    card = runner._format_card(
+        {'title': 'Role', 'company': 'Company', 'url': 'url'},
+        {'reason': '  ' + 'a' * 160 + '\nmore  '}, row=None)
+    assert '💬 ' + 'a' * 159 + '…' in card.splitlines()
+
+
+def test_screening_card_does_not_duplicate_stored_reason():
+    card = runner._format_card(
+        {'title': 'Role', 'company': 'Company', 'url': 'url'},
+        {'reason': 'fallback'},
+        row={'match_scores': '{"senior_ta":{"score":72,"reason":"fit"}}'})
+    assert [line for line in card.splitlines() if line.startswith('💬 ')] == ['💬 fit']
+
+
 @pytest.mark.parametrize('choice', ['defer', 'decline', 'write'])
 def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
     import part_tg_outreach as outreach

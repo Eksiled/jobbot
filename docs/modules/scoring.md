@@ -8,6 +8,7 @@
 ## Публичные функции
 - `match_lines(scores, profiles=None, score=None) -> list[str]` — строки карточки с оценкой победителя, ключом профиля, его headline и короткой причиной; при битых оценках — только переданный int score.
 - `ctx_profiles(ctx)` — профили из `ctx.app.profiles` или `None`, если `ctx.app` нет (тестовые/урезанные контексты): рендер карточки не должен падать — фолбэк «только ключ».
+- `reason_line(reason)` — общая строка «💬 причина» (одна строка, ≤160 симв., «…»); зовут `match_lines` и HH `_format_card` (фолбэк на `info.reason`, если в `match_scores` причины нет).
 - `score_profiles(score_fn, text, profiles) -> ProfileScores` — прогоняет `score_fn(text, profile)`
   по всем профилям, возвращает `scores`/`best_key`/`best_score`/`best_reason`. При равенстве — первый
   по порядку. Пустые `profiles` → `ValueError` (нечего скорить — не молчать).

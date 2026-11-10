@@ -45,6 +45,7 @@ from core.scoring import (
     match_lines,
     profile_choices_for_vacancy,
     profile_for_vacancy,
+    reason_line,
     resolve_resume_ids,
     resume_binding_for_key,
     score_profiles,
@@ -298,6 +299,10 @@ def _format_card(v: dict, info: dict, published_at: str | None = None, row=None,
     except (ValueError, TypeError, KeyError, IndexError):
         scores = None
     lines.extend(match_lines(scores, profiles, info.get('score')))
+    if not any(line.startswith('💬 ') for line in lines):
+        reason = reason_line(info.get('reason'))
+        if reason:
+            lines.append(reason)
     if info.get('relocation_flag'):
         lines.insert(1, RELOCATION_BADGE)
     if info.get('agency_flag'):

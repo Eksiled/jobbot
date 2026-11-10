@@ -88,6 +88,15 @@ def ctx_profiles(ctx):
     return getattr(getattr(ctx, 'app', None), 'profiles', None)
 
 
+def reason_line(reason) -> str:
+    if not isinstance(reason, str):
+        return ''
+    reason = ' '.join(reason.split())
+    if len(reason) > 160:
+        reason = reason[:159].rstrip() + '…'
+    return f'💬 {reason}' if reason else ''
+
+
 def match_lines(scores, profiles=None, score=None) -> list[str]:
     """Format the winning profile's score and short reason for a vacancy card."""
     try:
@@ -106,13 +115,9 @@ def match_lines(scores, profiles=None, score=None) -> list[str]:
                 if headline:
                     label += f' ({headline})'
             lines = [f"🎯 Мэтч: {entry['score']}% · {label}"]
-            reason = entry.get('reason')
-            if isinstance(reason, str):
-                reason = ' '.join(reason.split())
-                if len(reason) > 160:
-                    reason = reason[:159].rstrip() + '…'
-                if reason:
-                    lines.append(f'💬 {reason}')
+            reason = reason_line(entry.get('reason'))
+            if reason:
+                lines.append(reason)
             return lines
     except (TypeError, ValueError, KeyError, AttributeError):
         pass

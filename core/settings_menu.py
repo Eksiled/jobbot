@@ -60,6 +60,7 @@ def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🖥 Формат: {fmt}", "fmt")],
         [_btn("📄 Настройка по CV", "do_onboard")],
         [_btn("📌 Отложенные", "do_deferred")],
+        [_btn("⏳ Пропущенное", "do_noreact")],
         [_btn(f"🧠 LLM: {c.models.provider}", "llm")],
         [_btn("✖️ Закрыть", "close")],
     ]
@@ -397,6 +398,11 @@ async def setup(ctx: AppContext) -> None:
             _bg_tasks.add(task)
             task.add_done_callback(_bg_tasks.discard)
             await cb.answer()
+            return
+        if data == "do_noreact":
+            from core.daily_summary import start_no_reaction
+            await cb.answer()
+            await start_no_reaction(ctx)
             return
         if data == "do_nanny":
             import asyncio

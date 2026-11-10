@@ -160,7 +160,6 @@ def _start_task(coro):
 def summary_keyboard():
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='📌 Отложенные', callback_data='dsum:deferred'),
-        InlineKeyboardButton(text='⏳ Без реакции', callback_data='dsum:noreact'),
         InlineKeyboardButton(text='📊 Подробно', callback_data='dsum:metrics')]])
 
 
@@ -223,11 +222,27 @@ async def send_daily_summary(ctx, *, force=False) -> bool:
             return False
 
 
+async def start_no_reaction(ctx):
+    from core.metrics import no_reaction_cutoff
+
+    cfg = ctx.app.cfg
+    days = cfg.metrics.no_reaction_days
+
+    def collect_items():
+        cutoff = no_reaction_cutoff(datetime.now(UTC), days)
+        since = cfg.metrics.no_reaction_since
+        return ctx.db.no_reaction_items(cutoff, since), ctx.db.no_reaction(cutoff, since)['total']
+
+    items, total = await asyncio.to_thread(collect_items)
+    from part_hh.runner import show_no_reaction
+    _start_task(show_no_reaction(ctx, items, total, days))
+
+
 async def setup(ctx):
     from aiogram import F
     from aiogram.filters import Command
 
-    from core.metrics import no_reaction_cutoff, render_metrics
+    from core.metrics import render_metrics
     from core.timeutils import tz_of
     cfg = ctx.app.cfg
     if not cfg.metrics.daily_summary_enabled:
@@ -247,15 +262,7 @@ async def setup(ctx):
 
     async def noreact(cb):
         await cb.answer()
-        days = cfg.metrics.no_reaction_days
-        def collect_items():
-            cutoff = no_reaction_cutoff(datetime.now(UTC), days)
-            since = cfg.metrics.no_reaction_since
-            return ctx.db.no_reaction_items(cutoff, since), ctx.db.no_reaction(cutoff, since)['total']
-
-        items, total = await asyncio.to_thread(collect_items)
-        from part_hh.runner import show_no_reaction
-        _start_task(show_no_reaction(ctx, items, total, days))
+        await start_no_reaction(ctx)
 
     async def metrics(cb):
         await cb.answer()

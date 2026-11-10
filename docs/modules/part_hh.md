@@ -46,7 +46,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
   импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
   Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
-- **`show_no_reaction(ctx, items, total, days)` (10.11) — карточки «⏳ Без реакции» (кнопка `dsum:noreact` сводки):** тот же
+- **`show_no_reaction(ctx, items, total, days)` (10.11) — карточки «⏳ Без реакции» (⚙️ Настройки → «⏳ Пропущенное» `set:do_noreact`; старый колбэк сводки `dsum:noreact` жив):** тот же
   реентранс-гард `hh_deferred_active`, что у `show_deferred` (один просмотр за раз); пусто → `NO_REACTION_EMPTY`; шапка с `total`
   («показываю N лучших по мэтчу», если больше лимита); элементы в порядке `db.no_reaction_items` (HH и TG вперемешку). HH — `_deferred_card`
   + `TRIAGE_OPTIONS` (apply→`apply_single`, defer→`hh_update_pre_send('deferred')`, decline→`hh_decline_if_pre_send`); TG — `tg_deferred_card`/`tg_deferred_options`.

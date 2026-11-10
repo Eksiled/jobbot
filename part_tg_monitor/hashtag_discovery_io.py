@@ -29,6 +29,7 @@ from part_tg_monitor.hashtag_discovery import (
     score_candidate,
     select_new,
 )
+from part_tg_monitor.tg_cancel import reconnect_cancel_as_network
 
 log = logging.getLogger(__name__)
 _warned_missing_tags: set[str] = set()
@@ -47,7 +48,8 @@ async def check_remains(ctx, client):
             if in_flood_backoff(ctx):
                 return None
             try:
-                remains = await _check_remains_locked(client)
+                with reconnect_cancel_as_network():
+                    remains = await _check_remains_locked(client)
             except Exception as exc:
                 seconds = flood_seconds(exc)
                 if seconds is not None:
@@ -80,10 +82,12 @@ async def search_tag(ctx, client, tag, pages, delay_range, direction=None):
                 ctx.db.log('tg_hashtag', 'search_call', target=tag, detail=f'dir={direction}' if direction else None)
                 calls += 1
                 try:
-                    result = await client(SearchPostsRequest(offset_rate=rate, offset_peer=peer,
-                                          offset_id=offset, limit=50, hashtag=tag), flood_sleep_threshold=0)
+                    with reconnect_cancel_as_network():
+                        result = await client(SearchPostsRequest(offset_rate=rate, offset_peer=peer,
+                                              offset_id=offset, limit=50, hashtag=tag), flood_sleep_threshold=0)
                     try:
-                        remains = await _check_remains_locked(client)
+                        with reconnect_cancel_as_network():
+                            remains = await _check_remains_locked(client)
                     except Exception:
                         page_remains.append(None)
                         rows.extend(post_rows(result.messages, result.chats))

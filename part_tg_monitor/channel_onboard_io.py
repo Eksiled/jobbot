@@ -24,6 +24,7 @@ from part_tg_monitor.channel_onboard import (
     pull_pause,
     silent_pull_rows,
 )
+from part_tg_monitor.tg_cancel import reconnect_cancel_as_network
 
 _PERMANENT = {'ChannelPrivateError', 'UsernameNotOccupiedError', 'UsernameInvalidError',
               'ChannelInvalidError'}
@@ -62,10 +63,13 @@ async def reconcile_manual_unsubscribes(ctx, dialogs, remove):
                                     missing_observed_at=f'seq:{strike_seq}')
             elif not marker[4:].isdigit() or observation_seq <= int(marker[4:]):
                 completed = False
-            elif await remove(name):
-                removed.append(name)
             else:
-                completed = False
+                with reconnect_cancel_as_network():
+                    was_removed = await remove(name)
+                if was_removed:
+                    removed.append(name)
+                else:
+                    completed = False
         except Exception:
             completed = False
             ctx.log.warning('[tg_onboard] не удалось убрать @%s', name, exc_info=True)
@@ -84,14 +88,15 @@ async def check_manual_unsubscribes(ctx, client, index_dialogs):
         if not ctx.db.onboard_list(status='active', mode='push'):
             return False
         try:
-            invalidate_dialogs(ctx)
-            dialogs = await dialogs_index(ctx, client, index_dialogs)
-            async def remove(name):
-                return await ctx.tg_unlisten_channel(name, False, last_error='owner_unsubscribed')
-            completed, _ = await reconcile_manual_unsubscribes(ctx, dialogs, remove)
-            if not completed:
+            with reconnect_cancel_as_network():
                 invalidate_dialogs(ctx)
-            return completed
+                dialogs = await dialogs_index(ctx, client, index_dialogs)
+                async def remove(name):
+                    return await ctx.tg_unlisten_channel(name, False, last_error='owner_unsubscribed')
+                completed, _ = await reconcile_manual_unsubscribes(ctx, dialogs, remove)
+                if not completed:
+                    invalidate_dialogs(ctx)
+                return completed
         except Exception:
             invalidate_dialogs(ctx)
             ctx.log.warning('[tg_onboard] не удалось проверить ручные отписки', exc_info=True)
@@ -121,7 +126,8 @@ async def dialogs_index(ctx, client, index_dialogs):
         return cached
     try:
         fetch_sequence = ctx.db.next_onboard_observation()
-        result = index_dialogs(await client.get_dialogs())
+        with reconnect_cancel_as_network():
+            result = index_dialogs(await client.get_dialogs())
         if hasattr(result, 'observation_seq'):
             result.observation_seq = fetch_sequence
     except Exception as exc:
@@ -150,18 +156,20 @@ async def apply_settings(ctx, client, entity):
         return False
     muted = archived = False
     try:
-        peer = await client.get_input_entity(entity)
-        await client(UpdateNotifySettingsRequest(
-            peer=InputNotifyPeer(peer),
-            settings=InputPeerNotifySettings(mute_until=2**31 - 1, silent=True)))
-        muted = True
+        with reconnect_cancel_as_network():
+            peer = await client.get_input_entity(entity)
+            await client(UpdateNotifySettingsRequest(
+                peer=InputNotifyPeer(peer),
+                settings=InputPeerNotifySettings(mute_until=2**31 - 1, silent=True)))
+            muted = True
     except Exception as exc:
         _error(ctx, exc)
     if not in_flood_backoff(ctx):
         try:
-            peer = await client.get_input_entity(entity)
-            await client(EditPeerFoldersRequest([InputFolderPeer(peer, folder_id=1)]))
-            archived = True
+            with reconnect_cancel_as_network():
+                peer = await client.get_input_entity(entity)
+                await client(EditPeerFoldersRequest([InputFolderPeer(peer, folder_id=1)]))
+                archived = True
         except Exception as exc:
             _error(ctx, exc)
     return muted and archived
@@ -194,7 +202,8 @@ async def join_channel(ctx, client, username, index_dialogs, removed, *,
             from telethon.tl.types import InputPeerChannel
             entity = InputPeerChannel(peer_id, access_hash)
         else:
-            entity = await client.get_entity(name)
+            with reconnect_cancel_as_network():
+                entity = await client.get_entity(name)
     except Exception as exc:
         secs = _error(ctx, exc)
         return JoinResult(JoinOutcome.FLOOD if secs is not None else JoinOutcome.NOT_RESOLVED,
@@ -202,7 +211,8 @@ async def join_channel(ctx, client, username, index_dialogs, removed, *,
     if before_join is not None:
         before_join()
     try:
-        updates = await client(JoinChannelRequest(entity))
+        with reconnect_cancel_as_network():
+            updates = await client(JoinChannelRequest(entity))
     except Exception as exc:
         if type(exc).__name__ == 'UserAlreadyParticipantError':
             if recovering:
@@ -280,25 +290,26 @@ async def process_one(ctx, client, row, join, index_dialogs):
         if in_flood_backoff(ctx):
             return
         try:
-            dialogs = await dialogs_index(ctx, client, index_dialogs)
-            entity = dialogs.get(name)
-            was_member = entity is not None
-            if cached_pull(row):
+            with reconnect_cancel_as_network():
+                dialogs = await dialogs_index(ctx, client, index_dialogs)
+                entity = dialogs.get(name)
+                was_member = entity is not None
+                if cached_pull(row):
+                    from telethon.tl.types import InputPeerChannel
+                    peer = InputPeerChannel(row['peer_id'], row['access_hash'])
+                elif entity is None:
+                    if in_flood_backoff(ctx):
+                        return
+                    entity = await client.get_entity(name)
+                    peer = await client.get_input_entity(entity)
+                else:
+                    peer = await client.get_input_entity(entity)
                 from telethon.tl.types import InputPeerChannel
-                peer = InputPeerChannel(row['peer_id'], row['access_hash'])
-            elif entity is None:
-                if in_flood_backoff(ctx):
-                    return
-                entity = await client.get_entity(name)
-                peer = await client.get_input_entity(entity)
-            else:
-                peer = await client.get_input_entity(entity)
-            from telethon.tl.types import InputPeerChannel
-            if not isinstance(peer, InputPeerChannel):
-                raise ValueError('not a channel')
-            ctx.db.onboard_mark(name, status='active', was_member=int(was_member),
-                                peer_id=peer.channel_id, access_hash=peer.access_hash,
-                                done_at=utcnow_iso(), last_error=None)
+                if not isinstance(peer, InputPeerChannel):
+                    raise ValueError('not a channel')
+                ctx.db.onboard_mark(name, status='active', was_member=int(was_member),
+                                    peer_id=peer.channel_id, access_hash=peer.access_hash,
+                                    done_at=utcnow_iso(), last_error=None)
         except Exception as exc:
             secs = _error(ctx, exc)
             reason = type(exc).__name__
@@ -318,14 +329,15 @@ async def retry_one_settings(ctx, client, index_dialogs, row):
         if current is None or current['was_member'] or current['settings_ok']:
             return
         try:
-            entity = (await dialogs_index(ctx, client, index_dialogs)).get(row['username'])
-            if entity is None:
-                ctx.log.warning('[tg_onboard] @%s not found in dialogs for settings retry',
-                                row['username'])
-                ctx.db.onboard_mark(row['username'], settings_ok=2)
-                return
-            if await apply_settings(ctx, client, entity):
-                ctx.db.onboard_mark(row['username'], settings_ok=1)
+            with reconnect_cancel_as_network():
+                entity = (await dialogs_index(ctx, client, index_dialogs)).get(row['username'])
+                if entity is None:
+                    ctx.log.warning('[tg_onboard] @%s not found in dialogs for settings retry',
+                                    row['username'])
+                    ctx.db.onboard_mark(row['username'], settings_ok=2)
+                    return
+                if await apply_settings(ctx, client, entity):
+                    ctx.db.onboard_mark(row['username'], settings_ok=1)
         except Exception as exc:
             _error(ctx, exc)
 
@@ -340,16 +352,17 @@ async def check_requested(ctx, client, index_dialogs, row):
             return
         ctx.db.onboard_mark(row['username'], last_attempt_at=utcnow_iso())
         try:
-            entity = (await dialogs_index(ctx, client, index_dialogs)).get(row['username'])
-            if entity is None:
-                return
-            settings_ok = await apply_settings(ctx, client, entity)
-            ctx.tg_onboard_listen(row['username'], entity)
-            ctx.db.onboard_mark(row['username'], status='active', was_member=0,
-                                done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
-                                peer_id=getattr(entity, 'id', None) or getattr(entity, 'channel_id', None),
-                                access_hash=getattr(entity, 'access_hash', None))
-            append_extra_channel(row['username'])
+            with reconnect_cancel_as_network():
+                entity = (await dialogs_index(ctx, client, index_dialogs)).get(row['username'])
+                if entity is None:
+                    return
+                settings_ok = await apply_settings(ctx, client, entity)
+                ctx.tg_onboard_listen(row['username'], entity)
+                ctx.db.onboard_mark(row['username'], status='active', was_member=0,
+                                    done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
+                                    peer_id=getattr(entity, 'id', None) or getattr(entity, 'channel_id', None),
+                                    access_hash=getattr(entity, 'access_hash', None))
+                append_extra_channel(row['username'])
         except Exception as exc:
             _error(ctx, exc)
 
@@ -417,44 +430,45 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
             break
         mark_progress(ctx, 'tg_pull', 'чтение @' + row['username'])
         try:
-            async with ctx.tg_onboard_lock:
-                current = next((item for item in ctx.db.onboard_pull_active()
-                                if item['username'] == row['username']), None)
-                if current is None or not ctx.monitoring_active or in_flood_backoff(ctx):
-                    continue
-                row = current
-                peer = InputPeerChannel(row['peer_id'], row['access_hash'])
-                last = row['last_msg_id']
-                kwargs = {'limit': cfg.pull_read_limit}
-                if last is not None:
-                    kwargs.update(min_id=last, limit=None, reverse=True)
-                messages = []
-                async for message in client.iter_messages(peer, **kwargs):
-                    messages.append(message)
-                    if last is not None and len(messages) >= 500:
-                        ctx.log.warning('[tg_pull] @%s reached the 500 message safety cap',
-                                        row['username'])
+            with reconnect_cancel_as_network():
+                async with ctx.tg_onboard_lock:
+                    current = next((item for item in ctx.db.onboard_pull_active()
+                                    if item['username'] == row['username']), None)
+                    if current is None or not ctx.monitoring_active or in_flood_backoff(ctx):
+                        continue
+                    row = current
+                    peer = InputPeerChannel(row['peer_id'], row['access_hash'])
+                    last = row['last_msg_id']
+                    kwargs = {'limit': cfg.pull_read_limit}
+                    if last is not None:
+                        kwargs.update(min_id=last, limit=None, reverse=True)
+                    messages = []
+                    async for message in client.iter_messages(peer, **kwargs):
+                        messages.append(message)
+                        if last is not None and len(messages) >= 500:
+                            ctx.log.warning('[tg_pull] @%s reached the 500 message safety cap',
+                                            row['username'])
+                            break
+                cutoff = datetime.now(UTC) - timedelta(hours=cfg.pull_first_hours)
+                source = SimpleNamespace(username=row['username'], id=row['peer_id'])
+                processed_ids = []
+                for message in sorted(messages, key=lambda item: item.id):
+                    if last is None and message.date < cutoff:
+                        continue
+                    # Cleanup may have removed this channel while processing an earlier message.
+                    if not any(item['username'] == row['username'] for item in ctx.db.onboard_pull_active()):
                         break
-            cutoff = datetime.now(UTC) - timedelta(hours=cfg.pull_first_hours)
-            source = SimpleNamespace(username=row['username'], id=row['peer_id'])
-            processed_ids = []
-            for message in sorted(messages, key=lambda item: item.id):
-                if last is None and message.date < cutoff:
-                    continue
-                # Cleanup may have removed this channel while processing an earlier message.
-                if not any(item['username'] == row['username'] for item in ctx.db.onboard_pull_active()):
-                    break
-                if (message.message or '').strip():
-                    await process_message(ctx, client, digest, monitored, source, message, backfill=True)
-                processed_ids.append(message.id)
-            cursor_ids = [message.id for message in messages] if last is None else processed_ids
-            async with ctx.tg_onboard_lock:
-                current = next((item for item in ctx.db.onboard_pull_active()
-                                if item['username'] == row['username']), None)
-                if current is not None and current['last_msg_id'] == last:
-                    if cursor_ids:
-                        ctx.db.onboard_mark(row['username'], last_msg_id=max(cursor_ids))
-                    read_ok.add(row['username'])
+                    if (message.message or '').strip():
+                        await process_message(ctx, client, digest, monitored, source, message, backfill=True)
+                    processed_ids.append(message.id)
+                cursor_ids = [message.id for message in messages] if last is None else processed_ids
+                async with ctx.tg_onboard_lock:
+                    current = next((item for item in ctx.db.onboard_pull_active()
+                                    if item['username'] == row['username']), None)
+                    if current is not None and current['last_msg_id'] == last:
+                        if cursor_ids:
+                            ctx.db.onboard_mark(row['username'], last_msg_id=max(cursor_ids))
+                        read_ok.add(row['username'])
         except Exception as exc:
             secs = _error(ctx, exc)
             if secs is not None:

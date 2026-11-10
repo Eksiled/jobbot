@@ -21,6 +21,7 @@ from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
 from part_tg_monitor.hashtag_discovery import post_rows
 from part_tg_monitor.hashtag_discovery_io import _check_remains_locked
 from part_tg_monitor.post_search import aggregate_hits, build_card, preview_eligible, preview_stats
+from part_tg_monitor.tg_cancel import reconnect_cancel_as_network
 
 _RUN_LOCK = asyncio.Lock()
 _MANUAL_TASKS = set()
@@ -72,13 +73,8 @@ async def send_run_alert_pending(ctx):
     if not text:
         return False
     try:
-        await ctx.notifier.send(text)
-    except asyncio.CancelledError:
-        task = asyncio.current_task()
-        if task is not None and task.cancelling():
-            raise
-        ctx.log.warning('[tg_post_search] run alert cancelled', exc_info=True)
-        return False
+        with reconnect_cancel_as_network():
+            await ctx.notifier.send(text)
     except Exception:
         ctx.log.warning('[tg_post_search] run alert failed', exc_info=True)
         return False
@@ -117,51 +113,46 @@ async def search_query(ctx, client, query, stats):
         if in_flood_backoff(ctx):
             return rows, 'flood'
         try:
-            async with ctx.tg_onboard_lock:
-                if in_flood_backoff(ctx):
-                    return rows, 'flood'
-                if page == 0:
-                    if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
-                        return rows, 'cap'
-                    previous = await _check_remains_locked(client)
-                    if stats['remains_before'] is None:
-                        stats['remains_before'] = previous
-                    stats['remains_after'] = previous
-                    if previous is None or previous <= 0:
-                        return rows, 'quota' if previous is not None else 'error'
-                    ctx.db.log('tg_post_search', 'search_call', target=query)
-                    stats['queries'] += 1
-                else:
-                    before = await _check_remains_locked(client)
-                    stats['remains_after'] = before
-                    if before is None:
+            with reconnect_cancel_as_network():
+                async with ctx.tg_onboard_lock:
+                    if in_flood_backoff(ctx):
+                        return rows, 'flood'
+                    if page == 0:
+                        if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
+                            return rows, 'cap'
+                        previous = await _check_remains_locked(client)
+                        if stats['remains_before'] is None:
+                            stats['remains_before'] = previous
+                        stats['remains_after'] = previous
+                        if previous is None or previous <= 0:
+                            return rows, 'quota' if previous is not None else 'error'
+                        ctx.db.log('tg_post_search', 'search_call', target=query)
+                        stats['queries'] += 1
+                    else:
+                        before = await _check_remains_locked(client)
+                        stats['remains_after'] = before
+                        if before is None:
+                            return rows, 'error'
+                        if before != previous:
+                            ctx.log.warning('[tg_post_search] quota changed between pages: %s -> %s',
+                                            previous, before)
+                            return rows, 'quota_changed'
+                    result = await client(SearchPostsRequest(query=query, offset_rate=rate,
+                                          offset_peer=peer, offset_id=offset, limit=50),
+                                          flood_sleep_threshold=0)
+                    stats['pages'] += 1
+                    fresh_messages = [m for m in result.messages
+                                      if getattr(m, 'date', None) and m.date >= cutoff]
+                    page_rows = post_rows(fresh_messages, result.chats)
+                    rows.extend({**row, 'query': query} for row in page_rows)
+                    stats['posts'] += len(page_rows)
+                    ctx.db.log('tg_post_search', 'page', target=query, detail=str(len(page_rows)))
+                    after = await _check_remains_locked(client)
+                    stats['remains_after'] = after
+                    if after is None:
                         return rows, 'error'
-                    if before != previous:
-                        ctx.log.warning('[tg_post_search] quota changed between pages: %s -> %s',
-                                        previous, before)
-                        return rows, 'quota_changed'
-                result = await client(SearchPostsRequest(query=query, offset_rate=rate,
-                                      offset_peer=peer, offset_id=offset, limit=50),
-                                      flood_sleep_threshold=0)
-                stats['pages'] += 1
-                fresh_messages = [m for m in result.messages
-                                  if getattr(m, 'date', None) and m.date >= cutoff]
-                page_rows = post_rows(fresh_messages, result.chats)
-                rows.extend({**row, 'query': query} for row in page_rows)
-                stats['posts'] += len(page_rows)
-                ctx.db.log('tg_post_search', 'page', target=query, detail=str(len(page_rows)))
-                after = await _check_remains_locked(client)
-                stats['remains_after'] = after
-                if after is None:
-                    return rows, 'error'
-                paid = previous - after > (1 if page == 0 else 0)
-                previous = after
-        except asyncio.CancelledError:
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                raise
-            ctx.log.warning('[tg_post_search] search request cancelled', exc_info=True)
-            return rows, 'network'
+                    paid = previous - after > (1 if page == 0 else 0)
+                    previous = after
         except Exception as exc:
             if re.search(r'STARS|PAID', f'{type(exc).__name__} {exc}', re.I):
                 ctx.log.warning('[tg_post_search] paid search requirement', exc_info=True)

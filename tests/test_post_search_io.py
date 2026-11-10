@@ -3,7 +3,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -401,6 +401,140 @@ def test_partial_alert_appends_to_unsent_alert():
         assert pending.startswith(first + '\n\n')
         assert 'прерван (ошибка)' in pending
         assert ctx.notifier.send.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_manual_partial_summary_retries(monkeypatch, tmp_path):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.post_search.queries = ['рекрутер']
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=None, channels=[])
+        ctx.app.cfg.hashtag = SimpleNamespace(min_views=20, broadcast_min_channels=3)
+        ctx.db.onboard_list = lambda: []
+        ctx.db.log('tg_post_search', 'card_sent')
+        monkeypatch.setattr(io, 'search_query', AsyncMock(return_value=([], 'network')))
+        monkeypatch.setattr(io, 'aggregate_hits', lambda *args, **kwargs: [])
+        monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'missing')
+        handlers = []
+
+        def register(*args):
+            def decorator(handler):
+                handlers.append(handler)
+                return handler
+            return decorator
+
+        ctx.notifier.dp = SimpleNamespace(callback_query=register, message=register)
+        ctx.notifier.owner_id = 1
+        ctx.tg_client = object()
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+        io.register_post_search_handlers(ctx)
+        await handlers[1](SimpleNamespace(answer=AsyncMock()))
+        await next(iter(io._MANUAL_TASKS))
+        saved = json.loads(ctx.db.get_meta('post_search_last_run'))
+        assert saved['stopped'] == 'network' and saved['card_already_sent'] is True
+        pending = ctx.db.get_meta('post_search_run_alert_pending')
+        assert 'Поиск по постам завершён' in pending
+        assert 'обрыв связи' in pending and 'карточка уже была сегодня' in pending
+        await io._alert_partial_run(ctx, saved)
+        assert 'Карточка уже была сегодня.' in ctx.db.get_meta('post_search_run_alert_pending')
+        ctx.notifier.send.side_effect = None
+        assert await io.send_run_alert_pending(ctx)
+        assert ctx.db.get_meta('post_search_run_alert_pending') == ''
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_run_alert_sends_pending_once(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(io, '_ALERT_SEND_LOCK', asyncio.Lock())
+        ctx = context()
+        key = 'post_search_run_alert_pending'
+        ctx.db.set_meta(key, 'pending')
+
+        async def slow_send(text):
+            await asyncio.sleep(0.01)
+
+        ctx.notifier.send.side_effect = slow_send
+        results = await asyncio.gather(io.send_run_alert_pending(ctx), io.send_run_alert_pending(ctx))
+        assert results == [True, False]
+        ctx.notifier.send.assert_awaited_once_with('pending')
+        assert ctx.db.get_meta(key) == ''
+
+    asyncio.run(scenario())
+
+
+def test_run_alert_preserves_concurrent_changes():
+    async def scenario():
+        ctx = context()
+        key = 'post_search_run_alert_pending'
+        ctx.db.set_meta(key, 'first')
+
+        async def append(text):
+            ctx.db.set_meta(key, text + '\n\nsecond')
+
+        ctx.notifier.send.side_effect = append
+        assert await io.send_run_alert_pending(ctx)
+        assert ctx.db.get_meta(key) == 'second'
+        ctx.notifier.send.side_effect = lambda text: ctx.db.set_meta(key, 'rewritten')
+        assert await io.send_run_alert_pending(ctx)
+        assert ctx.db.get_meta(key) == 'rewritten'
+
+    asyncio.run(scenario())
+
+
+def test_run_alert_caps_entries_and_accumulates_dropped():
+    async def scenario():
+        ctx = context()
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+        key = 'post_search_run_alert_pending'
+        for index in range(15):
+            await io._queue_run_alert(ctx, f'alert {index}')
+        pending = ctx.db.get_meta(key)
+        entries = pending.split('\n\n')
+        assert 'ещё 5' in entries[0] and len(entries[1:]) == 10
+        assert entries[-1] == 'alert 14' and len(pending) <= io._ALERT_MAX_CHARS
+        ctx.db.set_meta(key, '')
+        for index in range(5):
+            await io._queue_run_alert(ctx, f'{index}' * 1500)
+        pending = ctx.db.get_meta(key)
+        assert 'ещё 3' in pending and pending.endswith('4' * 1500)
+        assert len(pending) <= io._ALERT_MAX_CHARS
+        await io._queue_run_alert(ctx, 'x' * 10000)
+        pending = ctx.db.get_meta(key)
+        assert 'ещё 5' in pending and pending.endswith('…')
+        assert len(pending) <= io._ALERT_MAX_CHARS
+        ctx.db.set_meta(key, '')
+        await io._queue_run_alert(ctx, 'x' * 10000)
+        pending = ctx.db.get_meta(key)
+        assert len(pending) == io._ALERT_MAX_CHARS and pending.endswith('…')
+
+    asyncio.run(scenario())
+
+
+def test_run_alert_limits_legacy_send():
+    async def scenario():
+        ctx = context()
+        ctx.db.set_meta('post_search_run_alert_pending', 'x' * 10000)
+        assert await io.send_run_alert_pending(ctx)
+        sent = ctx.notifier.send.await_args.args[0]
+        assert sent == '…' + 'x' * 4000
+        assert ctx.db.get_meta('post_search_run_alert_pending') == ''
+
+    asyncio.run(scenario())
+
+
+def test_removed_channels_read_error_reports_prior_card(monkeypatch):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.post_search.queries = []
+        ctx.db.log('tg_post_search', 'card_sent')
+        path = SimpleNamespace(exists=lambda: True, read_text=Mock(side_effect=OSError('unavailable')))
+        monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', path)
+        result = await io.run_post_search(ctx, object())
+        assert result['stopped'] == 'error'
+        assert result['card_already_sent'] is True
 
     asyncio.run(scenario())
 

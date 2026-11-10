@@ -24,9 +24,14 @@ from part_tg_monitor.post_search import aggregate_hits, build_card, preview_elig
 from part_tg_monitor.tg_cancel import reconnect_cancel_as_network
 
 _RUN_LOCK = asyncio.Lock()
+_ALERT_SEND_LOCK = asyncio.Lock()
 _MANUAL_TASKS = set()
 _PARTIAL_STOPS = ('network', 'error')
 _ALERT_RETRY_SECONDS = 600
+_ALERT_MAX_ENTRIES = 10
+_ALERT_MAX_CHARS = 3500
+_ALERT_HEADER = '…и ещё '
+_ALERT_HEADER_END = ' более ранних уведомлений'
 
 
 def _read_json(ctx, key, expected):
@@ -69,22 +74,46 @@ async def _paid_guard(ctx):
 
 async def send_run_alert_pending(ctx):
     """Send a pending partial-run alert, retaining it on failure."""
-    text = ctx.db.get_meta('post_search_run_alert_pending')
-    if not text:
-        return False
-    try:
-        with reconnect_cancel_as_network():
-            await ctx.notifier.send(text)
-    except Exception:
-        ctx.log.warning('[tg_post_search] run alert failed', exc_info=True)
-        return False
-    ctx.db.set_meta('post_search_run_alert_pending', '')
-    return True
+    async with _ALERT_SEND_LOCK:
+        text = ctx.db.get_meta('post_search_run_alert_pending')
+        if not text:
+            return False
+        try:
+            with reconnect_cancel_as_network():
+                await ctx.notifier.send('…' + text[-4000:] if len(text) > 4000 else text)
+        except Exception:
+            ctx.log.warning('[tg_post_search] run alert failed', exc_info=True)
+            return False
+        current = ctx.db.get_meta('post_search_run_alert_pending') or ''
+        if current.startswith(text):
+            ctx.db.set_meta('post_search_run_alert_pending', current[len(text):].lstrip('\n'))
+        return True
 
 
 async def _queue_run_alert(ctx, text):
     pending = ctx.db.get_meta('post_search_run_alert_pending')
-    ctx.db.set_meta('post_search_run_alert_pending', f'{pending}\n\n{text}' if pending else text)
+    entries = pending.split('\n\n') if pending else []
+    dropped = 0
+    if entries and entries[0].startswith(_ALERT_HEADER):
+        header = entries.pop(0).removeprefix(_ALERT_HEADER).removesuffix(_ALERT_HEADER_END)
+        try:
+            dropped = max(0, int(header))
+        except ValueError:
+            ctx.log.warning('[tg_post_search] invalid alert header: %s', header)
+    entries.append(text if len(text) <= _ALERT_MAX_CHARS else text[:_ALERT_MAX_CHARS - 1] + '…')
+
+    def combined():
+        header = [f'{_ALERT_HEADER}{dropped}{_ALERT_HEADER_END}'] if dropped else []
+        return '\n\n'.join(header + entries)
+
+    while len(entries) > 1 and (len(entries) > _ALERT_MAX_ENTRIES
+                                or len(combined()) > _ALERT_MAX_CHARS):
+        entries.pop(0)
+        dropped += 1
+    if len(combined()) > _ALERT_MAX_CHARS:
+        limit = _ALERT_MAX_CHARS - len(combined()) + len(entries[0])
+        entries[0] = entries[0][:limit - 1] + '…'
+    ctx.db.set_meta('post_search_run_alert_pending', combined())
     await send_run_alert_pending(ctx)
 
 
@@ -96,6 +125,8 @@ async def _alert_partial_run(ctx, stats):
             f"страниц {stats['pages']}, постов {stats['posts']}, "
             f"кандидатов {stats['candidates']}, в карточке {stats['carded']}. "
             f"Квота: {stats['remains_before']} → {stats['remains_after']}.")
+    if stats.get('card_already_sent'):
+        text += ' Карточка уже была сегодня.'
     await _queue_run_alert(ctx, text)
 
 
@@ -192,7 +223,8 @@ def _subscribers(html):
 async def run_post_search(ctx, client):
     """Run discovery once, save statistics and send one owner approval card."""
     stats = dict(ts=datetime.now(UTC).isoformat(), queries=0, pages=0, posts=0, hits=0,
-                 candidates=0, previewed=0, carded=0, remains_before=None, remains_after=None, stopped=None)
+                 candidates=0, previewed=0, carded=0, remains_before=None, remains_after=None,
+                 stopped=None, card_already_sent=False)
     if _RUN_LOCK.locked():
         stats['stopped'] = 'running'
         return stats
@@ -224,6 +256,8 @@ async def run_post_search(ctx, client):
             except OSError:
                 ctx.log.warning('[tg_post_search] removed channels unavailable', exc_info=True)
                 stats['stopped'] = stats['stopped'] or 'error'
+                stats['card_already_sent'] = bool(ctx.db.post_search_action_count_since(
+                    'card_sent', local_day_start_utc(ctx.app.cfg)))
                 return stats
             rejected = _read_json(ctx, 'post_search_rejected', list)
             candidates = aggregate_hits(rows, ctx.app.cfg.tg_monitor.filter,
@@ -234,6 +268,7 @@ async def run_post_search(ctx, client):
             stats['candidates'] = len(candidates)
             ctx.db.log('tg_post_search', 'candidates', detail=str(len(candidates)))
             if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
+                stats['card_already_sent'] = True
                 stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
             selected = []
@@ -260,6 +295,7 @@ async def run_post_search(ctx, client):
             queued_now = {normalize(row['username']) for row in ctx.db.onboard_list()}
             selected = [c for c in selected if c['username'] not in rejected_now | queued_now]
             if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
+                stats['card_already_sent'] = True
                 stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
             selected = sorted(selected, key=lambda c: (-c['distinct_queries'], -c['hits'],
@@ -352,7 +388,9 @@ def register_post_search_handlers(ctx):
                     'quota_changed': 'квота изменилась',
                     'card_already_sent': 'карточка уже была сегодня',
                 }.get(stats['stopped'], 'неизвестная причина')
-                await ctx.notifier.send(
+                if stats.get('card_already_sent') and stats['stopped'] != 'card_already_sent':
+                    stop_reason += '; карточка уже была сегодня'
+                await _queue_run_alert(ctx,
                     f"Поиск по постам завершён: запросов: {stats['queries']}, "
                     f"страниц: {stats['pages']}, постов: {stats['posts']}, "
                     f"совпадений: {stats['hits']}, кандидатов: {stats['candidates']}, "
@@ -360,7 +398,7 @@ def register_post_search_handlers(ctx):
                     f"остановка: {stop_reason}")
             except Exception:
                 ctx.log.warning('[tg_post_search] manual run failed', exc_info=True)
-                await ctx.notifier.send('Ошибка поиска по постам')
+                await _queue_run_alert(ctx, 'Ошибка поиска по постам')
 
         task = asyncio.create_task(run_manual())
         _MANUAL_TASKS.add(task)

@@ -23,6 +23,7 @@ from core.autopilot import (
     shadow_stats,
     shadow_threshold_table,
 )
+from core.catalog import low_info_post
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
@@ -37,6 +38,7 @@ from core.relocation import (
     relocation_verdict,
 )
 from core.scoring import (
+    LOW_INFO_BADGE,
     _scores_of,
     best_key_from_scores,
     effective_cv_path,
@@ -108,6 +110,10 @@ def tg_deferred_card(row, candidate_location: str = ""):
         parts.append(RELOCATION_BADGE)
     if agency_verdict(row['text'] if 'text' in keys and row['text'] else '') == AGENCY:
         parts.append(AGENCY_BADGE)
+    apply_text = '\n'.join(filter(None, (row[key] if key in keys else None
+                                         for key in ('text', 'apply_url'))))
+    if low_info_post(apply_text):
+        parts.append(LOW_INFO_BADGE)
     text_index = len(parts) + int('source_channel' in keys and bool(row['source_channel']))
     for key in ('source_channel', 'apply_url'):
         if key in keys and row[key]:

@@ -332,6 +332,10 @@ _SEEKER = re.compile(r"^[^\w#\n]*#(?:резюме|resume|rezyume|rezyumi|cv|ищ
 _VACANCY_INFLECTION = re.compile(r"\bвакансі?[яиюйе]\w*", re.I)
 _HEAD_AT = re.compile(r"[^\W\d_)]\)?\s@\s[A-ZА-ЯЁ]")
 LOW_INFO_MAX_CHARS = 400
+_LINKEDIN_URL = re.compile(
+    r'(?<![\w.@/-])(?:https?://)?(?:'
+    r'(?:[\w-]+\.)*linkedin\.com|lnkd\.in)(?=[/?#:\s,;!)\]]|\.(?!\w)|$)', re.I,
+)
 _LOW_INFO_DETAIL_MARKERS = (
     'обязанности', 'требования', 'мы предлагаем', 'условия работы', 'график работы', 'опыт работы',
     'зарплата', 'оклад', 'responsibilities', 'requirements', 'we offer', 'benefits', 'salary',
@@ -453,9 +457,17 @@ def states_salary(text: str | None) -> bool:
     return bool(text and (_SALARY.search(text) or _SALARY_LABEL_NUMBER.search(text)))
 
 
+def has_linkedin_link(text: str | None) -> bool:
+    """Return whether text contains a LinkedIn URL."""
+    return bool(text and _LINKEDIN_URL.search(text))
+
+
 def low_info_post(text: str | None) -> bool:
     """Определить короткий пост без названия компании и деталей роли."""
     text = (text or '').strip()
+    # TEMPORARY (B87, 10.11): remove this exemption when we process LinkedIn ourselves.
+    if has_linkedin_link(text):
+        return False
     if not text or len(text) > LOW_INFO_MAX_CHARS:
         return False
     features = _features(text, with_prose=False)

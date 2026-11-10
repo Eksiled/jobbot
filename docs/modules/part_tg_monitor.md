@@ -64,7 +64,8 @@
 - **Потолок «мало данных» (B87, 10.11):** `_deliver_row` считает `low_info_post(apply_text)` (без LLM); после штрафа релокации —
   `apply_low_info_cap(..., cfg.tg_monitor.low_info_cap)` ПОСЛЕДНИМ, до выбора победителя → `match_scores`, `match_score` и гейт
   автопилота ≤ потолка; порог `min_match_score` — по сырому (пост доставляется); плашка `LOW_INFO_BADGE` после плашки агентства;
-  `smoke_info` += `low_info`/`low_info_cap`. Карточка отложенного (`tg_deferred_card`) плашку пока НЕ показывает.
+  `smoke_info` += `low_info`/`low_info_cap`. Карточка отложенного (`tg_deferred_card`) показывает ту же плашку (10.11). Пост со ссылкой на LinkedIn —
+  НЕ low-info (временное исключение в `low_info_post`, см. catalog.md).
 - **Ретрай транзиентов (A1, 08.11, B75):** `_deliver_row` — общий хвост доставки (HH-дедуп → контент-дедуп →
   мэтч → апгрейд метода → карточка → send → `digested`), зовётся под `_delivery_lock` из live-пути и из ретрая;
   возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job

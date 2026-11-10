@@ -24,6 +24,7 @@
 - `Config` — секции `general/models/tg_monitor/hh/tg_outreach/linkedin/discovery/onboard/hashtag/anomalies/metrics` +
   `resumes: list[ResumeBinding]` + `cv_path: str = ""` (верхний уровень — CV **single-mode**, пишет `/onboard`
   в `config.local.yaml` как `data/cv/local/<имя>`; в режиме биндингов не используется — там `ResumeBinding.cv_path`).
+- `TgMonitorCfg.low_info_cap` (B87, 10.11) = 30 (0..100) — потолок мэтча TG-поста без компании и без деталей роли (`core.catalog.low_info_post`).
 - `TgMonitorCfg` ретрай (A1, 08.11): `retry_interval_minutes`=20 (интервал job `tg_retry` и база бэкоффа) ·
   `retry_max_attempts`=5 · `retry_max_age_hours`=48 (старше — `failed` без доставки).
 - `GeneralCfg.relocation_penalty` (`cfg.general.relocation_penalty`=15, 0..100, 09.11) — штраф к мэтчу за офис/гибрид за

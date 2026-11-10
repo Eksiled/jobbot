@@ -26,7 +26,7 @@ def test_live_and_backfill_do_not_send_same_post_twice(tmp_path, monkeypatch, se
     scorer = Mock(return_value=(75, "reason"))
     ctx = SimpleNamespace(db=db, textgen=SimpleNamespace(match_score=scorer), notifier=SimpleNamespace(send=send),
         app=SimpleNamespace(cfg=SimpleNamespace(general=SimpleNamespace(timezone="UTC"),
-            discovery=SimpleNamespace(enabled=False), tg_monitor=SimpleNamespace(min_match_score=0)),
+            discovery=SimpleNamespace(enabled=False), tg_monitor=SimpleNamespace(min_match_score=0, low_info_cap=30)),
             profile=object()),
         log=SimpleNamespace(info=lambda *args: None, exception=lambda *args: None))
     chat = SimpleNamespace(username="cyprusithr")

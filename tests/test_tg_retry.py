@@ -38,7 +38,7 @@ def env(tmp_path, monkeypatch):
     sent = []
     async def send(text, **kwargs):
         sent.append(text)
-    cfg = NS(min_match_score=0, retry_interval_minutes=20, retry_max_attempts=2,
+    cfg = NS(min_match_score=0, low_info_cap=30, retry_interval_minutes=20, retry_max_attempts=2,
              retry_max_age_hours=48)
     ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger("test"),
              app=NS(cfg=NS(tg_monitor=cfg, discovery=NS(enabled=False),

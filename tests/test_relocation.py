@@ -93,6 +93,7 @@ def test_relocation_question_has_no_letter_warnings(letter):
     (POST, 92, 77, True), (POST, 50, 35, True), ('Remote, Cyprus', 92, 92, False),
 ])
 def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, expected_score, badge):
+    text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
     profile = Profile(location='Ереван; готов к переезду: Кипр')
     sent = AsyncMock()
@@ -100,7 +101,7 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, exp
         textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
         app=SimpleNamespace(profile=profile, profiles={'default': profile}, cfg=SimpleNamespace(
             general=SimpleNamespace(timezone='UTC', relocation_penalty=15),
-            tg_monitor=SimpleNamespace(min_match_score=40))))
+            tg_monitor=SimpleNamespace(min_match_score=40, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     try:
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')

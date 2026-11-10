@@ -14,6 +14,8 @@
   **Ничья по `score` (09.11)** — побеждает больший `entry['raw_score']` (int; иначе берётся сам `score`); `raw_score` пишет
   `core.agency.apply_agency_cap` при срезе потолком, поэтому профиль с сырым 95 обходит профиль с сырым 80 при обоих 75 — и
   воспроизводимо из сохранённого `match_scores`. Полная ничья — первый, как раньше.
+- `apply_low_info_cap(scores, low_info, cap) -> dict` / `LOW_INFO_BADGE` «⚠️ мало данных» (B87, 10.11) — при `low_info` срезает
+  каждый int `score > cap` до `cap`, пишет `raw_score`, дописывает причину; вход не мутирует. Контракт как у `apply_agency_cap`.
 - `profile_for_vacancy(ctx, vacancy, tag) -> Profile` — профиль-победитель по `match_scores`;
   дефолт при отсутствии/битом JSON (WARN в лог, не падаем).
 - `profile_choices_for_vacancy(ctx, vacancy, tag) -> (options, best_key)` — варианты для пикера.

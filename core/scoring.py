@@ -8,6 +8,18 @@ from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
 ProfileT = TypeVar("ProfileT")
+LOW_INFO_BADGE = '⚠️ мало данных'
+
+
+def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dict:
+    result = {key: entry.copy() if isinstance(entry, dict) else entry for key, entry in scores.items()}
+    for entry in result.values():
+        if low_info and isinstance(entry, dict) and type(entry.get('score')) is int and entry['score'] > cap:
+            entry.setdefault('raw_score', entry['score'])
+            entry['score'] = cap
+            reason = entry.get('reason') or ''
+            entry['reason'] = (reason + '; ' if reason else '') + f'потолок {cap}: мало данных о вакансии'
+    return result
 
 
 def effective_roles(binding, hh_cfg) -> list[int]:

@@ -1,3 +1,11 @@
+## 2026-11-10 ~08:30 (мейн: свод TG-автопилота) [в dev, запушено]
+- Ветка claude/tg-autopilot-shadow-082df7 (37e30e4, c4e364f, 95261a5, 791e56e): core/autopilot.py — позитивный гейт v2 (10 условий: full_time,
+  not_mass, format, grade, salary(выкл), single_vacancy, languages, no_location_restriction, no_scam, match≥80) + проверки черновика;
+  режим general.autopilot.tg_outreach_mode off|shadow|on (дефолт off), тень вслепую → tg_autopilot_shadow (+checks JSON, миграция при старте),
+  /shadow (таблица порогов 70/75/80/85), /autopilot_on|off, кап 4/д, тихие 22–09; core/relocation.work_format распознаёт офис (#office,
+  «офис в <город>», office (<страна>)…; прогон по 42 819 TG: 138 unclear→onsite, 0 обратных). Сухой прогон: docs/autopilot_dryrun_2026-11-10.md.
+  Ревью в сессии: Codex ×3 + /code-review high/medium. На объединённом дереве: 2556 тестов, ruff/дрейф зелёные. **В бою — после рестарта.**
+
 ## 2026-11-10 ~07:00 (мейн: фиксация) [в dev, запушено]
 - Карта v37 (post_search, channel_preview, B81–B85). Память: точка возврата jobbot-progress-10nov-morning + принцип pool-not-personal-filters,
   autopilot-decisions, hr-coverage-estimate. CLAUDE/AGENTS: 2343 теста. Решения юзера по автопилоту (порог 80, позитивный гейт v2, детектор офиса)

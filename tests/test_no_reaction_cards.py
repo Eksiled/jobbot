@@ -78,6 +78,90 @@ def test_mixed_cards_and_actions(db, choice):
     assert not ctx.hh_deferred_active
 
 
+@pytest.mark.parametrize('choice,status', [('manual', 'sent'), ('decline', 'declined')])
+def test_hh_needs_manual_actions(db, choice, status):
+    add_hh(db, 'manual', 80, 'needs_manual')
+    db.update_hh('manual', skip_reason='ручной отклик')
+    ctx = context(db, [choice])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert ctx.notifier.triage.await_args.args[1] == [
+        ('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
+    row = db.hh_get('manual')
+    assert row['status'] == status
+    if choice == 'manual':
+        assert row['applied_by'] == 'manual' and row['sent_at'] and row['skip_reason'] is None
+        ctx.notifier.send.assert_any_await('✅ Отметил как отклик вручную.')
+    else:
+        assert row['skip_reason'] == 'не интересно (владелец)'
+        ctx.notifier.send.assert_any_await('❌ Убрал.')
+    assert not db.no_reaction_items(CUTOFF)
+
+
+@pytest.mark.parametrize('choice,status', [('manual', 'sent'), ('decline', 'declined')])
+def test_tg_needs_manual_actions(db, monkeypatch, choice, status):
+    row_id = add_tg(db, 1, 90, outreach_status='needs_manual')
+    outreach = AsyncMock()
+    monkeypatch.setattr(part_tg_outreach, 'outreach_task', outreach)
+    ctx = context(db, [choice])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert ctx.notifier.triage.await_args.args[1] == [
+        ('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
+    row = db.get_tg_vacancy(row_id)
+    assert row['outreach_status'] == status
+    if choice == 'manual':
+        assert row['outreach_by'] == 'manual'
+        ctx.notifier.send.assert_any_await('✅ Отметил как отклик вручную.')
+    assert not db.no_reaction_items(CUTOFF)
+    outreach.assert_not_awaited()
+
+
+@pytest.mark.parametrize('status', ['matched', 'drafted', 'deferred', 'sent', 'declined'])
+def test_hh_needs_manual_guards_other_statuses(db, status):
+    add_hh(db, 'guard', 80, status)
+    before = dict(db.hh_get('guard'))
+    assert not db.hh_mark_manual_if_needs_manual('guard')
+    assert not db.hh_decline_if_needs_manual('guard')
+    assert dict(db.hh_get('guard')) == before
+
+
+def test_hh_pre_send_guards_exclude_needs_manual(db):
+    add_hh(db, 'guard', 80, 'needs_manual')
+    before = dict(db.hh_get('guard'))
+    assert not db.hh_decline_if_pre_send('guard')
+    assert not db.hh_update_pre_send('guard', status='deferred')
+    assert dict(db.hh_get('guard')) == before
+
+
+@pytest.mark.parametrize('choice', ['manual', 'decline'])
+def test_hh_needs_manual_changed_during_triage(db, choice):
+    add_hh(db, 'race', 80, 'needs_manual')
+    items = db.no_reaction_items(CUTOFF)
+    ctx = context(db)
+
+    async def triage(*args, **kwargs):
+        db.update_hh('race', status='sent')
+        return choice
+
+    ctx.notifier.triage.side_effect = triage
+    asyncio.run(runner.show_no_reaction(ctx, items, 1, 3))
+    assert db.hh_get('race')['status'] == 'sent'
+    ctx.notifier.send.assert_any_await('Статус вакансии уже изменился.')
+
+
+def test_tg_manual_failed_update_reports_changed(db, monkeypatch):
+    row_id = add_tg(db, 1, 90, outreach_status='needs_manual')
+
+    def failed_update(*args):
+        assert part_tg_outreach._send_lock.locked()
+        return False
+
+    monkeypatch.setattr(db, 'tg_mark_applied_manual', failed_update)
+    ctx = context(db, ['manual'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert db.get_tg_vacancy(row_id)['outreach_status'] == 'needs_manual'
+    ctx.notifier.send.assert_any_await('Статус вакансии уже изменился.')
+
+
 def test_tg_feedback_during_triage_skips_defer(db):
     row_id = add_tg(db, 1, 90)
     items = db.no_reaction_items(CUTOFF)

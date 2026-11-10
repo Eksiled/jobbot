@@ -39,6 +39,8 @@
   `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), канарейка разметки (09.11, read-only: `hh_canary_candidates(limit)` — свежие vacancy_id без отклика в статусах matched/skipped/declined/deferred, кроме «уже откликались»; `hh_has_sent()` — есть ли хоть один `sent`, иначе пустые «Мои отклики» ≠ смена разметки), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты
   (`hh_sent_since`/`hh_manual_since`).
+- **Ручной отклик HH:** `hh_mark_manual_if_needs_manual(vacancy_id)` отмечает `sent` и ручное происхождение,
+  `hh_decline_if_needs_manual(vacancy_id)` отмечает отказ; оба меняют только `needs_manual`, чтобы не перезаписать изменившийся статус.
 - **Хабр Карьера (09.11, `part_habr`):** таблица `habr_vacancies` (habr_id UNIQUE, статусы pending/filtered/matched/below/
   deferred/declined/gone/failed/error, attempts, llm_errors, match_scores/best_key/best_score/analysis_info, delivered_at; индекс `ix_habr_status` в
   `_migrate`). Методы `habr_seen_ids`, `habr_insert` (INSERT OR IGNORE), `habr_pending`, `habr_undelivered`, `habr_count`,

@@ -970,6 +970,27 @@ class DB:
         return cur.rowcount == 1
 
     @_db_locked
+    def hh_decline_if_needs_manual(self, vacancy_id: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='declined', skip_reason=? "
+            "WHERE vacancy_id=? AND status='needs_manual'",
+            ("не интересно (владелец)", vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_mark_manual_if_needs_manual(self, vacancy_id: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='sent', skip_reason=NULL, "
+            "sent_at=COALESCE(sent_at, ?), applied_by='manual' "
+            "WHERE vacancy_id=? AND status='needs_manual'",
+            (utcnow_iso(), vacancy_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
     def _hh_sent_count_since(self, since_iso: str, origin_pred: str) -> int:
         """Счётчик HH-откликов status='sent' с момента, с фикс-предикатом по origin
         (литерал из кода, без пользовательского ввода — как extra в funnel)."""

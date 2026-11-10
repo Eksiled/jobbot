@@ -40,9 +40,10 @@ def test_navigation_keyboards():
     ctx = context()
     assert 'set:do_deferred' not in callbacks(menu._panel_kb())
     assert not {'set:do_deferred', 'set:p_screen', 'set:p_nanny'} & callbacks(menu._hh_kb(ctx))
-    assert callbacks(menu._main_kb(ctx)) == {'set:prof', 'set:roles', 'set:fmt', 'set:do_onboard', 'set:do_deferred', 'set:llm', 'set:close'}
-    assert [row[0].callback_data for row in menu._main_kb(ctx).inline_keyboard][3:6] == [
-        'set:do_onboard', 'set:do_deferred', 'set:llm']
+    assert callbacks(menu._main_kb(ctx)) == {'set:prof', 'set:roles', 'set:fmt', 'set:do_onboard', 'set:do_deferred', 'set:do_noreact', 'set:llm', 'set:close'}
+    assert [row[0].callback_data for row in menu._main_kb(ctx).inline_keyboard][3:7] == [
+        'set:do_onboard', 'set:do_deferred', 'set:do_noreact', 'set:llm']
+    assert any(b.text == '⏳ Пропущенное' for row in menu._main_kb(ctx).inline_keyboard for b in row)
     assert any(b.text == '👔 Роли' for row in menu._main_kb(ctx).inline_keyboard for b in row)
     expected = [
         (menu._tg_view(ctx)[1], {'p_tg_queue', 'p_tg_disc', 'p_tg_set', 'do_tg_replies', 'panel'}),

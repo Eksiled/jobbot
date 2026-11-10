@@ -21,7 +21,7 @@
   `general.autopilot.hh` в конфиге сохранено под будущий автоотклик).
 - **⚙️ Настройки** (`_main_kb`, `/settings`, `open`/`menu`) — ТОЛЬКО общее для аккаунта/профиля: 👥 Профили ·
   👔 Роли · 🖥 Формат · 📄 Настройка по CV (`do_onboard` → `part_onboard.start_onboard`, тот же старт, что `/onboard`) ·
-  📌 Отложенные (`do_deferred`, единый HH+TG) · 🧠 LLM · Закрыть.
+  📌 Отложенные (`do_deferred`, единый HH+TG) · ⏳ Пропущенное (`do_noreact`, 10.11 → `core.daily_summary.start_no_reaction`, те же карточки «без реакции», что были кнопкой сводки) · 🧠 LLM · Закрыть.
 - **Back-таргеты:** подменю порогов/лимита возвращают в свой раздел (`_preset_thr_kb(back=)`, `_lim_kb(back=)`);
   тумблеры перерисовывают свой раздел (`p_hh_set`/`p_tg_set`/`p_tg_disc`).
 - **Совместимость:** все старые `set:*` (`menu`, `screen`, `thr_menu`, `lim:*`, `auto_*`, `tg_*`, `p_screen`, `p_nanny`…)

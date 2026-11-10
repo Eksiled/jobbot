@@ -7,6 +7,11 @@
 `tg_pause/resume`, `tg_add/remove_channel`, `tg_backfill`).
 
 ## Под-сервисы
+### `tg_cancel.py` — отмена запроса при реконнекте (B86)
+- `RequestCancelled` — подкласс `ConnectionError` для запроса Telegram, отменённого реконнектом клиента.
+- `reconnect_cancel_as_network()` преобразует такую отмену во временную сетевую ошибку, а настоящую
+  отмену задачи пробрасывает. Используется в `post_search_io`, `hashtag_discovery_io` и `channel_onboard_io`.
+
 ### `post_search.py` — чистые правила поиска каналов по постам
 - `phrase_matches(text, query)` требует все слова фразы по границе слова с нормализацией ё/е.
 - `generic_vacancy(text, filter_cfg)` применяет только общие ключи, стоп-слова и жанровый сигнал вакансии;

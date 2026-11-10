@@ -223,3 +223,16 @@ def test_send_failure_and_force_do_not_mark(monkeypatch):
     assert not asyncio.run(ds.send_daily_summary(ctx, force=True))
     assert len(notifier.alerts) == 1
     assert db.meta == {'daily_summary_fail_alert': datetime.now(UTC).date().isoformat()}
+
+
+def test_autopilot_optional_blocks():
+    d = data()
+    d['autopilot'] = {'mode': 'off'}
+    assert 'Автопилот TG' not in ds.render_summary(d)
+    d['autopilot'] = {'mode': 'on', 'sent': 2}
+    assert 'отправил вчера 2' in ds.render_summary(d)
+    d['autopilot'] = {'mode': 'shadow', 'window': 7, 'ready': True,
+                      'shadow': {'would_send': 4, 'agreed': 3, 'decided': 4,
+                                 'precision': .75, 'missed': 1, 'blocked': 2}}
+    assert 'Тень автопилота (7 дн)' in ds.render_summary(d)
+    assert '✅ можно включать' in ds.render_summary(d)

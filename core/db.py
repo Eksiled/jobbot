@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -179,6 +180,11 @@ SCHEMA: list[str] = [
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
         last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT
     )""",
+    """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
+        id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
+        created_at TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT,
+        score INTEGER, profile_key TEXT, draft TEXT, checks TEXT
+    )""",
 ]
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
@@ -198,6 +204,7 @@ _TG_UPDATABLE = {
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
+    "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
@@ -692,6 +699,43 @@ class DB:
             "AND (outreach_status IS NULL OR outreach_status='pending') "
             "ORDER BY match_score DESC, created_at ASC LIMIT ?", (min_score, limit)
         ).fetchall()
+
+    @_db_locked
+    def tg_autopilot_shadow_candidates(self, min_score, since_iso, limit=1):
+        return self.conn.execute(
+            "SELECT * FROM tg_vacancies WHERE is_test=0 AND apply_method='telegram' "
+            "AND (origin_kind IS NULL OR origin_kind!='forward') "
+            "AND match_score IS NOT NULL AND match_score>=? AND created_at>=? "
+            "AND id NOT IN (SELECT vacancy_id FROM tg_autopilot_shadow) "
+            "ORDER BY created_at ASC, id ASC LIMIT ?", (min_score, since_iso, limit)
+        ).fetchall()
+
+    @_db_locked
+    def add_tg_autopilot_shadow(self, vacancy_id, verdict, reason, score, profile_key, draft, checks=None):
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tg_autopilot_shadow "
+            "(vacancy_id, created_at, verdict, reason, score, profile_key, draft, checks) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (vacancy_id, utcnow_iso(), verdict, reason, score, profile_key, draft, json.dumps(checks, ensure_ascii=False) if checks is not None else None),
+        )
+        self.conn.commit()
+
+    @_db_locked
+    def tg_autopilot_shadow_rows(self, since_iso):
+        return self.conn.execute(
+            "SELECT s.verdict, s.reason, s.score, s.vacancy_id, s.created_at, s.checks, "
+            "v.outreach_status, v.created_at AS vacancy_created_at "
+            "FROM tg_autopilot_shadow s JOIN tg_vacancies v ON v.id=s.vacancy_id "
+            "WHERE v.is_test=0 AND s.created_at>=? ORDER BY s.created_at DESC, s.id DESC",
+            (since_iso,),
+        ).fetchall()
+
+    @_db_locked
+    def tg_autopilot_shadow_send_count(self, since_iso, until_iso):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM tg_autopilot_shadow "
+            "WHERE verdict='send' AND created_at>=? AND created_at<?", (since_iso, until_iso)
+        ).fetchone()[0]
 
     @_db_locked
     def tg_no_contact_list(self, limit: int = 20) -> list[sqlite3.Row]:

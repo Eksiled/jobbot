@@ -6,7 +6,7 @@ import pytest
 
 import part_tg_monitor as monitor
 import part_tg_outreach as outreach
-from core.config import GeneralCfg, Profile
+from core.config import Config, GeneralCfg, Profile
 from core.db import DB
 from core.letter_flags import detect_flags
 from core.letter_guard import from_profile
@@ -212,17 +212,21 @@ def test_hh_analysis_exposes_raw_score_for_threshold():
     assert info['relocation_flag'] is True
 
 
-@pytest.mark.parametrize('text', [POST, 'Работа в офисе'])
-def test_autopilot_blocks_before_prepare(monkeypatch, text):
-    vacancy = {'id': 7, 'text': text, 'outreach_status': None, 'match_scores': '{}'}
+@pytest.mark.parametrize('text,reason', [(POST, 'релокация не упомянута'),
+                                         ('HR Manager', 'формат работы не указан')])
+def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
+    vacancy = {'id': 7, 'text': text, 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
+    db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
     db.get_tg_vacancy.return_value = vacancy
     profile = SimpleNamespace(location=LOCATION)
+    cfg = Config()
+    cfg.general.autopilot.tg_outreach = True
+    cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(profile_for=lambda key: profile, cfg=SimpleNamespace(
-            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
-            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+        app=SimpleNamespace(profile_for=lambda key: profile, cfg=cfg))
     prepare = AsyncMock()
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -230,16 +234,20 @@ def test_autopilot_blocks_before_prepare(monkeypatch, text):
     prepare.assert_not_awaited()
     db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
     ctx.notifier.send.assert_awaited_once()
+    assert reason in ctx.notifier.send.await_args.args[0]
 
 
 def test_autopilot_remote_reaches_prepare(monkeypatch):
-    vacancy = {'id': 7, 'text': 'Remote, Cyprus', 'outreach_status': None, 'match_scores': '{}'}
+    vacancy = {'id': 7, 'text': 'Remote, Cyprus', 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
+    db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
+    cfg = Config()
+    cfg.general.autopilot.tg_outreach = True
+    cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
-        profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=SimpleNamespace(
-            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
-            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+        profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=cfg))
     prepare = AsyncMock(return_value=None)
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -248,14 +256,17 @@ def test_autopilot_remote_reaches_prepare(monkeypatch):
 
 
 def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
-    vacancy = {'id': 7, 'text': POST, 'outreach_status': None, 'match_scores': '{}'}
+    vacancy = {'id': 7, 'text': POST, 'outreach_status': None, 'match_scores': '{}',
+               'match_score': 90, 'recruiter_contact': '@recruiter', 'sender_username': None}
     db = Mock()
+    db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
     db.get_tg_vacancy.return_value = vacancy
+    cfg = Config()
+    cfg.general.autopilot.tg_outreach = True
+    cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(), cfg=SimpleNamespace(
-            general=SimpleNamespace(autopilot=SimpleNamespace(tg_outreach=True)),
-            tg_outreach=SimpleNamespace(autopilot_min_match=40))))
+        app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(), cfg=cfg))
     prepare = AsyncMock()
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)

@@ -1,6 +1,8 @@
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from telethon.tl.types import User
 from test_tg_outreach import context
 
@@ -105,7 +107,7 @@ def test_failed_resolve_removes_candidate(tmp_path, monkeypatch):
     ctx.db.conn.execute(
         "INSERT INTO tg_vacancies (source_channel, message_id, text, created_at, match_score, "
         "apply_method, outreach_status, recruiter_contact) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ('channel', 1, 'vacancy', '2026-01-01', 90, 'telegram', 'pending', '@recruiter'))
+        ('channel', 1, 'vacancy remote', '2026-01-01', 90, 'telegram', 'pending', '@recruiter'))
     ctx.db.conn.commit()
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(side_effect=ValueError('unknown username')))
     asyncio.run(autopilot_tick(ctx))
@@ -170,3 +172,312 @@ def test_autopilot_blocks_sample_leak(monkeypatch):
     ctx.tg_client.send_message.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'needs_manual'
     ctx.notifier.send.assert_awaited_with('Автопилот не отправил черновик @recruiter: в письме деталь из образца голоса («Узбекистане»). Проверь вручную.')
+
+
+def test_shadow_candidates_and_rows(tmp_path):
+    db = DB(tmp_path / 'shadow.sqlite')
+    for i, status, created in [(1, 'sent', '2026-01-02'), (2, 'declined', '2026-01-03'),
+                                (3, None, '2025-12-31')]:
+        db.conn.execute(
+            "INSERT INTO tg_vacancies (source_channel, message_id, text, created_at, match_score, "
+            "apply_method, outreach_status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ('channel', i, 'remote HR', created, 90, 'telegram', status))
+    db.conn.commit()
+    assert [row['id'] for row in db.tg_autopilot_shadow_candidates(70, '2026-01-01', 10)] == [1, 2]
+    db.add_tg_autopilot_shadow(1, 'send', None, 90, None, 'draft')
+    assert [row['id'] for row in db.tg_autopilot_shadow_candidates(70, '2026-01-01', 10)] == [2]
+    rows = db.tg_autopilot_shadow_rows('2020-01-01')
+    assert len(rows) == 1 and rows[0]['outreach_status'] == 'sent'
+    assert rows[0]['vacancy_created_at'] == '2026-01-02'
+
+
+def test_shadow_candidate_filters_and_count_window(tmp_path):
+    db = DB(tmp_path / 'shadow_filters.sqlite')
+    rows = [(1, 'sent', '2026-01-02', 90, 0, None),
+            (2, 'declined', '2026-01-03', 70, 0, None),
+            (3, None, '2025-12-31', 90, 0, None),
+            (4, None, '2026-01-03', 69, 0, None),
+            (5, None, '2026-01-03', 90, 1, None),
+            (6, None, '2026-01-03', 90, 0, 'forward')]
+    for mid, status, created, score, is_test, origin in rows:
+        db.conn.execute(
+            'INSERT INTO tg_vacancies (source_channel, message_id, text, created_at, match_score, '
+            'apply_method, outreach_status, is_test, origin_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ('channel', mid, 'remote HR', created, score, 'telegram', status, is_test, origin))
+    db.conn.commit()
+    assert [r['id'] for r in db.tg_autopilot_shadow_candidates(70, '2026-01-01', 10)] == [1, 2]
+    db.add_tg_autopilot_shadow(1, 'send', None, 90, None, 'draft')
+    db.add_tg_autopilot_shadow(2, 'block', 'reason', 70, None, None)
+    assert db.tg_autopilot_shadow_candidates(70, '2026-01-01', 10) == []
+    db.conn.execute("UPDATE tg_autopilot_shadow SET created_at='2026-01-02' WHERE vacancy_id=1")
+    db.conn.execute("UPDATE tg_autopilot_shadow SET created_at='2026-01-03' WHERE vacancy_id=2")
+    db.conn.commit()
+    assert db.tg_autopilot_shadow_send_count('2026-01-02', '2026-01-03') == 1
+    assert db.tg_autopilot_shadow_send_count('2026-01-03', '2026-01-04') == 0
+    assert db.tg_autopilot_shadow_send_count('2026-01-01', '2026-01-02') == 0
+
+
+def shadow_context(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'shadow'
+    ctx.db.tg_autopilot_shadow_candidates = Mock(return_value=[ctx.db.row.copy()])
+    ctx.db.tg_autopilot_shadow_send_count = Mock(return_value=0)
+    ctx.db.add_tg_autopilot_shadow = Mock()
+    monkeypatch.setattr(outreach, '_shadow_attempts', {})
+    return ctx
+
+
+def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = shadow_context(monkeypatch)
+    resolve = AsyncMock()
+    monkeypatch.setattr(outreach, '_resolve', resolve)
+    before = ctx.db.row.copy()
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[:6] == (1, 'send', None, 90, None, 'draft')
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[6][-1]['name'] == 'draft'
+    assert ctx.db.row == before and ctx.db.meta == {}
+    resolve.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
+
+
+def test_shadow_blocks_office_before_generation(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.profile.location = 'Ереван, Армения'
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['text'] = 'HR Manager. Работа в офисе в Лимассоле.'
+    asyncio.run(autopilot_tick(ctx))
+    args = ctx.db.add_tg_autopilot_shadow.call_args.args
+    assert args[1] == 'block' and 'релокация не упомянута' in args[2]
+    ctx.textgen.outreach.assert_not_called()
+
+
+def test_shadow_foreign_office_without_relocation_is_blocked(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.profile.location = 'Ереван, Армения'
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['text'] = 'HR Manager. Офис в Лимассоле.'
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == (
+        'block', 'format: офис/гибрид за рубежом, релокация не упомянута')
+
+
+def test_shadow_cap_before_generation(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.db.tg_autopilot_shadow_send_count.return_value = ctx.app.cfg.tg_outreach.autopilot_daily_limit
+    asyncio.run(autopilot_tick(ctx))
+    ctx.db.add_tg_autopilot_shadow.assert_not_called()
+    ctx.textgen.outreach.assert_not_called()
+    ctx.db.tg_autopilot_shadow_send_count.return_value = 0
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1] == 'send'
+
+
+def test_shadow_cap_does_not_block_match_only_failure(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.tg_outreach.autopilot_min_match = 80
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['match_score'] = 75
+    ctx.db.tg_autopilot_shadow_send_count.return_value = ctx.app.cfg.tg_outreach.autopilot_daily_limit
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_called_once()
+    args = ctx.db.add_tg_autopilot_shadow.call_args.args
+    assert args[1] == 'block' and args[2].startswith('match:') and args[5] == 'draft'
+    ctx.db.tg_autopilot_shadow_send_count.assert_not_called()
+
+
+def test_shadow_cap_skips_send_and_records_next_block(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    first = ctx.db.tg_autopilot_shadow_candidates.return_value[0]
+    second = {**first, 'id': first['id'] + 1, 'text': 'Junior Recruiter\nRemote'}
+    ctx.db.tg_autopilot_shadow_candidates.return_value = [first, second]
+    ctx.db.tg_autopilot_shadow_send_count.return_value = ctx.app.cfg.tg_outreach.autopilot_daily_limit
+    asyncio.run(autopilot_tick(ctx))
+    args = ctx.db.add_tg_autopilot_shadow.call_args.args
+    assert args[0] == second['id'] and args[1] == 'block' and args[2].startswith('grade:')
+    ctx.db.add_tg_autopilot_shadow.assert_called_once()
+    ctx.textgen.outreach.assert_not_called()
+    assert ctx.db.tg_autopilot_shadow_candidates.call_args.kwargs['limit'] == 20
+
+
+def test_shadow_unavailable_defers(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = shadow_context(monkeypatch)
+    monkeypatch.setattr(outreach, '_can_send', lambda ctx: False)
+    asyncio.run(autopilot_tick(ctx))
+    ctx.db.tg_autopilot_shadow_candidates.assert_not_called()
+    ctx.db.add_tg_autopilot_shadow.assert_not_called()
+
+
+@pytest.mark.parametrize('kind,detail,reason', [
+    ('leak', 'detail', 'деталь из образца голоса'),
+    ('phrase', ['warning'], 'кодовая фраза требует проверки'),
+    ('blocking', ['bad'], 'подозрительное содержимое: bad'),
+])
+def test_shadow_uses_shared_draft_block(monkeypatch, kind, detail, reason):
+    import part_tg_outreach as outreach
+
+    ctx = shadow_context(monkeypatch)
+    check = Mock(return_value=(kind, detail))
+    monkeypatch.setattr(outreach, '_autopilot_draft_block', check)
+    asyncio.run(autopilot_tick(ctx))
+    check.assert_called_once()
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == ('block', 'draft: ' + reason)
+
+
+def test_deliver_rechecks_quiet_hours(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'on'
+    monkeypatch.setattr(outreach, 'in_quiet_hours', lambda *args: True)
+    before = ctx.db.row.copy()
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    assert ctx.db.row == before
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_auto_counter_written_before_sent_status(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'on'
+    monkeypatch.setattr(outreach, 'in_quiet_hours', lambda *args: False)
+    original = ctx.db.update_tg_vacancy
+    def update(vac_id, **values):
+        if values.get('outreach_status') == 'sent':
+            assert ctx.db.get_meta(outreach._auto_day_key(ctx)) == '1'
+        return original(vac_id, **values)
+    ctx.db.update_tg_vacancy = Mock(side_effect=update)
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+def test_shadow_failure_recorded_on_third_attempt(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.textgen.outreach.side_effect = RuntimeError('failed')
+    for _ in range(2):
+        asyncio.run(autopilot_tick(ctx))
+        ctx.db.add_tg_autopilot_shadow.assert_not_called()
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == ('block', 'draft: черновик не сгенерировался')
+
+
+@pytest.mark.parametrize('mode', ['shadow', 'on'])
+def test_quiet_hours_stop_before_generation(monkeypatch, mode):
+    import part_tg_outreach as outreach
+
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    ctx.app.cfg.tg_outreach.autopilot_quiet_start = 22
+    ctx.app.cfg.tg_outreach.autopilot_quiet_end = 9
+    clock = Mock()
+    clock.now.return_value.hour = 23
+    monkeypatch.setattr(outreach, 'datetime', clock)
+    quiet = Mock(wraps=outreach.in_quiet_hours)
+    monkeypatch.setattr(outreach, 'in_quiet_hours', quiet)
+    asyncio.run(autopilot_tick(ctx))
+    quiet.assert_called_once_with(23, 22, 9)
+    ctx.textgen.outreach.assert_not_called()
+    ctx.db.tg_autopilot_shadow_candidates.assert_not_called()
+
+
+def test_live_cap_and_success_counter(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'on'
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=[ctx.db.row.copy()])
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    key = outreach._auto_day_key(ctx)
+    ctx.db.set_meta(key, str(ctx.app.cfg.tg_outreach.autopilot_daily_limit))
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.db.set_meta(key, '0')
+    asyncio.run(autopilot_tick(ctx))
+    ctx.tg_client.send_message.assert_awaited_once()
+    assert ctx.db.get_meta(key) == '1'
+
+
+def test_stopped_meta_prevents_on_mode():
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'on'
+    ctx.db.set_meta('tg_autopilot_stopped', 'yes')
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_legacy_enabled_with_mode_off_sends(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=[ctx.db.row.copy()])
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(autopilot_tick(ctx))
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+@pytest.mark.parametrize('handler_name', ['autopilot_off', 'autopilot_on', 'shadow_report'])
+def test_autopilot_commands(handler_name):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'shadow'
+    ctx.db.tg_autopilot_shadow_rows = Mock(return_value=[])
+    ctx.db.set_meta('tg_autopilot_stopped', 'yes')
+    registrations = Mock()
+    ctx.notifier.dp = SimpleNamespace(message=registrations, callback_query=Mock())
+    asyncio.run(outreach.setup(ctx))
+    handler = next(call.args[0] for call in registrations.register.call_args_list
+                   if call.args[0].__name__ == handler_name)
+    message = SimpleNamespace(answer=AsyncMock())
+    asyncio.run(handler(message))
+    message.answer.assert_awaited_once()
+    if handler_name == 'autopilot_off':
+        assert ctx.db.get_meta('tg_autopilot_stopped')
+    elif handler_name == 'autopilot_on':
+        assert not ctx.db.get_meta('tg_autopilot_stopped')
+        assert 'shadow' in message.answer.await_args.args[0]
+    else:
+        assert 'Отправил бы: 0' in message.answer.await_args.args[0]
+        assert 'порог 80' in message.answer.await_args.args[0]
+
+
+def test_shadow_score_only_failure_still_checks_draft(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.tg_outreach.autopilot_min_match = 80
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['match_score'] = 72
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_called_once()
+    args = ctx.db.add_tg_autopilot_shadow.call_args.args
+    assert args[1] == 'block' and args[2].startswith('match:')
+    assert args[6][-1]['name'] == 'draft' and args[6][-1]['ok']
+
+
+def test_shadow_grade_failure_skips_draft(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['text'] = 'Junior Recruiter\nRemote'
+    asyncio.run(autopilot_tick(ctx))
+    ctx.textgen.outreach.assert_not_called()
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[2].startswith('grade:')
+
+
+def test_shadow_checks_stored_and_migrated(tmp_path):
+    import json
+    import sqlite3
+
+    path = tmp_path / 'old.sqlite'
+    with sqlite3.connect(path) as conn:
+        conn.execute('CREATE TABLE tg_autopilot_shadow (id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE, created_at TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT, score INTEGER, profile_key TEXT, draft TEXT)')
+    db = DB(path)
+    assert 'checks' in {row['name'] for row in db.conn.execute('PRAGMA table_info(tg_autopilot_shadow)')}
+    db.conn.execute("INSERT INTO tg_vacancies (source_channel, message_id, text, created_at) VALUES ('c', 1, 'text', '2026-01-01')")
+    db.conn.commit()
+    checks = [{'name': 'match', 'ok': True, 'detail': '80'}]
+    db.add_tg_autopilot_shadow(1, 'send', None, 80, None, 'draft', checks)
+    assert json.loads(db.tg_autopilot_shadow_rows('2020-01-01')[0]['checks']) == checks

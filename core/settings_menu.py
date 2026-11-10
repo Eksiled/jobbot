@@ -205,9 +205,15 @@ def _tg_queue_kb() -> InlineKeyboardMarkup:
 
 def _tg_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
+    mode = c.general.autopilot.tg_outreach_mode
+    if mode == 'off' and c.general.autopilot.tg_outreach:
+        mode = 'on'
+    label = {'off': 'выкл', 'shadow': '👻 тень', 'on': 'вкл ✅'}[mode]
+    if ctx.db.get_meta('tg_autopilot_stopped'):
+        label += ' (стоп-кран /autopilot_off)'
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
-        [_btn(f"🤖 Автопилот TG-аутрич: {'вкл ✅' if c.general.autopilot.tg_outreach else 'выкл'}", "auto_tgout")],
+        [_btn(f"🤖 Автопилот TG: {label}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
         [_btn("⬅ Назад", "p_tg")],
     ])
@@ -550,9 +556,15 @@ async def setup(ctx: AppContext) -> None:
             toast = f"Порог TG: {v}%"
             kb = _tg_thr_kb(ctx)
         elif data == "auto_tgout":
-            c.general.autopilot.tg_outreach = not c.general.autopilot.tg_outreach
-            set_override(["general", "autopilot", "tg_outreach"], c.general.autopilot.tg_outreach)
-            toast = f"Автопилот TG: {'вкл' if c.general.autopilot.tg_outreach else 'выкл'}"
+            mode = c.general.autopilot.tg_outreach_mode
+            if mode == 'off' and c.general.autopilot.tg_outreach:
+                mode = 'on'
+            mode = {'off': 'shadow', 'shadow': 'on', 'on': 'off'}[mode]
+            c.general.autopilot.tg_outreach_mode = mode
+            c.general.autopilot.tg_outreach = False
+            set_override(["general", "autopilot", "tg_outreach_mode"], mode)
+            set_override(["general", "autopilot", "tg_outreach"], False)
+            toast = f"Автопилот TG: { {'off': 'выкл', 'shadow': 'тень', 'on': 'вкл'}[mode]}"
             await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
             await cb.answer(toast)
             return

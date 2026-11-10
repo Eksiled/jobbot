@@ -61,3 +61,10 @@
 - **Зовёт:** `ctx.app.profiles` / `ctx.app.profile_for` / `ctx.app.cfg.resumes` (`core/config`).
 - **Кто зовёт:** `part_hh` (выбор профиля перед письмом + резюме для поповера), `part_tg_outreach`
   (выбор профиля перед ЛС), где нужен `choose`. Оценки (`match_scores`) пишет пайплайн через `core/db`.
+
+`core/autopilot.py`: чистые правила `is_mass_hiring`, `remote_negated`, `pre_score_block`, `in_quiet_hours`, `owner_decision`, `shadow_stats`, `shadow_ready`, `effective_mode` для фильтра автопилота и слепого сравнения.
+
+`core.autopilot.Check` — результат именованной проверки; `autopilot_checks` возвращает полный
+упорядоченный набор, `first_failure` находит первый отказ, `extract_salary` извлекает максимум
+зарплатного диапазона и валюту. `shadow_threshold_table` сравнивает решения владельца при
+разных порогах мэтча, исключая старые записи без проверок.

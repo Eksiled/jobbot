@@ -74,3 +74,5 @@
 ## Связи
 - **Зовёт:** `core/db` (`funnel`/`interviews_since`/`no_reaction`/`save_daily_metric`/`mark_outcome`/`get_daily_metrics`), `ctx.notifier`.
 - **Кто зовёт:** `core/daily_summary` (`render_metrics`, `no_reaction_cutoff`), `main.py` (`metrics_setup` + снапшот-джоб + `check_anomalies` cron + `balance_setup`).
+
+Ежедневная сводка `core/daily_summary.py` включает режим автопилота, вчерашние отправки или статистику теневого сравнения и готовность к включению.

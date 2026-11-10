@@ -1,21 +1,26 @@
 # Теги сборщика широкого каталога (2-й акк, scripts/catalog_collector.py).
 # Направление -> хэштеги (без #). Коды направлений = core.direction.DIRECTIONS.
-# HR и product здесь НЕТ — их ищет основной акк (cfg.hashtag в боте).
+# 10.11: HR и product ДОБАВЛЕНЫ (хэштег-discovery в боте выключен 10.11 — каталог по ним теперь наполняет сборщик).
 # Кандидаты утверждены юзером 09.11. Ревизия 09.11 по `validate --pages 2` (150 вызовов, 0 FloodWait,
 # отчёт data/tg_hashtag_pool/collector_validate_20261109_103237_903007.json, итог в data/tgstat_runs.md):
 # оставлены только теги с вердиктом keep (>=1 новый реальный канал). Отключённые — ниже в комментариях.
 #   spam = спам-захват: 100 постов за минуты, views<=1 у >=80%, 0 реальных постов (почти все англ. теги);
 #   dead = не спам, но 0 новых реальных каналов за 2 страницы.
-# Направления engineering / support_ops / customer_success — ВСЕ теги отключены (0 новых).
+# Ревизия 10.11 (идея юзера: теги с "_"): кандидаты data/tg_hashtag_pool/candidates_20261110.yaml, `validate --pages 2`
+# (87 вызовов, 0 FloodWait, лог collector_validate_20261110.log): 56 тегов → keep 24 / dead 29 / spam 3, 100 новых каналов.
+# Слитные англ. IT-теги были спам-захвачены (09.11), а с "_" — живые (#devops_engineer 8, #backend_developer 7 новых).
 directions:
-  data: [аналитик, dataanalyst]
-  design: [дизайнер, ui_ux]
-  marketing: [маркетолог, таргетолог]
-  sales: [sales, менеджерпопродажам]
-  finance: [бухгалтер]
+  hr: [hr_manager, hr_jobs, it_recruiter, it_рекрутер]
+  product: [product_owner, продакт_менеджер]
+  engineering: [devops_engineer, backend_developer, it_вакансии, frontend_developer, вакансии_it, qa_engineer]
+  data: [аналитик, dataanalyst, data_analyst, data_scientist, бизнес_аналитик]
+  design: [дизайнер, ui_ux, product_designer]
+  marketing: [маркетолог, таргетолог, контент_менеджер]
+  sales: [sales, менеджерпопродажам, business_development, account_manager, sales_manager, менеджер_по_продажам]
+  finance: [бухгалтер, главный_бухгалтер, финансовый_аналитик]
   legal: [юрист, юрисконсульт]
   content: [редактор, монтажер, сценарист]
-  security: [appsec]
+  security: [appsec, информационная_безопасность]
   ops: [офисменеджер, ассистентруководителя]
   education: [преподаватель, репетитор]
 
@@ -33,3 +38,11 @@ directions:
 #   security: spam — infosec, cybersecurity; dead — кибербезопасность, пентест
 #   ops: spam — officemanager, operations; dead — администратор
 #   education: spam — методист, teacher; dead — tutor
+# Отключено 10.11 (validate, кандидаты с "_"):
+#   hr: dead — hr_bp, hr_job, hr_remote, hr_вакансия, hr_вакансии, recruiter_job, рекрутер_вакансия, рекрутинг_вакансии, talent_sourcer
+#   product: dead — product_manager_job, проджект_менеджер, project_manager_job, pm_вакансия
+#   engineering: dead — python_developer, java_developer, golang_developer, вакансия_разработчик
+#   data: dead — bi_analyst, системный_аналитик · design: dead — ux_designer, ui_designer, graphic_designer
+#   marketing: spam — smm_manager, digital_marketing; dead — performance_marketing, media_buyer
+#   support_ops: spam — customer_support; dead — tech_support, support_manager · customer_success: dead — customer_success_manager
+#   security: dead — security_engineer · finance: dead — financial_analyst

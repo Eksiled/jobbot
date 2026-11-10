@@ -332,3 +332,11 @@
 ## 10.11 16:19 — рестарт (B88 follow-up, B86 хвосты post_search, B87 smoke)
 - 0 процессов → бэкап `data/backups/db.sqlite.20261110-161907` (58.3 MB) → `schtasks /Run` 16:19:08 (1 логический бот, пара родитель→ребёнок), стартовых ошибок нет.
 - Параллельно идёт `catalog_collector validate` кандидатов-тегов 2-м акком (бот на основном — не пересекаются).
+
+## 10.11 ~15:50–16:25 — сборщик: ВАЛИДАЦИЯ тегов с "_" (идея юзера) + collect
+- Кандидаты `data/tg_hashtag_pool/candidates_20261110.yaml` (56 тегов, 11 направлений, +hr/product — хэштег в боте выключен). `validate --pages 2`:
+  87 вызовов, 0 FloodWait → **keep 24 / dead 29 / spam 3, 100 новых каналов** (09.11: keep 19/75, 38 новых). Лог `collector_validate_20261110.log`.
+- Гипотеза юзера подтвердилась: слитные англ. IT-теги 09.11 были спам-захвачены, с "_" живые — #product_designer 11, #hr_manager 10, #devops_engineer 8,
+  #data_analyst 8, #backend_developer 7, #product_owner 6, #business_development 6, #it_вакансии 5, #главный_бухгалтер 5. HR-теги кроме hr_manager/hr_jobs/it_recruiter/it_рекрутер мёртвые.
+- `config/catalog_collector_tags.yaml`: 43 тега / 13 направлений (keep 09.11 + keep 10.11), отключённые — в комментарии.
+- Бэкап `db.sqlite.20261110-162627`; каталог до сбора 3000 (tg_hashtag2: 44). `collect --pages 2 --max-calls 100` запущен ~16:27 — итог ниже.

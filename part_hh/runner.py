@@ -474,11 +474,19 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 cur = ctx.db.hh_get(vid)
                 if cur is None or cur['status'] not in ('matched', 'needs_manual', 'drafted'):
                     continue
-                choice = await nf.triage("🌐 HH: " + _deferred_card(cur), TRIAGE_OPTIONS, header="Без реакции:")
+                manual = cur['status'] == 'needs_manual'
+                options = ([('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
+                           if manual else TRIAGE_OPTIONS)
+                choice = await nf.triage("🌐 HH: " + _deferred_card(cur), options, header="Без реакции:")
                 if choice == 'apply':
                     if ctx.hh_stop_requested:
                         break
                     await apply_single(ctx, vid, dry_run=False)
+                elif manual and choice in ('manual', 'decline'):
+                    updated = (ctx.db.hh_mark_manual_if_needs_manual(vid) if choice == 'manual'
+                               else ctx.db.hh_decline_if_needs_manual(vid))
+                    await nf.send(("✅ Отметил как отклик вручную." if choice == 'manual' else "❌ Убрал.")
+                                  if updated else "Статус вакансии уже изменился.")
                 elif choice in ('defer', 'decline'):
                     if choice == 'defer':
                         updated = ctx.db.hh_update_pre_send(vid, status='deferred', skip_reason='отложено владельцем')
@@ -498,15 +506,20 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             if not _tg_still_no_reaction(cur):
                 continue
             previous_status = cur['outreach_status']
+            options = ([('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
+                       if previous_status == 'needs_manual' else tg_deferred_options(cur))
             choice = await nf.triage(
                 "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', '')),
-                tg_deferred_options(cur), header="Без реакции:")
+                options, header="Без реакции:")
             if ctx.hh_stop_requested:
                 break
             async with _send_lock:
                 cur = ctx.db.get_tg_vacancy(row_id)
                 if not _tg_still_no_reaction(cur) or cur['outreach_status'] != previous_status:
                     choice = 'changed'
+                elif choice == 'manual' and previous_status == 'needs_manual':
+                    if not ctx.db.tg_mark_applied_manual(row_id, utcnow_iso()):
+                        choice = 'changed'
                 elif choice == 'defer':
                     ctx.db.update_tg_vacancy(row_id, outreach_status='deferred')
                 elif choice == 'decline':
@@ -534,6 +547,8 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 await nf.send("📌 Отложил.")
             elif choice == 'decline':
                 await nf.send("🚫 Убрал.")
+            elif choice == 'manual' and previous_status == 'needs_manual':
+                await nf.send("✅ Отметил как отклик вручную.")
     finally:
         ctx.hh_deferred_active = False
         if not ctx.hh_running:

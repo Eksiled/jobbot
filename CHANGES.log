@@ -1633,3 +1633,7 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Кнопка `dsum:noreact` вместо текстового списка шлёт карточки (`part_hh.runner.show_no_reaction`): переиспользует `_deferred_card`/`tg_deferred_card` и их кнопки, гард `hh_deferred_active` общий с /deferred, /stop соблюдается; без LLM. `DB.no_reaction_items` — те же условия, сортировка по `match_score` (NULL последними), лимит 15 + шапка с общим числом. `render_no_reaction_items` удалён.
 - Ревью: Codex read-only (TG defer/decline без `_send_lock` — гонка с автопилотом; узкая перепроверка после триажа) → закрыто, +2 теста; /code-review low — те же. Codex ~181k. 2627 тестов, ruff/drift зелёные на объединённом дереве.
 - Открыто (дизайн, решить владельцу): у строк `needs_manual` кнопки бесполезны (HH: отклик только руками по ссылке, статус не меняется; TG: «Написать» отбивается) — строка остаётся в корзине.
+
+2026-11-10 (вечер) — needs_manual в «⏳ Без реакции»: рабочие кнопки [ветка claude/noreact-manual-ab71dc → dev]
+- Решение владельца (вариант а): у `needs_manual` (HH и TG) две кнопки — «✅ Откликнулся вручную» и «Не интересно». HH: новые гарды `DB.hh_mark_manual_if_needs_manual` (→sent, applied_by='manual' — вне дневной квоты бота) и `DB.hh_decline_if_needs_manual` (→declined), оба только из `needs_manual`; старые гарды не расширены. TG: `tg_mark_applied_manual` под `_send_lock` с перепроверкой.
+- Ревью: Codex read-only — 0 находок; /code-review low — 0. Codex ~82k. 2641 тест, ruff/drift зелёные на объединённом дереве. В бою — после рестарта.

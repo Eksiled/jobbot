@@ -13,7 +13,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import config
-from core.background import background_sleep, mark_progress
+from core.background import mark_progress
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc, tz_of
 from part_tg_monitor.channel_onboard import normalize
@@ -24,6 +24,8 @@ from part_tg_monitor.post_search import aggregate_hits, build_card, preview_elig
 
 _RUN_LOCK = asyncio.Lock()
 _MANUAL_TASKS = set()
+_PARTIAL_STOPS = ('network', 'error')
+_ALERT_RETRY_SECONDS = 600
 
 
 def _read_json(ctx, key, expected):
@@ -62,6 +64,43 @@ async def _paid_guard(ctx):
     ctx.db.set_meta('post_search_paid_guard', 'paid')
     ctx.db.set_meta('post_search_guard_alert_pending', '1')
     await _guard_alert(ctx)
+
+
+async def send_run_alert_pending(ctx):
+    """Send a pending partial-run alert, retaining it on failure."""
+    text = ctx.db.get_meta('post_search_run_alert_pending')
+    if not text:
+        return False
+    try:
+        await ctx.notifier.send(text)
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        ctx.log.warning('[tg_post_search] run alert cancelled', exc_info=True)
+        return False
+    except Exception:
+        ctx.log.warning('[tg_post_search] run alert failed', exc_info=True)
+        return False
+    ctx.db.set_meta('post_search_run_alert_pending', '')
+    return True
+
+
+async def _queue_run_alert(ctx, text):
+    pending = ctx.db.get_meta('post_search_run_alert_pending')
+    ctx.db.set_meta('post_search_run_alert_pending', f'{pending}\n\n{text}' if pending else text)
+    await send_run_alert_pending(ctx)
+
+
+async def _alert_partial_run(ctx, stats):
+    if stats['stopped'] not in _PARTIAL_STOPS:
+        return
+    reason = 'обрыв связи' if stats['stopped'] == 'network' else 'ошибка'
+    text = (f"⚠️ Поиск по постам прерван ({reason}): запросов {stats['queries']}, "
+            f"страниц {stats['pages']}, постов {stats['posts']}, "
+            f"кандидатов {stats['candidates']}, в карточке {stats['carded']}. "
+            f"Квота: {stats['remains_before']} → {stats['remains_after']}.")
+    await _queue_run_alert(ctx, text)
 
 
 async def search_query(ctx, client, query, stats):
@@ -117,6 +156,12 @@ async def search_query(ctx, client, query, stats):
                     return rows, 'error'
                 paid = previous - after > (1 if page == 0 else 0)
                 previous = after
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+            ctx.log.warning('[tg_post_search] search request cancelled', exc_info=True)
+            return rows, 'network'
         except Exception as exc:
             if re.search(r'STARS|PAID', f'{type(exc).__name__} {exc}', re.I):
                 ctx.log.warning('[tg_post_search] paid search requirement', exc_info=True)
@@ -126,7 +171,11 @@ async def search_query(ctx, client, query, stats):
             if seconds is not None:
                 set_flood_backoff(ctx, seconds)
             ctx.log.warning('[tg_post_search] search or quota check failed', exc_info=True)
-            return rows, 'flood' if seconds is not None else 'error'
+            if seconds is not None:
+                return rows, 'flood'
+            if isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError, TimeoutError)):
+                return rows, 'network'
+            return rows, 'error'
         if paid:
             await _paid_guard(ctx)
             return rows, 'paid'
@@ -176,14 +225,14 @@ async def run_post_search(ctx, client):
                 if stop:
                     stats['stopped'] = stop
                     break
-            if stats['stopped'] in ('paid', 'flood', 'error', 'quota_changed'):
+            if stats['stopped'] in ('paid', 'flood', 'quota_changed'):
                 return stats
             try:
                 removed = (config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
                            if config.REMOVED_CHANNELS_PATH.exists() else [])
             except OSError:
                 ctx.log.warning('[tg_post_search] removed channels unavailable', exc_info=True)
-                stats['stopped'] = 'error'
+                stats['stopped'] = stats['stopped'] or 'error'
                 return stats
             rejected = _read_json(ctx, 'post_search_rejected', list)
             candidates = aggregate_hits(rows, ctx.app.cfg.tg_monitor.filter,
@@ -194,7 +243,7 @@ async def run_post_search(ctx, client):
             stats['candidates'] = len(candidates)
             ctx.db.log('tg_post_search', 'candidates', detail=str(len(candidates)))
             if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
-                stats['stopped'] = 'card_already_sent'
+                stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
             selected = []
             preview_used = ctx.db.post_search_action_count_since(
@@ -220,7 +269,7 @@ async def run_post_search(ctx, client):
             queued_now = {normalize(row['username']) for row in ctx.db.onboard_list()}
             selected = [c for c in selected if c['username'] not in rejected_now | queued_now]
             if ctx.db.post_search_action_count_since('card_sent', local_day_start_utc(ctx.app.cfg)):
-                stats['stopped'] = 'card_already_sent'
+                stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
             selected = sorted(selected, key=lambda c: (-c['distinct_queries'], -c['hits'],
                               -c['hr_vacancy_share'], c['username']))[:cfg.card_max]
@@ -238,6 +287,9 @@ async def run_post_search(ctx, client):
                 stats['carded'] = len(selected)
                 ctx.db.log('tg_post_search', 'card_sent', detail=str(len(selected)))
             return stats
+        except asyncio.CancelledError:
+            stats['stopped'] = 'cancelled'
+            raise
         except Exception:
             stats['stopped'] = 'error'
             raise
@@ -304,7 +356,8 @@ def register_post_search_handlers(ctx):
                 stop_reason = {
                     None: 'нет', 'running': 'поиск уже идёт', 'paid_guard': 'защита квоты',
                     'paid': 'снижение квоты', 'flood': 'ограничение Telegram',
-                    'error': 'ошибка', 'quota': 'квота исчерпана', 'cap': 'дневной лимит',
+                    'error': 'ошибка', 'network': 'обрыв связи', 'cancelled': 'отменён',
+                    'quota': 'квота исчерпана', 'cap': 'дневной лимит',
                     'quota_changed': 'квота изменилась',
                     'card_already_sent': 'карточка уже была сегодня',
                 }.get(stats['stopped'], 'неизвестная причина')
@@ -327,6 +380,7 @@ def register_post_search_handlers(ctx):
 async def post_search_loop(ctx, client):
     """Run at most once per local day at the configured hour plus jitter."""
     while True:
+        await send_run_alert_pending(ctx)
         mark_progress(ctx, 'tg_post_search', 'ожидание')
         now = datetime.now(tz_of(ctx.app.cfg))
         cfg = ctx.app.cfg.post_search
@@ -334,6 +388,21 @@ async def post_search_loop(ctx, client):
         target += timedelta(minutes=random.uniform(0, cfg.jitter_minutes))
         if target <= now:
             target += timedelta(days=1)
-        await background_sleep(ctx, 'tg_post_search', (target - now).total_seconds())
+        remaining = (target - now).total_seconds()
+        while remaining > 0:
+            chunk = min(remaining, _ALERT_RETRY_SECONDS)
+            mark_progress(ctx, 'tg_post_search', 'ожидание', delay=remaining)
+            await asyncio.sleep(chunk)
+            remaining -= chunk
+            await send_run_alert_pending(ctx)
         mark_progress(ctx, 'tg_post_search', 'поиск')
-        await run_post_search(ctx, client)
+        try:
+            stats = await run_post_search(ctx, client)
+        except Exception as exc:
+            saved = _read_json(ctx, 'post_search_last_run', dict)
+            await _queue_run_alert(
+                ctx, f"⚠️ Поиск по постам упал при обработке ({type(exc).__name__}): "
+                f"запросов {saved.get('queries', 0)}, страниц {saved.get('pages', 0)}, "
+                f"постов {saved.get('posts', 0)}; карточка могла не уйти.")
+            raise
+        await _alert_partial_run(ctx, stats)

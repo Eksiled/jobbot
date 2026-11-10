@@ -26,12 +26,17 @@
 - `handle_post_search_choice(ctx, action, username)` сохраняет отказ либо добавляет в каталог и pull-очередь с peer.
 - `register_post_search_handlers(ctx)` регистрирует только для владельца команду и кнопки, включая сброс guard.
 - `post_search_loop(ctx, client)` запускает поиск по локальному времени с jitter через общий background supervisor.
+- `send_run_alert_pending(ctx)` дошлёт владельцу отложенный алерт о прерванном прогоне (`kv.post_search_run_alert_pending`);
+  при неудаче ключ остаётся, `post_search_loop` повторяет каждые 10 мин ожидания и при старте цикла (B86).
 - `parse_preview_html(html)` разбирает публичные посты; `fetch_preview(username, ...)` загружает страницу;
   их также использует совместимый CLI `scripts/fetch_channel_preview.py`.
 - `DB.post_search_action_count_since(action, since)` считает дневные запросы по action_log.
 
 Инварианты: никогда не передавать `allow_paid_stars` и не платить Stars; неожиданный расход квоты —
-постоянный guard и уведомление с кнопкой сброса, неизвестная квота и FloodWait — остановка без вердикта.
+постоянный guard и уведомление с кнопкой сброса, неизвестная квота и FloodWait — остановка без вердикта. Обрыв связи / отмена висящего запроса (Telethon-реконнект) посреди прогона
+(B86) → `stopped='network'` (прочие сбои — `'error'`): запросы прекращаются, но уже собранные посты агрегируются и
+обрабатываются как при `cap`/`quota`; `paid`/`flood`/`quota_changed` по-прежнему выходят без агрегации. Настоящая
+отмена задачи (`current_task().cancelling()`) пробрасывается, в статистике `stopped='cancelled'`.
 Личные фильтры, предпочтение удалёнки и LLM не отбрасывают каналы. До кнопки владельца подписок и
 очереди нет. Связи: `core/flood`, `core/background`, `ctx.notifier`, Telethon, публичный t.me/s.
 Таблицы: `action_log`, `kv` (pending, rejected, guard, last_run), `channel_catalog`, `channel_onboard`.

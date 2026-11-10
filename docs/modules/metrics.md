@@ -34,14 +34,14 @@
   📤 Сделано · ⏳ Ждут тебя · ⚠️ Сбои · 🆕 Новые каналы; нулевой блок не выводится; Habr — только при `habr.enabled`; пустые сутки →
   «работал, новых 0» + ненулевые ⏳/⚠️/🆕) · `failure_lines(hh_blocked, tg_flood_until, now, tz, log, *, events=None)` (10.11, 1a: первой строкой
   «За вчера: FloodWait TG n · капча HH n · разлогин HH n · анализ LLM не распознан n · авто-отложено HH n» — фикс. порядок, только
-  ненулевые, из `db.failure_event_counts`; затем ТЕКУЩЕЕ состояние пауз, время в локальной TZ; мусор в meta → WARN) · `render_no_reaction_items(items, days)` · `should_send(now_local, hhmm, last_sent_date)`.
+  ненулевые, из `db.failure_event_counts`; затем ТЕКУЩЕЕ состояние пауз, время в локальной TZ; мусор в meta → WARN) · `should_send(now_local, hhmm, last_sent_date)`.
 - **I/O:** `collect(ctx)` (вчера: `db.funnel` + `db.daily_summary_counts`; история −8…−2 дн. тем же способом — дельта откликов по
   времени отправки с обеих сторон) · `send_daily_summary(ctx, force=False)` (лок; текст собирается в `asyncio.to_thread`; meta
   `daily_summary_last` ставится ТОЛЬКО после успешной отправки и НЕ при `force`; сбой → `log.exception` + один алерт в сутки, meta
   `daily_summary_fail_alert`) · `summary_keyboard()` · `setup(ctx)`.
 - `setup`: cron в `daily_summary_time` (timezone=`tz_of(cfg)`) + догон: interval 30 мин + разовый через 60 с после старта (бот был
   выключен в 09:30 → шлёт при подъёме; meta делает всё идемпотентным, рестарты не дублируют). Кнопки `dsum:deferred` (→
-  `part_hh.runner.show_deferred`, таском — блокирует на триаже) · `dsum:noreact` (→ `db.no_reaction_items`, до 15) · `dsum:metrics`
+  `part_hh.runner.show_deferred`, таском — блокирует на триаже) · `dsum:noreact` (10.11: → `db.no_reaction_items` (до 15, лучший `match_score` первым) + `db.no_reaction()['total']` в `to_thread` → таском `part_hh.runner.show_no_reaction` — интерактивные КАРТОЧКИ, как `/deferred`; текстовый список `render_no_reaction_items` удалён; без LLM-перескора) · `dsum:metrics`
   (→ `render_metrics`). Команда `/summary` — сводка вручную (force).
 - **Решения юзера 09.11:** окно = вчера целиком (сходится с /metrics «По дням»); догонять пропуск при старте; сбои — пока только
   текущее состояние пауз (meta `hh_blocked`, `tg_flood_until_utc`), запись СОБЫТИЙ FloodWait/капчи/разлогина в `action_log` —

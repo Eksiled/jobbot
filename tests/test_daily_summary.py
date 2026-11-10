@@ -141,15 +141,6 @@ def test_failures_and_send_time():
     assert ds.should_send(now, '09:30', None)
 
 
-def test_items_render():
-    assert ds.render_no_reaction_items([], 3) == '⏳ Без реакции — пусто.'
-    items = [{'source': 'hh', 'title': 'Role', 'company': 'Co', 'created_at': '2026-11-01', 'url': 'https://example.com'},
-             {'source': 'tg', 'title': 'Post', 'company': None, 'created_at': '2026-11-02', 'url': None}]
-    text = ds.render_no_reaction_items(items, 3)
-    assert 'последние 2' in text and '[HH] Role — Co' in text and '\n  https://example.com' in text
-    assert '[TG] Post · 2026-11-02' in text
-
-
 @pytest.mark.parametrize('value', ['9:3', '24:00', '12:60'])
 def test_invalid_time(value):
     with pytest.raises(ValidationError):

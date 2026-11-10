@@ -46,6 +46,12 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
   импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). `_deferred_card` толерантна к неполной строке.
   Флаг `hh_stop_requested` сохраняет /stop между элементами (проверяется до каждого диспатча).
+- **`show_no_reaction(ctx, items, total, days)` (10.11) — карточки «⏳ Без реакции» (кнопка `dsum:noreact` сводки):** тот же
+  реентранс-гард `hh_deferred_active`, что у `show_deferred` (один просмотр за раз); пусто → `NO_REACTION_EMPTY`; шапка с `total`
+  («показываю N лучших по мэтчу», если больше лимита); элементы в порядке `db.no_reaction_items` (HH и TG вперемешку). HH — `_deferred_card`
+  + `TRIAGE_OPTIONS` (apply→`apply_single`, defer→`hh_update_pre_send('deferred')`, decline→`hh_decline_if_pre_send`; гарды БД НЕ
+  менялись → у `needs_manual` defer/decline не проходят, сообщение «нужен ручной отклик»); TG — `tg_deferred_card`/`tg_deferred_options`,
+  перед показом `_tg_still_no_reaction(row)` (чистое: та же корзина, что в `db.no_reaction`), после триажа — перепроверка того же предиката + неизменного `outreach_status` и defer/decline ПОД `part_tg_outreach._send_lock` (гонка с автопилотом). Без LLM.
 - **A4 (10.11): диалог с человеком — ВНЕ `_HH_LOCK`.** `run_apply_dialog(ctx, *, …)` больше не принимает `page` (фолбэк чтения
   текста в COVER — короткий `_guarded_page`). Браузерная работа под локом, ожидание кнопок — без лока; отправка —
   `_submit_locked(ctx, vac_id, url, cover, chosen_key, *, dry_run, release_claim=False)`: заново берёт лок, перечитывает статус

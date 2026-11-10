@@ -141,18 +141,6 @@ def failure_lines(
     return lines
 
 
-def render_no_reaction_items(items, days) -> str:
-    if not items:
-        return "⏳ Без реакции — пусто."
-    lines = [f"⏳ Без реакции (старше {days} дн.), последние {len(items)}:"]
-    for item in items:
-        company = f" — {item['company']}" if item.get('company') else ''
-        lines.append(f"• [{item['source'].upper()}] {item.get('title') or ''}{company} · {item['created_at'][:10]}")
-        if item.get('url'):
-            lines.append(f"  {item['url']}")
-    return '\n'.join(lines)
-
-
 def should_send(now_local: datetime, send_hhmm: str, last_sent_date: str | None) -> bool:
     hour, minute = map(int, send_hhmm.split(':'))
     return now_local.time().replace(tzinfo=None) >= time(hour, minute) and last_sent_date != now_local.date().isoformat()
@@ -260,10 +248,14 @@ async def setup(ctx):
     async def noreact(cb):
         await cb.answer()
         days = cfg.metrics.no_reaction_days
-        items = await asyncio.to_thread(
-            ctx.db.no_reaction_items, no_reaction_cutoff(datetime.now(UTC), days), cfg.metrics.no_reaction_since,
-        )
-        await ctx.notifier.send(render_no_reaction_items(items, days), parse_mode=None)
+        def collect_items():
+            cutoff = no_reaction_cutoff(datetime.now(UTC), days)
+            since = cfg.metrics.no_reaction_since
+            return ctx.db.no_reaction_items(cutoff, since), ctx.db.no_reaction(cutoff, since)['total']
+
+        items, total = await asyncio.to_thread(collect_items)
+        from part_hh.runner import show_no_reaction
+        _start_task(show_no_reaction(ctx, items, total, days))
 
     async def metrics(cb):
         await cb.answer()

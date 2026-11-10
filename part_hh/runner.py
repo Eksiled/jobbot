@@ -432,6 +432,114 @@ async def show_deferred(ctx: AppContext) -> None:
             ctx.hh_stop_requested = False
 
 
+NO_REACTION_EMPTY = "⏳ Без реакции — пусто."
+
+
+def _tg_still_no_reaction(row) -> bool:
+    return (row is not None and row['status'] == 'digested'
+            and row['user_feedback'] is None and row['outcome'] is None
+            and row['outreach_status'] in (None, 'pending', 'no_contact', 'needs_manual'))
+
+
+async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
+    nf = ctx.notifier
+    if ctx.hh_deferred_active:
+        await nf.send("Просмотр отложенных уже идёт.")
+        return
+    ctx.hh_deferred_active = True
+    try:
+        if not ctx.hh_running:
+            ctx.hh_stop_requested = False
+        if not items:
+            await nf.send(NO_REACTION_EMPTY)
+            return
+        if total > len(items):
+            await nf.send(f"⏳ Без реакции (старше {days} дн.): {total}. Показываю {len(items)} лучших по мэтчу.")
+        else:
+            await nf.send(f"⏳ Без реакции (старше {days} дн.): {len(items)}.")
+        from part_tg_outreach import (
+            _send_lock,
+            deferred_mail,
+            outreach_task,
+            tg_deferred_card,
+            tg_deferred_open,
+            tg_deferred_options,
+        )
+
+        for item in items:
+            if ctx.hh_stop_requested:
+                break
+            if item['source'] == 'hh':
+                vid = item['vacancy_id']
+                cur = ctx.db.hh_get(vid)
+                if cur is None or cur['status'] not in ('matched', 'needs_manual', 'drafted'):
+                    continue
+                choice = await nf.triage("🌐 HH: " + _deferred_card(cur), TRIAGE_OPTIONS, header="Без реакции:")
+                if choice == 'apply':
+                    if ctx.hh_stop_requested:
+                        break
+                    await apply_single(ctx, vid, dry_run=False)
+                elif choice in ('defer', 'decline'):
+                    if choice == 'defer':
+                        updated = ctx.db.hh_update_pre_send(vid, status='deferred', skip_reason='отложено владельцем')
+                    else:
+                        updated = ctx.db.hh_decline_if_pre_send(vid)
+                    if updated:
+                        await nf.send("📌 Отложил." if choice == 'defer' else "❌ Убрал.")
+                    else:
+                        cur = ctx.db.hh_get(vid)
+                        if cur is not None and cur['status'] == 'needs_manual':
+                            await nf.send("Нужен ручной отклик по ссылке — статус не меняю.")
+                        else:
+                            await nf.send("Статус вакансии уже изменился.")
+                continue
+            row_id = item['id']
+            cur = ctx.db.get_tg_vacancy(row_id)
+            if not _tg_still_no_reaction(cur):
+                continue
+            previous_status = cur['outreach_status']
+            choice = await nf.triage(
+                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', '')),
+                tg_deferred_options(cur), header="Без реакции:")
+            if ctx.hh_stop_requested:
+                break
+            async with _send_lock:
+                cur = ctx.db.get_tg_vacancy(row_id)
+                if not _tg_still_no_reaction(cur) or cur['outreach_status'] != previous_status:
+                    choice = 'changed'
+                elif choice == 'defer':
+                    ctx.db.update_tg_vacancy(row_id, outreach_status='deferred')
+                elif choice == 'decline':
+                    ctx.db.update_tg_vacancy(row_id, outreach_status='declined')
+            if choice == 'changed':
+                await nf.send("Статус вакансии уже изменился.")
+                continue
+            if choice in ('write', 'open', 'mail'):
+                try:
+                    if choice == 'write':
+                        await outreach_task(ctx, row_id)
+                    elif choice == 'open':
+                        await tg_deferred_open(ctx, cur)
+                    else:
+                        await deferred_mail(ctx, row_id)
+                except Exception:
+                    message = ('Не удалось подготовить черновик письма' if choice == 'mail'
+                               else 'Не удалось подготовить отклик')
+                    ctx.log.warning('[part_hh] %s', message, exc_info=True)
+                    try:
+                        await nf.send(message + ', проверьте вакансию вручную.')
+                    except Exception:
+                        ctx.log.warning('[part_hh] Не удалось отправить уведомление', exc_info=True)
+            elif choice == 'defer':
+                await nf.send("📌 Отложил.")
+            elif choice == 'decline':
+                await nf.send("🚫 Убрал.")
+    finally:
+        ctx.hh_deferred_active = False
+        if not ctx.hh_running:
+            ctx.hh_stop_requested = False
+
+
 _PREVIEW_SCAN = 12   # /hh_test: сколько вакансий просмотреть, не гоняя всю выдачу
 _HH_LOCK = asyncio.Lock()   # один доступ к профилю HH за раз (скрининг/отклик/тест не сталкиваются)
 

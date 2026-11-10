@@ -340,3 +340,8 @@
   #data_analyst 8, #backend_developer 7, #product_owner 6, #business_development 6, #it_вакансии 5, #главный_бухгалтер 5. HR-теги кроме hr_manager/hr_jobs/it_recruiter/it_рекрутер мёртвые.
 - `config/catalog_collector_tags.yaml`: 43 тега / 13 направлений (keep 09.11 + keep 10.11), отключённые — в комментарии.
 - Бэкап `db.sqlite.20261110-162627`; каталог до сбора 3000 (tg_hashtag2: 44). `collect --pages 2 --max-calls 100` запущен ~16:27 — итог ниже.
+
+## 10.11 ~16:27–21:05 — сборщик collect (часть 1 прервана обрывом инета) + рестарт 21:01
+- Часть 1: 43 вызова, теги 1–23, остановлена вручную перед обрывом инета (state `next_index=23` сохранён). Каталог 3000 → **3081** (tg_hashtag2 44 → 125, +81).
+- Рестарт 21:01:42 (бэкап `db.sqlite.20261110-210141`, 60 MB): в бою профиль-победитель + причина мэтча на карточках (`match_lines`) и `post_search.run_hour_local: 13`.
+- Часть 2: `collect --pages 2 --max-calls 100` с `next_index=23` запущена ~21:05 — итог ниже.

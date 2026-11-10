@@ -186,6 +186,7 @@ Telegram и ждёт подтверждения кнопкой.
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.
   `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью
   (бесплатно, без резолва/FloodWait) в пул-формат, после чего `catalog_build` пересчитывает их штатно.
+- `scripts/probe_hr_chats.py` — read-only разведка публичных HR-чатов со вторым аккаунтом: поиск и анализ истории без вступления.
 - `scripts/tg_hashtag.py` (07.11) — разведка нативного поиска постов TG по хэштегу (`channels.searchPosts`,
   путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). `--session PATH` —
   отдельный аккаунт (2-й акк юзера `data/second.session`, гард от `jobbot.session`), `login` — вход по QR (+2FA).

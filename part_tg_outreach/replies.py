@@ -45,7 +45,7 @@ def build_classify_prompt(texts: list[str]) -> str:
             "a candidate pool gathered, we will contact you if something changes, we keep your CV in our database, "
             "we moved forward with other candidates (in Russian or English, e.g. \"скрининг на паузе\", "
             "\"собрали пул кандидатов\", \"если что-то изменится, напишем\", \"сохраним ваше резюме в базе\"). "
-            "OFFER: job offer. "
+            "OFFER: job offer. Messages are in chronological order; the latest message wins when they conflict. "
             "If a message both contains soft-rejection wording and invites to an interview or makes an offer, "
             "answer INTERVIEW or OFFER, not REJECT. "
             "QUESTION: anything else, including questions, CV or salary requests "
@@ -103,7 +103,8 @@ class DialogPlan:
 
 
 def plan_dialog(messages: list[Msg], candidates: list[tuple[int, str]], applied_ids: set[int],
-                known_thread_vacancy: int | None = None, grace_hours: int = 0) -> DialogPlan:
+                known_thread_vacancy: int | None = None, grace_hours: int = 0,
+                last_in_ids: dict[int, int] | None = None) -> DialogPlan:
     plan = DialogPlan()
     current = known_thread_vacancy if known_thread_vacancy in {v for v, _ in candidates} else None
     for msg in messages:
@@ -118,11 +119,13 @@ def plan_dialog(messages: list[Msg], candidates: list[tuple[int, str]], applied_
                 if current not in applied_ids:
                     plan.manual_applied.setdefault(current, msg.at_iso)
         elif current is not None:
+            if msg.id <= (last_in_ids or {}).get(current, 0):
+                continue
             incoming = plan.incoming.setdefault(current, Incoming())
             incoming.has_any = True
             if msg.text:
                 incoming.texts.append(msg.text)
-            incoming.interview_link |= has_interview_link(msg.text)
+                incoming.interview_link = has_interview_link(msg.text)
             incoming.last_id, incoming.last_at = msg.id, msg.at_iso
     plan.last_vacancy = current
     return plan

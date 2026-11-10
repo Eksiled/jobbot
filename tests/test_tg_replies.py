@@ -72,6 +72,7 @@ def test_prompt_soft_reject_guidance():
                    'keep your CV', 'other candidates', 'собрали пул кандидатов'):
         assert phrase in instructions
     assert prompt.index('QUESTION: ') < prompt.index('thanks, we will review your CV')
+    assert 'latest message wins' in instructions
 
 
 def test_classify_short_fallback():
@@ -183,6 +184,42 @@ def test_scan_interview_after_reject_is_persisted(tmp_path):
     assert ctx.db.interviews_since('2000-01-01', '9999-01-01') == {'interviews': 1, 'offers': 0}
 
 
+def test_link_followed_by_rejection_is_classified_in_order(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = SimpleNamespace(classify_short=Mock(return_value='REJECT'))
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/abc'),
+                       _msg(3, 1, False, 'Sorry, we chose another candidate')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'reject'
+    prompt = ctx.textgen.classify_short.call_args.args[0]
+    assert prompt.index('meet.google.com/abc') < prompt.index('Sorry, we chose another candidate')
+
+
+def test_link_alone_skips_classifier(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = SimpleNamespace(classify_short=Mock())
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/abc')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'interview'
+    ctx.textgen.classify_short.assert_not_called()
+
+
+def test_replay_skips_processed_invitation_and_retries_failed_vacancy(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = SimpleNamespace(classify_short=Mock(side_effect=[RuntimeError(), 'REJECT']))
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/abc'),
+                       _msg(3, 2, True, 'hi'), _msg(4, 2, False, 'no thanks')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'interview'
+    assert ctx.db.get_meta('tg_replies_cursor:2') is None
+    ctx.db.update_tg_vacancy(1, outcome='reject')
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'reject'
+    assert ctx.db.get_tg_vacancy(2)['outcome'] == 'reject'
+    assert ctx.textgen.classify_short.call_count == 2
+    assert ctx.db.get_meta('tg_replies_cursor:2') == '4'
+
+
 def test_outcome_cas_retry_and_failure(tmp_path):
     ctx, client = _scan_fixture(tmp_path)
     client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'hello')]
@@ -198,6 +235,7 @@ def test_outcome_cas_retry_and_failure(tmp_path):
     assert ctx.db.tg_set_outcome_if.call_count == 2
     ctx.db.set_meta('tg_replies_cursor:2', '0')
     ctx.db.update_tg_vacancy(1, outcome=None)
+    client.messages.append(_msg(3, 1, False, 'new answer'))
     ctx.db.tg_set_outcome_if = Mock(return_value=False)
     asyncio.run(scan_replies(ctx))
     assert ctx.db.tg_set_outcome_if.call_count == 2

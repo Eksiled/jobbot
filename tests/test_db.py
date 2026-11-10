@@ -35,6 +35,16 @@ def db(tmp_path):
     d.close()
 
 
+def test_tg_thread_last_in_ids_filters_peer_and_defaults_null(db):
+    db.tg_thread_upsert(10, 'one', 1, last_in_msg_id=42)
+    db.tg_thread_upsert(10, 'one', 2)
+    db.tg_thread_upsert(20, 'two', 3, last_in_msg_id=99)
+
+    assert db.tg_thread_last_in_ids(10) == {1: 42, 2: 0}
+    assert db.tg_thread_last_in_ids(20) == {3: 99}
+    assert db.tg_thread_last_in_ids(30) == {}
+
+
 def test_hh_reply_migration_runs_once(tmp_path):
     path = tmp_path / 'migration.sqlite'
     db = DB(path)

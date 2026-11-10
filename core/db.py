@@ -652,6 +652,13 @@ class DB:
         self.conn.commit()
 
     @_db_locked
+    def tg_thread_last_in_ids(self, peer_id) -> dict[int, int]:
+        rows = self.conn.execute(
+            'SELECT vacancy_id, last_in_msg_id FROM tg_threads WHERE peer_id=?',
+            (peer_id,)).fetchall()
+        return {row['vacancy_id']: row['last_in_msg_id'] or 0 for row in rows}
+
+    @_db_locked
     def tg_mark_applied_manual(self, vac_id, at_iso):
         cur = self.conn.execute("UPDATE tg_vacancies SET outreach_status='sent',outreach_sent_at=?,outreach_by='manual' WHERE id=? AND (outreach_status IS NULL OR outreach_status<>'sent')", (at_iso,vac_id))
         self.conn.commit()

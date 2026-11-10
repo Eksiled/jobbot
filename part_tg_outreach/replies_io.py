@@ -80,9 +80,10 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                             messages.append(Msg(msg.id, at.astimezone(UTC).isoformat(), bool(msg.out), msg.message or '',
                                                 media=getattr(msg, 'media', None) is not None,
                                                 service=getattr(msg, 'action', None) is not None))
+                        last_in_ids = ctx.db.tg_thread_last_in_ids(peer_id)
                         plan = plan_dialog(messages, [(r['id'], r['created_at']) for r in matched.values()],
                                            {r['id'] for r in matched.values() if r['outreach_status'] == 'sent'},
-                                           known, cfg.pre_ingest_grace_hours)
+                                           known, cfg.pre_ingest_grace_hours, last_in_ids)
                         async with send_lock:
                             for vac_id, at in plan.manual_applied.items():
                                 current_row = ctx.db.get_tg_vacancy(vac_id)

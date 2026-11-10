@@ -33,7 +33,7 @@ async def run_smoke(ctx):
             from part_tg_monitor import _process_message
 
             deleted = ctx.db.delete_test_tg_vacancies()
-            await ctx.notifier.send(f'🧪 Смоук: прогоняю 5 тестовых вакансий (удалено прошлых: {deleted})…')
+            await ctx.notifier.send(f'🧪 Смоук: прогоняю {len(FIXTURES)} тестовых вакансий (удалено прошлых: {deleted})…')
             results = []
             base = time.time_ns() // 1000
             for index, fixture in enumerate(FIXTURES, 1):

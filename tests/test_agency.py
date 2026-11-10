@@ -86,7 +86,7 @@ def test_in_house_boundaries_and_client_priority():
     assert agency_verdict('Our client needs an in-house recruiter', 'recruitment agency') == AGENCY_CLIENT
     assert agency_verdict(POST) == AGENCY
     assert agency_verdict(POST, 'IT-рекрутмент, executive search (кадровое агентство)') == AGENCY
-    assert agency_verdict(FIXTURES[-1].text) == AGENCY
+    assert agency_verdict(next(f for f in FIXTURES if f.key == 'agency').text) == AGENCY
 
 
 @pytest.mark.parametrize('text', [

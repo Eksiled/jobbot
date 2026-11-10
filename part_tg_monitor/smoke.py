@@ -1,4 +1,5 @@
 """Synthetic vacancies and side-effect-free smoke assertions."""
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -21,6 +22,7 @@ FIXTURES = (
     Fixture('relocation', 'Кипр, офис без релокации', 'Senior Talent Acquisition Specialist\nLocation: Limassol, Cyprus — office, hybrid possible.\nFintech / payments company, 300+ employees.\nYou will run full-cycle hiring for tech and business roles and work closely with hiring managers.\nRequirements: 4+ years in recruitment, fintech experience is a plus.\nContact: @smoke_recruiter_4'),
     Fixture('plain_remote', 'Обычная HR-удалёнка', 'Рекрутер — удалённо\nWeb3-компания, продукт для криптокошельков.\nЗадачи: подбор маркетологов и специалистов поддержки, полный цикл, работа с кандидатами и нанимающими менеджерами.\nУправление командой не требуется.\nФормат: удалённо, гибкий график.\nПишите: @smoke_recruiter_5'),
     Fixture('agency', 'Рекрутёр в кадровое агентство', 'Senior IT-рекрутер — удалённо\nМы — кадровое агентство полного цикла (executive search и IT-подбор), работаем с финтех- и крипто-компаниями.\nЗадачи: закрывать вакансии наших клиентов — от middle до C-level, сорсинг, интервью, презентация кандидатов заказчику.\nТребования: опыт IT-рекрутинга от 3 лет.\nФормат: полностью удалённо, оклад + бонус за закрытие.\nОтклик: @smoke_recruiter_6'),
+    Fixture('low_info', 'Короткий пост без деталей', 'Нужен рекрутер на удалёнку, пишите в личку @smoke_recruiter_7'),
 )
 
 _LEADERSHIP = re.compile(r'\b(?:возглавил\w*|руководил\w*|led|headed)\b', re.I)
@@ -52,7 +54,7 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
               CheckResult('доставлена в дайджест', row.get('status') == 'digested')]
     checks.append(CheckResult('оценка мэтча', type(row.get('match_score')) is int))
     method = {'code_phrase': 'telegram', 'hh_link': 'hh', 'phone': 'phone',
-              'relocation': 'telegram', 'plain_remote': 'telegram', 'agency': 'telegram'}[fixture.key]
+              'relocation': 'telegram', 'plain_remote': 'telegram', 'agency': 'telegram', 'low_info': 'telegram'}[fixture.key]
     checks.append(CheckResult('способ отклика: ' + method, row.get('apply_method') == method))
     buttons = info.get('buttons', ())
     if fixture.key == 'hh_link':
@@ -75,6 +77,23 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
             checks.append(CheckResult(f'потолок мэтча {cap}', type(row.get('match_score')) is int and row['match_score'] <= cap))
         else:
             checks.append(CheckResult('потолок не задан в профиле', False))
+    if fixture.key == 'low_info':
+        checks.append(CheckResult('плашка «⚠️ мало данных»', info.get('low_info') is True))
+        cap = info.get('low_info_cap')
+        if type(cap) is int:
+            scores = row.get('match_scores')
+            if isinstance(scores, str):
+                try:
+                    scores = json.loads(scores)
+                except ValueError:
+                    scores = None
+            values = [entry['score'] for entry in scores.values()
+                      if isinstance(entry, dict) and type(entry.get('score')) is int] if isinstance(scores, dict) else []
+            checks.append(CheckResult(f'потолок мэтча {cap} у всех профилей',
+                                      bool(values) and all(score <= cap for score in values)
+                                      and type(row.get('match_score')) is int and row['match_score'] <= cap))
+        else:
+            checks.append(CheckResult('потолок low_info не передан', False))
     return checks
 
 

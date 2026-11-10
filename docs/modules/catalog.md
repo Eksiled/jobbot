@@ -42,6 +42,7 @@
   `first_line_marker`, `salary` (число+валюта), `contact` (контакт + слово отклика в одной строке), `card`
   (≥2 разных 📍💼🏢 или одна + 💰💵💲 в начале строк), `format_inline`, `duty_inline` («вам предстоит», «you will» —
   балл, но не якорь), `article_title`/`question_title`/`event_title`, `seeker`, `prose_markers`. `None`/"" → нули.
+- `states_salary(text) -> bool` (10.11) — число с валютой или ограниченная границами слова метка зарплаты с числом в той же строке; пустой текст → `False`.
 - `low_info_post(text) -> bool` (B87, 10.11) — короткий (≤ `LOW_INFO_MAX_CHARS`=400) пост БЕЗ идентифицируемого работодателя
   И БЕЗ деталей роли → `True`. Детали: CORE-группы, `salary`, `card`, `duty_inline`, `_LOW_INFO_DETAIL_MARKERS` (подмножество
   `JOB_MARKERS_BODY` без отклик/формат-маркеров), требование опыта, оплата/занятость с числом, часы в день/неделю. Компания: группа

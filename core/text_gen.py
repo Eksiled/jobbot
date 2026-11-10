@@ -15,6 +15,7 @@ import random
 import re
 from typing import Any
 
+from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
@@ -131,7 +132,10 @@ _STYLE_RULES = """- Пиши как живой человек, коротко: 4
 - Одно утверждение = одно место работы: каждый факт привязывай к той компании/проекту, где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт разных компаний и не переноси тип бизнеса или продукт одной компании на другую.
 - Не добавляй пояснение, которое заново пересказывает факт и оправдывает его значимость.
 - Без клише и общих самооценок ("командный игрок", "стрессоустойчив", "быстро обучаюсь", "ответственный").
-- Без длинного тире; без "резюме прикладываю"/"CV приложил"; не повторяй одну мысль двумя формулировками."""
+- Без длинного тире; без "резюме прикладываю"/"CV приложил"; не повторяй одну мысль двумя формулировками.
+- Если в вакансии есть явное жёсткое требование (например «опыт в X от N лет», "N+ years in X", «обязательно», must-have), ответь на него одной короткой фактической строкой с подходящим фактом из профиля. Если подходящего факта в профиле нет, ничего об этом требовании не пиши и ничего не выдумывай. Это ответ на требование, а не пересказ вакансии.
+- Не включай достижения и факты, которые не относятся к требованиям или роли этой вакансии, даже если они сильные.
+- Не пересказывай и не повторяй обязанности вакансии своими словами (например «вести найм от первого контакта до выхода кандидата мне привычно»): пиши о том, что кандидат делал, а не о том, что ему предстоит делать."""
 
 LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя «готов работать руками»."
 IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство («возглавил», «руководил», «управлял командой») главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «работал в команде из N человек», «закрывал», «вывел»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
@@ -142,6 +146,19 @@ RELOCATION_ASK_RULE = ("- Вакансия предполагает офис и�
                        "Название города согласуй "
                        "по правилам языка письма. Других вопросов об условиях не задавай.\n")
 
+SALARY_LINE_RULE = ("- В вакансии зарплата не указана: отдельной короткой строкой перед закрытием назови ожидания кандидата "
+                    "по зарплате из профиля («{salary}») на языке письма, без обоснований "
+                    '(по смыслу: "По з/п - рассматриваю от ..."). Цифры и валюту не меняй.\n')
+NO_SALARY_RULE = "- Про зарплату и ожидания по зарплате не пиши.\n"
+
+
+def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "") -> str:
+    expectation = (getattr(profile, "salary_expectation", "") or "").strip()
+    if states_salary(vacancy_text) or states_salary(salary_text):
+        return NO_SALARY_RULE
+    return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
+
+
 COVER_PROMPT = """Напиши короткое, живое сопроводительное от лица кандидата на эту вакансию — как пишет человек, а не шаблон.
 
 {style}
@@ -151,8 +168,8 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
-{grade_rule}{relocation_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
-- Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Финальный абзац — короткий призыв к действию (1 строка).
+{grade_rule}{relocation_rule}{salary_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
+- Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Строка о зарплате (если её требует правило выше) идёт отдельной строкой перед закрытием и в счёт абзацев не входит. Финальный абзац — короткий призыв к действию (1 строка).
 - Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
 - Закрытие на языке письма: для русского — дословно "{closing}"; для английского — передай её смысл естественной фразой.
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
@@ -190,11 +207,12 @@ def cover_gap_warning(text: str) -> bool:
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - Используй только факты из профиля, не выдумывай опыт, действия и детали.
 - Не упоминай отсутствующий опыт и пробелы. Запрещены ИИ-штампы и противопоставления «не X, а Y».
-- 3-5 строк максимум, живой тон мессенджера, без формальностей.
-- Разбей сообщение на 2-3 коротких абзаца с пустой строкой между ними.
+- 3-7 коротких строк максимум, живой тон мессенджера, без формальностей.
+- Разбей сообщение на 2-4 коротких абзаца с пустой строкой между ними.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
-{grade_rule}{relocation_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
+- Закончи одной короткой простой строкой-закрытием на языке вакансии (по смыслу: "Буду рад созвониться, если профиль подойдет, спасибо."), без шаблонов вроде «с нетерпением жду», «спасибо за внимание», «буду рад обсудить».
+{grade_rule}{relocation_rule}{salary_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
@@ -545,7 +563,7 @@ class TextGen:
         return normalize_typography(result)
 
     def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT,
-                     title: str = "") -> str:
+                     title: str = "", salary: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
         closing = (profile.style or {}).get(
@@ -559,6 +577,7 @@ class TextGen:
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
+            salary_rule=salary_rule(profile, vacancy_text, salary),
             relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
         )
         prompt += _phrase_instruction(phrases)
@@ -568,7 +587,7 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title)), phrases)
+            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title, salary=salary)), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
     def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
@@ -579,6 +598,7 @@ class TextGen:
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
+            salary_rule=salary_rule(profile, vacancy_text),
             relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
         )
         prompt += _phrase_instruction(phrases)

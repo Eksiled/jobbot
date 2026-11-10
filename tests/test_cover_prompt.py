@@ -8,7 +8,7 @@ def test_workplace_rule_in_both_rendered_prompts():
             "где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт "
             "разных компаний и не переноси тип бизнеса или продукт одной компании на другую.")
     for template in (COVER_PROMPT, OUTREACH_PROMPT):
-        rendered = template.format(style=_STYLE_RULES, closing="До связи", profile="Profile", vacancy_text="Vacancy", voice="", grade_rule="", relocation_rule="")
+        rendered = template.format(style=_STYLE_RULES, closing="До связи", profile="Profile", vacancy_text="Vacancy", voice="", grade_rule="", relocation_rule="", salary_rule="")
         assert rule in rendered
 
 
@@ -34,7 +34,7 @@ def test_cover_prompt_relocation_rule_has_no_extra_blank_line():
 
     for rule in ('', RELOCATION_ASK_RULE.format(city='Ереван')):
         rendered = COVER_PROMPT.format(style='', closing='', profile='', vacancy_text='', voice='',
-                                       grade_rule='grade\n', relocation_rule=rule)
+                                       grade_rule='grade\n', relocation_rule=rule, salary_rule='')
         assert 'grade\n\n' not in rendered
         assert '\n\n- Не добавляй в конце предложений' not in rendered
 

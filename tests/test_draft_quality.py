@@ -225,7 +225,7 @@ def test_dash_alone_does_not_trigger_rewrite(draft, calls):
 
 
 def test_outreach_prompt_requires_paragraphs():
-    assert '2-3 коротких абзаца с пустой строкой' in OUTREACH_PROMPT
+    assert '2-4 коротких абзаца с пустой строкой' in OUTREACH_PROMPT
 
 
 def test_strip_foreign_telegram_contacts_preserves_own_and_email():

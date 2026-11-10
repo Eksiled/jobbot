@@ -321,6 +321,10 @@ _APPLY_WORD = _phrases(("откликнуться",
         "rezyume"))
 _CONTACT = re.compile(r"@\w{4,}|t\.me/|https?://|\b[\w.+-]+@[\w-]+\.\w+", re.I)
 _SALARY = re.compile(r"(?<![\d.,])\d[\d\s.,]*\s?(?:k|к|тыс\.?|млн)?\s?(?:₽|руб\.?|рублей|р\.|\$|usd|usdt|€|eur|грн|₴|сум|so'?m|₸|тенге)(?!\w)|[\$€]\s?\d", re.I)
+_SALARY_LABEL_NUMBER = re.compile(
+    r"(?<!\w)(?:зарплат\w*|заработн\w*\s+плат\w*|з\s?/\s?п|зп|оклад\w*|вознагражден\w*|salary|compensation)(?!\w)[^\n\d.,;!?]{0,25}\d",
+    re.I,
+)
 _CARD = re.compile(r"^[^\S\n]*([📍💼🏢💰💵💲])", re.M)
 _ARTICLE = re.compile(r"^[^\w\n]{0,8}(?:как|почему|зачем|что делать,? если|\d+\s+(?:ошиб|совет|способ|причин|вопрос|правил|шаг|признак)\w*|ошибки|советы|топ|дайджест|подкаст|кейс|how to|why|\d+\s+(?:tips|mistakes|ways|reasons))(?![\w-])", re.I)
 _QUESTION = re.compile(r"[?❓⁉]\W*$")
@@ -442,6 +446,11 @@ def job_post_features(text: str | None) -> dict:
     соискателя проверяется в первой непустой строке; пустой текст допустим.
     """
     return _features(text, with_prose=True)
+
+
+def states_salary(text: str | None) -> bool:
+    """True if the vacancy text states a concrete pay figure."""
+    return bool(text and (_SALARY.search(text) or _SALARY_LABEL_NUMBER.search(text)))
 
 
 def low_info_post(text: str | None) -> bool:

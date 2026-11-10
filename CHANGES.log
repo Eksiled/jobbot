@@ -1646,3 +1646,8 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 2026-11-10 (вечер) — Кнопка «⏳ Пропущенное» перенесена из сводки в ⚙️ Настройки [ветка claude/missed-button-move-fda8a5 → dev]
 - Решение владельца: «⏳ Без реакции» убрана из клавиатуры ежедневной сводки; в меню ⚙️ строка «⏳ Пропущенное» (`set:do_noreact`) под «📌 Отложенные». Логика вынесена в `core.daily_summary.start_no_reaction(ctx)` (работает и при выключенной сводке); колбэк `dsum:noreact` оставлен для старых сводок.
 - Ревью: Codex read-only (cb.answer после DB-запросов → спиннер; исправлено вручную Claude в доп. сессии — перестановка двух строк + фикстура теста) + /code-review low (0). Codex ~76k. Тесты/ruff/drift зелёные на объединённом дереве. В бою — после рестарта.
+
+2026-11-10 (вечер) — B86 follow-up: CancelledError реконнекта в hashtag-discovery и онборде каналов [ветка claude/b86-cancel-tail-2ef966 → dev]
+- Новый общий хелпер `part_tg_monitor/tg_cancel.py`: `reconnect_cancel_as_network()` — `CancelledError` без `task.cancelling()` → `RequestCancelled(ConnectionError)` (transient), настоящая отмена задачи пробрасывается. `post_search_io` переведён на него (поведение прежнее).
+- `hashtag_discovery_io`: отмена реконнектом → проверка квоты `None`, поиск по тегу `'error'`, пройденные страницы сохраняются, флуд-бэкофф не ставится. `channel_onboard_io`: канал не получает `failed`; pull при активации остаётся `queued`; отмена на `JoinChannelRequest` неоднозначна → маркер `joining` сохраняется; `pull_pass` пропускает канал без сдвига курсора.
+- Ревью: Codex read-only (1: тест вне event loop — исправлен) + /code-review low (0). Codex ~94k. Тесты/ruff/drift зелёные на объединённом дереве. В бою — после рестарта.

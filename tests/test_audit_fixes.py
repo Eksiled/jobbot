@@ -95,13 +95,13 @@ def test_analysis_rejects_unrelated_numbers_and_falls_back():
 
 
 def test_contacts_private_and_digits_allowed():
-    profile = Profile(contacts={'email': 'name1223@gmail.com', 'telegram': '@person4567'})
-    assert 'name1223' not in render_profile(profile)
-    assert from_profile(profile).check('name1223@gmail.com @person4567') == []
-    assert any('1223' in violation for violation in
-               from_profile(profile).check('name1223@gmail.com 1223'))
-    guard = LetterGuard(allowed_contacts={'name1223@gmail.com', '@person4567'})
-    assert guard.check('name1223@gmail.com @person4567') == []
+    profile = Profile(contacts={'email': 'candidate.test4821@example.com', 'telegram': '@person4567'})
+    assert 'candidate.test4821' not in render_profile(profile)
+    assert from_profile(profile).check('candidate.test4821@example.com @person4567') == []
+    assert any('4821' in violation for violation in
+               from_profile(profile).check('candidate.test4821@example.com 4821'))
+    guard = LetterGuard(allowed_contacts={'candidate.test4821@example.com', '@person4567'})
+    assert guard.check('candidate.test4821@example.com @person4567') == []
 
 
 @pytest.mark.parametrize('path', ['../cv.pdf', '/tmp/cv.pdf', '\\tmp\\cv.pdf', 'C:\\temp\\cv.pdf'])

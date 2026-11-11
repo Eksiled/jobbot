@@ -135,16 +135,33 @@ def _clean_contacts(contacts: dict, cv_text: str) -> dict:
 
 
 def _clean_rejects(rejects: list[str], roles: list[str]) -> list[str]:
-    def phrase_in(phrase: str, text: str) -> bool:
-        return bool(re.search(r'(?<!\w)' + r'\s+'.join(re.escape(word) for word in phrase.split()) + r'(?!\w)', text))
+    def stem(word: str) -> str:
+        if re.fullmatch(r'[a-z]+', word):
+            suffixes = ('ements', 'ement', 'ments', 'ment', 'ers', 'er', 'ings', 'ing', 's')
+        elif re.fullmatch(r'[а-яё]+', word):
+            suffixes = ('ами', 'ями', 'ов', 'ев', 'ей', 'ом', 'ем', 'ах', 'ях',
+                        'а', 'я', 'ы', 'и', 'у', 'ю', 'е', 'о')
+        else:
+            return word
+        for suffix in suffixes:
+            if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+                return word[:-len(suffix)]
+        return word
+
+    def stems(text: str) -> tuple[str, ...]:
+        return tuple(stem(word) for word in re.findall(r'\w+', text.casefold()))
+
+    def contained(shorter: tuple[str, ...], longer: tuple[str, ...]) -> bool:
+        return len(shorter) >= 2 and any(
+            longer[index:index + len(shorter)] == shorter for index in range(len(longer) - len(shorter) + 1)
+        )
 
     result = []
+    candidates = [stems(role) for role in roles]
     for item in rejects:
-        normalized = ' '.join(item.casefold().split())
-        candidates = (' '.join(role.casefold().split()) for role in roles)
-        if normalized and any(role and (normalized == role or
-                (len(normalized.split()) >= 2 and phrase_in(normalized, role)) or
-                (len(role.split()) >= 2 and phrase_in(role, normalized))) for role in candidates):
+        normalized = stems(item)
+        if normalized and any(role and (normalized == role or contained(normalized, role) or
+                                       contained(role, normalized)) for role in candidates):
             _LOG.warning("Reject example overlaps candidate role; discarded: %r", item)
         else:
             result.append(item)
@@ -332,9 +349,15 @@ def resolve_hh_roles(names: list[str], catalog: dict | None = None) -> list[dict
     for name in names:
         matches = sorted(((score(name, role), role) for role in roles),
                          key=lambda item: (-item[0][0], -item[0][1]))
-        result.append({"query": name, "candidates": [
-            {"id": role["id"], "name": role["name"]}
-            for (base, _overlap), role in matches if base > 0][:3]})
+        candidates = []
+        seen_ids = set()
+        for (base, _overlap), role in matches:
+            if base > 0 and role["id"] not in seen_ids:
+                seen_ids.add(role["id"])
+                candidates.append({"id": role["id"], "name": role["name"]})
+                if len(candidates) == 3:
+                    break
+        result.append({"query": name, "candidates": candidates})
     return result
 
 

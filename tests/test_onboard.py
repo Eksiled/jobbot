@@ -111,6 +111,29 @@ def test_rejects_only_overlap_complete_roles():
     assert _clean_rejects(['Project Manager', 'Recruiter'], ['Senior Project Manager', 'Recruiter']) == []
 
 
+def test_rejects_match_stemmed_contiguous_role_words():
+    from core.onboard import _clean_rejects
+
+    rejects = ['Product Management Lead', 'Project Manager', 'Sales Manager', 'Product Designer', 'Product Analyst']
+    assert _clean_rejects(rejects, ['Product Manager']) == rejects[1:]
+    assert _clean_rejects(['Менеджер проекта'], ['Менеджер проектов']) == []
+    assert _clean_rejects(['Sales Manager'], ['Manager']) == ['Sales Manager']
+    assert _clean_rejects(['Product Lead Manager'], ['Product Manager']) == ['Product Lead Manager']
+
+
+def test_rejects_suffix_stemming_preserves_distinct_roles():
+    from core.onboard import _clean_rejects
+
+    rejects = ['Production Manager', 'Product Management Lead']
+    assert _clean_rejects(rejects, ['Product Manager']) == ['Production Manager']
+    assert _clean_rejects(['Менеджер проекта'], ['Менеджер проектов']) == []
+    assert _clean_rejects(['Recruiter', 'Recruiter Lead', 'Sales'], ['Recruiter']) == [
+        'Recruiter Lead', 'Sales']
+    assert _clean_rejects(['Recruitment'], ['Recruiter']) == []
+    assert _clean_rejects(['Production'], ['Product']) == ['Production']
+    assert _clean_rejects(['Products'], ['Product']) == []
+
+
 def test_broad_keywords_do_not_override_role_markers():
     from core.onboard import _clean_keywords
 
@@ -391,6 +414,15 @@ def test_roles_offline(monkeypatch):
     result = resolve_hh_roles(["Руководитель проектов", "Несуществующая роль"], catalog)
     assert result[0]["candidates"][0] == {"id": "1", "name": "Руководитель проектов"}
     assert result[1]["candidates"] == []
+
+
+def test_roles_deduplicate_before_top_three():
+    repeated = {"id": "107", "name": "Руководитель проектов"}
+    other = {"id": "108", "name": "Руководитель проектов и программ"}
+    catalog = {"categories": [{"roles": [repeated]}, {"roles": [repeated]},
+                              {"roles": [repeated, other]}]}
+    result = resolve_hh_roles(["Руководитель проектов"], catalog)
+    assert result[0]["candidates"] == [repeated, other]
 
 
 def test_network_error(monkeypatch):

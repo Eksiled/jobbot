@@ -103,7 +103,7 @@
   `smoke_info` += `low_info`/`low_info_cap`. Карточка отложенного (`tg_deferred_card`) показывает ту же плашку (10.11). Пост со ссылкой на LinkedIn —
   НЕ low-info (временное исключение в `low_info_post`, см. catalog.md).
 - **Ретрай транзиентов (A1, 08.11, B75):** `_deliver_row` — общий хвост доставки (HH-дедуп → контент-дедуп →
-  мэтч → апгрейд метода → карточка → send → `digested`), зовётся под `_delivery_lock` из live-пути и из ретрая;
+  мэтч → апгрейд метода → карточка → send → `digested`), зовётся из live-пути и из ретрая БЕЗ лока — лок берёт сам (A2, см. ниже);
   возвращает `delivered`/`terminal` (duplicate/low_match)/`failed` (строка остаётся `new`). `_retry_pending` — job
   APScheduler `tg_retry` (каждые `retry_interval_minutes`, `max_instances=1`): берёт `status='new'` с relevance
   `error/relevant/maybe` (`db.tg_retry_candidates`), решение — чистый `retry.retry_decision` →
@@ -114,6 +114,19 @@
   entity-ссылки и резолв автора на повторе недоступны — решение юзера 08.11). Сводный алерт копится в kv
   `tg_retry_alert_pending` и шлётся каждый тик до успеха. Фолбэк «без кнопки» — только на `TelegramBadRequest`
   (сеть → `failed` → ретрай, не дубль); send ок + сбой учёта → `_sent_ids` (в памяти) не даёт переслать.
+- **Границы `_delivery_lock` (A2, 11.11):** лок общий с доставкой HH-карточек (`core/hh_delivery.delivery_lock`), `asyncio.Lock`
+  НЕ реентерабельный → `_deliver_row` нельзя звать, держа лок (дедлок). Порядок в `_deliver_row`: (1) БЕЗ лока — дедуп read-only
+  (`_dedup(write=False)`); дубль → сразу под лок на авторитетный `_dedup()` (дубль → `terminal`; «предпроверка сказала дубль, а под
+  локом нет» → WARN + `failed`, карточку без скоринга не шлём); (2) БЕЗ лока — v1-скоринг `score_profiles` (N вызовов LLM) и, только
+  если карточка пойдёт (нет скоринга или сырой ≥ `min_match_score`), пост оригинальный и повторный read-only дедуп после скоринга
+  всё ещё «не дубль», резолв автора `_sender_username`;
+  (3) ПОД локом — авторитетный дедуп, `low_match`/запись скоров, **v2-тень (`with_v2`, `_V2_TIMEOUT`=15 с) — осталась под локом
+  сознательно**, запись `sender_username`, апгрейд метода, карточка, send, учёт. `_process_message` под локом держит только
+  перепроверку `tg_seen` + `add_tg_vacancy` + лог ingest. Резолвы автора сериализует свой `_sender_resolve_lock` (анти-бан: не
+  параллельно; RMW дневного бюджета `tg_sender_resolves:<день>` атомарен). `_inflight_ids` (в памяти) — строки, которые сейчас
+  доставляет live-путь или ретрай: `_retry_pending` их пропускает; после `failed` ретрай пишет `_retry_failure` под локом только при
+  CAS (`status='new'` и тот же `retry_count`). Цена: копии одного поста, пришедшие одновременно из разных каналов, обе проходят
+  предпроверку и обе тратят v1-скоринг (дубль отсекается под локом). Тесты `tests/test_tg_delivery_lock_scope.py`.
 - `add_channel`/`remove_channel`/`resume_backfill`/`_health_check` — горячее добавление+mute, пруннинг,
   досмотр пропущенных суток, алерт о деградации пула (урезанный старт не должен быть тихим).
 

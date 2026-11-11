@@ -1,0 +1,203 @@
+import asyncio
+import logging
+import threading
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from telethon.tl.types import PeerUser, User
+
+import part_tg_monitor as monitor
+from core.config import TgMonitorCfg
+from core.db import DB
+from core.timeutils import local_day_start_utc
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    db = DB(tmp_path / "scope.sqlite")
+    monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
+    monkeypatch.setattr(monitor, "_sender_resolve_lock", asyncio.Lock())
+    monkeypatch.setattr(monitor, "_inflight_ids", set())
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    cfg = NS(general=NS(timezone="UTC"), tg_monitor=TgMonitorCfg(),
+             discovery=NS(enabled=False))
+    ctx = NS(db=db, app=NS(cfg=cfg, profile=object()), textgen=None,
+             notifier=NS(send=AsyncMock()), log=logging.getLogger("test.scope"),
+             tg_client=NS(get_entity=AsyncMock()))
+    yield ctx
+    db.close()
+
+
+def insert(ctx, mid, text):
+    return ctx.db.add_tg_vacancy("@jobs", mid, text, relevance="relevant",
+                                 apply_method="none", origin_kind="channel", origin_label="jobs")
+
+
+def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=None):
+    return monitor._deliver_row(
+        ctx, vac_id, text=text, apply_text=text, source="@jobs", mid=mid, matched="",
+        reason="", contact="", apply_method="none", apply_url=None, sender_id=sender_id,
+        sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
+
+
+def test_slow_v1_does_not_block_another_delivery_or_hh(env):
+    ctx = env
+    started, release = threading.Event(), threading.Event()
+    first = "First recruiter vacancy remote"
+    second = "Second architect opening remote"
+    first_id, second_id = insert(ctx, 1, first), insert(ctx, 2, second)
+
+    def score(text, *_args):
+        if text == first:
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("test scoring timed out")
+        return 80, "ok"
+
+    ctx.textgen = NS(match_score=score)
+
+    async def run():
+        task = asyncio.create_task(deliver(ctx, first_id, 1, first))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert not monitor._delivery_lock.locked()
+            await asyncio.wait_for(monitor._delivery_lock.acquire(), 1)
+            monitor._delivery_lock.release()
+            assert await asyncio.wait_for(deliver(ctx, second_id, 2, second), 2) == "delivered"
+            assert ctx.notifier.send.await_count == 1
+            assert not task.done()
+        finally:
+            release.set()
+        assert await asyncio.wait_for(task, 2) == "delivered"
+        assert ctx.notifier.send.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_sender_resolves_are_serialized_with_atomic_budget(env):
+    ctx = env
+    active = 0
+    maximum = 0
+
+    async def resolve(sender_id):
+        nonlocal active, maximum
+        assert not monitor._delivery_lock.locked()
+        assert monitor._sender_resolve_lock.locked()
+        active += 1
+        maximum = max(maximum, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return User(id=sender_id, username=f"user{sender_id}")
+
+    ctx.tg_client.get_entity.side_effect = resolve
+
+    async def run():
+        msgs = [NS(sender=None, from_id=PeerUser(i)) for i in (101, 102)]
+        return await asyncio.gather(*(monitor._sender_username(ctx, msg, i, None)
+                                      for i, msg in zip((101, 102), msgs, strict=True)))
+
+    assert asyncio.run(run()) == ["@user101", "@user102"]
+    assert maximum == 1
+    key = f"tg_sender_resolves:{local_day_start_utc(ctx.app.cfg)}"
+    assert ctx.db.get_meta(key) == "2"
+
+
+def test_delivery_resolves_outside_delivery_lock(env):
+    ctx = env
+    text = "Remote recruiter vacancy with benefits"
+    vac_id = insert(ctx, 1, text)
+
+    async def resolve(sender_id):
+        assert not monitor._delivery_lock.locked()
+        assert monitor._sender_resolve_lock.locked()
+        return User(id=sender_id, username="recruiter")
+
+    ctx.tg_client.get_entity.side_effect = resolve
+    msg = NS(sender=None, from_id=PeerUser(101))
+    assert asyncio.run(deliver(ctx, vac_id, 1, text, origin="original",
+                               msg=msg, sender_id=101)) == "delivered"
+    assert ctx.db.get_tg_vacancy(vac_id)["sender_username"] == "@recruiter"
+    ctx.tg_client.get_entity.assert_awaited_once_with(101)
+
+
+def test_resolve_is_skipped_for_low_match_and_duplicate(env, monkeypatch):
+    ctx = env
+    ctx.app.cfg.tg_monitor.min_match_score = 90
+    ctx.textgen = NS(match_score=Mock(return_value=(10, "low")))
+    msg = NS(sender=None, from_id=PeerUser(101))
+    resolve = AsyncMock(return_value="@user101")
+    monkeypatch.setattr(monitor, "_sender_username", resolve)
+    text = "Remote recruiter role with distinct details"
+    low_id = insert(ctx, 1, text)
+    assert asyncio.run(deliver(ctx, low_id, 1, text, origin="original", msg=msg, sender_id=101)) == "terminal"
+    assert ctx.db.get_tg_vacancy(low_id)["status"] == "low_match"
+    monkeypatch.setattr(ctx.db, "tg_content_digested", lambda *_: True)
+    dup_id = insert(ctx, 2, "Different duplicate post")
+    assert asyncio.run(deliver(ctx, dup_id, 2, "Different duplicate post",
+                               origin="original", msg=msg, sender_id=101)) == "terminal"
+    resolve.assert_not_awaited()
+    assert ctx.textgen.match_score.call_count == 1
+
+
+def test_retry_skips_inflight_row(env):
+    ctx = env
+    vac_id = insert(ctx, 1, "Remote recruiter opening")
+    monitor._inflight_ids.add(vac_id)
+    asyncio.run(monitor._retry_pending(ctx, datetime.now(UTC)))
+    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "new"
+    ctx.notifier.send.assert_not_awaited()
+
+
+def test_retry_classification_failure_skips_newly_inflight_row(env, monkeypatch):
+    ctx = env
+    vac_id = insert(ctx, 1, "Remote recruiter opening")
+    ctx.db.update_tg_vacancy(vac_id, relevance="error")
+    before = ctx.db.get_tg_vacancy(vac_id)["retry_count"]
+
+    async def classify(*_args):
+        monitor._inflight_ids.add(vac_id)
+        raise RuntimeError("classification failed")
+
+    monkeypatch.setattr(monitor, "_classify", classify)
+    asyncio.run(monitor._retry_pending(ctx, datetime.now(UTC)))
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row["retry_count"] == before
+    assert row["status"] == "new"
+
+
+def test_duplicate_appearing_during_scoring_skips_resolve(env, monkeypatch):
+    ctx = env
+    text = "Remote recruiter vacancy with benefits"
+    vac_id = insert(ctx, 1, text)
+    digested = threading.Event()
+    monkeypatch.setattr(ctx.db, "tg_content_digested", lambda *_: digested.is_set())
+
+    def score(*_args):
+        digested.set()
+        return 80, "ok"
+
+    ctx.textgen = NS(match_score=score)
+    resolve = AsyncMock(return_value="@user101")
+    monkeypatch.setattr(monitor, "_sender_username", resolve)
+    msg = NS(sender=None, from_id=PeerUser(101))
+    assert asyncio.run(deliver(ctx, vac_id, 1, text, origin="original",
+                               msg=msg, sender_id=101)) == "terminal"
+    resolve.assert_not_awaited()
+    ctx.tg_client.get_entity.assert_not_awaited()
+    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "duplicate"
+
+
+def test_precheck_duplicate_that_disappears_fails_closed(env, monkeypatch, caplog):
+    ctx = env
+    text = "Remote recruiter opening"
+    vac_id = insert(ctx, 1, text)
+    monkeypatch.setattr(ctx.db, "tg_content_digested", Mock(side_effect=[True, False]))
+    monkeypatch.setattr(ctx.db, "tg_similar_digested", lambda *_: False)
+    monkeypatch.setattr(ctx.db, "tg_contained_digested", lambda *_: False)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(deliver(ctx, vac_id, 1, text)) == "failed"
+    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "new"
+    ctx.notifier.send.assert_not_awaited()
+    assert "duplicate precheck changed" in caplog.text

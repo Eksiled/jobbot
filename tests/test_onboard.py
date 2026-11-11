@@ -20,6 +20,100 @@ from core.onboard import (
 from part_onboard import _profiles_text
 
 
+def test_new_operator_channels_do_not_inherit(tmp_path, monkeypatch):
+    import core.config as config_module
+    from part_onboard import summary_text
+
+    for name in ('EXTRA_CHANNELS_PATH', 'REMOVED_CHANNELS_PATH', 'OVERRIDES_PATH'):
+        monkeypatch.setattr(config_module, name, tmp_path / name)
+    proposal = build_config_suggestions({})
+    assert proposal['tg_monitor']['channels'] == []
+    config = tmp_path / 'config.yaml'
+    local = tmp_path / 'local.yaml'
+    profile = tmp_path / 'profile.yaml'
+    profile_local = tmp_path / 'profile.local.yaml'
+    config.write_text(yaml.safe_dump({'tg_monitor': {'channels': ['@owner']}}), encoding='utf-8')
+    local.write_text(yaml.safe_dump(proposal, allow_unicode=True), encoding='utf-8')
+    profile.write_text('{}', encoding='utf-8')
+    profile_local.write_text('{}', encoding='utf-8')
+    app = config_module.load_app(config, profile, local, profile_local)
+    assert app.cfg.tg_monitor.channels == []
+    assert '/channels' in summary_text({'config': proposal})
+    assert '/channels' not in summary_text({'config': {}})
+
+
+def test_product_cv_cleanup_and_contacts(caplog):
+    data = {'headline': 'Senior Product Manager', 'target_roles': ['Product Manager'],
+            'experience': [{'company': 'A', 'role': 'Project Manager'}],
+            'reject_examples': ['Project Manager', 'Recruiter'],
+            'filter_keywords': ['product manager', 'product', 'метрики', 'финтех', 'e-commerce',
+                                'discovery', 'roadmap', 'продакт менеджер']}
+    result = extract_from_cv('Telegram: @pm_ivanov', textgen(json.dumps(data)))
+    assert result['contacts']['telegram'] == '@pm_ivanov'
+    assert result['reject_examples'] == ['Recruiter']
+    assert result['filter_keywords'] == ['product manager', 'продакт менеджер']
+    assert 'discarded' in caplog.text
+
+
+def test_contact_evidence_and_ambiguity(caplog):
+    from core.onboard import extract_contacts
+    assert extract_contacts('email user@example.com; @first_user @second_user') == {'email': 'user@example.com'}
+    assert extract_contacts('TG: t.me/First_user @second_user')['telegram'] == '@First_user'
+    result = extract_from_cv('Email: person@example.com https://t.me/Real_user', textgen(json.dumps({
+        'contacts': {'telegram': '@Real_user', 'email': 'fake@example.com', 'website': 'https://fake.example'}})))
+    assert result['contacts'] == {'telegram': '@Real_user', 'email': 'person@example.com'}
+    assert 'Unsupported contact' in caplog.text
+
+
+@pytest.mark.parametrize('path', [
+    'joinchat/AbCdEf123', '+AbCdEf123', 's/channelname', 'addstickers/pack',
+    'share/url', 'c/123', 'proxy', 'iv', 'addlist/example', 'channelname/post',
+])
+def test_telegram_service_paths_are_not_contacts(path):
+    from core.onboard import extract_contacts
+
+    cv = 'https://t.me/' + path
+    assert 'telegram' not in extract_contacts(cv)
+    assert 'telegram' not in extract_from_cv(cv, textgen(json.dumps({'contacts': {'telegram': '@joinchat'}})))['contacts']
+
+
+@pytest.mark.parametrize('punctuation', ['.', ','])
+def test_email_sentence_punctuation(punctuation):
+    from core.onboard import extract_contacts
+
+    assert extract_contacts('Contact: person@example.com' + punctuation) == {'email': 'person@example.com'}
+
+
+def test_contact_evidence_requires_complete_tokens():
+    from core.onboard import _clean_contacts
+
+    cv = 'superuser@example.com github.com/ivanov phone +1 234 567 8901'
+    result = _clean_contacts({'email': 'user@example.com', 'github': 'github.com/ivan',
+                              'phone': '234 567 8901'}, cv)
+    assert result == {'email': 'superuser@example.com'}
+    assert _clean_contacts({'github': 'https://www.github.com/ivan/', 'phone': '+1 (234) 567-8901'},
+                           'github.com/ivan +1 234 567 8901')['github'] == 'https://www.github.com/ivan/'
+    assert _clean_contacts({'phone': '+1 (234) 567-8901'}, cv)['phone'] == '+1 (234) 567-8901'
+
+
+def test_role_keyword_is_kept_when_also_a_skill():
+    from core.onboard import _clean_keywords
+
+    assert _clean_keywords({'skills': ['Product Manager'], 'filter_keywords': ['Product Manager']}) == [
+        'Product Manager']
+
+
+def test_keyword_fallback_and_role_boundary():
+    data = {'headline': 'Senior Project Manager', 'target_roles': ['Recruiter'],
+            'reject_examples': ['Project Manager', 'Sales Manager', 'Recruiter'],
+            'filter_keywords': ['product', 'fintech']}
+    result = extract_from_cv('CV', textgen(json.dumps(data)))
+    assert result['filter_keywords'] == ['Recruiter']
+    assert result['reject_examples'] == ['Sales Manager']
+    result = extract_from_cv('CV', textgen(json.dumps({'filter_keywords': ['crypto recruiter']})))
+    assert result['filter_keywords'] == ['crypto recruiter']
+
+
 @pytest.mark.parametrize('field,value', [
     ('role', 'ФРИЛАНСЕР'), ('period', 'self-employed'),
     ('highlights', ['ИП']), ('role', 'independent contractor'),
@@ -256,8 +350,8 @@ def test_profile_inherits_base_contacts_only_when_empty():
     assert build_profile_yaml({}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {}}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {"telegram": "@cv"}}, base)["contacts"] == {"telegram": "@cv"}
-    extracted = extract_from_cv("cv", textgen(json.dumps({"contacts": {"telegram": "@cv"}})))
-    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@cv"}
+    extracted = extract_from_cv("cv @valid_user", textgen(json.dumps({"contacts": {"telegram": "@valid_user"}})))
+    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@valid_user"}
 
 
 @pytest.mark.parametrize('direction, expected', [('product', 'product'), ('other', ''), ([], ''), (None, '')])
@@ -272,7 +366,7 @@ def test_extract_ignores_malformed_optional_contacts(contacts):
     extracted = extract_from_cv('cv', textgen(json.dumps({
         'contacts': contacts, 'target_roles': ['Recruiter'], 'skills': ['Hiring'],
     })))
-    assert 'contacts' not in extracted
+    assert extracted['contacts'] == {}
     assert extracted['target_roles'] == ['Recruiter'] and extracted['skills'] == ['Hiring']
     assert build_profile_yaml(extracted, {'telegram': '@base'})['contacts'] == {'telegram': '@base'}
 

@@ -10,8 +10,9 @@ import yaml
 
 from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
-from core.direction import MARKERS
+from core.direction import MARKERS, map_target_domains
 from core.text_gen import build_textgen
+from core.text_match import _kw_hit
 
 _LOG = logging.getLogger(__name__)
 _NUMBER = re.compile(r'\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?')
@@ -36,6 +37,8 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "location": "<город; готовность к релокации/удалёнке если есть>",
  "work_format": "<remote, office или hybrid; если неизвестно — пусто>",
  "salary_expectation": "<вилка если указана в CV, иначе пусто>",
+ "contacts": {{"telegram": "...", "email": "...", "phone": "...", "linkedin": "...",
+               "github": "...", "website": "..."}},
  "target_roles": ["<желаемые роли, 3-7>"],
  "target_sphere": "<1-3 предложения: ЦЕЛЕВАЯ сфера/направление ролей, которые искать>",
  "relevant_examples": ["<5-10 названий ролей, ПОДХОДЯЩИХ под цель>"],
@@ -52,6 +55,10 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 }}
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
 роли, которые легко спутать, но кандидат их НЕ ищет.
+Никогда не включай в reject_examples роли из опыта, заголовка или целевые роли.
+Контакты: только значения буквально присутствующие в CV, отсутствующие ключи опускай.
+filter_keywords: только названия целевых ролей/профессий и их основы (RU и EN), никогда отрасли/домены
+(fintech, e-commerce, crypto) или общие слова (product, metrics, roadmap, discovery).
 Факты бери ТОЛЬКО из текста CV, никогда не выдумывай числа, компании или результаты. Если в CV нет цифр, metrics = [].
 Для фриланса и самозанятости указывай company точно как в CV, а если названия нет — «Фриланс».
 Опыт перечисляй от последнего места работы к более ранним. Один факт = одно место работы: никогда не объединяй
@@ -61,6 +68,105 @@ _STRINGS = ("name", "headline", "summary", "location", "work_format", "salary_ex
             "target_sphere", "seniority")
 _LISTS = ("target_roles", "relevant_examples", "reject_examples", "target_domains",
           "experience_domains", "skills", "filter_keywords", "role_exclude", "hh_role_names")
+
+_GENERIC_KEYWORDS = frozenset({
+    'product', 'продукт', 'project', 'проект', 'manager', 'менеджер', 'metrics', 'метрики',
+    'roadmap', 'discovery', 'analytics', 'аналитика', 'e-commerce', 'ecommerce', 'growth',
+    'strategy', 'стратегия', 'management', 'управление',
+})
+_HANDLE = r"[A-Za-z][A-Za-z0-9_]{4,31}"
+_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w-]|\.(?=[\w.-]))")
+_TG_RESERVED = r"(?:joinchat|s|share|addstickers|addemoji|proxy|socks|iv|c|bg|setlanguage|addlist|list|boost|m)"
+_TG_PATH = r"(?!" + _TG_RESERVED + r"(?!\w))(" + _HANDLE + r")(?![\w/])"
+_TG_LINK = re.compile(r"(?<![\w.])(?:https?://)?t\.me/" + _TG_PATH, re.I)
+_BARE_HANDLE = re.compile(r"(?<![\w.+-])@(" + _HANDLE + r")(?![\w])")
+_LABELED_TG = re.compile(
+    r"\b(?:telegram|tg|телеграм)\s*[:：-]\s*(?:@|(?:https?://)?t\.me/)" + _TG_PATH, re.I)
+_PHONE = re.compile(r"(?<![\w\d])\+?\d(?:[\d ()-]*\d)?(?![\w\d])")
+
+
+def extract_contacts(cv_text: str) -> dict:
+    """Extract unambiguous Telegram and first email contacts from CV text."""
+    result = {}
+    match = _LABELED_TG.search(cv_text) or _TG_LINK.search(cv_text)
+    if not match:
+        without_emails = _EMAIL.sub('', cv_text)
+        handles = {m.group(1).casefold(): m.group(1) for m in _BARE_HANDLE.finditer(without_emails)}
+        if len(handles) == 1:
+            result['telegram'] = '@' + next(iter(handles.values()))
+    else:
+        result['telegram'] = '@' + match.group(1)
+    email = _EMAIL.search(cv_text)
+    if email:
+        result['email'] = email.group()
+    return result
+
+
+def _clean_contacts(contacts: dict, cv_text: str) -> dict:
+    result = {}
+    cv_lower = cv_text.casefold()
+    emails = {m.group().casefold() for m in _EMAIL.finditer(cv_text)}
+    phones = {re.sub(r'\D', '', m.group()) for m in _PHONE.finditer(cv_text)}
+    for key, value in contacts.items():
+        value = value.strip()
+        if key == 'telegram':
+            handle = re.fullmatch(r"(?:@|(?:https?://)?t\.me/)?(" + _HANDLE + r")", value, re.I)
+            found = handle and any(m.group(1).casefold() == handle.group(1).casefold()
+                                   for pattern in (_LABELED_TG, _TG_LINK, _BARE_HANDLE)
+                                   for m in pattern.finditer(_EMAIL.sub('', cv_text)))
+        elif key == 'email':
+            found = value.casefold() in emails
+        elif key == 'phone':
+            digits = re.sub(r'\D', '', value)
+            found = bool(digits) and digits in phones
+        elif key in ('linkedin', 'github', 'website'):
+            normalized = re.sub(r'^(?:https?://)?(?:www\.)?', '', value.casefold()).rstrip('/')
+            found = bool(normalized) and bool(re.search(
+                r'(?<![\w.@/-])(?:https?://)?(?:www\.)?' + re.escape(normalized)
+                + r'(?![\w-]|/[\w])', cv_lower))
+        else:
+            found = False
+        if found:
+            result[key] = '@' + handle.group(1) if key == 'telegram' else value
+        else:
+            _LOG.warning("Unsupported contact %s in CV extraction; discarded", key)
+    for key, value in extract_contacts(cv_text).items():
+        result.setdefault(key, value)
+    return result
+
+
+def _clean_rejects(rejects: list[str], roles: list[str]) -> list[str]:
+    def phrase_in(phrase: str, text: str) -> bool:
+        return bool(re.search(r'(?<!\w)' + r'\s+'.join(re.escape(word) for word in phrase.split()) + r'(?!\w)', text))
+
+    result = []
+    for item in rejects:
+        if item.strip() and any(role.strip() and (phrase_in(item.casefold(), role.casefold()) or
+                                                  phrase_in(role.casefold(), item.casefold())) for role in roles):
+            _LOG.warning("Reject example overlaps candidate role; discarded: %r", item)
+        else:
+            result.append(item)
+    return result
+
+
+def _clean_keywords(data: dict) -> list[str]:
+    excluded = {x.casefold().strip() for key in ('skills', 'target_domains', 'experience_domains')
+                for x in data.get(key, [])}
+    roles = {x.casefold().strip() for key in ('target_roles', 'relevant_examples') for x in data.get(key, [])}
+    result = []
+    for keyword in data.get('filter_keywords', []):
+        kw = keyword.casefold().strip()
+        role_marker = kw in roles or any(_kw_hit(kw, marker) for markers in MARKERS.values() for marker in markers)
+        if not kw or (not role_marker and (kw in excluded or kw in _GENERIC_KEYWORDS or map_target_domains([kw])[0])):
+            _LOG.warning("Non-role filter keyword discarded: %r", keyword)
+        else:
+            result.append(keyword)
+    if not result:
+        result = list(dict.fromkeys(x for key in ('target_roles', 'relevant_examples')
+                                    for x in data.get(key, []) if x.strip()))
+        if not result:
+            _LOG.warning("No role keywords available after CV extraction")
+    return result
 
 
 def _numbers(text: str) -> set[str]:
@@ -146,15 +252,22 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
         if "contacts" in data and (not isinstance(data["contacts"], dict) or
                                    not all(isinstance(k, str) and isinstance(v, str)
                                            for k, v in data["contacts"].items())):
+            _LOG.warning("Invalid contacts in CV extraction; discarded")
             data.pop("contacts")
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Некорректный ответ LLM: {raw[:200]}") from exc
+    experience = _clean_experience(data.get("experience", []), cv_text)
+    roles = [data.get('headline', ''), *(entry['role'] for entry in experience),
+             *data.get('target_roles', []), *data.get('relevant_examples', [])]
     return {**{key: data.get(key, "") for key in _STRINGS},
-            "direction": data.get("direction") if isinstance(data.get("direction"), str) and data["direction"] in MARKERS else "",
+            "direction": (data.get("direction") if isinstance(data.get("direction"), str)
+                          and data["direction"] in MARKERS else ""),
             **{key: data.get(key, []) for key in _LISTS},
             "metrics": _clean_metrics(data.get("metrics", []), cv_text),
-            "experience": _clean_experience(data.get("experience", []), cv_text),
-            **({"contacts": data["contacts"]} if "contacts" in data else {})}
+            "experience": experience,
+            "reject_examples": _clean_rejects(data.get('reject_examples', []), roles),
+            "filter_keywords": _clean_keywords(data),
+            "contacts": _clean_contacts(data.get('contacts', {}), cv_text)}
 
 
 def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
@@ -183,7 +296,7 @@ def build_config_suggestions(data: dict, hh_roles=None) -> dict:
     ids = list(dict.fromkeys(ids))
     return {"resumes": [{"key": "default", "title": "Основное резюме",
                          "profile": "config/profile.local.yaml", "professional_role": ids}],
-        "tg_monitor": {"filter": {
+        "tg_monitor": {"channels": [], "filter": {
         "keywords": data.get("filter_keywords", []), "role_exclude": data.get("role_exclude", [])}},
         "hh": {"search": {"professional_role": [], "schedule": "remote"}}}
 
@@ -263,6 +376,8 @@ def main() -> None:
           "config/profile.local.yaml / config/config.local.yaml.")
     if profile["location"].startswith("TODO:"):
         print("Укажи город или страну в location профиля для определения региона HH.")
+    print("Каналы Telegram не наследуются от чужого конфига: после запуска бота подбери их командой /channels "
+          "(выборка из каталога по направлению профиля).")
 
 
 if __name__ == "__main__":

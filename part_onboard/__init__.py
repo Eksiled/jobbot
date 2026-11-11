@@ -684,6 +684,8 @@ def summary_text(result: dict) -> str:
              f"Целевые роли: {items(profile.get('target_roles'))}",
              f"Целевые домены: {items(profile.get('target_domains'))}",
              f"Ключевые слова: {items(keywords[:12])}", "HH — роли-кандидаты:"]
+    if (config.get("tg_monitor") or {}).get("channels") == []:
+        lines.insert(-1, "Каналы: пусто — после применения подбери /channels")
     for group in result.get("hh_roles") or []:
         candidates = group.get("candidates") or []
         lines.append(f"{group.get('query') or '—'}: " +
@@ -843,7 +845,7 @@ async def setup(ctx) -> None:
         _pending.pop(owner, None)
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "
-                                   "HH professional_role задай командой /addrole (кандидаты выше).")
+                                   "HH professional_role задай командой /addrole (кандидаты выше). Каналы подбери командой /channels.")
         await cb.answer()
 
     async def on_cancel(cb):

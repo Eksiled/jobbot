@@ -13,7 +13,8 @@
   ≤5 МБ) → `onboard(path, PROJECT_ROOT/"config")` в треде → `summary_text` + кнопки → `on_apply`.
 - `apply_onboard(result, out_dir)` — пишет `profile.local.yaml` + `config.local.yaml` из `result`
   (реальный вызов передаёт `PROJECT_ROOT/"config"` → файлы ложатся в `config/`).
-- `summary_text(result)` — превью: сфера/роли/домены/ключевые слова/HH роли-кандидаты.
+- `summary_text(result)` — превью: сфера/роли/домены/ключевые слова/HH роли-кандидаты; при `tg_monitor.channels == []` —
+  строка «Каналы: пусто — после применения подбери /channels» (11.11). Итог `on_apply` тоже подсказывает `/channels`.
 - **Гард перезаписи:** если есть `*.local.yaml` ИЛИ активные `resumes` — apply требует второго
   подтверждения (`onb:apply_force`), т.к. `profile.local` ПЕРЕОПРЕДЕЛЯЕТ текущий профиль.
 
@@ -118,6 +119,22 @@ CV, загруженный в бот, сохраняется как файл д�
   только из текста CV, ничего не выдумывать, один факт = одно место работы (иначе письма склеивают опыт разных
   компаний, кейс BUZZ.io/SaaS ↔ RaaS). Битые `metrics` → `[]`, битые элементы `experience` выкидываются (WARN),
   онбординг не падает. `build_profile_yaml` переносит оба поля в профиль (их рендерит `text_gen.render_profile`).
+- **Постобработка экстракции (11.11, онборд второго оператора):**
+  - `extract_contacts(cv_text) -> dict` — детерминированный фолбэк контактов: telegram (сначала `Telegram:/TG:/Телеграм:`,
+    затем ссылка `t.me/<handle>` — служебные пути `joinchat`/`s`/`+…`/`addlist`… исключены, затем голый `@handle` ТОЛЬКО если он
+    в CV один) и первый e-mail. В промпте появился ключ `contacts`; значения LLM (`_clean_contacts`) остаются только при
+    доказательстве в тексте CV по границе токена (e-mail — точное совпадение, телефон — по цифрам целиком, URL — по границе);
+    иначе WARN и выброс. Пропуски дозаполняются `extract_contacts`.
+  - `_clean_rejects` — из `reject_examples` выкидывается роль, пересекающаяся как фраза по границе слова (в обе стороны) с
+    headline / `experience[].role` / `target_roles` / `relevant_examples` (нельзя отклонять собственный опыт кандидата).
+    Семантически близкие варианты («Product Management Lead» vs «Product Manager») НЕ ловятся — только промпт.
+  - `_clean_keywords` — `filter_keywords` = только роли/профессии: выкидывает (WARN) домены (`map_target_domains`), элементы
+    `skills`/`*_domains` и общие слова `_GENERIC_KEYWORDS` (product, метрики, roadmap, discovery…), КРОМЕ ключей с ролевым
+    маркером `direction.MARKERS` или совпадающих с target_roles/relevant_examples («crypto recruiter» остаётся). Пусто после
+    чистки → фолбэк на target_roles+relevant_examples (пустой список ключей = keyword-гейт пропускает всё, класс B).
+- `build_config_suggestions` пишет `tg_monitor.channels: []` (11.11): `_deep_merge` заменяет списки → новый оператор НЕ
+  наследует HR-каналы владельца из `config.yaml`; каналы — через `/channels`. CLI `main()` печатает ту же подсказку.
+  Режим добавления профиля (`/addprofile`, биндинги `resumes`) `build_config_suggestions` не зовёт → каналы владельца не трогает.
 - `resolve_hh_roles(names, catalog)` → для каждой роли ≤3 кандидата из каталога HH
   (`api.hh.ru/professional_roles`). **Включение ТОЛЬКО по точному/подстрочному совпадению**; overlap
   общих слов — лишь для сортировки, не для включения (иначе «руководитель/отдела» тащит чужие роли).

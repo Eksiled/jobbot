@@ -53,6 +53,7 @@ def test_live_and_backfill_do_not_send_same_post_twice(tmp_path, monkeypatch, se
         # Same ID stops at tg_seen; distinct rows both score before locked dedup.
         assert scorer.call_count == (1 if second_id == 1 else 2)
         statuses = [row[0] for row in db.conn.execute("SELECT status FROM tg_vacancies ORDER BY id")]
-        assert statuses == (["digested"] if second_id == 1 else ["digested", "duplicate"])
+        # Either task can acquire the delivery lock first.
+        assert sorted(statuses) == (["digested"] if second_id == 1 else ["digested", "duplicate"])
     finally:
         db.close()

@@ -99,7 +99,7 @@ def render_summary(data: dict) -> str:
     if applied or any(outcomes.values()):
         blocks.append("📤 Сделано\n"
                       f"  Отклики: HH {bot + manual} (бот {bot} · руками {manual}) · TG-ЛС {dm} · email {email}{delta(applied, lambda h: h['applied'])}\n"
-                      f"  💬 Ответы рекрутёров: {outcomes.get('reply', 0)} · собесы (подтверждённые) {outcomes.get('interview', 0)} · офферы {outcomes.get('offer', 0)} · отказы {outcomes.get('reject', 0)}")
+                      f"  💬 Ответили (без итога): {outcomes.get('reply', 0)} · собесы (подтверждённые) {outcomes.get('interview', 0)} · офферы {outcomes.get('offer', 0)} · отказы {outcomes.get('reject', 0)}")
     blocks.extend(_optional_blocks(data))
     return '\n\n'.join(blocks)
 

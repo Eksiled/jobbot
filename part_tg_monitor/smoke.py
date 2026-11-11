@@ -22,11 +22,11 @@ FIXTURES = (
     Fixture('relocation', 'Кипр, офис без релокации', 'Senior Talent Acquisition Specialist\nLocation: Limassol, Cyprus — office, hybrid possible.\nFintech / payments company, 300+ employees.\nYou will run full-cycle hiring for tech and business roles and work closely with hiring managers.\nRequirements: 4+ years in recruitment, fintech experience is a plus.\nContact: @smoke_recruiter_4'),
     Fixture('plain_remote', 'Обычная HR-удалёнка', 'Рекрутер — удалённо\nWeb3-компания, продукт для криптокошельков.\nЗадачи: подбор маркетологов и специалистов поддержки, полный цикл, работа с кандидатами и нанимающими менеджерами.\nУправление командой не требуется.\nФормат: удалённо, гибкий график.\nПишите: @smoke_recruiter_5'),
     Fixture('agency', 'Рекрутёр в кадровое агентство', 'Senior IT-рекрутер — удалённо\nМы — кадровое агентство полного цикла (executive search и IT-подбор), работаем с финтех- и крипто-компаниями.\nЗадачи: закрывать вакансии наших клиентов — от middle до C-level, сорсинг, интервью, презентация кандидатов заказчику.\nТребования: опыт IT-рекрутинга от 3 лет.\nФормат: полностью удалённо, оклад + бонус за закрытие.\nОтклик: @smoke_recruiter_6'),
-    Fixture('low_info', 'Короткий пост без деталей', 'Нужен рекрутер на удалёнку, пишите в личку @smoke_recruiter_7'),
+    Fixture('low_info', 'Короткий пост без деталей', 'Нужен Senior IT-рекрутер на удалёнку, пишите в личку @smoke_recruiter_7'),
 )
 
 _LEADERSHIP = re.compile(r'\b(?:возглавил\w*|руководил\w*|led|headed)\b', re.I)
-_RELOCATION = re.compile(r'\b(?:relocat\w*|релокац\w*|переезд\w*)\b', re.I)
+_RELOCATION = re.compile(r'\b(?:relocat\w*|релокац\w*|переезд\w*|переех\w*|переезж\w*)\b', re.I)
 _CONTACT = re.compile(r'(?<![\w@])(?:@[\w]+|[\w.+%-]+@[\w.-]+\.[a-z]{2,})(?![\w])', re.I)
 
 
@@ -107,8 +107,7 @@ def check_draft(fixture, draft, *, contacts=None, cv_exists=False):
         keys, warnings = confirm_lines(draft, fixture.text)
         return [CheckResult('🔑 фраза вставлена', bool(keys) and not warnings)]
     if fixture.key == 'relocation':
-        paragraphs = [p.strip() for p in re.split(r'\n\s*\n', draft.strip()) if p.strip()]
-        sentences = re.split(r'(?<=[.!?])\s+|\n+', '\n'.join(paragraphs[-2:]))
+        sentences = re.split(r'(?<=[.!?])\s+|\n+', draft.strip())
         question = next((s for s in reversed(sentences) if '?' in s), '')
         return [CheckResult('вопрос о релокации в конце письма', bool(_RELOCATION.search(question)))]
     if fixture.key == 'plain_remote':

@@ -25,6 +25,11 @@ def test_draft_checks_pass_and_fail():
     assert not check_draft(phrase, 'Здравствуйте')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?\n\nBest regards')[0].passed
+    assert check_draft(relocation, "...\n\nI'm currently in Yerevan, is relocation support provided?\n\nOn salary I'm looking at around 2000 USD/month net.\n\nHappy to hop on a call if the profile fits, thanks.")[0].passed
+    assert not check_draft(relocation, 'Is relocation supported?\n\nWhat is the team size?')[0].passed
+    assert check_draft(relocation, 'Здравствуйте! Поможете ли с переездом?')[0].passed
+    assert check_draft(relocation, 'Поможете ли переехать?')[0].passed
+    assert check_draft(relocation, 'Поможете ли переезжающим?')[0].passed
     assert not check_draft(relocation, 'Relocation is possible.')[0].passed
     assert not check_draft(relocation, 'Is relocation supported? What is the salary?')[0].passed
     assert not check_draft(relocation, 'Hello.')[0].passed

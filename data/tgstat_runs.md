@@ -368,3 +368,7 @@
   HR-теги почти исчерпаны: #hr_jobs/#it_recruiter/#it_рекрутер — 0 новых. Повторный круг по тегам даёт мало (как 10.11).
 - Бэкап БД перед сбором НЕ делали (только вставки кандидатов в `channel_catalog`). Лог `data/tg_hashtag_pool/collector_run_20261111.log`.
 - Дальше по пайплайну (не запускалось): preview `--source tg_hashtag2` → catalog_build → label — по апруву.
+- 11.11 ~17:05 пайплайн (апрув юзера «давай пайплайн»): бэкап `db.sqlite.20261111-170554` → preview `--source tg_hashtag2 --since 2026-11-11
+  --out data/tgstat_pool/collector_preview_tg_hashtag2_20261111.jsonl` — 531 пост; бэкап `db.sqlite.20261111-170812` → catalog_build: новых 20
+  (discovery-кандидаты бота) + обновлено 3366; каталог **3467** (shortlist 613 / keep 320 / drop 1897 / NULL 637).
+  Новые tg_hashtag2 (28): shortlist 16 / keep 10 / drop 1 / NULL 1. Label — ждёт решения по `--llm`.

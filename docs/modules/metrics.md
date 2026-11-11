@@ -70,6 +70,7 @@
   недостаточно, состояние алерта НЕ меняем — класс B) и `detect(today, recent, cfg)` → список сработавших. Зовёт `anomaly_job`.
 - **`core/balance.py`** — `check_balance(ctx)` (старт) + `setup`: тянет остаток DeepSeek
   (`fetch_balance`/`parse_balance`/`format_balance`), алерт при низком пороге (~$2). Не нудеть сверх порога.
+  kv `deepseek_low_balance_alerted` = "1" — алерт уже отправлен (сбрасывается, когда баланс снова выше порога).
 
 ## Связи
 - **Зовёт:** `core/db` (`funnel`/`interviews_since`/`no_reaction`/`save_daily_metric`/`mark_outcome`/`get_daily_metrics`), `ctx.notifier`.

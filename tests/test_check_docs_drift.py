@@ -100,3 +100,51 @@ def test_allowlist_paths_are_normalized(tmp_path, capsys):
     write(tmp_path, "docs/modules/_drift_allow.txt", ".\\core\\example.py:hidden\n")
     assert check(tmp_path) == 0
     assert "WARNING" not in capsys.readouterr().out
+
+
+def test_facts_callbacks_kv_config(tmp_path, capsys):
+    from scripts.check_docs_drift import collect_facts
+    (tmp_path / "part_demo").mkdir()
+    write(tmp_path, "core/example.py", "def run(): pass\n"
+          "def ui(db, name):\n"
+          "    b = dict(callback_data=f'zz:add:{name}')\n"
+          "    F.data.startswith('qq:')\n"
+          "    db.get_meta('demo_key')\n"
+          "    db.set_meta('demo_key', '1')\n"
+          "    db.get_meta('tpl:' + name)\n")
+    write(tmp_path, "core/config.py", "class DemoCfg(BaseModel):\n    limit: int = 4\n    _private: int = 0\n")
+    facts = collect_facts(tmp_path)
+    assert facts["callback"] == {("core/example.py", "zz:"), ("core/example.py", "qq:")}
+    assert facts["kv"] == {("core/example.py", "demo_key")}
+    assert facts["config"] == {("core/config.py", "limit")}
+    write(tmp_path, "docs/modules/example.md", "run ui DemoCfg")
+    assert check(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "core/example.py:zz:" in out and "core/example.py:demo_key" in out and "core/config.py:limit" in out
+    write(tmp_path, "docs/modules/example.md", "run ui DemoCfg `zz:add:<name>` `qq:` kv `demo_key` `limit`=4")
+    assert check(tmp_path) == 0
+
+
+def test_fact_allowlist_and_prefix_boundary(tmp_path, capsys):
+    (tmp_path / "part_demo").mkdir()
+    write(tmp_path, "core/example.py", "def run(m):\n    m.get_meta('quiet_key')\n    x = dict(callback_data='ab:go')\n")
+    write(tmp_path, "docs/modules/example.md", "run xab:go")
+    write(tmp_path, "docs/modules/_drift_allow.txt", "core/example.py:quiet_key # internal\n")
+    assert check(tmp_path) == 1
+    assert "core/example.py:ab:" in capsys.readouterr().out
+    write(tmp_path, "docs/modules/example.md", "run ab:go")
+    assert check(tmp_path) == 0
+
+
+def test_fact_review_fixes(tmp_path, capsys):
+    from scripts.check_docs_drift import collect_facts
+    (tmp_path / "part_demo").mkdir()
+    write(tmp_path, "core/example.py", "def run(m):\n    m.get_meta(key='kw_key')\n    m.get_meta('Odd.Key')\n"
+          "    x = dict(callback_data='V2:open')\n    y = dict(callback_data='hid:x')\n")
+    facts = collect_facts(tmp_path)
+    assert facts["kv"] == {("core/example.py", "kw_key"), ("core/example.py", "Odd.Key")}
+    assert facts["callback"] == {("core/example.py", "V2:"), ("core/example.py", "hid:")}
+    write(tmp_path, "docs/modules/example.md", "run kw_key Odd.Key V2:open")
+    write(tmp_path, "docs/modules/_drift_allow.txt", "core/example.py:hid: # internal button\n")
+    assert check(tmp_path) == 0
+    assert "stale" not in capsys.readouterr().out

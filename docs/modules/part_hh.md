@@ -180,6 +180,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ### `canary.py` (чистое) + `canary_io.py` (Playwright) — ежедневная самопроверка разметки (09.11, ROADMAP P1)
 - **Зачем:** HH меняет DOM (B72 04.11: пропал тоггл письма → отклики без письма). Раз в сутки read-only открыть свои страницы и
   убедиться, что ключевые `data-qa` на месте; нет → алерт + пауза отправки, чтобы не слать брак.
+- kv `hh_markup_recovered_notified` — метка паузы, о снятии которой уже сообщили (не дублировать «разметка снова в порядке»).
 - **Чистое `canary.py`:** `Marker`, `MARKERS` (vacancy: `vacancy-title`/`vacancy-description`/`vacancy-response-link-top`;
   negotiations: `negotiations-item` + действия `negotiations-delete`/`open_chat`/`negotiations-decline` (как у няни); resumes:
   `a[href*='/resume/']`), `APPLICANT_MENU` (логин-признак, не вердикт разметки), `MODAL_LETTER_MARKER`, `PAGE_TITLES`;

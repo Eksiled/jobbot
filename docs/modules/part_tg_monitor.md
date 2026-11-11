@@ -33,6 +33,9 @@
   Кнопки карточки: `psd:add:<name>` → `channel_catalog` (`source=tg_post_search`) + `onboard_enqueue_with_peer` (quality 50, pull);
   `psd:no:<name>` → kv `post_search_rejected` (больше не предлагается); `psd:resume` — снять paid-guard («Это был я»).
   Фоновая петля в супервизоре — имя `tg_post_search`.
+  kv: `post_search_last_run` (итог последнего прогона — запросы/страницы/посты/кандидаты/остаток квоты), `post_search_pending`
+  (кандидаты под карточкой), `post_search_paid_guard` = "paid" (стоп: квота могла уйти в Stars; снимает `psd:resume`),
+  `post_search_guard_alert_pending` (алерт guard ещё не доставлен).
 - `register_post_search_handlers(ctx)` регистрирует только для владельца команду и кнопки, включая сброс guard.
 - `post_search_loop(ctx, client)` запускает поиск по локальному времени с jitter через общий background supervisor.
 - `send_run_alert_pending(ctx)` дошлёт владельцу отложенный алерт о прерванном прогоне (`kv.post_search_run_alert_pending`);
@@ -127,6 +130,7 @@
   → invalid.
 - `harvest`/`harvest_similar`/`snowball` — сбор упомянутых/похожих в кандидаты; `backfill_tiers` — переоценка без резолвов.
 - Рекомендации сохраняют `channel_id` и `access_hash`, включая старых кандидатов без peer. Скрининг сначала использует сохранённый peer без дневного бюджета резолвов; при отклонении peer очищается и повтор идёт через username в следующей попытке. FloodWait останавливает пакет и включает общий backoff.
+- kv для `/similar`-обхода: `similar_cursor` (с какого канала продолжать круг), `similar_last_started` (время старта, троттлинг), `similar_flood_count` (счётчик флудов подряд, ≤8 → растущий бэкофф).
 
 ### `channel_onboard.py` + `channel_onboard_io.py` — очередь онбординга каналов (шаг 4, 07.11)
 Зачем: каталог `channel_catalog` наконец встаёт в мониторинг — постепенно, с анти-бан темпом.

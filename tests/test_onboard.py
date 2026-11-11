@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -63,6 +64,70 @@ def test_contact_evidence_and_ambiguity(caplog):
         'contacts': {'telegram': '@Real_user', 'email': 'fake@example.com', 'website': 'https://fake.example'}})))
     assert result['contacts'] == {'telegram': '@Real_user', 'email': 'person@example.com'}
     assert 'Unsupported contact' in caplog.text
+
+
+@pytest.mark.parametrize(('cv', 'expected'), [
+    ('Experience: @acme_jobs', {}),
+    ('тг: @ivan_pm', {'telegram': '@ivan_pm'}),
+    ('Telegram — @ivan_pm', {'telegram': '@ivan_pm'}),
+    ('телеграмм @ivan_pm', {'telegram': '@ivan_pm'}),
+])
+def test_telegram_requires_label_or_link(cv, expected):
+    from core.onboard import _clean_contacts, extract_contacts
+
+    assert extract_contacts(cv) == expected
+    if not expected:
+        assert _clean_contacts({'telegram': '@acme_jobs'}, cv) == {}
+
+
+def test_phone_followed_by_employment_dates():
+    from core.onboard import _clean_contacts
+
+    cv = '+7 999 123-45-67 2019–2024'
+    assert _clean_contacts({'phone': '+7 999 123-45-67'}, cv)['phone'] == '+7 999 123-45-67'
+    assert _clean_contacts({'phone': '+7 999 123-45-6'}, cv) == {}
+
+
+@pytest.mark.parametrize(('phone', 'cv', 'accepted'), [
+    ('+7 999 123-45', '+7 999 123-45-67', False),
+    ('123456789', 'ABC123456789XYZ', False),
+    ('123456789', 'ABC123456789', False),
+    ('123456789', '123456789XYZ', False),
+    ('999 123-45-67', '+7 999 123-45-67', False),
+    ('+7 999 123-45-67', '+7 999 123-45-67 2019–2024', True),
+    ('+7 999 123-45-67', '+7 999 123-45-67', True),
+])
+def test_phone_requires_complete_boundaries(phone, cv, accepted):
+    from core.onboard import _clean_contacts
+
+    assert _clean_contacts({'phone': phone}, cv) == ({'phone': phone} if accepted else {})
+
+
+def test_rejects_only_overlap_complete_roles():
+    from core.onboard import _clean_rejects
+
+    assert _clean_rejects(['Sales Manager', 'Marketing Manager'], ['Manager']) == [
+        'Sales Manager', 'Marketing Manager']
+    assert _clean_rejects(['Project Manager', 'Recruiter'], ['Senior Project Manager', 'Recruiter']) == []
+
+
+def test_broad_keywords_do_not_override_role_markers():
+    from core.onboard import _clean_keywords
+
+    roles = ['hr', 'recruiter', 'рекрутер', 'маркетолог', 'дизайнер', 'бухгалтер',
+             'трейдер', 'разработчик', 'developer', 'designer']
+    assert _clean_keywords({'filter_keywords': ['маркетинг', 'trading', 'finance', 'ux', *roles]}) == roles
+    assert _clean_keywords({'target_roles': ['finance'], 'filter_keywords': ['finance']}) == ['finance']
+
+
+def test_telegram_service_paths_share_the_core_set():
+    from core.onboard import _TG_RESERVED
+    from core.text_match import TG_SERVICE_PATHS
+    from part_tg_monitor.discovery import _SKIP
+
+    assert _SKIP is TG_SERVICE_PATHS
+    assert all(re.fullmatch(_TG_RESERVED, path) for path in TG_SERVICE_PATHS)
+    assert not re.fullmatch(_TG_RESERVED, 'ordinary_channel')
 
 
 @pytest.mark.parametrize('path', [
@@ -350,7 +415,7 @@ def test_profile_inherits_base_contacts_only_when_empty():
     assert build_profile_yaml({}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {}}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {"telegram": "@cv"}}, base)["contacts"] == {"telegram": "@cv"}
-    extracted = extract_from_cv("cv @valid_user", textgen(json.dumps({"contacts": {"telegram": "@valid_user"}})))
+    extracted = extract_from_cv("cv Telegram: @valid_user", textgen(json.dumps({"contacts": {"telegram": "@valid_user"}})))
     assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@valid_user"}
 
 

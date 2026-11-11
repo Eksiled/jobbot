@@ -22,6 +22,7 @@ from core.background import background_sleep, mark_progress
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
@@ -55,8 +56,7 @@ def _screen_is_current(screened_at, since: str) -> bool:
 
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
-_SKIP = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks",
-         "iv", "c", "bg", "setlanguage", "addlist", "list", "boost", "m"}
+_SKIP = TG_SERVICE_PATHS
 _PERMANENT_CHANNEL_ERRORS = {
     "UsernameInvalidError", "UsernameNotOccupiedError", "ChannelPrivateError",
     "ChannelInvalidError",
@@ -187,6 +187,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
 
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
+    profile = neutral_screen_profile(discovery_directions(ctx.app)) if ctx.textgen is not None else None
     for text in posts:
         if not generic_vacancy(text, f):
             continue
@@ -195,7 +196,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
         else:
             try:
                 is_relevant, _ = await asyncio.to_thread(
-                    ctx.textgen.relevance, text, neutral_screen_profile(discovery_directions(ctx.app)))
+                    ctx.textgen.relevance, text, profile)
                 if is_relevant is None:
                     raise ValueError("unknown relevance verdict")
             except Exception as exc:

@@ -121,16 +121,19 @@ CV, загруженный в бот, сохраняется как файл д�
   онбординг не падает. `build_profile_yaml` переносит оба поля в профиль (их рендерит `text_gen.render_profile`).
 - **Постобработка экстракции (11.11, онборд второго оператора):**
   - `extract_contacts(cv_text) -> dict` — детерминированный фолбэк контактов: telegram (сначала `Telegram:/TG:/Телеграм:`,
-    затем ссылка `t.me/<handle>` — служебные пути `joinchat`/`s`/`+…`/`addlist`… исключены, затем голый `@handle` ТОЛЬКО если он
-    в CV один) и первый e-mail. В промпте появился ключ `contacts`; значения LLM (`_clean_contacts`) остаются только при
+    затем ссылка `t.me/<handle>` — служебные пути из `core.text_match.TG_SERVICE_PATHS` исключены) и первый e-mail. **Голый
+    `@handle` без метки Telegram/TG/тг НЕ берётся** (решение мейна 11.11: лучше пусто, чем чужой канал из опыта в подписи). В промпте появился ключ `contacts`; значения LLM (`_clean_contacts`) остаются только при
     доказательстве в тексте CV по границе токена (e-mail — точное совпадение, телефон — по цифрам целиком, URL — по границе);
-    иначе WARN и выброс. Пропуски дозаполняются `extract_contacts`.
-  - `_clean_rejects` — из `reject_examples` выкидывается роль, пересекающаяся как фраза по границе слова (в обе стороны) с
-    headline / `experience[].role` / `target_roles` / `relevant_examples` (нельзя отклонять собственный опыт кандидата).
+    иначе WARN и выброс; telegram от LLM — только при метке или `t.me`-ссылке в CV; телефон — по цифрам с границами
+    (не префикс более длинного номера, не внутри идентификатора). Пропуски дозаполняются `extract_contacts`.
+  - `_clean_rejects` — из `reject_examples` выкидывается роль, совпадающая ЦЕЛИКОМ с headline / `experience[].role` /
+    `target_roles` / `relevant_examples`, либо входящая/включающая её как фразу по границе слова, если вложенная фраза ≥2 слов
+    (однословная «Manager» в опыте НЕ выбивает «Sales Manager»).
     Семантически близкие варианты («Product Management Lead» vs «Product Manager») НЕ ловятся — только промпт.
-  - `_clean_keywords` — `filter_keywords` = только роли/профессии: выкидывает (WARN) домены (`map_target_domains`), элементы
-    `skills`/`*_domains` и общие слова `_GENERIC_KEYWORDS` (product, метрики, roadmap, discovery…), КРОМЕ ключей с ролевым
-    маркером `direction.MARKERS` или совпадающих с target_roles/relevant_examples («crypto recruiter» остаётся). Пусто после
+  - `_clean_keywords` — `filter_keywords` = только роли/профессии: выкидывает (WARN) общие слова и названия сфер `_GENERIC_KEYWORDS`
+    (product, метрики, roadmap, маркетинг, trading, finance, ux…; стоп-лист сильнее ролевого маркера), а также домены
+    (`map_target_domains`) и элементы `skills`/`*_domains` — КРОМЕ ключей с ролевым маркером `direction.MARKERS`; точное
+    совпадение с target_roles/relevant_examples спасает всегда («crypto recruiter», «маркетолог», «hr» остаются). Пусто после
     чистки → фолбэк на target_roles+relevant_examples (пустой список ключей = keyword-гейт пропускает всё, класс B).
 - `build_config_suggestions` пишет `tg_monitor.channels: []` (11.11): `_deep_merge` заменяет списки → новый оператор НЕ
   наследует HR-каналы владельца из `config.yaml`; каналы — через `/channels`. CLI `main()` печатает ту же подсказку.

@@ -65,6 +65,24 @@ def test_neutral_screen_profiles_and_warn_once(caplog):
     assert caplog.text.count('falling back to HR') == 4
 
 
+def test_all_directions_have_screening_roles():
+    from core.direction import MARKERS
+    from part_tg_monitor.screen_profile import _ROLES
+
+    assert set(MARKERS) <= set(_ROLES)
+
+
+def test_direction_without_screening_roles_falls_back(monkeypatch, caplog):
+    from part_tg_monitor import screen_profile
+
+    monkeypatch.setitem(screen_profile.MARKERS, 'new_direction', [])
+    screen_profile._WARNED.discard(('new_direction',))
+    with caplog.at_level('WARNING'):
+        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
+        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
+    assert caplog.text.count('falling back to HR') == 1
+
+
 @pytest.mark.parametrize('unknown', ['mixed', 'bogus'])
 def test_neutral_screen_mixed_directions_warn_once_and_keep_known(unknown, caplog):
     from core.direction import MARKERS
@@ -327,6 +345,14 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
         db=db, log=SimpleNamespace(warning=lambda *args: None),
     )
     monkeypatch.setattr(discovery, "generic_vacancy", lambda text, _: text.startswith("vacancy"))
+    profile_calls = []
+    original_profile = discovery.neutral_screen_profile
+
+    def count_profile(directions):
+        profile_calls.append(directions)
+        return original_profile(directions)
+
+    monkeypatch.setattr(discovery, 'neutral_screen_profile', count_profile)
     monkeypatch.setattr(discovery.channel_value, "value_score", lambda **kw: kw["relevant_posts"])
     monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
@@ -336,6 +362,7 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
     assert result["status"] == "screened"
     assert (saved["relevant_posts"], saved["screened_posts"], saved["relevance_rate"]) == (2, 4, 0.5)
     assert calls == (["vacancy one", "vacancy two"] if use_llm else [])
+    assert profile_calls == ([['hr']] if use_llm else [])
 
 
 def test_auto_add_rescreens_old_and_missing_timestamps(tmp_path):

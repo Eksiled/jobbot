@@ -12,7 +12,7 @@ from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
 from core.direction import MARKERS, map_target_domains
 from core.text_gen import build_textgen
-from core.text_match import _kw_hit
+from core.text_match import TG_SERVICE_PATHS, _kw_hit
 
 _LOG = logging.getLogger(__name__)
 _NUMBER = re.compile(r'\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?')
@@ -73,28 +73,26 @@ _GENERIC_KEYWORDS = frozenset({
     'product', 'продукт', 'project', 'проект', 'manager', 'менеджер', 'metrics', 'метрики',
     'roadmap', 'discovery', 'analytics', 'аналитика', 'e-commerce', 'ecommerce', 'growth',
     'strategy', 'стратегия', 'management', 'управление',
+    'маркетинг', 'marketing', 'дизайн', 'design', 'finance', 'финансы', 'финанс',
+    'trading', 'торговля', 'sales', 'продажи', 'ux', 'ui', 'accounting', 'бухгалтерия',
+    'data', 'данные', 'security', 'безопасность', 'support', 'поддержка', 'legal',
+    'content', 'контент', 'education', 'образование', 'operations',
 })
 _HANDLE = r"[A-Za-z][A-Za-z0-9_]{4,31}"
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w-]|\.(?=[\w.-]))")
-_TG_RESERVED = r"(?:joinchat|s|share|addstickers|addemoji|proxy|socks|iv|c|bg|setlanguage|addlist|list|boost|m)"
+_TG_RESERVED = r"(?:" + '|'.join(map(re.escape, sorted(TG_SERVICE_PATHS))) + r")"
 _TG_PATH = r"(?!" + _TG_RESERVED + r"(?!\w))(" + _HANDLE + r")(?![\w/])"
 _TG_LINK = re.compile(r"(?<![\w.])(?:https?://)?t\.me/" + _TG_PATH, re.I)
-_BARE_HANDLE = re.compile(r"(?<![\w.+-])@(" + _HANDLE + r")(?![\w])")
 _LABELED_TG = re.compile(
-    r"\b(?:telegram|tg|телеграм)\s*[:：-]\s*(?:@|(?:https?://)?t\.me/)" + _TG_PATH, re.I)
-_PHONE = re.compile(r"(?<![\w\d])\+?\d(?:[\d ()-]*\d)?(?![\w\d])")
+    r"\b(?:telegram|tg|телеграмм|телеграм|тг)\b\s*[:：\-–—]?\s*"
+    r"(?:@|(?:https?://)?t\.me/)" + _TG_PATH, re.I)
 
 
 def extract_contacts(cv_text: str) -> dict:
     """Extract unambiguous Telegram and first email contacts from CV text."""
     result = {}
     match = _LABELED_TG.search(cv_text) or _TG_LINK.search(cv_text)
-    if not match:
-        without_emails = _EMAIL.sub('', cv_text)
-        handles = {m.group(1).casefold(): m.group(1) for m in _BARE_HANDLE.finditer(without_emails)}
-        if len(handles) == 1:
-            result['telegram'] = '@' + next(iter(handles.values()))
-    else:
+    if match:
         result['telegram'] = '@' + match.group(1)
     email = _EMAIL.search(cv_text)
     if email:
@@ -106,19 +104,20 @@ def _clean_contacts(contacts: dict, cv_text: str) -> dict:
     result = {}
     cv_lower = cv_text.casefold()
     emails = {m.group().casefold() for m in _EMAIL.finditer(cv_text)}
-    phones = {re.sub(r'\D', '', m.group()) for m in _PHONE.finditer(cv_text)}
     for key, value in contacts.items():
         value = value.strip()
         if key == 'telegram':
             handle = re.fullmatch(r"(?:@|(?:https?://)?t\.me/)?(" + _HANDLE + r")", value, re.I)
             found = handle and any(m.group(1).casefold() == handle.group(1).casefold()
-                                   for pattern in (_LABELED_TG, _TG_LINK, _BARE_HANDLE)
+                                   for pattern in (_LABELED_TG, _TG_LINK)
                                    for m in pattern.finditer(_EMAIL.sub('', cv_text)))
         elif key == 'email':
             found = value.casefold() in emails
         elif key == 'phone':
             digits = re.sub(r'\D', '', value)
-            found = bool(digits) and digits in phones
+            pattern = r'(?<![\w])\+?' + r'[\s().-]*'.join(map(re.escape, digits)) + r'(?!\w)(?![().-]\d)'
+            matches = re.finditer(pattern, cv_text) if digits else ()
+            found = any(not re.search(r'\d[ ().-]+$', cv_text[:m.start()]) for m in matches)
         elif key in ('linkedin', 'github', 'website'):
             normalized = re.sub(r'^(?:https?://)?(?:www\.)?', '', value.casefold()).rstrip('/')
             found = bool(normalized) and bool(re.search(
@@ -141,8 +140,11 @@ def _clean_rejects(rejects: list[str], roles: list[str]) -> list[str]:
 
     result = []
     for item in rejects:
-        if item.strip() and any(role.strip() and (phrase_in(item.casefold(), role.casefold()) or
-                                                  phrase_in(role.casefold(), item.casefold())) for role in roles):
+        normalized = ' '.join(item.casefold().split())
+        candidates = (' '.join(role.casefold().split()) for role in roles)
+        if normalized and any(role and (normalized == role or
+                (len(normalized.split()) >= 2 and phrase_in(normalized, role)) or
+                (len(role.split()) >= 2 and phrase_in(role, normalized))) for role in candidates):
             _LOG.warning("Reject example overlaps candidate role; discarded: %r", item)
         else:
             result.append(item)
@@ -157,7 +159,8 @@ def _clean_keywords(data: dict) -> list[str]:
     for keyword in data.get('filter_keywords', []):
         kw = keyword.casefold().strip()
         role_marker = kw in roles or any(_kw_hit(kw, marker) for markers in MARKERS.values() for marker in markers)
-        if not kw or (not role_marker and (kw in excluded or kw in _GENERIC_KEYWORDS or map_target_domains([kw])[0])):
+        if not kw or (kw not in roles and (kw in _GENERIC_KEYWORDS or
+                (not role_marker and (kw in excluded or map_target_domains([kw])[0])))):
             _LOG.warning("Non-role filter keyword discarded: %r", keyword)
         else:
             result.append(keyword)

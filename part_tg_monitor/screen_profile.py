@@ -44,7 +44,7 @@ def discovery_directions(app) -> list[str]:
 def neutral_screen_profile(directions: list[str]) -> Profile:
     """Build a neutral screening profile, or explicitly fall back to HR."""
     key = tuple(directions)
-    selected = list(dict.fromkeys(direction for direction in key if direction in MARKERS))
+    selected = list(dict.fromkeys(direction for direction in key if direction in MARKERS and direction in _ROLES))
     if not selected or len(selected) != len(set(key)):
         if key not in _WARNED:
             _WARNED.add(key)

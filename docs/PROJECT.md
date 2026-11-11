@@ -99,10 +99,14 @@ Telegram и ждёт подтверждения кнопкой.
   компания+название для кросс-дедупа Habr↔HH) · `daily_summary.py` (📊 сводка 09:30 за вчера + `/summary`). Подробно —
   `docs/modules/{text_gen,scoring,metrics,config}.md`. Чек-лист живых проверок — `docs/LIVE_CHECKS.md`.
 
+- 🧪 **11.11 скоринг v2 в тени** — `core/scoring_v2.py` (итог по весам 0..1 с нормировкой, пресет `hr`, правило роли max(название, задачи×0.8)),
+  `TextGen.extract_match_facts` (отдельный LLM-вызов фактов), `core/scoring_v2_shadow(_io).py` (v2 для профиля-победителя по v1 в TG/HH/Хабре,
+  строка «🧪 v2» + кнопка `v2b:` с разбивкой; на доставку/порог/автопилот не влияет). Блок `scoring:` в профиле. Детали — `docs/modules/scoring.md`, `text_gen.md`.
+
 ### part_tg_monitor/
 - 🔎 **10.11 `post_search.py` + `post_search_io.py`** — автопоиск каналов по постам (`SearchPostsRequest(query=)`, 10/день основным акком, Stars
   не тратятся: остаток квоты до/после каждой страницы + paid-guard), строгий фильтр «все слова фразы + `filtering.generic_vacancy`», превью
-  `channel_preview` (t.me/s/), карточка кандидатов ➕/✖️, `/post_search`. Принцип (B85): решения о КАНАЛАХ (пруннинг, скрининг discovery,
+  `channel_preview` (t.me/s/), карточка кандидатов ➕/✖️ → **с 11.11 авто-добавление в pull** + уведомление с кнопкой «убрать» (`psd:rm`), `/post_search`. Принцип (B85): решения о КАНАЛАХ (пруннинг, скрининг discovery,
   кандидаты) — по общему признаку HR-вакансии / LLM с `NEUTRAL_HR_PROFILE`, НЕ по личным фильтрам. Хэштег-discovery выключен 10.11.
 - `__init__.py` — Telethon-листенер: `_process_message` (фильтр → бот),
   `_backfill` (догон истории, маркер `backfill_done`), `resume_backfill`,

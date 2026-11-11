@@ -187,6 +187,7 @@ Telegram и ждёт подтверждения кнопкой.
   `scripts/fetch_channel_preview.py` дочитывает такие (discovery) каналы через `t.me/s/` превью
   (бесплатно, без резолва/FloodWait) в пул-формат, после чего `catalog_build` пересчитывает их штатно.
 - `scripts/probe_hr_chats.py` — read-only разведка публичных HR-чатов со вторым аккаунтом: поиск и анализ истории без вступления.
+- `scripts/rescore_tg_legacy.py` (11.11) — переоценка TG-вакансий без `match_scores` (старая одно-профильная оценка) текущей цепочкой `_deliver_row` (score_profiles + агентство/релокация/low_info). По умолчанию dry-run («было → стало», 0 записей); `--apply` пишет ТОЛЬКО `match_score/match_reason/match_scores` (без класса `DB`/миграций и без LLM-кэша), статус не меняет, перед записью перечитывает строку (бот пишет параллельно). Прогон 11.11 — только dry-run.
 - `scripts/tg_hashtag.py` (07.11) — разведка нативного поиска постов TG по хэштегу (`channels.searchPosts`,
   путь `hashtag=` бесплатный; `quota`/`search`/`analyze`, спам-фильтр `views>20` И не бродкаст). `--session PATH` —
   отдельный аккаунт (2-й акк юзера `data/second.session`, гард от `jobbot.session`), `login` — вход по QR (+2FA).

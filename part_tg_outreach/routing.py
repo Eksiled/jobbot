@@ -14,8 +14,8 @@ def hh_apply_route(hh_ids, vac_id, apply_url=None):
     return ("🟦 Откликнуться через HH", "callback", f"tghh:{vac_id}:{preferred}")
 
 
-def manual_applied_allowed(route, hh_route):
-    return bool(route and route[1] == 'url' and not hh_route)
+def manual_applied_allowed(route, hh_route, hh_applied=False):
+    return bool(route and route[1] == 'url' and not hh_route and not hh_applied)
 
 
 def contact_key(username):

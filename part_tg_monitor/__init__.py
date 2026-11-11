@@ -26,7 +26,12 @@ from core.config import TG_SESSION_PATH
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
-from core.hh_delivery import delivery_decision, extract_hh_ids, tg_hh_block_reason
+from core.hh_delivery import (
+    delivery_decision,
+    extract_hh_ids,
+    hh_already_applied,
+    tg_hh_block_reason,
+)
 from core.hh_delivery import delivery_lock as _delivery_lock
 from core.relocation import (
     RELOC_ABROAD,
@@ -66,7 +71,7 @@ _RETRY_BATCH = 10
 _RETRY_ALERT_KEY = "tg_retry_alert_pending"
 
 
-def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids):
+def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids, hh_applied=False):
     row = []
     route = button_route(method, url, vac_id, origin_kind)
     hh_route = hh_apply_route(hh_ids, vac_id, url)
@@ -75,7 +80,7 @@ def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids):
             label, kind, value = route_item
             row.append(InlineKeyboardButton(
                 text=label, **{('url' if kind == 'url' else 'callback_data'): value}))
-    if manual_applied_allowed(route, hh_route):
+    if manual_applied_allowed(route, hh_route, hh_applied):
         row.append(InlineKeyboardButton(text="✅ Откликнулся вручную", callback_data=f"tgapplied:{vac_id}"))
     return row
 
@@ -677,12 +682,12 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             ctx.db.update_tg_vacancy(vac_id, status="duplicate")
             ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
             return None
-        return _hh_apply_ids(hh_ids, hh_rows), hh_statuses
+        return _hh_apply_ids(hh_ids, hh_rows), hh_statuses, hh_already_applied(hh_rows)
 
     checked = _dedup()
     if checked is None:
         return "terminal"
-    apply_ids, statuses = checked
+    apply_ids, statuses, hh_applied = checked
     score = None
     raw_score = None
     match_reason = None
@@ -791,7 +796,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         rows = []
         first_row = []
         try:
-            first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids)
+            first_row = _vacancy_button_row(apply_method, apply_url, vac_id, origin_kind, apply_ids, hh_applied)
             if first_row:
                 rows.append(first_row)
         except (ValueError, TypeError):

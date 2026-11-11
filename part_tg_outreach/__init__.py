@@ -29,6 +29,7 @@ from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.hh_delivery import extract_hh_ids, hh_already_applied
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
@@ -128,6 +129,11 @@ def _tg_deferred_action(row):
     keys = row.keys()
     return deferred_action(*(row[key] if key in keys else None
                              for key in ('apply_method', 'apply_url', 'origin_kind')))
+
+
+def tg_hh_already_applied(ctx, row):
+    ids = extract_hh_ids((row['text'] or '') + '\n' + (row['apply_url'] or ''))
+    return hh_already_applied(ctx.db.hh_get(ident) for ident in ids)
 
 
 def tg_deferred_options(row):
@@ -758,6 +764,9 @@ async def setup(ctx):
                 if vacancy is None:
                     await cb.answer("Вакансия не найдена")
                     return
+                if vacancy["outreach_status"] == "sent":
+                    await cb.answer("Статус уже изменился")
+                    return
                 if vacancy["user_feedback"] is not None:
                     await cb.answer("Уже отмечено", show_alert=False)
                     return
@@ -858,6 +867,8 @@ async def setup(ctx):
                         result = "already"
                     elif vacancy["outreach_status"] not in (None, "pending", "no_contact", "needs_manual", "deferred"):
                         result = "changed"
+                    elif tg_hh_already_applied(ctx, vacancy):
+                        result = "hh"
                     else:
                         result = "ok" if ctx.db.tg_mark_applied_manual(vac_id, utcnow_iso()) else "already"
             except Exception:
@@ -872,6 +883,9 @@ async def setup(ctx):
                 return
             if result == "changed":
                 await cb.answer("Статус уже изменился")
+                return
+            if result == "hh":
+                await cb.answer("На HH уже есть отклик — не дублирую")
                 return
             if not dict(vacancy).get('is_test', 0):
                 try:

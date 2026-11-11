@@ -30,7 +30,10 @@
 - **Колбэк `tgapplied:` (`on_applied_cb`, 11.11 — «✅ Откликнулся вручную» на карточке-ссылке):** гард `_active`
   (дабл-клик / открытый `tgout` → «Уже обрабатывается»); под `_send_lock`: `user_feedback` не NULL или статус вне
   `None`/`pending`/`no_contact`/`needs_manual`/`deferred` → «Статус уже изменился»; `sent` → «Уже отмечено как отклик»
-  (идемпотентно, без записи и лога); иначе `db.tg_mark_applied_manual` (`sent`+`outreach_by='manual'`) → `action_log`
+  (идемпотентно, без записи и лога); по ссылкам hh.ru поста уже есть HH-отклик (`tg_hh_already_applied(ctx, row)` —
+  `extract_hh_ids` из text+apply_url → `hh_already_applied`) → «На HH уже есть отклик — не дублирую» (та же проверка в
+  `/deferred` и «без реакции»; там 'manual' принимается только из `needs_manual` или если вариант есть в
+  `tg_deferred_options` текущей строки); иначе `db.tg_mark_applied_manual` (`sent`+`outreach_by='manual'`) → `action_log`
   `tg/applied_manual` (не для is_test), на карточке остаются только url-кнопки, «✅ Отметил как отклик». Строка уходит из
   `/deferred` и «без реакции», в сводке — «по ссылке», в воронке — TG (руками).
 - `tg_deferred_options(row)`: для action `open` (внешняя ссылка) добавляет `('manual', '✅ Откликнулся вручную')` —
@@ -85,7 +88,8 @@
 - `entity_route(is_user, is_bot, is_group)` → `send`/`open` (ЛС только живому человеку).
 - `button_route(method, url, vac_id, origin_kind)` → кнопка карточки: TG-аутрич (не forward) /
   email-черновик / внешняя ссылка (hh/linkedin/site, только http(s)).
-- `manual_applied_allowed(route, hh_route)` (11.11) → показывать ли «✅ Откликнулся вручную»: url-маршрут и нет HH-отклика.
+- `manual_applied_allowed(route, hh_route, hh_applied=False)` (11.11) → показывать ли «✅ Откликнулся вручную»: url-маршрут, нет кнопки HH-отклика и на HH ещё не откликались.
+- `tgskip:` (`on_skip_cb`) на уже учтённом отклике (`outreach_status='sent'`) → «Статус уже изменился», без записи.
 - `hh_apply_route(hh_ids, vac_id, apply_url=None)` (08.11, P1 11b) → `("🟦 Откликнуться через HH", "callback",
   "tghh:<vac_id>:<hh_id>")` или None: hh_id из `apply_url`, если он среди `hh_ids`, иначе первый. Колбэк обрабатывает
   `part_hh` (`apply_from_tg`), не этот модуль.

@@ -47,14 +47,20 @@ async def setup(ctx):
         allowed = ('matched',) if defer else ('matched', 'deferred')
         if ctx.db.habr_set_status(ident, allowed, target):
             row = ctx.db.habr_get(ident)
-            ctx.db.log('habr', 'applied_manual' if applied else target, target=ident, result='ok')
+            try:
+                ctx.db.log('habr', 'applied_manual' if applied else target, target=ident, result='ok')
+            except Exception:
+                ctx.log.warning('[habr] не удалось записать метрику', exc_info=True)
             await cb.answer('✅ Отметил как отклик' if applied else '📌 Отложено' if defer else '👎 Скрыто')
             if cb.message and row and row['url']:
                 buttons = [InlineKeyboardButton(text='🔗 Открыть', url=row['url'])]
                 if defer:
                     buttons.append(InlineKeyboardButton(text='✅ Откликнулся вручную', callback_data=f'habrapplied:{ident}'))
                 kb = InlineKeyboardMarkup(inline_keyboard=[buttons])
-                await cb.message.edit_reply_markup(reply_markup=kb)
+                try:
+                    await cb.message.edit_reply_markup(reply_markup=kb)
+                except Exception:
+                    ctx.log.warning('[habr] не удалось обновить кнопки', exc_info=True)
         else:
             row = ctx.db.habr_get(ident)
             await cb.answer('Уже отмечено как отклик' if applied and row and row['status'] == 'applied'

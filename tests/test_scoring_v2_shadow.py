@@ -779,11 +779,10 @@ def test_tg_v2_timeout_sends_card_without_v2_and_releases_lock(tmp_path, monkeyp
 
         async def run():
             held = []
-            async with monitor._delivery_lock:   # как реальные вызывающие: лок держит caller
-                task = asyncio.create_task(_tg_call(ctx, vac_id, POST))
-                await gate.wait_started()
-                held.append(monitor._delivery_lock.locked())   # v2 считается под локом — он не отпускается
-                result = await task
+            task = asyncio.create_task(_tg_call(ctx, vac_id, POST))
+            await gate.wait_started()
+            held.append(monitor._delivery_lock.locked())
+            result = await task
             return result, held, monitor._delivery_lock.locked()
 
         with caplog.at_level(logging.WARNING):
@@ -800,7 +799,7 @@ def test_tg_v2_timeout_sends_card_without_v2_and_releases_lock(tmp_path, monkeyp
         db.close()
 
 
-def test_tg_passes_15s_timeout_and_never_touches_lock(tmp_path, monkeypatch):
+def test_tg_passes_15s_timeout_under_delivery_lock(tmp_path, monkeypatch):
     assert monitor._V2_TIMEOUT == 15.0 and shadow_io.V2_LLM_TIMEOUT == 20.0
     db = DB(tmp_path / "tg_15.sqlite")
     ctx = _tg_ctx(db, _textgen(match_score=Mock(return_value=(80, "ok"))))
@@ -818,12 +817,11 @@ def test_tg_passes_15s_timeout_and_never_touches_lock(tmp_path, monkeypatch):
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
 
         async def run():
-            async with monitor._delivery_lock:
-                return await _tg_call(ctx, vac_id, POST)
+            return await _tg_call(ctx, vac_id, POST)
 
         assert asyncio.run(run()) == "delivered"
         assert seen == {"timeout": 15.0, "locked": True}
-        assert dedup.call_count == 1   # дедуп один раз, повторной проверки после v2 нет
+        assert dedup.call_count == 2   # read-only precheck and authoritative check
     finally:
         db.close()
 

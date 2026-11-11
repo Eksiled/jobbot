@@ -45,6 +45,7 @@ def env(tmp_path, monkeypatch):
                            general=NS(timezone="UTC"))))
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
     monkeypatch.setattr(monitor, "_sent_ids", set())
+    monkeypatch.setattr(monitor, "_inflight_ids", set())
     yield ctx, sent
     db.close()
 
@@ -55,6 +56,28 @@ def insert(ctx, relevance="error", mid=1, created=NOW - timedelta(hours=1)):
     ctx.db.conn.execute("UPDATE tg_vacancies SET created_at=? WHERE id=?", (created.isoformat(), vac_id))
     ctx.db.conn.commit()
     return vac_id
+
+
+@pytest.mark.parametrize("change_status", [False, True])
+def test_failed_delivery_records_retry_only_for_unchanged_row(env, monkeypatch, change_status):
+    ctx, _ = env
+    vac_id = insert(ctx, "relevant")
+    calls = []
+
+    async def deliver(_ctx, row_id, **_kwargs):
+        assert not monitor._delivery_lock.locked()
+        calls.append(row_id)
+        if change_status:
+            ctx.db.update_tg_vacancy(row_id, status="digested")
+        return "failed"
+
+    monkeypatch.setattr(monitor, "_deliver_row", deliver)
+    asyncio.run(monitor._retry_pending(ctx, NOW))
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert calls == [vac_id]
+    assert row["retry_count"] == (0 if change_status else 1)
+    assert row["retry_last_at"] == (None if change_status else NOW.isoformat())
+    assert row["status"] == ("digested" if change_status else "new")
 
 
 def test_retry_success_and_idempotence(env, monkeypatch):

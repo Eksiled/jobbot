@@ -376,3 +376,5 @@
   Итог по 742: hr 16 (без изменений), product 16, marketing 80, mixed 134, other 248. Новые tg_hashtag2 (28): finance 9, mixed 6, other 4,
   engineering 3, sales 2, ops 2, security 1, design 1 — **hr 0** (единственный HR-кандидат @ahmedshahinchannel → other, 1/5 вакансий).
   Лог `data/tgstat_pool/label_llm_20261111.log`.
+- 11.11 17:32 рестарт через задачу (апрув юзера «да, перезапускай»; бэкап `db.sqlite.20261111-173214`; перед стартом 0 процессов main.py, после — норм. пара
+  родитель/ребёнок): в бою скоринг v2 в тени (`[scoring_v2] конфигурация в порядке`) + авто-добавление post_search. Ошибок на старте 0.

@@ -13,6 +13,91 @@ from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
 
+def test_discovery_directions_primary_and_fallback(caplog):
+    from part_tg_monitor.screen_profile import _WARNED, discovery_directions, neutral_screen_profile
+
+    hr = SimpleNamespace(direction='hr')
+    product = SimpleNamespace(direction='product')
+    unknown = SimpleNamespace(direction='', headline='', target_roles=[])
+    app = SimpleNamespace(profiles={'lead': hr, 'pm': product}, profile=product,
+                          cfg=SimpleNamespace(hashtag=SimpleNamespace(target_direction=None)))
+    assert discovery_directions(app) == ['hr']
+    app.profiles = {}
+    assert discovery_directions(app) == ['product']
+    app.profiles = {'lead': unknown, 'pm': product}
+    assert discovery_directions(app) == []
+    _WARNED.discard(())
+    with caplog.at_level('WARNING'):
+        assert neutral_screen_profile(discovery_directions(app)) == discovery.NEUTRAL_HR_PROFILE
+    assert 'falling back to HR' in caplog.text
+    app.cfg.hashtag.target_direction = 'product'
+    assert discovery_directions(app) == ['product']
+
+
+def test_neutral_screen_profiles_and_warn_once(caplog):
+    from core.config import Profile
+    from core.direction import MARKERS
+    from core.text_gen import RELEVANCE_PROMPT, _matching_fields
+    from part_tg_monitor.screen_profile import _WARNED, neutral_screen_profile
+
+    original = Profile(
+        target_sphere='Any HR or recruiting vacancy, any grade and work format, including mass hiring',
+        relevant_examples=['Recruiter', 'Talent Acquisition', 'Sourcer', 'HRBP', 'HR generalist',
+                           'HR manager', 'HRD', 'Compensation and Benefits', 'Learning and Development',
+                           'HR Operations', 'People Operations', 'HRIS'],
+        reject_examples=['Sales', 'Developer', 'Marketer', 'Designer', 'Accountant',
+                         'Non-vacancy content such as salary surveys or industry news'],
+        seniority='Any seniority, from entry level to executive')
+    assert neutral_screen_profile(['hr']).model_dump() == original.model_dump()
+    assert RELEVANCE_PROMPT.format(vacancy_text='vacancy', **_matching_fields(original)) == (
+        RELEVANCE_PROMPT.format(vacancy_text='vacancy', **_matching_fields(neutral_screen_profile(['hr']))))
+    for direction in MARKERS:
+        assert len(neutral_screen_profile([direction]).relevant_examples) >= 6
+    combined = neutral_screen_profile(['product', 'hr'])
+    assert 'Product Manager' in combined.relevant_examples and 'Recruiter' in combined.relevant_examples
+    assert 'Product Manager' not in combined.reject_examples and 'Recruiter' not in combined.reject_examples
+    assert all(label in combined.target_sphere for label in ('Продукт', 'HR'))
+    for invalid in ([], ['mixed'], ['other'], ['unknown']):
+        _WARNED.discard(tuple(invalid))
+        with caplog.at_level('WARNING'):
+            assert neutral_screen_profile(invalid) == original
+            assert neutral_screen_profile(invalid) == original
+    assert caplog.text.count('falling back to HR') == 4
+
+
+def test_all_directions_have_screening_roles():
+    from core.direction import MARKERS
+    from part_tg_monitor.screen_profile import _ROLES
+
+    assert set(MARKERS) <= set(_ROLES)
+
+
+def test_direction_without_screening_roles_falls_back(monkeypatch, caplog):
+    from part_tg_monitor import screen_profile
+
+    monkeypatch.setitem(screen_profile.MARKERS, 'new_direction', [])
+    screen_profile._WARNED.discard(('new_direction',))
+    with caplog.at_level('WARNING'):
+        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
+        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
+    assert caplog.text.count('falling back to HR') == 1
+
+
+@pytest.mark.parametrize('unknown', ['mixed', 'bogus'])
+def test_neutral_screen_mixed_directions_warn_once_and_keep_known(unknown, caplog):
+    from core.direction import MARKERS
+    from part_tg_monitor.screen_profile import _WARNED, neutral_screen_profile
+
+    key = ('product', unknown)
+    _WARNED.discard(key)
+    with caplog.at_level('WARNING'):
+        profile = neutral_screen_profile(list(key))
+        assert neutral_screen_profile(list(key)) == profile
+    assert profile == neutral_screen_profile(['product'])
+    assert len(profile.reject_examples) <= 2 * (len(MARKERS) - 1) + 1
+    assert caplog.text.count('ignoring unknown codes') == 1
+
+
 def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
          daily_budget: int = 20):
     db = SimpleNamespace(asked_limit=None, resolves_used=0)
@@ -168,7 +253,8 @@ def test_similar_stops_if_backoff_starts_during_resolve():
 
 @pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize("verdict", [True, False, None])
-def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verdict):
+@pytest.mark.parametrize("direction", ['hr', 'product', 'unknown'])
+def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verdict, direction, caplog):
     class FakeChannel:
         broadcast = True
         title = "Test"
@@ -202,17 +288,29 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
     db = _MetaDB()
     db.update_candidate = lambda _u, **kw: saved.update(kw)
     llm = LLM()
+    from part_tg_monitor import screen_profile
+    screen_profile._WARNED.discard(())
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg), profile={}),
+            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
+            hashtag=SimpleNamespace(target_direction=None)), profiles={},
+            profile=SimpleNamespace(direction=direction, headline='', target_roles=[])),
         tg_client=Client(), textgen=llm, db=db,
         log=SimpleNamespace(warning=lambda *args: None),
     )
+    if direction == 'hr':
+        ctx.app.profiles = {
+            'lead': SimpleNamespace(direction='hr'),
+            'pm': SimpleNamespace(direction='product'),
+        }
 
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer if cached else None))
 
-    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", discovery.NEUTRAL_HR_PROFILE)]
+    expected = discovery.neutral_screen_profile([direction]) if direction != 'unknown' else discovery.NEUTRAL_HR_PROFILE
+    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", expected)]
+    if direction == 'unknown':
+        assert 'falling back to HR' in caplog.text
     assert llm.calls[0][1] is not ctx.app.profile
     if verdict is None:
         assert result == {"username": "test_channel", "status": "candidate", "retry": True}
@@ -241,11 +339,20 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
     dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=2)
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg)),
+            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg), profiles={},
+            profile=SimpleNamespace(direction='hr')),
         tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
         db=db, log=SimpleNamespace(warning=lambda *args: None),
     )
     monkeypatch.setattr(discovery, "generic_vacancy", lambda text, _: text.startswith("vacancy"))
+    profile_calls = []
+    original_profile = discovery.neutral_screen_profile
+
+    def count_profile(directions):
+        profile_calls.append(directions)
+        return original_profile(directions)
+
+    monkeypatch.setattr(discovery, 'neutral_screen_profile', count_profile)
     monkeypatch.setattr(discovery.channel_value, "value_score", lambda **kw: kw["relevant_posts"])
     monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "auto")
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
@@ -255,6 +362,7 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
     assert result["status"] == "screened"
     assert (saved["relevant_posts"], saved["screened_posts"], saved["relevance_rate"]) == (2, 4, 0.5)
     assert calls == (["vacancy one", "vacancy two"] if use_llm else [])
+    assert profile_calls == ([['hr']] if use_llm else [])
 
 
 def test_auto_add_rescreens_old_and_missing_timestamps(tmp_path):

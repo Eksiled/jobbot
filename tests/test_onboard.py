@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,6 +19,187 @@ from core.onboard import (
     resolve_hh_roles,
 )
 from part_onboard import _profiles_text
+
+
+def test_new_operator_channels_do_not_inherit(tmp_path, monkeypatch):
+    import core.config as config_module
+    from part_onboard import summary_text
+
+    for name in ('EXTRA_CHANNELS_PATH', 'REMOVED_CHANNELS_PATH', 'OVERRIDES_PATH'):
+        monkeypatch.setattr(config_module, name, tmp_path / name)
+    proposal = build_config_suggestions({})
+    assert proposal['tg_monitor']['channels'] == []
+    config = tmp_path / 'config.yaml'
+    local = tmp_path / 'local.yaml'
+    profile = tmp_path / 'profile.yaml'
+    profile_local = tmp_path / 'profile.local.yaml'
+    config.write_text(yaml.safe_dump({'tg_monitor': {'channels': ['@owner']}}), encoding='utf-8')
+    local.write_text(yaml.safe_dump(proposal, allow_unicode=True), encoding='utf-8')
+    profile.write_text('{}', encoding='utf-8')
+    profile_local.write_text('{}', encoding='utf-8')
+    app = config_module.load_app(config, profile, local, profile_local)
+    assert app.cfg.tg_monitor.channels == []
+    assert '/channels' in summary_text({'config': proposal})
+    assert '/channels' not in summary_text({'config': {}})
+
+
+def test_product_cv_cleanup_and_contacts(caplog):
+    data = {'headline': 'Senior Product Manager', 'target_roles': ['Product Manager'],
+            'experience': [{'company': 'A', 'role': 'Project Manager'}],
+            'reject_examples': ['Project Manager', 'Recruiter'],
+            'filter_keywords': ['product manager', 'product', 'метрики', 'финтех', 'e-commerce',
+                                'discovery', 'roadmap', 'продакт менеджер']}
+    result = extract_from_cv('Telegram: @pm_ivanov', textgen(json.dumps(data)))
+    assert result['contacts']['telegram'] == '@pm_ivanov'
+    assert result['reject_examples'] == ['Recruiter']
+    assert result['filter_keywords'] == ['product manager', 'продакт менеджер']
+    assert 'discarded' in caplog.text
+
+
+def test_contact_evidence_and_ambiguity(caplog):
+    from core.onboard import extract_contacts
+    assert extract_contacts('email user@example.com; @first_user @second_user') == {'email': 'user@example.com'}
+    assert extract_contacts('TG: t.me/First_user @second_user')['telegram'] == '@First_user'
+    result = extract_from_cv('Email: person@example.com https://t.me/Real_user', textgen(json.dumps({
+        'contacts': {'telegram': '@Real_user', 'email': 'fake@example.com', 'website': 'https://fake.example'}})))
+    assert result['contacts'] == {'telegram': '@Real_user', 'email': 'person@example.com'}
+    assert 'Unsupported contact' in caplog.text
+
+
+@pytest.mark.parametrize(('cv', 'expected'), [
+    ('Experience: @acme_jobs', {}),
+    ('тг: @ivan_pm', {'telegram': '@ivan_pm'}),
+    ('Telegram — @ivan_pm', {'telegram': '@ivan_pm'}),
+    ('телеграмм @ivan_pm', {'telegram': '@ivan_pm'}),
+])
+def test_telegram_requires_label_or_link(cv, expected):
+    from core.onboard import _clean_contacts, extract_contacts
+
+    assert extract_contacts(cv) == expected
+    if not expected:
+        assert _clean_contacts({'telegram': '@acme_jobs'}, cv) == {}
+
+
+def test_phone_followed_by_employment_dates():
+    from core.onboard import _clean_contacts
+
+    cv = '+7 999 123-45-67 2019–2024'
+    assert _clean_contacts({'phone': '+7 999 123-45-67'}, cv)['phone'] == '+7 999 123-45-67'
+    assert _clean_contacts({'phone': '+7 999 123-45-6'}, cv) == {}
+
+
+@pytest.mark.parametrize(('phone', 'cv', 'accepted'), [
+    ('+7 999 123-45', '+7 999 123-45-67', False),
+    ('123456789', 'ABC123456789XYZ', False),
+    ('123456789', 'ABC123456789', False),
+    ('123456789', '123456789XYZ', False),
+    ('999 123-45-67', '+7 999 123-45-67', False),
+    ('+7 999 123-45-67', '+7 999 123-45-67 2019–2024', True),
+    ('+7 999 123-45-67', '+7 999 123-45-67', True),
+])
+def test_phone_requires_complete_boundaries(phone, cv, accepted):
+    from core.onboard import _clean_contacts
+
+    assert _clean_contacts({'phone': phone}, cv) == ({'phone': phone} if accepted else {})
+
+
+def test_rejects_only_overlap_complete_roles():
+    from core.onboard import _clean_rejects
+
+    assert _clean_rejects(['Sales Manager', 'Marketing Manager'], ['Manager']) == [
+        'Sales Manager', 'Marketing Manager']
+    assert _clean_rejects(['Project Manager', 'Recruiter'], ['Senior Project Manager', 'Recruiter']) == []
+
+
+def test_rejects_match_stemmed_contiguous_role_words():
+    from core.onboard import _clean_rejects
+
+    rejects = ['Product Management Lead', 'Project Manager', 'Sales Manager', 'Product Designer', 'Product Analyst']
+    assert _clean_rejects(rejects, ['Product Manager']) == rejects[1:]
+    assert _clean_rejects(['Менеджер проекта'], ['Менеджер проектов']) == []
+    assert _clean_rejects(['Sales Manager'], ['Manager']) == ['Sales Manager']
+    assert _clean_rejects(['Product Lead Manager'], ['Product Manager']) == ['Product Lead Manager']
+
+
+def test_rejects_suffix_stemming_preserves_distinct_roles():
+    from core.onboard import _clean_rejects
+
+    rejects = ['Production Manager', 'Product Management Lead']
+    assert _clean_rejects(rejects, ['Product Manager']) == ['Production Manager']
+    assert _clean_rejects(['Менеджер проекта'], ['Менеджер проектов']) == []
+    assert _clean_rejects(['Recruiter', 'Recruiter Lead', 'Sales'], ['Recruiter']) == [
+        'Recruiter Lead', 'Sales']
+    assert _clean_rejects(['Recruitment'], ['Recruiter']) == []
+    assert _clean_rejects(['Production'], ['Product']) == ['Production']
+    assert _clean_rejects(['Products'], ['Product']) == []
+
+
+def test_broad_keywords_do_not_override_role_markers():
+    from core.onboard import _clean_keywords
+
+    roles = ['hr', 'recruiter', 'рекрутер', 'маркетолог', 'дизайнер', 'бухгалтер',
+             'трейдер', 'разработчик', 'developer', 'designer']
+    assert _clean_keywords({'filter_keywords': ['маркетинг', 'trading', 'finance', 'ux', *roles]}) == roles
+    assert _clean_keywords({'target_roles': ['finance'], 'filter_keywords': ['finance']}) == ['finance']
+
+
+def test_telegram_service_paths_share_the_core_set():
+    from core.onboard import _TG_RESERVED
+    from core.text_match import TG_SERVICE_PATHS
+    from part_tg_monitor.discovery import _SKIP
+
+    assert _SKIP is TG_SERVICE_PATHS
+    assert all(re.fullmatch(_TG_RESERVED, path) for path in TG_SERVICE_PATHS)
+    assert not re.fullmatch(_TG_RESERVED, 'ordinary_channel')
+
+
+@pytest.mark.parametrize('path', [
+    'joinchat/AbCdEf123', '+AbCdEf123', 's/channelname', 'addstickers/pack',
+    'share/url', 'c/123', 'proxy', 'iv', 'addlist/example', 'channelname/post',
+])
+def test_telegram_service_paths_are_not_contacts(path):
+    from core.onboard import extract_contacts
+
+    cv = 'https://t.me/' + path
+    assert 'telegram' not in extract_contacts(cv)
+    assert 'telegram' not in extract_from_cv(cv, textgen(json.dumps({'contacts': {'telegram': '@joinchat'}})))['contacts']
+
+
+@pytest.mark.parametrize('punctuation', ['.', ','])
+def test_email_sentence_punctuation(punctuation):
+    from core.onboard import extract_contacts
+
+    assert extract_contacts('Contact: person@example.com' + punctuation) == {'email': 'person@example.com'}
+
+
+def test_contact_evidence_requires_complete_tokens():
+    from core.onboard import _clean_contacts
+
+    cv = 'superuser@example.com github.com/ivanov phone +1 234 567 8901'
+    result = _clean_contacts({'email': 'user@example.com', 'github': 'github.com/ivan',
+                              'phone': '234 567 8901'}, cv)
+    assert result == {'email': 'superuser@example.com'}
+    assert _clean_contacts({'github': 'https://www.github.com/ivan/', 'phone': '+1 (234) 567-8901'},
+                           'github.com/ivan +1 234 567 8901')['github'] == 'https://www.github.com/ivan/'
+    assert _clean_contacts({'phone': '+1 (234) 567-8901'}, cv)['phone'] == '+1 (234) 567-8901'
+
+
+def test_role_keyword_is_kept_when_also_a_skill():
+    from core.onboard import _clean_keywords
+
+    assert _clean_keywords({'skills': ['Product Manager'], 'filter_keywords': ['Product Manager']}) == [
+        'Product Manager']
+
+
+def test_keyword_fallback_and_role_boundary():
+    data = {'headline': 'Senior Project Manager', 'target_roles': ['Recruiter'],
+            'reject_examples': ['Project Manager', 'Sales Manager', 'Recruiter'],
+            'filter_keywords': ['product', 'fintech']}
+    result = extract_from_cv('CV', textgen(json.dumps(data)))
+    assert result['filter_keywords'] == ['Recruiter']
+    assert result['reject_examples'] == ['Sales Manager']
+    result = extract_from_cv('CV', textgen(json.dumps({'filter_keywords': ['crypto recruiter']})))
+    assert result['filter_keywords'] == ['crypto recruiter']
 
 
 @pytest.mark.parametrize('field,value', [
@@ -234,6 +416,15 @@ def test_roles_offline(monkeypatch):
     assert result[1]["candidates"] == []
 
 
+def test_roles_deduplicate_before_top_three():
+    repeated = {"id": "107", "name": "Руководитель проектов"}
+    other = {"id": "108", "name": "Руководитель проектов и программ"}
+    catalog = {"categories": [{"roles": [repeated]}, {"roles": [repeated]},
+                              {"roles": [repeated, other]}]}
+    result = resolve_hh_roles(["Руководитель проектов"], catalog)
+    assert result[0]["candidates"] == [repeated, other]
+
+
 def test_network_error(monkeypatch):
     monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=OSError("offline")))
     assert resolve_hh_roles(["role"]) == []
@@ -256,8 +447,8 @@ def test_profile_inherits_base_contacts_only_when_empty():
     assert build_profile_yaml({}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {}}, base)["contacts"] == base
     assert build_profile_yaml({"contacts": {"telegram": "@cv"}}, base)["contacts"] == {"telegram": "@cv"}
-    extracted = extract_from_cv("cv", textgen(json.dumps({"contacts": {"telegram": "@cv"}})))
-    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@cv"}
+    extracted = extract_from_cv("cv Telegram: @valid_user", textgen(json.dumps({"contacts": {"telegram": "@valid_user"}})))
+    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@valid_user"}
 
 
 @pytest.mark.parametrize('direction, expected', [('product', 'product'), ('other', ''), ([], ''), (None, '')])
@@ -272,7 +463,7 @@ def test_extract_ignores_malformed_optional_contacts(contacts):
     extracted = extract_from_cv('cv', textgen(json.dumps({
         'contacts': contacts, 'target_roles': ['Recruiter'], 'skills': ['Hiring'],
     })))
-    assert 'contacts' not in extracted
+    assert extracted['contacts'] == {}
     assert extracted['target_roles'] == ['Recruiter'] and extracted['skills'] == ['Hiring']
     assert build_profile_yaml(extracted, {'telegram': '@base'})['contacts'] == {'telegram': '@base'}
 

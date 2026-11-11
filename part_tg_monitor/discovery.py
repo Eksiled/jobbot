@@ -19,14 +19,16 @@ from datetime import UTC, datetime, timedelta
 from telethon.tl.types import Channel, InputPeerChannel, MessageEntityTextUrl
 
 from core.background import background_sleep, mark_progress
-from core.config import Profile
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
 from part_tg_monitor.filtering import generic_vacancy
+from part_tg_monitor.screen_profile import NEUTRAL_HR_PROFILE as NEUTRAL_HR_PROFILE  # re-export
+from part_tg_monitor.screen_profile import discovery_directions, neutral_screen_profile
 
 # Один доступ к резолвам discovery за раз (анти-флуд): фон-цикл и ручные триггеры
 # (/new_channels, /similar, кнопки, добавление из ревью) НЕ гоняют get_entity параллельно —
@@ -34,15 +36,6 @@ from part_tg_monitor.filtering import generic_vacancy
 DISCOVERY_LOCK = asyncio.Lock()
 SCREEN_RULES_VERSION = 2
 _SCREEN_RULES_KEY = f"discovery_screen_rules_v{SCREEN_RULES_VERSION}_since"
-NEUTRAL_HR_PROFILE = Profile(
-    target_sphere="Any HR or recruiting vacancy, any grade and work format, including mass hiring",
-    relevant_examples=["Recruiter", "Talent Acquisition", "Sourcer", "HRBP", "HR generalist",
-                       "HR manager", "HRD", "Compensation and Benefits", "Learning and Development",
-                       "HR Operations", "People Operations", "HRIS"],
-    reject_examples=["Sales", "Developer", "Marketer", "Designer", "Accountant",
-                     "Non-vacancy content such as salary surveys or industry news"],
-    seniority="Any seniority, from entry level to executive",
-)
 
 
 def _screen_rules_since(db) -> str:
@@ -63,8 +56,7 @@ def _screen_is_current(screened_at, since: str) -> bool:
 
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
-_SKIP = {"joinchat", "s", "share", "addstickers", "addemoji", "proxy", "socks",
-         "iv", "c", "bg", "setlanguage", "addlist", "list", "boost", "m"}
+_SKIP = TG_SERVICE_PATHS
 _PERMANENT_CHANNEL_ERRORS = {
     "UsernameInvalidError", "UsernameNotOccupiedError", "ChannelPrivateError",
     "ChannelInvalidError",
@@ -195,6 +187,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
 
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
+    profile = neutral_screen_profile(discovery_directions(ctx.app)) if ctx.textgen is not None else None
     for text in posts:
         if not generic_vacancy(text, f):
             continue
@@ -202,7 +195,8 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
             is_relevant = True
         else:
             try:
-                is_relevant, _ = await asyncio.to_thread(ctx.textgen.relevance, text, NEUTRAL_HR_PROFILE)
+                is_relevant, _ = await asyncio.to_thread(
+                    ctx.textgen.relevance, text, profile)
                 if is_relevant is None:
                     raise ValueError("unknown relevance verdict")
             except Exception as exc:

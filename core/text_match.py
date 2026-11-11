@@ -1,6 +1,11 @@
 """Pure keyword matching helpers."""
 import re
 
+TG_SERVICE_PATHS: frozenset[str] = frozenset({
+    'joinchat', 's', 'share', 'addstickers', 'addemoji', 'proxy', 'socks', 'iv',
+    'c', 'bg', 'setlanguage', 'addlist', 'list', 'boost', 'm',
+})
+
 
 def kw_pattern(kw: str) -> re.Pattern[str]:
     r"""Ключевое слово как префикс слова: \bрекрут\w* ловит рекрутер/рекрутинг,

@@ -94,6 +94,7 @@ def test_unavailable_and_duplicate(setup):
 
 def test_callback_validation():
     assert parse_habr_callback('habrdefer:123') == ('habrdefer', '123')
+    assert parse_habr_callback('habrapplied:123') == ('habrapplied', '123')
     assert parse_habr_callback('habrskip:' + '1' * 16) is None
     assert parse_habr_callback('habrskip:1x') is None
 

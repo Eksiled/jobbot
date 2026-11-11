@@ -1229,7 +1229,7 @@ def test_habr_v2_absent_keeps_v1_flow(habr, case):
         assert result["sent"] == 0
     else:
         assert result["sent"] == 1 and "🧪" not in ctx.notifier.send.await_args.args[0]
-        assert _habr_buttons(ctx.notifier.send) == ["https://career.habr.com/vacancies/1", "habrdefer:1", "habrskip:1"]
+        assert _habr_buttons(ctx.notifier.send) == ["https://career.habr.com/vacancies/1", "habrapplied:1", "habrdefer:1", "habrskip:1"]
 
 
 @pytest.mark.parametrize(("v2_score", "shown"), [(55, True), (0, True), (None, False), (True, False), ("55", False)])

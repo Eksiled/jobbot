@@ -82,6 +82,9 @@
   в том же ряду **«🟦 Откликнуться через HH» (`tghh:<tg_id>:<hh_id>`, 08.11, P1 11b)**, если в посте есть ссылка
   hh.ru/vacancy (`hh_apply_route` по уже посчитанным `hh_ids`; ряд строит `_vacancy_button_row`; хендлер — в `part_hh`) +
   ряд **«📌 Отложить» (`tgdefer:`, 07.11) / «👎 Не интересно» (`tgskip:`)** — хендлеры в `part_tg_outreach`.
+  **«✅ Откликнулся вручную» (`tgapplied:<id>`, 11.11)** — в первом ряду, ТОЛЬКО если `button_route` дал url-кнопку
+  (`apply_method` site/linkedin/hh с валидным http(s) URL: «🌐 Открыть»/«💼 Открыть LinkedIn»/«🟥 Открыть на HH») И нет
+  `hh_apply_route` (решает чистый `routing.manual_applied_allowed(route, hh_route)`); для telegram/email/none — нет.
 - `_classify` → `(relevance, matched, reason)`: `keyword_match` (стоп-слово = финальный отказ) →
   фильтр формата (режем только явный офис без релокации) → LLM `relevance` (1 ретрай; устойчивый
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при

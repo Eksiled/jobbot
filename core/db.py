@@ -1291,7 +1291,9 @@ class DB:
             "declined": self._count("hh_applications", "status='declined'", s, u),
             "deferred": self._count("hh_applications", "status='deferred'", s, u),
         }
-        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u)
+        habr_applied = self.conn.execute(
+            "SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
+        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u) + habr_applied
         outcomes = {}
         for val in ("reply", "interview", "offer", "reject", "viewed"):
             outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
@@ -1307,6 +1309,7 @@ class DB:
             "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u),
             "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
             "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u),
+            "habr": habr_applied,
         }
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
@@ -1360,11 +1363,12 @@ class DB:
             "hh_sent_bot": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND applied_by='bot' AND sent_at>=? AND sent_at<?"),
             "hh_sent_manual": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND COALESCE(applied_by,'')<>'bot' AND sent_at>=? AND sent_at<?"),
             "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
-            "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND NOT (COALESCE(outreach_by,'')='manual' AND COALESCE(apply_method,'') IN ('site','linkedin','hh')) AND outreach_sent_at>=? AND outreach_sent_at<?"),
+            "ext_manual": count("SELECT (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND outreach_by='manual' AND apply_method IN ('site','linkedin','hh') AND outreach_sent_at>=? AND outreach_sent_at<?) + (SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?)", (s, u, s, u)),
             "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred')", ()),
             "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
-            "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?"),
+            "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
         }
         result["outcomes"] = {outcome: count(
             "SELECT (SELECT COUNT(*) FROM hh_applications WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
@@ -1379,7 +1383,7 @@ class DB:
             "SELECT match_scores FROM tg_vacancies WHERE is_test=0 AND status='digested' AND created_at>=? AND created_at<? "
             "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
         result["habr_best_keys"] = [row[0] for row in self.conn.execute(
-            "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred') AND created_at>=? AND created_at<?", (s, u))]
+            "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
         return result
 
     @_db_locked

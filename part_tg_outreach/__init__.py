@@ -29,6 +29,7 @@ from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.hh_delivery import extract_hh_ids, hh_already_applied
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
@@ -130,13 +131,19 @@ def _tg_deferred_action(row):
                              for key in ('apply_method', 'apply_url', 'origin_kind')))
 
 
+def tg_hh_already_applied(ctx, row):
+    ids = extract_hh_ids((row['text'] or '') + '\n' + (row['apply_url'] or ''))
+    return hh_already_applied(ctx.db.hh_get(ident) for ident in ids)
+
+
 def tg_deferred_options(row):
     action, details = _tg_deferred_action(row)
     if action == 'show':
         return TG_TRIAGE_OPTIONS[1:]
     label = details[0] if action == 'open' else (
         '✉️ Черновик письма' if action == 'mail' else TG_TRIAGE_OPTIONS[0][1])
-    return [(action, label), *TG_TRIAGE_OPTIONS[1:]]
+    manual = [('manual', '✅ Откликнулся вручную')] if action == 'open' else []
+    return [(action, label), *manual, *TG_TRIAGE_OPTIONS[1:]]
 
 
 async def tg_deferred_open(ctx, row):
@@ -757,6 +764,9 @@ async def setup(ctx):
                 if vacancy is None:
                     await cb.answer("Вакансия не найдена")
                     return
+                if vacancy["outreach_status"] == "sent":
+                    await cb.answer("Статус уже изменился")
+                    return
                 if vacancy["user_feedback"] is not None:
                     await cb.answer("Уже отмечено", show_alert=False)
                     return
@@ -831,9 +841,72 @@ async def setup(ctx):
         finally:
             _active.discard(key)
 
+    async def on_applied_cb(cb):
+        try:
+            _, raw_id = cb.data.split(":", 1)
+            vac_id = int(raw_id)
+            if vac_id <= 0:
+                raise ValueError("invalid id")
+        except (ValueError, AttributeError):
+            await cb.answer("Некорректная вакансия")
+            return
+        key = ("tgapplied", vac_id)
+        if ("tgout", vac_id) in _active or key in _active:
+            await cb.answer("Уже обрабатывается")
+            return
+        _active.add(key)
+        try:
+            try:
+                async with _send_lock:
+                    vacancy = ctx.db.get_tg_vacancy(vac_id)
+                    if vacancy is None:
+                        result = "missing"
+                    elif vacancy["user_feedback"] is not None:
+                        result = "changed"
+                    elif vacancy["outreach_status"] == "sent":
+                        result = "already"
+                    elif vacancy["outreach_status"] not in (None, "pending", "no_contact", "needs_manual", "deferred"):
+                        result = "changed"
+                    elif tg_hh_already_applied(ctx, vacancy):
+                        result = "hh"
+                    else:
+                        result = "ok" if ctx.db.tg_mark_applied_manual(vac_id, utcnow_iso()) else "already"
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось отметить отклик", exc_info=True)
+                await cb.answer("Не удалось отметить, попробуйте ещё раз")
+                return
+            if result == "missing":
+                await cb.answer("Вакансия не найдена")
+                return
+            if result == "already":
+                await cb.answer("Уже отмечено как отклик")
+                return
+            if result == "changed":
+                await cb.answer("Статус уже изменился")
+                return
+            if result == "hh":
+                await cb.answer("На HH уже есть отклик — не дублирую")
+                return
+            if not dict(vacancy).get('is_test', 0):
+                try:
+                    ctx.db.log("tg", "applied_manual", target=str(vac_id), result="ok")
+                except Exception:
+                    ctx.log.warning("[tg_outreach] не удалось записать метрику отклика", exc_info=True)
+            try:
+                markup = cb.message.reply_markup
+                rows = [[button for button in row if button.url] for row in markup.inline_keyboard] if markup else []
+                rows = [row for row in rows if row]
+                await cb.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+            except Exception:
+                ctx.log.warning("[tg_outreach] не удалось обновить кнопки", exc_info=True)
+            await cb.answer("✅ Отметил как отклик")
+        finally:
+            _active.discard(key)
+
     # owner-гейт глобальный (_OwnerOnlyMiddleware в notify.py) — как и у tgout/tgmail ниже
     ctx.notifier.dp.callback_query.register(on_skip_cb, F.data.startswith("tgskip:"))
     ctx.notifier.dp.callback_query.register(on_defer_cb, F.data.startswith("tgdefer:"))
+    ctx.notifier.dp.callback_query.register(on_applied_cb, F.data.startswith("tgapplied:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgout:"))
     ctx.notifier.dp.callback_query.register(callback, F.data.startswith("tgmail:"))
 

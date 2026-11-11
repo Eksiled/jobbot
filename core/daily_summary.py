@@ -41,7 +41,7 @@ def fmt_delta(value, average) -> str:
 def is_empty_day(day_funnel, counts) -> bool:
     return not any([day_funnel.get('tg', {}).get('seen', 0),
                     day_funnel.get('hh', {}).get('scanned', 0), counts.get('habr_seen', 0),
-                    *(counts.get(k, 0) for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email')),
+                    *(counts.get(k, 0) for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email', 'ext_manual')),
                     *counts.get('outcomes', {}).values()])
 
 
@@ -93,12 +93,12 @@ def render_summary(data: dict) -> str:
     profiles = data.get('profiles', {})
     if profiles:
         blocks[-1] += "\n  По профилям: " + ' · '.join(f"{k} {v}" for k, v in sorted(profiles.items(), key=lambda item: (-item[1], item[0])))
-    bot, manual, dm, email = (c.get(k, 0) for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email'))
-    applied = bot + manual + dm + email
+    bot, manual, dm, email, ext = (c.get(k, 0) for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email', 'ext_manual'))
+    applied = bot + manual + dm + email + ext
     outcomes = c.get('outcomes', {})
     if applied or any(outcomes.values()):
         blocks.append("📤 Сделано\n"
-                      f"  Отклики: HH {bot + manual} (бот {bot} · руками {manual}) · TG-ЛС {dm} · email {email}{delta(applied, lambda h: h['applied'])}\n"
+                      f"  Отклики: HH {bot + manual} (бот {bot} · руками {manual}) · TG-ЛС {dm} · email {email} · по ссылке {ext}{delta(applied, lambda h: h['applied'])}\n"
                       f"  💬 Ответили (без итога): {outcomes.get('reply', 0)} · собесы (подтверждённые) {outcomes.get('interview', 0)} · офферы {outcomes.get('offer', 0)} · отказы {outcomes.get('reject', 0)}")
     blocks.extend(_optional_blocks(data))
     return '\n\n'.join(blocks)
@@ -174,7 +174,7 @@ def collect(ctx) -> dict:
         start, until, _ = local_day_bounds_utc(cfg, offset)
         day_counts = db.daily_summary_counts(start, until)
         history.append({'funnel': db.funnel(start, until),
-                        'applied': sum(day_counts[k] for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email'))})
+                        'applied': sum(day_counts[k] for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email', 'ext_manual'))})
     now = datetime.now(tz_of(cfg))
     try:
         acfg = cfg.tg_outreach

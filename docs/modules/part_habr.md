@@ -50,9 +50,13 @@
 
 ### `__init__.py`
 - `missing_default_divisions(configured, defaults)` — чистая разница списков с нормализацией названий; сохраняет написание и порядок дефолтов.
-- `setup(ctx)` — колбэки `habrdefer:<id>` (`matched`→`deferred`) и `habrskip:<id>` (`matched|deferred`→`declined`)
-  через атомарный `db.habr_set_status`; id валидируется строгим regex (`parse_habr_callback`); после действия на карточке
-  остаётся только «🔗 Открыть». Запуск фон-петли `habr`.
+- `setup(ctx)` — колбэки `habrdefer:<id>` (`matched`→`deferred`), `habrskip:<id>` (`matched|deferred`→`declined`) и
+  `habrapplied:<id>` (11.11, «✅ Откликнулся вручную»: `matched|deferred`→`applied` — новое значение TEXT-статуса, без
+  миграции; повтор → «Уже отмечено как отклик»; `action_log` `habr/applied_manual`)
+  через атомарный `db.habr_set_status`; id валидируется строгим regex (`parse_habr_callback`); после skip/applied на карточке
+  остаётся только «🔗 Открыть», после defer — «🔗 Открыть» + «✅ Откликнулся вручную» (Хабр не показывается в `/deferred`,
+  это единственный путь отметить отложенную). Статус `applied` считается в `habr_matched`, «по ссылке» (сводка, по
+  `updated_at`) и воронке (`applied_by.habr`, по `created_at`). Запуск фон-петли `habr`.
   При включённом Habr предупреждает в логе и одним уведомлением о дефолтных специализациях, отсутствующих в настроенном списке: overrides заменяет список целиком. Ошибка отправки не прерывает запуск.
 
 ## Инварианты-грабли

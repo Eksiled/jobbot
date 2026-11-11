@@ -420,3 +420,4 @@
   @moskow_opinion, @step_up_agency → other), +1 (@kdpvacancies_rff finance→hr). Полный список — `data/tgstat_pool/label_changes_20261111.txt`.
   Domain сменился у 102 ранее размеченных (none→crypto 15, hrtech↔none 14/11, none→edtech 9, NULL→none 22…).
   После: каталог hr = 62 (в целевых доменах crypto/fintech/hft/web3 — 3); неразмечено осталось 1458 (из них чаты 633, остальное — без постов / <5 постов).
+- 12.11 ~00:03 (решение владельца «1 да, вернуть»): 4 канала, ушедшие при LLM-разметке hr→other, возвращены в `hr` вручную — @docrecruiting, @iraqtawtheef, @moskow_opinion, @step_up_agency (бэкап `db.sqlite.20261112-000239`). HR в каталоге: 66.

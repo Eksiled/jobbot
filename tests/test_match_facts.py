@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 import core.text_gen as text_gen
-from core.config import Profile
+from core.config import Config, Profile
 from core.db import cache_key
+from core.scoring_v2 import effective_scoring, resolve_preset, score_v2
 from core.text_gen import (
     EXTRACT_FACTS_PROMPT,
     MATCH_FACTS_ENUMS,
@@ -582,8 +583,22 @@ def test_prompt_reject_examples_rule_and_values():
     prompt = tg.calls[0]["prompt"]
     [line] = [ln for ln in prompt.splitlines() if ln.startswith("НЕ ЦЕЛЕВЫЕ РОЛИ")]
     assert line == "НЕ ЦЕЛЕВЫЕ РОЛИ (reject_examples) → role_kind=other: Media Buyer; Sales Manager"
-    assert "вне целевой сферы кандидата ИЛИ совпадает с не целевыми ролями" in prompt
-    assert "даже если задачи похожи на опыт из CV (например, Media Buyer)" in prompt
+    assert "Роль совпадает с не целевыми ролями (reject_examples) или вне целевой сферы кандидата → other" in prompt
+    assert "даже если задачи похожи на опыт из CV (например, Media Buyer, HRIS / HR systems roles)" in prompt
+
+
+def test_prompt_role_kind_priority_and_grade():
+    tg = make_tg([raw_of()])
+    tg.extract_match_facts("Рекрутер", make_profile())
+    prompt = tg.calls[0]["prompt"]
+    assert "проверяй условия по порядку сверху вниз и остановись на первом совпадении" in prompt
+    reject = prompt.index("1. Роль совпадает с не целевыми ролями (reject_examples)")
+    adjacent = prompt.index("2. Роль совпадает с одной из перечисленных смежных ролей → adjacent")
+    target = prompt.index("3. Роль относится к той же семье ролей или функции")
+    fallback = prompt.index("4. Роль в целевой сфере кандидата, но не из списка смежных и не из семьи целевых ролей → adjacent, adjacent_role=null.")
+    assert reject < adjacent < target < fallback
+    assert "точное название укажи в adjacent_role" in prompt
+    assert "независимо от seniority или грейда (Recruiter и Recruitment Lead); укажи грейд вакансии в vacancy_grade" in prompt
 
 
 @pytest.mark.parametrize("profile", [
@@ -634,6 +649,19 @@ REAL_SCORING = {
 REAL_ADJACENT_LINE = ("СМЕЖНЫЕ РОЛИ (допустимые значения adjacent_role, точные названия): "
                       "Head of HR / HR Director; HRBP / People Partner; HR Generalist; Talent Sourcer; "
                       "Recruitment / Sourcing Automation; HR Tech PM")
+
+
+def test_recruiter_for_lead_profile_receives_grade_score():
+    profile = Profile(name="Иван", target_roles=["Recruitment Lead", "Head of Recruitment"],
+                      scoring=REAL_SCORING)
+    tg = make_tg([raw_of(role_kind="target", role_title="Рекрутер", vacancy_grade="middle", tasks_fit=0.0)])
+    facts = tg.extract_match_facts("Рекрутер", profile)
+    assert facts["role_kind"] == "target" and facts["vacancy_grade"] == "middle"
+    scoring = effective_scoring(profile)
+    preset = resolve_preset(Config(), scoring)
+    assert preset is not None
+    role = next(item for item in score_v2(facts, scoring, preset).breakdown if item.name == "role_grade")
+    assert 0.3 <= role.value <= 0.6
 
 
 def _prompt_line(prompt: str, prefix: str) -> str:

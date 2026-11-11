@@ -1365,7 +1365,7 @@ class DB:
             "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
             "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND NOT (COALESCE(outreach_by,'')='manual' AND COALESCE(apply_method,'') IN ('site','linkedin','hh')) AND outreach_sent_at>=? AND outreach_sent_at<?"),
             "ext_manual": count("SELECT (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND outreach_by='manual' AND apply_method IN ('site','linkedin','hh') AND outreach_sent_at>=? AND outreach_sent_at<?) + (SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?)", (s, u, s, u)),
-            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred')", ()),
+            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred') + (SELECT COUNT(*) FROM habr_vacancies WHERE status='deferred')", ()),
             "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
             "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
@@ -1864,6 +1864,12 @@ class DB:
     @_db_locked
     def habr_get(self, habr_id):
         return self.conn.execute('SELECT * FROM habr_vacancies WHERE habr_id=?', (habr_id,)).fetchone()
+
+    @_db_locked
+    def habr_deferred(self):
+        return self.conn.execute(
+            "SELECT * FROM habr_vacancies WHERE status='deferred' ORDER BY created_at DESC"
+        ).fetchall()
 
     @_db_locked
     def hh_status_by_key(self, key):

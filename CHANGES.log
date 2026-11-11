@@ -1,5 +1,13 @@
 ## 2026-11-11 ~21:30 (сессия browser-install-retry) [ветка claude/browser-install-retry-78a233, НЕ сведено]
 - CI (`.github/workflows/ci.yml`, job test): устойчивость к сбоям зеркал Ubuntu (инцидент 11.11 16:17–16:41 UTC, 6 красных прогонов на `playwright install --with-deps`). `--with-deps` разделён на `install-deps` + `install chromium`, каждый — 3 попытки с паузой 45 с; apt `Acquire::Retries 5`; кэш `~/.cache/ms-playwright` (actions/cache v4.2.3 по SHA, ключ — версия playwright из requirements.lock). Тесты и браузерные регрессии по-прежнему обязательны. Код — Codex; ревью Codex read-only (1 находка: кэш-хит пропускал установку → битый кэш не чинился — fixed, установка идёт всегда). Живой прогон CI — после пуша мейном.
+## 2026-11-11 ~22:00 (сессия habr-deferred) [ветка claude/habr-deferred-3008e9, НЕ сведено]
+- Отложенные Хабра в `/deferred` (ROADMAP 7a): блок после HH/TG (`db.habr_deferred`, карточка `part_habr.runner.habr_card` — общая с `_deliver`, URL «🌐 Открыть»,
+  варианты «✅ Откликнулся вручную»/«📌 Отложить»/«👎 Не интересно»); переход статуса вынесен в `part_habr.habr_mark` (колбэк карточки и `/deferred` — один путь);
+  гонки → «Статус вакансии уже изменился.»; сбой строки → WARN + уведомление. Сводка «📌 Отложено» считает Хабр. Без миграций.
+  Код и тесты — Codex; ревью Codex read-only (3: все fixed — перепроверка статуса на «Отложить», алерт при сбое строки, имя `habr_card`). 3641 тест, ruff/дрейф зелёные.
+- Второй заход (находки /code-review 1, 2): сбой отправки подтверждения после действия → только WARN, без ложного «проверьте вручную»;
+  битая строка Хабра → запасная `habr_card_minimal` с теми же действиями (не висит вечно в /deferred и счётчике). Находки 3 (кнопка разбивки v2) —
+  вопрос владельцу, 4 (кнопки исходной карточки после действия из /deferred) — follow-up. сбой сохранения выбора → WARN + алерт. Ревью Codex read-only фикса: 2 (fixed). 3645 тестов, ruff/дрейф зелёные.
 
 ## 2026-11-11 ~21:00 (сессия dreamoffer-seed) [ветка claude/dreamoffer-seed-8911be, НЕ сведено]
 - Новый офлайн-скрипт `scripts/dreamoffer_seed.py` (read → extract → insert, dry-run по умолчанию, `source='dreamoffer'`) — затравка IT-каталога по ссылкам-источникам Dream Offer. Код и тесты — Codex; ревью Codex read-only (3: 2 fixed — граница URL, кривой JSONL; 1 оставлено — исключение `*bot` по ТЗ). 3621 тест, ruff/дрейф зелёные. Живой прогон/вставка — мейн.

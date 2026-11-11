@@ -9,6 +9,27 @@ from core.config import HabrCfg
 from part_habr.logic import normalize_division
 from part_habr.runner import habr_loop
 
+HABR_DEFERRED_OPTIONS = [
+    ('applied', '✅ Откликнулся вручную'),
+    ('defer', '📌 Отложить'),
+    ('decline', '👎 Не интересно'),
+]
+
+
+def habr_mark(ctx, ident, action, allowed_from):
+    target, metric = {
+        'habrapplied': ('applied', 'applied_manual'),
+        'habrdefer': ('deferred', 'deferred'),
+        'habrskip': ('declined', 'declined'),
+    }[action]
+    if not ctx.db.habr_set_status(ident, allowed_from, target):
+        return False
+    try:
+        ctx.db.log('habr', metric, target=ident, result='ok')
+    except Exception:
+        ctx.log.warning('[habr] не удалось записать метрику', exc_info=True)
+    return True
+
 
 def parse_habr_callback(data):
     match = re.fullmatch(r'(habrdefer|habrskip|habrapplied):([0-9]{1,15})', data or '')
@@ -43,14 +64,9 @@ async def setup(ctx):
         action, ident = parsed
         defer = action == 'habrdefer'
         applied = action == 'habrapplied'
-        target = 'applied' if applied else 'deferred' if defer else 'declined'
         allowed = ('matched',) if defer else ('matched', 'deferred')
-        if ctx.db.habr_set_status(ident, allowed, target):
+        if habr_mark(ctx, ident, action, allowed):
             row = ctx.db.habr_get(ident)
-            try:
-                ctx.db.log('habr', 'applied_manual' if applied else target, target=ident, result='ok')
-            except Exception:
-                ctx.log.warning('[habr] не удалось записать метрику', exc_info=True)
             await cb.answer('✅ Отметил как отклик' if applied else '📌 Отложено' if defer else '👎 Скрыто')
             if cb.message and row and row['url']:
                 buttons = [InlineKeyboardButton(text='🔗 Открыть', url=row['url'])]

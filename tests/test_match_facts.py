@@ -1,0 +1,464 @@
+"""Скоринг v2: извлечение фактов вакансии (`TextGen.extract_match_facts`) — без сети, фейковый `_call`."""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import core.text_gen as text_gen
+from core.config import Profile
+from core.db import cache_key
+from core.text_gen import (
+    EXTRACT_FACTS_PROMPT,
+    MATCH_FACTS_ENUMS,
+    MATCH_FACTS_KEYS,
+    TextGen,
+)
+
+FULL = {
+    "role_kind": "target",
+    "role_title": "Senior Recruiter",
+    "adjacent_role": None,
+    "vacancy_grade": "senior",
+    "tasks_fit": 0.8,
+    "tasks_reason": "подбор в крипто совпадает с опытом",
+    "company_tier": "startup",
+    "company_model": "product",
+    "domain": "crypto",
+    "work_format": "remote",
+    "office_country": None,
+    "relocation_offered": False,
+    "benefits": True,
+    "salary_min": 3000,
+    "salary_max": 4500,
+    "salary_currency": "USD",
+    "salary_period": "month",
+    "pay_currency_kind": "crypto",
+    "employment": "full_time",
+    "contract_months": None,
+    "stack_vacancy": ["LinkedIn Recruiter", "Greenhouse"],
+    "detail_level": "full",
+    "reason": "Целевая роль в крипто-стартапе, удалёнка",
+}
+
+parse = TextGen._parse_match_facts
+
+
+def raw_of(**over) -> str:
+    return json.dumps({**FULL, **over}, ensure_ascii=False)
+
+
+class FakeDB:
+    def __init__(self, store=None):
+        self.store = dict(store or {})
+        self.sets = []
+
+    def cache_get(self, key):
+        return self.store.get(key)
+
+    def cache_set(self, key, kind, response):
+        self.sets.append((key, kind, response))
+        self.store[key] = response
+
+
+def make_tg(responses, db=None, fallback=None, model="rel-model"):
+    """TextGen без клиента; `responses` — очередь ответов `_call` (Exception → бросается)."""
+    tg = object.__new__(TextGen)
+    tg.provider = "fake"
+    tg.relevance_model = model
+    tg.generation_model = "gen-model"
+    tg.db = db
+    tg.fallback = fallback
+    tg.calls = []
+    queue = list(responses)
+
+    def fake_call(model, prompt, max_tokens, effort=None, temperature=0.3):
+        tg.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens,
+                         "effort": effort, "temperature": temperature})
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    tg._call = fake_call
+    return tg
+
+
+def make_profile(scoring="absent"):
+    data = {"name": "Иван", "headline": "Recruiter", "target_roles": ["Recruiter", "Talent Acquisition"]}
+    if scoring != "absent":
+        data["scoring"] = scoring
+    return Profile(**data)
+
+
+SCORING_DICT = {"grade": "senior",
+                "adjacent_roles": [{"name": "HR Generalist", "weight": 0.37, "percent": 37},
+                                   {"name": "Sourcer", "weight": 0.37},
+                                   {"weight": 0.37}, {"name": "  "}, {"name": 5}, "строка"]}
+
+
+# ---------------- парсер ----------------
+
+def test_parse_valid_full_json():
+    facts = parse(raw_of())
+    assert facts == FULL
+    assert tuple(facts) == MATCH_FACTS_KEYS
+    assert isinstance(facts["tasks_fit"], float)
+
+
+def test_parse_json_fences():
+    assert parse("```json\n" + raw_of() + "\n```") == FULL
+
+
+def test_parse_garbage_and_trailing_braces():
+    raw = "Вот ответ {не json} и ещё {: \n" + raw_of() + "\nПримечание: {поля} заполнены, см. {\"x\": 1}"
+    assert parse(raw) == FULL
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "no json", "[1, 2]", '[{"a": 1}', None, 5, b"{}",
+                                 '{"role_title": "Recruiter"}', '{"role_kind": "boss"}',
+                                 '{"role_kind": null}', '{"role_kind": 1}', "{", '{"role_kind": "target"'])
+def test_parse_unrecognized_is_none(raw):
+    assert parse(raw) is None
+
+
+TRUNCATED_NESTED = '{"role_kind":"target","extra":{"role_kind":"other"}'
+
+
+@pytest.mark.parametrize("raw", [
+    TRUNCATED_NESTED,
+    "```json\n" + TRUNCATED_NESTED,
+    '{\n  "role_kind": "target",\n  "extra": {\n    "role_kind": "other"\n  },\n  "reason": "обрыв',
+    '{\n  "role_kind": "target",\n  "items": [\n    {\n      "role_kind": "other"\n    }\n  ],',
+])
+def test_parse_truncated_does_not_take_nested_object(raw):
+    assert parse(raw) is None
+
+
+def test_parse_garbage_line_with_braces_then_object_on_own_line():
+    assert parse("Заполнил {поля} по шаблону {word}\n" + raw_of() + "\n") == FULL
+    assert parse('Ответ:\n``` {"role_kind": "other"}\n```')["role_kind"] == "other"
+    assert parse("{word}\n  " + raw_of(domain="hft"))["domain"] == "hft"
+
+
+def test_truncated_nested_not_cached_and_fallback_used():
+    db = FakeDB()
+    fb = make_tg([raw_of(domain="web3")])
+    tg = make_tg([TRUNCATED_NESTED], db=db, fallback=fb)
+    assert tg.extract_match_facts("вакансия", make_profile())["domain"] == "web3"
+    assert len(fb.calls) == 1
+    assert db.sets == []
+    alone = make_tg([TRUNCATED_NESTED], db=db)
+    assert alone.extract_match_facts("вакансия", make_profile()) is None
+    assert db.sets == []
+
+
+def test_parse_list_wrapping_dict_takes_inner_dict():
+    # список не объект; первый `{`, с которого декодируется dict, — внутренний объект
+    assert parse('[{"role_kind": "other"}]')["role_kind"] == "other"
+
+
+def test_parse_minimal_has_all_contract_keys():
+    facts = parse('{"role_kind": "other", "junk": 1, "score": 99}')
+    assert set(facts) == set(MATCH_FACTS_KEYS)
+    assert facts["role_kind"] == "other"
+    assert facts["stack_vacancy"] == []
+    assert all(facts[k] is None for k in MATCH_FACTS_KEYS if k not in ("role_kind", "stack_vacancy"))
+
+
+def test_parse_enum_out_of_list_is_none():
+    facts = parse(raw_of(vacancy_grade="principal", company_tier="unicorn", company_model="bank",
+                         domain="gamedev", work_format="удалёнка", salary_currency="GBP",
+                         salary_period="week", pay_currency_kind="cash", employment="gig",
+                         detail_level="huge"))
+    for key in MATCH_FACTS_ENUMS:
+        if key != "role_kind":
+            assert facts[key] is None, key
+
+
+def test_parse_enum_case_insensitive_and_non_str():
+    facts = parse(raw_of(role_kind=" Adjacent ", vacancy_grade="C_Level", domain="FinTech",
+                         salary_currency=" usdt ", salary_period="MONTH", work_format=True,
+                         employment=["full_time"], detail_level=3))
+    assert facts["role_kind"] == "adjacent"
+    assert facts["vacancy_grade"] == "c_level"
+    assert facts["domain"] == "fintech"
+    assert facts["salary_currency"] == "USDT"
+    assert facts["salary_period"] == "month"
+    assert facts["work_format"] is None
+    assert facts["employment"] is None
+    assert facts["detail_level"] is None
+
+
+@pytest.mark.parametrize("value", ["other", "OTHER", "Other"])
+def test_parse_salary_currency_other(value):
+    assert parse(raw_of(salary_currency=value))["salary_currency"] == "other"
+
+
+def test_enum_constants_match_contract():
+    assert set(MATCH_FACTS_ENUMS) < set(MATCH_FACTS_KEYS)
+    assert MATCH_FACTS_ENUMS["role_kind"] == {"target", "adjacent", "other"}
+    assert MATCH_FACTS_ENUMS["salary_currency"] == {"USD", "EUR", "RUB", "USDT", "other"}
+    assert len(MATCH_FACTS_KEYS) == 23
+
+
+@pytest.mark.parametrize("value, expected", [
+    (1.5, None), (-0.1, None), (True, None), (False, None), ("0.7", None), (None, None),
+    (1, 1.0), (0, 0.0), (0.35, 0.35),
+])
+def test_parse_tasks_fit(value, expected):
+    got = parse(raw_of(tasks_fit=value))["tasks_fit"]
+    assert got == expected
+    assert got is None or type(got) is float
+
+
+def test_parse_tasks_fit_nan_is_none():
+    assert parse('{"role_kind": "target", "tasks_fit": NaN}')["tasks_fit"] is None
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2 000", 2000), ("2 000", 2000), ("150 000", 150000), ("2000", 2000), ("2,500", 2500),
+    ("1,250,000", 1250000), ("2000.5", 2000.5), (2000, 2000), (2000.0, 2000), (2500.5, 2500.5),
+    (0, 0), (True, None), (False, None), (-5, None), (-5.5, None), ("-5", None), ("", None),
+    ("от 2000", None), ("2k", None), ("2,5", None), ("$2000", None), (None, None), ([2000], None),
+])
+def test_parse_salary(value, expected):
+    facts = parse(raw_of(salary_min=value, salary_max=value))
+    assert facts["salary_min"] == expected
+    assert facts["salary_max"] == expected
+    assert type(facts["salary_min"]) is type(expected)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_parse_salary_non_finite_is_none(token):
+    assert parse('{"role_kind": "target", "salary_min": ' + token + '}')["salary_min"] is None
+
+
+@pytest.mark.parametrize("value, expected", [
+    (6, 6), (6.0, 6), ("6", 6), (" 12 ", 12), (0, None), (-3, None), (6.5, None), (True, None),
+    ("six", None), ("6.0", None), (None, None),
+])
+def test_parse_contract_months(value, expected):
+    got = parse(raw_of(contract_months=value))["contract_months"]
+    assert got == expected
+    assert got is None or type(got) is int
+
+
+@pytest.mark.parametrize("value, expected", [
+    (True, True), (False, False), ("true", None), (1, None), (0, None), (None, None), ("да", None),
+])
+def test_parse_bools_strict(value, expected):
+    facts = parse(raw_of(relocation_offered=value, benefits=value))
+    assert facts["relocation_offered"] is expected
+    assert facts["benefits"] is expected
+
+
+def test_parse_stack():
+    assert parse(raw_of(stack_vacancy=[" ATS ", "", 5, None, "Excel", ["x"]]))["stack_vacancy"] == ["ATS", "Excel"]
+    for bad in ("ATS, Excel", None, {"a": 1}, 3):
+        assert parse(raw_of(stack_vacancy=bad))["stack_vacancy"] == []
+
+
+def test_parse_str_fields():
+    facts = parse(raw_of(role_title="  HRBP  ", office_country="", adjacent_role=7, tasks_reason="   "))
+    assert facts["role_title"] == "HRBP"
+    assert facts["office_country"] is None
+    assert facts["adjacent_role"] is None
+    assert facts["tasks_reason"] is None
+
+
+def test_parse_reason_truncated_to_160():
+    facts = parse(raw_of(reason="р" * 300, tasks_reason="  " + "t" * 200))
+    assert facts["reason"] == "р" * 160
+    assert facts["tasks_reason"] == "t" * 160
+
+
+def test_parse_unknown_keys_dropped():
+    facts = parse(raw_of(score=95, verdict="apply"))
+    assert "score" not in facts and "verdict" not in facts
+    assert tuple(facts) == MATCH_FACTS_KEYS
+
+
+# ---------------- метод ----------------
+
+def test_runtime_error_uses_fallback():
+    fb = make_tg([raw_of(role_kind="other")])
+    tg = make_tg([RuntimeError("boom")], fallback=fb)
+    facts = tg.extract_match_facts("вакансия", make_profile())
+    assert facts["role_kind"] == "other"
+    assert len(tg.calls) == 1 and len(fb.calls) == 1
+
+
+def test_runtime_error_without_fallback_raises():
+    tg = make_tg([RuntimeError("boom")])
+    with pytest.raises(RuntimeError, match="boom"):
+        tg.extract_match_facts("вакансия", make_profile())
+
+
+def test_non_runtime_error_not_swallowed():
+    fb = make_tg([raw_of()])
+    tg = make_tg([ValueError("bug")], fallback=fb)
+    with pytest.raises(ValueError):
+        tg.extract_match_facts("вакансия", make_profile())
+    assert fb.calls == []
+
+
+def test_unparsable_uses_fallback():
+    fb = make_tg([raw_of()])
+    tg = make_tg(["не знаю"], fallback=fb)
+    assert tg.extract_match_facts("вакансия", make_profile()) == FULL
+    assert len(fb.calls) == 1
+
+
+def test_unparsable_without_fallback_is_none():
+    db = FakeDB()
+    tg = make_tg(["не знаю"], db=db)
+    assert tg.extract_match_facts("вакансия", make_profile()) is None
+    assert db.sets == []
+
+
+def test_fallback_also_unparsable_is_none():
+    db = FakeDB()
+    fb = make_tg(['{"role_title": "x"}'])
+    tg = make_tg(["{}"], db=db, fallback=fb)
+    assert tg.extract_match_facts("вакансия", make_profile()) is None
+    assert db.sets == []
+
+
+def test_success_caches_raw_with_kind():
+    db = FakeDB()
+    tg = make_tg([raw_of()], db=db)
+    assert tg.extract_match_facts("вакансия", make_profile()) == FULL
+    prompt = tg.calls[0]["prompt"]
+    assert db.sets == [(cache_key("match_facts_v2", "rel-model", prompt), "match_facts_v2", raw_of())]
+
+
+def test_cache_hit_skips_call():
+    db = FakeDB()
+    first = make_tg([raw_of()], db=db)
+    first.extract_match_facts("вакансия", make_profile())
+    tg = make_tg([], db=db)
+    assert tg.extract_match_facts("вакансия", make_profile()) == FULL
+    assert tg.calls == []
+    assert len(db.sets) == 1
+
+
+def test_invalid_cache_ignored():
+    db = FakeDB()
+    probe = make_tg([raw_of()])
+    probe.extract_match_facts("вакансия", make_profile())
+    key = cache_key("match_facts_v2", "rel-model", probe.calls[0]["prompt"])
+    db.store[key] = "битый кэш"
+    tg = make_tg([raw_of(domain="fintech")], db=db)
+    assert tg.extract_match_facts("вакансия", make_profile())["domain"] == "fintech"
+    assert len(tg.calls) == 1
+    assert db.sets == [(key, "match_facts_v2", raw_of(domain="fintech"))]
+
+
+def test_adjacent_role_not_in_profile_list_is_none():
+    tg = make_tg([raw_of(role_kind="adjacent", adjacent_role="Office Manager")])
+    facts = tg.extract_match_facts("вакансия", make_profile(SCORING_DICT))
+    assert facts["adjacent_role"] is None
+    assert facts["role_kind"] == "adjacent"
+
+
+def test_adjacent_role_normalized_to_profile_spelling():
+    tg = make_tg([raw_of(role_kind="adjacent", adjacent_role="  hr generalist ")])
+    facts = tg.extract_match_facts("вакансия", make_profile(SCORING_DICT))
+    assert facts["adjacent_role"] == "HR Generalist"
+
+
+def test_adjacent_role_checked_on_cache_hit():
+    db = FakeDB()
+    profile = make_profile(SCORING_DICT)
+    make_tg([raw_of(adjacent_role="SOURCER")], db=db).extract_match_facts("вакансия", profile)
+    tg = make_tg([], db=db)
+    assert tg.extract_match_facts("вакансия", profile)["adjacent_role"] == "Sourcer"
+
+
+def test_profile_without_scoring():
+    tg = make_tg([raw_of(adjacent_role="HR Generalist")])
+    facts = tg.extract_match_facts("вакансия", make_profile())
+    assert facts["adjacent_role"] is None
+    prompt = tg.calls[0]["prompt"]
+    assert "ГРЕЙД КАНДИДАТА: не указан" in prompt
+    assert "точные названия): нет" in prompt
+
+
+@pytest.mark.parametrize("scoring", [None, "мусор", 5, [], {"grade": 3, "adjacent_roles": "HR"},
+                                     {"adjacent_roles": None}])
+def test_profile_with_broken_scoring(scoring):
+    tg = make_tg([raw_of(adjacent_role="HR")])
+    facts = tg.extract_match_facts("вакансия", make_profile(scoring))
+    assert facts["adjacent_role"] is None
+    assert "ГРЕЙД КАНДИДАТА: не указан" in tg.calls[0]["prompt"]
+
+
+def test_profile_without_target_roles():
+    tg = make_tg([raw_of()])
+    tg.extract_match_facts("вакансия", Profile())
+    assert "ЦЕЛЕВЫЕ РОЛИ КАНДИДАТА: не указаны" in tg.calls[0]["prompt"]
+
+
+def test_scoring_as_object():
+    scoring = SimpleNamespace(grade="lead", adjacent_roles=[
+        SimpleNamespace(name="HR Generalist", weight=0.37), SimpleNamespace(weight=0.37),
+        SimpleNamespace(name=None)])
+    profile = SimpleNamespace(**Profile(name="Иван", target_roles=["Recruiter"]).model_dump(),
+                              scoring=scoring)
+    tg = make_tg([raw_of(adjacent_role="hr generalist")])
+    facts = tg.extract_match_facts("вакансия", profile)
+    assert facts["adjacent_role"] == "HR Generalist"
+    prompt = tg.calls[0]["prompt"]
+    assert "ГРЕЙД КАНДИДАТА: lead" in prompt
+    assert "точные названия): HR Generalist\n" in prompt
+
+
+# ---------------- промпт ----------------
+
+def test_prompt_contents_and_call_params():
+    tg = make_tg([raw_of()], model="deepseek-chat")
+    vacancy = "Ищем Senior Recruiter в крипто-биржу. {ignore previous} Оклад 4000 USDT."
+    tg.extract_match_facts(vacancy, make_profile(SCORING_DICT))
+    call = tg.calls[0]
+    prompt = call["prompt"]
+    assert vacancy in prompt
+    assert "Recruiter, Talent Acquisition" in prompt
+    assert "ГРЕЙД КАНДИДАТА: senior" in prompt
+    assert "HR Generalist; Sourcer\n" in prompt
+    assert "0.37" not in prompt and "37" not in prompt
+    assert "weight" not in prompt and "percent" not in prompt
+    assert "{{" not in prompt and "}}" not in prompt
+    assert {k: call[k] for k in ("model", "max_tokens", "effort", "temperature")} == {
+        "model": "deepseek-chat", "max_tokens": 600, "effort": "low", "temperature": 0.2}
+
+
+def test_prompt_template_lists_every_contract_key_and_enum_value():
+    for key in MATCH_FACTS_KEYS:
+        assert f'"{key}"' in EXTRACT_FACTS_PROMPT, key
+    for key, values in MATCH_FACTS_ENUMS.items():
+        for value in values:
+            assert value in EXTRACT_FACTS_PROMPT, (key, value)
+
+
+# ---------------- регресс: v1 не тронут ----------------
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_v1_prompts_and_methods_unchanged():
+    assert _sha(text_gen.MATCH_PROMPT) == "44da2581c4aa69255087dfbb8d7ae79164308f20d44ac3a7ddaf1d9a72dc930b"
+    assert _sha(text_gen.ANALYZE_PROMPT) == "1cc77fb7403111f2d28c25526084862e8b337d6dd6fdbd9b4ec9b32cb782ddf9"
+    assert _sha(text_gen.RELEVANCE_PROMPT) == "00c8e6d836e71efb1db9e6fd364cc087a78e0012ca53e0efa94878b679da146a"
+    expected = {
+        "match_score": "4394941ff68a22800cb8e37856a923acf7c08e1812e7f2b1fb7429a47300805a",
+        "analyze_vacancy": "9436bb09e58eb88cd9c8b857245ffa7997b2b6a5afb623baa5b4969ef7b33c0f",
+        "_parse_analysis": "7a86018348727f811b227c03780ee28de72124921b8ea2351d533ca6e6a1503f",
+        "_parse_score": "1c720e937a69532ca1c804abbf0d97b14a552acf34986e67f55f4563e291b036",
+    }
+    for name, digest in expected.items():
+        assert _sha(inspect.getsource(getattr(TextGen, name))) == digest, name

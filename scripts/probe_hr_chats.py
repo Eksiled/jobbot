@@ -90,8 +90,11 @@ def contact_details(record):
     contact = extract_contact(text)
     urls = record.get("hidden_urls") or []
     method, _ = classify_apply("\n".join([text, *urls]), contact, body_text=text)
-    if method in ("none", "phone") and first_telegram_contact(urls, exclude=record["chat"].lstrip("@")):
-        method = "telegram"
+    if method in ("none", "phone"):
+        tg = first_telegram_contact(urls, exclude=record["chat"].lstrip("@"))
+        if tg:
+            contact = tg
+            method = "telegram"
     text_target = target_username(contact, None)
     addressee = target_username(contact, record.get("sender_username"))
     return {"addressee": addressee,

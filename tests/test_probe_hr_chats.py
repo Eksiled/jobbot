@@ -267,12 +267,27 @@ def test_filter_arguments_and_session_requirements():
 
 
 def test_hidden_contact_and_external_apply():
-    hidden = probe.contact_details(_record(hidden_urls=["https://t.me/contactperson"]))
-    assert hidden["apply_method"] == "telegram"
-    assert not hidden["reachable"]
-    assert probe.contact_details(_record(hidden_urls=["https://t.me/hr"]))["apply_method"] == "none"
     email = probe.contact_details(_record("recruiter contact hr@example.com"))
     assert email["apply_method"] == "email" and email["reachable"]
+
+
+def test_hidden_telegram_contact_is_reachable():
+    details = probe.contact_details(_record(hidden_urls=["https://t.me/hr_anna"]))
+    assert details == {"addressee": "@hr_anna", "addressee_source": "text",
+                       "apply_method": "telegram", "reachable": True}
+
+
+def test_hidden_chat_link_is_excluded():
+    details = probe.contact_details(_record(hidden_urls=["https://t.me/hr"]))
+    assert details == {"addressee": None, "addressee_source": None,
+                       "apply_method": "none", "reachable": False}
+
+
+def test_hidden_telegram_contact_takes_priority_over_author():
+    details = probe.contact_details(_record(hidden_urls=["https://t.me/hr_anna"],
+                                            sender_username="author_name"))
+    assert details == {"addressee": "@hr_anna", "addressee_source": "text",
+                       "apply_method": "telegram", "reachable": True}
 
 
 def test_llm_retry_failure_counts_both_attempts(monkeypatch):

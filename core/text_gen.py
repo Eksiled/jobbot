@@ -330,7 +330,8 @@ _FACTS_STR_KEYS = ("role_title", "adjacent_role", "office_country", "tasks_reaso
 _FACTS_BOOL_KEYS = ("relocation_offered", "benefits")
 # `{` в начале строки (допустим ```-фенс перед ним на той же строке) — кандидат в объект верхнего уровня
 _FACTS_LINE_OBJ_RE = re.compile(r"^[ \t]*(?:```[A-Za-z]*[ \t]*)?\{", re.MULTILINE)
-_FACTS_SALARY_RE = re.compile(r"\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+_FACTS_SALARY_RE = re.compile(  # ОДНО число: цифры | тысячи через пробел/NBSP | тысячи через запятую
+    r"(?:\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3}){1,2}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 EXTRACT_FACTS_PROMPT = """Ты извлекаешь ФАКТЫ вакансии в строгую структуру и возвращаешь СТРОГО один
 JSON-объект — без пояснений, без markdown, без ```. Итоговую оценку ты НЕ ставишь: её считает код.
@@ -419,19 +420,53 @@ def _adjacent_role_names(profile: Any) -> list[str]:
 
 
 def _facts_number(value: Any) -> int | float | None:
-    """Зарплата: число ≥0 (int, если целое) или строка «2 000» / «2,500» / «2000.5»; иначе None."""
+    """Зарплата: число ≥0 (int, если целое) или строка с ОДНИМ числом: «2000», «2 000» (пробел/NBSP —
+    разделитель тысяч, группы ровно по 3, не больше двух
+    разделителей — «150 000 200 000» это два числа), «2,500», «2000.5». Два числа в строке («2000 3000») → None."""
     if isinstance(value, bool):
         return None
     if isinstance(value, str):
-        text = re.sub(r"[\s   ]", "", value)
+        text = value.strip()
         if not _FACTS_SALARY_RE.fullmatch(text):
             return None
-        value = float(text.replace(",", ""))
+        value = float(re.sub(r"[    ,]", "", text))
     if isinstance(value, int):
         return value if value >= 0 else None
     if not isinstance(value, float) or not math.isfinite(value) or value < 0:
         return None
     return int(value) if value.is_integer() else value
+
+
+def _facts_object_end(raw: str, start: int) -> int:
+    """Позиция сразу за `}`, парной к `{` в `raw[start]` (строковые литералы JSON и экранирование
+    пропускаются); парной скобки нет (ответ обрезан) → `len(raw)`."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(raw)):
+        ch = raw[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(raw)
+
+
+def _defuse_fences(text: str) -> str:
+    """Текст вакансии внутри `<<< … >>>`: серии из 3+ `<` или `>` разбиваются пробелами,
+    чтобы текст не мог закрыть ограждение и подставить свои «правила»."""
+    return re.sub(r"<{3,}|>{3,}", lambda m: " ".join(m.group()), text)
 
 
 _warned_underfilled: set[str] = set()
@@ -899,7 +934,7 @@ class TextGen:
             target_roles=", ".join(getattr(profile, "target_roles", None) or []) or "не указаны",
             candidate_grade=_candidate_grade(profile) or "не указан",
             adjacent_roles="; ".join(adjacent) or "нет",
-            vacancy_text=vacancy_text)
+            vacancy_text=_defuse_fences(vacancy_text))
         by_lower = {name.lower(): name for name in adjacent}
 
         def _checked(facts: dict) -> dict:
@@ -917,15 +952,22 @@ class TextGen:
                 if facts is not None:
                     return _checked(facts)
 
+        log = logging.getLogger("jobbot")
         try:
             raw = self._call(self.relevance_model, prompt, max_tokens=600,
                              effort="low", temperature=0.2)
-        except RuntimeError:
+        except RuntimeError as exc:
             if self.fallback is None:
                 raise
+            log.warning("[text_gen] match_facts: сбой провайдера (%s), переход на фолбэк: %s",
+                        self.relevance_model, exc)
             return self.fallback.extract_match_facts(vacancy_text, profile)
         facts = self._parse_match_facts(raw)
         if facts is None:
+            log.warning("[text_gen] match_facts: ответ не распознан (%s)%s: %s",
+                        self.relevance_model,
+                        ", переход на фолбэк" if self.fallback is not None else "",
+                        " ".join(str(raw).split())[:200])
             if self.fallback is not None:
                 return self.fallback.extract_match_facts(vacancy_text, profile)
             return None
@@ -938,8 +980,9 @@ class TextGen:
         """Ответ модели -> dict ровно с ключами `MATCH_FACTS_KEYS` или None (не распознан).
 
         Устойчив к ```-фенсам и мусору до/после. Кандидаты в объект — только верхний уровень:
-        первый `{` текста и `{` в начале строки; `{` внутри уже не декодированного куска не
-        пробуется (обрезанный ответ ≠ вложенный объект как вердикт, класс B).
+        первый `{` текста и `{` в начале строки. Не декодировался кандидат → всё до его парной
+        `}` (нет парной — до конца текста) больше не пробуется: вложенный объект битого или
+        обрезанного ответа ≠ вердикт (класс B).
         `role_kind` обязателен. Значения вне контракта → None (без подгонки)."""
         if not isinstance(raw, str) or not raw.strip():
             return None
@@ -948,14 +991,14 @@ class TextGen:
             return None
         decoder = json.JSONDecoder()
         data = None
-        failed_until = 0  # конец куска, который уже не декодировался
+        failed_until = 0  # конец куска (объекта), который уже не декодировался
         for pos in sorted({first, *(m.end() - 1 for m in _FACTS_LINE_OBJ_RE.finditer(raw))}):
             if pos < failed_until:
                 continue
             try:
                 obj, _ = decoder.raw_decode(raw, pos)
-            except json.JSONDecodeError as exc:
-                failed_until = max(exc.pos, pos + 1)
+            except json.JSONDecodeError:
+                failed_until = _facts_object_end(raw, pos)
                 continue
             except RecursionError:
                 return None
@@ -988,8 +1031,11 @@ class TextGen:
         if isinstance(fit, (int, float)) and not isinstance(fit, bool) and 0 <= fit <= 1:
             facts["tasks_fit"] = float(fit)
 
-        facts["salary_min"] = _facts_number(data.get("salary_min"))
-        facts["salary_max"] = _facts_number(data.get("salary_max"))
+        low = _facts_number(data.get("salary_min"))
+        high = _facts_number(data.get("salary_max"))
+        if low is not None and high is not None and low > high:
+            low, high = high, low  # вилка перепутана в посте/ответе — оба значения сохраняем
+        facts["salary_min"], facts["salary_max"] = low, high
 
         months = data.get("contract_months")
         if isinstance(months, str) and re.fullmatch(r"[0-9]+", months.strip()):

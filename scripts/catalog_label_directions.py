@@ -39,6 +39,34 @@ log = logging.getLogger(__name__)
 SPAM_CUTOFF = 0.5
 
 
+def select_rows(rows, pools, *, all_tiers: bool, min_posts: int):
+    selected = []
+    skipped = Counter()
+    for row in rows:
+        if not all_tiers:
+            if row["tier"] not in ("shortlist", "keep"):
+                skipped["tier"] += 1
+                continue
+            if (row["posts_seen"] or 0) < min_posts:
+                skipped["few_posts"] += 1
+                continue
+            if row["spam_share"] is not None and row["spam_share"] >= SPAM_CUTOFF:
+                skipped["spam"] += 1
+                continue
+        posts = pools.get(row["username"].lstrip("@").lower(), {}).get("texts", [])
+        if not posts:
+            skipped["no_pool_posts"] += 1
+        elif all_tiers and len(_distinct_posts(posts)) < min_posts:
+            skipped["few_posts"] += 1
+        else:
+            selected.append((row, posts))
+    return selected, skipped
+
+
+def should_demote(tier) -> bool:
+    return tier in ("shortlist", "keep")
+
+
 def classify_with_llm(llm: TextGen, prompt: str) -> tuple[str | None, str | None]:
     """Кэшировать только корректные ответы классификатора."""
     # Old direction-only entries have a different kind/key and are intentionally ignored.
@@ -87,8 +115,18 @@ def main() -> None:
     ap.add_argument("--pools", default=POOL_GLOB, help="маска jsonl-пулов TGStat")
     ap.add_argument("--min-posts", type=int, default=5, help="минимум просмотренных постов")
     ap.add_argument("--llm", action="store_true", help="уточнить shortlist через DeepSeek")
+    ap.add_argument("--all-tiers", action="store_true", help="размечать все тиры")
+    ap.add_argument("--llm-all", action="store_true", help="уточнить все каналы с вакансиями через LLM")
+    ap.add_argument("--llm-cap", type=int, default=2500, help="лимит попыток LLM, включая попадания в кеш")
+    ap.add_argument("--yes", action="store_true", help="подтвердить запись с --llm-all")
     ap.add_argument("--dry-run", action="store_true", help="ничего не записывать в БД")
     args = ap.parse_args()
+    if args.llm_cap < 0:
+        ap.error("--llm-cap должен быть неотрицательным")
+    if args.llm_all and not args.dry_run and not args.yes:
+        ap.error("--llm-all без --dry-run требует --yes")
+    if args.llm_all:
+        print(f"LLM: до {args.llm_cap} вызовов (кап)")
     logging.basicConfig(level=logging.WARNING)
     direction_min_job_share = load_app().cfg.onboard.direction_min_job_share
 
@@ -103,7 +141,7 @@ def main() -> None:
         rows = db.get_catalog(limit=100000)
 
     llm = None
-    if args.llm:
+    if args.llm or args.llm_all:
         try:
             settings = Settings()
             llm = TextGen(provider="deepseek", generation_model="deepseek-chat",
@@ -114,34 +152,34 @@ def main() -> None:
 
     counts: Counter[str] = Counter()
     domains: Counter[str] = Counter()
-    skipped = 0
+    selected, skipped = select_rows(rows, pools, all_tiers=args.all_tiers, min_posts=args.min_posts)
+    tiers = Counter()
+    spam_labeled = llm_attempts = llm_failures = 0
+    cap_hit = False
     demoted = 0
     no_jobs = 0
-    no_pool_posts = 0
     try:
-        for row in rows:
-            if (
-                row["tier"] not in ("shortlist", "keep")
-                or (row["posts_seen"] or 0) < args.min_posts
-                or (row["spam_share"] is not None and row["spam_share"] >= SPAM_CUTOFF)
-            ):
-                skipped += 1
-                continue
+        for row, posts in selected:
             uname = row["username"]
-            posts = pools.get(uname.lstrip("@").lower(), {}).get("texts", [])
-            if not posts:
-                skipped += 1
-                no_pool_posts += 1
-                continue
+            tiers[row["tier"] if row["tier"] is not None else "none"] += 1
+            spam_labeled += row["spam_share"] is not None and row["spam_share"] >= SPAM_CUTOFF
             job_texts = [post for post in posts if looks_like_job_post(post)]
             no_jobs += not job_texts
             label, confidence = classify_direction(job_texts)
             domain = classify_domain(job_texts, row['category'] if 'category' in row.keys() else None)
             hits = json.dumps({key: value for key, value in direction_scores(job_texts).items() if value},
                               ensure_ascii=False, sort_keys=True)
-            if job_texts and args.llm and row["tier"] == "shortlist" and llm is not None:
+            wants_llm = job_texts and llm is not None and (args.llm_all or (args.llm and row["tier"] == "shortlist"))
+            if wants_llm and args.llm_all and llm_attempts >= args.llm_cap:
+                if not cap_hit:
+                    log.warning("LLM cap reached (%s)", args.llm_cap)
+                    cap_hit = True
+            elif wants_llm:
                 try:
+                    llm_attempts += 1
                     llm_direction, llm_domain = classify_with_llm(llm, build_prompt(job_texts))
+                    if args.llm_all and (llm_direction not in DIRECTIONS or llm_domain not in DOMAINS):
+                        raise ValueError("invalid direction/domain")
                     if llm_direction is not None:
                         label = llm_direction
                     else:
@@ -151,11 +189,13 @@ def main() -> None:
                     else:
                         log.warning("@%s: некорректный domain LLM; оставлена keyword-метка", uname)
                 except Exception as exc:
+                    llm_failures += 1
                     log.warning("@%s: ошибка LLM; оставлена keyword-метка: %s", uname, exc)
             total_posts = len(_distinct_posts(posts))
             job_posts = len(_distinct_posts(job_texts))
             original_label = label
-            label = apply_job_share(label, job_posts, total_posts, direction_min_job_share)
+            if should_demote(row["tier"]):
+                label = apply_job_share(label, job_posts, total_posts, direction_min_job_share)
             demoted += label == "other" and original_label != "other"
             counts[label] += 1
             domains[domain] += 1
@@ -166,8 +206,13 @@ def main() -> None:
     finally:
         if db is not None:
             db.close()
-    print(f"Размечено: {sum(counts.values())}; пропущено: {skipped}")
-    print(f"нет постов в пулах: {no_pool_posts}")
+    print(f"Размечено: {sum(counts.values())}; пропущено: {sum(skipped.values())}")
+    print(f"нет постов в пулах: {skipped['no_pool_posts']}")
+    print(f"мало постов в пулах: {skipped['few_posts'] if args.all_tiers else 0}")
+    print(f"спам-каналов размечено: {spam_labeled}")
+    print(f"LLM: попыток={llm_attempts}, ошибок={llm_failures}, кап достигнут={'да' if cap_hit else 'нет'}")
+    tier_keys = ['shortlist', 'keep', 'drop', 'none'] + sorted(k for k in tiers if k not in ('shortlist', 'keep', 'drop', 'none'))
+    print("По тирам: " + ", ".join(f"{key}={tiers[key]}" for key in tier_keys))
     print(f"без вакансий → other: {no_jobs}")
     print(f"Понижено по доле вакансий: {demoted}")
     print("По направлениям: " + ", ".join(f"{key}={counts[key]}" for key in DIRECTIONS))

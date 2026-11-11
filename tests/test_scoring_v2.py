@@ -26,12 +26,12 @@ SCORING = {
     "preset": "hr",
     "grade": "lead",
     "location_region": "abroad",
-    "location_country": "Armenia",
+    "location_country": "Serbia",
     "format_preference": "remote_only",
-    "relocation_ready": ["Georgia", "Cyprus", "UAE", "EU", "Vietnam"],
+    "relocation_ready": ["Cyprus", "EU"],
     "salary_expectations": [
-        {"amount": 2000, "currency": "USD", "period": "month"},
-        {"amount": 150000, "currency": "RUB", "period": "month"},
+        {"amount": 1500, "currency": "USD", "period": "month"},
+        {"amount": 120000, "currency": "RUB", "period": "month"},
     ],
     "adjacent_roles": [{"name": "HRBP / People Partner", "pct": 60}, {"name": "Talent Sourcer", "pct": 40}],
     "weight_overrides": {},
@@ -133,8 +133,8 @@ def test_tasks(tasks_fit, expected):
 
 
 @pytest.mark.parametrize("amount,expected", [
-    (2400, 1.0), (2399, 0.9), (2041, 0.9), (2040, 0.8), (2000, 0.8), (1960, 0.8), (1959, 0.4), (1600, 0.4),
-    (1599, 0.0),
+    (1800, 1.0), (1799, 0.9), (1531, 0.9), (1530, 0.8), (1500, 0.8), (1470, 0.8), (1469, 0.4), (1200, 0.4),
+    (1199, 0.0),
 ])
 def test_salary_ratio_bands(amount, expected):
     assert _value("salary", {"salary_max": amount, "salary_currency": "USD", "salary_period": "month"}) == expected
@@ -166,41 +166,41 @@ def test_salary_no_planks_is_none():
 
 
 def test_salary_period_year_and_hour():
-    assert _value("salary", {"salary_max": 24000, "salary_currency": "USD", "salary_period": "year"}) == 0.8
-    assert _value("salary", {"salary_max": 28800, "salary_currency": "USD", "salary_period": "year"}) == 1.0
-    # 12.5 USD/час × 160 = 2000 USD/мес.
-    assert _value("salary", {"salary_max": 12.5, "salary_currency": "USD", "salary_period": "hour"}) == 0.8
+    assert _value("salary", {"salary_max": 18000, "salary_currency": "USD", "salary_period": "year"}) == 0.8
+    assert _value("salary", {"salary_max": 21600, "salary_currency": "USD", "salary_period": "year"}) == 1.0
+    # 9.375 USD/час × 160 = 1500 USD/мес.
+    assert _value("salary", {"salary_max": 9.375, "salary_currency": "USD", "salary_period": "hour"}) == 0.8
     assert _value("salary", {"salary_max": 5, "salary_currency": "USD", "salary_period": "hour"}) == 0.0
     # Неизвестный период трактуется как месяц.
-    assert _value("salary", {"salary_max": 2000, "salary_currency": "USD", "salary_period": "week"}) == 0.8
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD", "salary_period": "week"}) == 0.8
 
 
 def test_salary_plank_period_normalized():
-    planks = [{"amount": 24000, "currency": "USD", "period": "year"}]
-    assert _value("salary", {"salary_max": 2000, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
-    planks = [{"amount": 12.5, "currency": "USD", "period": "hour"}]
-    assert _value("salary", {"salary_max": 2000, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
+    planks = [{"amount": 18000, "currency": "USD", "period": "year"}]
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
+    planks = [{"amount": 9.375, "currency": "USD", "period": "hour"}]
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
 
 
 def test_salary_usdt_equals_usd():
-    assert _value("salary", {"salary_max": 2000, "salary_currency": "USDT"}) == 0.8
-    planks = [{"amount": 2000, "currency": "USDT", "period": "month"}]
-    assert _value("salary", {"salary_max": 2400, "salary_currency": "USD"}, salary_expectations=planks) == 1.0
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USDT"}) == 0.8
+    planks = [{"amount": 1500, "currency": "USDT", "period": "month"}]
+    assert _value("salary", {"salary_max": 1800, "salary_currency": "USD"}, salary_expectations=planks) == 1.0
     # Конвертация из USDT-планки идёт по курсу USD.
-    assert _value("salary", {"salary_max": 2000 / 1.08, "salary_currency": "EUR"}, salary_expectations=planks) == 0.8
+    assert _value("salary", {"salary_max": 1500 / 1.08, "salary_currency": "EUR"}, salary_expectations=planks) == 0.8
 
 
 def test_salary_rub_vacancy_uses_rub_plank_directly():
-    # По курсу 2000 USD = ~181 818 RUB; прямая планка 150 000 RUB должна победить.
-    assert _value("salary", {"salary_max": 150000, "salary_currency": "RUB"}) == 0.8
-    assert _value("salary", {"salary_max": 180000, "salary_currency": "RUB"}) == 1.0
+    # По курсу 1500 USD = ~136 364 RUB; прямая планка 120 000 RUB должна победить.
+    assert _value("salary", {"salary_max": 120000, "salary_currency": "RUB"}) == 0.8
+    assert _value("salary", {"salary_max": 144000, "salary_currency": "RUB"}) == 1.0
 
 
 def test_salary_eur_vacancy_converted_from_first_plank():
-    # 2000 USD / 1.08 = 1851.85 EUR.
-    assert _value("salary", {"salary_max": 1852, "salary_currency": "EUR"}) == 0.8
-    assert _value("salary", {"salary_max": 2300, "salary_currency": "EUR"}) == 1.0
-    assert _value("salary", {"salary_max": 1400, "salary_currency": "EUR"}) == 0.0
+    # 1500 USD / 1.08 = 1388.89 EUR.
+    assert _value("salary", {"salary_max": 1389, "salary_currency": "EUR"}) == 0.8
+    assert _value("salary", {"salary_max": 1700, "salary_currency": "EUR"}) == 1.0
+    assert _value("salary", {"salary_max": 1000, "salary_currency": "EUR"}) == 0.0
 
 
 def test_salary_missing_fx_rate_is_none():
@@ -228,8 +228,8 @@ def test_format_none_cases():
 
 
 @pytest.mark.parametrize("country,blocked", [
-    ("Germany", False), ("germany ", False), ("Cyprus", False), ("georgia", False), ("Armenia", False),
-    ("ARMENIA", False), ("Russia", True), ("Turkey", True), ("United Kingdom", True),
+    ("Germany", False), ("germany ", False), ("Cyprus", False), ("georgia", True), ("Serbia", False),
+    ("SERBIA", False), ("Russia", True), ("Turkey", True), ("United Kingdom", True),
 ])
 def test_format_office_country(country, blocked):
     facts = {"work_format": "office", "office_country": country}
@@ -448,7 +448,7 @@ def test_cap_not_biting_has_no_note():
 def test_reason_joins_notes():
     sp, preset = _setup()
     result = score_v2({"role_kind": "target", "employment": "contract", "detail_level": "medium",
-                       "tasks_fit": 1.0, "salary_max": 9000, "salary_currency": "USD"}, sp, preset)
+                       "tasks_fit": 1.0, "salary_max": 7000, "salary_currency": "USD"}, sp, preset)
     parts = result.reason.split("; ")
     assert "грейд не указан" in parts
     assert "срок контракта не указан" in parts
@@ -489,9 +489,9 @@ def test_foreign_office_rule_needs_profile_geography():
     assert _value("format", {"work_format": "hybrid", "office_country": "Russia"}, **over) == 0.9
     assert _note("format", {"work_format": "office", "office_country": "Russia"}, **over) == ""
     # Задана хотя бы одна страна — правило снова работает.
-    over["location_country"] = "Armenia"
+    over["location_country"] = "Serbia"
     assert _value("format", {"work_format": "office", "office_country": "Russia"}, **over) == 0.0
-    assert _value("format", {"work_format": "office", "office_country": "armenia"}, **over) == 1.0
+    assert _value("format", {"work_format": "office", "office_country": "serbia"}, **over) == 1.0
 
 
 HUGE = 10 ** 400
@@ -501,7 +501,7 @@ def test_huge_int_is_not_a_number_and_never_raises():
     sp, preset = _setup()
     assert _value("tasks", {"tasks_fit": HUGE}) is None
     assert _value("salary", {"salary_max": HUGE, "salary_min": HUGE, "salary_currency": "USD"}) == 0.5
-    assert _value("salary", {"salary_max": HUGE, "salary_min": 2000, "salary_currency": "USD"}) == 0.8
+    assert _value("salary", {"salary_max": HUGE, "salary_min": 1500, "salary_currency": "USD"}) == 0.8
     assert _value("employment", {"employment": "contract", "contract_months": HUGE}) == 0.6
     assert score_v2({key: HUGE for key in FACT_KEYS}, sp, preset).score is None
 
@@ -612,24 +612,24 @@ def test_validate_role_tasks_cap(value):
 
 # --------------------------- Раунд 2: период з/п ---------------------------
 @pytest.mark.parametrize("facts,value,note", [
-    # Правдоподобно месячная (0.2×..5× от ожидания 2000 USD) → месяц.
-    ({"salary_max": 2000, "salary_currency": "USD"}, 0.8, ""),
-    ({"salary_max": 400, "salary_currency": "USD"}, 0.0, "зарплата сильно ниже ожиданий"),
-    ({"salary_max": 10000, "salary_currency": "USD"}, 1.0, "зарплата заметно выше ожиданий"),
-    ({"salary_max": 2000, "salary_currency": "USDT", "salary_period": None}, 0.8, ""),
+    # Правдоподобно месячная (0.2×..5× от ожидания 1500 USD) → месяц.
+    ({"salary_max": 1500, "salary_currency": "USD"}, 0.8, ""),
+    ({"salary_max": 300, "salary_currency": "USD"}, 0.0, "зарплата сильно ниже ожиданий"),
+    ({"salary_max": 7500, "salary_currency": "USD"}, 1.0, "зарплата заметно выше ожиданий"),
+    ({"salary_max": 1500, "salary_currency": "USDT", "salary_period": None}, 0.8, ""),
     # Неправдоподобно → «не указана».
     ({"salary_max": 30000, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 10001, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 399, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 7501, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 299, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
     ({"salary_max": 25, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
     ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "week"}, 0.5, "период з/п неясен"),
     ({"salary_max": 30000, "salary_currency": "USD", "salary_period": 12}, 0.5, "период з/п неясен"),
-    # Сравнение — с планкой в ТОЙ ЖЕ валюте: RUB-планка 150 000, EUR — пересчёт первой (1851.85).
-    ({"salary_max": 150000, "salary_currency": "RUB"}, 0.8, ""),
+    # Сравнение — с планкой в ТОЙ ЖЕ валюте: RUB-планка 120 000, EUR — пересчёт первой (1388.89).
+    ({"salary_max": 120000, "salary_currency": "RUB"}, 0.8, ""),
     ({"salary_max": 2000000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
     ({"salary_max": 2000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 9000, "salary_currency": "EUR"}, 1.0, "зарплата заметно выше ожиданий"),
-    ({"salary_max": 9500, "salary_currency": "EUR"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 6900, "salary_currency": "EUR"}, 1.0, "зарплата заметно выше ожиданий"),
+    ({"salary_max": 7000, "salary_currency": "EUR"}, 0.5, "период з/п неясен"),
     # Период указан — догадка не применяется.
     ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "year"}, 1.0,
      "зарплата заметно выше ожиданий"),
@@ -677,13 +677,12 @@ def test_validate_period_guess_bounds(key, value):
 # --------------------------- Раунд 2: страны ---------------------------
 @pytest.mark.parametrize("country,value,note", [
     # Алиасы: обе стороны приводятся к каноническому названию.
-    ("United Arab Emirates", 1.0, ""), ("united arab emirates", 1.0, ""), ("UAE", 1.0, ""), ("u.a.e.", 1.0, ""),
-    ("Czech Republic", 1.0, ""), ("The Netherlands", 1.0, ""), ("Viet Nam", 1.0, ""),
+    ("United Arab Emirates", 0.0, "офис в стране вне списка переезда: United Arab Emirates"), ("united arab emirates", 0.0, "офис в стране вне списка переезда: united arab emirates"), ("UAE", 0.0, "офис в стране вне списка переезда: UAE"), ("u.a.e.", 0.0, "офис в стране вне списка переезда: u.a.e."),
+    ("Czech Republic", 1.0, ""), ("The Netherlands", 1.0, ""), ("Viet Nam", 0.0, "офис в стране вне списка переезда: Viet Nam"),
+    ("Türkiye", 1.0, ""), ("Great Britain", 1.0, ""), ("uk", 1.0, ""),
     # Известная страна вне списка → 0.
     ("USA", 0.0, "офис в стране вне списка переезда: USA"),
     ("United States of America", 0.0, "офис в стране вне списка переезда: United States of America"),
-    ("Great Britain", 0.0, "офис в стране вне списка переезда: Great Britain"),
-    ("uk", 0.0, "офис в стране вне списка переезда: uk"),
     ("Russian Federation", 0.0, "офис в стране вне списка переезда: Russian Federation"),
     # Неизвестное название — не вердикт: обычная матрица + пометка.
     ("Atlantis", 1.0, "страна офиса не распознана"),
@@ -694,8 +693,9 @@ def test_validate_period_guess_bounds(key, value):
 ])
 def test_office_country_aliases_and_known(country, value, note):
     facts = {"work_format": "office", "office_country": country}
-    assert _value("format", facts, format_preference="office") == value
-    assert _note("format", facts, format_preference="office") == note
+    over = {"format_preference": "office", "relocation_ready": ["Turkey", "United Kingdom", "Czechia", "Netherlands"]}
+    assert _value("format", facts, **over) == value
+    assert _note("format", facts, **over) == note
 
 
 def test_office_country_unknown_uses_matrix_value():
@@ -730,7 +730,7 @@ def test_country_config_defaults():
 
 def test_country_config_from_custom_values():
     cfg = Config()
-    cfg.scoring_v2.known_countries = ["Narnia", "Armenia"]
+    cfg.scoring_v2.known_countries = ["Narnia", "Serbia"]
     cfg.scoring_v2.country_aliases = {"The Wardrobe": "Narnia"}
     over = {"format_preference": "office"}
     assert _value("format", {"work_format": "office", "office_country": "the wardrobe"}, cfg, **over) == 0.0
@@ -884,9 +884,9 @@ def test_resolve_preset_bad_weight_becomes_zero(caplog):
 def test_effective_scoring_parses_profile():
     sp = effective_scoring(_profile())
     assert sp.preset == "hr" and sp.grade == "lead" and sp.location_region == "abroad"
-    assert sp.location_country == "Armenia" and sp.format_preference == "remote_only"
-    assert sp.relocation_ready == ("Georgia", "Cyprus", "UAE", "EU", "Vietnam")
-    assert sp.salary_expectations == ((2000.0, "USD", "month"), (150000.0, "RUB", "month"))
+    assert sp.location_country == "Serbia" and sp.format_preference == "remote_only"
+    assert sp.relocation_ready == ("Cyprus", "EU")
+    assert sp.salary_expectations == ((1500.0, "USD", "month"), (120000.0, "RUB", "month"))
     assert sp.adjacent_roles == (("HRBP / People Partner", 60.0), ("Talent Sourcer", 40.0))
     assert sp.weight_overrides == {} and sp.domain_tiers is None
     assert sp.skills == ("Python", "Executive Search")
@@ -907,7 +907,7 @@ def test_effective_scoring_inherits_from_base():
     assert sp.employment_preference == "full_time"
     assert effective_scoring(Profile(scoring={"employment_preference": "contract"}), base).employment_preference == "contract"
     assert sp.relocation_ready == ()                  # пустой список — осознанное значение
-    assert sp.salary_expectations == ((2000.0, "USD", "month"), (150000.0, "RUB", "month"))
+    assert sp.salary_expectations == ((1500.0, "USD", "month"), (120000.0, "RUB", "month"))
     assert sp.weight_overrides == {"salary": 0.3, "tasks": 0.5, "benefits": 0.05}
     assert sp.skills == ("Python", "Executive Search")  # свои пусты → от базы
 
@@ -921,7 +921,7 @@ def test_effective_scoring_own_skills_win_and_same_base():
 
 def test_effective_scoring_drops_invalid_with_warn(caplog):
     profile = Profile(scoring={
-        "preset": 5, "grade": "guru", "location_region": True, "location_country": ["Armenia"],
+        "preset": 5, "grade": "guru", "location_region": True, "location_country": ["Serbia"],
         "format_preference": "remote", "relocation_ready": "Georgia",
         "salary_expectations": [{"amount": True, "currency": "USD", "period": "month"},
                                 {"amount": 1000, "currency": "GBP", "period": "month"},
@@ -1174,7 +1174,7 @@ def test_real_profile_yaml_validates_clean():
     assert validate_scoring_v2(Config(), {"main": profile}) == []
     sp = effective_scoring(profile)
     assert sp.preset == "hr" and sp.grade == "lead" and sp.location_region == "abroad"
-    assert sp.location_country == "Armenia" and sp.format_preference == "remote_only"
+    assert sp.location_country == "Serbia" and sp.format_preference == "remote_only"
     assert sp.employment_preference == "full_time"
     assert sp.relocation_ready == ("EU",)
     assert sp.salary_expectations == ((1000.0, "USD", "month"),)

@@ -277,7 +277,7 @@ def context():
                               autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
                               shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70, autopilot_forbidden_languages=[]),
                           resumes=[])
-    app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
+    app = SimpleNamespace(cfg=cfg, profile=Profile(headline='Recruiter'), profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)
     return SimpleNamespace(db=db, app=app, log=logging.getLogger('test'),
                            notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited')),

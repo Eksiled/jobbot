@@ -5,7 +5,7 @@ headline: "Recruitment Lead — пример профиля"
 # Потолок мэтча для работы в кадровом агентстве.
 agency_cap: 75
 summary: "Пример специалиста по подбору в технологических компаниях."
-location: "Город N; готов к переезду: ЕС"
+location: "Белград; готов к переезду: ЕС"
 # Ожидания по зарплате учитываются в match-скоринге.
 salary_expectation: "от 1000 USD/мес"
 # Целевые роли поиска.
@@ -65,7 +65,7 @@ scoring:
   preset: hr
   grade: lead
   location_region: abroad
-  location_country: Armenia
+  location_country: Serbia
   format_preference: remote_only
   employment_preference: full_time
   relocation_ready: [EU]

@@ -28,7 +28,7 @@ def test_draft_checks_pass_and_fail():
     assert not check_draft(phrase, 'Здравствуйте')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?')[0].passed
     assert check_draft(relocation, 'Hello.\n\nIs relocation supported?\n\nBest regards')[0].passed
-    assert check_draft(relocation, "...\n\nI'm currently in Yerevan, is relocation support provided?\n\nOn salary I'm looking at around 2000 USD/month net.\n\nHappy to hop on a call if the profile fits, thanks.")[0].passed
+    assert check_draft(relocation, "...\n\nI'm currently in Belgrade, is relocation support provided?\n\nOn salary I'm looking at around 1500 USD/month net.\n\nHappy to hop on a call if the profile fits, thanks.")[0].passed
     assert not check_draft(relocation, 'Is relocation supported?\n\nWhat is the team size?')[0].passed
     assert check_draft(relocation, 'Здравствуйте! Поможете ли с переездом?')[0].passed
     assert check_draft(relocation, 'Поможете ли переехать?')[0].passed
@@ -91,7 +91,7 @@ def test_low_info_pipeline_checks():
 
 def test_deleted_smoke_outreach_is_reported_as_missing():
     import part_tg_outreach as outreach
-    ctx = NS(db=NS(get_tg_vacancy=lambda _: None), notifier=NS(send=AsyncMock()))
+    ctx = NS(app=NS(profile=Profile(headline='Recruiter')), db=NS(get_tg_vacancy=lambda _: None), notifier=NS(send=AsyncMock()))
     asyncio.run(outreach.outreach_task(ctx, 42))
     ctx.notifier.send.assert_awaited_once_with('Вакансия не найдена.')
 
@@ -101,7 +101,7 @@ def test_smoke_runs_pipeline_twice_without_dedup_or_hh_mark(tmp_path, monkeypatc
         db = DB(tmp_path / 'smoke-run.sqlite')
         outside_cv = tmp_path / 'outside.pdf'
         outside_cv.write_text('CV')
-        profile = NS(location='Yerevan, Armenia', contacts={})
+        profile = NS(location='Belgrade, Serbia', contacts={})
         app = NS(profile=profile, profiles={}, root=tmp_path,
                  cfg=NS(general=NS(timezone='UTC', relocation_penalty=15),
                         tg_monitor=TgMonitorCfg(min_match_score=0), resumes=[], cv_path=str(outside_cv)))
@@ -322,9 +322,9 @@ def test_render_report_cap_holds_with_v2_block():
 
 
 _V2_SCORING = {
-    'preset': 'hr', 'grade': 'lead', 'location_region': 'abroad', 'location_country': 'Armenia',
+    'preset': 'hr', 'grade': 'lead', 'location_region': 'abroad', 'location_country': 'Serbia',
     'format_preference': 'remote_only', 'relocation_ready': ['Georgia'],
-    'salary_expectations': [{'amount': 2000, 'currency': 'USD', 'period': 'month'}],
+    'salary_expectations': [{'amount': 1500, 'currency': 'USD', 'period': 'month'}],
     'adjacent_roles': [{'name': 'Talent Sourcer', 'pct': 40}], 'weight_overrides': {},
 }
 _V2_FACTS = {
@@ -338,7 +338,7 @@ _V2_FACTS = {
 
 def _v2_smoke_ctx(tmp_path, monkeypatch, extract):
     db = DB(tmp_path / 'smoke-v2.sqlite')
-    profile = Profile(location='Yerevan, Armenia', scoring=dict(_V2_SCORING))
+    profile = Profile(location='Belgrade, Serbia', scoring=dict(_V2_SCORING))
     app = NS(profile=profile, profiles={}, root=tmp_path,
              cfg=NS(general=NS(timezone='UTC', relocation_penalty=15), scoring_v2=Config().scoring_v2,
                     tg_monitor=TgMonitorCfg(min_match_score=0), resumes=[], cv_path=''))

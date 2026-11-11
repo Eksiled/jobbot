@@ -29,9 +29,9 @@ def test_fmt_gap():
 
 def test_fmt_published_local_tz_bold():
     dt = datetime(2026, 10, 25, 14, 30, tzinfo=UTC)
-    # Asia/Yerevan = UTC+4 -> 18:30, жирная HTML-строка для карточки
-    assert _fmt_published(dt, "Asia/Yerevan") == "📅 <b>Опубликовано: 25.10.2026, 18:30</b>"
-    assert _fmt_published(None, "Asia/Yerevan") == ""
+    # Asia/Dubai = UTC+4 -> 18:30, жирная HTML-строка для карточки
+    assert _fmt_published(dt, "Asia/Dubai") == "📅 <b>Опубликовано: 25.10.2026, 18:30</b>"
+    assert _fmt_published(None, "Asia/Dubai") == ""
 
 
 def _backfill_ctx(monitoring: bool, meta: dict, sent: list):

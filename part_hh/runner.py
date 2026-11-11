@@ -24,7 +24,7 @@ from core.agency import (
     apply_agency_cap,
 )
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import PROJECT_ROOT, LettersCfg
+from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, LettersCfg, profile_is_empty
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
@@ -72,6 +72,7 @@ _TG_HH_TASKS: set[asyncio.Task] = set()
 _ANALYSIS_FAILS: dict[str, int] = {}
 _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
+_profile_missing_logged = False
 
 
 class HHAnalysisUnparsed(Exception):
@@ -894,6 +895,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
+    global _profile_missing_logged
     if not dry_run and not screen_only and block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
         return
@@ -1109,6 +1111,12 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     continue
                 interactive_cards.append((v, info, published_at, key, text, score))
         for v, info, published_at, key, text, score in interactive_cards:
+            if not dry_run and profile_is_empty(ctx.app.profile):
+                if not _profile_missing_logged:
+                    _profile_missing_logged = True
+                    ctx.log.warning('[part_hh] interactive applying skipped: profile missing')
+                    await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+                break
             if ctx.hh_stop_requested or applied >= remaining or (max_apply and applied >= max_apply):
                 break
             if ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
@@ -1252,6 +1260,13 @@ async def _defer_markup_draft(ctx, vac_id):
 
 
 async def _submit_locked(ctx, vac_id, url, cover_text, chosen_key, *, dry_run, release_claim=False):
+    if not dry_run and profile_is_empty(ctx.app.profile):
+        if release_claim:
+            row = ctx.db.hh_get(vac_id)
+            if row and row['status'] == 'drafted':
+                ctx.db.hh_update_pre_send(vac_id, status='matched')
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return _SUBMIT_PAUSED
     try:
         async with _guarded_page(ctx) as page:
             row = ctx.db.hh_get(vac_id)
@@ -1296,6 +1311,9 @@ async def _dialog_guarded(ctx, **kwargs):
 async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> None:
     """Отклик на одну вакансию по кнопке из фонового скрининга: открыть, написать
     сопроводительное, показать на подтверждение, отправить. Сериализовано через лок."""
+    if not dry_run and profile_is_empty(ctx.app.profile):
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return
     if not dry_run and block.markup_paused(ctx):
         await _defer_markup_draft(ctx, vac_id)
         return
@@ -1430,6 +1448,9 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
 
 
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
+    if profile_is_empty(ctx.app.profile):
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return
     if block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
         return

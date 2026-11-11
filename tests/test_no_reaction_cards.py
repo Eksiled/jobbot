@@ -38,7 +38,7 @@ def add_hh(db, vid, score, status='matched'):
 
 def context(db, choices=()):
     return SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=choices)),
-                           app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван')),
+                           app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград')),
                            hh_running=False, hh_deferred_active=False, hh_stop_requested=False,
                            log=logging.getLogger('test'))
 
@@ -69,7 +69,7 @@ def test_mixed_cards_and_actions(db, choice):
     ctx = context(db, [choice, choice])
     asyncio.run(runner.show_no_reaction(ctx, items, 5, 3))
     calls = ctx.notifier.triage.await_args_list
-    assert calls[0].args == ('✈️ TG: ' + tg_deferred_card(tg, 'Ереван'), tg_deferred_options(tg))
+    assert calls[0].args == ('✈️ TG: ' + tg_deferred_card(tg, 'Белград'), tg_deferred_options(tg))
     assert calls[1].args[0] == '🌐 HH: ' + runner._deferred_card(hh)
     assert calls[1].args[1] is runner.TRIAGE_OPTIONS
     assert all(call.kwargs == {'header': 'Без реакции:'} for call in calls)

@@ -633,11 +633,11 @@ def test_adjacent_kind_with_null_adjacent_role_is_valid_pair():
 # ---------------- реальная секция scoring (как в config/profile.yaml) ----------------
 
 REAL_SCORING = {
-    "preset": "hr", "grade": "lead", "location_region": "abroad", "location_country": "Armenia",
+    "preset": "hr", "grade": "lead", "location_region": "abroad", "location_country": "Serbia",
     "format_preference": "remote_only",
-    "relocation_ready": ["Georgia", "Cyprus", "UAE", "EU", "Vietnam"],
-    "salary_expectations": [{"amount": 2000, "currency": "USD", "period": "month"},
-                            {"amount": 150000, "currency": "RUB", "period": "month"}],
+    "relocation_ready": ["Cyprus", "EU"],
+    "salary_expectations": [{"amount": 1500, "currency": "USD", "period": "month"},
+                            {"amount": 120000, "currency": "RUB", "period": "month"}],
     "adjacent_roles": [{"name": "Head of HR / HR Director", "pct": 50},
                        {"name": "HRBP / People Partner", "pct": 60},
                        {"name": "HR Generalist", "pct": 60},

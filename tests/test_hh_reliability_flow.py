@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config
+from core.config import PROFILE_MISSING_NOTICE, Config, Profile
 from core.db import DB
 from core.notify import Decision
 from part_hh import runner
@@ -15,7 +15,7 @@ from part_hh import runner
 def cycle_setup(tmp_path, monkeypatch, vacancies):
     db = DB(tmp_path / 'flow.db')
     cfg = Config()
-    ctx = NS(db=db, app=NS(cfg=cfg, profile={}), notifier=NS(send=AsyncMock()),
+    ctx = NS(db=db, app=NS(cfg=cfg, profile=Profile(headline='Recruiter')), notifier=NS(send=AsyncMock()),
              textgen=object(), run_id='run', hh_running=False, hh_deferred_active=False,
              hh_stop_requested=False, hh_resume_ids_resolved=True, resume_ids={},
              log=logging.getLogger(__name__))
@@ -52,6 +52,26 @@ def test_interactive_limit_stops_scanning(tmp_path, monkeypatch):
     asyncio.run(runner.run_hh_cycle(ctx, max_apply=1))
     assert fetch.await_count == 1
     assert ctx.db.hh_get('2') is None
+    ctx.db.close()
+
+
+def test_interactive_empty_profile_notifies_once_and_releases_cards(tmp_path, monkeypatch, caplog):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(2))
+    ctx.app.profile = Profile()
+    monkeypatch.setattr(runner, '_profile_missing_logged', False)
+    submit = AsyncMock()
+    monkeypatch.setattr(runner, 'apply_to_vacancy', submit)
+
+    for _ in range(2):
+        asyncio.run(runner.run_hh_cycle(ctx, dry_run=False))
+        for vacancy_id in ('1', '2'):
+            row = ctx.db.hh_get(vacancy_id)
+            assert row['status'] == 'matched'
+            assert row['last_recommended_run'] is None
+
+    submit.assert_not_awaited()
+    assert sum(call.args == (PROFILE_MISSING_NOTICE,) for call in ctx.notifier.send.await_args_list) == 1
+    assert caplog.text.count('interactive applying skipped: profile missing') == 1
     ctx.db.close()
 
 
@@ -145,7 +165,7 @@ def test_analysis_log_failure_still_releases_attempt(tmp_path, monkeypatch, capl
 def test_submit_releases_tg_claim_on_pause(tmp_path, monkeypatch, markup):
     db = DB(tmp_path / 'claim.db')
     db.add_hh('1', status='drafted')
-    ctx = NS(db=db, notifier=NS(send=AsyncMock()), log=logging.getLogger(__name__))
+    ctx = NS(db=db, app=NS(profile=NS(headline='Recruiter')), notifier=NS(send=AsyncMock()), log=logging.getLogger(__name__))
 
     @asynccontextmanager
     async def page(_ctx):

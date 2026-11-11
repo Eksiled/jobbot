@@ -12,7 +12,7 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.anomaly_job import check_anomalies
-from core.config import load_app
+from core.config import PROFILE_MISSING_NOTICE, load_app, profile_is_empty
 from core.context import AppContext
 from core.daily_summary import setup as daily_summary_setup
 from core.db import DB
@@ -178,6 +178,12 @@ async def main() -> None:
         await notifier.send("🤖 Jobbot запущен.")
     except Exception:
         log.exception("Не удалось отправить стартовое уведомление")
+
+    if profile_is_empty(app.profile):
+        try:
+            await notifier.send(PROFILE_MISSING_NOTICE)
+        except Exception:
+            log.exception("Не удалось отправить предупреждение об отсутствии профиля")
 
     try:
         await notifier.start_polling()  # блокирует до останова

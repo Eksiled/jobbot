@@ -97,7 +97,7 @@ def test_submit_rechecks_status_under_lock(monkeypatch):
     monkeypatch.setattr(runner, '_guarded_page', page)
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     db = SimpleNamespace(hh_get=lambda _: {'status': 'sent', 'title': 'Role'})
-    ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()))
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(profile=SimpleNamespace(headline='Recruiter')), notifier=SimpleNamespace(send=AsyncMock()))
     assert asyncio.run(runner._submit_locked(ctx, '1', 'url', 'cover', 'a', dry_run=False)) is None
     apply.assert_not_awaited()
 

@@ -30,7 +30,7 @@ def test_states_salary_without_figure(text):
     assert not states_salary(text)
 
 
-def render(method, vacancy=PAYTERIA, expectation='от 2000 USD/мес', **kwargs):
+def render(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', **kwargs):
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
@@ -42,7 +42,7 @@ def render(method, vacancy=PAYTERIA, expectation='от 2000 USD/мес', **kwarg
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 def test_salary_rules(method):
     prompt = render(method)
-    assert SALARY_LINE_RULE.format(salary='от 2000 USD/мес') in prompt
+    assert SALARY_LINE_RULE.format(salary='от 1500 USD/мес') in prompt
     assert NO_SALARY_RULE not in prompt
     prompt = render(method, vacancy='Зарплата: 3000$')
     assert NO_SALARY_RULE in prompt
@@ -54,7 +54,7 @@ def test_salary_rules(method):
 
 @pytest.mark.parametrize(('salary', 'expected'), [
     ('от 3000 USD', NO_SALARY_RULE),
-    ('не указана', SALARY_LINE_RULE.format(salary='от 2000 USD/мес')),
+    ('не указана', SALARY_LINE_RULE.format(salary='от 1500 USD/мес')),
 ])
 def test_cover_separate_salary(salary, expected):
     prompt = render('cover_letter', salary=salary)
@@ -86,16 +86,16 @@ def test_empty_salary_rule_does_not_add_blank_line(method, next_rule):
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize(('vacancy', 'expected', 'excluded'), [
-    ('Ищем IT-рекрутера в команду', 'от 150 000 ₽/мес', 'от 2000 USD/мес'),
-    ('We are looking for a recruiter', 'from 2000 USD/month', 'от 150 000 ₽/мес'),
+    ('Ищем IT-рекрутера в команду', 'от 120 000 ₽/мес', 'от 1500 USD/мес'),
+    ('We are looking for a recruiter', 'from 1500 USD/month', 'от 120 000 ₽/мес'),
 ])
 def test_structured_salary_and_location(method, vacancy, expected, excluded):
     profile = Profile(
-        salary_expectation='от 2000 USD/мес или от 150 000 ₽/мес',
-        location='Ереван; готов к переезду: Грузия',
+        salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес',
+        location='Белград; готов к переезду: Грузия',
         scoring={'format_preference': 'remote_only', 'employment_preference': 'full_time', 'salary_expectations': [
-            {'amount': 2000, 'currency': 'USD', 'period': 'month'},
-            {'amount': 150000, 'currency': 'RUB', 'period': 'month'},
+            {'amount': 1500, 'currency': 'USD', 'period': 'month'},
+            {'amount': 120000, 'currency': 'RUB', 'period': 'month'},
         ]},
     )
     gen = TextGen.__new__(TextGen)
@@ -107,19 +107,19 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     assert SALARY_LINE_RULE.format(salary=expected) in prompt
     assert SALARY_LINE_RULE.format(salary=excluded) not in prompt
     assert ('Рассматриваю удалённую, полную занятость.' in prompt) == vacancy.startswith('Ищем')
-    assert ('город кандидата — «Ереван»' in prompt) == vacancy.startswith('Ищем')
+    assert ('город кандидата — «Белград»' in prompt) == vacancy.startswith('Ищем')
     assert 'сферу и бизнес работодателя' in prompt
     assert 'конкретные типы закрытых ролей' in prompt
 
 
 @pytest.mark.parametrize(('vacancy', 'expected'), [
-    ('Ищем рекрутера', 'от 150 000 ₽/мес'),
-    ('Hiring a recruiter', 'from 2000 USD/month'),
+    ('Ищем рекрутера', 'от 120 000 ₽/мес'),
+    ('Hiring a recruiter', 'from 1500 USD/month'),
 ])
 def test_free_salary_plank(vacancy, expected):
     from core.text_gen import salary_rule
 
-    profile = Profile(salary_expectation='от 2000 USD/мес или от 150 000 ₽/мес')
+    profile = Profile(salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес')
     assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
 
 
@@ -131,23 +131,23 @@ def test_free_salary_wins_over_structured(vacancy, free, expected):
     from core.text_gen import salary_rule
 
     profile = Profile(salary_expectation=free, scoring={'salary_expectations': [
-        {'amount': 150000, 'currency': 'RUB', 'period': 'month'},
-        {'amount': 2000, 'currency': 'USD', 'period': 'month'},
+        {'amount': 120000, 'currency': 'RUB', 'period': 'month'},
+        {'amount': 1500, 'currency': 'USD', 'period': 'month'},
     ]})
     assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
 
 
 @pytest.mark.parametrize(('vacancy', 'free', 'period', 'expected'), [
-    ('Ищем рекрутера', 'about 2,500 USD/month', 'month', 'от 150 000 ₽/мес'),
-    ('Ищем рекрутера', '', 'year', 'от 150 000 ₽/год'),
-    ('Hiring a recruiter', 'около 175 000 ₽/мес', 'month', 'from 2,000 USD/month'),
+    ('Ищем рекрутера', 'about 2,500 USD/month', 'month', 'от 120 000 ₽/мес'),
+    ('Ищем рекрутера', '', 'year', 'от 120 000 ₽/год'),
+    ('Hiring a recruiter', 'около 175 000 ₽/мес', 'month', 'from 1,500 USD/month'),
 ])
 def test_structured_salary_fallback(vacancy, free, period, expected):
     from core.text_gen import salary_rule
 
     profile = Profile(salary_expectation=free, scoring={'salary_expectations': [
-        {'amount': 150000, 'currency': 'RUB', 'period': period},
-        {'amount': 2000, 'currency': 'USD', 'period': period},
+        {'amount': 120000, 'currency': 'RUB', 'period': period},
+        {'amount': 1500, 'currency': 'USD', 'period': period},
     ]})
     assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
 
@@ -156,7 +156,7 @@ def test_salary_and_location_missing_or_stated():
     from core.text_gen import _format_location_rule, salary_rule
 
     profile = Profile(location='Тбилиси; готов к переезду: Грузия', scoring={'format_preference': 'remote_only',
-        'salary_expectations': [{'amount': 150000, 'currency': 'RUB', 'period': 'month'}]})
+        'salary_expectations': [{'amount': 120000, 'currency': 'RUB', 'period': 'month'}]})
     assert salary_rule(profile, 'Вакансия. Зарплата: 200 000 ₽') == NO_SALARY_RULE
     rule = _format_location_rule(profile, 'Вакансия')
     assert '«Тбилиси»' in rule
@@ -170,8 +170,8 @@ def test_salary_and_location_missing_or_stated():
 @pytest.mark.parametrize(('vacancy', 'location_line', 'relocation'), [
     ('Ищем рекрутера на удалённую работу', True, False),
     ('Ищем рекрутера в команду', True, False),
-    ('Ищем рекрутера, работа в офисе в Ереване', False, False),
-    ('Ищем рекрутера, гибридный формат в Ереване', False, False),
+    ('Ищем рекрутера, работа в офисе в Белграде', False, False),
+    ('Ищем рекрутера, гибридный формат в Белграде', False, False),
     ('Ищем рекрутера, работа в офисе в Дубае', False, True),
 ])
 def test_location_and_relocation_rules(method, vacancy, location_line, relocation):
@@ -181,11 +181,11 @@ def test_location_and_relocation_rules(method, vacancy, location_line, relocatio
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте.')
-    profile = Profile(location='Ереван', scoring={'format_preference': 'remote_only'})
+    profile = Profile(location='Белград', scoring={'format_preference': 'remote_only'})
     getattr(gen, method)(vacancy, profile)
     prompt = gen._call.call_args.args[1]
-    assert ('город кандидата — «Ереван»' in prompt) is location_line
-    assert (RELOCATION_ASK_RULE.format(city='Ереван') in prompt) is relocation
+    assert ('город кандидата — «Белград»' in prompt) is location_line
+    assert (RELOCATION_ASK_RULE.format(city='Белград') in prompt) is relocation
 
 
 @pytest.mark.parametrize(('vacancy', 'russian'), [
@@ -202,8 +202,8 @@ def test_vacancy_language_uses_words(vacancy, russian):
 
 
 @pytest.mark.parametrize(('vacancy', 'free', 'expected'), [
-    ('Hiring a recruiter', 'от 150 000 ₽/мес', 'from 150 000 ₽/month'),
-    ('Ищем рекрутера', 'from 150 000 ₽/мес', 'от 150 000 ₽/мес'),
+    ('Hiring a recruiter', 'от 120 000 ₽/мес', 'from 120 000 ₽/month'),
+    ('Ищем рекрутера', 'from 120 000 ₽/мес', 'от 120 000 ₽/мес'),
 ])
 def test_free_salary_language_normalization(vacancy, free, expected):
     from core.text_gen import salary_rule
@@ -213,12 +213,12 @@ def test_free_salary_language_normalization(vacancy, free, expected):
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize(('vacancy', 'expected', 'location'), [
-    ('Ищем рекрутера, оплата в USDT', 'от 2000 USD/мес', False),
-    ('Ищем рекрутера без указания валюты', 'от 150 000 ₽/мес', True),
+    ('Ищем рекрутера, оплата в USDT', 'от 1500 USD/мес', False),
+    ('Ищем рекрутера без указания валюты', 'от 120 000 ₽/мес', True),
 ])
 def test_currency_controls_plank_and_location(method, vacancy, expected, location):
-    profile = Profile(salary_expectation='от 2000 USD/мес или от 150 000 ₽/мес',
-                      location='Ереван', scoring={'format_preference': 'remote_only'})
+    profile = Profile(salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес',
+                      location='Белград', scoring={'format_preference': 'remote_only'})
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
@@ -226,7 +226,7 @@ def test_currency_controls_plank_and_location(method, vacancy, expected, locatio
     getattr(gen, method)(vacancy, profile)
     prompt = gen._call.call_args.args[1]
     assert SALARY_LINE_RULE.format(salary=expected) in prompt
-    assert ('город кандидата — «Ереван»' in prompt) is location
+    assert ('город кандидата — «Белград»' in prompt) is location
     assert ('Рассматриваю удалённую работу.' in prompt) is location
 
 

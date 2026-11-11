@@ -633,7 +633,7 @@ def test_run_auto_adds_all_selected_and_sends_remove_notice(monkeypatch, tmp_pat
         assert result['added'] == 2 and result['carded'] == 2 and result['stopped'] is None
         ctx.notifier.send.assert_awaited_once()
         text = ctx.notifier.send.await_args.args[0]
-        assert text.startswith('➕ Добавил на чтение 2 каналов из поиска по постам:')
+        assert text.startswith('➕ Добавил на чтение 2 канала из поиска по постам:')
         assert 'не добавлен' not in text and len(text) < 4096
         assert notice_buttons(ctx) == [['psd:rm:alpha'], ['psd:rm:beta']]
         assert io._read_json(ctx, 'post_search_pending', dict) == {}
@@ -696,7 +696,7 @@ def test_run_failed_add_keeps_pending_and_offers_retry(monkeypatch, tmp_path, ca
         assert ctx.db.enqueued == [('alpha', 50.0, 1, 10)]
         assert result['added'] == 1 and result['carded'] == 2
         text = ctx.notifier.send.await_args.args[0]
-        assert text.startswith('➕ Добавил на чтение 1 каналов')
+        assert text.startswith('➕ Добавил на чтение 1 канал из')
         assert '⚠️ не добавлен (RuntimeError)' in text
         assert notice_buttons(ctx) == [['psd:rm:alpha'], ['psd:add:beta']]
         pending = io._read_json(ctx, 'post_search_pending', dict)
@@ -767,6 +767,9 @@ def test_notice_send_cancellation_stores_alert_and_propagates(monkeypatch, tmp_p
         ctx.notifier.send.assert_awaited_once()
         saved = json.loads(ctx.db.get_meta('post_search_last_run'))
         assert saved['stopped'] == 'cancelled' and saved['added'] == 1
+        # The day is consumed: channels were added, a second notice must not follow.
+        assert saved['carded'] == 1
+        assert sum(entry[1] == 'card_sent' for entry in ctx.db.actions) == 1
 
     asyncio.run(scenario())
 
@@ -872,15 +875,40 @@ def test_remove_unknown_channel_only_rejects():
     asyncio.run(scenario())
 
 
-def test_remove_without_monitoring_still_rejects():
-    """Regression: with monitoring down the channel is rejected and the owner told to retry."""
+def test_remove_without_monitoring_rejects_and_retries_later():
+    """Regression: with monitoring down the press is not final; the next one unlistens."""
     async def scenario():
         ctx = remove_context()
-        ctx.tg_unlisten_channel = None
+        unlisten, ctx.tg_unlisten_channel = ctx.tg_unlisten_channel, None
         toast = await io.handle_post_search_remove(ctx, 'example')
-        assert toast == 'Мониторинг недоступен, повтори позже'
+        assert toast == 'Не удалось снять (мониторинг недоступен), повтори'
         assert io._read_json(ctx, 'post_search_rejected', list) == ['example']
         assert not io._REMOVE_TASKS
+        assert ctx.db.onboard_rows[0]['status'] == 'active'
+        ctx.tg_unlisten_channel = unlisten
+        assert await io.handle_post_search_remove(ctx, 'example') == 'Убираю @example из чтения'
+        await asyncio.gather(*list(io._REMOVE_TASKS))
+        unlisten.assert_awaited_once_with('example', False, last_error='post_search_removed')
+        assert ctx.db.onboard_rows[0]['status'] == 'left'
+        assert io._read_json(ctx, 'post_search_rejected', list) == ['example']
+
+    asyncio.run(scenario())
+
+
+def test_remove_retries_after_worker_failure():
+    """Regression: a failed removal leaves the row active, so a second press unlistens again."""
+    async def scenario():
+        ctx = remove_context()
+        ctx.tg_unlisten_channel = AsyncMock(side_effect=RuntimeError('boom'))
+        assert await io.handle_post_search_remove(ctx, 'example') == 'Убираю @example из чтения'
+        await asyncio.gather(*list(io._REMOVE_TASKS))
+        ctx.notifier.send.assert_awaited_once_with(
+            'Не удалось убрать @example; нажми «убрать» ещё раз позже.')
+        assert ctx.db.onboard_rows[0]['status'] == 'active'
+        assert await io.handle_post_search_remove(ctx, 'example') == 'Убираю @example из чтения'
+        await asyncio.gather(*list(io._REMOVE_TASKS))
+        assert ctx.tg_unlisten_channel.await_count == 2
+        assert io._read_json(ctx, 'post_search_rejected', list) == ['example']
 
     asyncio.run(scenario())
 

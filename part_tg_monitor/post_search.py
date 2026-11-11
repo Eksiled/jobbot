@@ -96,14 +96,15 @@ def _channel_lines(c):
     return lines
 
 
-def _card_order(candidates, card_max):
+def card_order(candidates, card_max):
+    """Best candidates first, cut to the notification size."""
     return sorted(candidates, key=lambda c: (-c['distinct_queries'], -c['hits'],
                   -c['hr_vacancy_share'], c['username']))[:card_max]
 
 
 def build_card(candidates, card_max=10):
     """Legacy approval card: escaped message text and add/reject button specifications."""
-    selected = _card_order(candidates, card_max)
+    selected = card_order(candidates, card_max)
     lines = [f'🔎 Новые каналы с HR-вакансиями (поиск по постам): {len(selected)}']
     buttons = []
     for c in selected:
@@ -113,6 +114,15 @@ def build_card(candidates, card_max=10):
     return '\n'.join(lines), buttons
 
 
+def channels_word(count):
+    """Russian plural of «канал» for a count."""
+    if count % 10 == 1 and count % 100 != 11:
+        return 'канал'
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return 'канала'
+    return 'каналов'
+
+
 def build_notice(candidates, failed=None, card_max=10):
     """Auto-add notification: escaped text and one remove/retry button row per channel.
 
@@ -120,9 +130,10 @@ def build_notice(candidates, failed=None, card_max=10):
     a manual retry button instead of the remove button.
     """
     failed = failed or {}
-    selected = _card_order(candidates, card_max)
+    selected = card_order(candidates, card_max)
     added = sum(c['username'] not in failed for c in selected)
-    lines = [f'➕ Добавил на чтение {added} каналов из поиска по постам:']
+    lines = [f'➕ Добавил на чтение {added} {channels_word(added)} из поиска по постам:'
+             if added else '⚠️ Не удалось добавить каналы из поиска по постам:']
     buttons = []
     for c in selected:
         name = c['username']

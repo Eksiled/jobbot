@@ -23,6 +23,7 @@ from part_tg_monitor.hashtag_discovery_io import _check_remains_locked
 from part_tg_monitor.post_search import (
     aggregate_hits,
     build_notice,
+    card_order,
     preview_eligible,
     preview_stats,
 )
@@ -310,8 +311,7 @@ async def run_post_search(ctx, client):
                 stats['card_already_sent'] = True
                 stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
-            selected = sorted(selected, key=lambda c: (-c['distinct_queries'], -c['hits'],
-                              -c['hr_vacancy_share'], c['username']))[:cfg.card_max]
+            selected = card_order(selected, cfg.card_max)
             # Trim for the worst case: every channel carries a failure line.
             while selected and len(build_notice(
                     selected, {c['username']: 'x' * _FAIL_REASON_MAX for c in selected},
@@ -345,7 +345,10 @@ async def run_post_search(ctx, client):
                 try:
                     await ctx.notifier.send(text, parse_mode='HTML', reply_markup=markup)
                 except asyncio.CancelledError:
+                    # The adds happened: keep the alert and consume the day before leaving.
                     _store_run_alert(ctx, fallback)
+                    stats['carded'] = len(selected)
+                    ctx.db.log('tg_post_search', 'card_sent', detail=str(len(selected)))
                     raise
                 except Exception:
                     ctx.log.warning('[tg_post_search] notice failed', exc_info=True)
@@ -448,7 +451,8 @@ async def handle_post_search_remove(ctx, username):
         return 'Уже убран'
     if (getattr(ctx, 'tg_unlisten_channel', None) is None
             or getattr(ctx, 'tg_onboard_lock', None) is None):
-        return 'Мониторинг недоступен, повтори позже'
+        # The row stays non-left, so the next press tries to unlisten again.
+        return 'Не удалось снять (мониторинг недоступен), повтори'
     task = asyncio.create_task(_remove_worker(ctx, name))
     _REMOVE_TASKS.add(task)
     task.add_done_callback(_REMOVE_TASKS.discard)

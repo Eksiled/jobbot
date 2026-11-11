@@ -1,5 +1,7 @@
 # Jobbot — Roadmap
 
+> **Задачи — на доске GitHub Projects: https://github.com/users/Eksiled/projects/1** (issues репы, колонки Бэклог → Следующие → В работе → На ревью → Готово, майлстоуны M1–M6). Этот файл — стратегия, майлстоуны и точка продолжения; бэклог ниже перенесён на доску 12.11.
+
 ## ✅ ЗАКРЫТО 07.11 — фикс TG-аутрича (подпись + CV)
 Коммит `0fe5235` в `origin/dev`. Подпись-контакт убрана из TG-ЛС (`outreach(with_signature=False)`), email
 не тронут. CV-аттач под профиль-победитель: поле `ResumeBinding.cv_path`, `_deliver`→`send_file` (UTF-16

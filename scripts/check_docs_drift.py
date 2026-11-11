@@ -119,7 +119,7 @@ def check(root: Path, map_path: Path | None = None) -> int:
         for number, line in enumerate(allow_path.read_text(encoding="utf-8-sig").splitlines(), 1):
             entry = line.partition("#")[0].strip()
             if entry:
-                if ":" not in entry:
+                if ":" not in entry.removesuffix(":"):
                     print(f"ERROR: bad allowlist line {number}: {entry}")
                     return 1
                 if entry.endswith(":"):   # callback prefix entry, e.g. core/x.py:psd:

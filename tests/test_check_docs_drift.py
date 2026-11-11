@@ -148,3 +148,12 @@ def test_fact_review_fixes(tmp_path, capsys):
     write(tmp_path, "docs/modules/_drift_allow.txt", "core/example.py:hid: # internal button\n")
     assert check(tmp_path) == 0
     assert "stale" not in capsys.readouterr().out
+
+
+def test_bad_prefix_allowlist_line(tmp_path, capsys):
+    (tmp_path / "part_demo").mkdir()
+    write(tmp_path, "core/example.py", "def run(): pass\n")
+    write(tmp_path, "docs/modules/example.md", "run")
+    write(tmp_path, "docs/modules/_drift_allow.txt", "psd: # missing path\n")
+    assert check(tmp_path) == 1
+    assert "bad allowlist line 1" in capsys.readouterr().out

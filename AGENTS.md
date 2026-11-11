@@ -299,7 +299,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
   `.gitignore` ПЕРЕД выкладкой онлайн.
 - **GitHub (онлайн с 24–25.10):** приватная репа `github.com/Eksiled/jobbot` (аккаунт Eksiled),
   remote `origin`, дефолт-ветка `dev`; запушены `dev`/`master`/`hh-api`. `.gitignore` проверен —
-  секреты/сессия/БД не уходят, история чиста; `config/profile.yaml` осознанно в репе (приватная).
+  секреты/сессия/БД не уходят; реальные профили кандидата — только `config/profile.local.yaml` / `config/profile.<key>.local.yaml` (gitignored), в репе — обезличенный `config/profile.example.yaml` (с 12.11; в старых коммитах профили остались — историю не переписывали).
 - **CI:** GitHub Actions `.github/workflows/ci.yml` — pytest на push в `main/master/dev` и на PR.
   Зелёный CI обязателен перед `dev→master`.
 

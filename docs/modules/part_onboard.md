@@ -87,7 +87,7 @@ CV, загруженный в бот, сохраняется как файл д�
   - `cv_rel_path(root, path)` — POSIX-путь относительно корня (то, что пишется в конфиг).
   - `write_cv_atomic(path, data)` — temp-файл в той же папке → `os.replace`, temp чистится в `finally`.
   - `plan_profile_archive(root, key, profile, remaining, now=None)` → `(archive, moves, cv_dir|None)` — чистый
-    план без записи: переносится ТОЛЬКО `config/profile.<key>.yaml` (casefold-сравнение, Windows-регистр) и файлы
+    план без записи: переносится ТОЛЬКО `config/profile.<key>.local.yaml` или legacy `config/profile.<key>.yaml` (casefold-сравнение, Windows-регистр) и файлы
     `data/cv/<key>/`; пропуск, если оставшийся биндинг алиасит ключ/профиль/CV-папку без учёта регистра; база
     `profile.yaml`/`profile.local.yaml`/чужие файлы не трогаются; симлинки/выход из папки → `ValueError`.
   - `execute_profile_archive(archive, moves, cv_dir)` → `moved` — эксклюзивное создание папки архива с ретраем
@@ -95,7 +95,7 @@ CV, загруженный в бот, сохраняется как файл д�
     нечего переносить → папку архива не создаёт. Зачем: удалённый профиль не держит ключ занятым навсегда.
 - **add-profile:** ключ вводится ПОСЛЕ загрузки → байты CV (≤5 МБ) + санитизированное имя держатся в
   `_profile_flow` (`cv_bytes`/`cv_name`) до «✅ Добавить»; ревью показывает `CV: data/cv/<key>/<имя>`.
-  Apply: `profile.<key>.yaml` → CV (атомарно) → `_save_resumes` (ПОЛНЫЙ список, биндинг с `cv_path`). Сбой на
+  Apply: `profile.<key>.local.yaml` (gitignored, 12.11) → CV (атомарно) → `_save_resumes` (ПОЛНЫЙ список, биндинг с `cv_path`). Сбой на
   любом шаге → откат созданного (CV, пустая созданная папка, yaml), каждый шаг отката отдельно с WARN, затем
   исходное исключение → алерт. Резолв пути/проверки — внутри guarded-блока (сбой ФС → алерт, не падение хендлера).
 - **Занятая папка = занятый ключ (решение пользователя 07.11):** непустая `data/cv/<key>/` → «ключ занят,
@@ -117,7 +117,7 @@ CV, загруженный в бот, сохраняется как файл д�
 - `extract_from_cv(cv_text, textgen)` — LLM-извлечение структуры из текста резюме. **С 08.11 (P0 3 шаг 1)**
   извлекает и ФАКТЫ: `metrics` (достижения «Компания: факт») и `experience` (`company/role/period/highlights`) —
   только из текста CV, ничего не выдумывать, один факт = одно место работы (иначе письма склеивают опыт разных
-  компаний, кейс BUZZ.io/SaaS ↔ RaaS). Битые `metrics` → `[]`, битые элементы `experience` выкидываются (WARN),
+  компаний, кейс <работодатель-2>/SaaS ↔ RaaS). Битые `metrics` → `[]`, битые элементы `experience` выкидываются (WARN),
   онбординг не падает. `build_profile_yaml` переносит оба поля в профиль (их рендерит `text_gen.render_profile`).
 - **Постобработка экстракции (11.11, онборд второго оператора):**
   - `extract_contacts(cv_text) -> dict` — детерминированный фолбэк контактов: telegram (сначала `Telegram:/TG:/Телеграм:`,
@@ -150,12 +150,15 @@ CV, загруженный в бот, сохраняется как файл д�
   отделено от авторитетного файла, применение — явный шаг с гардом.
 - **Профиль-CRUD пишет ВСЕГДА полный список `resumes`** (класс B: `_deep_merge` ЗАМЕНЯЕТ списки — дельта
   потеряет остальные профили). Не создаёт `profile.local.yaml` (иначе включит single-mode); профили —
-  `profile.<key>.yaml` + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
+  `profile.<key>.local.yaml` + биндинг (ключ занят, если есть `.local`- или legacy `profile.<key>.yaml` — хелпер
+  `_profile_file_taken(root, key)`, единый для ввода ключа, apply и освобождения ключа после удаления).
+  **Удаление биндинга, в т.ч. основного `lead`, уносит его собственный `profile.<key>.local.yaml` в `data/archive/`** (если
+  файл есть и не делится с другим биндингом — правила `plan_profile_archive`) (12.11: раньше
+  основной профиль лежал в `config/profile.yaml` и не архивировался) — восстановление: вернуть файл из архива + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
   Активация добавленного профиля — сразу (hot-reload `reload_profiles`, 07.11).
-- **Новый профиль наследует `contacts` из базового `config/profile.yaml`** (`build_profile_yaml(data, base_contacts)`),
-  когда CV-экстракция их не дала: один пользователь → один telegram/email на все CV. Чтение базы в
-  `_profile_callback` защищено (`OSError/UnicodeDecodeError/yaml.YAMLError` + не-dict → `base_contacts=None`,
-  WARN, онборд НЕ падает — класс B). Без этого письма нового профиля подписывались выдуманным контактом
+- **Новый профиль наследует `contacts` текущего дефолтного биндинга `ctx.app.profiles[cfg.resumes[0].key]`** (12.11: словарь обновляется hot-reload'ом; фолбэк — `ctx.app.profile`, он по рестарту; раньше — файл `config/profile.yaml`) (`build_profile_yaml(data, base_contacts)`),
+  когда CV-экстракция их не дала: один пользователь → один telegram/email на все CV. Файл не читается;
+  не-dict/пустые контакты → `base_contacts=None` (онборд НЕ падает — класс B). Без этого письма нового профиля подписывались выдуманным контактом
   (регресс B67, см. `core/text_gen._finalize_contacts`). Кривой необязательный `contacts` от LLM в
   `extract_from_cv` — игнорируется (не рушит экстракцию).
   Удаление мутирует `cfg.resumes` сразу (скоринг `scoring.py:100` итерирует по нему → удалённый не выбирается).

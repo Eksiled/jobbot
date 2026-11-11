@@ -28,7 +28,7 @@ from core.cv_store import (
     ("name. . .", ".txt", "name.txt"),
     ("a\x00b\n.txt", ".txt", "ab.txt"),
     ('a<>:"|?*b.txt', ".txt", "ab.txt"),
-    ("Виктор_Сафонов_CV.docx", ".docx", "Виктор_Сафонов_CV.docx"),
+    ("Иван_Примеров_CV.docx", ".docx", "Иван_Примеров_CV.docx"),
     ("", ".pdf", "cv.pdf"), (None, ".txt", "cv.txt"),
     ("name.pdf", ".docx", "name.docx"),
     (".docx", ".docx", "cv.docx"),

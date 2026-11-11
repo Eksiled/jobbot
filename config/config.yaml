@@ -19,24 +19,20 @@ general:
     # tg_outreach_mode: off  # off | shadow | on
     linkedin: false
 
-# Профили резюме и соответствующие названия на HH; первое — профиль по умолчанию.
-# ---------------------- Резюме (мульти-профиль) ---------------------------
-# Каждое HH-резюме ↔ свой profile-файл (письма и match-скоринг строятся из фактов
-# ИМЕННО того резюме). key — идентификатор для кнопок/биндинга; profile — YAML-файл
-# профиля; hh_title — точное название резюме в поповере отклика HH (выбор через
-# Playwright); hh_id — id резюме на HH. Первое резюме = дефолтный профиль (legacy).
-resumes:
-  - key: lead
-    title: "Лид рекрутмента"
-    profile: config/profile.yaml
-    hh_title: "Executive Search / Recruitment Lead"
-    hh_id: "7f732456ff095760570039ed1f795767677252"
-  - key: project
-    title: "Проджект HR-tech"
-    profile: config/profile.project.yaml
-    hh_title: "Project manager / HR-tech"
-    hh_id: "cd779ec7ff11583a420039ed1f766d324d3763"
-
+# Реальные привязки — в config/config.local.yaml или data/overrides.yaml (через меню бота).
+# Файлы config/profile.<key>.local.yaml игнорируются git.
+# Каждое резюме HH привязано к своему файлу профиля: key — ID для кнопок и привязки,
+# profile — YAML config/profile.<key>.local.yaml (игнорируется git),
+# hh_title — точное название резюме в окне отклика HH, hh_id — ID резюме HH.
+# Первая привязка определяет профиль по умолчанию.
+resumes: []
+# Пример привязки:
+# resumes:
+#   - key: lead
+#     title: "Пример профиля"
+#     profile: config/profile.lead.local.yaml
+#     hh_title: "Example Recruiter"
+#     hh_id: ""
 # Модели. provider: deepseek (облако, платно-дёшево) / ollama (локально) / gemini / anthropic.
 models:
   provider: "deepseek"             # основной: DeepSeek (без суточного лимита); фолбэк — ollama

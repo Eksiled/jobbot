@@ -312,8 +312,8 @@ def test_onboard_prompt_requests_workplace_facts():
 
 
 def test_extract_and_profile_keep_workplace_facts():
-    data = {"metrics": ["BUZZ.io: 20 проектов"],
-            "experience": [{"company": "BUZZ.io", "role": "PM", "period": "2020–2022",
+    data = {"metrics": ["Example Co: 20 проектов"],
+            "experience": [{"company": "Example Co", "role": "PM", "period": "2020–2022",
                             "highlights": ["SaaS lead-gen"]}, {"role": "Recruiter"}]}
     extracted = extract_from_cv("CV 20", textgen(json.dumps(data)))
     assert extracted["metrics"] == data["metrics"]

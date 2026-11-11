@@ -700,14 +700,12 @@ def test_profile_object_without_scoring_attribute():
 
 
 def test_repo_profile_yaml_scoring_is_read():
-    yaml = pytest.importorskip("yaml")
-    from core.config import PROFILE_PATH
-    if not PROFILE_PATH.exists():
-        pytest.skip("config/profile.yaml отсутствует")
-    data = yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8")) or {}
-    scoring = data.get("scoring")
-    if not isinstance(scoring, dict) or not scoring.get("adjacent_roles"):
-        pytest.skip("в profile.yaml нет секции scoring со смежными ролями")
+    import yaml
+
+    from core.config import CONFIG_DIR
+    data = yaml.safe_load((CONFIG_DIR / "profile.example.yaml").read_text(encoding="utf-8"))
+    scoring = data["scoring"]
+    assert scoring["adjacent_roles"]
     profile = Profile(**data)
     names = [r["name"] for r in scoring["adjacent_roles"]]
     assert text_gen._adjacent_role_names(profile) == names

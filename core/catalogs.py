@@ -15,7 +15,7 @@ from core.config import PROJECT_ROOT
 
 _log = logging.getLogger("jobbot")
 CATALOG_PATH = PROJECT_ROOT / "data" / "catalogs.json"
-_UA = {"User-Agent": "jobbot/1.0 (eksiled1223@gmail.com)"}
+_UA = {"User-Agent": "jobbot/1.0"}
 
 DEFAULT_ROLES = {118: "Рекрутер / подбор", 69: "Менеджер по персоналу",
                  171: "Рук. отдела персонала", 38: "Директор по персоналу (HRD)",

@@ -290,7 +290,7 @@
 - `core/onboard.py`: ONBOARD_PROMPT извлекает `metrics` («Компания: факт») и `experience` (company/role/period/highlights) — только
   из CV; чистые хелперы `_clean_metrics`/`_clean_experience`: число вне текста CV → пункт/хайлайт выкидывается, опыт без компании →
   выкидывается, битый пункт → WARN (онбординг не падает); `build_profile_yaml` переносит оба поля. max_tokens 2800→4000.
-- `core/text_gen.py` `_STYLE_RULES`: «Одно утверждение = одно место работы» (кейс склейки BUZZ.io/SaaS ↔ RaaS, эталон-правка №1).
+- `core/text_gen.py` `_STYLE_RULES`: «Одно утверждение = одно место работы» (кейс склейки <работодатель-2>/SaaS ↔ RaaS, эталон-правка №1).
 - Ревью: Codex read-only (2 находки) + `/code-review high` (5 находок → все fixed). 1265 passed, ruff чисто.
 
 ## 2026-11-08 ~15:10 (волна P1: 11b+11c, 11d, аудит + фиксы; маркеры HH; catalog_build; фиксация) [в dev, запушено]
@@ -1010,10 +1010,10 @@ B) HH: реактивный детект капчи/блока + durable-пау�
   App.profiles: dict + profile_for(key) (legacy app.profile = первое резюме, обратная совместимость).
   load_app грузит профили из файлов, дедуп ключей + проверка файла (fail-closed). config.yaml:
   секция resumes (lead→profile.yaml / project→profile.project.yaml, hh_title из поповера HH).
-  profile.project.yaml собран из CV (Project manager/HR-tech, з/п от 2500 USD).
+  profile.project.yaml собран из CV (Project manager/HR-tech, з/п <…>).
 - /code-review medium: 3 находки → 2 fixed (коммент секции resumes; Field(min_length=1) на key/profile
   — fail-closed на пустой ключ), 1 skipped (resume-пути через глобал PROJECT_ROOT — в проде не влияет).
-  312 passed. hh_id проджект-резюме: cd779ec7ff11583a420039ed1f766d324d3763.
+  312 passed. hh_id проджект-резюме: <hh_id-проджект>.
 - Очередь мульти-резюме: Б (раздельный скоринг каждым профилем + БД), В (UX-карточки оба скора +
   кнопки выбора резюме + TG-аутрич), Г (HH Playwright выбор резюме в поповере по hh_title).
 
@@ -1640,7 +1640,7 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 - Ревью: Codex read-only (2: приоритет — закрыт, «только строковый тест» — как в брифе) + /code-review low. Codex ~74k. Тесты/ruff/drift зелёные на объединённом дереве. В бою — после рестарта.
 
 2026-11-10 (день) — Промпт сопровода по эталону №2 (Payteria) [ветка claude/letter-prompt-05d567 → dev] + профиль senior_ta (c6aef32)
-- Профиль `senior_ta`: `salary_expectation: "около 2000 USD/мес net"` + факт «Codex Optimus (2025–2026), последний год — High-Risk и Performance Marketing (iGaming / affiliate / payment)».
+- Профиль `senior_ta`: `salary_expectation: "<з/п>"` + факт «<работодатель-1> (2025–2026), последний год — High-Risk и Performance Marketing (iGaming / affiliate / payment)».
 - `core/text_gen._STYLE_RULES` (cover + outreach, base + voice): жёсткое требование («опыт в X от N лет», must-have) → одна фактическая строка из профиля или молчать; без достижений не по требованиям; без пересказа обязанностей. Слот `{salary_rule}`: в вакансии з/п нет и есть `salary_expectation` → одна строка перед закрытием; з/п указана → о з/п не писать. Outreach: короткое закрытие («Буду рад созвониться, если профиль подойдет, спасибо.»), лимит 2–4 абзаца / 3–7 строк.
 - `core.catalog.states_salary(text)` — чистый детектор «з/п указана» (число+валюта или метка+число в одной клаузе, по границам слов); HH `cover_letter(..., salary=)` — з/п из отдельного поля HH.
 - Ревью: Codex read-only (2 находки детектора — закрыты) + /code-review low (те же). Codex ~110k. Тесты/ruff/drift зелёные на объединённом дереве. Живой прогон на DeepSeek не делался.
@@ -1761,3 +1761,5 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 2026-11-11 — онборд второго оператора (ветка `claude/onboard-channels-discovery-e5697d`, 3 захода; код — Codex, ревью Codex read-only + Claude + /code-review medium/low): онборд пишет `tg_monitor.channels: []` (не наследует каналы владельца) + подсказка `/channels`; discovery скринит по нейтральному профилю направления ОСНОВНОГО профиля (`part_tg_monitor/screen_profile.py`, решение владельца 1б; hr = прежний `NEUTRAL_HR_PROFILE`, неизвестное → HR + WARN); известное ограничение — вердикты не пересчитываются при смене направления (решение 1а). Онборд: контакты из CV (Telegram только с меткой/t.me), reject без собственных ролей (по основам слов), ключевые слова — только роли, дедуп HH-ролей, `TG_SERVICE_PATHS` общий в `core/text_match`. Симуляция на выдуманном CV продакта — ок. 3709 тестов.
 
 2026-11-12 — экспорт/импорт каталога каналов для второго оператора (ветка `claude/catalog-export-6ffd7e`; код — Codex, ревью Codex read-only + Claude + /code-review low): `core/catalog_transfer.py` (белый список `EXPORT_COLUMNS`, без source/status/first_seen/updated_at и будущих колонок), `DB.import_catalog_rows` (одна транзакция, существующие не трогает), `scripts/catalog_export.py` (БД read-only, `--out` не перезаписывает), `scripts/catalog_import.py` (`--dry-run`, `--db`). Проверено мейном: экспорт 3467 строк → импорт в пустую БД 3467/0/0, повтор 0/3467/0. Решение владельца «а»: отдаём файл каталога, не копию БД.
+
+2026-11-12 — личные профили владельца вне git (ветка `claude/private-profiles-5de08c`; код — Codex, ревью Codex read-only + Claude + /code-review medium): из git убраны `config/profile.yaml`/`.project`/`.senior_ta`/`.pm_hrtech`; в репе — обезличенный `config/profile.example.yaml`; реальные — `config/profile.<key>.local.yaml` (gitignored, `.gitignore`: `config/profile*.yaml` кроме примера); базовый `config.yaml` → `resumes: []` (без hh_id владельца); `load_app`: нет профиля → WARN + пустой `Profile()` (бот стартует ради /onboard), legacy `profile.yaml` — с WARN; онборд пишет `.local.yaml`, контакты — из текущего дефолтного биндинга; `cv_store` архивирует обе формы имени; User-Agent каталогов без email; контакты/телефоны владельца в тестах и доках заменены выдуманными. История git не переписана. План миграции — `docs/migration_private_profiles.md` (выполнить ДО мержа). 3729 тестов.

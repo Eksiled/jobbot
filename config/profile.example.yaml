@@ -1,0 +1,81 @@
+﻿# Пример. Скопируй в config/profile.local.yaml (один профиль) или config/profile.<key>.local.yaml (профиль на резюме) и заполни своими данными. Реальные профили в git не коммитятся.
+# Профиль используется для сопроводительных, аутрича и оценки релевантности.
+name: "Иван Примеров"
+headline: "Recruitment Lead — пример профиля"
+# Потолок мэтча для работы в кадровом агентстве.
+agency_cap: 75
+summary: "Пример специалиста по подбору в технологических компаниях."
+location: "Город N; готов к переезду: ЕС"
+# Ожидания по зарплате учитываются в match-скоринге.
+salary_expectation: "от 1000 USD/мес"
+# Целевые роли поиска.
+target_roles:
+  - "Recruitment Lead"
+  - "Talent Acquisition Lead"
+# Целевая сфера, примеры подходящих и неподходящих вакансий.
+target_sphere: "HR, рекрутинг и автоматизация подбора"
+relevant_examples:
+  - "Recruitment Automation Specialist"
+  - "HR Tech Project Manager"
+reject_examples:
+  - "Backend developer"
+seniority: "Lead, открыт к смежным HR-ролям"
+target_domains: ["финтех", "крипта", "IT"]
+contacts:
+  telegram: "@example_candidate"
+  email: "candidate@example.com"
+  phone: ""
+  linkedin: ""        # если есть ссылка — впиши
+domains: ["финтех", "крипта", "IT"]
+skills:
+  - "Подбор специалистов"
+  - "Управление командой рекрутеров"
+# Измеримые достижения — материал для писем.
+metrics:
+  - "Закрыл несколько вакансий за квартал"
+  - "Сократил время подбора на 10%"
+experience:
+  - company: "Example Fintech LLC"
+    role: "Recruitment Lead"
+    period: "2022 — настоящее время"
+    highlights: ["Организовал процесс подбора"]
+  - company: "Sample Crypto Exchange"
+    role: "Technical Recruiter"
+    period: "2020 — 2022"
+    highlights: ["Подбирал технических специалистов"]
+  - company: "Demo Recruiting Agency"
+    role: "Recruiter"
+    period: "2018 — 2020"
+    highlights: ["Вёл полный цикл подбора"]
+education:
+  - "Пример университета — менеджмент"
+languages:
+  - "Русский — свободно"
+  - "Английский — профессиональный"
+# Стилевые правила генерации.
+style:
+  tone: "деловой, живой, без канцелярита"
+  max_len_cover: 1200
+  max_len_outreach: 400
+  anglicism_max_ratio: 0.4
+  extra_ban_phrases: []
+  closing_cover: "Буду рад созвону, если мой профиль подойдёт."
+# Скоринг v2: персональные настройки; веса пресета находятся в config.yaml.
+scoring:
+  preset: hr
+  grade: lead
+  location_region: abroad
+  location_country: Armenia
+  format_preference: remote_only
+  employment_preference: full_time
+  relocation_ready: [EU]
+  salary_expectations:
+    - {amount: 1000, currency: USD, period: month}
+  adjacent_roles:
+    - {name: "Head of HR / HR Director", pct: 50}
+    - {name: "HRBP / People Partner", pct: 60}
+    - {name: "HR Generalist", pct: 60}
+    - {name: "Talent Sourcer", pct: 40}
+    - {name: "Recruitment / Sourcing Automation", pct: 70}
+    - {name: "HR Tech PM", pct: 60}
+  weight_overrides: {}

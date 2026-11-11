@@ -485,15 +485,15 @@ kill») два процесса параллельно гонят скрин-ц�
 
 ### B67 · Письмо: выдуманный Telegram-контакт в подписи + LetterGuard флагал свой контакт (✅ 02.11)
 
-Сопроводительное для «Senior HR Business Partner» подписалось `@viktor_safonov`, хотя в
-`profile.yaml` `contacts.telegram='@it_is_Eksi'`. Три корня:
+Сопроводительное для «Senior HR Business Partner» подписалось `@ivan_primerov`, хотя в
+`profile.yaml` `contacts.telegram='@Cand_Example'`. Три корня:
 - **A (корень):** `render_profile` (`core/text_gen.py`) НЕ рендерил блок `contacts` — LLM не видела
-  реальный telegram и ВЫДУМАЛА `@viktor_safonov` из имени «Виктор Сафонов» (COVER_PROMPT просит
+  реальный telegram и ВЫДУМАЛА `@ivan_primerov` из имени «Иван Примеров» (COVER_PROMPT просит
   подпись «из профиля», но контакта в тексте профиля не было). → добавлен рендер Telegram/email.
 - **B:** `LetterGuard.from_profile` вайтлистил только числа и URL-префиксы, не @-контакты/email →
-  даже правильный `@it_is_Eksi` флагался бы как «контакт @: ...». → `allowed_contacts` (telegram+email,
+  даже правильный `@Cand_Example` флагался бы как «контакт @: ...». → `allowed_contacts` (telegram+email,
   lower; t.me/xxx → и `@xxx`); `check()` пропускает свои контакты, ЧУЖИЕ по-прежнему ловит.
-- **C:** `TG_RE` ловила только строчные (`[a-zа-яё0-9_]`) → `@it_is_Eksi` (заглавная E) обрезалась до
+- **C:** `TG_RE` ловила только строчные (`[a-zа-яё0-9_]`) → `@Cand_Example` (заглавная E) обрезалась до
   `@it_is_` и не совпадала с вайтлистом. → класс и lookaround расширены на `A-Z`/`А-ЯЁ`.
 Guard сработал корректно (поймал контакт не из профиля), но формулировка «инъекция из вакансии» не
 угадала источник (галлюцинация LLM). Тесты `tests/test_letter_guard.py`: 301 passed. Прошло

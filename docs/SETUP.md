@@ -4,7 +4,7 @@
 черновики откликов тебе в Telegram-бота на подтверждение. Движок **profile-driven** — он ищет ровно под твою
 специальность (профиль задаётся резюме, см. §6), поэтому код трогать для настройки НЕ нужно.
 
-Все твои данные (`.env`, `config/profile.local.yaml`, `config/config.local.yaml`, `*.session`, БД, `.hh_profile`) живут только
+Все твои данные (`.env`, `config/profile.local.yaml` / `config/profile.<key>.local.yaml`, `config/config.local.yaml`, `*.session`, БД, `.hh_profile`) живут только
 у тебя и **в git не уходят** (gitignore). Код тянешь из общей ветки `dev`.
 
 ---
@@ -70,7 +70,7 @@ python main.py
 5. **Перезапусти бота** (Ctrl+C → `python main.py`, или `stop_bot.bat`→`start_bot.bat`), чтобы он загрузил новый профиль.
 
 *(Альтернатива вручную: `python -m core.onboard <путь_к_CV>` — запишет `config/*.proposed.yaml`, проверь и переименуй в
-`config/profile.local.yaml` / `config/config.local.yaml`. Либо скопируй `config/profile.yaml`→`config/profile.local.yaml` и отредактируй поля
+`config/profile.local.yaml` / `config/config.local.yaml`. Либо скопируй пример `config/profile.example.yaml`→`config/profile.local.yaml` и отредактируй поля
 `target_sphere` / `target_roles` / `relevant_examples` / `reject_examples` / `seniority` / `target_domains` под себя.)*
 
 ## 7. Донастройка `config/config.local.yaml`
@@ -124,12 +124,14 @@ python main.py
 - `CHANGES.log` и карту системы при вливании ведёт владелец; в своей ветке опиши изменения в сообщении коммита.
 
 ## Что приватно (в git НЕ идёт)
-`.env`, `config/profile.local.yaml`, `config/config.local.yaml`, `config/profile.project.local.yaml`, `config/*.proposed.yaml`, `*.session`,
+`.env`, `config/profile.local.yaml`, `config/profile.<key>.local.yaml`, `config/config.local.yaml`, `config/*.proposed.yaml`, `*.session`,
 `data/*.sqlite`, `.hh_profile`. Не переноси чужие сессии/логины — у каждого свои (первый логин на своей машине).
 
 ## Траблшутинг
 - Шквал `Cannot connect` / `Sleep for N` в логе = безобидная потеря инета, не баг.
 - «новых вакансий — 0» на прогоне HH = в этом окне не было НОВЫХ постингов (уже виденные не дублируются) — норма.
 - Профиль не подхватился после `/onboard` → перезапусти бота (конфиг грузится на старте).
+- В логе WARN «Профиль кандидата не найден» → профиля ещё нет: сделай `/onboard` (§6) или скопируй `config/profile.example.yaml`.
+  Реальные профили в git не коммитятся (`.gitignore` пропускает только `profile.example.yaml`).
 - HH открывается не тем браузером → `python -m playwright install chrome` + убедись, что Google Chrome установлен.
 - Два процесса `pythonw.exe main.py` — это НОРМА (venv-редиректор), не два бота.

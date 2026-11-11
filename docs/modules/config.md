@@ -63,6 +63,16 @@
   `profile_choices_for_vacancy`) обязаны корректно падать на `{"default": profile}` при пустом `profiles`.
 - **Дубликат `key` в `resumes` → `ValueError`; отсутствующий файл профиля → `FileNotFoundError`** —
   падаем на старте, а не молча работаем не на том профиле (класс B: не глушить).
+- **Нет НИ ОДНОГО профиля** (нет `profile.local.yaml`, `resumes: []`, нет legacy `config/profile.yaml`) → WARN
+  «профиль не найден… создай из `config/profile.example.yaml` или через /onboard» и пустой `Profile()`: бот должен
+  стартовать, чтобы `/onboard` создал профиль. На `profile.example.yaml` НЕ падаем никогда (12.11).
+  Legacy `config/profile.yaml` (если файл есть) ещё читается, но с WARN «переименуй в `profile.local.yaml` /
+  `profile.<key>.local.yaml`» — только для дефолтного пути (`load_app(profile_path=None)`); явно переданный `profile_path`
+  грузится без WARN.
+- **Реальные профили — только вне git (12.11):** `config/profile.local.yaml` (single-mode) или
+  `config/profile.<key>.local.yaml` (профиль-на-резюме; имя не пересекается с single-mode — ключ `local` запрещён
+  в `_binding`). В репе — только обезличенный `config/profile.example.yaml`; `.gitignore` режет `config/profile*.yaml`
+  кроме примера. Базовый `config.yaml` — `resumes: []`; биндинги владельца — в `data/overrides.yaml`.
 - Мягкая валидация `Profile` намеренна (CV-онбординг пишет свободные поля); строгая — только у `Config`.
 
 ## Связи
@@ -100,13 +110,14 @@
 - **App:** `settings` = `—` · `cfg` = `—` · `profile` = `—` · `profiles` = `dict` · `config_file_channels` = `set` · `root` = `PROJECT_ROOT` · `db_path` = `DB_PATH`
 
 ## Пути/секреты (константы модуля)
-Конфиги/профили — в каталоге **`config/`**: `config/config.yaml` · `config/profile.yaml` ·
-`config/profile.project.yaml` · `config/config.local.yaml` · `config/profile.local.yaml`
+Конфиги/профили — в каталоге **`config/`**: `config/config.yaml` · `config/profile.example.yaml` (пример, в git) ·
+`config/config.local.yaml` · `config/profile.local.yaml` · `config/profile.<key>.local.yaml` (legacy `config/profile.yaml` —
+читается, только если есть файл)
 (+ `*.proposed.yaml` онборда там же). Прочее `PROJECT_ROOT`-относительное: `data/db.sqlite` ·
 `data/jobbot`(.session) · `data/overrides.yaml` · `data/extra_channels.txt` ·
 `data/removed_channels.txt` · `.env`. **`*.local`/`*.proposed`/`.env`/`.session` — НЕ в git**
-(паттерны `.gitignore` без слэша матчат и внутри `config/`). `resumes.profile` в `config.yaml` указывает
-`config/profile*.yaml` (резолв `PROJECT_ROOT/binding.profile`). БД не трогает.
+(паттерны `.gitignore` без слэша матчат и внутри `config/`). `resumes.profile` указывает
+`config/profile.<key>.local.yaml` (резолв `PROJECT_ROOT/binding.profile`). БД не трогает.
 - **07.11:** `MetricsCfg.no_reaction_days=3` (порог корзины «без реакции» в `/metrics`) + `MetricsCfg.no_reaction_since="2026-11-01T00:00:00+00:00"` (нижняя граница TG-части корзины; валидатор нормализует в UTC, naive = UTC, пусто = без границы), `HhCfg.nanny_max_pages=6`; **09.11:** `HhCfg.canary_enabled=True`, `canary_hours=[10,20]` (валидатор `validate_canary_hours`: 0 ≤ start < end ≤ 24), `canary_keep_runs=7` — канарейка разметки HH (см. part_hh.md)
   (сколько страниц откликов HH читает няня).
 - **07.11:** `TgOutreachCfg.replies: TgRepliesCfg` — `enabled=True`, `every_hours=3`, `dialogs_limit=300`,

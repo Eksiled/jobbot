@@ -44,7 +44,7 @@ def test_max_length():
 
 def _profile():
     return types.SimpleNamespace(
-        name="Виктор", headline="", summary="6 лет опыта, 88% прошли",
+        name="Иван", headline="", summary="6 лет опыта, 88% прошли",
         target_roles=[], location="", domains=[], skills=[], metrics=["13 из 20"],
         experience=[], education=[], languages=[],
         contacts={"github": "https://github.com/me"}, style={})
@@ -62,22 +62,22 @@ def test_from_profile_allows_profile_numbers_and_links():
 
 def test_profile_contacts_are_rendered_and_allowed():
     profile = _profile()
-    profile.contacts.update(telegram="@it_is_Eksi", email="viktor.safonov1223@gmail.com")
+    profile.contacts.update(telegram="@Cand_Example", email="ivan.primerov@example.com")
     rendered = render_profile(profile)
-    assert "@it_is_Eksi" not in rendered
-    assert "viktor.safonov1223@gmail.com" not in rendered
+    assert "@Cand_Example" not in rendered
+    assert "ivan.primerov@example.com" not in rendered
     guard = from_profile(profile)
-    assert guard.check("Telegram: @it_is_Eksi, email: viktor.safonov1223@gmail.com") == []
-    assert guard.check("Telegram: @IT_IS_EKSI, email: VIKTOR.SAFONOV1223@GMAIL.COM") == []
-    violations = guard.check("Telegram: @viktor_safonov, email: hr@randomcorp.com")
-    assert any("@viktor_safonov" in v for v in violations)
+    assert guard.check("Telegram: @Cand_Example, email: ivan.primerov@example.com") == []
+    assert guard.check("Telegram: @CAND_EXAMPLE, email: IVAN.PRIMEROV@EXAMPLE.COM") == []
+    violations = guard.check("Telegram: @ivan_primerov, email: hr@randomcorp.com")
+    assert any("@ivan_primerov" in v for v in violations)
     assert any("hr@randomcorp.com" in v for v in violations)
 
 
 def test_telegram_url_allows_exact_url_and_handle_only():
     profile = _profile()
-    profile.contacts["telegram"] = "https://t.me/it_is_Eksi"
+    profile.contacts["telegram"] = "https://t.me/Cand_Example"
     guard = from_profile(profile)
-    assert guard.check("Telegram: https://t.me/it_is_Eksi") == []
-    assert guard.check("Telegram: @it_is_Eksi") == []
-    assert guard.check("Telegram: https://t.me/it_is_Eksi_other")
+    assert guard.check("Telegram: https://t.me/Cand_Example") == []
+    assert guard.check("Telegram: @Cand_Example") == []
+    assert guard.check("Telegram: https://t.me/Cand_Example_other")

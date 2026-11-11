@@ -43,15 +43,15 @@ def test_recognized_linkedin_apply_takes_precedence_over_fallback():
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("Call 89587705200, +79154300769", ("phone", "89587705200, +79154300769")),
-    ("Call +79154300769 or @recruiter", ("telegram", "@recruiter, +79154300769")),
-    ("Call 89587705200 https://hh.ru/vacancy/123", ("hh", "https://hh.ru/vacancy/123")),
-    ("Call 89587705200 or hr@example.com", ("email", "hr@example.com")),
-    ("Call 89587705200 https://example.com/jobs", ("site", "https://example.com/jobs")),
+    ("Call 89990000001, +79990000000", ("phone", "89990000001, +79990000000")),
+    ("Call +79990000000 or @recruiter", ("telegram", "@recruiter, +79990000000")),
+    ("Call 89990000001 https://hh.ru/vacancy/123", ("hh", "https://hh.ru/vacancy/123")),
+    ("Call 89990000001 or hr@example.com", ("email", "hr@example.com")),
+    ("Call 89990000001 https://example.com/jobs", ("site", "https://example.com/jobs")),
 ])
 def test_phone_apply_priority(text, expected):
     assert classify_apply(text, extract_contact(text)) == expected
 
 
 def test_contact_username_requires_valid_boundaries():
-    assert classify_apply("", "89587705200, email@example.com") == ("phone", "89587705200, email@example.com")
+    assert classify_apply("", "89990000001, email@example.com") == ("phone", "89990000001, email@example.com")

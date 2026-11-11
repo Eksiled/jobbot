@@ -1170,14 +1170,14 @@ def _load(name: str) -> Profile:
 
 
 def test_real_profile_yaml_validates_clean():
-    profile = _load("profile.yaml")
+    profile = _load("profile.example.yaml")
     assert validate_scoring_v2(Config(), {"main": profile}) == []
     sp = effective_scoring(profile)
     assert sp.preset == "hr" and sp.grade == "lead" and sp.location_region == "abroad"
     assert sp.location_country == "Armenia" and sp.format_preference == "remote_only"
     assert sp.employment_preference == "full_time"
-    assert sp.relocation_ready == ("Georgia", "Cyprus", "UAE", "EU", "Vietnam")
-    assert sp.salary_expectations == ((2000.0, "USD", "month"), (150000.0, "RUB", "month"))
+    assert sp.relocation_ready == ("EU",)
+    assert sp.salary_expectations == ((1000.0, "USD", "month"),)
     assert dict(sp.adjacent_roles) == {
         "Head of HR / HR Director": 50.0, "HRBP / People Partner": 60.0, "HR Generalist": 60.0,
         "Talent Sourcer": 40.0, "Recruitment / Sourcing Automation": 70.0, "HR Tech PM": 60.0,
@@ -1187,9 +1187,8 @@ def test_real_profile_yaml_validates_clean():
 
 
 def test_real_profiles_inherit_scoring_from_base():
-    profiles = {"main": _load("profile.yaml")}
-    for name in ("profile.senior_ta.yaml", "profile.pm_hrtech.yaml", "profile.project.yaml"):
-        profiles[name] = _load(name)
+    profiles = {"main": _load("profile.example.yaml")}
+    profiles["other"] = Profile(headline="Recruiter")
     assert validate_scoring_v2(Config(), profiles) == []
     for name, profile in profiles.items():
         sp = effective_scoring(profile, profiles["main"])
@@ -1198,7 +1197,7 @@ def test_real_profiles_inherit_scoring_from_base():
 
 
 def test_real_profile_end_to_end_score():
-    sp = effective_scoring(_load("profile.yaml"))
+    sp = effective_scoring(_load("profile.example.yaml"))
     preset = resolve_preset(Config(), sp)
     result = score_v2({**FULL_FACTS, "stack_vacancy": None, "role_kind": "adjacent",
                        "adjacent_role": "hr tech pm"}, sp, preset)

@@ -2,7 +2,7 @@
 
 - Секреты (.env)      -> pydantic-settings (класс Settings)
 - Параметры (config.yaml) -> pydantic-модели (класс Config)
-- Профиль (profile.yaml)  -> свободная структура (dict), валидируем мягко
+- Локальный профиль кандидата -> свободная структура, валидируем мягко
 
 Всё остальное в проекте импортирует отсюда: `from core.config import load_app`.
 """
@@ -582,7 +582,7 @@ class Config(BaseModel):
     _cv_path_validator = field_validator("cv_path")(_validate_cv_path)
 
 
-# --------------------------- Профиль (profile.yaml) ---------------------------
+# --------------------------- Профиль кандидата ---------------------------
 class Profile(BaseModel):
     """Мягкая валидация: допускаем лишние поля, ничего не обязательно."""
     model_config = {"extra": "allow"}
@@ -740,10 +740,12 @@ def reload_profiles(app) -> bool:
 
 def load_app(
     config_path: Path = CONFIG_PATH,
-    profile_path: Path = PROFILE_PATH,
+    profile_path: Path | None = None,
     config_local_path: Path = CONFIG_LOCAL_PATH,
     profile_local_path: Path = PROFILE_LOCAL_PATH,
 ) -> App:
+    explicit = profile_path is not None
+    profile_path = profile_path or PROFILE_PATH
     settings = Settings()
     raw = _read_yaml(config_path)
     if config_local_path.is_file():
@@ -753,16 +755,26 @@ def load_app(
     profiles: dict[str, Profile] = {}
     if profile_local_path.is_file():
         # Локальный профиль оператора — АВТОРИТЕТНЫЙ single-profile режим: перекрывает
-        # resumes-биндинги из config.yaml. Иначе второй оператор, забыв про `resumes: []`
-        # в config.local.yaml, молча работал бы на профиле владельца (resumes ведут на
-        # profile.yaml/profile.project.yaml, которые присутствуют в его клоне). profiles
-        # остаётся пустым — потребители (HH/TG score_profiles) падают на {"default": profile}.
+        # resumes-биндинги из конфига. Локальные профили на резюме хранятся отдельно;
+        # profiles остаётся пустым, потребители используют {"default": profile}.
         profile = Profile.model_validate(_read_yaml(profile_local_path))
     elif cfg.resumes:
         profiles = load_profiles(PROJECT_ROOT, cfg.resumes)
         profile = profiles[cfg.resumes[0].key]
-    else:
+    elif profile_path.is_file():
+        if not explicit:
+            logging.getLogger(__name__).warning(
+                "Устаревший профиль %s находится в игнорируемом git расположении. "
+                "Переименуй его в config/profile.local.yaml для одного профиля или в "
+                "config/profile.<key>.local.yaml и добавь привязку resumes.", profile_path,
+            )
         profile = Profile.model_validate(_read_yaml(profile_path))
+    else:
+        logging.getLogger(__name__).warning(
+            "Профиль кандидата не найден: нет config/profile.local.yaml, resumes пуст и нет %s. "
+            "Создай профиль из config/profile.example.yaml или через /onboard в боте.", profile_path,
+        )
+        profile = Profile()
 
     config_file_channels = {c.strip().lstrip('@').lower() for c in cfg.tg_monitor.channels}
     # домёрживаем каналы, добавленные ботом (data/extra_channels.txt)
@@ -818,7 +830,7 @@ def add_removed_channel(username: str) -> None:
 if __name__ == "__main__":
     # Быстрая проверка: python -m core.config
     app = load_app()
-    print("config.yaml и profile.yaml прочитаны успешно.")
+    print("Конфиг и профиль прочитаны успешно.")
     print("Модель генерации:", app.cfg.models.generation)
     print("Модель релевантности:", app.cfg.models.relevance)
     print("Каналов в мониторинге:", len(app.cfg.tg_monitor.channels))

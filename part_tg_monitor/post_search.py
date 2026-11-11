@@ -82,22 +82,54 @@ def preview_eligible(stats, cfg, now=None):
             and stats['ad_share'] <= cfg.max_ad_share)
 
 
+def _channel_lines(c):
+    """Escaped stats line and examples for one candidate channel."""
+    subscribers = c.get('subscribers') or 'неизвестно'
+    tier = f" · каталог: {html.escape(str(c['tier']))}" if c.get('tier') else ''
+    lines = [f"\n@{html.escape(c['username'])} · {html.escape((c.get('title') or '')[:80])} · "
+             f"подписчиков: {html.escape(str(subscribers))}{tier}\n"
+             f"по фразам: {c['distinct_queries']} · HR-постов в превью: "
+             f"{c['hr_vacancy_share']:.0%} · удалёнка: {c['remote_share']:.0%} (инфо) · "
+             f"реклама: {c['ad_share']:.0%} · язык: {html.escape(str(c.get('language', 'other')))} · последний пост: "
+             f"{(c.get('last_post_date') or '')[:10]}"]
+    lines.extend('  ' + html.escape(example[:60]) for example in c.get('examples', [])[:2])
+    return lines
+
+
+def _card_order(candidates, card_max):
+    return sorted(candidates, key=lambda c: (-c['distinct_queries'], -c['hits'],
+                  -c['hr_vacancy_share'], c['username']))[:card_max]
+
+
 def build_card(candidates, card_max=10):
-    """Return escaped message text and callback button specifications."""
-    selected = sorted(candidates, key=lambda c: (-c['distinct_queries'], -c['hits'],
-                      -c['hr_vacancy_share'], c['username']))[:card_max]
+    """Legacy approval card: escaped message text and add/reject button specifications."""
+    selected = _card_order(candidates, card_max)
     lines = [f'🔎 Новые каналы с HR-вакансиями (поиск по постам): {len(selected)}']
     buttons = []
     for c in selected:
         name = c['username']
-        subscribers = c.get('subscribers') or 'неизвестно'
-        tier = f" · каталог: {html.escape(str(c['tier']))}" if c.get('tier') else ''
-        lines.append(f"\n@{html.escape(name)} · {html.escape((c.get('title') or '')[:80])} · "
-                     f"подписчиков: {html.escape(str(subscribers))}{tier}\n"
-                     f"по фразам: {c['distinct_queries']} · HR-постов в превью: "
-                     f"{c['hr_vacancy_share']:.0%} · удалёнка: {c['remote_share']:.0%} (инфо) · "
-                     f"реклама: {c['ad_share']:.0%} · язык: {html.escape(str(c.get('language', 'other')))} · последний пост: "
-                     f"{(c.get('last_post_date') or '')[:10]}")
-        lines.extend('  ' + html.escape(example[:60]) for example in c.get('examples', [])[:2])
+        lines.extend(_channel_lines(c))
         buttons.append([(f'➕ @{name}', f'psd:add:{name}'), (f'✖️ @{name}', f'psd:no:{name}')])
+    return '\n'.join(lines), buttons
+
+
+def build_notice(candidates, failed=None, card_max=10):
+    """Auto-add notification: escaped text and one remove/retry button row per channel.
+
+    ``failed`` maps a username to a short reason; such channels were not added and get
+    a manual retry button instead of the remove button.
+    """
+    failed = failed or {}
+    selected = _card_order(candidates, card_max)
+    added = sum(c['username'] not in failed for c in selected)
+    lines = [f'➕ Добавил на чтение {added} каналов из поиска по постам:']
+    buttons = []
+    for c in selected:
+        name = c['username']
+        lines.extend(_channel_lines(c))
+        if name in failed:
+            lines.append(f'  ⚠️ не добавлен ({html.escape(str(failed[name])[:60])})')
+            buttons.append([(f'➕ @{name}', f'psd:add:{name}')])
+        else:
+            buttons.append([(f'🗑 убрать @{name}', f'psd:rm:{name}')])
     return '\n'.join(lines), buttons

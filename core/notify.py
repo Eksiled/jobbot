@@ -278,9 +278,18 @@ class Notifier:
         await msg.answer("Принял, отправляю отредактированный текст.")
 
 
+def _kept_rows(markup) -> list:
+    """Ряды клавиатуры без кнопок выбора (`jb:`/`jbc:`): чужие кнопки (extra_rows) остаются."""
+    rows = getattr(markup, "inline_keyboard", None) or []
+    return [row for row in rows
+            if row and not any((getattr(b, "callback_data", None) or "").startswith(("jb:", "jbc:")) for b in row)]
+
+
 async def _mark(cb: CallbackQuery) -> None:
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        kept = _kept_rows(getattr(cb.message, "reply_markup", None))
+        await cb.message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=kept) if kept else None)
     except Exception:
         pass
 

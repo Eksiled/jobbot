@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from aiogram import F
 from aiogram.types import InlineKeyboardButton
@@ -14,6 +17,7 @@ from aiogram.types import InlineKeyboardButton
 from core.scoring_v2 import effective_scoring, resolve_preset, score_v2
 from core.scoring_v2_shadow import (
     NO_V2_TEXT,
+    SEND_FAILED_TEXT,
     V2_BUTTON_TEXT,
     attach_v2,
     check_scoring_v2,
@@ -26,12 +30,41 @@ from core.scoring_v2_shadow import (
 
 _MAX_ERRORS_SHOWN = 5
 # Потолок ожидания LLM-вызова v2 (сек): зависший провайдер не должен держать доставку карточек.
-V2_LLM_TIMEOUT = 45.0
+V2_LLM_TIMEOUT = 20.0
+# Свой маленький пул потоков для v2: зависшие вызовы v2 не занимают общий пул `asyncio.to_thread`,
+# которым пользуется v1. Слот освобождается, когда поток реально закончил (а не по таймауту ожидания).
+V2_MAX_WORKERS = 2
+_V2_EXECUTOR = ThreadPoolExecutor(max_workers=V2_MAX_WORKERS, thread_name_prefix="scoring-v2")
+_V2_SLOTS = threading.BoundedSemaphore(V2_MAX_WORKERS)
+_ALERT_TASKS: set = set()
 
 
 def scoring_v2_enabled(ctx) -> bool:
     """Флаг `AppContext.scoring_v2_enabled`; контекст без атрибута (тесты/урезанный) = выключено."""
     return getattr(ctx, "scoring_v2_enabled", False) is True
+
+
+def v2_wanted(ctx) -> bool:
+    """Пойдёт ли `compute_v2` в LLM: v2 включён и есть `ctx.textgen`. Для решения «отпускать ли лок»."""
+    return scoring_v2_enabled(ctx) and getattr(ctx, "textgen", None) is not None
+
+
+async def _extract_facts(ctx, vacancy_text, profile):
+    """LLM-вызов v2 в выделенном пуле. Пул занят → `_Busy` сразу, без очереди; таймаут → TimeoutError."""
+    slots = _V2_SLOTS
+    if not slots.acquire(blocking=False):
+        raise _Busy
+    try:
+        future = _V2_EXECUTOR.submit(ctx.textgen.extract_match_facts, vacancy_text, profile)
+    except BaseException:
+        slots.release()
+        raise
+    future.add_done_callback(lambda _future: slots.release())
+    return await asyncio.wait_for(asyncio.wrap_future(future), timeout=V2_LLM_TIMEOUT)
+
+
+class _Busy(Exception):
+    pass
 
 
 def _profiles(ctx) -> dict:
@@ -42,8 +75,8 @@ def _profiles(ctx) -> dict:
 async def compute_v2(ctx, vacancy_text, winner_profile) -> dict | None:
     """Запись v2 для профиля-победителя или None. Выключено / нет LLM → None БЕЗ вызова LLM.
 
-    Любой сбой (исключение, таймаут `V2_LLM_TIMEOUT`, сломанная текущая конфигурация, нераспознанные
-    факты, нет пресета, нет балла) → None + WARN; никогда 0.
+    Любой сбой (исключение, таймаут `V2_LLM_TIMEOUT`, занятый пул v2, сломанная текущая конфигурация,
+    нераспознанные факты, нет пресета, нет балла) → None + WARN; никогда 0.
     """
     if not scoring_v2_enabled(ctx) or getattr(ctx, "textgen", None) is None:
         return None
@@ -59,9 +92,10 @@ async def compute_v2(ctx, vacancy_text, winner_profile) -> dict | None:
             ctx.log.warning("[scoring_v2] конфигурация сломана (ошибок: %d), v2 пропущен: %s", len(errors), errors[0])
             return None
         try:
-            facts = await asyncio.wait_for(
-                asyncio.to_thread(ctx.textgen.extract_match_facts, vacancy_text, winner_profile),
-                timeout=V2_LLM_TIMEOUT)
+            facts = await _extract_facts(ctx, vacancy_text, winner_profile)
+        except _Busy:
+            ctx.log.warning("[scoring_v2] пул v2 занят (%d зависших вызовов); v2 пропущен", V2_MAX_WORKERS)
+            return None
         except TimeoutError:
             ctx.log.warning("[scoring_v2] LLM не ответила за %s с; v2 пропущен", V2_LLM_TIMEOUT)
             return None
@@ -120,19 +154,12 @@ def v2_button_row(src: str, ident, scores) -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text=V2_BUTTON_TEXT, callback_data=data)]
 
 
-async def init_scoring_v2(ctx) -> bool:
-    """Проверка конфигурации v2 на старте → `ctx.scoring_v2_enabled`. Старт не блокирует.
-
-    Ошибки → WARN в лог + ОДНО уведомление владельцу, v2 выключен; v1 работает как раньше.
-    """
+def _current_errors(ctx) -> list[str]:
     app = ctx.app
-    errors = check_scoring_v2(app.cfg, getattr(app, "profiles", None), getattr(app, "profile", None))
-    ctx.scoring_v2_enabled = not errors
-    if not errors:
-        ctx.log.info("[scoring_v2] конфигурация в порядке — v2 считается в тени")
-        return True
-    for error in errors:
-        ctx.log.warning("[scoring_v2] ошибка конфигурации: %s", error)
+    return check_scoring_v2(app.cfg, getattr(app, "profiles", None), getattr(app, "profile", None))
+
+
+async def _alert_errors(ctx, errors: list[str]) -> None:
     shown = errors[:_MAX_ERRORS_SHOWN]
     more = len(errors) - len(shown)
     message = ("⚠️ Скоринг v2 выключен: ошибки в настройках. Основная оценка работает как раньше.\n"
@@ -142,7 +169,52 @@ async def init_scoring_v2(ctx) -> bool:
         await ctx.notifier.send(message[:3500])
     except Exception as exc:
         ctx.log.warning("[scoring_v2] уведомление об ошибках не отправлено: %s", type(exc).__name__)
+
+
+async def init_scoring_v2(ctx) -> bool:
+    """Проверка конфигурации v2 на старте → `ctx.scoring_v2_enabled`. Старт не блокирует.
+
+    Ошибки → WARN в лог + ОДНО уведомление владельцу, v2 выключен; v1 работает как раньше.
+    """
+    errors = _current_errors(ctx)
+    ctx.scoring_v2_enabled = not errors
+    if not errors:
+        ctx.log.info("[scoring_v2] конфигурация в порядке — v2 считается в тени")
+        return True
+    for error in errors:
+        ctx.log.warning("[scoring_v2] ошибка конфигурации: %s", error)
+    await _alert_errors(ctx, errors)
     return False
+
+
+def revalidate_scoring_v2(ctx) -> bool:
+    """Перепроверка после перечитывания профилей на лету: флаг `scoring_v2_enabled` в ОБЕ стороны.
+
+    Сломали → выключить + WARN + одно уведомление владельцу (только при переходе вкл→выкл; уже
+    выключен и всё ещё сломан → только лог). Починили → включить + строка в лог. Синхронная и не
+    бросает: уведомление уходит отдельной задачей и не задерживает ответ владельцу.
+    """
+    if not hasattr(ctx, "scoring_v2_enabled"):
+        return False   # урезанный контекст (тесты): v2 не инициализировался — ничего не трогаем
+    log = getattr(ctx, "log", None) or logging.getLogger("jobbot")
+    try:
+        was_enabled = scoring_v2_enabled(ctx)
+        errors = _current_errors(ctx)
+        ctx.scoring_v2_enabled = not errors
+        if not errors:
+            if not was_enabled:
+                log.info("[scoring_v2] конфигурация исправлена — v2 снова считается в тени")
+            return True
+        for error in errors:
+            log.warning("[scoring_v2] ошибка конфигурации после правки профилей: %s", error)
+        if was_enabled:
+            task = asyncio.get_running_loop().create_task(_alert_errors(ctx, errors))
+            _ALERT_TASKS.add(task)
+            task.add_done_callback(_ALERT_TASKS.discard)
+        return False
+    except Exception as exc:
+        log.warning("[scoring_v2] перепроверка конфигурации не удалась: %s", type(exc).__name__, exc_info=True)
+        return scoring_v2_enabled(ctx)
 
 
 def _stored_scores(ctx, src: str, ident: str):
@@ -176,7 +248,12 @@ async def setup(ctx) -> None:
         if text is None:
             await cb.answer(NO_V2_TEXT)
             return
-        await ctx.notifier.send(text)
+        try:
+            await ctx.notifier.send(text)
+        except Exception as exc:
+            ctx.log.warning("[scoring_v2] разбивка не отправлена: %s", type(exc).__name__, exc_info=True)
+            await cb.answer(SEND_FAILED_TEXT)
+            return
         await cb.answer()
 
     ctx.notifier.dp.callback_query.register(

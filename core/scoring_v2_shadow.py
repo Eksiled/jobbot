@@ -20,6 +20,7 @@ V2_CALLBACK_PREFIX = "v2b:"
 V2_SOURCES = ("tg", "hh", "habr")
 V2_BUTTON_TEXT = "🧪 разбивка v2"
 NO_V2_TEXT = "Для этой вакансии нет оценки v2"
+SEND_FAILED_TEXT = "Не удалось отправить разбивку v2"
 
 CRITERION_LABELS: dict[str, str] = {
     "salary": "Зарплата",

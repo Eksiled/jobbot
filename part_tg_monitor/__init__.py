@@ -42,7 +42,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.scoring_v2_shadow_io import v2_button_row, with_v2
+from core.scoring_v2_shadow_io import v2_button_row, v2_wanted, with_v2
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -647,21 +647,29 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                        is_test=False, smoke_title='', smoke_info=None):
     """Deliver or terminally discard a row; caller holds _delivery_lock."""
     hh_ids = extract_hh_ids(apply_text)
-    rows = [ctx.db.hh_get(i) for i in hh_ids]
-    apply_ids = _hh_apply_ids(hh_ids, rows)
-    show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
-                                       [row["status"] for row in rows if row])
-    if not show:
-        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-        return "terminal"
-    # дедуп по содержимому: тот же пост из другого канала уже пересылали
     from core.db import content_hash
-    if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
-            or ctx.db.tg_similar_digested(source, contact, text, apply_url)
-            or ctx.db.tg_contained_digested(text, apply_url)):
-        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-        ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+
+    def _dedup():
+        """HH-дедуп + контент-дедуп. None = дубль (строка уже помечена duplicate)."""
+        hh_rows = [ctx.db.hh_get(i) for i in hh_ids]
+        show, hh_statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
+                                              [row["status"] for row in hh_rows if row])
+        if not show:
+            ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+            return None
+        # дедуп по содержимому: тот же пост из другого канала уже пересылали
+        if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
+                or ctx.db.tg_similar_digested(source, contact, text, apply_url)
+                or ctx.db.tg_contained_digested(text, apply_url)):
+            ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+            ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+            return None
+        return _hh_apply_ids(hh_ids, hh_rows), hh_statuses
+
+    checked = _dedup()
+    if checked is None:
         return "terminal"
+    apply_ids, statuses = checked
     score = None
     raw_score = None
     match_reason = None
@@ -702,8 +710,27 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                                  match_scores=match_scores)
         # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
         # На доставку/порог/выбор профиля не влияет; смоук-фикстуры v2 не считают.
-        if not is_test:
-            shadow = await with_v2(ctx, apply_text, scores, best_key)
+        # LLM-вызов v2 идёт С ОТПУЩЕННЫМ локом доставки (другие карточки TG/HH не ждут); после
+        # возврата лока состояние строки и дедуп перепроверяются — семантика v1 та же.
+        if not is_test and v2_wanted(ctx):
+            before = ctx.db.get_tg_vacancy(vac_id)
+            held = _delivery_lock.locked()   # по контракту лок держит вызывающий
+            if held:
+                _delivery_lock.release()
+            try:
+                shadow = await with_v2(ctx, apply_text, scores, best_key)
+            finally:
+                if held:
+                    await _delivery_lock.acquire()
+            current = ctx.db.get_tg_vacancy(vac_id)
+            if before is None or current is None or current["status"] != before["status"]:
+                # Пока лок был отпущен, строку обработал другой путь (ретрай/параллельная задача).
+                ctx.log.info("[part_tg_monitor] строка %s изменилась за время расчёта v2 — пропуск", vac_id)
+                return "terminal"
+            checked = _dedup()
+            if checked is None:
+                return "terminal"
+            apply_ids, statuses = checked
             if shadow is not scores:
                 try:
                     ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
@@ -746,7 +773,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     parts.append(html.escape(note, quote=False))
     if score is not None:
         parts.extend(html.escape(line, quote=False) for line in
-                     match_lines(scores, ctx_profiles(ctx), score))
+                     match_lines(scores, ctx_profiles(ctx), score, show_v2=True))
     if verdict == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency == AGENCY:

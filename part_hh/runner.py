@@ -312,7 +312,7 @@ def _format_card(v: dict, info: dict, published_at: str | None = None, row=None,
         scores = json.loads(row['match_scores'] or '{}') if row is not None else None
     except (ValueError, TypeError, KeyError, IndexError):
         scores = None
-    lines.extend(match_lines(scores, profiles, info.get('score')))
+    lines.extend(match_lines(scores, profiles, info.get('score'), show_v2=True))
     if not any(line.startswith('💬 ') for line in lines):
         reason = reason_line(info.get('reason'))
         if reason:
@@ -750,6 +750,20 @@ async def _ensure_v2(ctx, vac_id, text) -> bool:
         return False
 
 
+def _screen_card_pending(ctx, v, cfg) -> bool:
+    """Пойдёт ли карточка скрининга владельцу — те же условия, что под локом, но без записей в БД."""
+    try:
+        row = ctx.db.hh_get(v["id"])
+        if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
+            return False
+        if ctx.db.hh_delivered(v["id"]):
+            return False
+        return not ctx.db.hh_canonical_seen(hh_canonical_key(v["company"], v["title"]), cfg.dedup_region_days)
+    except Exception as exc:
+        ctx.log.warning('[part_hh] проверка карточки перед v2 не удалась: %s', type(exc).__name__)
+        return False
+
+
 async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
     """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
     мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
@@ -766,6 +780,10 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
     delivered = 0
     for _prio, is_hot, v, info, pub, *tail in hot + rest:
         text = tail[0] if tail else ''
+        # Скоринг v2 в тени — ДО лока доставки: LLM-вызов не держит другие карточки (TG/HH).
+        # Сначала дешёвая проверка «карточка ещё пойдёт» (без записей), полные проверки — ниже под локом.
+        if text and _screen_card_pending(ctx, v, cfg):
+            await _ensure_v2(ctx, v["id"], text)
         async with _HH_CARD_LOCK:
             row = ctx.db.hh_get(v["id"])
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
@@ -777,13 +795,6 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             if ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
                 ctx.db.hh_update_pre_send(v["id"], status="skipped",
                                           skip_reason="дубль вакансии (другой регион)")
-                continue
-            # Скоринг v2 в тени — в момент отправки, после всех отсевов (дубли/статус).
-            await _ensure_v2(ctx, v["id"], text)
-            # LLM-вызов мог занять время (и не сохраниться, если статус сменился): строку
-            # перечитываем и статус перепроверяем всегда.
-            row = ctx.db.hh_get(v["id"])
-            if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
                 continue
             note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
                     f"это отклик сверх лимита." if is_hot and over_quota else "")
@@ -1432,7 +1443,7 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             scores = await _shadow_v2(ctx, hh_id, text, scores, best_key_from_scores(scores))
         warning = await _link_check(ctx, tg['text'], title, text)
         card = f'🟦 {title}\n{company}'
-        for line in match_lines(scores, ctx_profiles(ctx), score):
+        for line in match_lines(scores, ctx_profiles(ctx), score, show_v2=True):
             card += f'\n{line}'
         if info.get('relocation_flag'):
             card += f'\n{RELOCATION_BADGE}'

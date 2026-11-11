@@ -3,7 +3,9 @@ import asyncio
 import copy
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -11,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import core.scoring_v2_shadow_io as shadow_io
+import part_onboard
 import part_tg_monitor as monitor
 from core.config import Config, Profile, ResumeBinding, TgMonitorCfg
 from core.context import AppContext
@@ -20,6 +23,7 @@ from core.scoring_v2 import CRITERIA, effective_scoring, resolve_preset, score_v
 from core.scoring_v2_shadow import (
     CRITERION_LABELS,
     NO_V2_TEXT,
+    SEND_FAILED_TEXT,
     attach_v2,
     check_scoring_v2,
     format_breakdown,
@@ -31,6 +35,7 @@ from core.scoring_v2_shadow import (
 from core.scoring_v2_shadow_io import (
     compute_v2,
     init_scoring_v2,
+    revalidate_scoring_v2,
     scores_from_json,
     scoring_v2_enabled,
     v2_button_row,
@@ -61,6 +66,40 @@ FACTS = {
     "employment": "full_time", "contract_months": None, "stack_vacancy": [], "detail_level": "medium",
 }
 POST = "Senior Recruiter\nОбязанности: подбор\nТребования: опыт\nУсловия: удалённо\nЗарплата: 4500 USD"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_v2_runtime(monkeypatch):
+    """Свой пул v2 и свой лок доставки на каждый тест: зависшие потоки и чужие event loop не мешают."""
+    executor = ThreadPoolExecutor(max_workers=shadow_io.V2_MAX_WORKERS)
+    monkeypatch.setattr(shadow_io, "_V2_EXECUTOR", executor)
+    monkeypatch.setattr(shadow_io, "_V2_SLOTS", threading.BoundedSemaphore(shadow_io.V2_MAX_WORKERS))
+    lock = asyncio.Lock()
+    monkeypatch.setattr(monitor, "_delivery_lock", lock)
+    monkeypatch.setattr(hh_runner, "_HH_CARD_LOCK", lock)
+    yield
+    executor.shutdown(wait=False)
+
+
+_REAL_SLEEP = asyncio.sleep   # часть тестов HH подменяет asyncio.sleep заглушкой
+
+
+class _Gate:
+    """Фейковый extract: первые `block_first` вызовов висят до `release`, остальные отвечают сразу."""
+
+    def __init__(self, block_first=1):
+        self.started, self.release, self.calls, self.block_first = threading.Event(), threading.Event(), 0, block_first
+
+    def __call__(self, _text, _profile):
+        self.calls += 1
+        if self.calls <= self.block_first:
+            self.started.set()
+            self.release.wait(5)
+        return FACTS
+
+    async def wait_started(self):
+        while not self.started.is_set():
+            await _REAL_SLEEP(0.005)
 
 
 def _profile(**over) -> Profile:
@@ -132,7 +171,8 @@ def test_v2_key_does_not_change_v1_parsers():
     assert best_key_from_scores(with_key) == best_key_from_scores(plain) == "high"
     # Балл v2 выше v1 у проигравшего не перетягивает выбор (v2 в выборе не участвует).
     assert best_key_from_scores(attach_v2(plain, "low", {"score": 100})) == "high"
-    assert [line for line in match_lines(with_key) if not line.startswith("🧪")] == match_lines(plain)
+    assert match_lines(with_key) == match_lines(plain)   # по умолчанию строки v2 нет
+    assert [line for line in match_lines(with_key, show_v2=True) if not line.startswith("🧪")] == match_lines(plain)
     picked = []
     ctx = NS(app=NS(profile_for=lambda key: picked.append(key) or key), log=Mock())
     assert profile_for_vacancy(ctx, {"id": 1, "match_scores": json.dumps(with_key)}) == "high"
@@ -144,8 +184,11 @@ def test_v2_key_does_not_change_v1_parsers():
     ({"score": 55.0}, False), ({"score": "55"}, False), ({}, False), (None, False), ("55", False),
 ])
 def test_match_lines_v2_line(v2, shown):
-    lines = match_lines({"a": {"score": 80, "reason": "хорошо", "v2": v2}})
+    scores = {"a": {"score": 80, "reason": "хорошо", "v2": v2}}
+    lines = match_lines(scores, show_v2=True)
     assert lines[0].startswith("🎯 Мэтч: 80%")
+    # Без show_v2 (отложенные карточки, черновики аутрича — там нет кнопки разбивки) строки нет.
+    assert match_lines(scores) == match_lines(scores, None, None, False) == ["🎯 Мэтч: 80% · a", "💬 хорошо"]
     if shown:
         assert lines[1] == f"🧪 v2: {v2['score']}%" and lines[2] == "💬 хорошо"
     else:
@@ -294,8 +337,45 @@ def test_compute_v2_timeout_is_none_not_verdict(monkeypatch, caplog):
     assert "LLM не ответила" in caplog.text and textgen.extract_match_facts.call_count == 1
 
 
-def test_default_llm_timeout_is_bounded():
-    assert 0 < shadow_io.V2_LLM_TIMEOUT <= 60
+def test_default_llm_timeout_is_20_seconds():
+    assert shadow_io.V2_LLM_TIMEOUT == 20.0
+
+
+def test_busy_v2_pool_returns_none_at_once_and_default_pool_still_works(monkeypatch, caplog):
+    monkeypatch.setattr(shadow_io, "V2_LLM_TIMEOUT", 0.02)
+    gate = _Gate(block_first=shadow_io.V2_MAX_WORKERS)
+    ctx = _ctx(NS(extract_match_facts=gate))
+
+    async def run():
+        stuck = await asyncio.gather(*(compute_v2(ctx, "вакансия", _profile())
+                                       for _ in range(shadow_io.V2_MAX_WORKERS)))
+        assert stuck == [None] * shadow_io.V2_MAX_WORKERS   # таймаут; потоки пула всё ещё висят
+        started = time.monotonic()
+        with caplog.at_level(logging.WARNING):
+            busy = await compute_v2(ctx, "вакансия", _profile())
+        waited = time.monotonic() - started
+        other = await asyncio.to_thread(lambda: 42)   # общий пул (v1) не занят вызовами v2
+        calls_while_busy = gate.calls
+        gate.release.set()
+        for _ in range(200):   # слот освобождается, когда поток реально закончил
+            if shadow_io._V2_SLOTS._value == shadow_io.V2_MAX_WORKERS:
+                break
+            await asyncio.sleep(0.01)
+        monkeypatch.setattr(shadow_io, "V2_LLM_TIMEOUT", 5)
+        return busy, waited, other, calls_while_busy, await compute_v2(ctx, "вакансия", _profile())
+
+    busy, waited, other, calls_while_busy, after = asyncio.run(run())
+    assert busy is None and waited < 0.015 and "пул v2 занят" in caplog.text
+    assert calls_while_busy == shadow_io.V2_MAX_WORKERS   # занятый пул: вызов не ставится в очередь
+    assert other == 42 and after == _entry()
+
+
+def test_v2_uses_dedicated_executor_not_default_pool(monkeypatch):
+    monkeypatch.setattr(shadow_io.asyncio, "to_thread", Mock(side_effect=AssertionError("default pool used")))
+    names = []
+    textgen = NS(extract_match_facts=lambda _t, _p: names.append(threading.current_thread()) or FACTS)
+    assert asyncio.run(compute_v2(_ctx(textgen), "вакансия", _profile())) == _entry()
+    assert names[0] in shadow_io._V2_EXECUTOR._threads
 
 
 def test_compute_v2_rechecks_config_after_hot_reload(caplog):
@@ -397,7 +477,97 @@ def test_init_survives_failed_alert(caplog):
     assert ctx.scoring_v2_enabled is False and "уведомление об ошибках не отправлено" in caplog.text
 
 
+def test_revalidate_after_profile_reload_switches_flag_both_ways(caplog):
+    ctx = _ctx(_textgen(), notifier=NS(send=AsyncMock()))
+    good = ctx.app.profiles
+
+    async def run():
+        ctx.app.profiles = {"one": _profile(preset="nope")}
+        assert revalidate_scoring_v2(ctx) is False and ctx.scoring_v2_enabled is False
+        await asyncio.sleep(0)
+        ctx.notifier.send.assert_awaited_once()
+        assert "Скоринг v2 выключен" in ctx.notifier.send.await_args.args[0]
+        assert revalidate_scoring_v2(ctx) is False   # всё ещё сломано — второго уведомления нет
+        await asyncio.sleep(0)
+        ctx.notifier.send.assert_awaited_once()
+        assert await compute_v2(ctx, "вакансия", _profile()) is None
+        ctx.app.profiles = good
+        with caplog.at_level(logging.INFO):
+            assert revalidate_scoring_v2(ctx) is True and ctx.scoring_v2_enabled is True
+        assert await compute_v2(ctx, "вакансия", good["one"]) == _entry()
+
+    asyncio.run(run())
+    assert "конфигурация исправлена" in caplog.text
+    ctx.notifier.send.assert_awaited_once()
+
+
+def test_revalidate_skips_uninitialised_context_and_never_raises():
+    bare = NS(app=NS(cfg=Config(), profiles={"one": _profile()}, profile=None))
+    assert revalidate_scoring_v2(bare) is False and not hasattr(bare, "scoring_v2_enabled")
+    broken = NS(app=None, scoring_v2_enabled=True, log=logging.getLogger("test.v2"))
+    assert revalidate_scoring_v2(broken) is True   # сбой перепроверки — флаг не трогаем
+
+
+def test_onboard_profile_reload_revalidates_v2(monkeypatch):
+    ctx = _ctx(_textgen(), notifier=NS(send=AsyncMock()))
+
+    def reload(app):
+        app.profiles = {"one": _profile(preset="nope")}
+        return True
+
+    monkeypatch.setattr(part_onboard, "reload_profiles", reload)
+
+    async def run():
+        assert part_onboard._reload_profiles(ctx) is True
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert ctx.scoring_v2_enabled is False
+    ctx.notifier.send.assert_awaited_once()
+    monkeypatch.setattr(part_onboard, "reload_profiles", lambda app: setattr(app, "profiles", {"one": _profile()}) or True)
+    assert part_onboard._reload_note(ctx) == "" and ctx.scoring_v2_enabled is True
+
+
+def test_mark_keeps_extra_rows_and_removes_choice_buttons():
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    from core.notify import _mark
+
+    def button(data):
+        return InlineKeyboardButton(text="x", callback_data=data)
+
+    markup = InlineKeyboardMarkup(inline_keyboard=[[button("jbc:tok:0")], [button("jbc:tok:1")], [button("v2b:hh:42")]])
+    cb = NS(message=NS(reply_markup=markup, edit_reply_markup=AsyncMock()))
+    asyncio.run(_mark(cb))
+    kept = cb.message.edit_reply_markup.await_args.kwargs["reply_markup"]
+    assert [[b.callback_data for b in row] for row in kept.inline_keyboard] == [["v2b:hh:42"]]
+    for rows in ([[button("jbc:tok:0")]], [[button("jb:send:tok"), button("jb:skip:tok")]]):
+        cb = NS(message=NS(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), edit_reply_markup=AsyncMock()))
+        asyncio.run(_mark(cb))
+        cb.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+    cb = NS(message=NS(edit_reply_markup=AsyncMock()))   # сообщение без клавиатуры — как раньше
+    asyncio.run(_mark(cb))
+    cb.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
 # --------------------------- Кнопка разбивки ---------------------------
+def test_breakdown_handler_send_failure_is_toast_and_warn(tmp_path, caplog):
+    db = DB(tmp_path / "send_fail.sqlite")
+    try:
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant")
+        db.update_tg_vacancy(vac_id, match_scores=json.dumps(attach_v2({"one": {"score": 80}}, "one", _entry())))
+        ctx, handler, _ = _setup_handler(db)
+        ctx.notifier.send.side_effect = RuntimeError("telegram down")
+        cb = NS(data=f"v2b:tg:{vac_id}", answer=AsyncMock())
+        with caplog.at_level(logging.WARNING):
+            asyncio.run(handler(cb))
+        cb.answer.assert_awaited_once_with(SEND_FAILED_TEXT)
+        assert "разбивка не отправлена: RuntimeError" in caplog.text
+    finally:
+        db.close()
+
+
+
 def _setup_handler(db, owner=1, **ctx_extra):
     register = Mock()
     notifier = NS(send=AsyncMock(), owner_id=owner, dp=NS(callback_query=NS(register=register)))
@@ -542,7 +712,7 @@ def test_tg_winner_gets_v2_others_do_not(tmp_path, monkeypatch):
         index = next(i for i, line in enumerate(card) if line.startswith("🎯 Мэтч: 90%"))
         assert card[index + 1] == f"🧪 v2: {_entry()['score']}%"
         assert _tg_buttons(ctx.notifier.send)[-1] == f"v2b:tg:{vac_id}"
-        assert "🧪 v2:" in tg_deferred_card(row)
+        assert "🧪" not in tg_deferred_card(row)   # у отложенной карточки нет кнопки — нет и строки
     finally:
         db.close()
 
@@ -586,6 +756,103 @@ def test_tg_v2_timeout_does_not_block_delivery(tmp_path, monkeypatch):
         assert result == "delivered" and waited < 0.25 and row["status"] == "digested"
         assert all("v2" not in entry for entry in json.loads(row["match_scores"]).values())
         assert "🧪" not in ctx.notifier.send.await_args.args[0]
+    finally:
+        db.close()
+
+
+def _tg_call(ctx, vac_id, text, source="@jobs", mid=1):
+    return monitor._deliver_row(
+        ctx, vac_id, text=text, apply_text=text, source=source, mid=mid, matched="", reason="", contact="",
+        apply_method="none", apply_url=None, sender_id=None, sender_username=None, origin_kind="channel",
+        origin_label="jobs", published_dt=None)
+
+
+@pytest.mark.parametrize("case", ["other_card", "same_post_from_other_channel"])
+def test_tg_delivery_lock_is_free_during_v2_call(tmp_path, monkeypatch, case):
+    db = DB(tmp_path / "tg_lock.sqlite")
+    gate = _Gate()
+    ctx = _tg_ctx(db, NS(match_score=Mock(return_value=(80, "ok")), extract_match_facts=gate))
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    other = POST if case == "same_post_from_other_channel" else POST.replace("Senior Recruiter", "HRBP в финтех")
+    try:
+        first = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
+        second = db.add_tg_vacancy("@other", 2, other, relevance="relevant", apply_method="none")
+
+        async def locked(coro):
+            async with monitor._delivery_lock:   # как реальные вызывающие: лок держит caller
+                return await coro
+
+        async def run():
+            task = asyncio.create_task(locked(_tg_call(ctx, first, POST)))
+            await gate.wait_started()
+            assert not monitor._delivery_lock.locked()   # v2 считается с отпущенным локом
+            result = await asyncio.wait_for(locked(_tg_call(ctx, second, other, "@other", 2)), timeout=2)
+            assert result == "delivered" and not task.done() and ctx.notifier.send.await_count == 1
+            gate.release.set()
+            return await task
+
+        result = asyncio.run(run())
+        assert db.get_tg_vacancy(second)["status"] == "digested"
+        if case == "other_card":
+            assert result == "delivered" and db.get_tg_vacancy(first)["status"] == "digested"
+            assert ctx.notifier.send.await_count == 2
+            assert "v2" in json.loads(db.get_tg_vacancy(first)["match_scores"])["one"]
+        else:
+            # Тот же пост успел уйти из другого канала, пока шёл v2: после возврата лока дедуп
+            # перепроверен — вторая карточка не отправляется (семантика v1 сохранена).
+            assert result == "terminal" and db.get_tg_vacancy(first)["status"] == "duplicate"
+            assert ctx.notifier.send.await_count == 1
+        assert not monitor._delivery_lock.locked()
+    finally:
+        db.close()
+
+
+def test_tg_row_handled_elsewhere_during_v2_call_is_not_sent_twice(tmp_path, monkeypatch):
+    db = DB(tmp_path / "tg_row.sqlite")
+    gate = _Gate()
+    ctx = _tg_ctx(db, NS(match_score=Mock(return_value=(80, "ok")), extract_match_facts=gate))
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    try:
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
+
+        async def run():
+            async def locked():
+                async with monitor._delivery_lock:
+                    return await _tg_call(ctx, vac_id, POST)
+
+            task = asyncio.create_task(locked())
+            await gate.wait_started()
+            async with monitor._delivery_lock:   # другой путь (ретрай) обработал строку
+                db.update_tg_vacancy(vac_id, status="failed")
+            gate.release.set()
+            return await task
+
+        assert asyncio.run(run()) == "terminal"
+        ctx.notifier.send.assert_not_awaited()
+        assert db.get_tg_vacancy(vac_id)["status"] == "failed"
+    finally:
+        db.close()
+
+
+def test_tg_lock_untouched_when_v2_disabled(tmp_path, monkeypatch):
+    db = DB(tmp_path / "tg_nolock.sqlite")
+    seen = []
+    match = Mock(side_effect=lambda _t, _p: seen.append(monitor._delivery_lock.locked()) or (80, "ok"))
+    ctx = _tg_ctx(db, NS(match_score=match, extract_match_facts=Mock()), enabled=None)
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    release = Mock(wraps=monitor._delivery_lock.release)
+    try:
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
+
+        async def run():
+            async with monitor._delivery_lock:
+                monkeypatch.setattr(monitor._delivery_lock, "release", release)
+                result = await _tg_call(ctx, vac_id, POST)
+                release.assert_not_called()
+                monkeypatch.undo()
+                return result
+
+        assert asyncio.run(run()) == "delivered" and seen == [True, True]
     finally:
         db.close()
 
@@ -670,7 +937,7 @@ def test_hh_winner_gets_v2_others_do_not(tmp_path, monkeypatch):
         index = next(i for i, line in enumerate(lines) if line.startswith("🎯 Мэтч: 95%"))
         assert lines[index + 1] == f"🧪 v2: {_entry()['score']}%"
         assert keyboard == [["hhapply:1", "hhdefer:1", "hhskip:1"], ["v2b:hh:1"]]
-        assert "🧪 v2:" in hh_runner._deferred_card(row, ctx.app.profiles)
+        assert "🧪" not in hh_runner._deferred_card(row, ctx.app.profiles)   # нет кнопки — нет строки
         assert [b.callback_data for b in hh_runner._v2_row_for(ctx, "1")] == ["v2b:hh:1"]
     finally:
         db.close()
@@ -723,6 +990,32 @@ def test_hh_screen_dropped_card_makes_no_v2_call(tmp_path, monkeypatch, case):
         assert sent == (1 if case in ("no_text", "old_tuple") else 0)
         textgen.extract_match_facts.assert_not_called()
         assert json.loads(db.hh_get("1")["match_scores"]) == V1_SCORES
+    finally:
+        db.close()
+
+
+def test_hh_card_lock_is_free_during_v2_call(tmp_path, monkeypatch):
+    gate = _Gate()
+    ctx, db = _hh_ctx(tmp_path, monkeypatch, NS(extract_match_facts=gate))
+    lock = asyncio.Lock()
+    monkeypatch.setattr(hh_runner, "_HH_CARD_LOCK", lock)
+    try:
+        _hh_matched_row(db)
+
+        async def run():
+            task = asyncio.create_task(hh_runner._send_screen_results(
+                ctx, [(0.7, False, VAC, {"score": 95}, None, POST)], ctx.app.cfg.hh))
+            await gate.wait_started()
+            assert not lock.locked()
+            async with lock:   # другая карточка может доставляться, пока v2 висит
+                ctx.notifier.bot.send_message.assert_not_awaited()
+            assert not task.done()
+            gate.release.set()
+            return await task
+
+        assert asyncio.run(run()) == 1
+        card, keyboard = _hh_sent(ctx)
+        assert f"🧪 v2: {_entry()['score']}%" in card and keyboard[-1] == ["v2b:hh:1"]
     finally:
         db.close()
 

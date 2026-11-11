@@ -35,6 +35,7 @@ from core.cv_store import (
 from core.direction import DIRECTION_LABELS, MARKERS, direction_label, profile_direction
 from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
 from core.scoring import effective_roles
+from core.scoring_v2_shadow_io import revalidate_scoring_v2
 
 _awaiting: set[int] = set()
 _pending: dict[int, dict] = {}
@@ -96,9 +97,16 @@ def _kb(rows):
         for row in rows])
 
 
-def _reload_note(app):
-    return "" if reload_profiles(app) else (" ⚠️ Профили не перечитаны: один из файлов профилей невалиден — "
-                                             "при перезапуске бот не поднимется. Проверь лог.")
+def _reload_profiles(ctx) -> bool:
+    """Перечитать профили и перепроверить конфигурацию скоринга v2 (флаг в обе стороны)."""
+    ok = reload_profiles(ctx.app)
+    revalidate_scoring_v2(ctx)
+    return ok
+
+
+def _reload_note(ctx):
+    return "" if _reload_profiles(ctx) else (" ⚠️ Профили не перечитаны: один из файлов профилей невалиден — "
+                                              "при перезапуске бот не поднимется. Проверь лог.")
 
 
 def _atomic_profile_write(path, content):
@@ -133,7 +141,7 @@ def _update_profile_yaml(ctx, binding, changes: dict):
     except ValueError as exc:
         raise _InvalidProfileChange from exc
     _atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
-    if not reload_profiles(ctx.app):
+    if not _reload_profiles(ctx):
         try:
             _atomic_profile_write(path, original)
         except Exception:
@@ -205,7 +213,7 @@ async def _save_hh_title(ctx, message, flow, title, hh_id="", duplicate=False, d
     note = (" На HH несколько резюме с таким названием — сохранён id выбранного." if duplicate else "")
     if not hh_id:
         note += " Название не сверено с HH: если оно не совпадёт посимвольно, отклики пойдут с резюме по умолчанию."
-    await message.answer(f"✅ HH-резюме привязано: {title}" + note + _reload_note(ctx.app) + cache_note)
+    await message.answer(f"✅ HH-резюме привязано: {title}" + note + _reload_note(ctx) + cache_note)
 
 
 async def _fetch_hh_resumes(ctx, message, flow):
@@ -361,7 +369,7 @@ async def profile_menu(ctx, cb, action):
         if not deleted:
             await cb.answer("Нельзя удалить последний профиль или профиль не найден.", show_alert=True)
             return
-        note = _reload_note(ctx.app)
+        note = _reload_note(ctx)
         moves = []
         try:
             archive, moves, cv_dir = plan_profile_archive(ctx.app.root, key, binding.profile, cfg.resumes)
@@ -486,7 +494,7 @@ async def _profile_text(ctx, message):
             return
         _profile_flow.pop(ctx.notifier.owner_id, None)
         await message.answer("✅ Профиль изменён." +
-                             (_reload_note(ctx.app) if flow["step"] == "profedit_title" else ""))
+                             (_reload_note(ctx) if flow["step"] == "profedit_title" else ""))
     elif flow["step"] == "key":
         key = (message.text or "").strip()
         try:
@@ -609,7 +617,7 @@ async def _profile_callback(ctx, cb):
                 wrote_cv = True
                 save_reached = True
                 _save_resumes(cfg, [*cfg.resumes, b])
-                if not reload_profiles(ctx.app):
+                if not _reload_profiles(ctx):
                     raise _InvalidProfileChange
             except Exception:
                 if save_reached:

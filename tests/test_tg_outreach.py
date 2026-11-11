@@ -72,7 +72,8 @@ def test_deferred_action(method, url, origin, expected):
     ({}, ('write', '✍️ Написать')),
 ])
 def test_tg_deferred_options(row, first):
-    assert tg_deferred_options(row) == [first, ('defer', '📌 Отложить'), ('decline', '🚫 Не интересно')]
+    manual = [('manual', '✅ Откликнулся вручную')] if first[0] == 'open' else []
+    assert tg_deferred_options(row) == [first, *manual, ('defer', '📌 Отложить'), ('decline', '🚫 Не интересно')]
 
 
 def test_deferred_phone_is_displayed_without_write_button():

@@ -27,6 +27,14 @@
   `expected_status` в `_deliver`; автопилот берёт только `None`/`pending`. `_prepare(silent=True)` после
   `await _resolve` пишет `needs_manual` только если статус ВСЁ ЕЩЁ `None`/`pending` (не затирает свежий `deferred`;
   локальный хелпер `mark_needs_manual_if_pending`).
+- **Колбэк `tgapplied:` (`on_applied_cb`, 11.11 — «✅ Откликнулся вручную» на карточке-ссылке):** гард `_active`
+  (дабл-клик / открытый `tgout` → «Уже обрабатывается»); под `_send_lock`: `user_feedback` не NULL или статус вне
+  `None`/`pending`/`no_contact`/`needs_manual`/`deferred` → «Статус уже изменился»; `sent` → «Уже отмечено как отклик»
+  (идемпотентно, без записи и лога); иначе `db.tg_mark_applied_manual` (`sent`+`outreach_by='manual'`) → `action_log`
+  `tg/applied_manual` (не для is_test), на карточке остаются только url-кнопки, «✅ Отметил как отклик». Строка уходит из
+  `/deferred` и «без реакции», в сводке — «по ссылке», в воронке — TG (руками).
+- `tg_deferred_options(row)`: для action `open` (внешняя ссылка) добавляет `('manual', '✅ Откликнулся вручную')` —
+  `show_deferred`/`show_no_reaction` (`part_hh`) по нему зовут `tg_mark_applied_manual` под `_send_lock`.
 - `tg_deferred_card(row, candidate_location='', profiles=None)` / `TG_TRIAGE_OPTIONS` — толерантный рендер карточки (мэтч с ключом профиля, headline и причиной через `match_lines`; плашка `RELOCATION_BADGE` после
   мэтча, если `relocation_verdict(text, location) == RELOC_ABROAD`; location — профиль-победитель через `profile_for_vacancy`, 09.11; + `AGENCY_BADGE` «🏢 Агентство», если `agency_verdict(text) == AGENCY`, 09.11; + `LOW_INFO_BADGE` «⚠️ мало данных», если `low_info_post(text + apply_url)` — признак в БД не хранится, вход как у ретрая, B87 10.11; полный `text`, обрезка только чтобы вся карточка ≤3800 символов, 07.11; фолбэк `match_score`, битое → без строки; `deferred_action("phone")` → `show`: без «Написать», номер виден в карточке) и
   набор триаж-кнопок; переиспользуются `part_hh.show_deferred` для TG-строк в едином `/deferred`.
@@ -77,6 +85,7 @@
 - `entity_route(is_user, is_bot, is_group)` → `send`/`open` (ЛС только живому человеку).
 - `button_route(method, url, vac_id, origin_kind)` → кнопка карточки: TG-аутрич (не forward) /
   email-черновик / внешняя ссылка (hh/linkedin/site, только http(s)).
+- `manual_applied_allowed(route, hh_route)` (11.11) → показывать ли «✅ Откликнулся вручную»: url-маршрут и нет HH-отклика.
 - `hh_apply_route(hh_ids, vac_id, apply_url=None)` (08.11, P1 11b) → `("🟦 Откликнуться через HH", "callback",
   "tghh:<vac_id>:<hh_id>")` или None: hh_id из `apply_url`, если он среди `hh_ids`, иначе первый. Колбэк обрабатывает
   `part_hh` (`apply_from_tg`), не этот модуль.

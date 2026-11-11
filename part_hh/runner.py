@@ -402,6 +402,7 @@ async def show_deferred(ctx: AppContext) -> None:
                     await nf.send("Статус вакансии уже изменился.")
         if tg_rows:
             from part_tg_outreach import (
+                _send_lock,
                 deferred_mail,
                 outreach_task,
                 tg_deferred_card,
@@ -421,6 +422,8 @@ async def show_deferred(ctx: AppContext) -> None:
                     break
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
+                    if choice == 'manual':
+                        await nf.send("Статус вакансии уже изменился.")
                     continue
                 if choice == 'write':
                     try:
@@ -433,6 +436,12 @@ async def show_deferred(ctx: AppContext) -> None:
                             ctx.log.warning('[part_hh] Не удалось отправить уведомление', exc_info=True)
                 elif choice == 'open':
                     await tg_deferred_open(ctx, cur)
+                elif choice == 'manual':
+                    async with _send_lock:
+                        cur = ctx.db.get_tg_vacancy(row['id'])
+                        updated = (cur is not None and cur['outreach_status'] == 'deferred'
+                                   and ctx.db.tg_mark_applied_manual(row['id'], utcnow_iso()))
+                    await nf.send("✅ Отметил как отклик." if updated else "Статус вакансии уже изменился.")
                 elif choice == 'mail':
                     try:
                         await deferred_mail(ctx, row['id'])
@@ -538,7 +547,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 cur = ctx.db.get_tg_vacancy(row_id)
                 if not _tg_still_no_reaction(cur) or cur['outreach_status'] != previous_status:
                     choice = 'changed'
-                elif choice == 'manual' and previous_status == 'needs_manual':
+                elif choice == 'manual':
                     if not ctx.db.tg_mark_applied_manual(row_id, utcnow_iso()):
                         choice = 'changed'
                 elif choice == 'defer':
@@ -568,7 +577,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 await nf.send("📌 Отложил.")
             elif choice == 'decline':
                 await nf.send("🚫 Убрал.")
-            elif choice == 'manual' and previous_status == 'needs_manual':
+            elif choice == 'manual':
                 await nf.send("✅ Отметил как отклик вручную.")
     finally:
         ctx.hh_deferred_active = False

@@ -62,7 +62,7 @@ def test_full_render_and_omissions():
                  'Habr: 2', 'hr 3 · pm 1', '↑ к ср. 7д 2.0', '↓ к ср. 7д 5.0', '📌 Отложено: 1'):
         assert part in text
     assert text.count('Отложено:') == 1
-    assert 'email 2 (↑ к ср. 7д 2.0)' in text
+    assert 'email 2 · по ссылке 0 (↑ к ср. 7д 2.0)' in text
     d['habr_enabled'] = False
     assert 'Habr:' not in ds.render_summary(d)
     d = data()
@@ -88,7 +88,7 @@ def test_collect_history_uses_sent_event_counts(monkeypatch):
 
         def daily_summary_counts(self, start, until):
             self.counted.append((start, until))
-            return {'hh_sent_bot': 1, 'hh_sent_manual': 2, 'tg_dm': 3, 'tg_email': 4,
+            return {'hh_sent_bot': 1, 'hh_sent_manual': 2, 'tg_dm': 3, 'tg_email': 4, 'ext_manual': 0,
                     'profile_scores': [], 'habr_best_keys': []}
 
         def funnel(self, start, until):

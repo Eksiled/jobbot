@@ -42,7 +42,8 @@ def test_button_filters_blocked_hh_rows(status, reason, allowed):
     if not allowed:
         row = _vacancy_button_row('hh', 'https://hh.ru/vacancy/1', 7, None,
                                   _hh_apply_ids(('1',), ({'status': status, 'skip_reason': reason},)))
-        assert len(row) == 1 and row[0].url == 'https://hh.ru/vacancy/1'
+        assert len(row) == 2 and row[0].url == 'https://hh.ru/vacancy/1'
+        assert row[1].callback_data == 'tgapplied:7'
 
 
 @pytest.mark.parametrize('raw, expected', [

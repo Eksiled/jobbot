@@ -37,7 +37,8 @@ class _UnparsedAnalysis(Exception):
 
 def card_kb(habr_id, url, scores=None):
     rows = [
-        [InlineKeyboardButton(text='🔗 Открыть', url=url)],
+        [InlineKeyboardButton(text='🔗 Открыть', url=url),
+         InlineKeyboardButton(text='✅ Откликнулся вручную', callback_data=f'habrapplied:{habr_id}')],
         [InlineKeyboardButton(text='📌 Отложить', callback_data=f'habrdefer:{habr_id}'),
          InlineKeyboardButton(text='👎 Не интересно', callback_data=f'habrskip:{habr_id}')]]
     v2_row = v2_button_row('habr', habr_id, scores)

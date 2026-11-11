@@ -83,7 +83,7 @@ def test_interview_funnel_and_no_reaction(db):
         db.conn.execute("UPDATE tg_vacancies SET outreach_status=?, outcome=?, user_feedback=?, apply_method=?, created_at=?, outreach_sent_at='2020' WHERE message_id=?", (outreach, outcome, feedback, method, created, i))
     db.conn.commit()
     f = db.funnel('2019', '2025')
-    assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1, 'tg_manual': 0}
+    assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1, 'tg_manual': 0, 'habr': 0}
     assert f['applied'] == 5 and f['replied'] == 2
     assert f['interviews'] == 2 and f['rejects'] == 1 and f['viewed'] == 2
     assert f['shown'] == {'tg': 7, 'hh': 7, 'total': 14}

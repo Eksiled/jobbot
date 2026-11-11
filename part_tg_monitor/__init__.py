@@ -53,7 +53,12 @@ from part_tg_monitor.filtering import (
     work_format,
 )
 from part_tg_monitor.retry import retry_decision
-from part_tg_outreach.routing import button_route, hh_apply_route, target_username
+from part_tg_outreach.routing import (
+    button_route,
+    hh_apply_route,
+    manual_applied_allowed,
+    target_username,
+)
 
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
 _sent_ids: set[int] = set()
@@ -63,12 +68,15 @@ _RETRY_ALERT_KEY = "tg_retry_alert_pending"
 
 def _vacancy_button_row(method, url, vac_id, origin_kind, hh_ids):
     row = []
-    for route in (button_route(method, url, vac_id, origin_kind),
-                  hh_apply_route(hh_ids, vac_id, url)):
-        if route:
-            label, kind, value = route
+    route = button_route(method, url, vac_id, origin_kind)
+    hh_route = hh_apply_route(hh_ids, vac_id, url)
+    for route_item in (route, hh_route):
+        if route_item:
+            label, kind, value = route_item
             row.append(InlineKeyboardButton(
                 text=label, **{('url' if kind == 'url' else 'callback_data'): value}))
+    if manual_applied_allowed(route, hh_route):
+        row.append(InlineKeyboardButton(text="✅ Откликнулся вручную", callback_data=f"tgapplied:{vac_id}"))
     return row
 
 

@@ -1,3 +1,6 @@
+## 2026-11-11 ~21:00 (сессия dreamoffer-seed) [ветка claude/dreamoffer-seed-8911be, НЕ сведено]
+- Новый офлайн-скрипт `scripts/dreamoffer_seed.py` (read → extract → insert, dry-run по умолчанию, `source='dreamoffer'`) — затравка IT-каталога по ссылкам-источникам Dream Offer. Код и тесты — Codex; ревью Codex read-only (3: 2 fixed — граница URL, кривой JSONL; 1 оставлено — исключение `*bot` по ТЗ). 3621 тест, ruff/дрейф зелёные. Живой прогон/вставка — мейн.
+
 ## 2026-11-10 ~08:30 (мейн: свод TG-автопилота) [в dev, запушено]
 - Ветка claude/tg-autopilot-shadow-082df7 (37e30e4, c4e364f, 95261a5, 791e56e): core/autopilot.py — позитивный гейт v2 (10 условий: full_time,
   not_mass, format, grade, salary(выкл), single_vacancy, languages, no_location_restriction, no_scam, match≥80) + проверки черновика;

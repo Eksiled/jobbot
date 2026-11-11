@@ -161,9 +161,14 @@ def _russian_vacancy(text: str) -> bool:
     return bool(words) and sum(bool(re.search(r"[а-яё]", word, re.I)) for word in words) / len(words) >= 0.5
 
 
-def _salary_expectation(profile: Profile, russian: bool) -> str:
+def _foreign_pay(text: str) -> bool:
+    return bool(re.search(r"\b(?:USD|EUR|USDT|crypto)\b|[$€]|\bв\s+(?:валюте|долларах|евро|крипте)\b|\bкриптой\b", text or "", re.I))
+
+
+def _salary_expectation(profile: Profile, russian: bool, foreign_pay: bool = False) -> str:
     expectation = (getattr(profile, "salary_expectation", "") or "").strip()
-    currency_pattern = r"₽|руб\w*|\bRUB\b" if russian else r"\b(?:USD|EUR|USDT)\b|\$|€"
+    rub = russian and not foreign_pay
+    currency_pattern = r"₽|руб\w*|\bRUB\b" if rub else r"\b(?:USD|EUR|USDT)\b|\$|€"
     prefix = 'от' if russian else 'from'
     def normalize(part: str) -> str:
         part = re.sub(r"^(?:около|about|от|from)\b", prefix, part.strip(), flags=re.I)
@@ -186,7 +191,7 @@ def _salary_expectation(profile: Profile, russian: bool) -> str:
             currency = str(plank.get("currency") or "").upper()
             amount = plank.get("amount")
             period = plank.get("period")
-            if ((currency == "RUB" if russian else currency in {"USD", "EUR", "USDT"})
+            if ((currency == "RUB" if rub else currency in {"USD", "EUR", "USDT"})
                     and isinstance(amount, (int, float)) and not isinstance(amount, bool)
                     and math.isfinite(amount) and amount > 0 and isinstance(period, str) and period.strip()):
                 number = f"{amount:,.2f}".rstrip('0').rstrip('.')
@@ -197,12 +202,17 @@ def _salary_expectation(profile: Profile, russian: bool) -> str:
     return normalize(expectation)
 
 
-def _format_location_rule(profile: Profile, vacancy_text: str) -> str:
-    if not _russian_vacancy(vacancy_text):
+def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> str:
+    if russian is None:
+        russian = _russian_vacancy(vacancy_text)
+    if not russian or _foreign_pay(vacancy_text):
         return ""
     parts = []
     if _scoring_attr(profile, "format_preference") == "remote_only":
-        parts.append('дословно «Рассматриваю удалённую, полную занятость.»')
+        sentence = ('Рассматриваю удалённую, полную занятость.'
+                    if _scoring_attr(profile, "employment_preference") == "full_time"
+                    else 'Рассматриваю удалённую работу.')
+        parts.append(f'дословно «{sentence}»')
     city = candidate_city(getattr(profile, "location", "") or "")
     if city:
         parts.append(f'«Нахожусь в <город>», город кандидата — «{city}»; название города согласуй в предложном падеже')
@@ -212,19 +222,21 @@ def _format_location_rule(profile: Profile, vacancy_text: str) -> str:
             + ' и '.join(parts) + '.\n')
 
 
-def _location_rules(profile: Profile, vacancy_text: str) -> tuple[str, str]:
+def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> tuple[str, str]:
     location = getattr(profile, 'location', '') or ''
     if relocation_verdict(vacancy_text, location) == RELOC_ABROAD:
         return '', RELOCATION_ASK_RULE.format(city=candidate_city(location))
     if work_format(vacancy_text) in ('remote', 'unclear'):
-        return _format_location_rule(profile, vacancy_text), ''
+        return _format_location_rule(profile, vacancy_text, russian=russian), ''
     return '', ''
 
 
-def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "") -> str:
-    expectation = _salary_expectation(profile, _russian_vacancy(vacancy_text))
+def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, russian: bool | None = None) -> str:
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
+    if russian is None:
+        russian = _russian_vacancy(vacancy_text)
+    expectation = _salary_expectation(profile, russian, _foreign_pay(vacancy_text))
     return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
 
 
@@ -823,12 +835,13 @@ class TextGen:
         style = _STYLE_RULES
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
-        location_rule, relocation_rule = _location_rules(profile, vacancy_text)
+        russian = _russian_vacancy(vacancy_text)
+        location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian)
         prompt = COVER_PROMPT.format(
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
-            salary_rule=salary_rule(profile, vacancy_text, salary) + location_rule,
+            salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases)
@@ -845,12 +858,13 @@ class TextGen:
                  variant: str = LETTER_VARIANT, title: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
-        location_rule, relocation_rule = _location_rules(profile, vacancy_text)
+        russian = _russian_vacancy(vacancy_text)
+        location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian)
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
-            salary_rule=salary_rule(profile, vacancy_text) + location_rule,
+            salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases)

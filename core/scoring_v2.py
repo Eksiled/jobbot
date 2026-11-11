@@ -41,6 +41,7 @@ PLANK_CURRENCIES = ("USD", "EUR", "RUB", "USDT")
 PERIODS = ("month", "year", "hour")
 PAY_CURRENCY_KINDS = ("fiat_foreign", "crypto", "rub")
 EMPLOYMENTS = ("full_time", "part_time", "contract", "project")
+EMPLOYMENT_PREFERENCES = EMPLOYMENTS + ("any",)
 DETAIL_LEVELS = ("empty", "medium", "full")
 LOCATION_REGIONS = ("abroad", "ru")
 FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
@@ -48,7 +49,8 @@ FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
 _MONTHS_PER_YEAR = 12
 _BONUS_FACTS = {"relocation": "relocation_offered", "benefits": "benefits"}
 _SCORING_KEYS = (
-    "preset", "grade", "location_region", "location_country", "format_preference", "relocation_ready",
+    "preset", "grade", "location_region", "location_country", "format_preference", "employment_preference",
+    "relocation_ready",
     "salary_expectations", "adjacent_roles", "weight_overrides", "domain_tiers",
 )
 
@@ -80,6 +82,7 @@ class ScoringProfile:
     location_region: str | None = None
     location_country: str | None = None
     format_preference: str | None = None
+    employment_preference: str | None = None
     relocation_ready: tuple[str, ...] = ()
     salary_expectations: tuple[tuple[float, str, str], ...] = ()
     adjacent_roles: tuple[tuple[str, float], ...] = ()
@@ -263,6 +266,7 @@ def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringP
         location_region=enum_field("location_region", LOCATION_REGIONS),
         location_country=text_field("location_country"),
         format_preference=enum_field("format_preference", FORMAT_PREFERENCES),
+        employment_preference=enum_field("employment_preference", EMPLOYMENT_PREFERENCES),
         relocation_ready=list_field("relocation_ready", _text),
         salary_expectations=list_field("salary_expectations", _valid_plank),
         adjacent_roles=list_field("adjacent_roles", _valid_adjacent),
@@ -765,6 +769,7 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
 
     for key, allowed in (
         ("grade", GRADES), ("location_region", LOCATION_REGIONS), ("format_preference", FORMAT_PREFERENCES),
+        ("employment_preference", EMPLOYMENT_PREFERENCES),
     ):
         value = raw.get(key)
         if value is not None and _enum(value, allowed) is None:

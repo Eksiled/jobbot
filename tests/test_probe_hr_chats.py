@@ -102,3 +102,191 @@ def test_flood_stops_and_saves_partial_results(monkeypatch, tmp_path):
     assert client.disconnected
     assert saved["flood_wait_seconds"] == 37
     assert saved["results"][0]["username"] == "hr"
+
+
+def test_message_record_and_jsonl(tmp_path, caplog):
+    import logging
+
+    from telethon.tl.types import MessageEntityTextUrl
+
+    date = datetime(2026, 1, 1, tzinfo=UTC)
+    msg = SimpleNamespace(id=12, date=date, message="Vacancy", sender_id=42,
+                          sender=SimpleNamespace(username="recruiter"),
+                          entities=[MessageEntityTextUrl(offset=0, length=3, url="https://example.com")])
+    record = probe.message_record("hr", msg)
+    assert record == {"chat": "hr", "id": 12, "date": date.isoformat(), "text": "Vacancy",
+                      "sender_id": 42, "sender_username": "@recruiter",
+                      "hidden_urls": ["https://example.com"]}
+    msg.message = "  "
+    assert probe.message_record("hr", msg) is None
+    path = tmp_path / "messages.jsonl"
+    probe.write_jsonl(path, [record])
+    with path.open("a", encoding="utf-8") as output:
+        output.write("\n{bad}\n")
+    with caplog.at_level(logging.WARNING):
+        records, skipped = probe.read_jsonl(path)
+    assert records == [record] and skipped == 1
+    assert "line 3" in caplog.text
+
+
+def _app():
+    settings = SimpleNamespace(keywords=["recruiter"], stop_words=[], role_exclude=[],
+                               require_remote=False, use_llm=True, llm_on_keyword_match_only=True)
+    return SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=settings)), profile={})
+
+
+def test_read_jsonl_rejects_invalid_records(tmp_path, caplog):
+    import json
+    import logging
+
+    path = tmp_path / "invalid.jsonl"
+    records = [{"chat": "hr"}, {"chat": "hr", "text": "x", "date": "bad"},
+               {"chat": "hr", "text": "x", "hidden_urls": "https://example.com"},
+               {"chat": "hr", "text": "valid", "date": "2026-01-01T00:00:00Z"}]
+    path.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        valid, skipped = probe.read_jsonl(path)
+    assert valid == records[3:] and skipped == 3
+    assert all(f"line {number}" in caplog.text for number in (1, 2, 3))
+
+
+def _record(text="recruiter", **kwargs):
+    return {"chat": "hr", "text": text, "date": "2026-01-01T00:00:00+00:00",
+            "sender_id": None, "sender_username": None, "hidden_urls": [], **kwargs}
+
+
+class FakeTextGen:
+    def __init__(self, fail=False):
+        self.calls = 0
+        self.fail = fail
+
+    def relevance(self, text, profile):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("offline")
+        return True, "ok"
+
+
+def test_classification_cap_and_no_llm():
+    import asyncio
+    import logging
+
+    records = [_record() for _ in range(4)]
+    fake = FakeTextGen()
+    rows, calls = asyncio.run(probe.classify_records(records, _app(), fake, use_llm=True,
+                                                      llm_cap=2, log=logging.getLogger(__name__)))
+    assert calls == fake.calls == 2
+    assert [row["status"] for row in rows] == ["vacancy", "vacancy", "not_evaluated", "not_evaluated"]
+    rows, calls = asyncio.run(probe.classify_records(records + [_record("other")], _app(), fake,
+                                                      use_llm=False, llm_cap=2,
+                                                      log=logging.getLogger(__name__)))
+    assert calls == 0 and fake.calls == 2
+    assert [row["status"] for row in rows] == ["vacancy"] * 4 + ["rejected_keyword"]
+
+
+def test_classification_failure_is_not_evaluated(monkeypatch):
+    import asyncio
+    import logging
+
+    import part_tg_monitor
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(part_tg_monitor.asyncio, "sleep", no_sleep)
+    fake = FakeTextGen(fail=True)
+    rows, calls = asyncio.run(probe.classify_records([_record()], _app(), fake, use_llm=True,
+                                                      llm_cap=1, log=logging.getLogger(__name__)))
+    assert calls == fake.calls == 1
+    assert rows[0]["status"] == "not_evaluated"
+
+
+def test_classification_enables_llm_even_if_config_disables_it():
+    import asyncio
+    import logging
+
+    class RejectingTextGen(FakeTextGen):
+        def relevance(self, text, profile):
+            self.calls += 1
+            return False, "not relevant"
+
+    app = _app()
+    app.cfg.tg_monitor.filter.use_llm = False
+    fake = RejectingTextGen()
+    rows, calls = asyncio.run(probe.classify_records([_record()], app, fake, use_llm=True,
+                                                      llm_cap=2, log=logging.getLogger(__name__)))
+    assert calls == fake.calls == 1
+    assert rows[0]["status"] == "rejected_llm"
+    assert app.cfg.tg_monitor.filter.use_llm is False
+
+
+def test_classification_requires_proxy_call_for_verdict(monkeypatch):
+    import asyncio
+    import logging
+
+    async def keyword_only(ctx, text):
+        return "relevant", None, "keyword"
+
+    monkeypatch.setattr(probe, "_classify", keyword_only)
+    rows, calls = asyncio.run(probe.classify_records([_record()], _app(), FakeTextGen(), use_llm=True,
+                                                      llm_cap=2, log=logging.getLogger(__name__)))
+    assert calls == 0 and rows[0]["status"] == "not_evaluated"
+
+
+def test_summary_contacts_rates_samples_and_totals():
+    import asyncio
+    import logging
+
+    records = [_record("recruiter @contact", sender_id=1, sender_username="@author"),
+               _record("recruiter", sender_id=1, sender_username="@author"),
+               _record("recruiter", sender_id=2, date="2026-01-03T00:00:00+00:00"),
+               *[_record("recruiter") for _ in range(3)], _record("other", chat="other")]
+    rows, _ = asyncio.run(probe.classify_records(records, _app(), None, use_llm=False,
+                                                  llm_cap=0, log=logging.getLogger(__name__)))
+    report = probe.summarize_filtered(rows, llm=False, llm_cap=0)
+    hr = report["chats"]["hr"]
+    assert (hr["messages_read"], hr["keyword_passed"], hr["vacancies"]) == (6, 6, 6)
+    assert hr["llm_passed"] is None
+    assert probe.summarize_filtered(rows, llm=True)["chats"]["hr"]["llm_passed"] == 6
+    assert hr["vacancies_per_day"] == 3 and hr["unique_senders"] == 2
+    assert (hr["reachable_vacancies"], hr["addressee_from_text"], hr["addressee_from_author"]) == (2, 1, 1)
+    assert rows[0]["addressee"] == "@contact" and rows[1]["addressee"] == "@author"
+    assert rows[2]["addressee"] is None and not rows[2]["reachable"]
+    assert len(hr["samples"]) == 5 and hr["llm"] is False
+    assert report["chats"]["other"]["vacancies_per_day"] is None
+    assert report["totals"]["messages_read"] == 7
+
+
+def test_filter_arguments_and_session_requirements():
+    assert probe.parse_args(["filter", "messages.jsonl"]).session is None
+    with pytest.raises(SystemExit):
+        probe.parse_args(["filter", "messages.jsonl", "--llm-cap", "-1"])
+    for command in ("search", "read"):
+        with pytest.raises(SystemExit):
+            probe.parse_args([command, "hr"])
+
+
+def test_hidden_contact_and_external_apply():
+    hidden = probe.contact_details(_record(hidden_urls=["https://t.me/contactperson"]))
+    assert hidden["apply_method"] == "telegram"
+    assert not hidden["reachable"]
+    assert probe.contact_details(_record(hidden_urls=["https://t.me/hr"]))["apply_method"] == "none"
+    email = probe.contact_details(_record("recruiter contact hr@example.com"))
+    assert email["apply_method"] == "email" and email["reachable"]
+
+
+def test_llm_retry_failure_counts_both_attempts(monkeypatch):
+    import asyncio
+    import logging
+
+    import part_tg_monitor
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(part_tg_monitor.asyncio, "sleep", no_sleep)
+    fake = FakeTextGen(fail=True)
+    rows, calls = asyncio.run(probe.classify_records([_record()], _app(), fake, use_llm=True,
+                                                      llm_cap=2, log=logging.getLogger(__name__)))
+    assert calls == fake.calls == 2
+    assert rows[0]["status"] == "not_evaluated"

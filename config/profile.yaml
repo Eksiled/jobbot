@@ -136,3 +136,24 @@ style:
   anglicism_max_ratio: 0.4
   extra_ban_phrases: []
   closing_cover: "Буду рад созвону, если мой профиль подойдёт."
+
+# Скоринг v2: факты о вакансии достаёт LLM, итоговый балл по весам считает код.
+# Здесь — личные настройки кандидата; шкалы и веса пресета лежат в конфиге (scoring_v2).
+scoring:
+  preset: hr
+  grade: lead
+  location_region: abroad
+  location_country: Armenia
+  format_preference: remote_only
+  relocation_ready: [Georgia, Cyprus, UAE, EU, Vietnam]
+  salary_expectations:
+    - {amount: 2000, currency: USD, period: month}
+    - {amount: 150000, currency: RUB, period: month}
+  adjacent_roles:
+    - {name: "Head of HR / HR Director", pct: 50}
+    - {name: "HRBP / People Partner", pct: 60}
+    - {name: "HR Generalist", pct: 60}
+    - {name: "Talent Sourcer", pct: 40}
+    - {name: "Recruitment / Sourcing Automation", pct: 70}
+    - {name: "HR Tech PM", pct: 60}
+  weight_overrides: {}

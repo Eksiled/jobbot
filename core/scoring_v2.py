@@ -1,0 +1,859 @@
+"""Скоринг v2 — чистый движок весов (без I/O, LLM и БД).
+
+LLM достаёт из вакансии структурные факты (`facts`), этот модуль считает итоговый балл 0..100
+по взвешенным критериям. Все числа шкал и веса лежат в `Config.scoring_v2` (пресеты), личные
+настройки кандидата — в `Profile.scoring`.
+
+Инварианты:
+- «нет данных» (None) — НЕ отрицательный вердикт: критерий выпадает из нормировки, его вес
+  перераспределяется; если данных нет ни по одному критерию — `score=None`, а не 0;
+- `bool` никогда не число; значения вне перечислений и чужие типы трактуются как None;
+- ничего не бросает на кривых входных данных: проблемы конфигурации сообщает
+  `validate_scoring_v2`, движок деградирует до None по затронутому критерию и пишет WARN.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from core.config import Config, Profile
+
+log = logging.getLogger(__name__)
+
+CRITERIA: tuple[str, ...] = (
+    "salary", "role_grade", "tasks", "format", "domain", "company_tier", "company_model",
+    "employment", "currency", "stack",
+)
+BONUSES: tuple[str, ...] = ("relocation", "benefits")
+
+# Перечисления контракта фактов и профиля (не числа шкал — те в конфиге).
+ROLE_KINDS = ("target", "adjacent", "other")
+GRADES = ("intern", "junior", "middle", "senior", "lead", "head", "c_level")
+COMPANY_TIERS = ("faang", "mid", "corp_venture", "corporate", "startup", "government")
+COMPANY_MODELS = ("product", "outsource", "outstaff", "agency")
+DOMAINS = ("crypto", "fintech", "hft", "web3", "it", "igaming", "affiliate", "other")
+WORK_FORMATS = ("remote", "hybrid", "office")
+VACANCY_CURRENCIES = ("USD", "EUR", "RUB", "USDT", "other")
+PLANK_CURRENCIES = ("USD", "EUR", "RUB", "USDT")
+PERIODS = ("month", "year", "hour")
+PAY_CURRENCY_KINDS = ("fiat_foreign", "crypto", "rub")
+EMPLOYMENTS = ("full_time", "part_time", "contract", "project")
+DETAIL_LEVELS = ("empty", "medium", "full")
+LOCATION_REGIONS = ("abroad", "ru")
+FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
+
+_MONTHS_PER_YEAR = 12
+_BONUS_FACTS = {"relocation": "relocation_offered", "benefits": "benefits"}
+_SCORING_KEYS = (
+    "preset", "grade", "location_region", "location_country", "format_preference", "relocation_ready",
+    "salary_expectations", "adjacent_roles", "weight_overrides", "domain_tiers",
+)
+
+
+# --------------------------- Типы ---------------------------
+@dataclass(frozen=True)
+class CriterionScore:
+    name: str
+    weight: float
+    value: float | None
+    contribution: float
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class V2Result:
+    score: int | None
+    raw: float | None
+    cap: int | None
+    bonuses: dict[str, float]
+    breakdown: list[CriterionScore]
+    reason: str
+
+
+@dataclass(frozen=True)
+class ScoringProfile:
+    preset: str | None = None
+    grade: str | None = None
+    location_region: str | None = None
+    location_country: str | None = None
+    format_preference: str | None = None
+    relocation_ready: tuple[str, ...] = ()
+    salary_expectations: tuple[tuple[float, str, str], ...] = ()
+    adjacent_roles: tuple[tuple[str, float], ...] = ()
+    weight_overrides: dict[str, float] = field(default_factory=dict)
+    domain_tiers: dict[str, float] | None = None
+    skills: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Preset:
+    name: str
+    weights: dict[str, float]
+    bonuses: dict[str, float]
+    scales: dict[str, Any]
+    fx_to_usd: dict[str, Any] = field(default_factory=dict)
+    country_groups: dict[str, Any] = field(default_factory=dict)
+    country_aliases: dict[str, Any] = field(default_factory=dict)
+    known_countries: tuple[str, ...] = ()
+
+
+# --------------------------- Строгие проверки типов ---------------------------
+def _is_num(value: Any) -> bool:
+    """Число (int/float), конечное. bool числом НЕ считается.
+
+    Целое, не влезающее во float (например 10**400), числом не считается — без исключения.
+    """
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _unit(value: Any) -> float | None:
+    """Число в [0, 1] → float, иначе None."""
+    return float(value) if _is_num(value) and 0 <= value <= 1 else None
+
+
+def _pos(value: Any) -> float | None:
+    """Число > 0 → float, иначе None."""
+    return float(value) if _is_num(value) and value > 0 else None
+
+
+def _enum(value: Any, allowed: tuple[str, ...]) -> str | None:
+    return value if isinstance(value, str) and value in allowed else None
+
+
+def _text(value: Any) -> str | None:
+    """Непустая строка (обрезанная), иначе None."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _norm(value: str) -> str:
+    return value.strip().casefold()
+
+
+def _canon_currency(currency: str) -> str:
+    """USDT приравнен к USD — и для подбора планки, и для конвертации."""
+    return "USD" if currency == "USDT" else currency
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+# --------------------------- Профиль ---------------------------
+def _raw_scoring(profile: Profile | None) -> dict:
+    return _as_dict(getattr(profile, "scoring", None)) if profile is not None else {}
+
+
+def _merged_raw(profile: Profile, base: Profile | None) -> dict:
+    """Сырой блок scoring с наследованием: base → profile (None/отсутствие = наследовать)."""
+    parent = _raw_scoring(base) if base is not None and base is not profile else {}
+    merged = dict(parent)
+    for key, value in _raw_scoring(profile).items():
+        if value is None:
+            continue
+        if key == "weight_overrides" and isinstance(value, dict) and isinstance(parent.get(key), dict):
+            merged[key] = {**parent[key], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
+def _valid_plank(item: Any) -> tuple[float, str, str] | None:
+    if not isinstance(item, dict):
+        return None
+    amount = _pos(item.get("amount"))
+    currency = _enum(item.get("currency"), PLANK_CURRENCIES)
+    period = _enum(item.get("period"), PERIODS)
+    if amount is None or currency is None or period is None:
+        return None
+    return amount, currency, period
+
+
+def _valid_adjacent(item: Any) -> tuple[str, float] | None:
+    if not isinstance(item, dict):
+        return None
+    name = _text(item.get("name"))
+    pct = item.get("pct")
+    if name is None or not _is_num(pct) or not 0 <= pct <= 100:
+        return None
+    return name, float(pct)
+
+
+def _skills_of(profile: Profile | None) -> tuple[str, ...]:
+    skills = getattr(profile, "skills", None) if profile is not None else None
+    if not isinstance(skills, list):
+        return ()
+    return tuple(s for s in (_text(item) for item in skills) if s is not None)
+
+
+def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringProfile:
+    """Эффективные настройки скоринга профиля с наследованием от базового.
+
+    Мягко: некорректные значения отбрасываются (→ None/пусто) с WARN, исключений нет.
+    Те же ошибки в явном виде перечисляет `validate_scoring_v2`.
+    """
+    raw = _merged_raw(profile, base)
+
+    def drop(key: str, value: Any) -> None:
+        log.warning("scoring_v2: invalid profile scoring.%s %r; ignored", key, value)
+
+    def enum_field(key: str, allowed: tuple[str, ...]) -> str | None:
+        value = raw.get(key)
+        if value is None:
+            return None
+        result = _enum(value, allowed)
+        if result is None:
+            drop(key, value)
+        return result
+
+    def text_field(key: str) -> str | None:
+        value = raw.get(key)
+        if value is None:
+            return None
+        result = _text(value)
+        if result is None:
+            drop(key, value)
+        return result
+
+    def list_field(key: str, parse) -> tuple:
+        value = raw.get(key)
+        if value is None:
+            return ()
+        if not isinstance(value, list):
+            drop(key, value)
+            return ()
+        out = []
+        for item in value:
+            parsed = parse(item)
+            if parsed is None:
+                drop(key, item)
+            else:
+                out.append(parsed)
+        return tuple(out)
+
+    def unit_map(key: str, allowed: tuple[str, ...]) -> dict[str, float] | None:
+        value = raw.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            drop(key, value)
+            return None
+        out: dict[str, float] = {}
+        for name, number in value.items():
+            parsed = _unit(number)
+            if name not in allowed or parsed is None:
+                drop(f"{key}.{name}", number)
+            else:
+                out[name] = parsed
+        return out
+
+    own_skills = _skills_of(profile)
+    return ScoringProfile(
+        preset=text_field("preset"),
+        grade=enum_field("grade", GRADES),
+        location_region=enum_field("location_region", LOCATION_REGIONS),
+        location_country=text_field("location_country"),
+        format_preference=enum_field("format_preference", FORMAT_PREFERENCES),
+        relocation_ready=list_field("relocation_ready", _text),
+        salary_expectations=list_field("salary_expectations", _valid_plank),
+        adjacent_roles=list_field("adjacent_roles", _valid_adjacent),
+        weight_overrides=unit_map("weight_overrides", CRITERIA + BONUSES) or {},
+        domain_tiers=unit_map("domain_tiers", DOMAINS),
+        skills=own_skills or _skills_of(base),
+    )
+
+
+# --------------------------- Пресет ---------------------------
+def resolve_preset(cfg: Config, sp: ScoringProfile) -> Preset | None:
+    """Пресет профиля из `cfg.scoring_v2.presets` + `weight_overrides` профиля поверх.
+
+    Неизвестный/незаданный/битый пресет → None. Некорректный вес → 0 с WARN (в бою до этого
+    не доходит: `validate_scoring_v2` держит v2 выключенным).
+    """
+    presets = _as_dict(cfg.scoring_v2.presets)
+    raw = presets.get(sp.preset) if sp.preset is not None else None
+    if not isinstance(raw, dict):
+        return None
+
+    def table(section: str, names: tuple[str, ...]) -> dict[str, float]:
+        source = _as_dict(raw.get(section))
+        out: dict[str, float] = {}
+        for name in names:
+            value = source.get(name)
+            parsed = _unit(value)
+            if parsed is None and value is not None:
+                log.warning("scoring_v2: preset %s %s.%s invalid %r; using 0", sp.preset, section, name, value)
+            out[name] = parsed if parsed is not None else 0.0
+        return out
+
+    weights = table("weights", CRITERIA)
+    bonuses = table("bonuses", BONUSES)
+    for name, value in sp.weight_overrides.items():
+        parsed = _unit(value)
+        if parsed is None:
+            log.warning("scoring_v2: weight override %s invalid %r; ignored", name, value)
+        elif name in weights:
+            weights[name] = parsed
+        elif name in bonuses:
+            bonuses[name] = parsed
+        else:
+            log.warning("scoring_v2: weight override for unknown name %r; ignored", name)
+    known = cfg.scoring_v2.known_countries
+    return Preset(
+        name=sp.preset,
+        weights=weights,
+        bonuses=bonuses,
+        scales=_as_dict(raw.get("scales")),
+        fx_to_usd=_as_dict(cfg.scoring_v2.fx_to_usd),
+        country_groups=_as_dict(cfg.scoring_v2.country_groups),
+        country_aliases=_as_dict(cfg.scoring_v2.country_aliases),
+        known_countries=tuple(c for c in known if isinstance(c, str)) if isinstance(known, list) else (),
+    )
+
+
+# --------------------------- Критерии ---------------------------
+# Каждый критерий → (значение 0..1 или None = «нет данных», пометка для reason).
+_Scored = tuple[float | None, str]
+
+
+def _scale(preset: Preset, name: str) -> dict:
+    section = preset.scales.get(name)
+    if not isinstance(section, dict):
+        log.warning("scoring_v2: preset %s has no scale %r", preset.name, name)
+        return {}
+    return section
+
+
+def _scale_value(preset: Preset, scale: dict, scale_name: str, key: str) -> float | None:
+    value = _unit(scale.get(key))
+    if value is None:
+        log.warning("scoring_v2: preset %s scale %s.%s missing or invalid", preset.name, scale_name, key)
+    return value
+
+
+def _score_role_grade(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    """Роль: для target/adjacent — max(оценка по названию, tasks_fit × role_tasks_cap).
+
+    other — всегда значение шкалы `other`, задачи его не поднимают.
+    """
+    kind = _enum(facts.get("role_kind"), ROLE_KINDS)
+    if kind is None:
+        return None, ""
+    if kind == "other":
+        return _scale_value(preset, _scale(preset, "role_grade"), "role_grade", "other"), "нецелевая роль"
+    title, note = _title_score(kind, facts, sp, preset)
+    tasks = _unit(facts.get("tasks_fit"))
+    by_tasks = None
+    if tasks is not None:
+        cap = _unit(preset.scales.get("role_tasks_cap"))
+        if cap is None:
+            log.warning("scoring_v2: preset %s scale role_tasks_cap missing or invalid", preset.name)
+        else:
+            by_tasks = tasks * cap
+    if by_tasks is None:
+        return title, note
+    # Названия нет (смежная роль не из списка) → 0: подняться можно только через задачи.
+    if by_tasks > (title or 0.0):
+        return by_tasks, "; ".join(n for n in (note, "роль оценена по задачам") if n)
+    return title or 0.0, note
+
+
+def _title_score(kind: str, facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    """Оценка роли по названию/грейду. None = смежная роль не найдена в профиле."""
+    scale = _scale(preset, "role_grade")
+    if kind == "adjacent":
+        wanted = _text(facts.get("adjacent_role"))
+        if wanted is not None:
+            for name, pct in sp.adjacent_roles:
+                if _norm(name) == _norm(wanted):
+                    return pct / 100, f"смежная роль: {name}"
+        return None, "смежная роль не найдена в профиле"
+    ladder = preset.scales.get("grade_ladder")
+    ladder = [g for g in ladder if isinstance(g, str)] if isinstance(ladder, list) else []
+    vacancy_grade = _enum(facts.get("vacancy_grade"), GRADES)
+    if vacancy_grade not in ladder or sp.grade not in ladder:
+        return _scale_value(preset, scale, "role_grade", "grade_unknown"), "грейд не указан"
+    diff = ladder.index(vacancy_grade) - ladder.index(sp.grade)
+    if diff == 0:
+        return _scale_value(preset, scale, "role_grade", "same"), ""
+    if diff > 0:
+        key = "above_1" if diff == 1 else "above_2plus"
+        return _scale_value(preset, scale, "role_grade", key), "грейд вакансии выше"
+    key = "below_1" if diff == -1 else "below_2plus"
+    return _scale_value(preset, scale, "role_grade", key), "грейд вакансии ниже"
+
+
+def _score_tasks(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    return _unit(facts.get("tasks_fit")), ""
+
+
+def _to_month(amount: float, period: Any, hours_per_month: float | None) -> float | None:
+    if period == "year":
+        return amount / _MONTHS_PER_YEAR
+    if period == "hour":
+        return amount * hours_per_month if hours_per_month is not None else None
+    return amount
+
+
+_SALARY_MISSING_NOTE = "зарплата не указана"
+_SALARY_PERIOD_NOTE = "период з/п неясен"
+_SALARY_DEFAULT_NOTES = (_SALARY_MISSING_NOTE, _SALARY_PERIOD_NOTE)
+
+
+def _score_salary(facts: dict, sp: ScoringProfile, preset: Preset) -> tuple[float | None, str, bool]:
+    """Зарплата → (значение, пометка, is_default).
+
+    is_default=True — значение взято по умолчанию («не указана = половина»), а не из данных
+    вакансии: `score_v2` учитывает его только рядом с другими критериями.
+    """
+    value, note = _salary_value(facts, sp, preset)
+    return value, note, note in _SALARY_DEFAULT_NOTES
+
+
+def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    scale = _scale(preset, "salary")
+    amount = _pos(facts.get("salary_max")) or _pos(facts.get("salary_min"))
+    if amount is None:
+        return _scale_value(preset, scale, "salary", "missing"), _SALARY_MISSING_NOTE
+    currency = _enum(facts.get("salary_currency"), VACANCY_CURRENCIES)
+    if currency is None or currency == "other":
+        return None, "валюта зарплаты неизвестна"
+    if not sp.salary_expectations:
+        return None, "ожидания по зарплате не заданы"
+    hours = _pos(scale.get("hours_per_month"))
+    period = _enum(facts.get("salary_period"), PERIODS)
+    vacancy = _to_month(amount, period, hours)
+    currency = _canon_currency(currency)
+    plank = next((p for p in sp.salary_expectations if _canon_currency(p[1]) == currency), None)
+    if plank is not None:
+        expected = _to_month(plank[0], plank[2], hours)
+    else:
+        first_amount, first_currency, first_period = sp.salary_expectations[0]
+        rate_from = _pos(preset.fx_to_usd.get(_canon_currency(first_currency)))
+        rate_to = _pos(preset.fx_to_usd.get(currency))
+        if rate_from is None or rate_to is None:
+            log.warning("scoring_v2: no fx rate for %s -> %s", first_currency, currency)
+            return None, "нет курса валюты"
+        expected = _to_month(first_amount, first_period, hours)
+        if expected is not None:
+            expected = expected * rate_from / rate_to
+    if vacancy is None or expected is None or expected <= 0:
+        log.warning("scoring_v2: preset %s scale salary.hours_per_month missing or invalid", preset.name)
+        return None, ""
+    if period is None:
+        # Период не указан: сумма правдоподобна как месячная → месяц, иначе з/п «не указана».
+        guess_low, guess_high = _pos(scale.get("period_guess_low")), _pos(scale.get("period_guess_high"))
+        if guess_low is None or guess_high is None:
+            log.warning("scoring_v2: preset %s scale salary.period_guess_* missing or invalid", preset.name)
+            return None, ""
+        if not guess_low <= amount / expected <= guess_high:
+            return _scale_value(preset, scale, "salary", "missing"), _SALARY_PERIOD_NOTE
+    thresholds = [_pos(scale.get(k)) for k in ("high_ratio", "above_ratio", "equal_ratio", "low_ratio")]
+    if any(t is None for t in thresholds):
+        log.warning("scoring_v2: preset %s scale salary thresholds missing or invalid", preset.name)
+        return None, ""
+    high, above, equal, low = thresholds
+    ratio = vacancy / expected
+    if ratio >= high:
+        return _scale_value(preset, scale, "salary", "high"), "зарплата заметно выше ожиданий"
+    if ratio > above:
+        return _scale_value(preset, scale, "salary", "above"), "зарплата выше ожиданий"
+    if ratio >= equal:
+        return _scale_value(preset, scale, "salary", "equal"), ""
+    if ratio >= low:
+        return _scale_value(preset, scale, "salary", "low"), "зарплата ниже ожиданий"
+    return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
+
+
+def _country_key(name: str, preset: Preset) -> str:
+    """Каноническое название страны для сравнения: без регистра, через `country_aliases`."""
+    key = _norm(name)
+    for alias, target in preset.country_aliases.items():
+        if isinstance(alias, str) and isinstance(target, str) and _norm(alias) == key:
+            return _norm(target)
+    return key
+
+
+def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
+    groups: dict[str, list[str]] = {}
+    for name, members in preset.country_groups.items():
+        if isinstance(name, str) and isinstance(members, list):
+            groups[_country_key(name, preset)] = [_country_key(m, preset) for m in members if isinstance(m, str)]
+    allowed: set[str] = set()
+    for country in (*sp.relocation_ready, sp.location_country):
+        if country is None:
+            continue
+        key = _country_key(country, preset)
+        allowed.add(key)
+        allowed.update(groups.get(key, ()))
+    return allowed
+
+
+def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    work_format = _enum(facts.get("work_format"), WORK_FORMATS)
+    if work_format is None or sp.format_preference is None:
+        return None, ""
+    office_country = _text(facts.get("office_country"))
+    # Правило «чужой офис» работает только если в профиле вообще задана география:
+    # пустой список стран = «нет данных», а не «никуда не готов».
+    allowed = _allowed_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
+    note = ""
+    if allowed:
+        country = _country_key(office_country, preset)
+        if country not in {_country_key(known, preset) for known in preset.known_countries}:
+            # Неизвестная страна — не вердикт: считаем по обычной матрице.
+            note = "страна офиса не распознана"
+        elif country not in allowed:
+            value = _unit(preset.scales.get("format_foreign_office"))
+            if value is None:
+                log.warning("scoring_v2: preset %s scale format_foreign_office missing or invalid", preset.name)
+            return value, f"офис в стране вне списка переезда: {office_country}"
+    row = _scale(preset, "format").get(sp.format_preference)
+    if not isinstance(row, dict):
+        log.warning("scoring_v2: preset %s scale format.%s missing", preset.name, sp.format_preference)
+        return None, ""
+    return _scale_value(preset, row, f"format.{sp.format_preference}", work_format), note
+
+
+def _score_domain(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    domain = _enum(facts.get("domain"), DOMAINS)
+    if domain is None:
+        return None, ""
+    if sp.domain_tiers is not None and domain in sp.domain_tiers:
+        return _unit(sp.domain_tiers[domain]), ""
+    return _scale_value(preset, _scale(preset, "domain"), "domain", domain), ""
+
+
+def _score_company_tier(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    tier = _enum(facts.get("company_tier"), COMPANY_TIERS)
+    if tier is None:
+        return None, ""
+    value = _scale_value(preset, _scale(preset, "company_tier"), "company_tier", tier)
+    risky = preset.scales.get("startup_risk_domains")
+    if value is None or tier != "startup" or not isinstance(risky, list):
+        return value, ""
+    if _enum(facts.get("domain"), DOMAINS) not in risky:
+        return value, ""
+    penalty = _unit(preset.scales.get("startup_risk_penalty"))
+    if penalty is None:
+        log.warning("scoring_v2: preset %s scale startup_risk_penalty missing or invalid", preset.name)
+        return value, ""
+    return max(0.0, value - penalty), "стартап в рискованном домене"
+
+
+def _score_company_model(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    model = _enum(facts.get("company_model"), COMPANY_MODELS)
+    if model is None:
+        return None, ""
+    return _scale_value(preset, _scale(preset, "company_model"), "company_model", model), ""
+
+
+def _score_employment(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    employment = _enum(facts.get("employment"), EMPLOYMENTS)
+    if employment is None:
+        return None, ""
+    scale = _scale(preset, "employment")
+    if employment != "contract":
+        return _scale_value(preset, scale, "employment", employment), ""
+    months = facts.get("contract_months")
+    long_from = scale.get("contract_long_months")
+    if not _is_num(months) or months < 0:
+        return _scale_value(preset, scale, "employment", "contract_unknown"), "срок контракта не указан"
+    if not _is_num(long_from):
+        log.warning("scoring_v2: preset %s scale employment.contract_long_months invalid", preset.name)
+        return None, ""
+    key = "contract_long" if months >= long_from else "contract_short"
+    return _scale_value(preset, scale, "employment", key), ""
+
+
+def _score_currency(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    kind = _enum(facts.get("pay_currency_kind"), PAY_CURRENCY_KINDS)
+    if kind is None or sp.location_region is None:
+        return None, ""
+    row = _scale(preset, "currency").get(sp.location_region)
+    if not isinstance(row, dict):
+        log.warning("scoring_v2: preset %s scale currency.%s missing", preset.name, sp.location_region)
+        return None, ""
+    return _scale_value(preset, row, f"currency.{sp.location_region}", kind), ""
+
+
+def _score_stack(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    stack = facts.get("stack_vacancy")
+    if not isinstance(stack, list) or not sp.skills:
+        return None, ""
+    items = {_norm(item) for item in stack if _text(item) is not None}
+    if not items:
+        return None, ""
+    skills = {_norm(skill) for skill in sp.skills}
+    return len(items & skills) / len(items), ""
+
+
+_SCORERS = {
+    "role_grade": _score_role_grade,
+    "tasks": _score_tasks,
+    "format": _score_format,
+    "domain": _score_domain,
+    "company_tier": _score_company_tier,
+    "company_model": _score_company_model,
+    "employment": _score_employment,
+    "currency": _score_currency,
+    "stack": _score_stack,
+}
+
+_CAP_NOTES = {"empty": "мало деталей", "medium": "средняя детализация"}
+
+
+# --------------------------- Итог ---------------------------
+def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2Result:
+    """Итоговый балл: raw = Σ(w·v)/Σ(w по критериям с данными)·100 → бонусы → ≤100 → потолок."""
+    if not isinstance(facts, dict):
+        log.warning("scoring_v2: facts is %s, not dict; treated as empty", type(facts).__name__)
+        facts = {}
+
+    scored: list[tuple[str, float, float | None, str]] = []
+    salary_default = False
+    for name in CRITERIA:
+        if name == "salary":
+            value, note, salary_default = _score_salary(facts, profile_scoring, preset)
+        else:
+            value, note = _SCORERS[name](facts, profile_scoring, preset)
+        weight = _unit(preset.weights.get(name)) or 0.0
+        scored.append((name, weight, value, note))
+
+    # Зарплата «по умолчанию» (не указана / период неясен) — не самостоятельные данные: значение
+    # считается, только если данные есть хотя бы по одному ДРУГОМУ критерию. Иначе убираем и
+    # значение, и пометку.
+    if salary_default and all(value is None for name, _, value, _ in scored if name != "salary"):
+        scored = [
+            (name, weight, None, "") if name == "salary" else (name, weight, value, note)
+            for name, weight, value, note in scored
+        ]
+
+    weight_sum = sum(weight for _, weight, value, _ in scored if value is not None)
+    has_data = weight_sum > 0
+    breakdown = [
+        CriterionScore(
+            name=name,
+            weight=weight,
+            value=value,
+            contribution=weight * value / weight_sum * 100 if has_data and value is not None else 0.0,
+            note=note,
+        )
+        for name, weight, value, note in scored
+    ]
+    notes = [note for _, _, _, note in scored if note]
+    if not has_data:
+        notes.append("нет данных для оценки")
+        return V2Result(score=None, raw=None, cap=None, bonuses={}, breakdown=breakdown, reason="; ".join(notes))
+
+    raw = sum(item.contribution for item in breakdown)
+    bonuses: dict[str, float] = {}
+    for name in BONUSES:
+        points = (_unit(preset.bonuses.get(name)) or 0.0) * 100
+        if facts.get(_BONUS_FACTS[name]) is True and points > 0:
+            bonuses[name] = points
+    final = min(raw + sum(bonuses.values()), 100.0)
+
+    cap: int | None = None
+    detail = _enum(facts.get("detail_level"), DETAIL_LEVELS)
+    if detail in _CAP_NOTES:
+        limit = _scale(preset, "detail_caps").get(detail)
+        if _is_num(limit) and 0 <= limit <= 100:
+            cap = int(limit)
+            if final > cap:
+                final = float(cap)
+                notes.append(f"потолок {cap}: {_CAP_NOTES[detail]}")
+        else:
+            log.warning("scoring_v2: preset %s scale detail_caps.%s missing or invalid", preset.name, detail)
+
+    return V2Result(
+        score=math.floor(final + 0.5), raw=raw, cap=cap, bonuses=bonuses, breakdown=breakdown, reason="; ".join(notes),
+    )
+
+
+# --------------------------- Валидация ---------------------------
+def _check_unit_table(errors: list[str], where: str, table: Any, allowed: tuple[str, ...] | None) -> None:
+    if not isinstance(table, dict):
+        errors.append(f"{where}: ожидается словарь, получено {table!r}")
+        return
+    for name, value in table.items():
+        if allowed is not None and name not in allowed:
+            errors.append(f"{where}: неизвестное имя {name!r}")
+        elif _unit(value) is None:
+            errors.append(f"{where}.{name}: ожидается число 0..1, получено {value!r}")
+
+
+def _check_scales(errors: list[str], where: str, scales: Any) -> None:
+    if not isinstance(scales, dict):
+        errors.append(f"{where}: ожидается словарь, получено {scales!r}")
+        return
+
+    def require(section: str, keys: tuple[str, ...], ok, expected: str, source: Any = None) -> None:
+        table = scales.get(section) if source is None else source
+        if not isinstance(table, dict):
+            errors.append(f"{where}.{section}: ожидается словарь")
+            return
+        for key in keys:
+            if not ok(table.get(key)):
+                errors.append(f"{where}.{section}.{key}: ожидается {expected}, получено {table.get(key)!r}")
+
+    def unit_ok(value: Any) -> bool:
+        return _unit(value) is not None
+
+    def pos_ok(value: Any) -> bool:
+        return _pos(value) is not None
+
+    ladder = scales.get("grade_ladder")
+    if not isinstance(ladder, list) or not ladder or any(g not in GRADES for g in ladder):
+        errors.append(f"{where}.grade_ladder: ожидается список грейдов из {list(GRADES)}")
+    require(
+        "role_grade", ("same", "above_1", "below_1", "above_2plus", "below_2plus", "grade_unknown", "other"),
+        unit_ok, "число 0..1",
+    )
+    if not unit_ok(scales.get("role_tasks_cap")):
+        errors.append(f"{where}.role_tasks_cap: ожидается число 0..1, получено {scales.get('role_tasks_cap')!r}")
+    require("salary", ("missing", "high", "above", "equal", "low", "below"), unit_ok, "число 0..1")
+    require(
+        "salary",
+        ("hours_per_month", "high_ratio", "above_ratio", "equal_ratio", "low_ratio", "period_guess_low",
+         "period_guess_high"),
+        pos_ok, "число > 0",
+    )
+    formats = _as_dict(scales.get("format"))
+    for preference in FORMAT_PREFERENCES:
+        require(f"format.{preference}", WORK_FORMATS, unit_ok, "число 0..1", source=formats.get(preference))
+    if not unit_ok(scales.get("format_foreign_office")):
+        errors.append(f"{where}.format_foreign_office: ожидается число 0..1")
+    require("domain", DOMAINS, unit_ok, "число 0..1")
+    require("company_tier", COMPANY_TIERS, unit_ok, "число 0..1")
+    risky = scales.get("startup_risk_domains")
+    if not isinstance(risky, list) or any(d not in DOMAINS for d in risky):
+        errors.append(f"{where}.startup_risk_domains: ожидается список доменов из {list(DOMAINS)}")
+    if not unit_ok(scales.get("startup_risk_penalty")):
+        errors.append(f"{where}.startup_risk_penalty: ожидается число 0..1")
+    require("company_model", COMPANY_MODELS, unit_ok, "число 0..1")
+    require(
+        "employment", ("full_time", "contract_long", "contract_short", "contract_unknown", "project", "part_time"),
+        unit_ok, "число 0..1",
+    )
+    require("employment", ("contract_long_months",), lambda v: _is_num(v) and v >= 0, "число >= 0")
+    currencies = _as_dict(scales.get("currency"))
+    for region in LOCATION_REGIONS:
+        require(f"currency.{region}", PAY_CURRENCY_KINDS, unit_ok, "число 0..1", source=currencies.get(region))
+    require("detail_caps", ("empty", "medium"), lambda v: _is_num(v) and 0 <= v <= 100, "число 0..100")
+
+
+def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> None:
+    for key in raw:
+        if key not in _SCORING_KEYS:
+            errors.append(f"{where}: неизвестное поле {key!r}")
+
+    preset = raw.get("preset")
+    if preset is None:
+        errors.append(f"{where}: не задан preset")
+    elif not isinstance(preset, str) or not isinstance(presets.get(preset), dict):
+        errors.append(f"{where}: неизвестный preset {preset!r}")
+
+    for key, allowed in (
+        ("grade", GRADES), ("location_region", LOCATION_REGIONS), ("format_preference", FORMAT_PREFERENCES),
+    ):
+        value = raw.get(key)
+        if value is not None and _enum(value, allowed) is None:
+            errors.append(f"{where}.{key}: ожидается одно из {list(allowed)}, получено {value!r}")
+
+    country = raw.get("location_country")
+    if country is not None and _text(country) is None:
+        errors.append(f"{where}.location_country: ожидается непустая строка, получено {country!r}")
+
+    def check_list(key: str, parse, expected: str) -> None:
+        value = raw.get(key)
+        if value is None:
+            return
+        if not isinstance(value, list):
+            errors.append(f"{where}.{key}: ожидается список, получено {value!r}")
+            return
+        for index, item in enumerate(value):
+            if parse(item) is None:
+                errors.append(f"{where}.{key}[{index}]: ожидается {expected}, получено {item!r}")
+
+    check_list("relocation_ready", _text, "непустая строка")
+    check_list(
+        "salary_expectations", _valid_plank,
+        f"{{amount > 0, currency из {list(PLANK_CURRENCIES)}, period из {list(PERIODS)}}}",
+    )
+    check_list("adjacent_roles", _valid_adjacent, "{name: непустая строка, pct: число 0..100}")
+
+    if raw.get("weight_overrides") is not None:
+        _check_unit_table(errors, f"{where}.weight_overrides", raw["weight_overrides"], CRITERIA + BONUSES)
+    if raw.get("domain_tiers") is not None:
+        _check_unit_table(errors, f"{where}.domain_tiers", raw["domain_tiers"], DOMAINS)
+
+
+def validate_scoring_v2(
+    cfg: Config, profiles: Mapping[str, Profile], base: Profile | None = None,
+) -> list[str]:
+    """Проверка конфигурации скоринга v2: список понятных ошибок (пусто = всё в порядке).
+
+    Проверяются СЫРЫЕ словари — в том числе то, что `effective_scoring` молча отбрасывает.
+    `base` по умолчанию — первый профиль из `profiles`.
+    """
+    errors: list[str] = []
+    section = cfg.scoring_v2
+
+    presets = section.presets
+    if not isinstance(presets, dict) or not presets:
+        errors.append(f"scoring_v2.presets: ожидается непустой словарь пресетов, получено {presets!r}")
+        presets = {}
+    for name, preset in presets.items():
+        where = f"scoring_v2.presets.{name}"
+        if not isinstance(preset, dict):
+            errors.append(f"{where}: ожидается словарь, получено {preset!r}")
+            continue
+        _check_unit_table(errors, f"{where}.weights", preset.get("weights"), CRITERIA)
+        _check_unit_table(errors, f"{where}.bonuses", preset.get("bonuses"), BONUSES)
+        _check_scales(errors, f"{where}.scales", preset.get("scales"))
+
+    fx = section.fx_to_usd
+    if not isinstance(fx, dict):
+        errors.append(f"scoring_v2.fx_to_usd: ожидается словарь, получено {fx!r}")
+    else:
+        for currency in PLANK_CURRENCIES:
+            if _pos(fx.get(currency)) is None:
+                errors.append(f"scoring_v2.fx_to_usd.{currency}: ожидается курс > 0, получено {fx.get(currency)!r}")
+
+    groups = section.country_groups
+    if not isinstance(groups, dict):
+        errors.append(f"scoring_v2.country_groups: ожидается словарь, получено {groups!r}")
+    else:
+        for name, members in groups.items():
+            if not isinstance(members, list) or any(_text(m) is None for m in members):
+                errors.append(f"scoring_v2.country_groups.{name}: ожидается список названий стран")
+
+    aliases = section.country_aliases
+    if not isinstance(aliases, dict):
+        errors.append(f"scoring_v2.country_aliases: ожидается словарь, получено {aliases!r}")
+    else:
+        for alias, target in aliases.items():
+            if _text(alias) is None or _text(target) is None:
+                errors.append(
+                    f"scoring_v2.country_aliases.{alias}: ожидается пара непустых строк, получено {target!r}"
+                )
+
+    known = section.known_countries
+    if not isinstance(known, list) or any(_text(c) is None for c in known):
+        errors.append("scoring_v2.known_countries: ожидается список непустых названий стран")
+
+    if base is None and profiles:
+        base = next(iter(profiles.values()))
+    for key, profile in profiles.items():
+        _check_profile(errors, f"profile {key!r} scoring", _merged_raw(profile, base), presets)
+    return errors

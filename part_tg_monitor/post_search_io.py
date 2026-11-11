@@ -1,4 +1,4 @@
-"""Guarded, paced global post search and owner approval."""
+"""Guarded, paced global post search with automatic channel add and owner notice."""
 from __future__ import annotations
 
 import asyncio
@@ -20,12 +20,20 @@ from part_tg_monitor.channel_onboard import normalize
 from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
 from part_tg_monitor.hashtag_discovery import post_rows
 from part_tg_monitor.hashtag_discovery_io import _check_remains_locked
-from part_tg_monitor.post_search import aggregate_hits, build_card, preview_eligible, preview_stats
+from part_tg_monitor.post_search import (
+    aggregate_hits,
+    build_notice,
+    card_order,
+    preview_eligible,
+    preview_stats,
+)
 from part_tg_monitor.tg_cancel import reconnect_cancel_as_network
 
 _RUN_LOCK = asyncio.Lock()
 _ALERT_SEND_LOCK = asyncio.Lock()
 _MANUAL_TASKS = set()
+_REMOVE_TASKS = set()
+_FAIL_REASON_MAX = 60
 _PARTIAL_STOPS = ('network', 'error')
 _ALERT_RETRY_SECONDS = 600
 _ALERT_MAX_ENTRIES = 10
@@ -90,7 +98,8 @@ async def send_run_alert_pending(ctx):
         return True
 
 
-async def _queue_run_alert(ctx, text):
+def _store_run_alert(ctx, text):
+    """Append an alert to the pending queue without sending (safe on cancellation)."""
     pending = ctx.db.get_meta('post_search_run_alert_pending')
     entries = pending.split('\n\n') if pending else []
     dropped = 0
@@ -114,6 +123,10 @@ async def _queue_run_alert(ctx, text):
         limit = _ALERT_MAX_CHARS - len(combined()) + len(entries[0])
         entries[0] = entries[0][:limit - 1] + '…'
     ctx.db.set_meta('post_search_run_alert_pending', combined())
+
+
+async def _queue_run_alert(ctx, text):
+    _store_run_alert(ctx, text)
     await send_run_alert_pending(ctx)
 
 
@@ -221,9 +234,9 @@ def _subscribers(html):
 
 
 async def run_post_search(ctx, client):
-    """Run discovery once, save statistics and send one owner approval card."""
+    """Run discovery once, auto-add the selected channels and send one owner notice."""
     stats = dict(ts=datetime.now(UTC).isoformat(), queries=0, pages=0, posts=0, hits=0,
-                 candidates=0, previewed=0, carded=0, remains_before=None, remains_after=None,
+                 candidates=0, previewed=0, carded=0, added=0, remains_before=None, remains_after=None,
                  stopped=None, card_already_sent=False)
     if _RUN_LOCK.locked():
         stats['stopped'] = 'running'
@@ -298,19 +311,48 @@ async def run_post_search(ctx, client):
                 stats['card_already_sent'] = True
                 stats['stopped'] = stats['stopped'] or 'card_already_sent'
                 return stats
-            selected = sorted(selected, key=lambda c: (-c['distinct_queries'], -c['hits'],
-                              -c['hr_vacancy_share'], c['username']))[:cfg.card_max]
-            while selected and len(build_card(selected, cfg.card_max)[0]) > 3900:
+            selected = card_order(selected, cfg.card_max)
+            # Trim for the worst case: every channel carries a failure line.
+            while selected and len(build_notice(
+                    selected, {c['username']: 'x' * _FAIL_REASON_MAX for c in selected},
+                    cfg.card_max)[0]) > 3900:
                 selected.pop()
             if selected:
+                # Persist first: a failed add must stay pending for the manual retry button.
                 pending = _read_json(ctx, 'post_search_pending', dict)
                 pending.update({c['username']: c for c in selected})
                 _save_json(ctx, 'post_search_pending', pending)
-                text, buttons = build_card(selected, cfg.card_max)
+                failed = {}
+                for candidate in selected:
+                    ok, reason = _add_candidate(ctx, candidate, 'auto_add')
+                    if ok:
+                        stats['added'] += 1
+                        pending.pop(candidate['username'], None)
+                    else:
+                        failed[candidate['username']] = reason or 'ошибка'
+                _save_json(ctx, 'post_search_pending', pending)
+                text, buttons = build_notice(selected, failed, cfg.card_max)
                 markup = InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
                     for row in buttons])
-                await ctx.notifier.send(text, parse_mode='HTML', reply_markup=markup)
+                # Channels are already added: the owner must learn about them either way.
+                names = ', '.join('@' + c['username'] for c in selected
+                                  if c['username'] not in failed) or 'ничего'
+                fallback = (f'➕ Добавил на чтение из поиска по постам: {names} '
+                            '(уведомление с кнопками не ушло; убрать — /unlisten @канал)')
+                if failed:
+                    fallback += '; не добавлены: ' + ', '.join('@' + name for name in failed)
+                try:
+                    await ctx.notifier.send(text, parse_mode='HTML', reply_markup=markup)
+                except asyncio.CancelledError:
+                    # The adds happened: keep the alert and consume the day before leaving.
+                    _store_run_alert(ctx, fallback)
+                    stats['carded'] = len(selected)
+                    ctx.db.log('tg_post_search', 'card_sent', detail=str(len(selected)))
+                    raise
+                except Exception:
+                    ctx.log.warning('[tg_post_search] notice failed', exc_info=True)
+                    await _queue_run_alert(ctx, fallback)
                 stats['carded'] = len(selected)
                 ctx.db.log('tg_post_search', 'card_sent', detail=str(len(selected)))
             return stats
@@ -322,6 +364,33 @@ async def run_post_search(ctx, client):
             raise
         finally:
             _save_json(ctx, 'post_search_last_run', stats)
+
+
+def _add_candidate(ctx, candidate, action='auto_add'):
+    """Put a candidate into the catalog and the pull queue using its search peer.
+
+    Returns ``(ok, reason)``. A failure is not a verdict: it is logged and reported,
+    never written to ``post_search_rejected``. No username resolution happens here.
+    """
+    name = normalize(candidate.get('username'))
+    try:
+        ctx.db.insert_hashtag_catalog_channel(name, source='tg_post_search',
+            channel_id=str(candidate['peer_id']), title=candidate['title'],
+            posts_seen=candidate['posts_in_preview'], job_rate=candidate['hr_vacancy_share'],
+            avg_views=candidate['avg_views'])
+        queued = ctx.db.onboard_enqueue_with_peer(
+            [(name, 50.0, candidate['peer_id'], candidate['access_hash'])])
+    except Exception as exc:
+        ctx.log.warning('[tg_post_search] cannot add @%s', name, exc_info=True)
+        return False, type(exc).__name__[:_FAIL_REASON_MAX]
+    try:
+        # Zero inserted rows means the channel is already in the queue: not a failure.
+        ctx.db.log('tg_post_search', action, target=name,
+                   detail=None if queued else 'already_queued')
+    except Exception:
+        # The channel is queued; a journal failure must not turn it into a failed add.
+        ctx.log.warning('[tg_post_search] cannot log %s @%s', action, name, exc_info=True)
+    return True, None
 
 
 async def handle_post_search_choice(ctx, action, username):
@@ -336,22 +405,62 @@ async def handle_post_search_choice(ctx, action, username):
         if name not in rejected:
             rejected.append(name)
             _save_json(ctx, 'post_search_rejected', rejected)
+        ctx.db.log('tg_post_search', action, target=name)
     elif action == 'add':
-        ctx.db.insert_hashtag_catalog_channel(name, source='tg_post_search',
-            channel_id=str(candidate['peer_id']), title=candidate['title'],
-            posts_seen=candidate['posts_in_preview'], job_rate=candidate['hr_vacancy_share'],
-            avg_views=candidate['avg_views'])
-        ctx.db.onboard_enqueue_with_peer([(name, 50.0, candidate['peer_id'], candidate['access_hash'])])
+        ok, _ = _add_candidate(ctx, candidate, 'add')
+        if not ok:
+            return 'Не удалось добавить, повтори позже'
     else:
         return 'Неизвестное действие'
     pending.pop(name)
     _save_json(ctx, 'post_search_pending', pending)
-    ctx.db.log('tg_post_search', action, target=name)
     return 'добавлен в чтение' if action == 'add' else 'Канал отклонён'
 
 
+def _onboard_row(ctx, name):
+    return next((row for row in ctx.db.onboard_list()
+                 if normalize(row['username']) == name), None)
+
+
+async def _remove_worker(ctx, name):
+    """Stop reading a channel under the onboarding lock; pull mode never unsubscribes."""
+    try:
+        async with ctx.tg_onboard_lock:
+            row = _onboard_row(ctx, name)
+            if row is None or row['status'] == 'left':
+                return
+            await ctx.tg_unlisten_channel(name, False, last_error='post_search_removed')
+        ctx.db.log('tg_post_search', 'rm', target=name)
+    except Exception:
+        ctx.log.warning('[tg_post_search] cannot remove @%s', name, exc_info=True)
+        try:
+            await ctx.notifier.send(f'Не удалось убрать @{name}; нажми «убрать» ещё раз позже.')
+        except Exception:
+            ctx.log.warning('[tg_post_search] remove failure alert failed', exc_info=True)
+
+
+async def handle_post_search_remove(ctx, username):
+    """Reject an auto-added channel and stop reading it in the background; return a toast."""
+    name = normalize(username)
+    rejected = _read_json(ctx, 'post_search_rejected', list)
+    if name not in rejected:
+        rejected.append(name)
+        _save_json(ctx, 'post_search_rejected', rejected)
+    row = _onboard_row(ctx, name)
+    if row is None or row['status'] == 'left':
+        return 'Уже убран'
+    if (getattr(ctx, 'tg_unlisten_channel', None) is None
+            or getattr(ctx, 'tg_onboard_lock', None) is None):
+        # The row stays non-left, so the next press tries to unlisten again.
+        return 'Не удалось снять (мониторинг недоступен), повтори'
+    task = asyncio.create_task(_remove_worker(ctx, name))
+    _REMOVE_TASKS.add(task)
+    task.add_done_callback(_REMOVE_TASKS.discard)
+    return f'Убираю @{name} из чтения'
+
+
 def register_post_search_handlers(ctx):
-    """Register owner-only approval, guard reset and manual search handlers."""
+    """Register owner-only choice/remove, guard reset and manual search handlers."""
     @ctx.notifier.dp.callback_query(F.data.startswith('psd:'), F.from_user.id == ctx.notifier.owner_id)
     async def choice(cb):
         parts = cb.data.split(':')
@@ -364,8 +473,11 @@ def register_post_search_handlers(ctx):
                 await cb.message.edit_reply_markup(reply_markup=None)
             except Exception:
                 ctx.log.warning('[tg_post_search] cannot remove guard keyboard', exc_info=True)
-        elif len(parts) == 3 and parts[1] in ('add', 'no'):
-            await cb.answer(await handle_post_search_choice(ctx, parts[1], parts[2]))
+        elif len(parts) == 3 and parts[1] in ('add', 'no', 'rm'):
+            if parts[1] == 'rm':
+                await cb.answer(await handle_post_search_remove(ctx, parts[2]))
+            else:
+                await cb.answer(await handle_post_search_choice(ctx, parts[1], parts[2]))
 
     @ctx.notifier.dp.message(Command('post_search'), F.from_user.id == ctx.notifier.owner_id)
     async def manual(message):
@@ -395,6 +507,7 @@ def register_post_search_handlers(ctx):
                     f"страниц: {stats['pages']}, постов: {stats['posts']}, "
                     f"совпадений: {stats['hits']}, кандидатов: {stats['candidates']}, "
                     f"превью: {stats['previewed']}, в карточке: {stats['carded']}, "
+                    f"добавлено: {stats.get('added', 0)}, "
                     f"остановка: {stop_reason}")
             except Exception:
                 ctx.log.warning('[tg_post_search] manual run failed', exc_info=True)

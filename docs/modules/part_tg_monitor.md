@@ -25,12 +25,28 @@
 ### `post_search_io.py` + `channel_preview.py` — поиск каналов по постам
 Назначение: раз в день собрать кандидатов по общим HR-вакансиям и показать владельцу одну карточку;
 включение `PostSearchDiscoveryCfg.enabled` по умолчанию выключено. `/post_search` запускает вручную.
-- `build_card(candidates, card_max)` в `post_search.py` сортирует и строит текст и кнопки.
+- `build_card(candidates, card_max)` в `post_search.py` — legacy-карточка «добавить/отклонить» (оставлена для старых сообщений/тестов).
+- `build_notice(candidates, failed, card_max)` (чистое, 11.11) — уведомление «➕ Добавил на чтение N каналов из поиска по постам:»
+  + та же статистика превью; у добавленного канала кнопка `psd:rm:<name>` «🗑 убрать», у недобавленного — строка
+  «⚠️ не добавлен (причина)» + `psd:add:<name>` (ручной повтор). Обрезка до 3900 — по худшему случаю (все с причиной).
+  Порядок — общий `card_order(candidates, card_max)` (им же сортирует `run_post_search`); заголовок со склонением
+  `channels_word(n)` (канал/канала/каналов), 0 добавленных → «⚠️ Не удалось добавить каналы…». Отмена во время отправки
+  уведомления всё равно пишет `card_sent` (день израсходован).
 - `search_query(ctx, client, query, stats)` постранично вызывает `SearchPostsRequest(query=...)`, с
   общей блокировкой Telethon и проверкой остатка до первого вызова и после каждой страницы.
 - `run_post_search(ctx, client)` применяет дневной лимит, обогащает публичным превью и сохраняет статистику.
+- **Авто-добавление (решение владельца 11.11, 1б-2 + 5а):** `run_post_search` после отбора (`preview_eligible` → сортировка →
+  `card_max`) КАЖДОГО прошедшего кандидата сразу кладёт в каталог + pull-очередь общим хелпером `_add_candidate` (тот же путь, что
+  `psd:add`; peer из статистики поиска, БЕЗ резолва). Мусор потом снимает `prune_silent_pull` (14 дн без релевантных). Сбой постановки
+  ≠ вердикт: WARN, в `post_search_rejected` НЕ пишется, канал остаётся в `post_search_pending` с кнопкой `psd:add`. Ушла 0 строк
+  (уже в очереди) = успех. `stats.added` — сколько добавлено. Не ушло уведомление → текстовый алерт через очередь `_queue_run_alert`.
+- `handle_post_search_remove(ctx, username)` — кнопка `psd:rm:<name>`: сразу пишет в `post_search_rejected` (больше не
+  предлагать), фоновой таской под `tg_onboard_lock` → `ctx.tg_unlisten_channel(name, False, last_error='post_search_removed')`
+  (как `/unlisten` для pull: снять прослушку + `removed_channels.txt` + `left`; pull никогда не отписывает). Строки нет / уже `left` →
+  тост «Уже убран» (повтор безопасен); нет мониторинга → «Не удалось снять (мониторинг недоступен), повтори»;
+  сбой таски → алерт. «Уже убран» решается ТОЛЬКО по строке onboard, не по rejected — повтор при не-`left` строке снова снимает.
 - `handle_post_search_choice(ctx, action, username)` сохраняет отказ либо добавляет в каталог и pull-очередь с peer.
-  Кнопки карточки: `psd:add:<name>` → `channel_catalog` (`source=tg_post_search`) + `onboard_enqueue_with_peer` (quality 50, pull);
+  Кнопки старых карточек (работают и после 11.11): `psd:add:<name>` → `channel_catalog` (`source=tg_post_search`) + `onboard_enqueue_with_peer` (quality 50, pull);
   `psd:no:<name>` → kv `post_search_rejected` (больше не предлагается); `psd:resume` — снять paid-guard («Это был я»).
   Фоновая петля в супервизоре — имя `tg_post_search`.
   kv: `post_search_last_run` (итог последнего прогона — запросы/страницы/посты/кандидаты/остаток квоты), `post_search_pending`

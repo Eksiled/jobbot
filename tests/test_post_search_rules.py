@@ -3,6 +3,8 @@ from types import SimpleNamespace
 
 from part_tg_monitor.post_search import (
     aggregate_hits,
+    build_notice,
+    channels_word,
     generic_vacancy,
     phrase_matches,
     preview_eligible,
@@ -61,3 +63,56 @@ def test_preview_rejects_stale_or_low_hr_share():
     assert not preview_eligible({**stats, 'hr_vacancy_share': 0.1}, cfg, now)
     assert not preview_eligible({**stats, 'last_post_date': '2026-01-01T00:00:00+00:00'}, cfg, now)
     assert not preview_eligible(preview_stats([], FILTER), cfg, now)
+
+
+def notice_candidate(name, queries=1):
+    return dict(username=name, title='<HR>', distinct_queries=queries, hits=3,
+                hr_vacancy_share=0.5, remote_share=0, ad_share=0,
+                last_post_date='2026-11-10', language='ru', examples=['<job>'])
+
+
+def test_notice_escapes_and_offers_remove_or_retry_per_channel():
+    """Regression: added channels get a remove button, failed ones a reason and a retry."""
+    text, buttons = build_notice([notice_candidate('bad'), notice_candidate('good', 2)],
+                                 {'bad': '<Locked> & busy'})
+    assert text.splitlines()[0] == '➕ Добавил на чтение 1 канал из поиска по постам:'
+    assert '&lt;HR&gt;' in text and '&lt;job&gt;' in text and '<HR>' not in text
+    assert text.count('не добавлен') == 1
+    assert '  ⚠️ не добавлен (&lt;Locked&gt; &amp; busy)' in text
+    assert text.index('@good') < text.index('@bad') < text.index('не добавлен')
+    assert buttons == [[('🗑 убрать @good', 'psd:rm:good')], [('➕ @bad', 'psd:add:bad')]]
+
+
+def test_notice_without_failures_and_respects_card_max():
+    """Regression: no failure lines when all succeed; the notice never exceeds card_max."""
+    text, buttons = build_notice([notice_candidate(f'c{i}') for i in range(3)], card_max=2)
+    assert text.startswith('➕ Добавил на чтение 2 канала из')
+    assert 'не добавлен' not in text
+    assert [row[0][1] for row in buttons] == ['psd:rm:c0', 'psd:rm:c1']
+
+
+def test_channels_word_russian_plural():
+    """Regression: the notice header uses the right plural form, including 11-14 and 21+."""
+    forms = {0: 'каналов', 1: 'канал', 2: 'канала', 4: 'канала', 5: 'каналов', 11: 'каналов',
+             12: 'каналов', 14: 'каналов', 20: 'каналов', 21: 'канал', 22: 'канала',
+             111: 'каналов'}
+    assert {count: channels_word(count) for count in forms} == forms
+
+
+def test_notice_header_plural_and_all_failed():
+    """Regression: header counts added channels with a plural; all failed gets a warning."""
+    for count, word in ((1, 'канал'), (2, 'канала'), (5, 'каналов'), (11, 'каналов'),
+                        (21, 'канал'), (22, 'канала')):
+        text, _ = build_notice([notice_candidate(f'c{i}') for i in range(count)], card_max=30)
+        assert text.splitlines()[0] == f'➕ Добавил на чтение {count} {word} из поиска по постам:'
+    candidates = [notice_candidate('a'), notice_candidate('b')]
+    text, buttons = build_notice(candidates, {'a': 'Error', 'b': 'Error'})
+    assert text.splitlines()[0] == '⚠️ Не удалось добавить каналы из поиска по постам:'
+    assert 'Добавил на чтение' not in text and text.count('не добавлен') == 2
+    assert [row[0][1] for row in buttons] == ['psd:add:a', 'psd:add:b']
+
+
+def test_notice_truncates_long_failure_reason():
+    """Regression: a long failure reason cannot push the notice past the Telegram limit."""
+    text, _ = build_notice([notice_candidate('bad')], {'bad': 'x' * 500})
+    assert 'x' * 60 in text and 'x' * 61 not in text

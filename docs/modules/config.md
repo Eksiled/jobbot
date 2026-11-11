@@ -67,7 +67,8 @@
   «профиль не найден… создай из `config/profile.example.yaml` или через /onboard» и пустой `Profile()`: бот должен
   стартовать, чтобы `/onboard` создал профиль. На `profile.example.yaml` НЕ падаем никогда (12.11).
   Legacy `config/profile.yaml` (если файл есть) ещё читается, но с WARN «переименуй в `profile.local.yaml` /
-  `profile.<key>.local.yaml`».
+  `profile.<key>.local.yaml`» — только для дефолтного пути (`load_app(profile_path=None)`); явно переданный `profile_path`
+  грузится без WARN.
 - **Реальные профили — только вне git (12.11):** `config/profile.local.yaml` (single-mode) или
   `config/profile.<key>.local.yaml` (профиль-на-резюме; имя не пересекается с single-mode — ключ `local` запрещён
   в `_binding`). В репе — только обезличенный `config/profile.example.yaml`; `.gitignore` режет `config/profile*.yaml`

@@ -740,10 +740,12 @@ def reload_profiles(app) -> bool:
 
 def load_app(
     config_path: Path = CONFIG_PATH,
-    profile_path: Path = PROFILE_PATH,
+    profile_path: Path | None = None,
     config_local_path: Path = CONFIG_LOCAL_PATH,
     profile_local_path: Path = PROFILE_LOCAL_PATH,
 ) -> App:
+    explicit = profile_path is not None
+    profile_path = profile_path or PROFILE_PATH
     settings = Settings()
     raw = _read_yaml(config_path)
     if config_local_path.is_file():
@@ -760,11 +762,12 @@ def load_app(
         profiles = load_profiles(PROJECT_ROOT, cfg.resumes)
         profile = profiles[cfg.resumes[0].key]
     elif profile_path.is_file():
-        logging.getLogger(__name__).warning(
-            "Устаревший профиль %s находится в игнорируемом git расположении. "
-            "Переименуй его в config/profile.local.yaml для одного профиля или в "
-            "config/profile.<key>.local.yaml и добавь привязку resumes.", profile_path,
-        )
+        if not explicit:
+            logging.getLogger(__name__).warning(
+                "Устаревший профиль %s находится в игнорируемом git расположении. "
+                "Переименуй его в config/profile.local.yaml для одного профиля или в "
+                "config/profile.<key>.local.yaml и добавь привязку resumes.", profile_path,
+            )
         profile = Profile.model_validate(_read_yaml(profile_path))
     else:
         logging.getLogger(__name__).warning(

@@ -14,10 +14,21 @@ from part_onboard import (
     _delete_binding,
     _profile_allowed,
     _profile_callback,
+    _profile_file_taken,
     _profile_flow,
     _profile_text,
     profile_menu,
 )
+
+
+@pytest.mark.parametrize("filename", ["profile.pm.yaml", "profile.pm.local.yaml"])
+def test_profile_file_taken(tmp_path, filename):
+    assert not _profile_file_taken(tmp_path, "pm")
+    directory = tmp_path / "config"
+    directory.mkdir()
+    (directory / filename).touch()
+    assert _profile_file_taken(tmp_path, "pm")
+    assert not _profile_file_taken(tmp_path, "other")
 
 
 def _old():

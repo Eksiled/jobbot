@@ -84,6 +84,11 @@ def _cv_dir_taken(root, key):
     return directory.exists() and (not directory.is_dir() or any(directory.iterdir()))
 
 
+def _profile_file_taken(root, key) -> bool:
+    return ((Path(root) / f"config/profile.{key}.yaml").exists()
+            or (Path(root) / f"config/profile.{key}.local.yaml").exists())
+
+
 def _delete_binding(cfg, key):
     if len(cfg.resumes) <= 1 or not any(b.key == key for b in cfg.resumes):
         return False
@@ -374,8 +379,7 @@ async def profile_menu(ctx, cb, action):
         try:
             archive, moves, cv_dir = plan_profile_archive(ctx.app.root, key, binding.profile, cfg.resumes)
             moved = execute_profile_archive(archive, moves, cv_dir)
-            taken = ((ctx.app.root / f"config/profile.{key}.yaml").exists()
-                     or (ctx.app.root / f"config/profile.{key}.local.yaml").exists()
+            taken = (_profile_file_taken(ctx.app.root, key)
                      or _cv_dir_taken(ctx.app.root, key))
         except Exception:
             _LOG.warning("Не удалось архивировать файлы профиля %s; запланированные источники: %s",
@@ -502,7 +506,7 @@ async def _profile_text(ctx, message):
             binding = _binding(key, flow["data"], flow["roles"], "")
             if (any(b.key == key for b in ctx.app.cfg.resumes) or
                     (ctx.app.root / binding.profile).exists() or
-                    (ctx.app.root / f"config/profile.{key}.yaml").exists() or
+                    _profile_file_taken(ctx.app.root, key) or
                     _cv_dir_taken(ctx.app.root, key)):
                 raise ValueError("Ключ или файл уже существует")
         except ValueError as exc:
@@ -587,7 +591,7 @@ async def _profile_callback(ctx, cb):
                          cv_rel_path(ctx.app.root, cv_path))
             path = ctx.app.root / b.profile
             if (any(item.key == b.key for item in cfg.resumes) or path.exists()
-                    or (ctx.app.root / f"config/profile.{b.key}.yaml").exists()
+                    or _profile_file_taken(ctx.app.root, b.key)
                     or _cv_dir_taken(ctx.app.root, b.key)):
                 flow["step"] = "key"
                 await cb.message.answer("Ключ или файл уже существует. Введи другой ключ.")

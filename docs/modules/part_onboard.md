@@ -150,9 +150,13 @@ CV, загруженный в бот, сохраняется как файл д�
   отделено от авторитетного файла, применение — явный шаг с гардом.
 - **Профиль-CRUD пишет ВСЕГДА полный список `resumes`** (класс B: `_deep_merge` ЗАМЕНЯЕТ списки — дельта
   потеряет остальные профили). Не создаёт `profile.local.yaml` (иначе включит single-mode); профили —
-  `profile.<key>.local.yaml` + биндинг (ключ занят, если есть `.local`- или legacy `profile.<key>.yaml`). Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
+  `profile.<key>.local.yaml` + биндинг (ключ занят, если есть `.local`- или legacy `profile.<key>.yaml` — хелпер
+  `_profile_file_taken(root, key)`, единый для ввода ключа, apply и освобождения ключа после удаления).
+  **Удаление биндинга, в т.ч. основного `lead`, уносит его собственный `profile.<key>.local.yaml` в `data/archive/`** (если
+  файл есть и не делится с другим биндингом — правила `plan_profile_archive`) (12.11: раньше
+  основной профиль лежал в `config/profile.yaml` и не архивировался) — восстановление: вернуть файл из архива + биндинг. Движок шага 8 (`build_hh_search`/`effective_roles`) и TG-фильтр не трогаются.
   Активация добавленного профиля — сразу (hot-reload `reload_profiles`, 07.11).
-- **Новый профиль наследует `contacts` дефолтного профиля `ctx.app.profile`** (12.11: берутся из `ctx.app.profiles[cfg.resumes[0].key]` — он обновляется hot-reload'ом, фолбэк `ctx.app.profile`; раньше — из файла `config/profile.yaml`) (`build_profile_yaml(data, base_contacts)`),
+- **Новый профиль наследует `contacts` текущего дефолтного биндинга `ctx.app.profiles[cfg.resumes[0].key]`** (12.11: словарь обновляется hot-reload'ом; фолбэк — `ctx.app.profile`, он по рестарту; раньше — файл `config/profile.yaml`) (`build_profile_yaml(data, base_contacts)`),
   когда CV-экстракция их не дала: один пользователь → один telegram/email на все CV. Файл не читается;
   не-dict/пустые контакты → `base_contacts=None` (онборд НЕ падает — класс B). Без этого письма нового профиля подписывались выдуманным контактом
   (регресс B67, см. `core/text_gen._finalize_contacts`). Кривой необязательный `contacts` от LLM в

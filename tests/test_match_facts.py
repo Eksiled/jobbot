@@ -595,7 +595,7 @@ def test_prompt_role_kind_priority_and_grade():
     reject = prompt.index("1. Роль совпадает с не целевыми ролями (reject_examples)")
     adjacent = prompt.index("2. Роль совпадает с одной из перечисленных смежных ролей → adjacent")
     target = prompt.index("3. Роль относится к той же семье ролей или функции")
-    fallback = prompt.index("4. Всё остальное → other")
+    fallback = prompt.index("4. Роль в целевой сфере кандидата, но не из списка смежных и не из семьи целевых ролей → adjacent, adjacent_role=null.")
     assert reject < adjacent < target < fallback
     assert "точное название укажи в adjacent_role" in prompt
     assert "независимо от seniority или грейда (Recruiter и Recruitment Lead); укажи грейд вакансии в vacancy_grade" in prompt

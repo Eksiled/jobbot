@@ -1689,6 +1689,30 @@ class DB:
         return [row[0] for row in self.conn.execute('SELECT username FROM channel_catalog')]
 
     @_db_locked
+    def import_catalog_rows(self, rows: list[dict], *, source: str = "import") -> tuple[int, int]:
+        from core.catalog_transfer import EXPORT_COLUMNS
+
+        added = 0
+        self.conn.execute("SAVEPOINT catalog_import")
+        try:
+            for row in rows:
+                columns = [column for column in EXPORT_COLUMNS if column in row]
+                names = [*columns, "source", "first_seen", "updated_at"]
+                now = utcnow_iso()
+                values = [*(row[column] for column in columns), source, now, now]
+                cursor = self.conn.execute(
+                    f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
+                    f"VALUES ({', '.join('?' for _ in names)})", values)
+                added += cursor.rowcount
+            self.conn.execute("RELEASE SAVEPOINT catalog_import")
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT catalog_import")
+            self.conn.execute("RELEASE SAVEPOINT catalog_import")
+            raise
+        self.conn.commit()
+        return added, len(rows) - added
+
+    @_db_locked
     def insert_hashtag_catalog_channel(self, username, **fields):
         name = username.strip().lstrip('@').lower()
         columns = [column for column in fields if column in _CATALOG_UPDATABLE]

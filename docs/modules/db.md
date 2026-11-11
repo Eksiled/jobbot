@@ -87,7 +87,7 @@
 `onboard_next_queued(skip_push, cached_only)` (`cached_only` — только pull с `peer_id`+`access_hash`, когда дневной кап
   исчерпан), `onboard_enqueue_with_peer(rows)` (pull + peer/hash, INSERT OR IGNORE, возвращает число вставленных), `last_relevant_vacancies()`
   (`source_channel` → MAX `created_at` relevant-вакансий; для чистки pull) · хэштег-discovery: `hashtag_action_count_since(action, since)`
-  (`action_log tg_hashtag`: `search_call`/`enqueue`), `catalog_names()`, `insert_hashtag_catalog_channel(username, **fields)` (INSERT OR
+  (`action_log tg_hashtag`: `search_call`/`enqueue`), `catalog_names()`, `import_catalog_rows(rows, *, source='import') -> (added, ignored)` (перенос каталога, `scripts/catalog_import.py`: INSERT OR IGNORE одной транзакцией через SAVEPOINT — сбой посреди пачки = 0 строк; колонки фильтруются по `catalog_transfer.EXPORT_COLUMNS`), `insert_hashtag_catalog_channel(username, **fields)` (INSERT OR
   IGNORE — существующую строку каталога не перезаписывает),   `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
   `onboard_observation_sequence`), `onboard_pull_active`, `onboard_catalog_candidates(spam_cutoff)`
   (каталог `tier IN (shortlist, keep)` и `spam_share` NULL или `< cutoff`).

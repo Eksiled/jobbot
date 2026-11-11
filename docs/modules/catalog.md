@@ -92,6 +92,31 @@
 - Размер: подписчики надёжнее просмотров (views есть лишь у ~7% постов TGStat) → при наличии
   `subscribers` используются они, иначе фолбэк на `avg_views`.
 
+## core/catalog_transfer.py — перенос каталога между операторами (11.11)
+Чистые функции (без файлов/БД): выгрузка `channel_catalog` владельца в JSON и загрузка в БД другого оператора.
+Зачем: партнёру с пустой БД нужен размеченный каталог для `/channels`, а копия базы унесла бы личные данные.
+- `FORMAT_NAME="jobbot.channel_catalog"`, `FORMAT_VERSION=1` — конверт файла (`format`, `version`, `exported_at`, `columns`, `rows`).
+- `EXPORT_COLUMNS` — **белый список** публичных полей канала: `username, channel_id, title, subscribers, peer_type,
+  category, language, country, posts_seen, job_posts, job_rate, spam_share, avg_views, posts_per_day, first_post_ts,
+  last_post_ts, direction, domain, direction_hits, quality_score, tier`. НЕ выгружаются (состояние/действия владельца):
+  `source, status, first_seen, updated_at` и **любая будущая колонка** — новое поле попадёт в файл, только если его явно
+  вписать сюда (регресс-тест `test_catalog_transfer.py` добавляет колонку в схему и проверяет, что её нет в выгрузке).
+  `COLUMN_TYPES` — допустимые python-типы на импорте (bool как int отклоняется).
+- `build_export(rows, *, exported_at) -> dict` — только поля белого списка, сортировка по username.
+- `parse_payload(payload) -> list` — проверка конверта ДО записи; чужой формат/версия/нет `rows` → `CatalogFormatError` (понятный текст).
+- `normalize_row(raw) -> (row|None, reason|None)` — username `@X`→`x`, regex `^[a-z][a-z0-9_]{3,31}$`; неверный тип → отказ;
+  ключи вне белого списка молча отбрасываются (файл не может проставить `status`/`source`/даты).
+- `plan_import(raw_rows, existing_usernames) -> ImportPlan(to_add, skipped_existing, rejected)` — существующие НЕ
+  перезаписываются (пропуск), дубль внутри файла → отклонён.
+
+**Скрипты (I/O):**
+- `scripts/catalog_export.py --out <file.json> [--db]` — БД только через `connect_readonly` (`mode=ro`), явный список колонок
+  (пересечение белого списка со схемой, без `SELECT *`); существующий `--out` не перезаписывает (exit 2); запись через temp + replace.
+- `scripts/catalog_import.py <file.json> [--db] [--dry-run]` — битый JSON/чужая версия → exit 2, ничего не записано; схема — через
+  `DB(path)` (без своих DDL); вставка `DB.import_catalog_rows` одной транзакцией, `source='import'`, `status` по умолчанию
+  `candidate`. Итог: добавлено / пропущено как существующие / отклонено (+ до 10 причин). `--dry-run` БД не создаёт и не пишет.
+- Файл каталога передаётся **вне git** (личный канал владельца → партнёр).
+
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`

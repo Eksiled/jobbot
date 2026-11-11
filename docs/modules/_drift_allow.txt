@@ -1,5 +1,4 @@
 core/db.py:utcnow_iso # folded helper
-core/db.py:connect_readonly # folded helper
 core/db.py:nearly_same_vacancy # folded helper
 core/db.py:tg_channel_activity # folded DB method
 core/db.py:count_candidates # folded DB method

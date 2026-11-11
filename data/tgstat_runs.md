@@ -399,3 +399,24 @@
 - `extract`: 499 постов (12.09–11.11), 1694 ссылки — **0 ссылок на первичные TG-каналы**. 1646 ссылок ведут на собственный сайт `find.dreamoffer.app` (главная + разделы /jobs/<роль>/), 42 — на свои же тематические каналы `*_find_dreamoffer`, 2 случайных.
   Вывод: в постах канала источники больше НЕ раскрываются (разбор 09.11 про `t.me/qajoboffer/...` к этим 2 мес постов не относится). Вставку не делали. Отчёт `report_20261111_164101_480326.json`. Затравка через этот канал — тупик.
 - 11.11 21:24 рестарт через задачу (апрув юзера; бэкап `db.sqlite.20261111-212422`; 0 процессов перед стартом, после — норм. пара): в бою отложенные Хабра в `/deferred`. `[scoring_v2] конфигурация в порядке`, ошибок 0.
+
+## 11.11 ~22:43–23:40 — опознание неразмеченных каналов каталога (апрув юзера 11.11, доп. сессия)
+- Бэкап `data/backups/db.sqlite.20261111-224355` (66.5 МБ). Неразмечено было 2531 (из них 710 — чаты, скрипт их пропускает).
+- `fetch_channel_preview --unlabeled` (публичные HTTP-превью t.me/s/, **Telegram-сессия не используется**): выбрано 659 каналов без постов в пулах →
+  с постами 392, без превью 267, 429-лимит 0, ошибок 0; 7056 постов → `data/tgstat_pool/unlabeled_preview_20261111.jsonl` (8.4 МБ), лог `fetch_unlabeled_20261111.log`. ~50 мин.
+- `catalog_label_directions --all-tiers --dry-run` (без LLM, лог `label_dryrun_20261111.log`): размечено бы 1908, пропущено 1559 (нет постов 361, <5 постов 1198).
+  Из 1908: **впервые 1073** (other 889 — из них 817 без вакансий, mixed 69, engineering 42, **hr 25**, marketing 16, sales 12, прочие мелочь), уже размеченных
+  с той же меткой 624, **со сменой метки 211** (`--all-tiers` переразмечает и ранее размеченные). Всего с вакансиями ≈ 989 → столько вызовов LLM (часть из кэша).
+  Итог по всем 1908: hr 35, mixed 233, other 1250; домены crypto 60, fintech 31, web3 8, hft 1. Ждём «ок» юзера на запись с LLM.
+- 11.11 ~23:50 (решение владельца через мейн «1а, 2 да»): снимок меток ДО записи — `data/tgstat_pool/labels_before_20261111.json` (3467 каналов).
+  `catalog_label_directions --all-tiers --llm-all --yes` (лог `label_llm_all_20261111.log`): размечено 1908, пропущено 1559 (нет постов 361, <5 постов 1198).
+  **LLM: 989 попыток, ошибок 2** (@kasbim_uz, @exampleuz — невалидный JSON, оставлена keyword-метка), кап не достигнут. Понижено по доле вакансий 218.
+  По направлениям (все 1908): hr 47, engineering 163, marketing 96, sales 55, product 22, design 30, data 19, finance 20, support_ops 19, content 33, ops 13,
+  education 11, security 3, legal 4, customer_success 2, mixed 172, other 1199. Домены: crypto 76, fintech 53, hft 1, web3 1, igaming 16, hrtech 28, edtech 34, ecommerce 34, none 1579.
+  **Впервые размечено 1073** (other 853, engineering 51, mixed 49, **hr 35**, sales 26, marketing 14, support_ops 11, прочие мелочь).
+  **Сменили direction 42** (не 211 из dry-run — LLM вернул большинство к прежним меткам): data→other 6, hr→other 4, mixed→sales 4, engineering→other 4,
+  design→other 4, mixed→marketing 3, mixed→other 2, mixed→engineering 2, product→other 2, по 1: finance→hr, marketing→sales, mixed→finance, finance→mixed,
+  sales→engineering, mixed→support_ops, finance→other, education→other, other→sales, marketing→other, sales→other. HR: −4 (@docrecruiting, @iraqtawtheef,
+  @moskow_opinion, @step_up_agency → other), +1 (@kdpvacancies_rff finance→hr). Полный список — `data/tgstat_pool/label_changes_20261111.txt`.
+  Domain сменился у 102 ранее размеченных (none→crypto 15, hrtech↔none 14/11, none→edtech 9, NULL→none 22…).
+  После: каталог hr = 62 (в целевых доменах crypto/fintech/hft/web3 — 3); неразмечено осталось 1458 (из них чаты 633, остальное — без постов / <5 постов).

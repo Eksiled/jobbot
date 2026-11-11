@@ -21,7 +21,7 @@ from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.letter_flags import detect_flags, flags_instruction
-from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict
+from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
 from core.text_norm import normalize_typography
 from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
 
@@ -130,6 +130,7 @@ def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True,
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
 _STYLE_RULES = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
 - Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы.
+- Выбирай факты опыта под сферу и бизнес работодателя. Если конкретные кейсы кандидата относятся к другой сфере, не начинай с узкого нерелевантного кейса: назови широту сфер из профиля и конкретные типы закрытых ролей (например технические, C-level, BD, digital), а не расплывчатые «технические и бизнесовые роли». Не выдумывай сферы и роли.
 - Одно утверждение = одно место работы: каждый факт привязывай к той компании/проекту, где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт разных компаний и не переноси тип бизнеса или продукт одной компании на другую.
 - Не добавляй пояснение, которое заново пересказывает факт и оправдывает его значимость.
 - Без клише и общих самооценок ("командный игрок", "стрессоустойчив", "быстро обучаюсь", "ответственный").
@@ -149,12 +150,79 @@ RELOCATION_ASK_RULE = ("- Вакансия предполагает офис и�
 
 SALARY_LINE_RULE = ("- В вакансии зарплата не указана: отдельной короткой строкой перед закрытием назови ожидания кандидата "
                     "по зарплате из профиля («{salary}») на языке письма, без обоснований "
-                    '(по смыслу: "По з/п - рассматриваю от ..."). Цифры и валюту не меняй.\n')
+                    '(по смыслу: "По з/п - рассматриваю от ..." / "from ..."). Всегда используй «от» / "from", никогда «около» / "about". Цифры и валюту не меняй.\n')
 NO_SALARY_RULE = "- Про зарплату и ожидания по зарплате не пиши.\n"
 
 
-def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "") -> str:
+def _russian_vacancy(text: str) -> bool:
+    # At least half of the words must contain Cyrillic letters.
+    text = re.sub(r"(?:https?://|www\.)\S+|@\w+", " ", text or "", flags=re.I)
+    words = re.findall(r"[^\W\d_]+", text, flags=re.UNICODE)
+    return bool(words) and sum(bool(re.search(r"[а-яё]", word, re.I)) for word in words) / len(words) >= 0.5
+
+
+def _salary_expectation(profile: Profile, russian: bool) -> str:
     expectation = (getattr(profile, "salary_expectation", "") or "").strip()
+    currency_pattern = r"₽|руб\w*|\bRUB\b" if russian else r"\b(?:USD|EUR|USDT)\b|\$|€"
+    prefix = 'от' if russian else 'from'
+    def normalize(part: str) -> str:
+        part = re.sub(r"^(?:около|about|от|from)\b", prefix, part.strip(), flags=re.I)
+        if russian:
+            part = re.sub(r"\bRUB\s*/\s*(month|year)\b",
+                          lambda match: '₽/' + ('мес' if match.group(1).lower() == 'month' else 'год'),
+                          part, flags=re.I)
+        else:
+            part = re.sub(r"/\s*мес\b", "/month", part, flags=re.I)
+        return part
+
+    for part in re.split(r"\s+(?:или|or)\s+", expectation, flags=re.I):
+        if re.search(currency_pattern, part, re.I):
+            return normalize(part)
+    planks = _scoring_attr(profile, "salary_expectations")
+    if isinstance(planks, list):
+        for plank in planks:
+            if not isinstance(plank, dict):
+                continue
+            currency = str(plank.get("currency") or "").upper()
+            amount = plank.get("amount")
+            period = plank.get("period")
+            if ((currency == "RUB" if russian else currency in {"USD", "EUR", "USDT"})
+                    and isinstance(amount, (int, float)) and not isinstance(amount, bool)
+                    and math.isfinite(amount) and amount > 0 and isinstance(period, str) and period.strip()):
+                number = f"{amount:,.2f}".rstrip('0').rstrip('.')
+                if russian:
+                    number = number.replace(',', ' ')
+                unit = {'month': 'мес', 'year': 'год'}.get(period.strip().lower(), period.strip()) if russian else period.strip()
+                return f"{prefix} {number} {'₽' if russian and currency == 'RUB' else currency}/{unit}"
+    return normalize(expectation)
+
+
+def _format_location_rule(profile: Profile, vacancy_text: str) -> str:
+    if not _russian_vacancy(vacancy_text):
+        return ""
+    parts = []
+    if _scoring_attr(profile, "format_preference") == "remote_only":
+        parts.append('дословно «Рассматриваю удалённую, полную занятость.»')
+    city = candidate_city(getattr(profile, "location", "") or "")
+    if city:
+        parts.append(f'«Нахожусь в <город>», город кандидата — «{city}»; название города согласуй в предложном падеже')
+    if not parts:
+        return ""
+    return ('- Перед закрытием, сразу после строки зарплаты (или на её месте), включи отдельной строкой: '
+            + ' и '.join(parts) + '.\n')
+
+
+def _location_rules(profile: Profile, vacancy_text: str) -> tuple[str, str]:
+    location = getattr(profile, 'location', '') or ''
+    if relocation_verdict(vacancy_text, location) == RELOC_ABROAD:
+        return '', RELOCATION_ASK_RULE.format(city=candidate_city(location))
+    if work_format(vacancy_text) in ('remote', 'unclear'):
+        return _format_location_rule(profile, vacancy_text), ''
+    return '', ''
+
+
+def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "") -> str:
+    expectation = _salary_expectation(profile, _russian_vacancy(vacancy_text))
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
     return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
@@ -364,7 +432,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
   - adjacent_role: ТОЛЬКО одно из названий смежных ролей выше, буква в букву; иначе null.
   - tasks_fit: число от 0 до 1 — насколько задачи вакансии совпадают с опытом кандидата из его CV;
     tasks_reason — коротко, почему.
-  - company_tier: тип компании по тексту вакансии.
+  - company_tier: тип компании по тексту вакансии. Глобальные big tech (Google, Meta, Amazon, Apple, Microsoft, Netflix и аналогичные) и big tech России и СНГ → faang, особенно их IT-подразделения: Яндекс, Сбер/СберТех, Т-Банк (Тинькофф), VK, Ozon / Ozon Tech, Wildberries / WB Tech, Avito, Kaspersky, МТС / MTS Digital, Альфа-Банк (IT), X5 Tech, Lamoda Tech, Kaspi.
   - detail_level: empty — пост в пару строк без задач; medium — задачи или требования есть,
     но кратко; full — подробное описание задач, требований и условий.
 - office_country: название СТРАНЫ на английском, никогда не город (Dubai → "United Arab Emirates",
@@ -755,12 +823,13 @@ class TextGen:
         style = _STYLE_RULES
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
+        location_rule, relocation_rule = _location_rules(profile, vacancy_text)
         prompt = COVER_PROMPT.format(
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
-            salary_rule=salary_rule(profile, vacancy_text, salary),
-            relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
+            salary_rule=salary_rule(profile, vacancy_text, salary) + location_rule,
+            relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases)
         try:
@@ -776,12 +845,13 @@ class TextGen:
                  variant: str = LETTER_VARIANT, title: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
+        location_rule, relocation_rule = _location_rules(profile, vacancy_text)
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
-            salary_rule=salary_rule(profile, vacancy_text),
-            relocation_rule=RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or '')) if relocation_verdict(vacancy_text, getattr(profile, 'location', '') or '') == RELOC_ABROAD else "",
+            salary_rule=salary_rule(profile, vacancy_text) + location_rule,
+            relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases)
         try:

@@ -70,6 +70,8 @@
   в `raw`, сумма = `raw`) · `reason` (русские пометки через «; »). `CriterionScore` — `name/weight/value/contribution/note`.
 - `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); `Preset` — веса/бонусы/шкалы
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
+- `employment_preference` — необязательное наследуемое поле профиля: `full_time`, `part_time`, `contract`,
+  `project` или `any`; используется для формата письма, на расчёт `score_v2` не влияет.
 - `effective_scoring(profile, base=None) -> ScoringProfile` — **наследование мультипрофиля:** `base.scoring` ←
   `profile.scoring` (None/нет ключа = наследовать; `weight_overrides` мёржится по ключу; пустой список у ребёнка
   ПЕРЕКРЫВАЕТ); `skills` — свои или базы. Мягко: кривое значение → отброшено + WARN. Без `base` — без наследования.

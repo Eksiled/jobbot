@@ -145,6 +145,7 @@ scoring:
   location_region: abroad
   location_country: Armenia
   format_preference: remote_only
+  employment_preference: full_time
   relocation_ready: [Georgia, Cyprus, UAE, EU, Vietnam]
   salary_expectations:
     - {amount: 2000, currency: USD, period: month}

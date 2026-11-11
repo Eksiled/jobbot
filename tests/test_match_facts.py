@@ -722,6 +722,15 @@ def test_repo_profile_yaml_scoring_is_read():
 
 # ---------------- регресс: v1 не тронут ----------------
 
+def test_faang_includes_russian_big_tech_in_rendered_prompt():
+    prompt = EXTRACT_FACTS_PROMPT.format(profile='', target_roles='', candidate_grade='',
+                                         adjacent_roles='', reject_examples='', vacancy_text='')
+    tier_rule = next(line for line in prompt.splitlines() if 'company_tier: тип' in line)
+    assert 'faang' in tier_rule
+    assert 'Ozon' in tier_rule
+    assert 'Яндекс' in tier_rule
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

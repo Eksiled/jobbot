@@ -21,6 +21,7 @@ from core.logging_setup import setup_logging
 from core.metrics import setup as metrics_setup
 from core.metrics import snapshot_today
 from core.notify import Notifier
+from core.scoring_v2_shadow_io import setup as scoring_v2_setup
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
 from part_habr import setup as habr_setup
@@ -121,6 +122,10 @@ async def main() -> None:
     await diagnostics_setup(ctx)
     await settings_setup(ctx)
     await metrics_setup(ctx)
+    try:
+        await scoring_v2_setup(ctx)
+    except Exception:
+        log.exception("Ошибка инициализации скоринга v2 (v2 выключен, v1 работает)")
     try:
         await daily_summary_setup(ctx)
     except Exception:

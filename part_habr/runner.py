@@ -9,6 +9,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.scoring import score_profiles, threshold_for_key
+from core.scoring_v2_shadow import v2_of
+from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
 from part_habr import client
 from part_habr.logic import (
@@ -33,11 +35,15 @@ class _UnparsedAnalysis(Exception):
     pass
 
 
-def card_kb(habr_id, url):
-    return InlineKeyboardMarkup(inline_keyboard=[
+def card_kb(habr_id, url, scores=None):
+    rows = [
         [InlineKeyboardButton(text='🔗 Открыть', url=url)],
         [InlineKeyboardButton(text='📌 Отложить', callback_data=f'habrdefer:{habr_id}'),
-         InlineKeyboardButton(text='👎 Не интересно', callback_data=f'habrskip:{habr_id}')]])
+         InlineKeyboardButton(text='👎 Не интересно', callback_data=f'habrskip:{habr_id}')]]
+    v2_row = v2_button_row('habr', habr_id, scores)
+    if v2_row:
+        rows.append(v2_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _vacancy(row):
@@ -66,7 +72,10 @@ async def _deliver(ctx, row, counters):
         info = json.loads(row['analysis_info'] or '{}')
         info.setdefault('score', row['best_score'])
         status = ctx.db.hh_status_by_key(norm_key(vac.company, vac.title))
-        await ctx.notifier.send(format_card(vac, info, status), reply_markup=card_kb(vac.habr_id, vac.url))
+        scores = scores_from_json(row['match_scores'])
+        v2 = v2_of(scores)
+        await ctx.notifier.send(format_card(vac, info, status, v2['score'] if v2 else None),
+                                reply_markup=card_kb(vac.habr_id, vac.url, scores))
         ctx.db.habr_mark_delivered(vac.habr_id)
         counters['sent'] += 1
     except Exception as exc:
@@ -138,8 +147,9 @@ async def run_habr_pass(ctx):
                     ctx.log.warning('[habr] vacancy %s has no JobPosting description', row['habr_id'])
                     _bump(ctx, row['habr_id'], cfg, counts)
                     continue
+                text = scoring_text(_vacancy(row), description)
                 try:
-                    scores, info = await _analyze(ctx, scoring_text(_vacancy(row), description))
+                    scores, info = await _analyze(ctx, text)
                 except _UnparsedAnalysis as exc:
                     ctx.log.warning('[habr] analysis failed: %s', type(exc).__name__)
                     _bump(ctx, row['habr_id'], cfg, counts)
@@ -154,7 +164,11 @@ async def run_habr_pass(ctx):
                 counts['scored'] += 1
                 threshold = threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key)
                 status = 'matched' if scores.best_score >= threshold else 'below'
-                ctx.db.habr_save_score(row['habr_id'], status, json.dumps(scores.scores, ensure_ascii=False),
+                saved_scores = scores.scores
+                if status == 'matched':
+                    # Скоринг v2 в тени: только победитель и только прошедшие порог (идут в карточку).
+                    saved_scores = await with_v2(ctx, text, saved_scores, scores.best_key)
+                ctx.db.habr_save_score(row['habr_id'], status, json.dumps(saved_scores, ensure_ascii=False),
                     scores.best_key, scores.best_score, json.dumps(info, ensure_ascii=False))
                 if status == 'matched':
                     await _deliver(ctx, ctx.db.habr_get(row['habr_id']), counts)

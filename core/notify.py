@@ -158,13 +158,17 @@ class Notifier:
             self._choices.pop(token, None)
 
     async def triage(self, card: str, options: list[tuple[str, str]], *,
-                     header: str | None = None) -> str:
-        """Wait for a choice from a scheduler or separate task."""
+                     header: str | None = None, extra_rows: list | None = None) -> str:
+        """Wait for a choice from a scheduler or separate task.
+
+        `extra_rows` — готовые ряды кнопок под вариантами выбора (свои callback, выбор не завершают).
+        """
         token = secrets.token_urlsafe(8)
         fut = asyncio.get_running_loop().create_future()
         self._choices[token] = (fut, options)
         rows = [[InlineKeyboardButton(text=label, callback_data=f"jbc:{token}:{idx}")]
                 for idx, (_, label) in enumerate(options)]
+        rows.extend(extra_rows or [])
         try:
             body = f"{header}\n\n{card}" if header else card
             if len(body) > 4000:
@@ -274,9 +278,18 @@ class Notifier:
         await msg.answer("Принял, отправляю отредактированный текст.")
 
 
+def _kept_rows(markup) -> list:
+    """Ряды клавиатуры без кнопок выбора (`jb:`/`jbc:`): чужие кнопки (extra_rows) остаются."""
+    rows = getattr(markup, "inline_keyboard", None) or []
+    return [row for row in rows
+            if row and not any((getattr(b, "callback_data", None) or "").startswith(("jb:", "jbc:")) for b in row)]
+
+
 async def _mark(cb: CallbackQuery) -> None:
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        kept = _kept_rows(getattr(cb.message, "reply_markup", None))
+        await cb.message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=kept) if kept else None)
     except Exception:
         pass
 

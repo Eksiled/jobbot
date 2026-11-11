@@ -46,7 +46,7 @@
   специализаций на первом живом прогоне. Итог → `action_log` (`habr`/`pass`).
 - `habr_loop(ctx)` — фон (`core.background`): старт через 120 с; выключено/мониторинг на паузе → 10 мин; вне часов →
   15 мин; иначе проход и сон ~6 ч; сбой → 30 мин.
-- `card_kb(habr_id, url)` — клавиатура карточки.
+- `card_kb(habr_id, url, scores=None)` — клавиатура карточки; при v2 у победителя (`scores` — разобранный `match_scores`) третий ряд — «🧪 разбивка v2» (`v2b:habr:<id>`).
 
 ### `__init__.py`
 - `missing_default_divisions(configured, defaults)` — чистая разница списков с нормализацией названий; сохраняет написание и порядок дефолтов.
@@ -77,3 +77,11 @@
 match_scores/best_key/best_score/analysis_info; delivered_at). Индекс `ix_habr_status` — в `_migrate`. Методы:
 `habr_seen_ids`, `habr_insert`, `habr_pending`, `habr_undelivered`, `habr_count`, `habr_bump_attempt`, `habr_bump_llm_error`, `habr_save_score`,
 `habr_mark_delivered`, `habr_set_status`, `habr_get`; read-only `hh_status_by_key` по `hh_applications`.
+
+## Скоринг v2 в тени (11.11, кусок В)
+- **Когда считается — на АНАЛИЗЕ, не на доставке:** в `run_habr_pass` после оценки v1, только при статусе `matched`
+  (ниже порога → `below`, v2 не считается), ДО `habr_save_score`. Причина: `habr_save_score` пишет `match_scores` один раз
+  (условие `status='pending'`), а карточка может доставляться позже из `habr_undelivered` — к тому моменту v2 уже лежит в
+  строке, повторного LLM-вызова при повторной доставке нет.
+- `_deliver` читает `match_scores` строки: `format_card(vac, info, hh_status, v2_score=None)` добавляет строку
+  «🧪 v2: N%» второй строкой (только `int`), `card_kb` — кнопку разбивки. Сбой v2 → карточка как раньше.

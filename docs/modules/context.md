@@ -52,3 +52,13 @@
   `core/settings_menu`, `core/metrics`, `core/anomaly_job`, `core/balance`, `core/flood`,
   `core/health`, `core/background`, все `part_*`.
 - **Кто зовёт:** все части получают `ctx` в `setup`. БД — только через `ctx.db`.
+
+## Скоринг v2 в тени (11.11)
+- Поле `AppContext.scoring_v2_enabled: bool = False` — `True` только после успешной проверки конфигурации на старте
+  (`core/scoring_v2_shadow_io.init_scoring_v2`, зовётся через `setup` из `main.py` сразу после `metrics_setup`, в
+  `try/except` — сбой не мешает запуску). Читать через `getattr(ctx, "scoring_v2_enabled", False)`: тестовые/урезанные
+  контексты без атрибута = v2 выключен. Ошибки конфигурации → WARN + одно уведомление владельцу, бот работает на v1.
+  Описание — `scoring.md`, раздел «Скоринг v2 в тени».
+
+- **Флаг меняется и после старта (11.11):** `part_onboard` после перечитывания профилей зовёт
+  `core.scoring_v2_shadow_io.revalidate_scoring_v2(ctx)` — `scoring_v2_enabled` переключается в обе стороны без рестарта.

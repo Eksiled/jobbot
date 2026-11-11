@@ -97,8 +97,11 @@ def reason_line(reason) -> str:
     return f'💬 {reason}' if reason else ''
 
 
-def match_lines(scores, profiles=None, score=None) -> list[str]:
-    """Format the winning profile's score and short reason for a vacancy card."""
+def match_lines(scores, profiles=None, score=None, show_v2=False) -> list[str]:
+    """Format the winning profile's score and short reason for a vacancy card.
+
+    show_v2=True — only for cards that carry the v2 breakdown button (adds the «🧪 v2: N%» line).
+    """
     try:
         key = best_key_from_scores(scores)
         if key is not None and isinstance(key, str):
@@ -115,6 +118,10 @@ def match_lines(scores, profiles=None, score=None) -> list[str]:
                 if headline:
                     label += f' ({headline})'
             lines = [f"🎯 Мэтч: {entry['score']}% · {label}"]
+            # Скоринг v2 считается в тени: строка есть только при готовом целочисленном балле.
+            v2 = entry.get('v2')
+            if show_v2 and isinstance(v2, dict) and type(v2.get('score')) is int:
+                lines.append(f"🧪 v2: {v2['score']}%")
             reason = reason_line(entry.get('reason'))
             if reason:
                 lines.append(reason)

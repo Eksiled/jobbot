@@ -42,6 +42,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
+from core.scoring_v2_shadow_io import v2_button_row, with_v2
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -640,27 +641,39 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         return False
 
 
+# Потолок ожидания LLM-вызова скоринга v2 в TG (сек): вызов идёт под локом доставки.
+_V2_TIMEOUT = 15.0
+
+
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
                        origin_kind, origin_label, published_dt, msg=None, retry=False,
                        is_test=False, smoke_title='', smoke_info=None):
     """Deliver or terminally discard a row; caller holds _delivery_lock."""
     hh_ids = extract_hh_ids(apply_text)
-    rows = [ctx.db.hh_get(i) for i in hh_ids]
-    apply_ids = _hh_apply_ids(hh_ids, rows)
-    show, statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
-                                       [row["status"] for row in rows if row])
-    if not show:
-        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-        return "terminal"
-    # дедуп по содержимому: тот же пост из другого канала уже пересылали
     from core.db import content_hash
-    if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
-            or ctx.db.tg_similar_digested(source, contact, text, apply_url)
-            or ctx.db.tg_contained_digested(text, apply_url)):
-        ctx.db.update_tg_vacancy(vac_id, status="duplicate")
-        ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+
+    def _dedup():
+        """HH-дедуп + контент-дедуп. None = дубль (строка уже помечена duplicate)."""
+        hh_rows = [ctx.db.hh_get(i) for i in hh_ids]
+        show, hh_statuses = delivery_decision(hh_ids, {i for i in hh_ids if ctx.db.hh_delivered(i)},
+                                              [row["status"] for row in hh_rows if row])
+        if not show:
+            ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+            return None
+        # дедуп по содержимому: тот же пост из другого канала уже пересылали
+        if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
+                or ctx.db.tg_similar_digested(source, contact, text, apply_url)
+                or ctx.db.tg_contained_digested(text, apply_url)):
+            ctx.db.update_tg_vacancy(vac_id, status="duplicate")
+            ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
+            return None
+        return _hh_apply_ids(hh_ids, hh_rows), hh_statuses
+
+    checked = _dedup()
+    if checked is None:
         return "terminal"
+    apply_ids, statuses = checked
     score = None
     raw_score = None
     match_reason = None
@@ -699,6 +712,18 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
                                  match_scores=match_scores)
+        # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
+        # На доставку/порог/выбор профиля не влияет; смоук-фикстуры v2 не считают.
+        # Считается под локом доставки (как v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
+        # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
+        if not is_test:
+            shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
+            if shadow is not scores:
+                try:
+                    ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
+                    scores = shadow
+                except Exception:
+                    ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
     if not is_test and origin_kind == "original" and msg is not None:
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
         if resolved_username and resolved_username != sender_username:
@@ -735,7 +760,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     parts.append(html.escape(note, quote=False))
     if score is not None:
         parts.extend(html.escape(line, quote=False) for line in
-                     match_lines(scores, ctx_profiles(ctx), score))
+                     match_lines(scores, ctx_profiles(ctx), score, show_v2=True))
     if verdict == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency == AGENCY:
@@ -765,6 +790,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             smoke_info['buttons'] = [button.callback_data or button.url for button in first_row]
         rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
                      InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
+        v2_row = v2_button_row("tg", vac_id, scores) if score is not None else []
+        if v2_row:
+            rows.append(v2_row)
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
         try:
             await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)

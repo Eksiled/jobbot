@@ -67,15 +67,20 @@ async def _analyze(ctx, text):
     return result, analyses[id(profiles[result.best_key])]
 
 
+def habr_card(ctx, row):
+    vac = _vacancy(row)
+    info = json.loads(row['analysis_info'] or '{}')
+    info.setdefault('score', row['best_score'])
+    status = ctx.db.hh_status_by_key(norm_key(vac.company, vac.title))
+    v2 = v2_of(scores_from_json(row['match_scores']))
+    return format_card(vac, info, status, v2['score'] if v2 else None)
+
+
 async def _deliver(ctx, row, counters):
     vac = _vacancy(row)
     try:
-        info = json.loads(row['analysis_info'] or '{}')
-        info.setdefault('score', row['best_score'])
-        status = ctx.db.hh_status_by_key(norm_key(vac.company, vac.title))
         scores = scores_from_json(row['match_scores'])
-        v2 = v2_of(scores)
-        await ctx.notifier.send(format_card(vac, info, status, v2['score'] if v2 else None),
+        await ctx.notifier.send(habr_card(ctx, row),
                                 reply_markup=card_kb(vac.habr_id, vac.url, scores))
         ctx.db.habr_mark_delivered(vac.habr_id)
         counters['sent'] += 1

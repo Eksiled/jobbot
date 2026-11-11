@@ -94,6 +94,15 @@ def make_profile(scoring="absent"):
     return Profile(**data)
 
 
+def ns_profile(**over):
+    """Профиль-объект в обход валидатора `Profile.scoring` (не-dict он приводит к {}):
+    `scoring` нет вовсе, пока не передан явно."""
+    data = Profile(name="Иван", headline="Recruiter",
+                   target_roles=["Recruiter", "Talent Acquisition"]).model_dump()
+    data.pop("scoring", None)
+    return SimpleNamespace(**{**data, **over})
+
+
 SCORING_DICT = {"grade": "senior",
                 "adjacent_roles": [{"name": "HR Generalist", "weight": 0.37, "percent": 37},
                                    {"name": "Sourcer", "weight": 0.37},
@@ -391,8 +400,11 @@ def test_profile_without_scoring():
 @pytest.mark.parametrize("scoring", [None, "мусор", 5, [], {"grade": 3, "adjacent_roles": "HR"},
                                      {"adjacent_roles": None}])
 def test_profile_with_broken_scoring(scoring):
+    # через SimpleNamespace: до хелперов доходит именно «сломанное» значение, а не {} от валидатора
+    profile = ns_profile(scoring=scoring)
+    assert profile.scoring is scoring or profile.scoring == scoring
     tg = make_tg([raw_of(adjacent_role="HR")])
-    facts = tg.extract_match_facts("вакансия", make_profile(scoring))
+    facts = tg.extract_match_facts("вакансия", profile)
     assert facts["adjacent_role"] is None
     assert "ГРЕЙД КАНДИДАТА: не указан" in tg.calls[0]["prompt"]
 
@@ -407,8 +419,7 @@ def test_scoring_as_object():
     scoring = SimpleNamespace(grade="lead", adjacent_roles=[
         SimpleNamespace(name="HR Generalist", weight=0.37), SimpleNamespace(weight=0.37),
         SimpleNamespace(name=None)])
-    profile = SimpleNamespace(**Profile(name="Иван", target_roles=["Recruiter"]).model_dump(),
-                              scoring=scoring)
+    profile = ns_profile(scoring=scoring)
     tg = make_tg([raw_of(adjacent_role="hr generalist")])
     facts = tg.extract_match_facts("вакансия", profile)
     assert facts["adjacent_role"] == "HR Generalist"
@@ -602,6 +613,83 @@ def test_adjacent_kind_with_null_adjacent_role_is_valid_pair():
     tg = make_tg([raw_of(role_kind="adjacent", adjacent_role=None)])
     facts = tg.extract_match_facts("вакансия", make_profile(SCORING_DICT))
     assert (facts["role_kind"], facts["adjacent_role"]) == ("adjacent", None)
+
+
+# ---------------- реальная секция scoring (как в config/profile.yaml) ----------------
+
+REAL_SCORING = {
+    "preset": "hr", "grade": "lead", "location_region": "abroad", "location_country": "Armenia",
+    "format_preference": "remote_only",
+    "relocation_ready": ["Georgia", "Cyprus", "UAE", "EU", "Vietnam"],
+    "salary_expectations": [{"amount": 2000, "currency": "USD", "period": "month"},
+                            {"amount": 150000, "currency": "RUB", "period": "month"}],
+    "adjacent_roles": [{"name": "Head of HR / HR Director", "pct": 50},
+                       {"name": "HRBP / People Partner", "pct": 60},
+                       {"name": "HR Generalist", "pct": 60},
+                       {"name": "Talent Sourcer", "pct": 40},
+                       {"name": "Recruitment / Sourcing Automation", "pct": 70},
+                       {"name": "HR Tech PM", "pct": 60}],
+    "weight_overrides": {},
+}
+REAL_ADJACENT_LINE = ("СМЕЖНЫЕ РОЛИ (допустимые значения adjacent_role, точные названия): "
+                      "Head of HR / HR Director; HRBP / People Partner; HR Generalist; Talent Sourcer; "
+                      "Recruitment / Sourcing Automation; HR Tech PM")
+
+
+def _prompt_line(prompt: str, prefix: str) -> str:
+    [line] = [ln for ln in prompt.splitlines() if ln.startswith(prefix)]
+    return line
+
+
+def test_real_profile_scoring_block():
+    profile = make_profile(REAL_SCORING)
+    assert isinstance(profile.scoring, dict) and profile.scoring["grade"] == "lead"
+    tg = make_tg([raw_of(role_kind="adjacent", adjacent_role="hrbp / people partner")])
+    facts = tg.extract_match_facts("вакансия", profile)
+    assert facts["adjacent_role"] == "HRBP / People Partner"
+    assert facts["role_kind"] == "adjacent"
+    prompt = tg.calls[0]["prompt"]
+    assert _prompt_line(prompt, "ГРЕЙД КАНДИДАТА") == "ГРЕЙД КАНДИДАТА: lead"
+    assert _prompt_line(prompt, "СМЕЖНЫЕ РОЛИ") == REAL_ADJACENT_LINE
+    for leak in ("pct", "50%", "60%", "40%", "70%", "weight_overrides", "remote_only", "150000"):
+        assert leak not in prompt, leak
+
+
+def test_profile_scoring_non_dict_coerced_by_validator_is_tolerated():
+    # реальный Profile: валидатор приводит не-dict к {} — извлечение работает как без секции
+    profile = make_profile("мусор")
+    tg = make_tg([raw_of(adjacent_role="HR Generalist")])
+    assert tg.extract_match_facts("вакансия", profile)["adjacent_role"] is None
+    assert "ГРЕЙД КАНДИДАТА: не указан" in tg.calls[0]["prompt"]
+
+
+def test_profile_object_without_scoring_attribute():
+    profile = ns_profile()
+    assert not hasattr(profile, "scoring")
+    tg = make_tg([raw_of(adjacent_role="HR Generalist")])
+    assert tg.extract_match_facts("вакансия", profile)["adjacent_role"] is None
+    assert "точные названия): нет" in tg.calls[0]["prompt"]
+
+
+def test_repo_profile_yaml_scoring_is_read():
+    yaml = pytest.importorskip("yaml")
+    from core.config import PROFILE_PATH
+    if not PROFILE_PATH.exists():
+        pytest.skip("config/profile.yaml отсутствует")
+    data = yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8")) or {}
+    scoring = data.get("scoring")
+    if not isinstance(scoring, dict) or not scoring.get("adjacent_roles"):
+        pytest.skip("в profile.yaml нет секции scoring со смежными ролями")
+    profile = Profile(**data)
+    names = [r["name"] for r in scoring["adjacent_roles"]]
+    assert text_gen._adjacent_role_names(profile) == names
+    assert text_gen._candidate_grade(profile) == scoring["grade"]
+    tg = make_tg([raw_of(adjacent_role=names[0].upper())])
+    assert tg.extract_match_facts("вакансия", profile)["adjacent_role"] == names[0]
+    prompt = tg.calls[0]["prompt"]
+    assert _prompt_line(prompt, "ГРЕЙД КАНДИДАТА") == "ГРЕЙД КАНДИДАТА: " + scoring["grade"]
+    assert _prompt_line(prompt, "СМЕЖНЫЕ РОЛИ").endswith("): " + "; ".join(names))
+    assert "pct" not in prompt
 
 
 # ---------------- регресс: v1 не тронут ----------------

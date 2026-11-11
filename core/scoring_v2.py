@@ -96,6 +96,8 @@ class Preset:
     scales: dict[str, Any]
     fx_to_usd: dict[str, Any] = field(default_factory=dict)
     country_groups: dict[str, Any] = field(default_factory=dict)
+    country_aliases: dict[str, Any] = field(default_factory=dict)
+    known_countries: tuple[str, ...] = ()
 
 
 # --------------------------- Строгие проверки типов ---------------------------
@@ -305,6 +307,7 @@ def resolve_preset(cfg: Config, sp: ScoringProfile) -> Preset | None:
             bonuses[name] = parsed
         else:
             log.warning("scoring_v2: weight override for unknown name %r; ignored", name)
+    known = cfg.scoring_v2.known_countries
     return Preset(
         name=sp.preset,
         weights=weights,
@@ -312,6 +315,8 @@ def resolve_preset(cfg: Config, sp: ScoringProfile) -> Preset | None:
         scales=_as_dict(raw.get("scales")),
         fx_to_usd=_as_dict(cfg.scoring_v2.fx_to_usd),
         country_groups=_as_dict(cfg.scoring_v2.country_groups),
+        country_aliases=_as_dict(cfg.scoring_v2.country_aliases),
+        known_countries=tuple(c for c in known if isinstance(c, str)) if isinstance(known, list) else (),
     )
 
 
@@ -336,12 +341,35 @@ def _scale_value(preset: Preset, scale: dict, scale_name: str, key: str) -> floa
 
 
 def _score_role_grade(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    """Роль: для target/adjacent — max(оценка по названию, tasks_fit × role_tasks_cap).
+
+    other — всегда значение шкалы `other`, задачи его не поднимают.
+    """
     kind = _enum(facts.get("role_kind"), ROLE_KINDS)
     if kind is None:
         return None, ""
-    scale = _scale(preset, "role_grade")
     if kind == "other":
-        return _scale_value(preset, scale, "role_grade", "other"), "нецелевая роль"
+        return _scale_value(preset, _scale(preset, "role_grade"), "role_grade", "other"), "нецелевая роль"
+    title, note = _title_score(kind, facts, sp, preset)
+    tasks = _unit(facts.get("tasks_fit"))
+    by_tasks = None
+    if tasks is not None:
+        cap = _unit(preset.scales.get("role_tasks_cap"))
+        if cap is None:
+            log.warning("scoring_v2: preset %s scale role_tasks_cap missing or invalid", preset.name)
+        else:
+            by_tasks = tasks * cap
+    if by_tasks is None:
+        return title, note
+    # Названия нет (смежная роль не из списка) → 0: подняться можно только через задачи.
+    if by_tasks > (title or 0.0):
+        return by_tasks, "; ".join(n for n in (note, "роль оценена по задачам") if n)
+    return title or 0.0, note
+
+
+def _title_score(kind: str, facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+    """Оценка роли по названию/грейду. None = смежная роль не найдена в профиле."""
+    scale = _scale(preset, "role_grade")
     if kind == "adjacent":
         wanted = _text(facts.get("adjacent_role"))
         if wanted is not None:
@@ -376,18 +404,34 @@ def _to_month(amount: float, period: Any, hours_per_month: float | None) -> floa
     return amount
 
 
-def _score_salary(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+_SALARY_MISSING_NOTE = "зарплата не указана"
+_SALARY_PERIOD_NOTE = "период з/п неясен"
+_SALARY_DEFAULT_NOTES = (_SALARY_MISSING_NOTE, _SALARY_PERIOD_NOTE)
+
+
+def _score_salary(facts: dict, sp: ScoringProfile, preset: Preset) -> tuple[float | None, str, bool]:
+    """Зарплата → (значение, пометка, is_default).
+
+    is_default=True — значение взято по умолчанию («не указана = половина»), а не из данных
+    вакансии: `score_v2` учитывает его только рядом с другими критериями.
+    """
+    value, note = _salary_value(facts, sp, preset)
+    return value, note, note in _SALARY_DEFAULT_NOTES
+
+
+def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     scale = _scale(preset, "salary")
     amount = _pos(facts.get("salary_max")) or _pos(facts.get("salary_min"))
     if amount is None:
-        return _scale_value(preset, scale, "salary", "missing"), "зарплата не указана"
+        return _scale_value(preset, scale, "salary", "missing"), _SALARY_MISSING_NOTE
     currency = _enum(facts.get("salary_currency"), VACANCY_CURRENCIES)
     if currency is None or currency == "other":
         return None, "валюта зарплаты неизвестна"
     if not sp.salary_expectations:
         return None, "ожидания по зарплате не заданы"
     hours = _pos(scale.get("hours_per_month"))
-    vacancy = _to_month(amount, _enum(facts.get("salary_period"), PERIODS), hours)
+    period = _enum(facts.get("salary_period"), PERIODS)
+    vacancy = _to_month(amount, period, hours)
     currency = _canon_currency(currency)
     plank = next((p for p in sp.salary_expectations if _canon_currency(p[1]) == currency), None)
     if plank is not None:
@@ -405,6 +449,14 @@ def _score_salary(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     if vacancy is None or expected is None or expected <= 0:
         log.warning("scoring_v2: preset %s scale salary.hours_per_month missing or invalid", preset.name)
         return None, ""
+    if period is None:
+        # Период не указан: сумма правдоподобна как месячная → месяц, иначе з/п «не указана».
+        guess_low, guess_high = _pos(scale.get("period_guess_low")), _pos(scale.get("period_guess_high"))
+        if guess_low is None or guess_high is None:
+            log.warning("scoring_v2: preset %s scale salary.period_guess_* missing or invalid", preset.name)
+            return None, ""
+        if not guess_low <= amount / expected <= guess_high:
+            return _scale_value(preset, scale, "salary", "missing"), _SALARY_PERIOD_NOTE
     thresholds = [_pos(scale.get(k)) for k in ("high_ratio", "above_ratio", "equal_ratio", "low_ratio")]
     if any(t is None for t in thresholds):
         log.warning("scoring_v2: preset %s scale salary thresholds missing or invalid", preset.name)
@@ -422,16 +474,25 @@ def _score_salary(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
 
 
+def _country_key(name: str, preset: Preset) -> str:
+    """Каноническое название страны для сравнения: без регистра, через `country_aliases`."""
+    key = _norm(name)
+    for alias, target in preset.country_aliases.items():
+        if isinstance(alias, str) and isinstance(target, str) and _norm(alias) == key:
+            return _norm(target)
+    return key
+
+
 def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
     groups: dict[str, list[str]] = {}
     for name, members in preset.country_groups.items():
         if isinstance(name, str) and isinstance(members, list):
-            groups[_norm(name)] = [_norm(m) for m in members if isinstance(m, str)]
+            groups[_country_key(name, preset)] = [_country_key(m, preset) for m in members if isinstance(m, str)]
     allowed: set[str] = set()
     for country in (*sp.relocation_ready, sp.location_country):
         if country is None:
             continue
-        key = _norm(country)
+        key = _country_key(country, preset)
         allowed.add(key)
         allowed.update(groups.get(key, ()))
     return allowed
@@ -445,8 +506,13 @@ def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     # Правило «чужой офис» работает только если в профиле вообще задана география:
     # пустой список стран = «нет данных», а не «никуда не готов».
     allowed = _allowed_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
+    note = ""
     if allowed:
-        if _norm(office_country) not in allowed:
+        country = _country_key(office_country, preset)
+        if country not in {_country_key(known, preset) for known in preset.known_countries}:
+            # Неизвестная страна — не вердикт: считаем по обычной матрице.
+            note = "страна офиса не распознана"
+        elif country not in allowed:
             value = _unit(preset.scales.get("format_foreign_office"))
             if value is None:
                 log.warning("scoring_v2: preset %s scale format_foreign_office missing or invalid", preset.name)
@@ -455,7 +521,7 @@ def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     if not isinstance(row, dict):
         log.warning("scoring_v2: preset %s scale format.%s missing", preset.name, sp.format_preference)
         return None, ""
-    return _scale_value(preset, row, f"format.{sp.format_preference}", work_format), ""
+    return _scale_value(preset, row, f"format.{sp.format_preference}", work_format), note
 
 
 def _score_domain(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
@@ -532,7 +598,6 @@ def _score_stack(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
 
 
 _SCORERS = {
-    "salary": _score_salary,
     "role_grade": _score_role_grade,
     "tasks": _score_tasks,
     "format": _score_format,
@@ -555,16 +620,23 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
         facts = {}
 
     scored: list[tuple[str, float, float | None, str]] = []
+    salary_default = False
     for name in CRITERIA:
-        value, note = _SCORERS[name](facts, profile_scoring, preset)
+        if name == "salary":
+            value, note, salary_default = _score_salary(facts, profile_scoring, preset)
+        else:
+            value, note = _SCORERS[name](facts, profile_scoring, preset)
         weight = _unit(preset.weights.get(name)) or 0.0
         scored.append((name, weight, value, note))
 
-    # «Зарплата не указана = половина» — не самостоятельные данные: значение по умолчанию
-    # считается, только если данные есть хотя бы по одному ДРУГОМУ критерию.
-    salary_missing = _pos(facts.get("salary_max")) is None and _pos(facts.get("salary_min")) is None
-    if salary_missing and all(value is None for name, _, value, _ in scored if name != "salary"):
-        scored = [(name, weight, None if name == "salary" else value, note) for name, weight, value, note in scored]
+    # Зарплата «по умолчанию» (не указана / период неясен) — не самостоятельные данные: значение
+    # считается, только если данные есть хотя бы по одному ДРУГОМУ критерию. Иначе убираем и
+    # значение, и пометку.
+    if salary_default and all(value is None for name, _, value, _ in scored if name != "salary"):
+        scored = [
+            (name, weight, None, "") if name == "salary" else (name, weight, value, note)
+            for name, weight, value, note in scored
+        ]
 
     weight_sum = sum(weight for _, weight, value, _ in scored if value is not None)
     has_data = weight_sum > 0
@@ -604,7 +676,7 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
             log.warning("scoring_v2: preset %s scale detail_caps.%s missing or invalid", preset.name, detail)
 
     return V2Result(
-        score=int(round(final)), raw=raw, cap=cap, bonuses=bonuses, breakdown=breakdown, reason="; ".join(notes),
+        score=math.floor(final + 0.5), raw=raw, cap=cap, bonuses=bonuses, breakdown=breakdown, reason="; ".join(notes),
     )
 
 
@@ -647,9 +719,14 @@ def _check_scales(errors: list[str], where: str, scales: Any) -> None:
         "role_grade", ("same", "above_1", "below_1", "above_2plus", "below_2plus", "grade_unknown", "other"),
         unit_ok, "число 0..1",
     )
+    if not unit_ok(scales.get("role_tasks_cap")):
+        errors.append(f"{where}.role_tasks_cap: ожидается число 0..1, получено {scales.get('role_tasks_cap')!r}")
     require("salary", ("missing", "high", "above", "equal", "low", "below"), unit_ok, "число 0..1")
     require(
-        "salary", ("hours_per_month", "high_ratio", "above_ratio", "equal_ratio", "low_ratio"), pos_ok, "число > 0",
+        "salary",
+        ("hours_per_month", "high_ratio", "above_ratio", "equal_ratio", "low_ratio", "period_guess_low",
+         "period_guess_high"),
+        pos_ok, "число > 0",
     )
     formats = _as_dict(scales.get("format"))
     for preference in FORMAT_PREFERENCES:
@@ -760,6 +837,20 @@ def validate_scoring_v2(
         for name, members in groups.items():
             if not isinstance(members, list) or any(_text(m) is None for m in members):
                 errors.append(f"scoring_v2.country_groups.{name}: ожидается список названий стран")
+
+    aliases = section.country_aliases
+    if not isinstance(aliases, dict):
+        errors.append(f"scoring_v2.country_aliases: ожидается словарь, получено {aliases!r}")
+    else:
+        for alias, target in aliases.items():
+            if _text(alias) is None or _text(target) is None:
+                errors.append(
+                    f"scoring_v2.country_aliases.{alias}: ожидается пара непустых строк, получено {target!r}"
+                )
+
+    known = section.known_countries
+    if not isinstance(known, list) or any(_text(c) is None for c in known):
+        errors.append("scoring_v2.known_countries: ожидается список непустых названий стран")
 
     if base is None and profiles:
         base = next(iter(profiles.values()))

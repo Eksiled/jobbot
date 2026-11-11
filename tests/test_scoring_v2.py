@@ -229,7 +229,7 @@ def test_format_none_cases():
 
 @pytest.mark.parametrize("country,blocked", [
     ("Germany", False), ("germany ", False), ("Cyprus", False), ("georgia", False), ("Armenia", False),
-    ("ARMENIA", False), ("EU", False), ("Russia", True), ("Turkey", True), ("United Kingdom", True),
+    ("ARMENIA", False), ("Russia", True), ("Turkey", True), ("United Kingdom", True),
 ])
 def test_format_office_country(country, blocked):
     facts = {"work_format": "office", "office_country": country}
@@ -469,6 +469,8 @@ def test_empty_facts_give_none_not_50():
         assert result.score is None and result.raw is None and result.cap is None and result.bonuses == {}
         assert all(c.value is None and c.contribution == 0.0 for c in result.breakdown)
         assert "нет данных для оценки" in result.reason
+        # Отброшенное значение по умолчанию не оставляет пометки.
+        assert result.breakdown[0].note == "" and "зарплата не указана" not in result.reason
 
 
 def test_salary_missing_counts_next_to_other_data():
@@ -521,6 +523,264 @@ def test_huge_int_in_preset_and_profile():
     for fragment in ("weights.salary", "detail_caps.empty", "fx_to_usd.EUR", "adjacent_roles[0]",
                      "weight_overrides.tasks", "salary_expectations[0]"):
         assert any(fragment in e for e in errors), fragment
+
+
+# --------------------------- Раунд 2: роль через задачи ---------------------------
+def _role(facts, cfg=None, **over):
+    sp, preset = _setup(cfg, **over)
+    item = next(c for c in score_v2(facts, sp, preset).breakdown if c.name == "role_grade")
+    return item.value, item.note
+
+
+@pytest.mark.parametrize("facts,value,note", [
+    # target: название сильнее задач.
+    ({"role_kind": "target", "vacancy_grade": "lead", "tasks_fit": 1.0}, 1.0, ""),
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 0.3}, 0.3, "грейд вакансии ниже"),
+    # target: задачи сильнее названия.
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 1.0}, 0.8,
+     "грейд вакансии ниже; роль оценена по задачам"),
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 0.5}, 0.4,
+     "грейд вакансии ниже; роль оценена по задачам"),
+    # Ровно столько же — выигрывает название (нужно строго больше).
+    ({"role_kind": "target", "tasks_fit": 1.0}, 0.8, "грейд не указан"),
+    ({"role_kind": "target", "vacancy_grade": "head", "tasks_fit": 0.85}, 0.7, "грейд вакансии выше"),
+    # target без задач / с мусором в задачах — только название.
+    ({"role_kind": "target", "vacancy_grade": "middle"}, 0.3, "грейд вакансии ниже"),
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": True}, 0.3, "грейд вакансии ниже"),
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 1.5}, 0.3, "грейд вакансии ниже"),
+    ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": "1.0"}, 0.3, "грейд вакансии ниже"),
+    # adjacent из списка.
+    ({"role_kind": "adjacent", "adjacent_role": "Talent Sourcer", "tasks_fit": 1.0}, 0.8,
+     "смежная роль: Talent Sourcer; роль оценена по задачам"),
+    ({"role_kind": "adjacent", "adjacent_role": "HRBP / People Partner", "tasks_fit": 0.5}, 0.6,
+     "смежная роль: HRBP / People Partner"),
+    ({"role_kind": "adjacent", "adjacent_role": "Talent Sourcer"}, 0.4, "смежная роль: Talent Sourcer"),
+    # adjacent не из списка / без названия: 0 по названию, растёт только через задачи.
+    ({"role_kind": "adjacent", "adjacent_role": "Office Manager", "tasks_fit": 0.5}, 0.4,
+     "смежная роль не найдена в профиле; роль оценена по задачам"),
+    ({"role_kind": "adjacent", "adjacent_role": None, "tasks_fit": 1.0}, 0.8,
+     "смежная роль не найдена в профиле; роль оценена по задачам"),
+    ({"role_kind": "adjacent", "tasks_fit": 0.0}, 0.0, "смежная роль не найдена в профиле"),
+    # ...а без задач — «нет данных», не 0.
+    ({"role_kind": "adjacent", "adjacent_role": "Office Manager"}, None, "смежная роль не найдена в профиле"),
+    ({"role_kind": "adjacent", "adjacent_role": None, "tasks_fit": None}, None,
+     "смежная роль не найдена в профиле"),
+    ({"role_kind": "adjacent", "tasks_fit": True}, None, "смежная роль не найдена в профиле"),
+    # other: задачи НЕ поднимают.
+    ({"role_kind": "other", "tasks_fit": 1.0}, 0.0, "нецелевая роль"),
+    ({"role_kind": "other", "vacancy_grade": "lead", "tasks_fit": 1.0}, 0.0, "нецелевая роль"),
+    # Вид роли неизвестен — нет данных даже с задачами.
+    ({"tasks_fit": 1.0}, None, ""),
+])
+def test_role_max_of_title_and_tasks(facts, value, note):
+    got_value, got_note = _role(facts)
+    assert got_value == (pytest.approx(value) if value is not None else None)
+    assert got_note == note
+
+
+def test_role_tasks_cap_from_preset_and_tasks_criterion_unchanged():
+    cfg = Config()
+    assert cfg.scoring_v2.presets["hr"]["scales"]["role_tasks_cap"] == 0.8
+    cfg.scoring_v2.presets["hr"]["scales"]["role_tasks_cap"] = 0.5
+    facts = {"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 1.0}
+    assert _role(facts, cfg)[0] == 0.5
+    # Отдельный критерий tasks остаётся как был (осознанный двойной учёт).
+    assert _value("tasks", facts, cfg) == 1.0
+    sp, preset = _setup(salary_expectations=[])
+    result = score_v2({**facts, "salary_max": 1, "salary_currency": "other"}, sp, preset)
+    assert result.raw == pytest.approx((0.20 * 0.8 + 0.16 * 1.0) / 0.36 * 100)
+    assert "роль оценена по задачам" in result.reason.split("; ")
+
+
+def test_role_tasks_cap_broken_falls_back_to_title():
+    cfg = Config()
+    for broken in (None, True, "0.8", 1.5):
+        cfg.scoring_v2.presets["hr"]["scales"]["role_tasks_cap"] = broken
+        assert _role({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 1.0}, cfg)[0] == 0.3
+        assert _role({"role_kind": "adjacent", "tasks_fit": 1.0}, cfg)[0] is None
+
+
+@pytest.mark.parametrize("value", [1.5, -0.1, True, "0.8", None])
+def test_validate_role_tasks_cap(value):
+    cfg = Config()
+    cfg.scoring_v2.presets["hr"]["scales"]["role_tasks_cap"] = value
+    errors = _errors(cfg)
+    assert len(errors) == 1 and "scales.role_tasks_cap" in errors[0]
+    del cfg.scoring_v2.presets["hr"]["scales"]["role_tasks_cap"]
+    assert any("scales.role_tasks_cap" in e for e in _errors(cfg))
+
+
+# --------------------------- Раунд 2: период з/п ---------------------------
+@pytest.mark.parametrize("facts,value,note", [
+    # Правдоподобно месячная (0.2×..5× от ожидания 2000 USD) → месяц.
+    ({"salary_max": 2000, "salary_currency": "USD"}, 0.8, ""),
+    ({"salary_max": 400, "salary_currency": "USD"}, 0.0, "зарплата сильно ниже ожиданий"),
+    ({"salary_max": 10000, "salary_currency": "USD"}, 1.0, "зарплата заметно выше ожиданий"),
+    ({"salary_max": 2000, "salary_currency": "USDT", "salary_period": None}, 0.8, ""),
+    # Неправдоподобно → «не указана».
+    ({"salary_max": 30000, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 10001, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 399, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 25, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "week"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": 12}, 0.5, "период з/п неясен"),
+    # Сравнение — с планкой в ТОЙ ЖЕ валюте: RUB-планка 150 000, EUR — пересчёт первой (1851.85).
+    ({"salary_max": 150000, "salary_currency": "RUB"}, 0.8, ""),
+    ({"salary_max": 2000000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 2000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 9000, "salary_currency": "EUR"}, 1.0, "зарплата заметно выше ожиданий"),
+    ({"salary_max": 9500, "salary_currency": "EUR"}, 0.5, "период з/п неясен"),
+    # Период указан — догадка не применяется.
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "year"}, 1.0,
+     "зарплата заметно выше ожиданий"),
+    ({"salary_max": 25, "salary_currency": "USD", "salary_period": "hour"}, 1.0,
+     "зарплата заметно выше ожиданий"),
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "month"}, 1.0,
+     "зарплата заметно выше ожиданий"),
+])
+def test_salary_period_guess(facts, value, note):
+    assert _value("salary", facts) == value
+    assert _note("salary", {"tasks_fit": 0.5, **facts}) == note
+
+
+def test_salary_period_guess_bounds_from_preset():
+    cfg = Config()
+    scale = cfg.scoring_v2.presets["hr"]["scales"]["salary"]
+    assert scale["period_guess_low"] == 0.2 and scale["period_guess_high"] == 5
+    scale["period_guess_high"] = 20
+    assert _value("salary", {"salary_max": 30000, "salary_currency": "USD"}, cfg) == 1.0
+    scale["period_guess_high"] = True
+    assert _value("salary", {"salary_max": 30000, "salary_currency": "USD"}, cfg) is None
+    assert _value("salary", {"salary_max": 30000, "salary_currency": "USD", "salary_period": "year"}, cfg) == 1.0
+
+
+def test_salary_unclear_period_alone_is_no_data():
+    sp, preset = _setup()
+    result = score_v2({"salary_max": 30000, "salary_currency": "USD"}, sp, preset)
+    assert result.score is None and result.raw is None
+    assert result.breakdown[0].value is None and result.breakdown[0].note == ""
+    assert "период з/п неясен" not in result.reason
+    # Рядом с другими данными — считается как «не указана» и оставляет пометку.
+    result = score_v2({"salary_max": 30000, "salary_currency": "USD", "domain": "crypto"}, sp, preset)
+    assert result.breakdown[0].value == 0.5 and "период з/п неясен" in result.reason.split("; ")
+
+
+@pytest.mark.parametrize("key", ["period_guess_low", "period_guess_high"])
+@pytest.mark.parametrize("value", [0, -1, True, "5", None])
+def test_validate_period_guess_bounds(key, value):
+    cfg = Config()
+    cfg.scoring_v2.presets["hr"]["scales"]["salary"][key] = value
+    errors = _errors(cfg)
+    assert len(errors) == 1 and f"scales.salary.{key}" in errors[0]
+
+
+# --------------------------- Раунд 2: страны ---------------------------
+@pytest.mark.parametrize("country,value,note", [
+    # Алиасы: обе стороны приводятся к каноническому названию.
+    ("United Arab Emirates", 1.0, ""), ("united arab emirates", 1.0, ""), ("UAE", 1.0, ""), ("u.a.e.", 1.0, ""),
+    ("Czech Republic", 1.0, ""), ("The Netherlands", 1.0, ""), ("Viet Nam", 1.0, ""),
+    # Известная страна вне списка → 0.
+    ("USA", 0.0, "офис в стране вне списка переезда: USA"),
+    ("United States of America", 0.0, "офис в стране вне списка переезда: United States of America"),
+    ("Great Britain", 0.0, "офис в стране вне списка переезда: Great Britain"),
+    ("uk", 0.0, "офис в стране вне списка переезда: uk"),
+    ("Russian Federation", 0.0, "офис в стране вне списка переезда: Russian Federation"),
+    # Неизвестное название — не вердикт: обычная матрица + пометка.
+    ("Atlantis", 1.0, "страна офиса не распознана"),
+    ("Москва", 1.0, "страна офиса не распознана"),
+    ("EMEA", 1.0, "страна офиса не распознана"),
+    ("EU", 1.0, "страна офиса не распознана"),
+    ("European Union", 1.0, "страна офиса не распознана"),
+])
+def test_office_country_aliases_and_known(country, value, note):
+    facts = {"work_format": "office", "office_country": country}
+    assert _value("format", facts, format_preference="office") == value
+    assert _note("format", facts, format_preference="office") == note
+
+
+def test_office_country_unknown_uses_matrix_value():
+    assert _value("format", {"work_format": "office", "office_country": "Atlantis"}) == 0.1
+    assert _value("format", {"work_format": "hybrid", "office_country": "Atlantis"}) == 0.2
+
+
+def test_country_aliases_apply_to_profile_side():
+    over = {"relocation_ready": ["United Arab Emirates", "Great Britain", "European Union"],
+            "location_country": "USA", "format_preference": "office"}
+    for country in ("UAE", "uk", "United Kingdom", "United States", "U.S.A.", "Germany", "Czech Republic"):
+        assert _value("format", {"work_format": "office", "office_country": country}, **over) == 1.0, country
+    assert _value("format", {"work_format": "office", "office_country": "Georgia"}, **over) == 0.0
+
+
+def test_country_config_defaults():
+    section = Config().scoring_v2
+    known = {c.casefold() for c in section.known_countries}
+    assert len(section.known_countries) >= 195 and len(known) == len(section.known_countries)
+    assert all(c.casefold() in known for c in section.country_groups["EU"])
+    for alias, target in section.country_aliases.items():
+        assert target == "EU" or target.casefold() in known, alias
+        assert alias.casefold() not in known, alias
+    assert section.country_aliases["United Arab Emirates"] == "UAE"
+    assert section.country_aliases["USA"] == section.country_aliases["United States of America"] == "United States"
+    assert section.country_aliases["UK"] == section.country_aliases["Great Britain"] == "United Kingdom"
+    first, second = Config(), Config()
+    first.scoring_v2.known_countries.append("Narnia")
+    first.scoring_v2.country_aliases["X"] = "Y"
+    assert "Narnia" not in second.scoring_v2.known_countries and "X" not in second.scoring_v2.country_aliases
+
+
+def test_country_config_from_custom_values():
+    cfg = Config()
+    cfg.scoring_v2.known_countries = ["Narnia", "Armenia"]
+    cfg.scoring_v2.country_aliases = {"The Wardrobe": "Narnia"}
+    over = {"format_preference": "office"}
+    assert _value("format", {"work_format": "office", "office_country": "the wardrobe"}, cfg, **over) == 0.0
+    assert _value("format", {"work_format": "office", "office_country": "Russia"}, cfg, **over) == 1.0
+    assert _value("format", {"work_format": "office", "office_country": "narnia"}, cfg,
+                  relocation_ready=["The Wardrobe"], **over) == 1.0
+
+
+@pytest.mark.parametrize("known,aliases", [
+    ("Russia", {}), (None, None), ([5, None, ["Russia"]], [("USA", "United States")]), ({}, {5: 7, "USA": None}),
+])
+def test_broken_country_config_never_raises_and_skips_rule(known, aliases):
+    cfg = Config.model_validate({"scoring_v2": {"known_countries": known, "country_aliases": aliases}})
+    facts = {"work_format": "office", "office_country": "Russia"}
+    assert _value("format", facts, cfg, format_preference="office") == 1.0
+    assert _note("format", facts, format_preference="office") != ""
+
+
+@pytest.mark.parametrize("field,value", [
+    ("country_aliases", ["USA"]), ("country_aliases", {"USA": 5}), ("country_aliases", {"USA": ""}),
+    ("country_aliases", {"": "United States"}), ("country_aliases", {5: "United States"}),
+    ("known_countries", "Russia"), ("known_countries", ["Russia", 5]), ("known_countries", ["Russia", " "]),
+    ("known_countries", {"Russia": 1}),
+])
+def test_validate_country_aliases_and_known(field, value):
+    cfg = Config()
+    setattr(cfg.scoring_v2, field, value)
+    errors = _errors(cfg)
+    assert len(errors) == 1 and f"scoring_v2.{field}" in errors[0]
+
+
+# --------------------------- Раунд 2: округление ---------------------------
+@pytest.mark.parametrize("tasks_fit,expected", [
+    (0.725, 73), (0.625, 63), (0.125, 13), (0.005, 1), (0.375, 38), (0.724, 72), (0.004, 0), (0.995, 100),
+])
+def test_rounding_half_up(tasks_fit, expected):
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1})
+    result = score_v2({"tasks_fit": tasks_fit, "salary_max": 1, "salary_currency": "other"}, sp, preset)
+    assert result.score == expected and type(result.score) is int
+
+
+def test_rounding_half_up_after_bonus():
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.0625})
+    result = score_v2({"tasks_fit": 0.5, "salary_max": 1, "salary_currency": "other", "relocation_offered": True},
+                      sp, preset)
+    assert result.raw == 50.0 and result.bonuses == {"relocation": 6.25} and result.score == 56
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.125})
+    result = score_v2({"tasks_fit": 0.5, "salary_max": 1, "salary_currency": "other", "relocation_offered": True},
+                      sp, preset)
+    assert result.score == 63  # 62.5 → 63, не 62
 
 
 # --------------------------- Битые типы ---------------------------
@@ -924,6 +1184,7 @@ def test_real_profile_end_to_end_score():
     preset = resolve_preset(Config(), sp)
     result = score_v2({**FULL_FACTS, "stack_vacancy": None, "role_kind": "adjacent",
                        "adjacent_role": "hr tech pm"}, sp, preset)
-    # Всё по максимуму, кроме смежной роли 60%: (0.98 − 0.20·0.4) / 0.98.
-    assert result.raw == pytest.approx((0.98 - 0.20 * 0.4) / 0.98 * 100)
-    assert result.score == 92
+    # Всё по максимуму, кроме роли: смежная 60% < задачи 1.0 × 0.8 → 0.8.
+    assert result.raw == pytest.approx((0.98 - 0.20 * 0.2) / 0.98 * 100)
+    assert result.score == 96
+    assert "роль оценена по задачам" in result.reason

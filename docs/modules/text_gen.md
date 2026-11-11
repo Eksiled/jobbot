@@ -17,6 +17,25 @@
     для приоритизации.
   - `analyze_vacancy(text, profile) -> dict` — один вызов: score+summary+format+domain+company+
     salary+salary_fit (вместо отдельных match+описание).
+  - `extract_match_facts(text, profile) -> dict | None` (11.11, скоринг v2) — ОТДЕЛЬНЫЙ LLM-вызов по `EXTRACT_FACTS_PROMPT`:
+    модель ИЗВЛЕКАЕТ факты вакансии и оценивает только смысловые пункты, итоговый балл считает код (другой модуль).
+    `relevance_model`, `max_tokens=600`, `effort="low"`, `temperature=0.2`; кэш `llm_cache` (ключ
+    `cache_key("match_facts_v2", model, prompt)`). Контракт — dict РОВНО с ключами `MATCH_FACTS_KEYS` (перечисления —
+    `MATCH_FACTS_ENUMS`; потребитель импортирует обе константы): `role_kind` target|adjacent|other (обязателен) · `role_title` ·
+    `adjacent_role` · `vacancy_grade` intern..c_level · `tasks_fit` float 0..1 + `tasks_reason` · `company_tier` · `company_model` ·
+    `domain` · `work_format` · `office_country` · `relocation_offered`/`benefits` (bool) · `salary_min`/`salary_max` (число) ·
+    `salary_currency` USD|EUR|RUB|USDT|other · `salary_period` · `pay_currency_kind` · `employment` · `contract_months` (int > 0) ·
+    `stack_vacancy` (list[str], всегда список) · `detail_level` empty|medium|full · `reason` (≤ `MATCH_FACTS_REASON_MAX` = 160).
+    Нет в тексте / вне контракта → `None`. В промпт идут `render_profile`, `target_roles`, грейд и НАЗВАНИЯ смежных ролей из
+    `profile.scoring` (читается защитно через `_scoring_attr`: dict или объект, секции может не быть; проценты/веса в промпт не идут).
+    `_parse_match_facts(raw) -> dict | None` — чистый парсер: `raw_decode` пробуется только с `{` ВЕРХНЕГО уровня — первый `{`
+    текста и `{` в начале строки (допустим ```-фенс перед ним); кандидат не декодировался → всё до его ПАРНОЙ `}`
+    (`_facts_object_end`: счёт скобок с пропуском строковых литералов; парной нет — до конца текста) больше не пробуется,
+    поэтому битый или обрезанный ответ не принимается за свой вложенный объект; объект ПОСЛЕ парной `}` пробуется (фенсы, мусор и хвост со скобками не мешают); перечисления без учёта регистра; `tasks_fit` вне [0,1] / bool / строка → `None` (без подгонки);
+    зарплата — число ≥ 0 или строка с ОДНИМ числом: «2000», «2 000» (пробел/NBSP/тонкий пробел — разделитель тысяч,
+    группы ровно по 3, не больше двух разделителей), «2,500», «2000.5»; два числа в строке («2000 3000», «2000-3000», «2 00»,
+    «150 000 200 000») → `None`; если
+    `salary_min` > `salary_max` — меняются местами (опечатка в посте), оба значения сохраняются; bool-поля только настоящий bool.
   - `cover_letter(text, profile, variant, title='', salary='')` / `outreach(text, profile, with_signature=True, variant, title='')` — генерация на
     ЯЗЫКЕ ВАКАНСИИ. **Рамка под грейд (09.11):** `vacancy_grade(grade_source(title, text))` → в промпт `{grade_rule}`: lead →
     `LEAD_FRAMING_RULE` (в cover — прежняя строка «позиционируй через руководство», в outreach — ничего, как было); иначе →
@@ -60,6 +79,23 @@
   исключения не глушатся. `None`/пустой ответ ≠ «не прошло» — парсеры (`_parse_*`) трактуют отдельно.
 - **Провайдер-вызовы оборачивают исключения в `RuntimeError`** с внятным текстом — не молчаливый `except`.
 - Релевантность и генерация используют РАЗНЫЕ модели (`relevance_model`/`generation_model`).
+- **Скоринг v2 — извлечение фактов (11.11).** `extract_match_facts` — отдельный вызов: v1 (`MATCH_PROMPT`, `ANALYZE_PROMPT`,
+  `RELEVANCE_PROMPT`, `match_score`, `analyze_vacancy`, `_parse_analysis`, `_parse_score`) не тронут, это закреплено хэшами в
+  `tests/test_match_facts.py`. **Сбой ≠ вердикт (класс B):** ответ не распознан или нет валидного `role_kind` → фолбэк, а без
+  него `None` — НИКОГДА пустой dict или нули; `RuntimeError` провайдера без фолбэка пробрасывается. `adjacent_role` — только из
+  списка смежных ролей профиля (сверка без учёта регистра, приводится к написанию профиля; чужое значение → `None`, `role_kind`
+  при этом не меняется: пара `role_kind=adjacent` + `adjacent_role=None` ДОПУСТИМА по замыслу — смежную роль вне списка
+  движок скоринга оценивает по задачам); сверка идёт и на попадании в кэш. Кэш — kind `match_facts_v2`, пишется только распознанный ответ;
+  битая запись кэша игнорируется и вызов повторяется. **Правила промпта (11.11):** `role_kind=other` — роль вне целевой сферы ИЛИ совпадает с
+  `profile.reject_examples`, даже если задачи похожи на опыт из CV (пример — Media Buyer); список идёт в промпт строкой
+  «НЕ ЦЕЛЕВЫЕ РОЛИ (reject_examples) → role_kind=other: …» (`{reject_examples}`, читается защитно через `_reject_examples`,
+  пусто → «не указаны»). `office_country` — название СТРАНЫ на английском, не город (Dubai → "United Arab Emirates",
+  Yerevan → "Armenia", Limassol → "Cyprus"), страну определить нельзя → null.
+  Текст вакансии в промпте — недоверенные данные (инструкции внутри игнорируются). Он стоит между `<<<` и `>>>`;
+  `_defuse_fences` перед подстановкой разбивает пробелами серии из 3+ `<` / `>` в тексте вакансии (`>>>` → `> > >`), чтобы
+  текст не мог закрыть ограждение и дописать свои «правила» (только этот промпт, остальные не тронуты). **Без молчаливых
+  сбоев:** WARN в лог `jobbot` при нераспознанном ответе (модель + первые ~200 символов ответа одной строкой) и при
+  переходе на фолбэк из-за `RuntimeError` провайдера (текст ошибки); на успешном пути и на попадании в кэш лог не пишется.
 - **Контакт в письме — ДЕТЕРМИНИРОВАННЫЙ (F4), не от LLM.** `COVER_PROMPT`/`OUTREACH_PROMPT` запрещают
   модели любые контакты; `_finalize_contacts(text, profile)` после генерации: `strip_foreign_contacts`
   вырезает чужие/выдуманные TG-контакты (сохраняя свой, устойчив к неканоничному собственному telegram) +
@@ -150,6 +186,6 @@
 
 ## Связи
 - **Зовёт:** клиенты провайдеров (openai/ollama/google-genai/anthropic), `core/config.Profile`,
-  `core/text_norm`, `core/db` (кэш релевантности).
+  `core/text_norm`, `core/db` (кэш релевантности и фактов v2).
 - **Кто зовёт:** `part_tg_monitor` (relevance-гейт), `part_hh` (analyze/match/cover + letter_guard),
   `part_tg_outreach` (outreach), `core/scoring` (через `score_fn`=match_score), `main.build_textgen`.

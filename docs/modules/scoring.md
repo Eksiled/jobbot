@@ -55,7 +55,51 @@
 - `set_binding_field(resumes, key, field, value) -> list[ResumeBinding]` — ИММУТАБЕЛЬНЫЙ апдейт поля
   (`professional_role`/`min_match_score`) одного биндинга; используется меню для персиста в overrides.
 
+### `core/scoring_v2.py` — движок весов скоринга v2 (11.11, кусок А; чистое, без сети/LLM/БД)
+**Зачем:** целостная LLM-оценка v1 плавает и слипает линейный HR в 35. В v2 LLM только ИЗВЛЕКАЕТ факты (кусок Б,
+`core/text_gen.py`), а итог по весам юзера считает этот модуль — объяснимо по пунктам, тестируемо, правка весов без
+платных перепрогонов. Пока НЕ подключён к пайплайнам (кусок В: тень рядом с v1 + строка разбивки на карточке).
+- `CRITERIA` — `salary, role_grade, tasks, format, domain, company_tier, company_model, employment, currency, stack`;
+  `BONUSES` — `relocation, benefits`. Плюс кортежи-перечисления контракта фактов (`GRADES`, `DOMAINS`, `WORK_FORMATS`…).
+- `score_v2(facts, profile_scoring, preset) -> V2Result` — итог. `raw = Σ(w·v) / Σ(w по пунктам с данными) × 100`;
+  пункт без данных (`None`) выпадает — его вес перераспределяется сам. Бонусы вне нормировки (вес×100 баллов:
+  релок +7 при `relocation_offered is True`, бенефиты +2 при `benefits is True`) → ≤100 → потолок детальности
+  (`empty` ≤30, `medium` ≤70, ПОСЛЕ бонусов) → `int(round())`.
+- `V2Result` — `score:int|None` · `raw` · `cap` (потолок, если `detail_level` empty/medium) · `bonuses` (реально
+  начисленные баллы) · `breakdown: list[CriterionScore]` (все 10 пунктов в порядке `CRITERIA`; `contribution` — баллы
+  в `raw`, сумма = `raw`) · `reason` (русские пометки через «; »). `CriterionScore` — `name/weight/value/contribution/note`.
+- `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); `Preset` — веса/бонусы/шкалы
+  пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
+- `effective_scoring(profile, base=None) -> ScoringProfile` — **наследование мультипрофиля:** `base.scoring` ←
+  `profile.scoring` (None/нет ключа = наследовать; `weight_overrides` мёржится по ключу; пустой список у ребёнка
+  ПЕРЕКРЫВАЕТ); `skills` — свои или базы. Мягко: кривое значение → отброшено + WARN. Без `base` — без наследования.
+- `resolve_preset(cfg, sp) -> Preset|None` — пресет по имени + `weight_overrides` поверх (на критерии и бонусы);
+  нет/неизвестный пресет → `None`; битый вес → 0 + WARN.
+- `validate_scoring_v2(cfg, profiles, base=None) -> list[str]` — ошибки конфигурации (пусто = ОК): веса/бонусы
+  вне [0,1] или `bool`, неизвестные критерии/поля, структура и диапазоны `scales`, курсы всех валют, `country_groups`,
+  у каждого профиля (с наследованием от `base` = первый профиль) — заданный существующий `preset`, enum-поля,
+  планки з/п, `adjacent_roles` (pct 0..100), `weight_overrides`/`domain_tiers`. Проверяет СЫРЫЕ словари (то, что
+  `effective_scoring` молча отбрасывает, тоже видно). Ошибки → вызывающий (кусок В) пишет WARN и держит v2 ВЫКЛЮЧЕННЫМ.
+  Single-mode (`app.profiles` пуст) — передавать `{"default": app.profile}`.
+
+**Шкалы (числа — в `Config.scoring_v2.presets.<имя>.scales`, не в коде; ТЕСТОВЫЕ помечены в `core/config.py`):**
+роль+грейд — target: свой грейд 1.0 / +1 0.7 / −1 0.6 / ≥+2 0.4 / ≤−2 0.3, грейд не указан (вакансии или кандидата)
+0.8 + «грейд не указан»; adjacent — `pct/100` из `adjacent_roles` (точное имя без регистра, нет → None); other 0.0 ·
+задачи — `tasks_fit` как есть · з/п — `salary_max` или `salary_min` к месяцу (year/12, hour×`hours_per_month`=160);
+планка в валюте вакансии (USDT=USD), иначе ПЕРВАЯ планка через `fx_to_usd`; ratio ≥1.20 1.0 · >1.02 0.9 · ≥0.98 0.8 ·
+≥0.80 0.4 · ниже 0.0; не указана 0.5 (НЕ None); валюта `other`/нет, нет планок, нет курса → None · формат — матрица
+по `format_preference` (remote_only 1/0.2/0.1 · hybrid 0.6/1/0.85 · office 0.5/0.9/1 · any 1); офис/гибрид в
+`office_country` вне `relocation_ready`+`location_country` (с группами `country_groups`, напр. EU) → 0.0 при ЛЮБОМ
+предпочтении · домен — тиры пресета, `domain_tiers` профиля поверх по ключу · тип компании; стартап в
+`startup_risk_domains` (crypto/web3/igaming) −0.15 · продукт 1.0 / аутсорс-аутстафф-агентство 0.3 · занятость
+full 1.0 / контракт ≥3 мес 0.8 / <3 мес или project 0.4 / контракт без срока 0.6 (ТЕСТОВОЕ) / part_time 0.2 ·
+валюта по `location_region` · стек — доля пунктов `stack_vacancy`, найденных в `skills` (точное совпадение без
+регистра; только если непусты оба). У HR-профиля `skills` — фразы, стек почти всегда ≈0 (вес 0.02, осознанно).
+
 ## Инварианты-грабли
+- **Скоринг v2: `None` = «нет данных», не вердикт (класс B).** Все пункты без данных → `score=None`, не 0; бонусы и
+  потолок тогда не применяются. `bool` — не число; значения вне enum/чужие типы → None. Движок не бросает на кривых
+  фактах/конфиге (WARN + None по пункту).
 - **`match_scores` — JSON из строки БД, может быть `None`/битым** → все парсеры (`_scores_of`,
   `profile_for_vacancy`) в `try/except` с WARN, возвращают `{}`, а не падают (класс B).
 - **Строгая проверка `type(score) is int`** намеренна — защищает выбор профиля от `bool`

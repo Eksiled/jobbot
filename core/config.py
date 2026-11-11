@@ -415,7 +415,102 @@ class LettersCfg(BaseModel):
     voice_share: float = Field(0.5, ge=0, le=1)
 
 
+# --------------------------- Скоринг v2 (веса считает код) ---------------------------
+_EU_COUNTRIES = [
+    "Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus", "Czechia", "Denmark", "Estonia", "Finland",
+    "France", "Germany", "Greece", "Hungary", "Ireland", "Italy", "Latvia", "Lithuania", "Luxembourg",
+    "Malta", "Netherlands", "Poland", "Portugal", "Romania", "Slovakia", "Slovenia", "Spain", "Sweden",
+]
+
+
+def _default_scoring_presets() -> dict[str, Any]:
+    """Пресеты скоринга v2 по ролям. Все числа шкал живут ЗДЕСЬ, не в core/scoring_v2.py.
+
+    Веса — каждый независимо в 0..1 (сумма не обязана быть 1, движок нормирует).
+    Значения, помеченные «ТЕСТОВЫЕ», — стартовые, под калибровку на живых вакансиях.
+    """
+    return {
+        "hr": {
+            "weights": {
+                "salary": 0.22, "role_grade": 0.20, "tasks": 0.16, "format": 0.14, "domain": 0.10,
+                "company_tier": 0.06, "company_model": 0.04, "employment": 0.04, "currency": 0.02,
+                "stack": 0.02,
+            },
+            # Бонусы вне нормировки: вес × 100 = баллы сверху.
+            "bonuses": {"relocation": 0.07, "benefits": 0.02},
+            "scales": {
+                "grade_ladder": ["intern", "junior", "middle", "senior", "lead", "head", "c_level"],
+                # ТЕСТОВЫЕ: все значения, кроме same/other.
+                "role_grade": {
+                    "same": 1.0, "above_1": 0.7, "below_1": 0.6, "above_2plus": 0.4, "below_2plus": 0.3,
+                    "grade_unknown": 0.8, "other": 0.0,
+                },
+                # ratio = з/п вакансии / ожидание: >= high_ratio → high; > above_ratio → above;
+                # >= equal_ratio → equal («равно ±2%»); >= low_ratio → low; ниже → below.
+                "salary": {
+                    "missing": 0.5, "hours_per_month": 160,
+                    "high_ratio": 1.20, "high": 1.0, "above_ratio": 1.02, "above": 0.9,
+                    "equal_ratio": 0.98, "equal": 0.8, "low_ratio": 0.80, "low": 0.4, "below": 0.0,
+                },
+                "format": {
+                    "remote_only": {"remote": 1.0, "hybrid": 0.2, "office": 0.1},
+                    "hybrid": {"remote": 0.6, "hybrid": 1.0, "office": 0.85},
+                    "office": {"remote": 0.5, "hybrid": 0.9, "office": 1.0},
+                    "any": {"remote": 1.0, "hybrid": 1.0, "office": 1.0},
+                },
+                # Офис/гибрид в стране, куда кандидат не готов ехать.
+                "format_foreign_office": 0.0,
+                "domain": {
+                    "crypto": 1.0, "fintech": 1.0, "hft": 1.0, "web3": 1.0, "it": 0.6,
+                    "igaming": 0.5, "affiliate": 0.5, "other": 0.3,
+                },
+                # ТЕСТОВЫЕ.
+                "company_tier": {
+                    "faang": 1.0, "mid": 0.8, "corp_venture": 0.65, "corporate": 0.55, "startup": 0.4,
+                    "government": 0.2,
+                },
+                "startup_risk_domains": ["crypto", "web3", "igaming"],
+                "startup_risk_penalty": 0.15,
+                # ТЕСТОВЫЕ: outsource/outstaff/agency.
+                "company_model": {"product": 1.0, "outsource": 0.3, "outstaff": 0.3, "agency": 0.3},
+                # ТЕСТОВОЕ: contract_unknown.
+                "employment": {
+                    "full_time": 1.0, "contract_long": 0.8, "contract_short": 0.4, "contract_unknown": 0.6,
+                    "project": 0.4, "part_time": 0.2, "contract_long_months": 3,
+                },
+                # ТЕСТОВЫЕ.
+                "currency": {
+                    "abroad": {"fiat_foreign": 1.0, "crypto": 0.7, "rub": 0.3},
+                    "ru": {"rub": 1.0, "fiat_foreign": 0.7, "crypto": 0.4},
+                },
+                # Потолок итогового балла по детальности вакансии (после бонусов).
+                "detail_caps": {"empty": 30, "medium": 70},
+            },
+        },
+    }
+
+
+class ScoringV2Cfg(BaseModel):
+    """Скоринг v2. Типы намеренно свободные: кривой yaml не роняет разбор Config,
+    о проблемах сообщает `core.scoring_v2.validate_scoring_v2`."""
+    presets: Any = Field(default_factory=_default_scoring_presets)
+    # ТЕСТОВЫЕ курсы: сколько USD за единицу валюты.
+    fx_to_usd: Any = Field(default_factory=lambda: {"USD": 1.0, "USDT": 1.0, "EUR": 1.08, "RUB": 0.011})
+    # Группы стран для relocation_ready (например «EU» = любая страна ЕС).
+    country_groups: Any = Field(default_factory=lambda: {"EU": list(_EU_COUNTRIES)})
+
+
 class Config(BaseModel):
+    scoring_v2: ScoringV2Cfg = Field(default_factory=ScoringV2Cfg)
+
+    @field_validator("scoring_v2", mode="before")
+    @classmethod
+    def _lenient_scoring_v2(cls, value):
+        if isinstance(value, (dict, ScoringV2Cfg)):
+            return value
+        logging.getLogger(__name__).warning("Invalid config scoring_v2 %r; using defaults", value)
+        return ScoringV2Cfg()
+
     letters: LettersCfg = Field(default_factory=LettersCfg)
     metrics: MetricsCfg = Field(default_factory=MetricsCfg)
     cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
@@ -480,6 +575,18 @@ class Profile(BaseModel):
     education: list[str] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
     style: dict[str, Any] = Field(default_factory=dict)
+    # Скоринг v2: пресет, грейд, ожидания и т.п. (разбирает core.scoring_v2, мягко).
+    scoring: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator('scoring', mode='before')
+    @classmethod
+    def validate_scoring(cls, value):
+        if isinstance(value, dict):
+            # Нестроковые ключи yaml (например `5: x`) приводим к строке: о них сообщит validate_scoring_v2.
+            return {key if isinstance(key, str) else str(key): item for key, item in value.items()}
+        if value is not None:
+            logging.getLogger(__name__).warning('Invalid profile scoring %r; ignored', value)
+        return {}
 
 
 # --------------------------- Сборка ---------------------------

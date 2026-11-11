@@ -18,6 +18,7 @@ from core.timeutils import local_day_start_utc
 def env(tmp_path, monkeypatch):
     db = DB(tmp_path / "scope.sqlite")
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
+    monkeypatch.setattr(monitor, "_v1_scoring_sem", asyncio.Semaphore(2))
     monkeypatch.setattr(monitor, "_sender_resolve_lock", asyncio.Lock())
     monkeypatch.setattr(monitor, "_inflight_ids", set())
     monkeypatch.setattr(monitor, "_sent_ids", set())
@@ -74,6 +75,48 @@ def test_slow_v1_does_not_block_another_delivery_or_hh(env):
         assert ctx.notifier.send.await_count == 2
 
     asyncio.run(run())
+
+
+def test_v1_scoring_concurrency_is_bounded(env):
+    ctx = env
+    release, two_started = threading.Event(), threading.Event()
+    guard = threading.Lock()
+    active = maximum = 0
+
+    def score(*_args):
+        nonlocal active, maximum
+        with guard:
+            active += 1
+            maximum = max(maximum, active)
+            if active == 2:
+                two_started.set()
+        try:
+            if not release.wait(5):
+                raise RuntimeError("test scoring timed out")
+            return 80, "ok"
+        finally:
+            with guard:
+                active -= 1
+
+    ctx.textgen = NS(match_score=score)
+    texts = [f"Distinct remote opening number {i} " + word * 8
+             for i, word in enumerate(("alpha", "bravo", "charlie", "delta"), 1)]
+    ids = [insert(ctx, i, text) for i, text in enumerate(texts, 1)]
+
+    async def run():
+        tasks = [asyncio.create_task(deliver(ctx, vac_id, i, text))
+                 for i, (vac_id, text) in enumerate(zip(ids, texts, strict=True), 1)]
+        try:
+            assert await asyncio.to_thread(two_started.wait, 2)
+            await asyncio.sleep(0.05)
+            assert maximum == 2
+        finally:
+            release.set()
+        assert await asyncio.wait_for(asyncio.gather(*tasks), 5) == ["delivered"] * 4
+
+    asyncio.run(run())
+    assert maximum == 2
+    assert ctx.notifier.send.await_count == 4
 
 
 def test_sender_resolves_are_serialized_with_atomic_budget(env):
@@ -189,15 +232,20 @@ def test_duplicate_appearing_during_scoring_skips_resolve(env, monkeypatch):
     assert ctx.db.get_tg_vacancy(vac_id)["status"] == "duplicate"
 
 
-def test_precheck_duplicate_that_disappears_fails_closed(env, monkeypatch, caplog):
+def test_precheck_duplicate_that_disappears_continues_delivery(env, monkeypatch, caplog):
     ctx = env
     text = "Remote recruiter opening"
     vac_id = insert(ctx, 1, text)
-    monkeypatch.setattr(ctx.db, "tg_content_digested", Mock(side_effect=[True, False]))
+    monkeypatch.setattr(ctx.db, "tg_content_digested", Mock(side_effect=[True, False, False]))
     monkeypatch.setattr(ctx.db, "tg_similar_digested", lambda *_: False)
     monkeypatch.setattr(ctx.db, "tg_contained_digested", lambda *_: False)
+    ctx.textgen = NS(match_score=Mock(return_value=(80, "ok")))
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(deliver(ctx, vac_id, 1, text)) == "failed"
-    assert ctx.db.get_tg_vacancy(vac_id)["status"] == "new"
-    ctx.notifier.send.assert_not_awaited()
+        assert asyncio.run(deliver(ctx, vac_id, 1, text)) == "delivered"
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row["status"] == "digested"
+    assert row["match_score"] is not None
+    assert row["retry_last_at"] is None
+    ctx.textgen.match_score.assert_called_once()
+    ctx.notifier.send.assert_awaited_once()
     assert "duplicate precheck changed" in caplog.text

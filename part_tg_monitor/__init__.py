@@ -666,6 +666,8 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
 
 # Потолок ожидания LLM-вызова скоринга v2 в TG (сек): вызов идёт под локом доставки.
 _V2_TIMEOUT = 15.0
+_V1_SCORING_CONCURRENCY = 2
+_v1_scoring_sem = asyncio.Semaphore(_V1_SCORING_CONCURRENCY)
 
 
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
@@ -701,7 +703,6 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             if _dedup() is None:
                 return "terminal"
             ctx.log.warning("[tg_monitor] duplicate precheck changed for vacancy %s", vac_id)
-            return "failed"
     score = None
     raw_score = None
     match_reason = None
@@ -714,8 +715,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     if ctx.textgen is not None:
         try:
             profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
-            result = await asyncio.to_thread(
-                score_profiles, ctx.textgen.match_score, apply_text, profiles)
+            # Bound burst LLM calls to avoid 429s and unscored cards.
+            async with _v1_scoring_sem:
+                result = await asyncio.to_thread(
+                    score_profiles, ctx.textgen.match_score, apply_text, profiles)
             raw_score = result.best_score
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}

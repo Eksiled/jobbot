@@ -10,6 +10,7 @@ from aiogram.filters import Command
 from core.config import LettersCfg
 from core.cv_store import cv_path_allowed
 from core.scoring import best_key_from_scores, effective_cv_path, profile_for_vacancy
+from core.scoring_v2_shadow_io import breakdown_text
 from core.text_gen import pick_variant
 from part_tg_monitor.smoke import (
     FIXTURES,
@@ -17,6 +18,7 @@ from part_tg_monitor.smoke import (
     FixtureResult,
     check_draft,
     check_pipeline,
+    check_v2,
     render_report,
 )
 
@@ -59,6 +61,18 @@ async def run_smoke(ctx):
                         result.detail = 'запись не создана'
                     penalty = getattr(ctx.app.cfg.general, 'relocation_penalty', 15)
                     result.checks.extend(check_pipeline(fixture, row, info=info, penalty=penalty))
+                    if result.delivered:
+                        # v2 — отдельный блок отчёта: сбой проверки не трогает старые проверки и другие фикстуры.
+                        try:
+                            v2 = info.get('v2')
+                            breakdown = breakdown_text(ctx, 'tg', info['vac_id']) if v2 is not None else None
+                            result.v2_checks = check_v2(
+                                fixture, v2, card_line=info.get('v2_line') is True,
+                                buttons=info.get('v2_buttons', ()), breakdown=breakdown,
+                                reason=info.get('v2_reason', ''))
+                        except Exception:
+                            ctx.log.warning('[smoke] v2 check failed for %s', fixture.key, exc_info=True)
+                            result.v2_checks = [CheckResult('v2: ошибка проверки', False)]
                     if fixture.key in ('code_phrase', 'relocation', 'plain_remote'):
                         cv_exists = False
                         try:

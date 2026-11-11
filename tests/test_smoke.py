@@ -4,9 +4,11 @@ import logging
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 import part_tg_monitor as monitor
 from core.catalog import low_info_post
-from core.config import TgMonitorCfg
+from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
 from part_tg_monitor import smoke_io
 from part_tg_monitor.smoke import (
@@ -15,6 +17,7 @@ from part_tg_monitor.smoke import (
     FixtureResult,
     check_draft,
     check_pipeline,
+    check_v2,
     render_report,
 )
 
@@ -208,3 +211,221 @@ def test_monitor_tolerates_post_search_registration_failure(monkeypatch):
                     settings=NS(tg_api_id=None, tg_api_hash=None)), log=log)
     asyncio.run(monitor.setup(ctx))
     log.warning.assert_any_call('[tg_post_search] handler registration failed', exc_info=True)
+
+
+# --------------------------- скоринг v2 в смоуке ---------------------------
+_V2_OK = dict(card_line=True, buttons=['v2b:tg:1'], breakdown='🧪 Разбивка v2: 50%')
+
+
+def _fx(key):
+    return next(f for f in FIXTURES if f.key == key)
+
+
+def _v2(score=50, **values):
+    return {'score': score, 'breakdown': [{'name': name, 'weight': 0.1, 'value': value, 'contribution': 0.0}
+                                          for name, value in values.items()]}
+
+
+def test_check_v2_none_is_single_failure_with_reason():
+    checks = check_v2(_fx('agency'), None, reason='v2 выключен', **_V2_OK)
+    assert checks == [CheckResult('v2 посчитан: v2 выключен', False)]
+    assert check_v2(_fx('phone'), None) == [CheckResult('v2 посчитан: нет данных', False)]
+
+
+@pytest.mark.parametrize('key', ['hh_link', 'phone'])
+def test_check_v2_common_checks_only(key):
+    checks = check_v2(_fx(key), _v2(), **_V2_OK)
+    assert len(checks) == 4 and all(c.passed for c in checks)
+    assert [c.passed for c in check_v2(_fx(key), _v2(score=True), **_V2_OK)] == [False, True, True, True]
+    assert [c.passed for c in check_v2(_fx(key), _v2(score=50.0), **_V2_OK)] == [False, True, True, True]
+    assert [c.passed for c in check_v2(_fx(key), _v2(), **dict(_V2_OK, card_line=False))] == [True, False, True, True]
+    assert [c.passed for c in check_v2(_fx(key), _v2(), **dict(_V2_OK, buttons=['tgout:1']))] == [True, True, False, True]
+    assert [c.passed for c in check_v2(_fx(key), _v2(), **dict(_V2_OK, buttons=()))] == [True, True, False, True]
+    assert [c.passed for c in check_v2(_fx(key), _v2(), **dict(_V2_OK, breakdown=None))] == [True, True, True, False]
+    assert [c.passed for c in check_v2(_fx(key), _v2(), **dict(_V2_OK, breakdown='  '))] == [True, True, True, False]
+    assert [c.passed for c in check_v2(_fx(key), _v2())] == [True, False, False, False]
+
+
+@pytest.mark.parametrize('key, v2, labels', [
+    ('low_info', _v2(score=30), [('v2 итог ≤ 30 (факт 30)', True)]),
+    ('low_info', _v2(score=45), [('v2 итог ≤ 30 (факт 45)', False)]),
+    ('low_info', _v2(score=True), [('v2 итог ≤ 30 (нет данных)', False)]),
+    ('relocation', _v2(format=0.2), [('v2 формат ≤ 0.2 (факт 0.2)', True)]),
+    ('relocation', _v2(format=0.0), [('v2 формат ≤ 0.2 (факт 0)', True)]),
+    ('relocation', _v2(format=0.6), [('v2 формат ≤ 0.2 (факт 0.6)', False)]),
+    ('relocation', _v2(format=None), [('v2 формат ≤ 0.2 (нет данных)', False)]),
+    ('relocation', _v2(domain=1.0), [('v2 формат ≤ 0.2 (нет данных)', False)]),
+    ('plain_remote', _v2(format=1.0, domain=1.0), [('v2 формат = 1 (факт 1)', True), ('v2 домен = 1 (факт 1)', True)]),
+    ('plain_remote', _v2(format=1.0, domain=0.7), [('v2 формат = 1 (факт 1)', True), ('v2 домен = 1 (факт 0.7)', False)]),
+    ('plain_remote', _v2(format=0.6), [('v2 формат = 1 (факт 0.6)', False), ('v2 домен = 1 (нет данных)', False)]),
+    ('agency', _v2(company_model=0.1 + 0.2), [('v2 модель компании = 0.3 (факт 0.3)', True)]),
+    ('agency', _v2(company_model=1.0), [('v2 модель компании = 0.3 (факт 1)', False)]),
+    ('agency', _v2(company_model=None), [('v2 модель компании = 0.3 (нет данных)', False)]),
+    ('code_phrase', _v2(salary=0.7), [('v2 зарплата 0.7–0.9 (факт 0.7)', True)]),
+    ('code_phrase', _v2(salary=0.9), [('v2 зарплата 0.7–0.9 (факт 0.9)', True)]),
+    ('code_phrase', _v2(salary=1.0), [('v2 зарплата 0.7–0.9 (факт 1)', False)]),
+    ('code_phrase', _v2(salary=0.5), [('v2 зарплата 0.7–0.9 (факт 0.5)', False)]),
+    ('code_phrase', _v2(salary=True), [('v2 зарплата 0.7–0.9 (нет данных)', False)]),
+])
+def test_check_v2_fixture_rules(key, v2, labels):
+    checks = check_v2(_fx(key), v2, **_V2_OK)
+    assert [(c.label, c.passed) for c in checks[4:]] == labels
+
+
+def test_check_v2_broken_breakdown_is_no_data():
+    for breakdown in (None, 'x', [None, 'x', {'name': 'format'}]):
+        checks = check_v2(_fx('relocation'), {'score': 50, 'breakdown': breakdown}, **_V2_OK)
+        assert (checks[-1].label, checks[-1].passed) == ('v2 формат ≤ 0.2 (нет данных)', False)
+
+
+def test_render_report_v2_block_lists_only_failures():
+    ok = FixtureResult(_fx('code_phrase'), True, score=80, checks=[CheckResult('a', True)],
+                       v2_checks=check_v2(_fx('code_phrase'), _v2(salary=0.8), **_V2_OK))
+    bad = FixtureResult(_fx('relocation'), True, score=70, checks=[CheckResult('b', True)],
+                        v2_checks=check_v2(_fx('relocation'), _v2(format=0.6), **_V2_OK))
+    none = FixtureResult(_fx('agency'), True, score=60, checks=[CheckResult('c', False)],
+                         v2_checks=check_v2(_fx('agency'), None, reason='v2 выключен'))
+    lines = render_report([ok, bad, none]).splitlines()
+    assert lines[0] == '🧪 Смоук: 3/3 дошли, проверок 2/3 ✅ · v2 9/11'
+    start = lines.index('🧪 v2: 9/11')
+    assert start == 7   # блок v2 — после строк по фикстурам
+    assert lines[start + 1:start + 3] == [
+        '   2. Кипр, офис без релокации — ❌ v2 формат ≤ 0.2 (факт 0.6)',
+        '   3. Рекрутёр в кадровое агентство — ❌ v2 посчитан: v2 выключен']
+    assert lines[start + 3].startswith('Карточки выше')
+    assert sum('v2' in line for line in lines) == 4   # прошедшие проверки v2 не перечисляются
+
+
+def test_render_report_without_v2_checks_keeps_old_part():
+    results = [FixtureResult(_fx('code_phrase'), True, score=75, raw_score=90,
+                             checks=[CheckResult('a', True), CheckResult('b', False)]),
+               FixtureResult(_fx('phone'), False, detail='low_match (сырой 30)', checks=[CheckResult('c', False)])]
+    lines = render_report(results).splitlines()
+    assert lines[:5] == ['🧪 Смоук: 1/2 дошли, проверок 1/3 ✅',
+                         '1. Кодовая фраза — ✅ дошла · мэтч 75% (сырой 90, −15)',
+                         '   ✅ a · ❌ b',
+                         '2. Телефон вместо TG — ❌ low_match (сырой 30)',
+                         '   ❌ c']
+    assert lines[5] == '🧪 v2: проверок нет (нет карточек)'
+    assert lines[6].startswith('Карточки выше') and lines[7].startswith('Вердикт фильтра')
+    # старая часть не зависит от v2: с проверками v2 строки фикстур те же, меняется только хвост первой строки
+    results[0].v2_checks = [CheckResult('v2 x', True)]
+    with_v2 = render_report(results).splitlines()
+    assert with_v2[0] == lines[0] + ' · v2 1/1' and with_v2[1:5] == lines[1:5] and with_v2[5] == '🧪 v2: 1/1'
+
+
+def test_render_report_cap_holds_with_v2_block():
+    result = FixtureResult(_fx('phone'), True, score=80, checks=[CheckResult('x', True)],
+                           v2_checks=[CheckResult('v2 ' + 'y' * 5000, False)] * 40)
+    report = render_report([result])
+    assert len(report) <= 4000 and '/smoke' in report and '🧪 v2: 0/40' in report
+
+
+_V2_SCORING = {
+    'preset': 'hr', 'grade': 'lead', 'location_region': 'abroad', 'location_country': 'Armenia',
+    'format_preference': 'remote_only', 'relocation_ready': ['Georgia'],
+    'salary_expectations': [{'amount': 2000, 'currency': 'USD', 'period': 'month'}],
+    'adjacent_roles': [{'name': 'Talent Sourcer', 'pct': 40}], 'weight_overrides': {},
+}
+_V2_FACTS = {
+    'role_kind': 'target', 'vacancy_grade': 'lead', 'tasks_fit': 0.8, 'company_tier': 'startup',
+    'company_model': 'product', 'domain': 'crypto', 'work_format': 'remote', 'office_country': None,
+    'relocation_offered': True, 'benefits': False, 'salary_min': 3000, 'salary_max': 4500,
+    'salary_currency': 'USD', 'salary_period': 'month', 'pay_currency_kind': 'crypto',
+    'employment': 'full_time', 'contract_months': None, 'stack_vacancy': [], 'detail_level': 'medium',
+}
+
+
+def _v2_smoke_ctx(tmp_path, monkeypatch, extract):
+    db = DB(tmp_path / 'smoke-v2.sqlite')
+    profile = Profile(location='Yerevan, Armenia', scoring=dict(_V2_SCORING))
+    app = NS(profile=profile, profiles={}, root=tmp_path,
+             cfg=NS(general=NS(timezone='UTC', relocation_penalty=15), scoring_v2=Config().scoring_v2,
+                    tg_monitor=TgMonitorCfg(min_match_score=0), resumes=[], cv_path=''))
+    app.profile_for = lambda key: profile
+    textgen = NS(match_score=Mock(return_value=(90, 'ok')), outreach=Mock(return_value='Бирюза'),
+                 extract_match_facts=Mock(side_effect=extract))
+    ctx = NS(app=app, db=db, textgen=textgen, notifier=NS(send=AsyncMock()),
+             log=logging.getLogger('smoke-v2-test'), scoring_v2_enabled=True)
+
+    async def classify(*args):
+        return 'relevant', 'hr', 'ok'
+
+    monkeypatch.setattr(monitor, '_classify', classify)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(smoke_io, '_SMOKE_LOCK', asyncio.Lock())
+    return ctx
+
+
+def test_smoke_run_reports_v2_block_and_isolates_v2_failure(tmp_path, monkeypatch, caplog):
+    agency = _fx('agency')
+
+    def extract(text, _profile):
+        if text == agency.text:
+            raise RuntimeError('llm down')
+        return _V2_FACTS
+
+    ctx = _v2_smoke_ctx(tmp_path, monkeypatch, extract)
+    try:
+        asyncio.run(smoke_io.run_smoke(ctx))
+        sent = [c.args[0] for c in ctx.notifier.send.await_args_list]
+        cards = [text for text in sent if '🧪 СМОУК — тестовая вакансия' in text]
+        assert len(cards) == len(FIXTURES)
+        assert ctx.textgen.extract_match_facts.call_count == len(FIXTURES)
+        with_line = [any(line.startswith('🧪 v2: ') for line in card.splitlines()) for card in cards]
+        assert with_line == [f.key != 'agency' for f in FIXTURES]
+        report = next(text for text in sent if 'дошли, проверок' in text)
+        lines = report.splitlines()
+        assert lines[0].startswith(f'🧪 Смоук: {len(FIXTURES)}/{len(FIXTURES)} дошли, проверок ') and ' ✅ · v2 ' in lines[0]
+        header = next(line for line in lines if line.startswith('🧪 v2: '))
+        assert lines[0].endswith('· v2 ' + header.removeprefix('🧪 v2: '))
+        number = FIXTURES.index(agency) + 1
+        assert f'   {number}. {agency.title} — ❌ v2 посчитан: v2 не посчитан (сбой/таймаут — см. лог)' in lines
+        # остальные фикстуры v2 посчитали: общие проверки (балл/строка/кнопка/разбивка) прошли
+        failures = [line for line in lines[lines.index(header) + 1:] if '— ❌ v2' in line]
+        assert not any(fragment in line for line in failures
+                       for fragment in ('v2 посчитан', 'балл', 'строка', 'кнопка', 'разбивка')
+                       if agency.title not in line)
+        rows = ctx.db.conn.execute('SELECT text, match_scores, status FROM tg_vacancies WHERE is_test=1').fetchall()
+        assert len(rows) == len(FIXTURES) and all(row['status'] == 'digested' for row in rows)
+        assert [('"v2"' in row['match_scores']) for row in rows] == [row['text'] != agency.text for row in rows]
+    finally:
+        ctx.db.close()
+
+
+def test_smoke_v2_check_crash_does_not_break_fixture(tmp_path, monkeypatch, caplog):
+    ctx = _v2_smoke_ctx(tmp_path, monkeypatch, lambda _text, _profile: _V2_FACTS)
+    calls = []
+
+    def broken(_ctx, src, ident):
+        calls.append((src, ident))
+        if len(calls) == 2:
+            raise RuntimeError('db is locked')
+        return 'разбивка'
+
+    monkeypatch.setattr(smoke_io, 'breakdown_text', broken)
+    try:
+        with caplog.at_level(logging.WARNING):
+            asyncio.run(smoke_io.run_smoke(ctx))
+        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'дошли, проверок' in c.args[0])
+        assert len(calls) == len(FIXTURES) and all(src == 'tg' for src, _ in calls)
+        assert report.count('❌ v2: ошибка проверки') == 1
+        assert f'   2. {FIXTURES[1].title} — ❌ v2: ошибка проверки' in report
+        assert '[smoke] v2 check failed for hh_link' in caplog.text
+        assert '❌ обработка вакансии' not in report and f'{len(FIXTURES)}/{len(FIXTURES)} дошли' in report
+        assert '✅ кнопка «🟦 Откликнуться через HH»' in report   # старые проверки этой фикстуры на месте
+    finally:
+        ctx.db.close()
+
+
+def test_smoke_not_delivered_fixture_has_no_v2_checks(tmp_path, monkeypatch):
+    ctx = _v2_smoke_ctx(tmp_path, monkeypatch, lambda _text, _profile: _V2_FACTS)
+    ctx.app.cfg.tg_monitor = TgMonitorCfg(min_match_score=95)   # сырой 90 < порога → low_match, карточек нет
+    try:
+        asyncio.run(smoke_io.run_smoke(ctx))
+        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'дошли, проверок' in c.args[0])
+        assert report.splitlines()[0].startswith(f'🧪 Смоук: 0/{len(FIXTURES)} дошли') and ' · v2 ' not in report
+        assert '🧪 v2: проверок нет (нет карточек)' in report
+        ctx.textgen.extract_match_facts.assert_not_called()
+    finally:
+        ctx.db.close()

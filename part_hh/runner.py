@@ -51,6 +51,8 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
+from core.scoring_v2_shadow import v2_of
+from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning, pick_variant, render_profile
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
@@ -133,6 +135,16 @@ def _fit_card(card: str, url: str, limit: int = 3500) -> str:
     return card[:max(0, limit - len(url) - 2)] + '…\n' + url
 
 
+def _v2_row_for(ctx, vac_id) -> list:
+    """Ряд кнопки «разбивка v2» по сохранённой строке HH; нет v2 / сбой чтения → пусто."""
+    try:
+        row = ctx.db.hh_get(vac_id)
+        return v2_button_row('hh', vac_id, row['match_scores']) if row is not None else []
+    except Exception as exc:
+        ctx.log.warning('[part_hh] кнопка разбивки v2 не собрана: %s', type(exc).__name__)
+        return []
+
+
 async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card: str | None,
                            salary='', score=None, canonical_key=None, include_decide=True,
                            text=None, warning: str | None = None) -> ApplyDialogOutcome:
@@ -146,9 +158,11 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
         triage_requested = False
         while True:
             if state == 'DECIDE':
+                v2_row = _v2_row_for(ctx, vac_id)
                 choice = await nf.triage(
                     _fit_card(decide_card or f'{title}\n{url}', url), DECIDE_OPTIONS,
-                    header='Откликнуться на эту вакансию?')
+                    header='Откликнуться на эту вакансию?',
+                    **({'extra_rows': [v2_row]} if v2_row else {}))
                 if not delivered_marked and canonical_key is not None:
                     ctx.db.mark_hh_canonical_delivered(canonical_key)
                     delivered_marked = True
@@ -667,14 +681,35 @@ def _cover_header(base: str, warns: list[str]) -> str:
             + "\n• ".join(display_warnings(warns)) + "\n\n" + base)
 
 
-def _apply_kb(vac_id: str):
-    """Кнопки фоновой карточки: отклик, отложить или «не интересно»."""
+def _apply_kb(vac_id: str, scores=None):
+    """Кнопки фоновой карточки: отклик, отложить или «не интересно» (+ разбивка v2, если есть)."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-    return InlineKeyboardMarkup(inline_keyboard=[[
+    rows = [[
         InlineKeyboardButton(text="✍️ Откликнуться", callback_data=f"hhapply:{vac_id}"),
         InlineKeyboardButton(text="📌 Отложить", callback_data=f"hhdefer:{vac_id}"),
         InlineKeyboardButton(text="👎 Не интересно", callback_data=f"hhskip:{vac_id}"),
-    ]])
+    ]]
+    v2_row = v2_button_row('hh', vac_id, scores)
+    if v2_row:
+        rows.append(v2_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _shadow_v2(ctx, vac_id, text, scores, best_key):
+    """Скоринг v2 в тени для победителя: посчитать и дописать в `match_scores` строки HH.
+
+    Возвращает оценки для карточки: с v2, если он посчитан И сохранён, иначе исходные. Не бросает.
+    """
+    try:
+        shadow = await with_v2(ctx, text, scores, best_key)
+        if shadow is scores:
+            return scores
+        if ctx.db.hh_update_pre_send(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False)):
+            return shadow
+        ctx.log.warning('[part_hh] оценка v2 не сохранена: статус вакансии уже изменился')
+    except Exception as exc:
+        ctx.log.warning('[part_hh] оценка v2 не сохранена: %s', type(exc).__name__, exc_info=True)
+    return scores
 
 
 def _success_notice(title: str, url: str) -> str:
@@ -696,6 +731,25 @@ def _vacancy_url(base_url: str, vacancy_id: str) -> str:
     return f"{base_url.rstrip('/')}/vacancy/{vacancy_id}"
 
 
+async def _ensure_v2(ctx, vac_id, text) -> bool:
+    """Досчитать v2 победителя для карточки, которая сейчас уйдёт владельцу. Не бросает.
+
+    Идемпотентно: у победителя уже есть v2 (в т.ч. восстановленная карточка) → LLM не зовём.
+    Нет текста вакансии (восстановленная карточка без v2) → пропуск. True = v2 дописан в строку.
+    """
+    try:
+        if not text or not scoring_v2_enabled(ctx):
+            return False
+        row = ctx.db.hh_get(vac_id)
+        scores = scores_from_json(row['match_scores']) if row is not None else None
+        if not scores or v2_of(scores) is not None:
+            return False
+        return await _shadow_v2(ctx, vac_id, text, scores, best_key_from_scores(scores)) is not scores
+    except Exception as exc:
+        ctx.log.warning('[part_hh] оценка v2 не посчитана: %s', type(exc).__name__, exc_info=True)
+        return False
+
+
 async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
     """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
     мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
@@ -710,7 +764,8 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
         over_quota = sent_today >= cfg.daily_limit
 
     delivered = 0
-    for _prio, is_hot, v, info, pub in hot + rest:
+    for _prio, is_hot, v, info, pub, *tail in hot + rest:
+        text = tail[0] if tail else ''
         async with _HH_CARD_LOCK:
             row = ctx.db.hh_get(v["id"])
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
@@ -723,11 +778,18 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
                 ctx.db.hh_update_pre_send(v["id"], status="skipped",
                                           skip_reason="дубль вакансии (другой регион)")
                 continue
+            # Скоринг v2 в тени — в момент отправки, после всех отсевов (дубли/статус).
+            await _ensure_v2(ctx, v["id"], text)
+            # LLM-вызов мог занять время (и не сохраниться, если статус сменился): строку
+            # перечитываем и статус перепроверяем всегда.
+            row = ctx.db.hh_get(v["id"])
+            if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
+                continue
             note = (f"\n⚠️ Дневной лимит бота исчерпан ({sent_today}/{cfg.daily_limit}) — "
                     f"это отклик сверх лимита." if is_hot and over_quota else "")
             prefix = "🔥 Горящая вакансия (свежая + высокий мэтч):\n" if is_hot else ""
             await nf.bot.send_message(nf.owner_id, prefix + _format_card(v, info, pub, row, ctx_profiles(ctx)) + note,
-                                      reply_markup=_apply_kb(v["id"]))
+                                      reply_markup=_apply_kb(v["id"], row["match_scores"]))
             ctx.db.mark_hh_delivered(v["id"])
             ctx.db.mark_hh_canonical_delivered(key)
             ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
@@ -950,7 +1012,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     fresh = ranking.freshness(published_at, now, cfg.vacancy_max_age_days)
                     prio = ranking.priority(score, fresh, cfg)
                     hot = ranking.is_hot(score, published_at, now, cfg)
-                    matched_cards.append((prio, hot, v, info, published_at))
+                    matched_cards.append((prio, hot, v, info, published_at, text))
                     batch_keys.add(key)   # регион-дубли дальше по батчу отсекутся до скоринга
                     continue
                 interactive_cards.append((v, info, published_at, key, text, score))
@@ -961,6 +1023,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 ctx.db.hh_update_pre_send(v['id'], status='skipped',
                                           skip_reason='дубль вакансии (другой регион)')
                 continue
+            # Скоринг v2 в тени — прямо перед показом карточки, после проверок стопа/квоты/дублей.
+            await _ensure_v2(ctx, v['id'], text)
             card = _format_card(v, info, published_at, ctx.db.hh_get(v['id']), ctx_profiles(ctx))
             outcome = await _dialog_guarded(
                 ctx, vac_id=v['id'], url=v['url'], title=v['title'],
@@ -1362,6 +1426,10 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             ):
                 await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
                 return
+        if scores is not None:
+            # Скоринг v2 в тени (вне try v1: сбой v2 не должен выглядеть как сбой оценки v1).
+            # Карточка этой вакансии показывается всегда — порога здесь нет.
+            scores = await _shadow_v2(ctx, hh_id, text, scores, best_key_from_scores(scores))
         warning = await _link_check(ctx, tg['text'], title, text)
         card = f'🟦 {title}\n{company}'
         for line in match_lines(scores, ctx_profiles(ctx), score):
@@ -1372,7 +1440,12 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             card += f'\n{AGENCY_BADGE}'
         if warning:
             card += f'\n{warning}'
-        await nf.send(card)
+        v2_row = v2_button_row('hh', hh_id, scores)
+        if v2_row:
+            from aiogram.types import InlineKeyboardMarkup
+            await nf.send(card, reply_markup=InlineKeyboardMarkup(inline_keyboard=[v2_row]))
+        else:
+            await nf.send(card)
         outcome = await _dialog_guarded(
             ctx, vac_id=hh_id, url=url, title=title, decide_card=None,
             triage_card=None, salary=info.get('salary', ''), score=score,

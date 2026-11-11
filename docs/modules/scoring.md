@@ -6,7 +6,7 @@
 из переданного `ctx`/`vacancy`-строки).
 
 ## Публичные функции
-- `match_lines(scores, profiles=None, score=None) -> list[str]` — строки карточки с оценкой победителя, ключом профиля, его headline и короткой причиной; при битых оценках — только переданный int score.
+- `match_lines(scores, profiles=None, score=None) -> list[str]` — строки карточки с оценкой победителя, ключом профиля, его headline и короткой причиной; при битых оценках — только переданный int score. **Скоринг v2 (11.11, кусок В):** сразу после строки «🎯 Мэтч» добавляется «🧪 v2: N%», если в записи победителя есть `v2.score` строго `int` (не `bool`/`None`/строка); иначе строки нет. На выбор победителя ключ `v2` не влияет.
 - `ctx_profiles(ctx)` — профили из `ctx.app.profiles` или `None`, если `ctx.app` нет (тестовые/урезанные контексты): рендер карточки не должен падать — фолбэк «только ключ».
 - `reason_line(reason)` — общая строка «💬 причина» (одна строка, ≤160 симв., «…»); зовут `match_lines` и HH `_format_card` (фолбэк на `info.reason`, если в `match_scores` причины нет).
 - `score_profiles(score_fn, text, profiles) -> ProfileScores` — прогоняет `score_fn(text, profile)`
@@ -58,7 +58,7 @@
 ### `core/scoring_v2.py` — движок весов скоринга v2 (11.11, кусок А; чистое, без сети/LLM/БД)
 **Зачем:** целостная LLM-оценка v1 плавает и слипает линейный HR в 35. В v2 LLM только ИЗВЛЕКАЕТ факты (кусок Б,
 `core/text_gen.py`), а итог по весам юзера считает этот модуль — объяснимо по пунктам, тестируемо, правка весов без
-платных перепрогонов. Пока НЕ подключён к пайплайнам (кусок В: тень рядом с v1 + строка разбивки на карточке).
+платных перепрогонов. С 11.11 (кусок В) считается В ТЕНИ рядом с v1 — см. раздел «Скоринг v2 в тени» ниже.
 - `CRITERIA` — `salary, role_grade, tasks, format, domain, company_tier, company_model, employment, currency, stack`;
   `BONUSES` — `relocation, benefits`. Плюс кортежи-перечисления контракта фактов (`GRADES`, `DOMAINS`, `WORK_FORMATS`…).
 - `score_v2(facts, profile_scoring, preset) -> V2Result` — итог. `raw = Σ(w·v) / Σ(w по пунктам с данными) × 100`;
@@ -103,7 +103,57 @@ full 1.0 / контракт ≥3 мес 0.8 / <3 мес или project 0.4 / к�
 валюта по `location_region` · стек — доля пунктов `stack_vacancy`, найденных в `skills` (точное совпадение без
 регистра; только если непусты оба). У HR-профиля `skills` — фразы, стек почти всегда ≈0 (вес 0.02, осознанно).
 
+### Скоринг v2 в тени (11.11, кусок В) — `core/scoring_v2_shadow.py` (чистое) + `core/scoring_v2_shadow_io.py` (I/O)
+**Зачем:** сравнить v2 с v1 на живых вакансиях, ничего не меняя в работе бота. v2 НЕ влияет на доставку, пороги, сортировку,
+выбор профиля (`best_key`), автопилот и `/smoke`. Считается ПОСЛЕ v1, только для профиля-победителя и только для вакансии,
+которая реально идёт в карточку (после отсева по порогу) — один LLM-вызов `extract_match_facts` на вакансию.
+**Хранение (без миграции):** `match_scores[<победитель>]["v2"] = {score, raw, cap, bonuses, breakdown:[{name, weight, value,
+contribution}], reason, preset}`; остальные ключи записи и записи других профилей не меняются. Кнопка разбивки читает это из
+БД и НЕ пересчитывает.
+
+Чистое (`core/scoring_v2_shadow.py`):
+- `check_scoring_v2(cfg, profiles, default_profile) -> list[str]` — обёртка над `validate_scoring_v2` для старта: пустые
+  `profiles` (single-режим) → `{"default": default_profile}`; исключение проверки превращается в ошибку из списка.
+- `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись; `score` не `int` → `None`.
+- `attach_v2(scores, best_key, entry) -> dict` — копия `scores` с `v2` у победителя (вход не мутирует); нет записи
+  победителя → возвращает исходный объект.
+- `v2_of(scores) -> dict|None` — запись v2 победителя (по `best_key_from_scores`) из разобранного `match_scores`.
+- `format_breakdown(entry) -> str|None` — текст сообщения-разбивки: по пункту «название — вес% × оценка%» или
+  «(нет данных)», бонусы, балл до бонусов и потолка, потолок детальности, пометки. Русские названия пунктов —
+  `CRITERION_LABELS`, бонусов — `BONUS_LABELS`. Битая запись → `None`.
+- `v2_callback_data(src, ident) -> str|None` / `parse_v2_callback(data) -> (src, id)|None` — кнопка **`v2b:<src>:<id>`**,
+  `src` ∈ `tg|hh|habr` (`V2_SOURCES`), `id` — только цифры (1–20), разбор `fullmatch`. Константы: `V2_KEY`,
+  `V2_CALLBACK_PREFIX`, `V2_BUTTON_TEXT` «🧪 разбивка v2», `NO_V2_TEXT` «Для этой вакансии нет оценки v2».
+
+I/O (`core/scoring_v2_shadow_io.py`):
+- `scoring_v2_enabled(ctx) -> bool` — `getattr(ctx, "scoring_v2_enabled", False) is True`; контекст без атрибута = выключено.
+- `compute_v2(ctx, vacancy_text, winner_profile) -> dict|None` — v2 выключен или `ctx.textgen is None` → `None` БЕЗ вызова
+  LLM. Иначе `asyncio.to_thread(ctx.textgen.extract_match_facts, …)` → `effective_scoring(profile, base=первый профиль)` →
+  `resolve_preset` → `score_v2` → `v2_entry`. Любой сбой (исключение, факты не распознаны, нет пресета, нет балла) →
+  `None` + WARN; никогда 0. **Таймаут:** LLM-вызов обёрнут в `asyncio.wait_for(..., V2_LLM_TIMEOUT)` (45 с, константа
+  модуля) — зависший провайдер не держит доставку TG (`_delivery_lock`), HH и Хабра; таймаут → `None` + WARN.
+  **Перепроверка конфигурации:** ДО LLM-вызова на ТЕКУЩИХ `ctx.app.profiles` зовётся `check_scoring_v2` — профиль,
+  сломанный правкой на лету (`/onboard`), даёт `None` + WARN без траты вызова; стартовый флаг остаётся внешним гейтом.
+- `with_v2(ctx, vacancy_text, scores, best_key) -> dict` — `scores` с v2 у победителя или ТОТ ЖЕ объект `scores`, если v2
+  нет (вызывающий сравнивает `is`); не бросает. Сохраняет в БД вызывающий.
+- `scores_from_json(raw) -> dict|None` — `match_scores` из строки БД; битое → `None`.
+- `v2_button_row(src, ident, scores) -> list` — ряд с кнопкой разбивки, только если у победителя есть v2 (`scores` — dict
+  или JSON-строка); иначе `[]`.
+- `init_scoring_v2(ctx) -> bool` — проверка на старте: ошибки → WARN по каждой + ОДНО уведомление владельцу (первые 5,
+  отправка в `try/except`), `ctx.scoring_v2_enabled = False`; иначе `True`. Старт не блокирует.
+- `setup(ctx)` — зовётся из `main.py` после `metrics_setup`: `init_scoring_v2` + регистрация обработчика `v2b:` (фильтр
+  `F.from_user.id == owner`, как у Хабра). Нажатие: бот шлёт разбивку отдельным сообщением; нет данных (старая карточка,
+  битый JSON, сбой чтения БД) → тост `NO_V2_TEXT`.
+
+**Где считается:** TG — `_deliver_row` после проверки порога `low_match` (не для смоука `is_test`); HH — в момент отправки
+карточки (`part_hh.runner._ensure_v2` в `run_hh_cycle`/`_send_screen_results`) и `apply_from_tg` после оценки; Хабр — `run_habr_pass` до
+`habr_save_score`, только при статусе `matched`. Подробности — в доках частей.
+
 ## Инварианты-грабли
+- **Скоринг v2 в тени не трогает v1.** Сбой v2 → карточка уходит без строки и кнопки v2; запись v2 лежит только у
+  победителя. Профили правятся на лету (`/onboard`), стартовый флаг при этом не меняется: `compute_v2` перепроверяет
+  текущую конфигурацию перед каждым LLM-вызовом (сломали → `None` + WARN без вызова; починили → v2 снова считается).
+  Конфигурация, сломанная уже НА СТАРТЕ, включается только рестартом.
 - **Скоринг v2: `None` = «нет данных», не вердикт (класс B).** Все пункты без данных → `score=None`, не 0; бонусы и
   потолок тогда не применяются. `bool` — не число; значения вне enum/чужие типы → None. Движок не бросает на кривых
   фактах/конфиге (WARN + None по пункту).

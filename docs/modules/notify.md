@@ -49,3 +49,8 @@
 - **Кто зовёт:** `part_hh` (confirm отклика + choose профиля), `part_tg_outreach` (confirm ЛС + choose),
   `core/diagnostics`/`core/settings_menu` (команды/панель), `core/metrics`/`core/balance` (алерты),
   `main.py` (стартовое уведомление, polling). БД не трогает.
+
+## Дополнение 11.11 — `triage(..., extra_rows=None)`
+`triage(card, options, *, header=None, extra_rows=None)` — `extra_rows` (список готовых рядов `InlineKeyboardButton`)
+дописывается под вариантами выбора. Кнопки со своим `callback_data` выбор НЕ завершают (их ловит собственный обработчик);
+после выбора `_mark` снимает всю клавиатуру вместе с ними. Используется HH-диалогом для кнопки «🧪 разбивка v2» (`v2b:`).

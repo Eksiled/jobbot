@@ -42,6 +42,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
+from core.scoring_v2_shadow_io import v2_button_row, with_v2
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -699,6 +700,16 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
                                  match_scores=match_scores)
+        # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
+        # На доставку/порог/выбор профиля не влияет; смоук-фикстуры v2 не считают.
+        if not is_test:
+            shadow = await with_v2(ctx, apply_text, scores, best_key)
+            if shadow is not scores:
+                try:
+                    ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
+                    scores = shadow
+                except Exception:
+                    ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
     if not is_test and origin_kind == "original" and msg is not None:
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
         if resolved_username and resolved_username != sender_username:
@@ -765,6 +776,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             smoke_info['buttons'] = [button.callback_data or button.url for button in first_row]
         rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
                      InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
+        v2_row = v2_button_row("tg", vac_id, scores) if score is not None else []
+        if v2_row:
+            rows.append(v2_row)
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
         try:
             await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)

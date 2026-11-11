@@ -177,9 +177,11 @@ def scoring_text(vac, description):
         description]))[:8000]
 
 
-def format_card(vac, info, hh_status):
-    lines = [f"🟪 Хабр: {vac.title} — мэтч {info.get('score', 0)}%",
-             f"🏢 {vac.company}" + (f" · {vac.grade}" if vac.grade else '')]
+def format_card(vac, info, hh_status, v2_score=None):
+    lines = [f"🟪 Хабр: {vac.title} — мэтч {info.get('score', 0)}%"]
+    if type(v2_score) is int:
+        lines.append(f'🧪 v2: {v2_score}%')
+    lines.append(f"🏢 {vac.company}" + (f" · {vac.grade}" if vac.grade else ''))
     if info.get('summary'):
         lines.append(f"📝 {info['summary']}")
     meta = [f"{label}: {info[key]}" for key, label in [('format', 'формат'), ('domain', 'домен')] if info.get(key)]

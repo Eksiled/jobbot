@@ -1,10 +1,12 @@
 """Synthetic vacancies and side-effect-free smoke assertions."""
 import json
+import math
 import re
 from dataclasses import dataclass, field
 
 from core.code_phrase import confirm_lines
 from core.relocation import RELOC_ABROAD, apply_relocation_penalty
+from core.scoring_v2_shadow import V2_CALLBACK_PREFIX
 from core.vacancy_grade import grade_source, vacancy_grade
 
 
@@ -44,6 +46,7 @@ class FixtureResult:
     score: int | None = None
     raw_score: int | None = None
     checks: list[CheckResult] = field(default_factory=list)
+    v2_checks: list[CheckResult] = field(default_factory=list)
 
 
 def check_pipeline(fixture, row, *, info=None, penalty=15):
@@ -97,6 +100,59 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
     return checks
 
 
+_V2_TOL = 1e-6
+# Короткие русские имена пунктов v2 для подписей проверок (ключи — из core.scoring_v2.CRITERIA).
+_V2_NAMES = {'format': 'формат', 'domain': 'домен', 'company_model': 'модель компании', 'salary': 'зарплата'}
+# Пороговые правила по фикстурам: (пункт, вид, границы). LLM недетерминирован — проверяем коридоры, не точный балл.
+_V2_RULES = {
+    'relocation': (('format', 'le', 0.2),),
+    'plain_remote': (('format', 'eq', 1.0), ('domain', 'eq', 1.0)),
+    'agency': (('company_model', 'eq', 0.3),),
+    'code_phrase': (('salary', 'range', (0.7, 0.9)),),
+}
+
+
+def _v2_num(value):
+    return f'{value:g}'
+
+
+def _v2_item_check(v2, name, kind, bound):
+    title = 'v2 ' + _V2_NAMES.get(name, name)
+    want = (f'≤ {_v2_num(bound)}' if kind == 'le' else f'= {_v2_num(bound)}' if kind == 'eq'
+            else f'{_v2_num(bound[0])}–{_v2_num(bound[1])}')
+    breakdown = v2.get('breakdown')
+    item = next((i for i in breakdown if isinstance(i, dict) and i.get('name') == name), None) \
+        if isinstance(breakdown, list) else None
+    value = item.get('value') if item is not None else None
+    if type(value) not in (int, float):
+        return CheckResult(f'{title} {want} (нет данных)', False)
+    if kind == 'le':
+        passed = value <= bound + _V2_TOL
+    elif kind == 'eq':
+        passed = math.isclose(value, bound, abs_tol=_V2_TOL)
+    else:
+        passed = bound[0] - _V2_TOL <= value <= bound[1] + _V2_TOL
+    return CheckResult(f'{title} {want} (факт {_v2_num(value)})', passed)
+
+
+def check_v2(fixture, v2, *, card_line=False, buttons=(), breakdown=None, reason=''):
+    """Проверки скоринга v2 для фикстуры с карточкой: общие (балл/строка/кнопка/разбивка) + пороги по фикстуре."""
+    if not isinstance(v2, dict):
+        return [CheckResult('v2 посчитан: ' + (reason or 'нет данных'), False)]
+    score = v2.get('score')
+    is_int = type(score) is int
+    checks = [CheckResult('v2 балл — целое' + ('' if is_int else f' (факт {score!r})'), is_int),
+              CheckResult('v2 строка «🧪 v2» на карточке', card_line is True),
+              CheckResult('v2 кнопка разбивки', any(isinstance(b, str) and b.startswith(V2_CALLBACK_PREFIX)
+                                                    for b in buttons or ())),
+              CheckResult('v2 разбивка открывается', isinstance(breakdown, str) and bool(breakdown.strip()))]
+    if fixture.key == 'low_info':
+        checks.append(CheckResult(f'v2 итог ≤ 30 (факт {score})', score <= 30) if is_int
+                      else CheckResult('v2 итог ≤ 30 (нет данных)', False))
+    checks.extend(_v2_item_check(v2, *rule) for rule in _V2_RULES.get(fixture.key, ()))
+    return checks
+
+
 def check_draft(fixture, draft, *, contacts=None, cv_exists=False):
     if not draft or not draft.strip():
         checks = [CheckResult('генерация письма', False)]
@@ -124,7 +180,10 @@ def check_draft(fixture, draft, *, contacts=None, cv_exists=False):
 
 def render_report(results):
     checks = [c for result in results for c in result.checks]
-    lines = [f'🧪 Смоук: {sum(r.delivered for r in results)}/{len(results)} дошли, проверок {sum(c.passed for c in checks)}/{len(checks)} ✅']
+    v2_checks = [c for result in results for c in result.v2_checks]
+    v2_total = f'{sum(c.passed for c in v2_checks)}/{len(v2_checks)}' if v2_checks else ''
+    lines = [f'🧪 Смоук: {sum(r.delivered for r in results)}/{len(results)} дошли, проверок {sum(c.passed for c in checks)}/{len(checks)} ✅'
+             + (' · v2 ' + v2_total if v2_total else '')]
     for n, result in enumerate(results, 1):
         state = '✅ дошла' if result.delivered else '❌ ' + (result.detail or 'не дошла')[:180]
         score = f' · мэтч {result.score}%' if result.score is not None else ''
@@ -133,6 +192,12 @@ def render_report(results):
             score += f' (сырой {result.raw_score}' + (f', −{difference}' if difference is not None and difference > 0 else '') + ')'
         lines.append(f'{n}. {result.fixture.title} — {state}{score}')
         lines.append('   ' + ' · '.join(('✅ ' if c.passed else '❌ ') + c.label for c in result.checks))
+    if v2_checks:
+        lines.append('🧪 v2: ' + v2_total)
+        lines.extend(f'   {n}. {result.fixture.title} — ❌ {c.label[:200]}'
+                     for n, result in enumerate(results, 1) for c in result.v2_checks if not c.passed)
+    else:
+        lines.append('🧪 v2: проверок нет (нет карточек)')
     footer = 'Карточки выше — кнопки рабочие; «Написать» уйдёт в Избранное. Тестовые записи удалятся при следующем /smoke.'
     body = '\n'.join(lines)
     limit = 4000 - len(footer) - 1

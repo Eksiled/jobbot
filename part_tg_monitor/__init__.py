@@ -42,7 +42,8 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.scoring_v2_shadow_io import v2_button_row, with_v2
+from core.scoring_v2_shadow import v2_of
+from core.scoring_v2_shadow_io import scoring_v2_enabled, v2_button_row, with_v2
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -677,6 +678,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     score = None
     raw_score = None
     match_reason = None
+    v2_save_failed = False
     default_profile = getattr(ctx.app, 'profile', None)
     agency = agency_verdict(apply_text)
     low_info = low_info_post(apply_text)
@@ -713,17 +715,17 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
                                  match_scores=match_scores)
         # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
-        # На доставку/порог/выбор профиля не влияет; смоук-фикстуры v2 не считают.
+        # На доставку/порог/выбор профиля не влияет; смоук-фикстуры считают v2 так же (для проверок /smoke).
         # Считается под локом доставки (как v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
         # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
-        if not is_test:
-            shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
-            if shadow is not scores:
-                try:
-                    ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
-                    scores = shadow
-                except Exception:
-                    ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
+        shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
+        if shadow is not scores:
+            try:
+                ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
+                scores = shadow
+            except Exception:
+                v2_save_failed = True
+                ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
     if not is_test and origin_kind == "original" and msg is not None:
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
         if resolved_username and resolved_username != sender_username:
@@ -793,6 +795,16 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         v2_row = v2_button_row("tg", vac_id, scores) if score is not None else []
         if v2_row:
             rows.append(v2_row)
+        if smoke_info is not None:
+            v2 = v2_of(scores) if score is not None else None
+            smoke_info.update(
+                v2=v2,
+                v2_reason='' if v2 is not None else
+                'не удалось сохранить v2' if v2_save_failed else
+                'v2 выключен' if not scoring_v2_enabled(ctx) else
+                'нет LLM' if ctx.textgen is None else 'v2 не посчитан (сбой/таймаут — см. лог)',
+                v2_line=any(part.startswith('🧪 v2') for part in parts),
+                v2_buttons=[button.callback_data for button in v2_row])
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
         try:
             await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
@@ -803,6 +815,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
             if smoke_info is not None:
                 smoke_info['buttons'] = []
+                smoke_info['v2_buttons'] = []
     except Exception:
         ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
         return "failed"

@@ -225,6 +225,14 @@ def _stored_scores(ctx, src: str, ident: str):
     return scores_from_json(row["match_scores"]) if row is not None else None
 
 
+def breakdown_text(ctx, src: str, ident) -> str | None:
+    """Текст разбивки v2 по сохранённой записи вакансии (БД, без пересчёта); нет строки/v2 → None.
+
+    Один рендер для кнопки «🧪 разбивка v2» и для проверок `/smoke`. Ошибки чтения БД летят наружу.
+    """
+    return format_breakdown(v2_of(_stored_scores(ctx, src, str(ident))))
+
+
 async def setup(ctx) -> None:
     """Старт: проверка конфигурации + регистрация обработчика кнопки разбивки (только владелец)."""
     try:
@@ -239,7 +247,7 @@ async def setup(ctx) -> None:
             await cb.answer("Некорректный идентификатор")
             return
         try:
-            text = format_breakdown(v2_of(_stored_scores(ctx, *parsed)))
+            text = breakdown_text(ctx, *parsed)
         except Exception as exc:
             ctx.log.warning("[scoring_v2] разбивка не прочитана: %s", type(exc).__name__, exc_info=True)
             text = None

@@ -843,7 +843,7 @@ def test_compute_v2_timeout_parameter_overrides_default(monkeypatch, caplog):
     assert result is None and waited < 1 and "LLM не ответила за 0.02 с" in caplog.text
 
 
-@pytest.mark.parametrize("case", ["low_match", "disabled", "smoke"])
+@pytest.mark.parametrize("case", ["low_match", "disabled"])
 def test_tg_v2_not_computed(tmp_path, monkeypatch, case):
     db = DB(tmp_path / "tg_skip.sqlite")
     textgen = _textgen(match_score=Mock(return_value=(50 if case == "low_match" else 80, "ok")))
@@ -851,14 +851,92 @@ def test_tg_v2_not_computed(tmp_path, monkeypatch, case):
     monkeypatch.setattr(monitor, "_sent_ids", set())
     try:
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
-        extra = {"is_test": True, "smoke_title": "смоук", "smoke_info": {}} if case == "smoke" else {}
-        result = _tg_deliver(ctx, vac_id, **extra)
+        result = _tg_deliver(ctx, vac_id)
         row = db.get_tg_vacancy(vac_id)
         assert (result, row["status"]) == (("terminal", "low_match") if case == "low_match" else ("delivered", "digested"))
         textgen.extract_match_facts.assert_not_called()
         assert all("v2" not in entry for entry in json.loads(row["match_scores"]).values())
         if case != "low_match":
             assert "🧪 v2" not in ctx.notifier.send.await_args.args[0]
+    finally:
+        db.close()
+
+
+def test_tg_smoke_row_computes_v2_like_live(tmp_path, monkeypatch):
+    db = DB(tmp_path / "tg_smoke.sqlite")
+    textgen = _textgen(match_score=Mock(side_effect=[(72, "первый"), (90, "второй")]))
+    ctx = _tg_ctx(db, textgen)
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    seen = {}
+    real = monitor.with_v2
+
+    async def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(monitor, "with_v2", spy)
+    try:
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none", is_test=True)
+        info = {}
+        assert _tg_deliver(ctx, vac_id, is_test=True, smoke_title="смоук", smoke_info=info) == "delivered"
+        assert seen == {"timeout": 15.0}   # тот же потолок ожидания, что у живых
+        textgen.extract_match_facts.assert_called_once_with(POST, ctx.app.profiles["two"])
+        scores = json.loads(db.get_tg_vacancy(vac_id)["match_scores"])
+        assert scores["two"]["v2"] == _entry() and "v2" not in scores["one"]
+        assert f"🧪 v2: {_entry()['score']}%" in ctx.notifier.send.await_args.args[0].splitlines()
+        assert _tg_buttons(ctx.notifier.send)[-1] == f"v2b:tg:{vac_id}"
+        assert info["v2"] == _entry() and info["v2_reason"] == ""
+        assert info["v2_line"] is True and info["v2_buttons"] == [f"v2b:tg:{vac_id}"]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("case, reason", [
+    ("disabled", "v2 выключен"),
+    ("failed", "v2 не посчитан (сбой/таймаут — см. лог)"),
+    ("save_failed", "не удалось сохранить v2"),
+    ("no_llm", "нет LLM"),
+])
+def test_tg_smoke_info_v2_reason_when_missing(tmp_path, monkeypatch, case, reason):
+    db = DB(tmp_path / "tg_smoke_reason.sqlite")
+    facts = Mock(side_effect=RuntimeError("llm down")) if case == "failed" else Mock(return_value=FACTS)
+    textgen = None if case == "no_llm" else NS(match_score=Mock(return_value=(80, "ok")), extract_match_facts=facts)
+    ctx = _tg_ctx(db, textgen, enabled=None if case == "disabled" else True)
+    monkeypatch.setattr(monitor, "_sent_ids", set())
+    try:
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none", is_test=True)
+        if case == "save_failed":
+            real_update = db.update_tg_vacancy
+
+            def update(vid, **fields):
+                if '"v2"' in str(fields.get("match_scores", "")):
+                    raise RuntimeError("db is locked")
+                return real_update(vid, **fields)
+
+            monkeypatch.setattr(db, "update_tg_vacancy", update)
+        info = {}
+        assert _tg_deliver(ctx, vac_id, is_test=True, smoke_title="смоук", smoke_info=info) == "delivered"
+        assert info["v2"] is None and info["v2_reason"] == reason
+        assert info["v2_line"] is False and info["v2_buttons"] == []
+        assert "🧪 v2" not in ctx.notifier.send.await_args.args[0]
+        if case == "disabled":
+            facts.assert_not_called()
+    finally:
+        db.close()
+
+
+def test_breakdown_text_is_shared_render(tmp_path):
+    db = DB(tmp_path / "bd.sqlite")
+    try:
+        scores = attach_v2({"one": {"score": 80, "reason": "ok"}}, "one", _entry())
+        vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
+        db.update_tg_vacancy(vac_id, match_scores=json.dumps(scores, ensure_ascii=False))
+        plain = db.add_tg_vacancy("@jobs", 2, POST + " 2", relevance="relevant", apply_method="none")
+        ctx = NS(db=db)
+        assert shadow_io.breakdown_text(ctx, "tg", vac_id) == format_breakdown(_entry())
+        assert shadow_io.breakdown_text(ctx, "tg", str(vac_id)) == format_breakdown(_entry())
+        assert shadow_io.breakdown_text(ctx, "tg", plain) is None
+        assert shadow_io.breakdown_text(ctx, "tg", 999999) is None
     finally:
         db.close()
 

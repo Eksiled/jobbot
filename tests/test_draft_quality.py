@@ -229,12 +229,12 @@ def test_outreach_prompt_requires_paragraphs():
 
 
 def test_strip_foreign_telegram_contacts_preserves_own_and_email():
-    text = 'Пишите @viktor_safonov или t.me/foreign\nTelegram: @it_is_Eksi\nEmail: user@example.com'
-    result = strip_foreign_contacts(text, 'https://t.me/it_is_Eksi')
-    assert '@viktor_safonov' not in result and 't.me/foreign' not in result
-    assert 'Telegram: @it_is_Eksi' in result and 'user@example.com' in result
-    assert strip_foreign_contacts('t.me/IT_IS_EKSI', '@it_is_Eksi') == 't.me/IT_IS_EKSI'
-    assert strip_foreign_contacts('@it_is_Eksi_extra', '@it_is_Eksi') == ''
+    text = 'Пишите @ivan_primerov или t.me/foreign\nTelegram: @Cand_Example\nEmail: user@example.com'
+    result = strip_foreign_contacts(text, 'https://t.me/Cand_Example')
+    assert '@ivan_primerov' not in result and 't.me/foreign' not in result
+    assert 'Telegram: @Cand_Example' in result and 'user@example.com' in result
+    assert strip_foreign_contacts('t.me/CAND_EXAMPLE', '@Cand_Example') == 't.me/CAND_EXAMPLE'
+    assert strip_foreign_contacts('@Cand_Example_extra', '@Cand_Example') == ''
 
 
 def test_strip_foreign_telegram_drops_empty_signature():
@@ -250,10 +250,10 @@ def test_foreign_link_path_removed_own_path_and_email_preserved():
     assert strip_foreign_contacts(text, '@own') == ' and https://t.me/own/456 user@example.com'
 
 
-@pytest.mark.parametrize('own', ['t.me/it_is_Eksi/123', '@it_is_Eksi (Viktor)', 'it_is_Eksi  '])
+@pytest.mark.parametrize('own', ['t.me/Cand_Example/123', '@Cand_Example (Ivan)', 'Cand_Example  '])
 def test_noncanonical_own_telegram_preserves_signature(own):
-    text = '@it_is_Eksi t.me/it_is_Eksi @foreign'
-    assert strip_foreign_contacts(text, own) == '@it_is_Eksi t.me/it_is_Eksi '
+    text = '@Cand_Example t.me/Cand_Example @foreign'
+    assert strip_foreign_contacts(text, own) == '@Cand_Example t.me/Cand_Example '
 
 
 @pytest.mark.parametrize('link, suffix', [
@@ -290,7 +290,7 @@ def test_fallback_result_is_normalized_without_finalizing_again(method):
     ({}, 'Body  ', 'Body'),
     ({'telegram': '@user', 'email': 'user@example.com'}, 'Body',
      'Body\n\nTelegram: @user\nEmail: user@example.com'),
-    ({'telegram': '@real'}, 'Body @viktor_from_name', 'Body\n\nTelegram: @real'),
+    ({'telegram': '@real'}, 'Body @ivan_from_name', 'Body\n\nTelegram: @real'),
     ({'telegram': '@own'}, '@invented @own', ''),
     ({'telegram': 'https://t.me/User_Name'}, 'Body', 'Body\n\nTelegram: https://t.me/User_Name'),
 ])

@@ -102,7 +102,7 @@
   вырезает чужие/выдуманные TG-контакты (сохраняя свой, устойчив к неканоничному собственному telegram) +
   `EMAIL_RE` чистит выдуманные email, затем `_contact_signature` приклеивает РЕАЛЬНЫЙ контакт из
   `profile.contacts`. Применён в `cover_letter`/`outreach` (норма+фолбэк). Закрывает регресс B67 (LLM
-  выдумывал @-хэндл из имени «Виктор Сафонов») и email-утечку. Пустые `contacts` у профиля → подписи нет
+  выдумывал @-хэндл из имени «Иван Примеров») и email-утечку. Пустые `contacts` у профиля → подписи нет
   (онборд наследует контакты из базового `profile.yaml`, см. `core/onboard`).
   **`_finalize_contacts(text, profile, with_signature=True, include_email=True)`** (`_contact_signature(profile, include_email)`):
   `include_email=False` — HH-сопровод (`cover_letter`, решение 09.11): Telegram-строка есть, Email нет; email модели стрипается всегда.

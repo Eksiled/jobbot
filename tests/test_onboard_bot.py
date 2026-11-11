@@ -50,19 +50,16 @@ def test_direction_labels_in_summary():
     assert 'Направление: auto-code' in module.summary_text({'profile': {'direction': 'auto-code'}})
 
 
-@pytest.mark.parametrize('contents, warning', [
-    (b'scalar', False), (b'- item\n', False), (b'contacts: [item]\n', False),
-    (b'contacts: scalar\n', False), (b'\xff', True), (b'contacts: [\n', True),
-])
-def test_add_profile_ignores_invalid_base_contacts(tmp_path, monkeypatch, caplog, contents, warning):
+@pytest.mark.parametrize('contacts', [None, {}, [], 'scalar'])
+def test_add_profile_ignores_invalid_base_contacts(tmp_path, monkeypatch, contacts):
     async def run():
         config_dir = tmp_path / 'config'
         config_dir.mkdir()
-        (config_dir / 'profile.yaml').write_bytes(contents)
         binding = SimpleNamespace(key='new', profile='config/profile.new.yaml')
         cfg = SimpleNamespace(resumes=[])
         ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123),
-                              app=SimpleNamespace(root=tmp_path, cfg=cfg))
+                              app=SimpleNamespace(root=tmp_path, cfg=cfg,
+                                                  profile=SimpleNamespace(contacts=contacts)))
         cb = SimpleNamespace(data='profile:apply', answer=AsyncMock(),
                              message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
         monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
@@ -75,7 +72,6 @@ def test_add_profile_ignores_invalid_base_contacts(tmp_path, monkeypatch, caplog
         await module._profile_callback(ctx, cb)
         profile = yaml.safe_load((config_dir / 'profile.new.yaml').read_text(encoding='utf-8'))
         assert profile['contacts'] == {}
-        assert ('Could not read base profile contacts' in caplog.text) is warning
 
     asyncio.run(run())
 
@@ -84,12 +80,12 @@ def test_add_profile_reads_base_contacts(tmp_path, monkeypatch):
     async def run():
         config_dir = tmp_path / 'config'
         config_dir.mkdir()
-        (config_dir / 'profile.yaml').write_text(
-            'contacts:\n  telegram: "@base"\n  email: base@example.com\n', encoding='utf-8')
         binding = SimpleNamespace(key='new', profile='config/profile.new.yaml')
         cfg = SimpleNamespace(resumes=[])
         ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123),
-                              app=SimpleNamespace(root=tmp_path, cfg=cfg))
+                              app=SimpleNamespace(root=tmp_path, cfg=cfg,
+                                                  profile=SimpleNamespace(contacts={
+                                                      'telegram': '@base', 'email': 'base@example.com'})))
         cb = SimpleNamespace(data='profile:apply', answer=AsyncMock(),
                              message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
         monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
@@ -102,6 +98,36 @@ def test_add_profile_reads_base_contacts(tmp_path, monkeypatch):
         await module._profile_callback(ctx, cb)
         profile = yaml.safe_load((config_dir / 'profile.new.yaml').read_text(encoding='utf-8'))
         assert profile['contacts'] == {'telegram': '@base', 'email': 'base@example.com'}
+
+    asyncio.run(run())
+
+
+def test_add_profile_uses_current_default_binding_contacts(tmp_path, monkeypatch):
+    async def run():
+        config_dir = tmp_path / 'config'
+        config_dir.mkdir()
+        (config_dir / 'profile.default.local.yaml').write_text(
+            'contacts:\n  telegram: "@current"\n', encoding='utf-8')
+        binding = SimpleNamespace(key='new', profile='config/profile.new.yaml')
+        cfg = SimpleNamespace(resumes=[SimpleNamespace(
+            key='default', profile='config/profile.default.local.yaml', cv_path='')])
+        ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123),
+                              app=SimpleNamespace(root=tmp_path, cfg=cfg,
+                                                  profile=SimpleNamespace(contacts={'telegram': '@stale'}),
+                                                  profiles={'default': SimpleNamespace(
+                                                      contacts={'telegram': '@current'})}))
+        cb = SimpleNamespace(data='profile:apply', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
+        monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
+        monkeypatch.setattr(module, '_binding', lambda *args: binding)
+        monkeypatch.setattr(module, '_save_resumes', lambda *args: None)
+        monkeypatch.setitem(module._profile_flow, 123, {
+            'step': 'review', 'review_id': 42, 'key': 'new', 'data': {},
+            'roles': [], 'hh_title': '', 'cv_name': 'cv.txt', 'cv_bytes': b'cv',
+        })
+        await module._profile_callback(ctx, cb)
+        profile = yaml.safe_load((config_dir / 'profile.new.yaml').read_text(encoding='utf-8'))
+        assert profile['contacts'] == {'telegram': '@current'}
 
     asyncio.run(run())
 

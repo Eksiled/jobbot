@@ -110,7 +110,7 @@ def test_no_reaction_since_only_filters_tg_basket(db):
 
 def test_no_reaction_counts_phone_as_no_contact(db):
     db.add_tg_vacancy('@c', 1, 'phone', status='digested',
-                      apply_method='phone', recruiter_contact='+79154300769')
+                      apply_method='phone', recruiter_contact='+79990000000')
     db.conn.execute("UPDATE tg_vacancies SET created_at='2020'")
     result = db.no_reaction('2025')
     assert result['tg'] == 1

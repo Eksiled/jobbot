@@ -55,11 +55,11 @@ def test_entity_collectible_username_selection():
 def test_hidden_contact_takes_precedence_over_phone(env, monkeypatch):
     ctx, _, _, deliver = env
     monkeypatch.setattr(monitor, '_entity_urls', lambda msg: ['https://t.me/hr_lisa'])
-    assert deliver(1, text='Remote recruiter vacancy: +79154300769')
+    assert deliver(1, text='Remote recruiter vacancy: +79990000000')
     row = ctx.db.conn.execute(
         'SELECT apply_method, apply_url, recruiter_contact FROM tg_vacancies'
     ).fetchone()
-    assert tuple(row) == ('telegram', '+79154300769', '@hr_lisa')
+    assert tuple(row) == ('telegram', '+79990000000', '@hr_lisa')
 
 
 def test_collectible_author_promotes_telegram_response(env):
@@ -77,9 +77,9 @@ def test_collectible_author_promotes_telegram_response(env):
 
 def test_phone_promotes_original_author_to_telegram(env):
     ctx, _, sent, deliver = env
-    assert deliver(1, NS(username="recruiter"), text="Recruiter remote vacancy: +79154300769")
+    assert deliver(1, NS(username="recruiter"), text="Recruiter remote vacancy: +79990000000")
     row = ctx.db.conn.execute("SELECT apply_method, apply_url FROM tg_vacancies").fetchone()
-    assert tuple(row) == ("telegram", "+79154300769")
+    assert tuple(row) == ("telegram", "+79990000000")
     assert "📨 отклик: Telegram" in sent[-1]
     assert any(button.text == "✍️ Откликнуться в TG" for row in ctx.markup.inline_keyboard for button in row)
 

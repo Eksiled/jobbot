@@ -218,7 +218,7 @@ def test_profile_caps():
     assert Profile(agency_cap=75).agency_cap == 75
     assert Profile().agency_cap is None
     root = Path(__file__).resolve().parents[1] / 'config'
-    for name in ('profile.yaml', 'profile.senior_ta.yaml', 'profile.pm_hrtech.yaml', 'profile.project.yaml'):
+    for name in ('profile.example.yaml',):
         assert Profile.model_validate(yaml.safe_load((root / name).read_text(encoding='utf-8'))).agency_cap == 75
 
 

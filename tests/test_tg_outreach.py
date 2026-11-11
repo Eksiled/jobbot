@@ -34,7 +34,7 @@ def test_entity_gate(flags, result):
     assert entity_route(*flags) == result
 
 
-@pytest.mark.parametrize('method,url,kind', [('telegram', None, 'callback'), ('email', None, 'callback'), ('hh', 'https://hh.ru/a', 'url'), ('linkedin', 'https://linkedin.com/a', 'url'), ('site', 'https://example.com', 'url'), ('phone', '+79154300769', None), ('none', None, None)])
+@pytest.mark.parametrize('method,url,kind', [('telegram', None, 'callback'), ('email', None, 'callback'), ('hh', 'https://hh.ru/a', 'url'), ('linkedin', 'https://linkedin.com/a', 'url'), ('site', 'https://example.com', 'url'), ('phone', '+79990000000', None), ('none', None, None)])
 def test_button_routes(method, url, kind):
     route = button_route(method, url, 7)
     assert (route[1] if route else None) == kind
@@ -49,7 +49,7 @@ def test_button_routes(method, url, kind):
     ('telegram', None, None, ('write', None)),
     ('telegram', None, 'forward', ('write', None)),
     ('email', None, None, ('mail', None)),
-    ('phone', '+79154300769', None, ('show', '+79154300769')),
+    ('phone', '+79990000000', None, ('show', '+79990000000')),
     ('hh', 'https://hh.ru/a', None, ('open', ('🟥 Открыть на HH', 'https://hh.ru/a'))),
     ('linkedin', 'https://linkedin.com/a', None, ('open', ('💼 Открыть LinkedIn', 'https://linkedin.com/a'))),
     ('site', 'https://example.com', None, ('open', ('🌐 Открыть', 'https://example.com'))),
@@ -79,8 +79,8 @@ def test_tg_deferred_options(row, first):
 def test_deferred_phone_is_displayed_without_write_button():
     from part_tg_outreach import tg_deferred_card
 
-    row = {'id': 1, 'apply_method': 'phone', 'apply_url': '+79154300769'}
-    assert '+79154300769' in tg_deferred_card(row)
+    row = {'id': 1, 'apply_method': 'phone', 'apply_url': '+79990000000'}
+    assert '+79990000000' in tg_deferred_card(row)
     assert tg_deferred_options(row) == [('defer', '📌 Отложить'), ('decline', '🚫 Не интересно')]
 
 

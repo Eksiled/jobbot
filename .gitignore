@@ -1,10 +1,11 @@
 # секреты и данные
 .env
 # Локальные профили/конфиги оператора и предложения онборда — вайлдкардами (матчат и в config/).
-# Без слэша => на любой глубине. Трекаемые config/*.yaml (config.yaml/profile.yaml/profile.project.yaml)
-# под эти шаблоны НЕ попадают — защита от случайного коммита секретов любого оператора.
+# Реальные профили не коммитятся; в репозитории только profile.example.yaml.
 *.local.yaml
 *.proposed.yaml
+config/profile*.yaml
+!config/profile.example.yaml
 data/hh_token.json
 data/tg_login_qr.png
 data/*.sqlite

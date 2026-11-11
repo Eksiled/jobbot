@@ -35,13 +35,14 @@ copy .env.example .env               # PowerShell: Copy-Item .env.example .env
 
 # 5. Параметры и профиль (в каталоге config/)
 #   отредактируй config/config.yaml (каналы, параметры поиска, лимиты)
-#   заполни config/profile.yaml (CV-факты, метрики, домены, контакты)
+#   скопируй config/profile.example.yaml -> config/profile.local.yaml и заполни (CV-факты, метрики, домены, контакты)
+#   (реальные профили gitignored; несколько резюме — config/profile.<key>.local.yaml + resumes в config.local.yaml)
 ```
 
 ## Проверка без секретов
 
 ```bash
-python -m core.config      # прочитает config/config.yaml и config/profile.yaml
+python -m core.config      # прочитает config/config.yaml и профиль (profile.local.yaml / resumes)
 python -m core.db          # создаст data/db.sqlite и покажет таблицы
 ```
 

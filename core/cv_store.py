@@ -105,7 +105,8 @@ def plan_profile_archive(root, key, profile, remaining, now=None):
         resolved = source.resolve()
         shared = same_key or any(folded(root / b.profile) == folded(resolved) for b in remaining)
         if (resolved.is_relative_to(config) and
-                folded(resolved) == folded(config / f"profile.{key}.yaml") and not shared):
+                folded(resolved) in {folded(config / f"profile.{key}.yaml"),
+                                     folded(config / f"profile.{key}.local.yaml")} and not shared):
             if source.is_file():
                 moves.append((source, archive / source.name))
     if not cv_shared and cv_dir.exists():

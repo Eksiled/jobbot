@@ -372,3 +372,7 @@
   --out data/tgstat_pool/collector_preview_tg_hashtag2_20261111.jsonl` — 531 пост; бэкап `db.sqlite.20261111-170812` → catalog_build: новых 20
   (discovery-кандидаты бота) + обновлено 3366; каталог **3467** (shortlist 613 / keep 320 / drop 1897 / NULL 637).
   Новые tg_hashtag2 (28): shortlist 16 / keep 10 / drop 1 / NULL 1. Label — ждёт решения по `--llm`.
+- 11.11 ~17:11 label `--llm` (апрув юзера «1 с llm», бэкап `db.sqlite.20261111-171126`): размечено 742, пропущено 2725, понижено по доле вакансий 129.
+  Итог по 742: hr 16 (без изменений), product 16, marketing 80, mixed 134, other 248. Новые tg_hashtag2 (28): finance 9, mixed 6, other 4,
+  engineering 3, sales 2, ops 2, security 1, design 1 — **hr 0** (единственный HR-кандидат @ahmedshahinchannel → other, 1/5 вакансий).
+  Лог `data/tgstat_pool/label_llm_20261111.log`.

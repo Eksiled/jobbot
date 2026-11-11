@@ -126,21 +126,19 @@ contribution}], reason, preset}`; остальные ключи записи и 
   `V2_CALLBACK_PREFIX`, `V2_BUTTON_TEXT` «🧪 разбивка v2», `NO_V2_TEXT` «Для этой вакансии нет оценки v2».
 
 I/O (`core/scoring_v2_shadow_io.py`):
-- `v2_wanted(ctx) -> bool` — v2 включён И есть `ctx.textgen`, т.е. `compute_v2` пойдёт в LLM; по нему TG решает,
-  отпускать ли лок доставки.
 - `revalidate_scoring_v2(ctx) -> bool` — перепроверка после перечитывания профилей на лету (зовёт `part_onboard`):
   ставит `ctx.scoring_v2_enabled` в обе стороны. Сломали → выкл + WARN + ОДНО уведомление владельцу (только при переходе
   вкл→выкл; уже выключен и всё ещё сломан → только лог, уведомление уходит отдельной задачей); починили → вкл + строка в
   лог. Синхронная, не бросает; контекст без атрибута `scoring_v2_enabled` (тесты) не трогает.
 - `scoring_v2_enabled(ctx) -> bool` — `getattr(ctx, "scoring_v2_enabled", False) is True`; контекст без атрибута = выключено.
-- `compute_v2(ctx, vacancy_text, winner_profile) -> dict|None` — v2 выключен или `ctx.textgen is None` → `None` БЕЗ вызова
+- `compute_v2(ctx, vacancy_text, winner_profile, timeout=None) -> dict|None` — (`timeout` — потолок ожидания LLM, `None` → `V2_LLM_TIMEOUT`; TG передаёт 15 с)  v2 выключен или `ctx.textgen is None` → `None` БЕЗ вызова
   LLM. Иначе `asyncio.to_thread(ctx.textgen.extract_match_facts, …)` → `effective_scoring(profile, base=первый профиль)` →
   `resolve_preset` → `score_v2` → `v2_entry`. Любой сбой (исключение, факты не распознаны, нет пресета, нет балла) →
   `None` + WARN; никогда 0. **Таймаут:** LLM-вызов обёрнут в `asyncio.wait_for(..., V2_LLM_TIMEOUT)` (20 с, константа
   модуля) — зависший провайдер не держит доставку TG (`_delivery_lock`), HH и Хабра; таймаут → `None` + WARN.
   **Перепроверка конфигурации:** ДО LLM-вызова на ТЕКУЩИХ `ctx.app.profiles` зовётся `check_scoring_v2` — профиль,
   сломанный правкой на лету (`/onboard`), даёт `None` + WARN без траты вызова; стартовый флаг остаётся внешним гейтом.
-- `with_v2(ctx, vacancy_text, scores, best_key) -> dict` — `scores` с v2 у победителя или ТОТ ЖЕ объект `scores`, если v2
+- `with_v2(ctx, vacancy_text, scores, best_key, timeout=None) -> dict` — (`timeout` пробрасывается в `compute_v2`)  `scores` с v2 у победителя или ТОТ ЖЕ объект `scores`, если v2
   нет (вызывающий сравнивает `is`); не бросает. Сохраняет в БД вызывающий.
 - `scores_from_json(raw) -> dict|None` — `match_scores` из строки БД; битое → `None`.
 - `v2_button_row(src, ident, scores) -> list` — ряд с кнопкой разбивки, только если у победителя есть v2 (`scores` — dict
@@ -158,9 +156,9 @@ I/O (`core/scoring_v2_shadow_io.py`):
 ## Инварианты-грабли
 - **Скоринг v2 в тени не трогает v1.** Сбой v2 → карточка уходит без строки и кнопки v2; запись v2 лежит только у
   победителя.
-- **v2 не держит доставку других карточек.** LLM-вызов v2 идёт ВНЕ общего лока доставки `core.hh_delivery.delivery_lock`
-  (он же `_delivery_lock` в TG и `_HH_CARD_LOCK` в HH): TG отпускает лок на время вызова и после возврата перепроверяет
-  строку и дедуп; HH считает v2 до захвата лока. Схемы «сначала отправить карточку, потом отредактировать» нет.
+- **v2 и общий лок доставки** (`core.hh_delivery.delivery_lock` = `_delivery_lock` в TG = `_HH_CARD_LOCK` в HH): HH считает
+  v2 ДО захвата лока; TG считает под локом (как v1), но с коротким таймаутом 15 с и через отдельный пул v2 — зависший
+  вызов держит очередь карточек не дольше таймаута. Схемы «сначала отправить карточку, потом отредактировать» нет.
 - **Свой пул потоков v2.** `_V2_EXECUTOR` (`V2_MAX_WORKERS`=2) + семафор `_V2_SLOTS`: зависшие вызовы v2 не занимают общий
   пул `asyncio.to_thread`, которым пользуется v1. Слот освобождается, когда поток реально закончил (не по таймауту
   ожидания); оба слота заняты → `compute_v2` сразу возвращает `None` + WARN, в очередь не встаёт.

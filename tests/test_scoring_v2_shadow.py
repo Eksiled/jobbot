@@ -735,7 +735,7 @@ def test_tg_v2_failure_keeps_card_without_v2(tmp_path, monkeypatch):
 
 
 def test_tg_v2_timeout_does_not_block_delivery(tmp_path, monkeypatch):
-    monkeypatch.setattr(shadow_io, "V2_LLM_TIMEOUT", 0.02)
+    monkeypatch.setattr(monitor, "_V2_TIMEOUT", 0.02)
     db = DB(tmp_path / "tg_slow.sqlite")
     textgen = _slow_textgen(match_score=Mock(return_value=(80, "ok")))
     ctx = _tg_ctx(db, textgen)
@@ -767,94 +767,80 @@ def _tg_call(ctx, vac_id, text, source="@jobs", mid=1):
         origin_label="jobs", published_dt=None)
 
 
-@pytest.mark.parametrize("case", ["other_card", "same_post_from_other_channel"])
-def test_tg_delivery_lock_is_free_during_v2_call(tmp_path, monkeypatch, case):
-    db = DB(tmp_path / "tg_lock.sqlite")
+def test_tg_v2_timeout_sends_card_without_v2_and_releases_lock(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(monitor, "_V2_TIMEOUT", 0.02)
+    db = DB(tmp_path / "tg_timeout.sqlite")
     gate = _Gate()
     ctx = _tg_ctx(db, NS(match_score=Mock(return_value=(80, "ok")), extract_match_facts=gate))
-    monkeypatch.setattr(monitor, "_sent_ids", set())
-    other = POST if case == "same_post_from_other_channel" else POST.replace("Senior Recruiter", "HRBP в финтех")
-    try:
-        first = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
-        second = db.add_tg_vacancy("@other", 2, other, relevance="relevant", apply_method="none")
-
-        async def locked(coro):
-            async with monitor._delivery_lock:   # как реальные вызывающие: лок держит caller
-                return await coro
-
-        async def run():
-            task = asyncio.create_task(locked(_tg_call(ctx, first, POST)))
-            await gate.wait_started()
-            assert not monitor._delivery_lock.locked()   # v2 считается с отпущенным локом
-            result = await asyncio.wait_for(locked(_tg_call(ctx, second, other, "@other", 2)), timeout=2)
-            assert result == "delivered" and not task.done() and ctx.notifier.send.await_count == 1
-            gate.release.set()
-            return await task
-
-        result = asyncio.run(run())
-        assert db.get_tg_vacancy(second)["status"] == "digested"
-        if case == "other_card":
-            assert result == "delivered" and db.get_tg_vacancy(first)["status"] == "digested"
-            assert ctx.notifier.send.await_count == 2
-            assert "v2" in json.loads(db.get_tg_vacancy(first)["match_scores"])["one"]
-        else:
-            # Тот же пост успел уйти из другого канала, пока шёл v2: после возврата лока дедуп
-            # перепроверен — вторая карточка не отправляется (семантика v1 сохранена).
-            assert result == "terminal" and db.get_tg_vacancy(first)["status"] == "duplicate"
-            assert ctx.notifier.send.await_count == 1
-        assert not monitor._delivery_lock.locked()
-    finally:
-        db.close()
-
-
-def test_tg_row_handled_elsewhere_during_v2_call_is_not_sent_twice(tmp_path, monkeypatch):
-    db = DB(tmp_path / "tg_row.sqlite")
-    gate = _Gate()
-    ctx = _tg_ctx(db, NS(match_score=Mock(return_value=(80, "ok")), extract_match_facts=gate))
+    ctx.log = logging.getLogger("test.v2.tg")
     monkeypatch.setattr(monitor, "_sent_ids", set())
     try:
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
 
         async def run():
-            async def locked():
-                async with monitor._delivery_lock:
-                    return await _tg_call(ctx, vac_id, POST)
+            held = []
+            async with monitor._delivery_lock:   # как реальные вызывающие: лок держит caller
+                task = asyncio.create_task(_tg_call(ctx, vac_id, POST))
+                await gate.wait_started()
+                held.append(monitor._delivery_lock.locked())   # v2 считается под локом — он не отпускается
+                result = await task
+            return result, held, monitor._delivery_lock.locked()
 
-            task = asyncio.create_task(locked())
-            await gate.wait_started()
-            async with monitor._delivery_lock:   # другой путь (ретрай) обработал строку
-                db.update_tg_vacancy(vac_id, status="failed")
-            gate.release.set()
-            return await task
-
-        assert asyncio.run(run()) == "terminal"
-        ctx.notifier.send.assert_not_awaited()
-        assert db.get_tg_vacancy(vac_id)["status"] == "failed"
+        with caplog.at_level(logging.WARNING):
+            result, held, locked_after = asyncio.run(run())
+        gate.release.set()
+        row = db.get_tg_vacancy(vac_id)
+        assert result == "delivered" and row["status"] == "digested" and row["match_score"] == 80
+        assert held == [True] and locked_after is False   # лок освобождён обычным порядком
+        assert all("v2" not in entry for entry in json.loads(row["match_scores"]).values())
+        assert "🧪" not in ctx.notifier.send.await_args.args[0]
+        assert _tg_buttons(ctx.notifier.send) == [f"tgdefer:{vac_id}", f"tgskip:{vac_id}"]
+        assert "LLM не ответила за 0.02 с" in caplog.text
     finally:
         db.close()
 
 
-def test_tg_lock_untouched_when_v2_disabled(tmp_path, monkeypatch):
-    db = DB(tmp_path / "tg_nolock.sqlite")
-    seen = []
-    match = Mock(side_effect=lambda _t, _p: seen.append(monitor._delivery_lock.locked()) or (80, "ok"))
-    ctx = _tg_ctx(db, NS(match_score=match, extract_match_facts=Mock()), enabled=None)
+def test_tg_passes_15s_timeout_and_never_touches_lock(tmp_path, monkeypatch):
+    assert monitor._V2_TIMEOUT == 15.0 and shadow_io.V2_LLM_TIMEOUT == 20.0
+    db = DB(tmp_path / "tg_15.sqlite")
+    ctx = _tg_ctx(db, _textgen(match_score=Mock(return_value=(80, "ok"))))
     monkeypatch.setattr(monitor, "_sent_ids", set())
-    release = Mock(wraps=monitor._delivery_lock.release)
+    seen = {}
+
+    async def fake_with_v2(_ctx, _text, scores, _best_key, timeout=None):
+        seen.update(timeout=timeout, locked=monitor._delivery_lock.locked())
+        return scores
+
+    monkeypatch.setattr(monitor, "with_v2", fake_with_v2)
+    dedup = Mock(wraps=db.tg_content_digested)
+    monkeypatch.setattr(db, "tg_content_digested", dedup)
     try:
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none")
 
         async def run():
             async with monitor._delivery_lock:
-                monkeypatch.setattr(monitor._delivery_lock, "release", release)
-                result = await _tg_call(ctx, vac_id, POST)
-                release.assert_not_called()
-                monkeypatch.undo()
-                return result
+                return await _tg_call(ctx, vac_id, POST)
 
-        assert asyncio.run(run()) == "delivered" and seen == [True, True]
+        assert asyncio.run(run()) == "delivered"
+        assert seen == {"timeout": 15.0, "locked": True}
+        assert dedup.call_count == 1   # дедуп один раз, повторной проверки после v2 нет
     finally:
         db.close()
+
+
+def test_compute_v2_timeout_parameter_overrides_default(monkeypatch, caplog):
+    gate = _Gate()
+    ctx = _ctx(NS(extract_match_facts=gate))
+
+    async def run():
+        started = time.monotonic()
+        result = await compute_v2(ctx, "вакансия", _profile(), timeout=0.02)
+        return result, time.monotonic() - started
+
+    with caplog.at_level(logging.WARNING):
+        result, waited = asyncio.run(run())
+    gate.release.set()
+    assert result is None and waited < 1 and "LLM не ответила за 0.02 с" in caplog.text
 
 
 @pytest.mark.parametrize("case", ["low_match", "disabled", "smoke"])

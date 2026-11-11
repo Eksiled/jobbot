@@ -42,7 +42,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.scoring_v2_shadow_io import v2_button_row, v2_wanted, with_v2
+from core.scoring_v2_shadow_io import v2_button_row, with_v2
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -641,6 +641,10 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         return False
 
 
+# Потолок ожидания LLM-вызова скоринга v2 в TG (сек): вызов идёт под локом доставки.
+_V2_TIMEOUT = 15.0
+
+
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
                        origin_kind, origin_label, published_dt, msg=None, retry=False,
@@ -710,27 +714,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                                  match_scores=match_scores)
         # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
         # На доставку/порог/выбор профиля не влияет; смоук-фикстуры v2 не считают.
-        # LLM-вызов v2 идёт С ОТПУЩЕННЫМ локом доставки (другие карточки TG/HH не ждут); после
-        # возврата лока состояние строки и дедуп перепроверяются — семантика v1 та же.
-        if not is_test and v2_wanted(ctx):
-            before = ctx.db.get_tg_vacancy(vac_id)
-            held = _delivery_lock.locked()   # по контракту лок держит вызывающий
-            if held:
-                _delivery_lock.release()
-            try:
-                shadow = await with_v2(ctx, apply_text, scores, best_key)
-            finally:
-                if held:
-                    await _delivery_lock.acquire()
-            current = ctx.db.get_tg_vacancy(vac_id)
-            if before is None or current is None or current["status"] != before["status"]:
-                # Пока лок был отпущен, строку обработал другой путь (ретрай/параллельная задача).
-                ctx.log.info("[part_tg_monitor] строка %s изменилась за время расчёта v2 — пропуск", vac_id)
-                return "terminal"
-            checked = _dedup()
-            if checked is None:
-                return "terminal"
-            apply_ids, statuses = checked
+        # Считается под локом доставки (как v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
+        # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
+        if not is_test:
+            shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
             if shadow is not scores:
                 try:
                     ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))

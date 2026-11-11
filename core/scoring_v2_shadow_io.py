@@ -44,12 +44,7 @@ def scoring_v2_enabled(ctx) -> bool:
     return getattr(ctx, "scoring_v2_enabled", False) is True
 
 
-def v2_wanted(ctx) -> bool:
-    """Пойдёт ли `compute_v2` в LLM: v2 включён и есть `ctx.textgen`. Для решения «отпускать ли лок»."""
-    return scoring_v2_enabled(ctx) and getattr(ctx, "textgen", None) is not None
-
-
-async def _extract_facts(ctx, vacancy_text, profile):
+async def _extract_facts(ctx, vacancy_text, profile, timeout):
     """LLM-вызов v2 в выделенном пуле. Пул занят → `_Busy` сразу, без очереди; таймаут → TimeoutError."""
     slots = _V2_SLOTS
     if not slots.acquire(blocking=False):
@@ -60,7 +55,7 @@ async def _extract_facts(ctx, vacancy_text, profile):
         slots.release()
         raise
     future.add_done_callback(lambda _future: slots.release())
-    return await asyncio.wait_for(asyncio.wrap_future(future), timeout=V2_LLM_TIMEOUT)
+    return await asyncio.wait_for(asyncio.wrap_future(future), timeout=timeout)
 
 
 class _Busy(Exception):
@@ -72,8 +67,10 @@ def _profiles(ctx) -> dict:
     return getattr(app, "profiles", None) or {"default": getattr(app, "profile", None)}
 
 
-async def compute_v2(ctx, vacancy_text, winner_profile) -> dict | None:
+async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = None) -> dict | None:
     """Запись v2 для профиля-победителя или None. Выключено / нет LLM → None БЕЗ вызова LLM.
+
+    `timeout` — потолок ожидания LLM в секундах; None → `V2_LLM_TIMEOUT` (TG передаёт свой, короче).
 
     Любой сбой (исключение, таймаут `V2_LLM_TIMEOUT`, занятый пул v2, сломанная текущая конфигурация,
     нераспознанные факты, нет пресета, нет балла) → None + WARN; никогда 0.
@@ -92,12 +89,13 @@ async def compute_v2(ctx, vacancy_text, winner_profile) -> dict | None:
             ctx.log.warning("[scoring_v2] конфигурация сломана (ошибок: %d), v2 пропущен: %s", len(errors), errors[0])
             return None
         try:
-            facts = await _extract_facts(ctx, vacancy_text, winner_profile)
+            limit = V2_LLM_TIMEOUT if timeout is None else timeout
+            facts = await _extract_facts(ctx, vacancy_text, winner_profile, limit)
         except _Busy:
             ctx.log.warning("[scoring_v2] пул v2 занят (%d зависших вызовов); v2 пропущен", V2_MAX_WORKERS)
             return None
         except TimeoutError:
-            ctx.log.warning("[scoring_v2] LLM не ответила за %s с; v2 пропущен", V2_LLM_TIMEOUT)
+            ctx.log.warning("[scoring_v2] LLM не ответила за %s с; v2 пропущен", limit)
             return None
         if not isinstance(facts, dict):
             ctx.log.warning("[scoring_v2] факты вакансии не извлечены; v2 пропущен")
@@ -117,7 +115,7 @@ async def compute_v2(ctx, vacancy_text, winner_profile) -> dict | None:
         return None
 
 
-async def with_v2(ctx, vacancy_text, scores, best_key) -> dict:
+async def with_v2(ctx, vacancy_text, scores, best_key, timeout: float | None = None) -> dict:
     """`scores` с записью v2 у победителя — или ТОТ ЖЕ объект `scores`, если v2 нет. Не бросает.
 
     Остальные профили не оцениваются (один LLM-вызов на вакансию). Сохраняет результат вызывающий.
@@ -125,7 +123,7 @@ async def with_v2(ctx, vacancy_text, scores, best_key) -> dict:
     try:
         if not scoring_v2_enabled(ctx) or not isinstance(scores, dict) or best_key not in scores:
             return scores
-        entry = await compute_v2(ctx, vacancy_text, _profiles(ctx).get(best_key))
+        entry = await compute_v2(ctx, vacancy_text, _profiles(ctx).get(best_key), timeout)
         return attach_v2(scores, best_key, entry) if entry is not None else scores
     except Exception as exc:
         ctx.log.warning("[scoring_v2] расчёт v2 не удался: %s", type(exc).__name__, exc_info=True)

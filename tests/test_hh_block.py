@@ -124,6 +124,7 @@ def test_block_alert_deduplicated():
 
 def test_paused_ticks_do_not_open_hh(monkeypatch):
     ctx = context()
+    ctx.app = SimpleNamespace(profile=SimpleNamespace(headline='Recruiter'))
     ctx.db.set_meta("hh_blocked", "now")
     browser = AsyncMock(side_effect=AssertionError("HH called"))
     monkeypatch.setattr(runner, "hh_page", browser)

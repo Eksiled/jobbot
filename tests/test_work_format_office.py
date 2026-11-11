@@ -120,7 +120,7 @@ def test_production_fragments(text, expected):
 
 
 def test_foreign_office_blocks_even_if_profile_lists_relocation():
-    location = 'Ереван; готов к переезду: Грузия, Кипр'
+    location = 'Белград; готов к переезду: Грузия, Кипр'
     assert relocation_verdict(POST_23184, location) == RELOC_ABROAD
     assert pre_score_block(POST_23184, location) == 'офис/гибрид за рубежом, релокация не упомянута'
 

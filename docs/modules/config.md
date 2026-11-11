@@ -64,6 +64,10 @@
 - **Дубликат `key` в `resumes` → `ValueError`; отсутствующий файл профиля → `FileNotFoundError`** —
   падаем на старте, а не молча работаем не на том профиле (класс B: не глушить).
 - **Нет НИ ОДНОГО профиля** (нет `profile.local.yaml`, `resumes: []`, нет legacy `config/profile.yaml`) → WARN
+- `profile_is_empty(profile) -> bool` (12.11) — пустой, если пусты ВСЕ `name`/`headline`/`summary`/`target_sphere`/
+  `target_roles` (пробелы = пусто). + константа `PROFILE_MISSING_NOTICE`. **Зачем:** класс B — пустой профиль ≠ годный;
+  на нём блокируется ЛЮБАЯ отправка (TG-аутрич ручной/автопилот/тень, email-черновик, HH-отклик), мониторинг/карточки
+  работают. `main.py` на старте шлёт владельцу алерт. `app.profile` не hot-reload'ится → снятие блока = рестарт после /onboard.
   «профиль не найден… создай из `config/profile.example.yaml` или через /onboard» и пустой `Profile()`: бот должен
   стартовать, чтобы `/onboard` создал профиль. На `profile.example.yaml` НЕ падаем никогда (12.11).
   Legacy `config/profile.yaml` (если файл есть) ещё читается, но с WARN «переименуй в `profile.local.yaml` /

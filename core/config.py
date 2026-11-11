@@ -582,6 +582,21 @@ class Config(BaseModel):
     _cv_path_validator = field_validator("cv_path")(_validate_cv_path)
 
 
+PROFILE_MISSING_NOTICE = "⚠️ Профиль кандидата не найден — пройди /onboard (или создай config/profile.local.yaml из config/profile.example.yaml) и перезапусти бота. До этого отправка откликов и автопилот заблокированы; мониторинг и карточки работают."
+
+
+def profile_is_empty(profile) -> bool:
+    def blank(value):
+        if isinstance(value, str):
+            return not value.strip()
+        if isinstance(value, (list, tuple, set)):
+            return all(blank(item) for item in value)
+        return not value
+
+    return all(blank(getattr(profile, field, None)) for field in
+               ("name", "headline", "summary", "target_sphere", "target_roles"))
+
+
 # --------------------------- Профиль кандидата ---------------------------
 class Profile(BaseModel):
     """Мягкая валидация: допускаем лишние поля, ничего не обязательно."""

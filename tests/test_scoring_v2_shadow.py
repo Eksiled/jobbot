@@ -51,10 +51,10 @@ SCORING = {
     "preset": "hr",
     "grade": "lead",
     "location_region": "abroad",
-    "location_country": "Armenia",
+    "location_country": "Serbia",
     "format_preference": "remote_only",
     "relocation_ready": ["Georgia"],
-    "salary_expectations": [{"amount": 2000, "currency": "USD", "period": "month"}],
+    "salary_expectations": [{"amount": 1500, "currency": "USD", "period": "month"}],
     "adjacent_roles": [{"name": "Talent Sourcer", "pct": 40}],
     "weight_overrides": {},
 }

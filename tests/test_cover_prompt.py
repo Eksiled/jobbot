@@ -1,4 +1,4 @@
-﻿from core.text_gen import COVER_PROMPT, cover_style_warning
+from core.text_gen import COVER_PROMPT, cover_style_warning
 
 
 def test_workplace_rule_in_both_rendered_prompts():
@@ -32,7 +32,7 @@ def test_cover_prompt_constraints():
 def test_cover_prompt_relocation_rule_has_no_extra_blank_line():
     from core.text_gen import RELOCATION_ASK_RULE
 
-    for rule in ('', RELOCATION_ASK_RULE.format(city='Ереван')):
+    for rule in ('', RELOCATION_ASK_RULE.format(city='Белград')):
         rendered = COVER_PROMPT.format(style='', closing='', profile='', vacancy_text='', voice='',
                                        grade_rule='grade\n', relocation_rule=rule, salary_rule='')
         assert 'grade\n\n' not in rendered

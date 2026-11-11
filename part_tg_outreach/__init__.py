@@ -25,7 +25,7 @@ from core.autopilot import (
 )
 from core.catalog import low_info_post
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import LettersCfg
+from core.config import PROFILE_MISSING_NOTICE, LettersCfg, profile_is_empty
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -59,6 +59,7 @@ _send_lock = send_lock
 _last_resolve = 0.0
 _active = set()
 _reply_tasks = set()
+_profile_missing_logged = False
 TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
                      ("decline", "🚫 Не интересно")]
 
@@ -261,6 +262,9 @@ async def _prepare(ctx, vacancy, *, silent=False):
 
 
 async def outreach_task(ctx, vac_id):
+    if profile_is_empty(ctx.app.profile):
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return
     vacancy = ctx.db.get_tg_vacancy(vac_id)
     if vacancy is None:
         await ctx.notifier.send('Вакансия не найдена.')
@@ -337,6 +341,9 @@ def _auto_day_key(ctx):
 
 
 async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_status=None, cv_path="", bot_draft=None, letter_variant=LETTER_VARIANT):
+    if profile_is_empty(ctx.app.profile):
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         current = ctx.db.get_tg_vacancy(vac_id)
@@ -517,6 +524,12 @@ async def _shadow_tick(ctx):
     ctx.log.info('[tg_outreach] shadow %s: %s', vacancy['id'], verdict)
 
 async def autopilot_tick(ctx):
+    global _profile_missing_logged
+    if profile_is_empty(ctx.app.profile):
+        if not _profile_missing_logged:
+            ctx.log.warning('[tg_outreach] автопилот заблокирован: профиль отсутствует')
+            _profile_missing_logged = True
+        return
     try:
         mode = _autopilot_mode(ctx)
         cfg = ctx.app.cfg.tg_outreach
@@ -610,6 +623,9 @@ async def autopilot_tick(ctx):
 
 
 async def mail_task(ctx, vac_id):
+    if profile_is_empty(ctx.app.profile):
+        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        return
     vacancy = ctx.db.get_tg_vacancy(vac_id)
     if vacancy is None or vacancy["apply_method"] != "email":
         await ctx.notifier.send("Email-вакансия не найдена.")
@@ -718,6 +734,9 @@ async def setup(ctx):
     ctx.notifier.dp.message.register(autopilot_on, Command('autopilot_on'))
     ctx.notifier.dp.message.register(shadow_report, Command('shadow'))
     async def callback(cb):
+        if profile_is_empty(ctx.app.profile):
+            await cb.answer('Профиль не найден — пройди /onboard', show_alert=True)
+            return
         try:
             kind, raw_id = cb.data.split(":", 1)
             vac_id = int(raw_id)

@@ -1,4 +1,4 @@
-﻿from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -30,11 +30,11 @@ def test_negated_mass_hiring(text):
 
 
 def test_format_gate():
-    assert pre_score_block('remote HR', 'Yerevan') is None
-    assert pre_score_block('работа в офисе Лимассол, помощь с переездом', 'Yerevan') is None
-    assert pre_score_block('Офис в Лимассоле, HR Manager', 'Yerevan') is not None
-    assert pre_score_block('HR Manager', 'Yerevan') == 'формат работы не указан (нужна удалёнка или релокация)'
-    assert pre_score_block('работа в офисе Ереван', 'Yerevan') == 'офис/гибрид без явной релокации'
+    assert pre_score_block('remote HR', 'Belgrade') is None
+    assert pre_score_block('работа в офисе Лимассол, помощь с переездом', 'Belgrade') is None
+    assert pre_score_block('Офис в Лимассоле, HR Manager', 'Belgrade') is not None
+    assert pre_score_block('HR Manager', 'Belgrade') == 'формат работы не указан (нужна удалёнка или релокация)'
+    assert pre_score_block('работа в офисе Белград', 'Belgrade') == 'офис/гибрид без явной релокации'
 
 
 @pytest.mark.parametrize('text', ['not remote', 'no remote', 'non-remote', 'remote не рассматривается',

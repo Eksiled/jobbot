@@ -223,7 +223,7 @@ def test_profile_caps():
 
 
 def test_hh_analysis_and_cards():
-    profile = Profile(location='Ереван', agency_cap=75)
+    profile = Profile(location='Белград', agency_cap=75)
     ctx = NS(app=NS(profiles={'one': profile}, cfg=NS(general=GeneralCfg())),
              textgen=NS(analyze_vacancy=lambda text, profile: {'score': 92, 'reason': 'ok', 'domain': 'executive search'}))
     text = POST + '. Кипр, работа в офисе'
@@ -231,7 +231,7 @@ def test_hh_analysis_and_cards():
     assert scores.best_score == 60 and info['raw_score'] == 92 and info['agency_flag']
     assert AGENCY_BADGE in _format_card({'title': 'Recruiter', 'company': 'X', 'url': 'url'}, info)
     assert AGENCY_BADGE in _deferred_card({'title': 'X', 'recommendation_data': json.dumps(info)})
-    assert AGENCY_BADGE in tg_deferred_card({'id': 1, 'text': text}, 'Ереван')
+    assert AGENCY_BADGE in tg_deferred_card({'id': 1, 'text': text}, 'Белград')
     scores, info = asyncio.run(_analyze_profiles(ctx, 'Наш клиент — финтех, удалённо'))
     assert scores.best_score == 92 and not info['agency_flag']
 
@@ -287,7 +287,7 @@ def test_apply_from_tg_scoring_failure_shows_text_agency(tmp_path, monkeypatch):
     db = DB(tmp_path / 'failure.sqlite')
     db.get_tg_vacancy = Mock(return_value={'text': 'Telegram post'})
     nf = NS(send=AsyncMock())
-    ctx = NS(db=db, notifier=nf, log=logging.getLogger('test'), app=NS(cfg=Config()),
+    ctx = NS(db=db, notifier=nf, log=logging.getLogger('test'), app=NS(cfg=Config(), profile=Profile(headline='Recruiter')),
              textgen=object(), hh_stop_requested=False, run_id='run')
 
     @asynccontextmanager

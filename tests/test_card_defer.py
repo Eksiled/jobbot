@@ -153,7 +153,7 @@ def test_deferred_tg_vacancy_is_not_delivered(db, monkeypatch):
     vid = db.add_tg_vacancy('@channel', 1, 'job')
     db.update_tg_vacancy(vid, outreach_status='deferred')
     monkeypatch.setattr(outreach, '_available', AsyncMock(return_value=True))
-    ctx = NS(db=db, notifier=NS(send=AsyncMock()), tg_client=NS(send_message=AsyncMock()))
+    ctx = NS(app=NS(profile=NS(headline='Recruiter')), db=db, notifier=NS(send=AsyncMock()), tg_client=NS(send_message=AsyncMock()))
     asyncio.run(outreach._deliver(ctx, vid, object(), '@recruiter', 'message', expected_status=None))
     ctx.tg_client.send_message.assert_not_awaited()
     assert db.get_tg_vacancy(vid)['outreach_status'] == 'deferred'

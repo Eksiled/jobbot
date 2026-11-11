@@ -198,7 +198,7 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
             ("matched", "Project manager", '{"lead":{"score":40},"project":{"score":72}}'),
         ).fetchone()
 
-    lead, project = Profile(), Profile()
+    lead, project = Profile(headline='Recruiter'), Profile()
     app = SimpleNamespace(cfg=Config(), profile=lead, profiles={"lead": lead, "project": project})
     app.cfg.resumes = [ResumeBinding(key=k, title=k, profile=k) for k in ('lead', 'project')]
     app.profile_for = lambda key: App.profile_for(app, key)

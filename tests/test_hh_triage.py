@@ -24,7 +24,7 @@ def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=decisions),
                          choose=AsyncMock(return_value='a'), triage=AsyncMock(return_value=choice))
     cover = Mock(return_value='cover')
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile_for=lambda key: key),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: key),
                           notifier=nf, textgen=SimpleNamespace(cover_letter=cover),
                           hh_stop_requested=False, log=logging.getLogger('test'))
 
@@ -304,7 +304,7 @@ def test_tg_deferred_query_and_list(tmp_path, monkeypatch, choice):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_running=False,
                               hh_deferred_active=False, hh_stop_requested=False)
-        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград'))
         task = AsyncMock()
         monkeypatch.setattr(outreach, 'outreach_task', task)
         asyncio.run(runner.show_deferred(ctx))
@@ -332,7 +332,7 @@ def test_tg_deferred_external_action(tmp_path, monkeypatch, method, choice):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(return_value=choice))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
                               hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
-        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград'))
         task, mail = AsyncMock(), AsyncMock()
         monkeypatch.setattr(outreach, 'outreach_task', task)
         monkeypatch.setattr(outreach, 'mail_task', mail)
@@ -365,7 +365,7 @@ def test_tg_deferred_mail_failure_continues(tmp_path, monkeypatch):
         nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=['mail', 'write']))
         ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf,
                               hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=Mock())
-        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград'))
         mail, task = AsyncMock(side_effect=RuntimeError('failed')), AsyncMock()
         monkeypatch.setattr(outreach, 'mail_task', mail)
         monkeypatch.setattr(outreach, 'outreach_task', task)
@@ -393,7 +393,7 @@ def test_tg_deferred_task_and_notice_failure_continues(tmp_path, monkeypatch, ch
                              triage=AsyncMock(side_effect=[choice, 'write']))
         ctx = SimpleNamespace(db=db, notifier=nf, hh_running=False, hh_deferred_active=False,
                               hh_stop_requested=False, log=Mock())
-        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Ереван'))
+        ctx.app = SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград'))
         task = AsyncMock(side_effect=[RuntimeError('failed'), None] if choice == 'write' else [None])
         monkeypatch.setattr(outreach, 'outreach_task', task)
         monkeypatch.setattr(outreach, 'mail_task', AsyncMock(side_effect=RuntimeError('failed')))

@@ -28,7 +28,7 @@ from core.text_gen import TextGen, cover_gap_warning, cover_style_warning
 from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
 from part_tg_outreach import tg_deferred_card
 
-LOCATION = 'Ереван; готов к переезду: Грузия, Кипр, Дубай, ЕС, Вьетнам'
+LOCATION = 'Белград; готов к переезду: Кипр, ЕС'
 POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа в офисе, возможен гибрид. Контакт: @cyprusithr_hr'
 
 
@@ -38,7 +38,7 @@ POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа
     (POST + ' помогаем с переездом', LOCATION, RELOC_OK),
     (POST + ' релокация не предусмотрена', LOCATION, RELOC_ABROAD),
     ('Remote, офис в Лимассоле', LOCATION, RELOC_OK),
-    ('Работа в офисе в Ереване', LOCATION, RELOC_OK),
+    ('Работа в офисе в Белграде', LOCATION, RELOC_OK),
     ('Работа в офисе', LOCATION, RELOC_UNKNOWN),
     (POST, 'неизвестно', RELOC_UNKNOWN),
 ])
@@ -47,8 +47,8 @@ def test_verdict(text, location, expected):
 
 
 def test_country_matching():
-    assert candidate_country(LOCATION) == 'AM'
-    assert candidate_city(LOCATION) == 'Ереван'
+    assert candidate_country(LOCATION) == 'RS'
+    assert candidate_city(LOCATION) == 'Белград'
     assert not vacancy_countries('@cyprusithr https://cyprus.com грузить trust us Римма')
     assert vacancy_countries('Лимассоле, UK, Dubai') == {'CY', 'GB', 'AE'}
     assert not vacancy_countries('trust us and uk')
@@ -65,8 +65,8 @@ def test_declined_places(text, country):
 def test_country_case_endings_do_not_match_demonyms():
     for text in ('Кипре', 'Кипра', 'Лимасоле'):
         assert vacancy_countries(text) == {'CY'}
-    for text in ('Ереване', 'Еревана'):
-        assert vacancy_countries(text) == {'AM'}
+    for text in ('Белграде', 'Белграда'):
+        assert vacancy_countries(text) == {'RS'}
     assert 'CY' not in vacancy_countries('киприотами')
 
 
@@ -79,14 +79,14 @@ def test_onsite_vocabulary_and_remote_precedence(text):
 
 
 @pytest.mark.parametrize('letter', [
-    'Сейчас я в Ереване, предусмотрена ли помощь с релокацией?',
-    "I'm currently based in Yerevan. Is relocation support available?",
+    'Сейчас я в Белграде, предусмотрена ли помощь с релокацией?',
+    "I'm currently based in Belgrade. Is relocation support available?",
 ])
 def test_relocation_question_has_no_letter_warnings(letter):
     assert not detect_flags(letter)
     assert not cover_style_warning(letter)
     assert not cover_gap_warning(letter)
-    assert not from_profile(Profile(location='Ереван')).check(letter)
+    assert not from_profile(Profile(location='Белград')).check(letter)
 
 
 @pytest.mark.parametrize(('text', 'raw_score', 'expected_score', 'badge'), [
@@ -95,7 +95,7 @@ def test_relocation_question_has_no_letter_warnings(letter):
 def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, expected_score, badge):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
-    profile = Profile(location='Ереван; готов к переезду: Кипр')
+    profile = Profile(location='Белград; готов к переезду: Кипр')
     sent = AsyncMock()
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=sent),
         textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
@@ -166,7 +166,7 @@ def test_cards():
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize(('text', 'expected'), [(POST, True), ('Remote, Limassol', False),
-    (POST + ' релокационный пакет', False), ('Работа в офисе в Ереване', False)])
+    (POST + ' релокационный пакет', False), ('Работа в офисе в Белграде', False)])
 def test_letter_prompt(method, text, expected):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Draft')
@@ -222,12 +222,12 @@ def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
     db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
     db.get_tg_vacancy.return_value = vacancy
-    profile = SimpleNamespace(location=LOCATION)
+    profile = SimpleNamespace(location=LOCATION, headline='Recruiter')
     cfg = Config()
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(profile_for=lambda key: profile, cfg=cfg))
+        app=SimpleNamespace(profile=profile, profile_for=lambda key: profile, cfg=cfg))
     prepare = AsyncMock()
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -248,7 +248,7 @@ def test_autopilot_remote_reaches_prepare(monkeypatch):
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
-        profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=cfg))
+        profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=cfg))
     prepare = AsyncMock(return_value=None)
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -267,7 +267,7 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(), cfg=cfg))
+        app=SimpleNamespace(profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: SimpleNamespace(), cfg=cfg))
     prepare = AsyncMock()
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)

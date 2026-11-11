@@ -118,7 +118,7 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
 
 def test_local_day_bounds_utc():
     ctx = types.SimpleNamespace(app=types.SimpleNamespace(
-        cfg=types.SimpleNamespace(general=types.SimpleNamespace(timezone="Asia/Yerevan"))))
+        cfg=types.SimpleNamespace(general=types.SimpleNamespace(timezone="Asia/Dubai"))))
     s, u, d = metrics._local_day_bounds_utc(ctx, 0)
     assert len(d) == 10 and d[4] == "-" and d[7] == "-"   # YYYY-MM-DD
     assert "T" in s and "T" in u and s < u                 # корректный диапазон

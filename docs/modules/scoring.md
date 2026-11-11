@@ -73,3 +73,7 @@
 упорядоченный набор, `first_failure` находит первый отказ, `extract_salary` извлекает максимум
 зарплатного диапазона и валюту. `shadow_threshold_table` сравнивает решения владельца при
 разных порогах мэтча, исключая старые записи без проверок.
+Набор проверок `autopilot_checks` (порядок = порядок отказа): `full_time` · `not_mass` · `format` (явная удалёнка или релокация) ·
+`grade` · `salary` (порог по умолчанию выключен) · `single_vacancy` · `languages` · `no_location_restriction` · `no_scam` ·
+`match` (≥ `autopilot_min_match`=80). Режим — `general.autopilot.tg_outreach_mode` = off (дефолт) | shadow | on; лимиты
+TG-автопилота — `autopilot_daily_limit`=4/д, тихие часы `autopilot_quiet_start/end` = 22–09, окно тени `shadow_window_days`=7.

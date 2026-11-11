@@ -30,6 +30,9 @@
   общей блокировкой Telethon и проверкой остатка до первого вызова и после каждой страницы.
 - `run_post_search(ctx, client)` применяет дневной лимит, обогащает публичным превью и сохраняет статистику.
 - `handle_post_search_choice(ctx, action, username)` сохраняет отказ либо добавляет в каталог и pull-очередь с peer.
+  Кнопки карточки: `psd:add:<name>` → `channel_catalog` (`source=tg_post_search`) + `onboard_enqueue_with_peer` (quality 50, pull);
+  `psd:no:<name>` → kv `post_search_rejected` (больше не предлагается); `psd:resume` — снять paid-guard («Это был я»).
+  Фоновая петля в супервизоре — имя `tg_post_search`.
 - `register_post_search_handlers(ctx)` регистрирует только для владельца команду и кнопки, включая сброс guard.
 - `post_search_loop(ctx, client)` запускает поиск по локальному времени с jitter через общий background supervisor.
 - `send_run_alert_pending(ctx)` дошлёт владельцу отложенный алерт о прерванном прогоне (`kv.post_search_run_alert_pending`);

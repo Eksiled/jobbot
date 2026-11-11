@@ -1,7 +1,10 @@
+from zoneinfo import ZoneInfo
+
 import pytest
 import yaml
 
 import core.config as config
+from core.timeutils import tz_of
 
 
 def test_load_and_reload_profiles_atomically(tmp_path):
@@ -54,6 +57,42 @@ def test_local_config_merge_and_override_priority(tmp_path, monkeypatch):
     assert app.cfg.tg_monitor.filter.keywords == ["local"]
     assert app.cfg.tg_monitor.filter.require_remote is True
     assert app.cfg.hh.daily_limit == 30
+
+
+def test_timezone_overridable_from_local_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    monkeypatch.setattr(config, "EXTRA_CHANNELS_PATH", tmp_path / "extra.txt")
+    monkeypatch.setattr(config, "REMOVED_CHANNELS_PATH", tmp_path / "removed.txt")
+    base = tmp_path / "config.yaml"
+    local = tmp_path / "config.local.yaml"
+    write_yaml(base, {"general": {"timezone": "UTC", "relocation_penalty": 15}})
+    write_yaml(local, {"general": {"timezone": "Asia/Yerevan"}})
+    write_yaml(config.OVERRIDES_PATH, {})
+    args = (base, tmp_path / "profile.yaml", local, tmp_path / "profile.local.yaml")
+
+    app = config.load_app(*args)
+    assert app.cfg.general.timezone == "Asia/Yerevan"
+    assert app.cfg.general.relocation_penalty == 15
+    assert isinstance(tz_of(app.cfg), ZoneInfo)
+    assert tz_of(app.cfg).key == app.cfg.general.timezone
+
+    local.unlink()
+    write_yaml(config.OVERRIDES_PATH, {"general": {"timezone": "Europe/Moscow", "autopilot": {"tg_outreach_mode": "shadow"}}})
+    app = config.load_app(*args)
+    assert app.cfg.general.timezone == "Europe/Moscow"
+    assert isinstance(tz_of(app.cfg), ZoneInfo)
+    assert tz_of(app.cfg).key == app.cfg.general.timezone
+
+    write_yaml(local, {"general": {"timezone": "Asia/Yerevan"}})
+    app = config.load_app(*args)
+    assert app.cfg.general.timezone == "Europe/Moscow"
+    assert isinstance(tz_of(app.cfg), ZoneInfo)
+    assert tz_of(app.cfg).key == app.cfg.general.timezone
+
+
+def test_shared_config_uses_utc_timezone():
+    with config.CONFIG_PATH.open(encoding="utf-8") as stream:
+        assert yaml.safe_load(stream)["general"]["timezone"] == "UTC"
 
 
 def test_local_profile_replaces_base_and_missing_locals_preserve_behavior(tmp_path, monkeypatch):

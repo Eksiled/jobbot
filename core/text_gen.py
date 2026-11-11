@@ -342,6 +342,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
 ЦЕЛЕВЫЕ РОЛИ КАНДИДАТА: {target_roles}
 ГРЕЙД КАНДИДАТА: {candidate_grade}
 СМЕЖНЫЕ РОЛИ (допустимые значения adjacent_role, точные названия): {adjacent_roles}
+НЕ ЦЕЛЕВЫЕ РОЛИ (reject_examples) → role_kind=other: {reject_examples}
 
 ТЕКСТ ВАКАНСИИ (может быть на русском или английском):
 <<<
@@ -355,12 +356,16 @@ JSON-объект — без пояснений, без markdown, без ```. И
 - По смыслу оцениваешь ты:
   - role_kind: target — должность найма совпадает с одной из целевых ролей кандидата;
     adjacent — совпадает с одной из перечисленных смежных ролей; other — всё остальное.
+    other ставь и тогда, когда роль вне целевой сферы кандидата ИЛИ совпадает с не целевыми ролями
+    (reject_examples) — даже если задачи похожи на опыт из CV (например, Media Buyer).
   - adjacent_role: ТОЛЬКО одно из названий смежных ролей выше, буква в букву; иначе null.
   - tasks_fit: число от 0 до 1 — насколько задачи вакансии совпадают с опытом кандидата из его CV;
     tasks_reason — коротко, почему.
   - company_tier: тип компании по тексту вакансии.
   - detail_level: empty — пост в пару строк без задач; medium — задачи или требования есть,
     но кратко; full — подробное описание задач, требований и условий.
+- office_country: название СТРАНЫ на английском, никогда не город (Dubai → "United Arab Emirates",
+  Yerevan → "Armenia", Limassol → "Cyprus"); страну определить нельзя — null.
 - reason и tasks_reason — на русском, каждое не длиннее 160 символов.
 
 Верни JSON строго с такими полями:
@@ -375,7 +380,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
   "company_model": "product|outsource|outstaff|agency или null",
   "domain": "crypto|fintech|hft|web3|it|igaming|affiliate|other или null",
   "work_format": "remote|hybrid|office или null",
-  "office_country": "<страна офиса или null>",
+  "office_country": "<страна офиса по-английски (не город) или null>",
   "relocation_offered": <true|false|null>,
   "benefits": <true|false|null>,
   "salary_min": <число или null>,
@@ -417,6 +422,14 @@ def _adjacent_role_names(profile: Any) -> list[str]:
         if isinstance(name, str) and name.strip():
             names.append(name.strip())
     return names
+
+
+def _reject_examples(profile: Any) -> list[str]:
+    """`profile.reject_examples` защитно: только непустые строки; нет поля/не список → []."""
+    items = getattr(profile, "reject_examples", None)
+    if not isinstance(items, (list, tuple)):
+        return []
+    return [s.strip() for s in items if isinstance(s, str) and s.strip()]
 
 
 def _facts_number(value: Any) -> int | float | None:
@@ -934,6 +947,7 @@ class TextGen:
             target_roles=", ".join(getattr(profile, "target_roles", None) or []) or "не указаны",
             candidate_grade=_candidate_grade(profile) or "не указан",
             adjacent_roles="; ".join(adjacent) or "нет",
+            reject_examples="; ".join(_reject_examples(profile)) or "не указаны",
             vacancy_text=_defuse_fences(vacancy_text))
         by_lower = {name.lower(): name for name in adjacent}
 

@@ -561,6 +561,49 @@ def test_prompt_adjacent_line_has_only_names():
         assert weight not in prompt
 
 
+# ---------------- третий круг: правила промпта ----------------
+
+def test_prompt_reject_examples_rule_and_values():
+    profile = Profile(name="Иван", target_roles=["Recruiter"],
+                      reject_examples=["Media Buyer", "  ", "Sales Manager"])
+    tg = make_tg([raw_of()])
+    tg.extract_match_facts("вакансия", profile)
+    prompt = tg.calls[0]["prompt"]
+    [line] = [ln for ln in prompt.splitlines() if ln.startswith("НЕ ЦЕЛЕВЫЕ РОЛИ")]
+    assert line == "НЕ ЦЕЛЕВЫЕ РОЛИ (reject_examples) → role_kind=other: Media Buyer; Sales Manager"
+    assert "вне целевой сферы кандидата ИЛИ совпадает с не целевыми ролями" in prompt
+    assert "даже если задачи похожи на опыт из CV (например, Media Buyer)" in prompt
+
+
+@pytest.mark.parametrize("profile", [
+    Profile(name="Иван"),
+    SimpleNamespace(**Profile(name="Иван").model_dump(exclude={"reject_examples"})),
+    SimpleNamespace(**{**Profile(name="Иван").model_dump(), "reject_examples": "Media Buyer"}),
+    SimpleNamespace(**{**Profile(name="Иван").model_dump(), "reject_examples": None}),
+])
+def test_prompt_reject_examples_empty_or_broken(profile):
+    tg = make_tg([raw_of()])
+    assert tg.extract_match_facts("вакансия", profile) == FULL
+    assert "НЕ ЦЕЛЕВЫЕ РОЛИ (reject_examples) → role_kind=other: не указаны\n" in tg.calls[0]["prompt"]
+
+
+def test_prompt_office_country_is_english_country_not_city():
+    tg = make_tg([raw_of()])
+    tg.extract_match_facts("вакансия", make_profile())
+    prompt = tg.calls[0]["prompt"]
+    assert "название СТРАНЫ на английском, никогда не город" in prompt
+    for example in ('Dubai → "United Arab Emirates"', 'Yerevan → "Armenia"', 'Limassol → "Cyprus"'):
+        assert example in prompt
+    assert '"office_country": "<страна офиса по-английски (не город) или null>"' in prompt
+
+
+def test_adjacent_kind_with_null_adjacent_role_is_valid_pair():
+    # решение владельца: пара допустима, смежную роль вне списка движок оценивает по задачам
+    tg = make_tg([raw_of(role_kind="adjacent", adjacent_role=None)])
+    facts = tg.extract_match_facts("вакансия", make_profile(SCORING_DICT))
+    assert (facts["role_kind"], facts["adjacent_role"]) == ("adjacent", None)
+
+
 # ---------------- регресс: v1 не тронут ----------------
 
 def _sha(text: str) -> str:

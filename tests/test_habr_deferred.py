@@ -103,16 +103,83 @@ def test_empty_and_daily_count(db):
     assert db.daily_summary_counts('0000', '9999')['deferred'] == 1
 
 
-def test_bad_row_does_not_abort_review(db):
+def test_bad_row_uses_minimal_card_and_can_be_declined(db, caplog):
     insert(db, '1')
     insert(db, '2')
     db.conn.execute("UPDATE habr_vacancies SET analysis_info='invalid' WHERE habr_id='2'")
     db.conn.execute("UPDATE habr_vacancies SET created_at='9999' WHERE habr_id='2'")
     db.conn.commit()
-    ctx = context(db)
+    ctx = context(db, 'decline')
     asyncio.run(show_deferred(ctx))
-    assert ctx.notifier.triage.await_count == 1
-    assert 'Recruiter' in ctx.notifier.triage.await_args.args[0]
+    assert ctx.notifier.triage.await_count == 2
+    args, kwargs = ctx.notifier.triage.await_args_list[0]
+    assert '#2' in args[0] and 'https://example.com/job' in args[0]
+    assert args[1] == part_habr.HABR_DEFERRED_OPTIONS
+    assert kwargs['extra_rows'][0][0].url == 'https://example.com/job'
+    assert db.habr_get('2')['status'] == 'declined'
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_confirmation_failure_does_not_alert_or_stop_review(db, caplog):
+    insert(db, '1')
+    insert(db, '2')
+    ctx = context(db, 'applied')
+    ctx.notifier.send.side_effect = [RuntimeError('send failed'), None]
+    asyncio.run(show_deferred(ctx))
+    assert db.habr_get('1')['status'] == 'applied'
+    assert db.habr_get('2')['status'] == 'applied'
+    assert ctx.notifier.triage.await_count == 2
+    assert all('проверьте её вручную' not in call.args[0]
+               for call in ctx.notifier.send.await_args_list)
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_triage_failure_alerts_and_continues(db, caplog):
+    insert(db, '1')
+    insert(db, '2')
+    ctx = context(db)
+    ctx.notifier.triage.side_effect = [RuntimeError('triage failed'), 'defer']
+    asyncio.run(show_deferred(ctx))
+    assert ctx.notifier.triage.await_count == 2
     ctx.notifier.send.assert_any_await(
         'Не удалось показать отложенную вакансию Хабра, проверьте её вручную.\n'
         'https://example.com/job')
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_mark_failure_alerts_and_continues(db, monkeypatch, caplog):
+    insert(db, '1')
+    insert(db, '2')
+    mark = Mock(side_effect=[RuntimeError('mark failed'), True])
+    monkeypatch.setattr(part_habr, 'habr_mark', mark)
+    ctx = context(db, 'applied')
+    asyncio.run(show_deferred(ctx))
+    assert ctx.notifier.triage.await_count == 2
+    assert mark.call_count == 2
+    ctx.notifier.send.assert_any_await(
+        'Не удалось сохранить выбор по вакансии Хабра, проверьте её вручную.\n'
+        'https://example.com/job')
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_defer_reread_failure_alerts_and_continues(db, monkeypatch, caplog):
+    insert(db, '1')
+    insert(db, '2')
+    original_get = db.habr_get
+    calls = 0
+
+    def get_with_failure(ident):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError('re-read failed')
+        return original_get(ident)
+
+    monkeypatch.setattr(db, 'habr_get', get_with_failure)
+    ctx = context(db)
+    asyncio.run(show_deferred(ctx))
+    assert ctx.notifier.triage.await_count == 2
+    ctx.notifier.send.assert_any_await(
+        'Не удалось сохранить выбор по вакансии Хабра, проверьте её вручную.\n'
+        'https://example.com/job')
+    assert any(record.exc_info for record in caplog.records)

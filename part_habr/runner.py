@@ -67,6 +67,15 @@ async def _analyze(ctx, text):
     return result, analyses[id(profiles[result.best_key])]
 
 
+def habr_card_minimal(row):
+    lines = [f"🟪 Хабр: {row['title'] or 'вакансия'} (#{row['habr_id']})"]
+    if row['company']:
+        lines.append(row['company'])
+    if row['url']:
+        lines.append(row['url'])
+    return '\n'.join(lines)
+
+
 def habr_card(ctx, row):
     vac = _vacancy(row)
     info = json.loads(row['analysis_info'] or '{}')

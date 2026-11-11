@@ -465,7 +465,7 @@ async def show_deferred(ctx: AppContext) -> None:
             from aiogram.types import InlineKeyboardButton
 
             from part_habr import HABR_DEFERRED_OPTIONS, habr_mark
-            from part_habr.runner import habr_card
+            from part_habr.runner import habr_card, habr_card_minimal
 
             for row in habr_rows:
                 if ctx.hh_stop_requested:
@@ -475,21 +475,13 @@ async def show_deferred(ctx: AppContext) -> None:
                     if cur is None or cur['status'] != 'deferred':
                         continue
                     extra = [[InlineKeyboardButton(text='🌐 Открыть', url=cur['url'])]] if cur['url'] else None
-                    choice = await nf.triage(habr_card(ctx, cur), HABR_DEFERRED_OPTIONS,
+                    try:
+                        card = habr_card(ctx, cur)
+                    except Exception:
+                        ctx.log.warning('[part_hh] Не удалось построить карточку Хабра', exc_info=True)
+                        card = habr_card_minimal(cur)
+                    choice = await nf.triage(card, HABR_DEFERRED_OPTIONS,
                                              header="Отложенная вакансия:", extra_rows=extra)
-                    if ctx.hh_stop_requested:
-                        break
-                    if choice in ('applied', 'decline'):
-                        action = 'habrapplied' if choice == 'applied' else 'habrskip'
-                        updated = habr_mark(ctx, cur['habr_id'], action, ('deferred',))
-                        message = ("✅ Отметил как отклик." if choice == 'applied'
-                                   else "👎 Убрал из отложенных.")
-                        await nf.send(message if updated else "Статус вакансии уже изменился.")
-                    elif choice == 'defer':
-                        current = ctx.db.habr_get(row['habr_id'])
-                        await nf.send("📌 Оставил в отложенных." if current is not None
-                                      and current['status'] == 'deferred'
-                                      else "Статус вакансии уже изменился.")
                 except Exception:
                     ctx.log.warning('[part_hh] Не удалось обработать отложенную вакансию Хабра', exc_info=True)
                     try:
@@ -498,6 +490,36 @@ async def show_deferred(ctx: AppContext) -> None:
                                       + ('\n' + url if url else ''))
                     except Exception:
                         ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке Хабра', exc_info=True)
+                    continue
+                if ctx.hh_stop_requested:
+                    break
+                try:
+                    if choice in ('applied', 'decline'):
+                        action = 'habrapplied' if choice == 'applied' else 'habrskip'
+                        updated = habr_mark(ctx, cur['habr_id'], action, ('deferred',))
+                        message = ("✅ Отметил как отклик." if choice == 'applied'
+                                   else "👎 Убрал из отложенных.")
+                        message = message if updated else "Статус вакансии уже изменился."
+                    elif choice == 'defer':
+                        current = ctx.db.habr_get(row['habr_id'])
+                        message = ("📌 Оставил в отложенных." if current is not None
+                                      and current['status'] == 'deferred'
+                                      else "Статус вакансии уже изменился.")
+                    else:
+                        continue
+                except Exception:
+                    ctx.log.warning('[part_hh] Не удалось сохранить выбор по вакансии Хабра', exc_info=True)
+                    try:
+                        url = cur['url'] or row['url']
+                        await nf.send('Не удалось сохранить выбор по вакансии Хабра, проверьте её вручную.'
+                                      + ('\n' + url if url else ''))
+                    except Exception:
+                        ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке Хабра', exc_info=True)
+                    continue
+                try:
+                    await nf.send(message)
+                except Exception:
+                    ctx.log.warning('[part_hh] Не удалось обработать результат вакансии Хабра', exc_info=True)
     finally:
         ctx.hh_deferred_active = False
         if not ctx.hh_running:

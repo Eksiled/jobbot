@@ -1,0 +1,99 @@
+# Jobbot — карта системы (текстовая копия)
+
+> **v50 · 13.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
+> Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
+> (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
+
+## Как читать
+Сверху вниз: внешние системы → вход (`main.py`, `AppContext`) → части (конвейеры) → ядро (`core/`) → хранилище (SQLite).
+Все части ходят в ядро через `AppContext`. «Косвенно» — вызов не напрямую (LLM через `text_gen`, перезагрузка профилей, офлайн-скрипты).
+
+## Внешние системы
+| Система | Чем подключена | Кто ходит |
+|---|---|---|
+| LLM — DeepSeek + Ollama (фолбэк) | HTTP | только `core/text_gen` (контакты владельца маскирует `core/privacy`) |
+| Telegram | aiogram — бот-панель; Telethon — аккаунт пользователя (каналы, ЛС) | `part_tg_monitor` (посты), `part_tg_outreach` (ЛС + CV), `core/notify` |
+| HH.ru | Playwright, браузер с логином пользователя | `part_hh` |
+| Хабр Карьера | открытый JSON, без логина | `part_habr` |
+| LinkedIn | HTML, гостевое чтение без логина | `part_linkedin` |
+
+## Вход и общий контекст
+- **`main.py`** — `load_app` · scheduler · `setup(ctx)` каждой части.
+- **`AppContext`** (`core/context`) — общий контейнер: `app` (конфиг + профили), `db` (SQLite), `notifier` (бот, кнопки),
+  `textgen` (LLM), `scheduler` (расписание), `tg_client` (Telethon), рантайм-флаги и локи, `scoring_v2_enabled` (флаг v2).
+
+## Части (конвейеры)
+### `part_tg_monitor` — вакансии из TG
+- приём поста: `NewMessage → _classify → _deliver_row → карточка`
+- `filtering` — двухгейт (должность И сфера HR), `classify_apply`
+- `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки)
+- `discovery` · `hashtag` · `post_search` — поиск новых каналов → каталог → pull (авто); `screen_profile` — скрининг по направлению профиля
+- `retry` · `smoke` — повтор при сбое; `/smoke` — синтетика через реальный пайплайн
+- ещё: `channel_value` · `tg_cancel` · `catalog_collector`
+
+### `part_tg_outreach` — аутрич рекрутёрам
+- `outreach_task` — «Написать» → черновик → ЛС + CV; блок «🧭 Сомнения рекрутёра» владельцу
+- `autopilot_tick` — off / тень / вкл (4 в день)
+- `replies` — разбор ответов рекрутёров (раз в час)
+- `routing` — куда откликаться, кнопки
+
+### `part_hh` — HH.ru
+- `runner` — `run_hh_cycle` · `show_deferred`
+- `parser` · `ranking` — сбор вакансий, сортировка
+- `apply` — `apply_to_vacancy` (отклик)
+- `nanny` · `invites` — статусы, приглашения
+- `block` · `canary` — капча/разлогин, разметка HH
+- `hh_dedup` — ключ дедупа без «IT-/полного цикла»; ещё `link_check` · `browser`
+
+### `part_habr` — Хабр Карьера
+- `run_habr_pass` — раз в ~6 ч → оценка → карточка; ещё `logic` · `client` · `habr_mark`
+
+### `part_linkedin` — LinkedIn (гость)
+- `source` → фильтр «удалёнка по профилю» → оценка
+
+### `part_onboard` — настройка по CV
+- `onboard.start_onboard` — CV → профиль (LLM, без контактов)
+- профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
+
+## Ядро `core/`
+| Блок | Модули и главные методы |
+|---|---|
+| Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health |
+| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts |
+| Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines (agency 75 · relocation −15 · low_info 30) · `autopilot` — autopilot_checks (10 условий) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · validate_scoring_v2 · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import |
+| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` |
+
+## Хранилище — `core/db` (SQLite, `data/db.sqlite`)
+`tg_vacancies` · `hh_applications` · `habr_vacancies` · `linkedin_vacancies` · `channel_catalog` · `channel_onboard` ·
+`tg_threads` · `tg_autopilot_shadow` · `action_log` · `kv` · `metrics_daily` · `llm_cache`
+
+## Скрипты вне бота — `scripts/`
+`catalog_build` · `tgstat` · `catalog_label_directions` · `catalog_export` / `catalog_import` (каталог → партнёру) · …
+
+## Связи (стрелки карты)
+| Откуда → куда | Что передаётся |
+|---|---|
+| Telegram → `part_tg_monitor` | посты каналов |
+| `part_tg_outreach` → Telegram | ЛС рекрутёру + CV |
+| `part_hh` → HH.ru | Playwright (поиск, отклик) |
+| Хабр → `part_habr` | JSON вакансий |
+| LinkedIn → `part_linkedin` | HTML вакансий |
+| `main.py` → `AppContext` | сборка контекста |
+| `AppContext` → части | зависимости (`setup(ctx)`) |
+| `part_tg_monitor` → `part_tg_outreach` | вакансия для «Написать» |
+| `part_tg_monitor` → `part_hh` | 🟦 «через HH» → `apply_from_tg` |
+| `part_onboard` → `part_hh` | резюме |
+| `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
+| все части → ядро | через `AppContext` |
+| `core/text_gen` → LLM (косвенно) | промпты, контакты замаскированы `privacy` |
+| ядро → `core/db` | всё состояние |
+| `scripts/` → `core/db` (косвенно) | офлайн-сборка/перенос каталога |
+
+## Свёрнуто (мелкие модули, описание — в доке родителя)
+`smoke_io` · `channel_preview` · `vacancy_key` · `text_match` · `hh_delivery` · `text_norm` · `contacts` · `catalog_collector` ·
+`probe_hr_chats` · `cv_read` · `catalogs` · `anomalies` · `fetch_channel_preview` · `tg_hashtag` · `relocation` · `agency` ·
+`autopilot` · `retry` · `tg_cancel` · `scoring_v2_shadow` · `card_state` (Хабр) · `dreamoffer_seed` · `rescore_tg_legacy` ·
+`__init__` (точка входа каждой части: `setup`).
+
+Сетап второго разработчика — папка `setup/` (не код).

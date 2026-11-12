@@ -1800,3 +1800,5 @@ B) HH: реактивный детект капчи/блока + durable-пау�
 
 
 2026-11-13 — гео: «Remote (<страна>)» теперь «гражданство ИЛИ проживание» (решение владельца 2б; с citizenship [Россия] «Remote (Russia)» проходит); email-черновик аутрича — «CV во вложении» (3а, CV прикладывает владелец). Код — Codex; ревью Codex read-only + Claude. Карта системы v50 (privacy, outreach_draft/recruiter_doubts, remote_geo/language_req, hh_dedup).
+
+2026-11-13 — карта системы в репо: `docs/MAP.md` — текстовая копия артефакта v50 (модули, главные методы, связи) для партнёра и его агента; подключена в старт сессии/задачи партнёра (`setup/PARTNER_START.md`, `PARTNER_RULES.md`, `SETUP.md`); в CLAUDE.md/AGENTS.md — правило: публикуешь новую версию карты → в той же сессии обновить `docs/MAP.md`.

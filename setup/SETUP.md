@@ -109,7 +109,7 @@ python main.py
 - **Где что лежит:**
   - решения и договорённости проекта (почему сделано так, а не иначе) — [`docs/DECISIONS.md`](../docs/DECISIONS.md);
   - правила агентов второго разработчика — `setup/PARTNER_RULES.md` (`AGENTS.md`/`CLAUDE.md` — правила агентов владельца, не твои);
-  - устройство модулей — `docs/modules/<module>.md`, обзор — `docs/PROJECT.md`, реестр багов — `docs/BUGS.md`.
+  - карта системы — `docs/MAP.md`; устройство модулей — `docs/modules/<module>.md`, обзор — `docs/PROJECT.md`, реестр багов — `docs/BUGS.md`.
 - **Первое сообщение агенту** (любому) — [`setup/FIRST_MESSAGE.md`](FIRST_MESSAGE.md).
 - **Роли и инструменты:** любой агент в ролях «пульт / кодер / ревьюер» — см. [`setup/PARTNER_START.md` §1](PARTNER_START.md);
   инженерные правила — [`setup/PARTNER_RULES.md`](PARTNER_RULES.md) (`QWEN.md` — только указатель). Архитектура, карта системы,

@@ -73,7 +73,7 @@ def test_content_rules(method, variant):
 
 
 def test_outreach_closing():
-    assert 'Закончи одной короткой простой строкой-закрытием на языке вакансии' in OUTREACH_PROMPT
+    assert 'Третья фраза: {cv_instruction}' in OUTREACH_PROMPT
 
 
 @pytest.mark.parametrize('method,next_rule', [

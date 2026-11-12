@@ -90,7 +90,7 @@ async def run_smoke(ctx):
                             except (OSError, RuntimeError):
                                 ctx.log.warning('[smoke] CV path check failed', exc_info=True)
                             draft = await asyncio.to_thread(ctx.textgen.outreach, fixture.text, profile,
-                                                            with_signature=False, variant=variant)
+                                                            with_signature=False, variant=variant, has_cv=cv_exists)
                             result.checks.extend(check_draft(fixture, draft, contacts=getattr(profile, 'contacts', {}),
                                                              cv_exists=cv_exists))
                         except Exception:

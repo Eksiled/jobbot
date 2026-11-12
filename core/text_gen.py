@@ -9,11 +9,14 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import random
 import re
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
 from core.catalog import states_salary
@@ -286,20 +289,39 @@ def cover_gap_warning(text: str) -> bool:
         r'|\bто\s+есть\s+(?:я|мы)\b|\bэто\s+значит\s*,\s*что\b'
         r'|\bиными\s+словами\b|\bпо\s+сути\s+я\b', text, re.I))
 
+OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмотра кандидата рекрутёром для этой вакансии.
+Верни только JSON-массив до 3 объектов с полями "doubt" и "answer". Сомнения: соответствие роли,
+опыт и грейд, локация, часовой пояс и формат, дата выхода, зарплата, язык. Ответ — конкретный факт
+ТОЛЬКО из профиля, который снимает сомнение, или пустая строка, если факта нет. Ничего не выдумывай.
+Пиши на языке вакансии.
+ПРОФИЛЬ: {profile}
+ВАКАНСИЯ: {vacancy_text}"""
+
+
+@dataclass
+class OutreachDraft:
+    text: str
+    doubts: list[tuple[str, str]]
+
+
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - Используй только факты из профиля, не выдумывай опыт, действия и детали.
 - Не упоминай отсутствующий опыт и пробелы. Запрещены ИИ-штампы и противопоставления «не X, а Y».
-- 3-7 коротких строк максимум, живой тон мессенджера, без формальностей.
-- Разбей сообщение на 2-4 коротких абзаца с пустой строкой между ними.
+- Три коротких абзаца с пустой строкой между ними, по одной фразе в каждом (фраза может состоять из двух коротких предложений).
+- Живой тон мессенджера; правило 6 секунд: соответствие роли понятно с первого взгляда.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
-- Сразу суть: на какую вакансию, чем релевантен (1-2 факта из профиля под эту роль).
-- Закончи одной короткой простой строкой-закрытием на языке вакансии (по смыслу: "Буду рад созвониться, если профиль подойдет, спасибо."), без шаблонов вроде «с нетерпением жду», «спасибо за внимание», «буду рад обсудить».
+- Первая фраза: роль, соответствие по опыту и, если важно, локации или формату.
+- Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе.
+- Третья фраза: {cv_instruction} После неё ничего не добавляй, никаких формальных заключений.
 {grade_rule}{relocation_rule}{salary_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
 
-{voice}ПРОФИЛЬ: {profile}
+{voice}Факты, которые снимают вопросы при первичном отборе:
+{doubts}
+Если фактов нет, выбери самые релевантные факты из профиля.
+ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}
 Верни только текст сообщения."""
 
@@ -660,6 +682,7 @@ class TextGen:
         self.db = db  # для кэша релевантности (опционально)
         self.fallback = fallback  # запасной провайдер при сбое основного
         self.private_values: list[str] = []
+        self._doubts_cache = OrderedDict()
         if provider == "anthropic":
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
@@ -870,8 +893,67 @@ class TextGen:
             return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title, salary=salary)), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
+    def recruiter_doubts(self, vacancy_text: str, profile: Profile) -> list[tuple[str, str]]:
+        model = getattr(self, "relevance_model", None)
+        call = getattr(self, "_call", None)
+        if not model or not callable(call):
+            logging.getLogger("jobbot").warning("[textgen] recruiter doubts failed: model or call unavailable")
+            return []
+        profile_text = render_profile(profile)
+        key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
+        cache = self._doubts_cache
+        if key in cache:
+            cache.move_to_end(key)
+            return list(cache[key])
+        stage = "model"
+        try:
+            prompt = OUTREACH_DOUBTS_PROMPT.format(profile=profile_text, vacancy_text=vacancy_text)
+            raw = call(model, prompt, max_tokens=500, temperature=0.0)
+            stage = "JSON"
+            start = raw.find("[")
+            if start < 0:
+                raise ValueError("missing JSON array")
+            items, _ = json.JSONDecoder().raw_decode(raw[start:])
+            if not isinstance(items, list):
+                raise ValueError("expected JSON array")
+            result = []
+            for item in items[:3]:
+                if (not isinstance(item, dict) or not isinstance(item.get("doubt"), str)
+                        or not item["doubt"].strip() or not isinstance(item.get("answer"), str)):
+                    raise ValueError("invalid doubt item")
+                result.append((item["doubt"].strip(), item["answer"].strip()))
+            cache[key] = tuple(result)
+            if len(cache) > 64:
+                cache.popitem(last=False)
+            return result
+        except Exception as exc:
+            logging.getLogger("jobbot").warning("[textgen] recruiter doubts failed: %s stage %s", stage, type(exc).__name__)
+            return []
+
     def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
-                 variant: str = LETTER_VARIANT, title: str = "") -> str:
+                 variant: str = LETTER_VARIANT, title: str = "", has_cv: bool = True) -> str:
+        return self.outreach_draft(vacancy_text, profile, with_signature, variant, title, has_cv).text
+
+    def outreach_draft(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
+                       variant: str = LETTER_VARIANT, title: str = "", has_cv: bool = True,
+                       *, doubts: list[tuple[str, str]] | None = None) -> OutreachDraft:
+        if doubts is None:
+            doubts = self.recruiter_doubts(vacancy_text, profile)
+        text = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, doubts)
+        normalized = [" ".join(doubt.casefold().split()) for doubt, _ in doubts]
+        normalized = [doubt for doubt in normalized if len(doubt) >= 12]
+        if any(doubt in " ".join(text.casefold().split()) for doubt in normalized):
+            logging.getLogger("jobbot").warning("[textgen] recruiter doubt removed from draft")
+            parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+            text = "\n".join(part for part in parts if not any(
+                doubt in " ".join(part.casefold().split()) for doubt in normalized))
+            if any(doubt in " ".join(text.casefold().split()) for doubt in normalized):
+                text = ""
+        return OutreachDraft(text=text, doubts=doubts)
+
+    def _outreach_with_doubts(self, vacancy_text: str, profile: Profile, with_signature: bool,
+                              variant: str, title: str, has_cv: bool,
+                              doubts: list[tuple[str, str]]) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
         russian = _russian_vacancy(vacancy_text)
@@ -882,6 +964,9 @@ class TextGen:
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
+            doubts="\n".join(f"• {answer.strip()}" for _, answer in doubts if answer.strip()) or "(пусто)",
+            cv_instruction=("скажи, что CV во вложении (например, CV attached)." if has_cv else
+                            "скажи, что можешь прислать CV (например, happy to send my CV)."),
         )
         prompt += _phrase_instruction(phrases)
         try:
@@ -890,7 +975,16 @@ class TextGen:
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.outreach(vacancy_text, profile, with_signature, variant=variant, title=title)), phrases)
+            draft_method = getattr(self.fallback, "outreach_draft", None)
+            fallback_draft = (draft_method(vacancy_text, profile, with_signature, variant=variant,
+                                           title=title, has_cv=has_cv, doubts=doubts)
+                              if callable(draft_method) else None)
+            if isinstance(fallback_draft, OutreachDraft):
+                fallback_text = fallback_draft.text
+            else:
+                fallback_text = self.fallback.outreach(vacancy_text, profile, with_signature,
+                                                       variant=variant, title=title, has_cv=has_cv)
+            return _ensure_code_phrases(normalize_typography(fallback_text), phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

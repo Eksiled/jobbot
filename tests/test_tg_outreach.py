@@ -9,6 +9,7 @@ from telethon.tl.types import Channel, User
 
 from core.config import App, Profile
 from core.notify import CHOOSE_CANCEL, Decision
+from core.text_gen import OutreachDraft
 from part_tg_outreach import outreach_task, tg_deferred_open, tg_deferred_options
 from part_tg_outreach.routing import (
     button_route,
@@ -279,11 +280,13 @@ def context():
                           resumes=[])
     app = SimpleNamespace(cfg=cfg, profile=Profile(headline='Recruiter'), profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)
+    textgen = SimpleNamespace(outreach=Mock(return_value='draft'))
+    textgen.outreach_draft = Mock(side_effect=lambda *args, **kwargs: OutreachDraft(textgen.outreach(*args, **kwargs), []))
     return SimpleNamespace(db=db, app=app, log=logging.getLogger('test'),
                            notifier=SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'edited')),
                                                     triage=AsyncMock(return_value='defer'),
                                                     choose=AsyncMock(side_effect=lambda **kwargs: kwargs['default_key'])),
-                           textgen=SimpleNamespace(outreach=Mock(return_value='draft')),
+                           textgen=textgen,
                            tg_client=SimpleNamespace(get_entity=AsyncMock(return_value=User(id=123)),
                                                      send_message=AsyncMock(), send_file=AsyncMock()),
                            tg_flood_until=0, scheduler=SimpleNamespace(add_job=Mock()))
@@ -291,6 +294,26 @@ def context():
 
 def run(ctx):
     asyncio.run(outreach_task(ctx, 1))
+
+
+@pytest.mark.parametrize('doubts', [[('Location?', ''), ('Experience?', 'Five years')], []])
+def test_manual_doubts_are_owner_only(monkeypatch, doubts):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft('draft', doubts))
+    monkeypatch.setattr(outreach, '_prepare', AsyncMock(return_value=('entity', '@recruiter')))
+    deliver = AsyncMock()
+    monkeypatch.setattr(outreach, '_deliver', deliver)
+    run(ctx)
+    header = ctx.notifier.confirm.await_args.kwargs['header']
+    assert ('🧭 Сомнения рекрутёра' in header) == bool(doubts)
+    if doubts:
+        assert 'Location? → нечем снять — подумай' in header
+        assert 'Experience? → Five years' in header
+    assert ctx.notifier.confirm.await_args.args[0] == 'draft'
+    assert deliver.await_args.args[4] == 'edited'
+    assert deliver.await_args.kwargs['bot_draft'] == 'draft'
 
 
 @pytest.mark.parametrize('handler_name,payload,field,value', [
@@ -456,7 +479,7 @@ def test_deliver_without_cv_sends_message():
     assert ctx.db.meta[outreach._day_key(ctx)] == '1'
 
 
-def test_deliver_long_text_records_sent_when_cv_fails(tmp_path):
+def test_deliver_long_text_records_sent_when_cv_fails(tmp_path, caplog):
     import part_tg_outreach as outreach
 
     ctx = context()
@@ -475,7 +498,32 @@ def test_deliver_long_text_records_sent_when_cv_fails(tmp_path):
     ctx.db.set_meta.assert_any_call('tg_outreach_contacted:recruiter', '1')
     ctx.db.set_meta.assert_any_call(outreach._day_key(ctx), '1')
     assert ctx.db.set_meta.call_count == 2
-    assert any('CV не доставлен' in call.args[0] for call in ctx.notifier.send.await_args_list)
+    ctx.notifier.send.assert_any_await('⚠️ Текст ушёл, а CV не отправилось — пришли CV @recruiter вручную')
+    assert any(record.levelno == logging.WARNING and 'CV не доставлен' in record.message
+               for record in caplog.records)
+
+
+def test_autopilot_uses_same_cv_path_and_strips_doubt(monkeypatch):
+    import part_tg_outreach as outreach
+    from core.text_gen import TextGen
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    paths = Mock(side_effect=['data/cv/first.pdf', 'data/cv/changed.pdf'])
+    monkeypatch.setattr(outreach, 'effective_cv_path', paths)
+    gen = TextGen('ollama', 'generation', 'relevance')
+    gen.recruiter_doubts = Mock(return_value=[('Does the candidate have experience?', 'Five years')])
+    gen._draft = Mock(return_value='Hello. Does the candidate have experience? Five years recruiting.')
+    ctx.textgen = gen
+    deliver = AsyncMock()
+    monkeypatch.setattr(outreach, '_deliver', deliver)
+    asyncio.run(outreach.autopilot_tick(ctx))
+    paths.assert_called_once()
+    assert 'CV во вложении' in gen._draft.call_args.args[0]
+    assert deliver.await_args.kwargs['cv_path'] == 'data/cv/first.pdf'
+    assert 'candidate have experience' not in deliver.await_args.args[4].lower()
 
 
 def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):

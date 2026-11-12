@@ -466,13 +466,16 @@ def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
 
 
-def _country_key(name: str, preset: Preset) -> str:
+def country_key(name: str, preset: Preset) -> str:
     """Каноническое название страны для сравнения: без регистра, через `country_aliases`."""
     key = _norm(name)
     for alias, target in preset.country_aliases.items():
         if isinstance(alias, str) and isinstance(target, str) and _norm(alias) == key:
             return _norm(target)
     return key
+
+
+_country_key = country_key
 
 
 def allowed_scoring_countries(sp: ScoringProfile, preset: Preset) -> set[str]:

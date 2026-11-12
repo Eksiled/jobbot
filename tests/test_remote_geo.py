@@ -1,5 +1,6 @@
 import pytest
 
+import core.remote_geo as geo
 from core.config import Config, Profile
 from core.remote_geo import country_resolver, geo_eligible_profiles, geo_locked_out, remote_geo_lock
 
@@ -31,7 +32,7 @@ from core.remote_geo import country_resolver, geo_eligible_profiles, geo_locked_
         ('U.S. green card', {'united states'}),
         ('U.S.: no visa sponsorship', {'united states'}),
         ('Our clients are in the US. No visa sponsorship.', None),
-        ('Our clients are in the U.S. No visa sponsorship.', None),
+        ('Our clients are in the U.S. No visa sponsorship.', {'united states'}),
         ('No visa sponsorship for the U.S. role', {'united states'}),
         ('Must be authorized to work in the U.S.', {'united states'}),
         ('right to work in the UK', {'united kingdom'}),
@@ -82,3 +83,108 @@ def test_profile_geography_and_inheritance():
     eligible, lock = geo_eligible_profiles({'base': base, 'child': child}, 'Remote within the UK', cfg)
     assert eligible == {}
     assert lock == {'united kingdom'}
+
+
+@pytest.mark.parametrize('text', [
+    'US citizenship is not required',
+    'US citizenship not needed',
+    'US citizenship not necessary',
+    'No UK work authorization needed',
+    'No US citizenship required',
+    'US citizenship is not a requirement',
+    'гражданство РФ не требуется',
+    'гражданство России не обязательно',
+    'гражданство России не обязательна',
+    'гражданство России необязательно',
+])
+def test_negated_geo_requirements(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) is None
+
+
+def test_negation_and_sponsorship_are_clause_local():
+    countries = country_resolver(Config())
+    assert remote_geo_lock('US citizenship not required; UK only', countries=countries) == {
+        'united kingdom',
+    }
+    assert remote_geo_lock('US: no visa sponsorship', countries=countries) == {'united states'}
+    assert remote_geo_lock(
+        'US citizenship not required; UK: no visa sponsorship', countries=countries,
+    ) == {'united kingdom'}
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        ('Remote position in Germany, English is not required', {'germany'}),
+        ('remote position in Ontario, Canada', {'canada'}),
+        ('remote position in Ontario, Canada preferred', None),
+        ('US citizenship is not required: no visa sponsorship', None),
+        ('No visa sponsorship for the US role', {'united states'}),
+        ('U.S. Citizenship Required', {'united states'}),
+        ('U.K. Only', {'united kingdom'}),
+        ('U.S.A. Citizenship Required', {'united states'}),
+    ],
+)
+def test_clause_boundary_geo_regressions(text, expected):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) == expected
+
+
+@pytest.mark.parametrize('text', [
+    'We help US citizens relocate to Europe; this role is fully remote worldwide',
+    'US citizens help candidates; only remote worldwide',
+    'US citizenship; required skills include recruiting',
+])
+def test_country_mentions_do_not_cross_clauses(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) is None
+
+
+@pytest.mark.parametrize('text', [
+    'must be a US citizen',
+    'US citizen required',
+    'US citizenship required',
+    'US citizens only',
+    'requires US citizenship',
+])
+def test_citizenship_requirements(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) == {'united states'}
+
+
+def test_resolver_cache_rebuilds_after_config_change(monkeypatch):
+    cfg = Config()
+    monkeypatch.setattr(geo, '_resolver_key', None)
+    monkeypatch.setattr(geo, '_resolver_value', None)
+    builder = geo._build_country_resolver
+    calls = []
+
+    def count(config):
+        calls.append(config)
+        return builder(config)
+
+    monkeypatch.setattr(geo, '_build_country_resolver', count)
+    country_resolver(cfg)
+    country_resolver(cfg)
+    assert len(calls) == 1
+    cfg.scoring_v2.country_aliases['testland'] = 'canada'
+    assert country_resolver(cfg)['testland'] == 'canada'
+    assert len(calls) == 2
+
+
+def test_geo_lock_computed_once_for_multiple_profiles(monkeypatch):
+    profiles = {'a': Profile(), 'b': Profile(), 'c': Profile()}
+    original = geo.remote_geo_lock
+    calls = []
+
+    def count(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(geo, 'remote_geo_lock', count)
+    geo_eligible_profiles(profiles, 'US only', Config())
+    assert len(calls) == 1
+
+
+def test_two_letter_aliases_remain_case_sensitive():
+    countries = country_resolver(Config())
+    assert remote_geo_lock('uk only', countries=countries) is None
+    assert remote_geo_lock('us only', countries=countries) is None
+    assert remote_geo_lock('UK only', countries=countries) == {'united kingdom'}

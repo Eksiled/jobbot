@@ -1,5 +1,10 @@
 """Conservative, deterministic language requirement matching."""
+import logging
 import re
+
+from core.text_norm import split_clauses
+
+logger = logging.getLogger(__name__)
 
 LANGUAGES = {
     'en': ('english', 'английск'), 'de': ('german', 'deutsch', 'немецк'),
@@ -26,7 +31,6 @@ def _pattern(aliases):
     return r'\b(?:' + '|'.join(alternatives) + r')\b'
 
 
-_CLAUSE = re.compile(r'[.;!?,\n]|\b(?:and|but|и|но|а)\b', re.I)
 _OPTIONAL = re.compile(
     r'\b(?:plus|nice\s+to\s+have|preferred|bonus|желатель\w*|'
     r'будет\s+плюсом|приветствуется|как\s+преимуществ\w*|'
@@ -56,7 +60,7 @@ _BEGINNER = re.compile(r'\b(?:a1|a2|basic|начальн\w*)\b', re.I)
 
 def required_languages(text):
     result = set()
-    for clause in _CLAUSE.split(text or ''):
+    for clause in split_clauses(text or ''):
         if _OPTIONAL.search(clause):
             continue
         for code, patterns in _REQUIRED_PATTERNS.items():
@@ -119,10 +123,13 @@ def language_settings(cfg, profiles):
 def capped_analysis(result, text, profiles, base, cap, analyses):
     from core.scoring import ProfileScores, best_key_from_scores
 
+    original_key = result.best_key
     scores = cap_profiles(result.scores, text, profiles, base, cap)
     key = best_key_from_scores(scores)
     result = ProfileScores(scores, key, scores[key]['score'], scores[key]['reason'])
-    info = dict(analyses[key])
+    if key not in analyses:
+        logger.warning('Missing analysis for capped winner %s; using fallback', key)
+    info = dict(analyses.get(key, analyses.get(original_key) or {}))
     info.update(score=result.best_score, reason=result.best_reason)
     return result, info
 

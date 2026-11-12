@@ -50,12 +50,16 @@ COUNTRY_ALIASES = {
     'AZ': ('Азербайджан', 'Баку', 'Azerbaijan', 'Baku'),
 }
 
-def _alias_pattern(alias):
+def alias_pattern(alias):
     # Only selected consonant-ending Cyrillic names take declensional suffixes.
     suffix = r'(?:а|у|ом|е|ы|и|ой|ей|ов|ам|ами|ах)?' if re.search(r'[А-Яа-яЁё]$', alias) and alias[-1].lower() not in 'аяыеиь' and len(alias) > 3 else ''
     return re.compile(r'(?<!\w)' + re.escape(alias) + suffix + r'(?!\w)', 0 if alias == 'UK' else re.I)
 
-_COUNTRY_PATTERNS = {code: tuple(_alias_pattern(a) for a in aliases) for code, aliases in COUNTRY_ALIASES.items()}
+_alias_pattern = alias_pattern
+_COUNTRY_PATTERNS = {
+    code: tuple(alias_pattern(a) for a in aliases)
+    for code, aliases in COUNTRY_ALIASES.items()
+}
 
 def _valid_onsite_match(text, match):
     if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):

@@ -55,7 +55,8 @@
 - Разбор по КЛАУЗАМ (точка, `;`, `,`, and/but/и/но/а): маркер «plus / nice to have / preferred / желательно…» гасит только свою клаузу;
   «advantage» необязательно только в «is/would be/as an advantage», не в «take advantage of» («German required, Spanish is a plus» → {de}).
 - Общие хелперы: `language_settings(cfg, profiles) -> (cap, base)`; `capped_analysis(result, text, profiles, base, cap, analyses)` — потолок +
-  пересчёт победителя + разбор LLM НОВОГО победителя (Хабр/LinkedIn); `language_gate_score(raw, capped, best_score)` — языковой гейт.
+  пересчёт победителя + разбор LLM НОВОГО победителя (Хабр/LinkedIn; нет разбора для нового победителя → WARN и фолбэк на прежний / пустой,
+  НЕ сбой LLM — класс B); `language_gate_score(raw, capped, best_score)` — языковой гейт.
 - Встраивание: TG (`_deliver_row`) и HH (`_analyze_profiles`) — рядом с `apply_agency_cap`; у них порог считается по `raw_score`, поэтому для
   языка отдельный «гейт»-балл (`language_gate_score` = min(raw, cap)) — без него потолок не мешал бы доставке. Гейт берётся у ИТОГОВОГО победителя после потолка (иначе победитель A 90→30 и новый B 40 проходили бы порог по 90 A). Неязыковые
   потолки гейтят КАК В dev (решение мейна): TG — по максимуму raw (`result.best_score`), HH — по raw итогового победителя; порог HH =
@@ -67,13 +68,21 @@
 Повод: из 9 доставленных LinkedIn-карточек 6 были «remote», но с привязкой к стране (UK-remote, «US citizenship», India, Ontario, Philippines),
 кандидат — в Армении. Если удалёнка ЯВНО привязана к стране/региону, куда кандидату нельзя, профиль исключается ДО LLM; не осталось профилей —
 вакансия отсекается без вызова LLM.
+- `country_resolver(cfg)` — кэшируется по содержимому словарей конфига (пересобирается только при их изменении), скомпилированные шаблоны —
+  тоже один раз; `remote_geo_lock` считается ОДИН раз на вакансию, профили только сравнивают множества. Публичные хелперы, на которые
+  опирается модуль: `core.relocation.alias_pattern(alias)` (шаблон алиаса страны со склонениями) и `core.scoring_v2.country_key(name, preset)`
+  (каноническое имя страны через `country_aliases`).
 - `country_resolver(cfg)` — распознаватель стран из СУЩЕСТВУЮЩИХ словарей: `scoring_v2` пресет `country_aliases` / `known_countries` /
   `country_groups` (EU…) + русские/ISO алиасы `core.relocation.COUNTRY_ALIASES`; новых словарей стран нет.
 - `remote_geo_lock(text, location=None, *, countries) -> set|None` — страны/группы, которыми ограничена удалёнка, только при явном маркере
   (по границе слова): «<C>[- ]only», «remote within/in <C>», «<C>-based candidates/applicants/talent/residents», «must be <C>-based» (просто «US-based company» — НЕ привязка, это локация работодателя), «must be based/reside/live in <C>», «authorized / eligible /
   right to work in <C>», «<C> work authorization», «<C> citizenship», «green card», «no visa sponsorship» + страна, рус. «удалённо (только) из/по <C>»,
   «только для резидентов/граждан <C>», «гражданство <C> обязательно». НЕ привязка: часовой пояс («US time zone overlap», «CET hours»),
-  «worldwide/anywhere/из любой точки», «clients in the US», «US market», страна без маркера. Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра, чтобы местоимение «us» не читалось как США. None = привязки нет/неясно (класс B).
+  «worldwide/anywhere/из любой точки», «clients in the US», «US market», страна без маркера, простое упоминание граждан («We help US citizens
+  relocate») — `<C> citizen` только как требование («must be a US citizen», «US citizenship required/only»). Отрицание в той же клаузе гасит
+  привязку («US citizenship is not required», «No UK work authorization needed», «гражданство не требуется»); «no visa sponsorship» — НЕ отрицание,
+  а сам признак привязки (но в клаузе с отрицанием ничего не добавляет). «remote position in Ontario, Canada» — следующая клауза
+  смотрится, только если в ней одно название страны. Все шаблоны — по клаузам (`core.text_norm.split_clauses`). Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра (решение мейна 12.11), чтобы местоимение «us» не читалось как США; **ограничение:** строчное «within the uk» не ловится. None = привязки нет/неясно (класс B).
   `location` (LinkedIn) — только подсказка, какая страна имелась в виду («authorized to work in this country»); одна страна в location без
   текстового маркера НЕ режет.
 - `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через

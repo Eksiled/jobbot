@@ -127,7 +127,7 @@ python main.py
   сообщения коммитов.
 - **Каталог каналов от владельца** (нужен `/channels`; в git его нет — файл `catalog.json` владелец передаёт лично). Сначала
   проверка без записи, потом загрузка; существующие каналы не перезаписываются, повторный запуск безопасен:
-  `.\.venv\Scripts\python.exe scripts/catalog_import.py catalog.json --dry-run`, затем то же без `--dry-run`.
+  файл держать ВНЕ папки проекта (в корне его git не игнорирует): `.\.venv\Scripts\python.exe scripts/catalog_import.py $HOME\Downloads\catalog.json --dry-run`, затем то же без `--dry-run`.
 - `CHANGES.log` и карту системы при вливании ведёт владелец; в своей ветке опиши изменения в сообщении коммита.
 
 ## Что приватно (в git НЕ идёт)

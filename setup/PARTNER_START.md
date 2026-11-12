@@ -130,7 +130,8 @@ CI (`.github/workflows/ci.yml`) запускается на push в `main`/`mast
 - браузерные HH-регрессии `.\.venv\Scripts\python.exe -m pytest tests/browser_hh_cover.py -q` (файл не по шаблону `test_*.py`, поэтому
   обычный pytest его не берёт; нужен установленный браузер Playwright; в CI — Chromium на Ubuntu, локально — Chrome). Гонять, если
   трогал `part_hh/`;
-- `pip-audit -r requirements.lock` (уязвимости зависимостей; если ругается — сообщить владельцу, пакеты самому не обновлять).
+- `pip-audit` — уязвимости зависимостей: разово `.\.venv\Scripts\python.exe -m pip install pip-audit`, затем
+  `.\.venv\Scripts\python.exe -m pip_audit -r requirements.lock` (если ругается — сообщить владельцу, пакеты самому не обновлять).
 
 **Проверки гоняет пульт (или партнёр), а не кодер «на словах».** Отчёт кодера «тесты прошли» ≠ факт — смотреть вывод.
 

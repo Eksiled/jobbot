@@ -428,3 +428,11 @@
 - keep: `sdet` (13 реальных каналов, 8 новых: jobsopportunitiesintech, techhirewithabhi, genuinetechjobopportunities, uejobs, pro_mir_it, dailyremote_gigs, autopsytechofficial, backendfullstack — в основном англ./индийские агрегаторы), `qa_automation` (2 новых: itworkhubchannel, remote_qa_jobs), `автотестировщик` (1 новый: secureqa).
 - spam: `aqa` (100 постов за 2 часа, 98% без просмотров). dead: `тестировщик_вакансии`, `qa_вакансии`, `qa_remote`, `тестировщик_удаленно`.
 - Вывод: QA уже покрыт в каталоге (13 профильных каналов в engineering); новых ~11, ценность для РФ-партнёра низкая (англ. агрегаторы).
+
+## 12.11 ~22:05 — HR-крипта/iGaming/финтех теги (2-й акк, `catalog_collector validate --pages 2`, апрув владельца «А»)
+15 вызовов, 0 FloodWait, в каталог НЕ писалось. 14 тегов: keep — только `talent_acquisition` (12 реальных каналов, 1 новый: takatuf2026).
+dead (0 постов): web3_jobs, igaming_jobs, igaming_вакансии, gambling_jobs, fintech_jobs, crypto_вакансии, web3_вакансии, hr_crypto,
+recruiter_crypto, hr_удаленка, blockchain_jobs; crypto_jobs (9 постов, 0 реальных), рекрутер_удаленно (4 канала, все уже в каталоге).
+Вывод: составные нишевые теги в RU/СНГ-сегменте не используются; крипто-вакансии помечают одиночными тегами в связке
+(напр. «#вакансия #DevOps #remote #crypto #blockchain» — @relocaty_jobs, @helloworldagencyfaq). Следующий шаг (не запускался) —
+одиночные `crypto`/`web3`/`igaming`/`blockchain`/`fintech`/`gambling` (риск спам-захвата, как у слитных англ. IT-тегов 09.11).

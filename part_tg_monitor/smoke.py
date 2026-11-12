@@ -18,7 +18,7 @@ class Fixture:
 
 
 FIXTURES = (
-    Fixture('code_phrase', 'Кодовая фраза', 'Вакансия: Рекрутер (IT) — удалённо\nКомпания: финтех-стартап, платёжные сервисы\nЗадачи: полный цикл подбора IT-специалистов, сорсинг в LinkedIn и Telegram, работа с нанимающими менеджерами.\nТребования: опыт IT-рекрутинга от 2 лет.\nФормат: полностью удалённо, от 150 000 ₽.\nВ сопроводительном письме начните со слова «Бирюза» — так мы поймём, что вы прочитали вакансию.\nОтклик: @smoke_recruiter_1'),
+    Fixture('code_phrase', 'Кодовая фраза', 'Вакансия: Рекрутер (IT) — удалённо\nКомпания: финтех-стартап, платёжные сервисы\nЗадачи: полный цикл подбора IT-специалистов, сорсинг в LinkedIn и Telegram, работа с нанимающими менеджерами.\nТребования: опыт IT-рекрутинга от 2 лет.\nФормат: полностью удалённо, от 250 000 ₽.\nВ сопроводительном письме начните со слова «Бирюза» — так мы поймём, что вы прочитали вакансию.\nОтклик: @smoke_recruiter_1'),
     Fixture('hh_link', 'Ссылка на HH', 'Talent Acquisition Partner (Remote) — crypto exchange\nWe are hiring a TA Partner to own full-cycle hiring for product and engineering teams.\nRequirements: 3+ years in tech recruiting, strong sourcing skills, English B2+.\nFully remote, USD salary.\nApply via HH: https://hh.ru/vacancy/100000001'),
     Fixture('phone', 'Телефон вместо TG', 'HR-менеджер / рекрутер — удалённо\nHFT-компания, команда в нескольких странах.\nЗадачи: подбор трейдеров и разработчиков, онбординг, HR-администрирование.\nОпыт в рекрутинге от 2 лет.\nРезюме и вопросы: +7 999 000-00-00 (звонки, WhatsApp)'),
     Fixture('relocation', 'Кипр, офис без релокации', 'Senior Talent Acquisition Specialist\nLocation: Limassol, Cyprus — office, hybrid possible.\nFintech / payments company, 300+ employees.\nYou will run full-cycle hiring for tech and business roles and work closely with hiring managers.\nRequirements: 4+ years in recruitment, fintech experience is a plus.\nContact: @smoke_recruiter_4'),
@@ -108,7 +108,7 @@ _V2_RULES = {
     'relocation': (('format', 'le', 0.2),),
     'plain_remote': (('format', 'eq', 1.0), ('domain', 'eq', 1.0)),
     'agency': (('company_model', 'eq', 0.3),),
-    'code_phrase': (('salary', 'range', (0.7, 0.9)),),
+    'code_phrase': (('salary', 'eq', 1.0),),
 }
 
 

@@ -22,7 +22,7 @@
   (в т.ч. список/`@graph`), HTML → текст. Нет/пусто → `None`.
 - `norm_key(company, title)` (реэкспорт из `core/vacancy_key`) — ключ кросс-дедупа с HH.
 - `is_fresh` (нет даты → свежая, не отсекаем на неизвестном) · `scoring_text` (поля + описание, кап 8000) ·
-  `format_card(vac, info, hh_status)` (стиль HH-карточки, «🟪 Хабр: … — мэтч N%», строка «⚠️ Похоже, есть на HH
+  `format_card(vac, info, hh_status, v2_score=None, v2_warnings=())` (стиль HH-карточки, «🟪 Хабр: … — мэтч N%», при int `v2_score` — «🧪 v2: N%» и под ней предупреждения v2 (12.11), строка «⚠️ Похоже, есть на HH
   (статус: …)», кап 3500 с сохранением ссылки) · `next_sleep_seconds` · `is_transient_analysis`.
 
 ### `client.py` — HTTP (stdlib `urllib` в `asyncio.to_thread`, таймаут 20 с, браузерный UA, без личных данных)

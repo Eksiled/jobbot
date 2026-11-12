@@ -82,7 +82,8 @@ def habr_card(ctx, row):
     info.setdefault('score', row['best_score'])
     status = ctx.db.hh_status_by_key(norm_key(vac.company, vac.title))
     v2 = v2_of(scores_from_json(row['match_scores']))
-    return format_card(vac, info, status, v2['score'] if v2 else None)
+    return format_card(vac, info, status, v2['score'] if v2 else None,
+                       v2.get('warnings') if v2 and isinstance(v2.get('warnings'), list) else ())
 
 
 async def _deliver(ctx, row, counters):

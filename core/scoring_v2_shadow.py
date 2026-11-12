@@ -75,6 +75,7 @@ def v2_entry(result: V2Result, preset_name: str | None) -> dict | None:
             for item in result.breakdown
         ],
         "reason": result.reason,
+        "warnings": list(result.warnings),
         "preset": preset_name,
     }
 
@@ -130,7 +131,11 @@ def format_breakdown(entry) -> str | None:
     preset = entry.get("preset")
     if isinstance(preset, str) and preset:
         head += f" (пресет {preset})"
-    lines = [head, "Пункт — вес × оценка:"]
+    lines = [head]
+    warnings = entry.get("warnings")
+    if isinstance(warnings, list):
+        lines.extend(item for item in warnings if isinstance(item, str))
+    lines.append("Пункт — вес × оценка:")
     breakdown = entry.get("breakdown")
     for item in breakdown if isinstance(breakdown, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):

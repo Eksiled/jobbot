@@ -1237,3 +1237,28 @@ def test_habr_format_card_v2_line(v2_score, shown):
     lines = format_card(vac, {"score": 90}, None, v2_score).splitlines()
     assert (lines[1] == f"🧪 v2: {v2_score}%") is shown
     assert format_card(vac, {"score": 90}, None) == "\n".join(line for line in lines if not line.startswith("🧪"))
+
+
+def test_salary_warning_serialization_and_cards():
+    scoring = effective_scoring(_profile())
+    preset = resolve_preset(Config(), scoring)
+    facts = {"salary_min": 800, "salary_max": 1000, "salary_currency": "USD", "salary_period": "month",
+             "salary_negotiable": True, "tasks_fit": 0.5}
+    entry = v2_entry(score_v2(facts, scoring, preset), "hr")
+    warning = "⚠️ указано 800–1000 USD, но з/п обсуждается"
+    assert entry["warnings"] == [warning]
+    assert warning in format_breakdown(entry).splitlines()
+    assert format_breakdown({key: value for key, value in entry.items() if key != "warnings"})
+    scores = {"a": {"score": 80, "v2": entry}}
+    lines = match_lines(scores, show_v2=True)
+    assert lines[2] == warning and lines[1].startswith("🧪 v2:")
+    assert warning not in match_lines(scores)
+    entry["warnings"] = "invalid"
+    assert warning not in match_lines(scores, show_v2=True)
+    entry["warnings"] = [warning, 42]
+    assert match_lines(scores, show_v2=True)[2:] == [warning]
+    vac = HabrVacancy("1", "Recruiter", "Company", "https://career.habr.com/vacancies/1", [], "", "", "", [], [],
+                      True, None, False)
+    lines = format_card(vac, {"score": 90}, None, 55, [warning, 42]).splitlines()
+    assert lines[1:3] == ["🧪 v2: 55%", warning]
+    assert warning not in format_card(vac, {"score": 90}, None, None, [warning])

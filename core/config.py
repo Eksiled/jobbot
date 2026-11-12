@@ -489,15 +489,11 @@ def _default_scoring_presets() -> dict[str, Any]:
                 },
                 # ТЕСТОВОЕ: роль (target/adjacent) = max(оценка по названию, tasks_fit × role_tasks_cap).
                 "role_tasks_cap": 0.8,
-                # ratio = з/п вакансии / ожидание: >= high_ratio → high; > above_ratio → above;
-                # >= equal_ratio → equal («равно ±2%»); >= low_ratio → low; ниже → below.
+                # Зарплата выше high_ratio повышает оценку; от low_ratio до high_ratio нейтральна,
+                # ниже low_ratio снижает оценку, если не указано, что она обсуждается.
                 "salary": {
-                    "missing": 0.5, "hours_per_month": 160,
-                    # Период з/п не указан: сумма в пределах low..high × месячное ожидание → считаем
-                    # месячной, иначе з/п трактуется как «не указана».
-                    "period_guess_low": 0.2, "period_guess_high": 5,
-                    "high_ratio": 1.20, "high": 1.0, "above_ratio": 1.02, "above": 0.9,
-                    "equal_ratio": 0.98, "equal": 0.8, "low_ratio": 0.80, "low": 0.4, "below": 0.0,
+                    "hours_per_month": 160, "period_guess_low": 0.2, "period_guess_high": 5,
+                    "high_ratio": 1.20, "high": 1.0, "low_ratio": 0.80, "below": 0.0,
                 },
                 "format": {
                     "remote_only": {"remote": 1.0, "hybrid": 0.2, "office": 0.1},

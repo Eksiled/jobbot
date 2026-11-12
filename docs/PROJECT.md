@@ -406,7 +406,7 @@ headless с временным профилем и перехватом всех
 
 - `data/db.sqlite` — вся БД (вакансии, отклики, журнал, метрики, кэш LLM).
 - `data/overrides.yaml` — оверрайды из меню бота (поверх config.yaml).
-- `data/extra_channels.txt` — каналы, добавленные discovery.
+- `data/extra_channels.txt` — каналы, добавленные discovery (у каждого оператора свой; с 12.11 вне git).
 - `data/removed_channels.txt` — каналы, убранные пруннингом / `/cleanup` (исключаются при загрузке).
 - `data/cv/<key|local>/<исходное_имя>` — CV для TG-аутрича (пишет онборд/add-profile через `core/cv_store`; вне git).
 - `data/dreamoffer_seed/` — сырьё/отчёты `scripts/dreamoffer_seed.py` (вне git).

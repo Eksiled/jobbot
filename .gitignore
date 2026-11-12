@@ -50,3 +50,5 @@ data/tgstat_pool/
 data/tg_hashtag_pool/
 data/hr_chats_probe/
 data/dreamoffer_seed/
+# Каналы, добавленные ботом оператора (бот дописывает сам) — у каждого свои, в git не идут (решение владельца 12.11)
+data/extra_channels.txt

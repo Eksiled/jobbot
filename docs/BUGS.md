@@ -848,8 +848,8 @@ follow-up 10.11: порядок входящих учитывается при �
 ## B92 — сетап: Playwright `EPERM mkdtemp` у партнёра (найден 12.11, ⚪ НЕ БАГ КОДА — окружение)
 Симптом: `python -m part_hh.login` (и HH в боте) падает в `launch_persistent_context`: `EPERM: operation not permitted, mkdtemp
 C:\Users\08A4~1\AppData\Local\Temp\playwright-artifacts-XXXXXX`. Причина (нашёл агент партнёра): на папке проекта метка
-целостности **Low** (Mandatory Integrity Control) — процессы из неё не пишут в обычный `Temp`; вероятный источник — песочница
-AI-инструмента. Проверка `icacls .` → `Mandatory Label\Low Mandatory Level`; снятие — человеком (`icacls . /setintegritylevel
+целостности **Low** (Mandatory Integrity Control) — `python.exe` с такой меткой запускается на пониженном уровне и не пишет в
+обычный `Temp`. Источник метки не установлен (агент партнёра — с полным доступом, не песочница); как искать — `setup/SETUP.md`. Проверка `icacls .` → `Mandatory Label\Low Mandatory Level`; снятие — человеком (`icacls . /setintegritylevel
 (OI)(CI)M /T`). Первая гипотеза мейна (кириллица в имени пользователя → 8.3-путь) оставлена в `setup/SETUP.md` как второй вариант
 с обходом через `TEMP`/`TMP`. Попутно: агент партнёра запускал `part_hh.login` в фоне — скрипт ждёт Enter, вход не засчитался;
 шаг 9 сетапа — «партнёр сам, в своём окне».

@@ -1,6 +1,8 @@
 import json
 import logging
-from unittest.mock import Mock
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -76,6 +78,69 @@ def test_echoed_doubt_is_removed(caplog):
     assert 'Five years recruiting' in result.text
     assert 'removed from draft' in caplog.text
     assert 'candidate have experience' not in caplog.text.lower()
+
+
+def test_doubt_removal_preserves_paragraphs_and_other_sentences():
+    gen = generator()
+    gen._outreach_with_doubts = Mock(return_value=(
+        'Hello there.\n\nI have experience. Hidden question here? Another fact.\n\nCV attached.'
+    ))
+    result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')])
+    assert result.text == 'Hello there.\n\nI have experience. Another fact.\n\nCV attached.'
+
+
+def test_doubt_does_not_match_inside_longer_words():
+    gen = generator()
+    text = 'Our microrecruitmentexperience is relevant.\n\nCV attached.'
+    gen._outreach_with_doubts = Mock(return_value=text)
+    assert gen.outreach_draft('vacancy', Profile(), doubts=[('recruitmentexperience', 'fact')]).text == text
+
+
+def test_empty_guard_result_regenerates_once_without_doubts(caplog):
+    gen = generator()
+    gen._outreach_with_doubts = Mock(side_effect=['Hidden question here?', 'Hidden question here?'])
+    with caplog.at_level(logging.WARNING):
+        result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')])
+    assert result.text == 'Hidden question here?'
+    assert gen._outreach_with_doubts.call_count == 2
+    assert gen._outreach_with_doubts.call_args.args[-1] == []
+    assert 'remains in regenerated draft' in caplog.text
+
+
+def test_doubts_lazy_cache_without_init():
+    gen = TextGen.__new__(TextGen)
+    gen.relevance_model = 'relevance'
+    gen._call = Mock(return_value='[{"doubt":"question", "answer":"fact"}]')
+    assert gen.recruiter_doubts('vacancy', Profile()) == [('question', 'fact')]
+    assert gen.recruiter_doubts('vacancy', Profile()) == [('question', 'fact')]
+    assert gen._call.call_count == 1
+    assert gen._doubts_cache_lock is not None
+
+
+def test_doubts_cache_concurrent_evictions():
+    gen = TextGen.__new__(TextGen)
+    gen.relevance_model = 'relevance'
+    barrier = Barrier(8)
+    gen._call = Mock(return_value='[{"doubt":"question", "answer":"fact"}]')
+
+    def access(worker):
+        barrier.wait()
+        return [gen.recruiter_doubts(f'vacancy {i}', Profile()) for i in range(worker, worker + 80)]
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(executor.map(access, range(8)))
+    assert all(result == [('question', 'fact')] for group in results for result in group)
+    assert len(gen._doubts_cache) <= 64
+
+
+def test_doubts_cache_error_is_class_b(caplog):
+    gen = generator()
+    gen._doubts_cache = MagicMock()
+    gen._doubts_cache.__contains__.side_effect = RuntimeError('private')
+    with caplog.at_level(logging.WARNING):
+        assert gen.recruiter_doubts('vacancy', Profile()) == []
+    assert 'cache stage RuntimeError' in caplog.text
+    assert 'private' not in caplog.text
 
 
 def test_doubts_cache_keys_and_failure(caplog):

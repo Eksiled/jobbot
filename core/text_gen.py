@@ -15,6 +15,7 @@ import logging
 import math
 import random
 import re
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
@@ -151,6 +152,10 @@ RELOCATION_ASK_RULE = ("- Вакансия предполагает офис и�
                        'где кандидат сейчас и предусмотрена ли помощь с релокацией? По смыслу: "Сейчас я в {city}, предусмотрена ли помощь с релокацией?" '
                        "Название города согласуй "
                        "по правилам языка письма. Других вопросов об условиях не задавай.\n")
+OUTREACH_RELOCATION_ASK_RULE = RELOCATION_ASK_RULE.replace(
+    "В последнем абзаце перед закрытием", "В конце второй фразы (второго абзаца)"
+)
+_DOUBTS_CACHE_INIT_LOCK = threading.Lock()
 
 SALARY_LINE_RULE = ("- В вакансии зарплата не указана: отдельной короткой строкой перед закрытием назови ожидания кандидата "
                     "по зарплате из профиля («{salary}») на языке письма, без обоснований "
@@ -683,6 +688,7 @@ class TextGen:
         self.fallback = fallback  # запасной провайдер при сбое основного
         self.private_values: list[str] = []
         self._doubts_cache = OrderedDict()
+        self._doubts_cache_lock = threading.Lock()
         if provider == "anthropic":
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
@@ -899,14 +905,22 @@ class TextGen:
         if not model or not callable(call):
             logging.getLogger("jobbot").warning("[textgen] recruiter doubts failed: model or call unavailable")
             return []
-        profile_text = render_profile(profile)
-        key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
-        cache = self._doubts_cache
-        if key in cache:
-            cache.move_to_end(key)
-            return list(cache[key])
-        stage = "model"
+        stage = "cache"
         try:
+            profile_text = render_profile(profile)
+            key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
+            with _DOUBTS_CACHE_INIT_LOCK:
+                cache = getattr(self, "_doubts_cache", None)
+                if cache is None:
+                    cache = self._doubts_cache = OrderedDict()
+                lock = getattr(self, "_doubts_cache_lock", None)
+                if lock is None:
+                    lock = self._doubts_cache_lock = threading.Lock()
+            with lock:
+                if key in cache:
+                    cache.move_to_end(key)
+                    return list(cache[key])
+            stage = "model"
             prompt = OUTREACH_DOUBTS_PROMPT.format(profile=profile_text, vacancy_text=vacancy_text)
             raw = call(model, prompt, max_tokens=500, temperature=0.0)
             stage = "JSON"
@@ -922,9 +936,12 @@ class TextGen:
                         or not item["doubt"].strip() or not isinstance(item.get("answer"), str)):
                     raise ValueError("invalid doubt item")
                 result.append((item["doubt"].strip(), item["answer"].strip()))
-            cache[key] = tuple(result)
-            if len(cache) > 64:
-                cache.popitem(last=False)
+            stage = "cache"
+            with lock:
+                cache[key] = tuple(result)
+                cache.move_to_end(key)
+                if len(cache) > 64:
+                    cache.popitem(last=False)
             return result
         except Exception as exc:
             logging.getLogger("jobbot").warning("[textgen] recruiter doubts failed: %s stage %s", stage, type(exc).__name__)
@@ -942,13 +959,31 @@ class TextGen:
         text = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, doubts)
         normalized = [" ".join(doubt.casefold().split()) for doubt, _ in doubts]
         normalized = [doubt for doubt in normalized if len(doubt) >= 12]
-        if any(doubt in " ".join(text.casefold().split()) for doubt in normalized):
+        patterns = [re.compile(r"(?<!\w)" + re.escape(doubt) + r"(?!\w)") for doubt in normalized]
+
+        def leaks(value: str) -> bool:
+            value = " ".join(value.casefold().split())
+            return any(pattern.search(value) for pattern in patterns)
+
+        if leaks(text):
             logging.getLogger("jobbot").warning("[textgen] recruiter doubt removed from draft")
-            parts = re.split(r"(?<=[.!?])\s+|\n+", text)
-            text = "\n".join(part for part in parts if not any(
-                doubt in " ".join(part.casefold().split()) for doubt in normalized))
-            if any(doubt in " ".join(text.casefold().split()) for doubt in normalized):
-                text = ""
+            paragraphs = []
+            for paragraph in re.split(r"\n\s*\n", text):
+                parts = re.split(r"(?<=[.!?])\s+|\n+", paragraph)
+                cleaned = " ".join(part.strip() for part in parts if part.strip() and not leaks(part))
+                if cleaned:
+                    paragraphs.append(cleaned)
+            cleaned = "\n\n".join(paragraphs)
+            if not re.search(r"\w", cleaned) or leaks(cleaned):
+                regenerated = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, [])
+                if re.search(r"\w", regenerated):
+                    text = regenerated
+                else:
+                    logging.getLogger("jobbot").warning("[textgen] regenerated draft was empty; keeping original")
+                if leaks(text):
+                    logging.getLogger("jobbot").warning("[textgen] recruiter doubt remains in regenerated draft")
+            else:
+                text = cleaned
         return OutreachDraft(text=text, doubts=doubts)
 
     def _outreach_with_doubts(self, vacancy_text: str, profile: Profile, with_signature: bool,
@@ -958,6 +993,8 @@ class TextGen:
         grade = vacancy_grade(grade_source(title, vacancy_text))
         russian = _russian_vacancy(vacancy_text)
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian)
+        if relocation_rule:
+            relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
             profile=render_profile(profile), vacancy_text=vacancy_text,

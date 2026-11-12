@@ -19,6 +19,7 @@ from part_tg_monitor.channel_onboard import (
     assign_modes_by_direction,
     assign_modes_with_breakdown,
     cleanup_sets,
+    completion_text,
     may_process,
     next_onboard_action,
     next_tick_seconds,
@@ -166,6 +167,51 @@ def _runtime_context(tmp_path):
                            log=logging.getLogger('test-onboard'), tg_flood_until=0,
                            monitoring_active=True, background_status={}, tg_onboard_lock=asyncio.Lock(),
                            notifier=SimpleNamespace(send=_noop))
+
+
+def test_completion_text():
+    counts = {('push', 'active'): 3, ('pull', 'active'): 4,
+              ('push', 'queued'): 2, ('pull', 'joining'): 1,
+              ('push', 'requested'): 2, ('pull', 'failed'): 5,
+              ('push', 'left'): 10}
+    details = ('\nПодробно: push 3 — подписка, pull 4 — чтение без подписки'
+               ' · ждут подключения 3 · ждут одобрения заявки 2')
+    assert completion_text(7, counts, sum(counts.values())) == (
+        'Онбординг каналов завершён: +7 новых · всего на чтении 7 · ошибок 5' + details)
+    assert completion_text(0, counts, sum(counts.values())).startswith(
+        'Онбординг каналов завершён: +0 новых · всего на чтении 7')
+    assert completion_text(None, counts, sum(counts.values())).startswith(
+        'Онбординг каналов завершён: всего на чтении 7')
+
+
+def test_onboard_loop_reports_batch_delta(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.notifier.send = AsyncMock()
+    ctx.db.onboard_enqueue([('old', 'pull', 3), ('new1', 'pull', 2), ('new2', 'pull', 1)])
+    ctx.db.onboard_mark('old', status='active', done_at='2000-01-01T00:00:00+00:00')
+
+    async def activate(ctx, client, row, join, index_dialogs):
+        ctx.db.onboard_mark(row['username'], status='active', done_at=io.utcnow_iso())
+
+    async def sleep(ctx, name, delay):
+        if ctx.notifier.send.called:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(io, 'process_one', activate)
+    monkeypatch.setattr(io, 'background_sleep', sleep)
+    monkeypatch.setattr(io, 'maybe_check_manual_unsubscribes', AsyncMock())
+    try:
+        try:
+            asyncio.run(io.onboard_loop(ctx, None, None, None))
+        except asyncio.CancelledError:
+            pass
+        text = ctx.notifier.send.call_args.args[0]
+        assert '+2 новых' in text
+        assert 'всего на чтении 3' in text
+    finally:
+        ctx.db.close()
 
 
 async def _noop(*args, **kwargs):

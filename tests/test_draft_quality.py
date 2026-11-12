@@ -288,6 +288,25 @@ def test_fallback_result_is_normalized_without_finalizing_again(method):
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+def test_fallback_company_cleanup_preserves_contact_lines(method):
+    gen = TextGen.__new__(TextGen)
+    gen.generation_model = 'test'
+    gen._draft = Mock(side_effect=RuntimeError('unavailable'))
+    gen.fallback = Mock()
+    gen.recruiter_doubts = Mock(return_value=[])
+    getattr(gen.fallback, method).return_value = (
+        'Experience at Acme.\n\nTelegram: @acme\nEmail: me@acme.com\n'
+        'Телефон: Acme phone\nContact: @acme')
+    profile = Profile(experience=[{'company': 'Acme'}],
+                      contacts={'telegram': '@acme', 'email': 'me@acme.com'})
+
+    result = getattr(gen, method)('vacancy', profile)
+
+    assert result == ('Experience at previous company.\n\nTelegram: @acme\n'
+                      'Email: me@acme.com\nТелефон: Acme phone\nContact: @acme')
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize('contacts,draft,expected', [
     ({'telegram': '@user'}, 'Body', 'Body\n\nTelegram: @user'),
     ({}, 'Body  ', 'Body'),

@@ -40,7 +40,40 @@ def test_unknown_and_word_boundaries():
     profile = Profile(summary="Acme and Acmeology", experience=[{"company": "Acme"}])
     assert company_product_type("Acme", profile) == ""
     text = render_profile_for_letter(profile)
-    assert "прошлое место and Acmeology" in text
+    assert "[previous company] and Acmeology" in text
+
+
+def test_company_matching_respects_word_initial_case():
+    profile = Profile(experience=[{"company": "Wise"}, {"company": "SoftConstruct"},
+                                  {"company": "Мир"}])
+    text = _replace_company_names("a wise choice; worked at Wise; SOFTCONSTRUCT; Soft-Construct; мир и Мир", profile,
+                                  generic="employer")
+    assert text == "a wise choice; worked at employer; employer; employer; мир и employer"
+    pattern = _company_pattern("Soft Construct")
+    assert pattern.search("SOFT CONSTRUCT")
+    assert not pattern.search("Soft construct")
+
+
+def test_letter_profile_markers_follow_each_field_language():
+    profile = Profile(
+        headline="Recruiter at Acme",
+        summary="Работал в Acme и Wise",
+        metrics=["Acme: 25 hires", "Найм в Wise: 10 человек"],
+        experience=[
+            {"role": "Recruiter", "company": "Acme (crypto product)", "period": "2020",
+             "highlights": ["Hired at Acme", "Работал в Acme"]},
+            {"role": "Lead", "company": "Wise", "period": "2021"},
+        ],
+    )
+    text = render_profile_for_letter(profile)
+    assert "Recruiter / Web3-продукт / 2020" in text
+    assert "Lead / прошлое место / 2021" in text
+    assert "Recruiter at [company: Web3-продукт]" in text
+    assert "Работал в [компания: Web3-продукт] и [прошлое место]" in text
+    assert "[company: Web3-продукт]: 25 hires" in text
+    assert "Найм в [прошлое место]: 10 человек" in text
+    assert "Hired at [company: Web3-продукт]" in text
+    assert "Работал в [компания: Web3-продукт]" in text
 
 
 @pytest.mark.parametrize("method", ["cover_letter", "outreach"])

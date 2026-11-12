@@ -724,11 +724,22 @@ def _company_pattern(name: str) -> re.Pattern:
     else:
         base = name
         suffix = r"(?:['’]s)?"
-    chars = [re.escape(c) for c in base if not c.isspace() and c not in "-‐‑‒–—"]
-    return re.compile(r"(?<!\w)" + r"[\s\-‐‑‒–—]*".join(chars) + suffix + r"(?!\w)", re.I)
+    chars = []
+    word_start = True
+    for c in base:
+        if c.isspace() or c in "-‐‑‒–—":
+            word_start = True
+            continue
+        if word_start:
+            chars.append(f"(?:{re.escape(c)}|{re.escape(c.upper())})" if c.upper() != c else re.escape(c))
+        else:
+            chars.append(f"(?i:{re.escape(c)})")
+        word_start = False
+    return re.compile(r"(?<!\w)" + r"[\s\-‐‑‒–—]*".join(chars) + f"(?i:{suffix})" + r"(?!\w)")
 
 
-def _replace_company_names(text: str, profile: Profile, *, generic: str | None = None) -> str:
+def _replace_company_names(text: str, profile: Profile, *, generic: str | None = None,
+                           marker: bool = False) -> str:
     replacements = {}
     for entry in getattr(profile, "experience", None) or []:
         company = entry.get("company", "") or ""
@@ -736,27 +747,42 @@ def _replace_company_names(text: str, profile: Profile, *, generic: str | None =
             continue
         one = SimpleNamespace(experience=[entry])
         for name in profile_company_names(one):
-            replacements.setdefault(name, generic or company_product_type(company, profile) or "прошлое место")
+            product = company_product_type(company, profile)
+            if marker:
+                russian = _russian_vacancy(text)
+                replacement = (f"[{'компания' if russian else 'company'}: {product}]" if product
+                               else "[прошлое место]" if russian else "[previous company]")
+            else:
+                replacement = generic or product or "прошлое место"
+            replacements.setdefault(name, replacement)
     for name in sorted(replacements, key=len, reverse=True):
         text = _company_pattern(name).sub(lambda _m, repl=replacements[name]: repl, text)
     return text
 
 
 def render_profile_for_letter(profile: Profile) -> str:
+    def sanitize(value):
+        if isinstance(value, str):
+            return _replace_company_names(value, profile, marker=True)
+        if isinstance(value, list):
+            return [sanitize(item) for item in value]
+        return value
+
     entries = []
     for entry in getattr(profile, "experience", None) or []:
         company = entry.get("company", "") or ""
-        entries.append({**entry, "company": company_product_type(company, profile) or "прошлое место"})
+        entries.append({**{key: sanitize(value) for key, value in entry.items() if key != "company"},
+                        "company": company_product_type(company, profile) or "прошлое место"})
     fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
               "domains", "skills", "metrics", "education", "languages")
-    sanitized = SimpleNamespace(**{field: getattr(profile, field, None) for field in fields}, experience=entries)
-    rendered = render_profile(sanitized)
-    return _replace_company_names(rendered, profile)
+    sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
+    return render_profile(sanitized)
 
 
 _LETTER_COMPANY_RULE = """
 - Никогда не называй компании или продукты из опыта кандидата. Прошлый опыт упоминай только если он отвечает явному требованию вакансии; иначе не упоминай прошлых работодателей. Описывай работодателя только типом продукта/домена, а если он неизвестен — «на прошлом месте». Пример: требуется нанимать DevOps, в профиле есть найм DevOps → «у меня был такой опыт в Web3-продукте».
 - Never name companies or products from the candidate's experience. Mention past experience only when it answers an explicit vacancy requirement; otherwise do not mention past employers. Describe the employer by product/domain type, or say "at my previous company" if unknown. Example: vacancy requires hiring DevOps and the CV confirms it → "I have that experience in a Web3 product".
+- Markers in [square brackets] are placeholders: never copy them; describe the employer naturally by type.
 """
 
 

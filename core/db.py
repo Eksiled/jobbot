@@ -812,11 +812,19 @@ class DB:
 
     @_db_locked
     def hh_canonical_seen(self, key: str, within_days: int) -> bool:
+        from core.hh_dedup import renormalize_canonical_key
+
         cutoff = (datetime.now(UTC) - timedelta(days=within_days)).isoformat()
-        return self.conn.execute(
+        if self.conn.execute(
             "SELECT 1 FROM hh_canonical_delivered WHERE key=? AND delivered_at >= ?",
             (key, cutoff),
-        ).fetchone() is not None
+        ).fetchone() is not None:
+            return True
+        rows = self.conn.execute(
+            "SELECT key FROM hh_canonical_delivered WHERE delivered_at >= ?",
+            (cutoff,),
+        )
+        return any(renormalize_canonical_key(row[0]) == key for row in rows)
 
     @_db_locked
     def mark_hh_canonical_delivered(self, key: str) -> None:

@@ -377,6 +377,7 @@ def test_recovery_url_uses_only_configured_host_and_numeric_id():
 def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monkeypatch, caplog):
     db = DB(tmp_path / "db.sqlite")
     cfg = Config()
+    cfg.hh.search.professional_role = [118]
     vacancies = [{"id": "1", "title": "Recruiter", "company": "Example",
                   "url": "https://hh.ru/vacancy/1"},
                  {"id": "2", "title": "Recruiter", "company": "Other",
@@ -429,6 +430,7 @@ def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monk
 def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     db = DB(tmp_path / "db.sqlite")
     cfg = Config()
+    cfg.hh.search.professional_role = [118]
     vacancies = [
         {"id": "1", "title": "Recruiter", "company": "ООО\xa0Example", "url": "https://hh.ru/vacancy/1"},
         {"id": "2", "title": "RECRUITER", "company": "example", "url": "https://hh.ru/vacancy/2"},
@@ -468,6 +470,7 @@ def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_a
 
     db = DB(tmp_path / 'db.sqlite')
     cfg = Config()
+    cfg.hh.search.professional_role = [118]
     db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
     db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
     nf = SimpleNamespace(send=AsyncMock(),
@@ -527,6 +530,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
         confirm=AsyncMock(side_effect=[Decision('back', 'cover'), Decision('send', 'cover')]))
     cover = Mock(return_value='cover')
     app = SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key)
+    app.cfg.hh.search.professional_role = [118]
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
                           textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))

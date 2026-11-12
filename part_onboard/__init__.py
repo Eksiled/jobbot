@@ -33,7 +33,13 @@ from core.cv_store import (
     write_cv_atomic,
 )
 from core.direction import DIRECTION_LABELS, MARKERS, direction_label, profile_direction
-from core.onboard import build_profile_yaml, extract_from_cv, onboard, select_hh_roles
+from core.onboard import (
+    build_config_suggestions,
+    build_profile_yaml,
+    extract_from_cv,
+    onboard,
+    select_hh_roles,
+)
 from core.scoring import effective_roles
 from core.scoring_v2_shadow_io import revalidate_scoring_v2
 
@@ -440,7 +446,7 @@ async def _profile_document(ctx, message):
                 if path.stat().st_size > _MAX_SIZE:
                     raise ValueError("файл превышает 5 МБ")
                 cv_bytes = path.read_bytes()
-                data, roles = await asyncio.to_thread(_extract_profile, path, ctx.textgen)
+                data, selection = await asyncio.to_thread(_extract_profile, path, ctx.textgen)
         except Exception:
             _LOG.warning("Не удалось обработать CV профиля", exc_info=True)
             if _profile_flow.get(owner) is flow:
@@ -449,7 +455,7 @@ async def _profile_document(ctx, message):
             return
         if _profile_flow.get(owner) is not flow:
             return
-        flow.update(step="key", data=data, roles=roles, cv_bytes=cv_bytes,
+        flow.update(step="key", data=data, roles=selection["roles"], roles_source=selection["source"], cv_bytes=cv_bytes,
                     cv_name=safe_cv_filename(doc.file_name, suffix))
         await message.answer(
             "🔑 Придумай короткий ключ профиля — технический идентификатор "
@@ -523,27 +529,55 @@ async def _profile_text(ctx, message):
         await _profile_review(ctx, message, message.text or "")
 
 
-async def _profile_review(ctx, message, hh_title):
+def _roles_warning(source):
+    return {"fallback": "⚠️ Нейросеть не ответила — роли подобраны запасным поиском, проверь",
+            "unavailable": "⚠️ Справочник ролей HH недоступен — роли не подобраны"}.get(source, "")
+
+
+async def _profile_review(ctx, message, hh_title, edit=False):
     flow = _profile_flow.get(ctx.notifier.owner_id)
-    if not flow or flow.get("step") != "hh_title":
+    if not flow or flow.get("step") != ("review" if edit else "hh_title"):
         return
     flow.update(step="review", hh_title=hh_title)
     b = _binding(flow["key"], flow["data"], flow["roles"], hh_title)
     roles = [f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in flow["roles"]]
     if not b.professional_role:
         roles = ["⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"]
-    sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
+    warning = _roles_warning(flow.get("roles_source"))
+    rows = [[("✅ Добавить", "profile:apply"), ("✖ Отмена", "profile:cancel")]]
+    if warning:
+        rows.append([("🔁 Подобрать ещё раз", "profile:reroles")])
+    render = message.edit_text if edit else message.answer
+    sent = await render(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
+                                f"{warning + chr(10) if warning else ''}"
                                 f"Направление: {direction_label(flow['data']['direction']) if flow['data'].get('direction') else 'авто'}\n"
                                 f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}\n"
                                 f"CV: data/cv/{b.key}/{flow['cv_name']}",
-                                reply_markup=_kb([[("✅ Добавить", "profile:apply"),
-                                                   ("✖ Отмена", "profile:cancel")]]))
-    flow["review_id"] = sent.message_id
+                                reply_markup=_kb(rows))
+    flow["review_id"] = message.message_id if edit else sent.message_id
 
 
 async def _profile_callback(ctx, cb):
     owner = ctx.notifier.owner_id
     flow = _profile_flow.get(owner)
+    if cb.data == "profile:reroles":
+        if not flow or flow.get("step") != "review" or flow.get("review_id") != cb.message.message_id:
+            await cb.answer("Нет данных онбординга, начни /onboard", show_alert=True)
+            return
+        flow["_reroles_seq"] = flow.get("_reroles_seq", 0) + 1
+        seq = flow["_reroles_seq"]
+        await cb.answer("Подбираю роли…")
+        selection = await asyncio.to_thread(select_hh_roles, flow["data"]["target_roles"],
+                                            flow["data"]["hh_role_names"], ctx.textgen)
+        if (_profile_flow.get(owner) is not flow or flow.get("step") != "review"
+                or flow.get("review_id") != cb.message.message_id or flow.get("_reroles_seq") != seq):
+            return
+        if flow["roles"] == selection["roles"] and flow.get("roles_source") == selection["source"]:
+            await cb.message.answer("Роли не изменились: " + (_roles_warning(selection["source"]) or "подобраны нейросетью"))
+            return
+        flow.update(roles=selection["roles"], roles_source=selection["source"])
+        await _profile_review(ctx, cb.message, flow["hh_title"], edit=True)
+        return
     if cb.data.startswith("profile:hhpick:") or cb.data == "profile:hhcancel":
         if not flow or flow.get("step") != "profedit_hh_pick" or flow.get("prompt_id") != cb.message.message_id:
             await cb.answer("Эта кнопка устарела.", show_alert=True)
@@ -702,15 +736,21 @@ def summary_text(result: dict) -> str:
             f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in roles))
     else:
         lines.append("HH — роли не подобраны: добавь /addrole <слово>")
+    warning = _roles_warning(result.get("hh_roles_source"))
+    if warning:
+        lines.append(warning)
     return "\n".join(lines)
 
 
-def _keyboard(force=False):
+def _keyboard(force=False, source=None):
     action = ("⚠️ Да, перезаписать", "onb:apply_force") if force else ("✅ Применить", "onb:apply")
-    return InlineKeyboardMarkup(inline_keyboard=[[
+    rows = [[
         InlineKeyboardButton(text=action[0], callback_data=action[1]),
         InlineKeyboardButton(text="✖ Отмена", callback_data="onb:cancel"),
-    ]])
+    ]]
+    if _roles_warning(source):
+        rows.append([InlineKeyboardButton(text="🔁 Подобрать ещё раз", callback_data="onb:reroles")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _reset_onboard(owner):
@@ -794,7 +834,29 @@ async def setup(ctx) -> None:
             return
         result["_cv"] = (safe_cv_filename(document.file_name, suffix), cv_bytes)
         _pending[owner] = result
-        await message.answer(summary_text(result), reply_markup=_keyboard())
+        sent = await message.answer(summary_text(result), reply_markup=_keyboard(source=result.get("hh_roles_source")))
+        result["_summary_id"] = sent.message_id
+
+    async def on_reroles(cb):
+        data = _pending.get(owner)
+        if data is None or data.get("_summary_id") != cb.message.message_id:
+            await cb.answer("Нет данных онбординга, начни /onboard", show_alert=True)
+            return
+        generation = _generation.get(owner, 0)
+        data["_reroles_seq"] = data.get("_reroles_seq", 0) + 1
+        seq = data["_reroles_seq"]
+        await cb.answer("Подбираю роли…")
+        selection = await asyncio.to_thread(select_hh_roles, data["profile"]["target_roles"],
+                                            data["hh_role_names"], textgen)
+        if (_generation.get(owner, 0) != generation or _pending.get(owner) is not data
+                or data.get("_reroles_seq") != seq or data.get("_overwrite_confirmed")):
+            return
+        if data["hh_roles"] == selection["roles"] and data.get("hh_roles_source") == selection["source"]:
+            await cb.message.answer("Роли не изменились: " + (_roles_warning(selection["source"]) or "подобраны нейросетью"))
+            return
+        data["hh_roles"], data["hh_roles_source"] = selection["roles"], selection["source"]
+        data["config"]["resumes"] = build_config_suggestions({}, selection["roles"])["resumes"]
+        await cb.message.edit_text(summary_text(data), reply_markup=_keyboard(source=selection["source"]))
 
     async def on_apply(cb):
         data = _pending.get(owner)
@@ -810,6 +872,7 @@ async def setup(ctx) -> None:
                           or (CONFIG_DIR / "config.local.yaml").exists()
                           or bool(getattr(app.cfg, "resumes", None)))
         if would_override and cb.data != "onb:apply_force":
+            data["_reroles_seq"] = data.get("_reroles_seq", 0) + 1
             data["_overwrite_confirmed"] = True
             await cb.message.edit_text(
                 "⚠️ Применение создаст/перезапишет config/profile.local.yaml и config/config.local.yaml — они "
@@ -871,4 +934,5 @@ async def setup(ctx) -> None:
     dp.message.register(cancel, Command("onboard_cancel"), F.from_user.id == owner)
     dp.message.register(on_document, F.document, F.from_user.id == owner)
     dp.callback_query.register(on_apply, F.data.in_({"onb:apply", "onb:apply_force"}), F.from_user.id == owner)
+    dp.callback_query.register(on_reroles, F.data == "onb:reroles", F.from_user.id == owner)
     dp.callback_query.register(on_cancel, F.data == "onb:cancel", F.from_user.id == owner)

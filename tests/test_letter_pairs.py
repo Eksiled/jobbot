@@ -78,6 +78,7 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')),
                           run_id='new-run', hh_resume_ids_resolved=True, resume_ids={},
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+    ctx.app.cfg.hh.search.professional_role = [118]
     try:
         if cycle:
             @asynccontextmanager

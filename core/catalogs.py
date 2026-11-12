@@ -74,6 +74,8 @@ def all_hh_roles() -> dict[int, str]:
         for cat in data.get("categories", []):
             for role in cat.get("roles", []):
                 out[int(role["id"])] = role["name"]
+        if not out:
+            return out
         _roles_cache = out
     return _roles_cache
 

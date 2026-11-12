@@ -21,6 +21,9 @@
 - `list_hh_resumes(ctx) -> list[(title, id)]` (07.11) — живой список резюме для меню профилей: если `_HH_LOCK`
   занят → `HHBusy` СРАЗУ (не ждёт скрининг/отклик); иначе `_guarded_page` (`HHPaused` при паузе) +
   `parser.collect_resume_ids`. `HHBlocked`/`HHLoggedOut` пробрасываются. Зовёт `part_onboard` (фоновый таск).
+- **Без ролей HH поиск не идёт (#126, 13.11, решение 2а):** если у собранного поиска (`build_hh_search`) пустой `professional_role`
+  (`_hh_search_has_roles`) — `collect_vacancies` не зовётся, WARN + ОДНО уведомление «⚠️ Роли HH не заданы…» за процесс
+  (`_roles_missing_notified` ставится только после успешной отправки). Иначе HH отдавал бы ВСЕ удалённые вакансии региона.
 - `run_hh_cycle(ctx, dry_run, max_apply, preview, screen_only, max_scan)` — поиск → парс → скор →
   (screen_only: карточка с кнопкой; иначе — машина состояний отклика, ниже). Дневной лимит бота
   (`hh_sent_since`), ручные отклики отдельно (в квоту не идут). **Кооперативный стоп:** `hh_running`/

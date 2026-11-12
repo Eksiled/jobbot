@@ -37,7 +37,7 @@ Telegram и ждёт подтверждения кнопкой.
   вакансий + отклик по подтверждению, HH-няня тащит статусы откликов.
 - **Discovery** — само-курирование пула TG-каналов (похожие, авторасширение, пруннинг).
 - **TG-аутрич** (Часть 3) — первый круг готов: кнопка «Откликнуться» + ЛС рекрутёру по подтверждению
-  (анти-бан, `/outreach_on`). **LinkedIn** (Часть 4) — заглушка (см. бэклог).
+  (анти-бан, `/outreach_on`). **LinkedIn** (Часть 4) — гостевое чтение вакансий без логина (M2, 12.11; `docs/modules/part_linkedin.md`).
 
 ---
 
@@ -223,7 +223,7 @@ Telegram и ждёт подтверждения кнопкой.
 - `canary.py` (чистое) + `canary_io.py` (09.11) — 🐤 канарейка разметки: раз в сутки 10–20 ч + `/hh_canary`, read-only
   3 страницы, broken → пауза ТОЛЬКО отправки (`hhmarkup:resume` / `/hh_on`); капча/разлогин = inconclusive.
 
-### part_tg_outreach/ (Часть 3 — первый круг готов), part_linkedin/ (заглушка)
+### part_tg_outreach/ (Часть 3 — первый круг готов), part_linkedin/ (гостевое чтение)
 - 🤖 **10.11 автопилот** — `core/autopilot.autopilot_checks` (позитивный гейт: 10 явных плюсов, мэтч ≥80) + режим
   `general.autopilot.tg_outreach_mode` off|shadow|on (дефолт off); тень → `tg_autopilot_shadow` → `/shadow`; кап 4/д, тихие 22–09, `/autopilot_off`.
 - **part_tg_outreach** — TG-аутрич: `routing.py` (чистая логика — таргет/гейт типа/кнопка),
@@ -238,7 +238,7 @@ Telegram и ждёт подтверждения кнопкой.
   `iter_messages`, 0 резолвов): своё ЛС контакту вакансии → «откликнулся вручную» (`outreach_by`); ответ рекрутёра →
   `text_gen.classify_short` (собес/отказ/оффер/ответ). Раз в 3 ч + `/tg_replies`; тексты ЛС не логируются.
   Конфиг `tg_outreach.replies`.
-- **part_linkedin** — заглушка (`setup()` регистрируется, функциональность в бэклоге).
+- **part_linkedin** — гостевое чтение вакансий (12.11): source (заменяемый слой) → удалёнка/язык/гео по профилю → оценка v1+v2 → карточка «🟦 LinkedIn», `/linkedin`, раздел в /panel. Детали — `docs/modules/part_linkedin.md`.
 
 ### part_habr/ (Хабр Карьера, read-only, 09.11; ВКЛЮЧЁН в бою 09.11 16:37 через `data/overrides.yaml`)
 - Фон раз в ~6 ч: открытый JSON `career.habr.com/api/frontend/vacancies` (remote) → фильтр divisions (PM/продукт/HR) → описание из

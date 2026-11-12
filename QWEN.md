@@ -34,7 +34,7 @@ LLM: DeepSeek (`deepseek-chat`, основной) + Ollama (локальный �
 - `part_tg_monitor/` — мониторинг TG-каналов + discovery + онбординг каналов.
 - `part_hh/` — HH через Playwright (залогиненный профиль `.hh_profile`).
 - `part_tg_outreach/` — черновик → ЛС рекрутёру + CV по подтверждению; автопилот (off / тень / вкл).
-- `part_habr/` — Хабр Карьера · `part_onboard/` — настройка по CV · `part_linkedin/` — заглушка.
+- `part_habr/` — Хабр Карьера · `part_onboard/` — настройка по CV · `part_linkedin/` — LinkedIn, гостевое чтение вакансий (без логина, выключено по умолчанию).
 - Каждая часть: `setup(ctx)`; общий `AppContext` несёт зависимости и рантайм-состояние.
 - Обзор — `docs/PROJECT.md`, по модулям — `docs/modules/<module>.md`. Перед ревью фичи открывай доки ТОЛЬКО тех модулей,
   которые она трогает.

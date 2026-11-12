@@ -1,9 +1,9 @@
-> ⚠️ **УСТАРЕЛО (12.11).** Промпт прежнего второго оператора. Второму разработчику (с любым агентом) — [`docs/PARTNER_START.md`](PARTNER_START.md).
+> ⚠️ **УСТАРЕЛО (12.11).** Промпт прежнего второго оператора. Второму разработчику (с любым агентом) — [`setup/PARTNER_START.md`](../PARTNER_START.md).
 
 # Промт для Claude второго оператора
 
 > **Второй разработчик без Claude Code (Codex + Qwen Code)?** Этот промт не для тебя: начни с
-> [`docs/SETUP.md` §10 «Второй разработчик»](SETUP.md). Решения проекта — в [`docs/DECISIONS.md`](DECISIONS.md),
+> [`setup/SETUP.md` §10 «Второй разработчик»](../SETUP.md). Решения проекта — в [`docs/DECISIONS.md`](../../docs/DECISIONS.md),
 > правила — в `AGENTS.md` (Codex) и `QWEN.md` (Qwen Code). Вливание в `dev` делает владелец.
 
 Скопируй текст ниже и вставь своему Claude Code в корне клонированного репозитория `jobbot`
@@ -18,7 +18,7 @@
 
 **Сначала прочитай (в этом порядке):**
 1. `CLAUDE.md` — правила проекта, стек, конвенции, воркфлоу, ревью-команды. Решения проекта — `docs/DECISIONS.md`.
-2. `docs/SETUP.md` — пошаговая установка и запуск ДЛЯ ВТОРОГО ОПЕРАТОРА (это мой путь).
+2. `setup/SETUP.md` — пошаговая установка и запуск ДЛЯ ВТОРОГО ОПЕРАТОРА (это мой путь).
 3. `docs/PROJECT.md` — архитектура, модули, команды бота, эксплуатация.
 4. `docs/BUGS.md` + `CHANGES.log` — история и реестр багов (для контекста).
 
@@ -32,7 +32,7 @@
   `/onboard` в боте (или `python -m core.onboard <cv>`), затем правится. Под PM-роли код менять НЕ нужно.
 
 **Помоги мне по шагам:**
-1. Пройти `docs/SETUP.md`: окружение (venv, `requirements.lock`, `playwright install chrome`), `.env` (мои
+1. Пройти `setup/SETUP.md`: окружение (venv, `requirements.lock`, `playwright install chrome`), `.env` (мои
    секреты — DeepSeek-ключ, Telegram api_id/hash/phone, токен моего бота, мой user-id), логины TG (QR) и HH.
 2. Онбординг: помоги подготовить/проверить `config/profile.local.yaml` из моего CV (через `/onboard` или
    `python -m core.onboard`), убедись, что `target_*` поля описывают ИМЕННО PM-поиск, а не HR.
@@ -78,5 +78,5 @@
   перед `dev→master` — `/code-review high` + `/security-review`.
 - Проактивно напоминай про `/code-review` после чанка правок кода и `/security-review` в нужные моменты.
 
-Начни с чтения `CLAUDE.md` и `docs/SETUP.md`, потом спроси, с какого шага начинаем (скорее всего — установка
+Начни с чтения `CLAUDE.md` и `setup/SETUP.md`, потом спроси, с какого шага начинаем (скорее всего — установка
 окружения и `.env`).

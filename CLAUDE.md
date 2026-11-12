@@ -24,7 +24,7 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 - Playwright: `python -m playwright install chromium`.
 - Полный стоп/старт процесса: `stop_bot.bat` / `start_bot.bat` (в репе, портабельны — обёртки `schtasks`
   над задачей «Jobbot», двойной клик; саму задачу Планировщика «Jobbot» под свои пути создаёт каждый оператор,
-  см. `docs/PROJECT.md §7` и `docs/SETUP.md`). `/stop` в Telegram — только мониторинг, процесс живёт.
+  см. `docs/PROJECT.md §7` и `setup/SETUP.md`). `/stop` в Telegram — только мониторинг, процесс живёт.
 
 ## Архитектура
 - `core/` — ядро: `config`, `db`, `context` (AppContext), `notify`, `text_gen`, `metrics`,
@@ -157,12 +157,12 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
 (`memory/tools/print_feedback_rules.py`, подключён в `.claude/settings.local.json`, ~10k токенов) — они обязательны, не справка.
 
 **Решения проекта** — `docs/DECISIONS.md` (перед фичей сверить раздел по теме; общий источник для второго разработчика
-— партнёр без Claude: пульт GigaCode + DeepSeek-кодер (12.11; было Codex + Qwen), точка входа партнёра (любой агент) — `docs/PARTNER_START.md`, правила — `docs/PARTNER_RULES.md`, первое сообщение агенту — `docs/PARTNER_PULT_PROMPT.md`).
+— партнёр без Claude: пульт GigaCode + DeepSeek-кодер (12.11; было Codex + Qwen), точка входа партнёра (любой агент) — `setup/PARTNER_START.md`, правила — `setup/PARTNER_RULES.md`, первое сообщение агенту — `setup/FIRST_MESSAGE.md`).
 
 **По необходимости:** **карта системы** (артефакт) + `docs/modules/<module>.md` затрагиваемых модулей —
 ПЕРВЫМ делом перед фичей (см. раздел «Карта системы + пер-модульные доки») · `docs/PROJECT.md` (общая
 архитектура, если модуль-доков мало) · `docs/BUGS.md` (разбираем баг — лучше `grep`, чем целиком) ·
-`docs/MANUAL.md` / `docs/SETUP.md` / `README.md`.
+`docs/MANUAL.md` / `setup/SETUP.md` / `README.md`.
 
 **Память: индекса НЕДОСТАТОЧНО.** `MEMORY.md` даёт одну строку на файл — детали только внутри.
 Перед делегированием Codex читать `codex-delegation-setup.md` ЦЕЛИКОМ (там механика запуска и

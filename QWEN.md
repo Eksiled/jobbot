@@ -3,9 +3,9 @@
 Этот файл оставлен для инструментов, которые сами подхватывают `QWEN.md`. Правила второго разработчика не зависят от
 инструмента и лежат в:
 
-1. **[`docs/PARTNER_START.md`](docs/PARTNER_START.md)** — читать ПЕРВЫМ и целиком: роли, порядок чтения, сетап по шагам,
+1. **[`setup/PARTNER_START.md`](setup/PARTNER_START.md)** — читать ПЕРВЫМ и целиком: роли, порядок чтения, сетап по шагам,
    секреты, проверки CI, цикл задачи.
-2. **[`docs/PARTNER_RULES.md`](docs/PARTNER_RULES.md)** — инженерные правила и ревью-линза.
+2. **[`setup/PARTNER_RULES.md`](setup/PARTNER_RULES.md)** — инженерные правила и ревью-линза.
 
 `CLAUDE.md`, `AGENTS.md`, `MEMORY.md`, `CHANGELOG.md` в корне — правила и память агентов ВЛАДЕЛЬЦА, не твои
-(см. `docs/PARTNER_START.md` §2).
+(см. `setup/PARTNER_START.md` §2).

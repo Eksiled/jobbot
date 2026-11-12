@@ -1,7 +1,7 @@
 # Установка и запуск бота (для второго оператора)
 
 > **Второй разработчик / его AI-агент:** порядок шагов, безопасный конфиг первого старта, секреты, проверки CI и цикл задачи —
-> в [`docs/PARTNER_START.md`](PARTNER_START.md) (читать первым). Этот файл — справочник команд, на который он ссылается.
+> в [`setup/PARTNER_START.md`](PARTNER_START.md) (читать первым). Этот файл — справочник команд, на который он ссылается.
 
 Бот локальный: крутится на ТВОЁМ компьютере, читает твои Telegram-ленты и HH под твоим аккаунтом, шлёт
 черновики откликов тебе в Telegram-бота на подтверждение. Движок **profile-driven** — он ищет ровно под твою
@@ -54,12 +54,12 @@ Copy-Item .env.example .env
 
 ## 4. Логины источников (один раз)
 ```bash
-python -m part_tg_monitor.login   # Telethon: вход по QR (откроется data/qr_login.png → Telegram → Настройки → Устройства → Подключить устройство)
+python -m part_tg_monitor.login   # Telethon: вход по QR (запускать в своём окне — печатает QR-токен в терминал) (откроется data/qr_login.png → Telegram → Настройки → Устройства → Подключить устройство)
 python -m part_hh.login           # HH: залогинься вручную в открывшемся Chrome (сессия сохранится в .hh_profile)
 ```
 
 ## 5. Первый запуск
-> Перед первым стартом создай безопасный `config/config.local.yaml` — шаблон в [`docs/PARTNER_START.md` §4.1](PARTNER_START.md)
+> Перед первым стартом: `Copy-Item setup\config.local.safe.yaml config\config.local.yaml` — подробности в [`setup/PARTNER_START.md` §4.1](PARTNER_START.md)
 > (иначе бот стартует на HR-настройках владельца: HH-скрининг его ролей, няня, его каналы).
 
 ```bash
@@ -94,7 +94,7 @@ python main.py
 
 ## 8. Автозапуск (опц., Windows)
 `start_bot.bat` / `stop_bot.bat` — обёртки над задачей Планировщика «Jobbot». Создай задачу один раз под СВОИ пути
-(`pythonw.exe` + путь к `main.py`) — см. [docs/PROJECT.md §7](PROJECT.md) (там же про устойчивость к сну ОС).
+(`pythonw.exe` + путь к `main.py`) — см. [docs/PROJECT.md §7](../docs/PROJECT.md) (там же про устойчивость к сну ОС).
 Бэкап БД: задача «Jobbot DB Backup» → `scripts/backup_db.ps1` (путь определяется автоматически).
 
 ## 9. Совместная разработка (git-воркфлоу)
@@ -107,14 +107,14 @@ python main.py
 ## 10. Второй разработчик (соразработка кода)
 Если ты не только запускаешь бота, но и пишешь код вместе с владельцем:
 - **Где что лежит:**
-  - решения и договорённости проекта (почему сделано так, а не иначе) — [`docs/DECISIONS.md`](DECISIONS.md);
-  - правила агентов второго разработчика — `docs/PARTNER_RULES.md` (`AGENTS.md`/`CLAUDE.md` — правила агентов владельца, не твои);
+  - решения и договорённости проекта (почему сделано так, а не иначе) — [`docs/DECISIONS.md`](../docs/DECISIONS.md);
+  - правила агентов второго разработчика — `setup/PARTNER_RULES.md` (`AGENTS.md`/`CLAUDE.md` — правила агентов владельца, не твои);
   - устройство модулей — `docs/modules/<module>.md`, обзор — `docs/PROJECT.md`, реестр багов — `docs/BUGS.md`.
-- **Первое сообщение агенту** (любому) — [`docs/PARTNER_PULT_PROMPT.md`](PARTNER_PULT_PROMPT.md).
-- **Роли и инструменты:** любой агент в ролях «пульт / кодер / ревьюер» — см. [`docs/PARTNER_START.md` §1](PARTNER_START.md);
-  инженерные правила — [`docs/PARTNER_RULES.md`](PARTNER_RULES.md) (`QWEN.md` — только указатель). Архитектура, карта системы,
+- **Первое сообщение агенту** (любому) — [`setup/FIRST_MESSAGE.md`](FIRST_MESSAGE.md).
+- **Роли и инструменты:** любой агент в ролях «пульт / кодер / ревьюер» — см. [`setup/PARTNER_START.md` §1](PARTNER_START.md);
+  инженерные правила — [`setup/PARTNER_RULES.md`](PARTNER_RULES.md) (`QWEN.md` — только указатель). Архитектура, карта системы,
   финальное ревью и вливание в `dev` — у владельца. Перед крупной фичей или архитектурной развилкой согласуй её с владельцем.
-- **Цикл задачи** — [`docs/PARTNER_START.md` §7](PARTNER_START.md). В `dev` и `master` сам не вливай.
+- **Цикл задачи** — [`setup/PARTNER_START.md` §7](PARTNER_START.md). В `dev` и `master` сам не вливай.
 - **Проверки перед коммитом** (все зелёные):
   ```powershell
   .\.venv\Scripts\python.exe -m pip install ruff==0.17.3   # разово, версия как в CI
@@ -142,7 +142,7 @@ python main.py
   Реальные профили в git не коммитятся (`.gitignore` пропускает только `profile.example.yaml`).
 - HH открывается не тем браузером → `python -m playwright install chrome` + убедись, что Google Chrome установлен.
 - `TG_API_ID = 0` (или другой ключ «пустой»), хотя в `.env` значение верное и `dotenv_values` читает его правильно → в Windows задана
-  ПЕРЕМЕННАЯ ОКРУЖЕНИЯ с тем же именем: pydantic-settings ставит переменные окружения ВЫШЕ `.env`. Проверка: `echo $env:TG_API_ID`;
+  ПЕРЕМЕННАЯ ОКРУЖЕНИЯ с тем же именем: pydantic-settings ставит переменные окружения ВЫШЕ `.env`. Проверка (делает человек сам, значение агенту не показывать): `echo $env:TG_API_ID`;
   убрать на сессию — `Remove-Item Env:TG_API_ID`, насовсем — «Изменение переменных среды» (пользователь и система), потом новое окно
   терминала. Проверить заодно `TG_API_HASH`, `OWNER_TG_ID`, `TG_BOT_TOKEN`, `DEEPSEEK_API_KEY`. Валидатор `_empty_to_zero` ни при чём
   (в 0 превращает только пустое значение) — не править. (Сетап партнёра 12.11.)

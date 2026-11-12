@@ -254,7 +254,7 @@ Telegram и ждёт подтверждения кнопкой.
 `reject_examples`/`seniority`/`target_domains` — см. `core/text_gen.py`, промпты-шаблоны), а не хардкодом.
 Каждый оператор держит СВОИ `config/profile.local.yaml`/`config/config.local.yaml`/`.env`/сессии локально (gitignore):
 `load_app` берёт `config/config.local.yaml` (deep-merge поверх `config/config.yaml`, до `overrides.yaml`) и `config/profile.local.yaml`
-(авторитетен — перекрывает `resumes`-биндинги). Онбординг второго оператора — `docs/SETUP.md`.
+(авторитетен — перекрывает `resumes`-биндинги). Онбординг второго оператора — `setup/SETUP.md`.
 
 ---
 

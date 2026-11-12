@@ -18,6 +18,7 @@ import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from core.catalog import states_salary
@@ -625,9 +626,9 @@ def render_profile(profile: Profile) -> str:
     """Профиль -> читаемый текстовый блок для промпта."""
     p = profile
     lines: list[str] = []
-    if p.name:
+    if getattr(p, "name", None):
         lines.append(f"Имя: {p.name}")
-    if p.headline:
+    if getattr(p, "headline", None):
         lines.append(f"Позиционирование: {p.headline}")
     if getattr(p, "target_roles", None):
         lines.append("Ищет роли: " + ", ".join(p.target_roles))
@@ -635,16 +636,16 @@ def render_profile(profile: Profile) -> str:
         lines.append(f"Локация: {p.location}")
     if getattr(p, "salary_expectation", ""):
         lines.append(f"Ожидания по зарплате: {p.salary_expectation}")
-    if p.summary:
+    if getattr(p, "summary", None):
         lines.append(f"О себе: {p.summary}")
-    if p.domains:
+    if getattr(p, "domains", None):
         lines.append("Домены (опыт): " + ", ".join(p.domains))
-    if p.skills:
+    if getattr(p, "skills", None):
         lines.append("Навыки/инструменты: " + ", ".join(p.skills))
-    if p.metrics:
+    if getattr(p, "metrics", None):
         lines.append("Достижения (факты):")
         lines.extend(f"  - {m}" for m in p.metrics if m)
-    if p.experience:
+    if getattr(p, "experience", None):
         lines.append("Опыт:")
         for e in p.experience:
             role = e.get("role", "")
@@ -656,11 +657,107 @@ def render_profile(profile: Profile) -> str:
             for h in e.get("highlights", []) or []:
                 if h:
                     lines.append(f"      · {h}")
-    if p.education:
+    if getattr(p, "education", None):
         lines.append("Образование: " + "; ".join(p.education))
-    if p.languages:
+    if getattr(p, "languages", None):
         lines.append("Языки: " + ", ".join(p.languages))
     return "\n".join(lines) if lines else "(профиль не заполнен)"
+
+
+def profile_company_names(profile: Profile) -> list[str]:
+    """Extract employer and capitalized product names from experience entries."""
+    names = []
+    legal_forms = re.compile(r"(?<!\w)(?:ООО|ОАО|ЗАО|АО|ПАО|ИП|LLC|Inc|Ltd|GmbH|LLP|Corp|Corporation|Group)(?!\w)\.?", re.I)
+    generic = {"it", "hr", "ai", "group", "team", "company", "компания", "фриланс",
+               "freelance", "self-employed", "самозанятый"}
+
+    def add_name(value: str) -> None:
+        value = legal_forms.sub(" ", value.translate(str.maketrans("", "", "«»\"'")))
+        value = " ".join(value.split()).strip(" ,.;")
+        if len(value) < 3 or value.isdigit() or value.casefold() in generic:
+            logging.getLogger("jobbot").debug("[textgen] skipped ambiguous company name: %s", value)
+            return
+        names.append(value)
+
+    for entry in getattr(profile, "experience", None) or []:
+        company = entry.get("company", "") or ""
+        if not isinstance(company, str):
+            continue
+        main = re.split(r"\s*\(", company, maxsplit=1)[0].strip()
+        if main:
+            add_name(main)
+        for descriptor in re.findall(r"\(([^)]*)\)", company):
+            candidates = re.findall(r"(?<![\w-])[A-ZА-ЯЁ][\w]*(?:[ -][A-ZА-ЯЁ][\w]*)*", descriptor)
+            for name in candidates:
+                if name.casefold() not in {"web3", "crypto", "blockchain", "igaming", "betting", "fintech", "marketplace"}:
+                    add_name(name)
+    return list(dict.fromkeys(names))
+
+
+def company_product_type(company_str: str, profile: Profile) -> str:
+    """Infer a type only from this employer's own description and highlights."""
+    context = company_str
+    for entry in getattr(profile, "experience", None) or []:
+        if entry.get("company") == company_str:
+            context += " " + " ".join(str(h) for h in (entry.get("highlights") or []))
+    for pattern, label in (
+        (r"(?<!\w)(?:hr[ -]?tech)(?!\w)", "HR-tech-продукт"),
+        (r"(?<!\w)(?:crypto\w*|крипто\w*|web[ -]?3|blockchain\w*|блокчейн\w*)(?!\w)", "Web3-продукт"),
+        (r"(?<!\w)(?:igaming|казино|betting)(?!\w)", "iGaming-компания"),
+        (r"(?<!\w)(?:fintech|финтех\w*|bank\w*|банк\w*)(?!\w)", "финтех"),
+        (r"(?<!\w)(?:marketplace|маркетплейс\w*)(?!\w)", "маркетплейс"),
+        (r"(?<!\w)(?:e[ -]?commerce|электронн\w* коммерц\w*)(?!\w)", "e-commerce"),
+    ):
+        if re.search(pattern, context, re.I):
+            return label
+    return ""
+
+
+def _company_pattern(name: str) -> re.Pattern:
+    # Separators are optional even inside a single word (SoftConstruct / Soft-Construct).
+    last = re.search(r"[А-Яа-яЁё]+$", name)
+    if last:
+        word = last.group()
+        stem = word[:-1] if len(word) > 4 and word[-1].lower() in "аяоеыийь" else word
+        base = name[:last.start()] + stem
+        suffix = r"[а-яё]{0,3}"
+    else:
+        base = name
+        suffix = r"(?:['’]s)?"
+    chars = [re.escape(c) for c in base if not c.isspace() and c not in "-‐‑‒–—"]
+    return re.compile(r"(?<!\w)" + r"[\s\-‐‑‒–—]*".join(chars) + suffix + r"(?!\w)", re.I)
+
+
+def _replace_company_names(text: str, profile: Profile, *, generic: str | None = None) -> str:
+    replacements = {}
+    for entry in getattr(profile, "experience", None) or []:
+        company = entry.get("company", "") or ""
+        if not isinstance(company, str):
+            continue
+        one = SimpleNamespace(experience=[entry])
+        for name in profile_company_names(one):
+            replacements.setdefault(name, generic or company_product_type(company, profile) or "прошлое место")
+    for name in sorted(replacements, key=len, reverse=True):
+        text = _company_pattern(name).sub(lambda _m, repl=replacements[name]: repl, text)
+    return text
+
+
+def render_profile_for_letter(profile: Profile) -> str:
+    entries = []
+    for entry in getattr(profile, "experience", None) or []:
+        company = entry.get("company", "") or ""
+        entries.append({**entry, "company": company_product_type(company, profile) or "прошлое место"})
+    fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
+              "domains", "skills", "metrics", "education", "languages")
+    sanitized = SimpleNamespace(**{field: getattr(profile, field, None) for field in fields}, experience=entries)
+    rendered = render_profile(sanitized)
+    return _replace_company_names(rendered, profile)
+
+
+_LETTER_COMPANY_RULE = """
+- Никогда не называй компании или продукты из опыта кандидата. Прошлый опыт упоминай только если он отвечает явному требованию вакансии; иначе не упоминай прошлых работодателей. Описывай работодателя только типом продукта/домена, а если он неизвестен — «на прошлом месте». Пример: требуется нанимать DevOps, в профиле есть найм DevOps → «у меня был такой опыт в Web3-продукте».
+- Never name companies or products from the candidate's experience. Mention past experience only when it answers an explicit vacancy requirement; otherwise do not mention past employers. Describe the employer by product/domain type, or say "at my previous company" if unknown. Example: vacancy requires hiring DevOps and the CV confirms it → "I have that experience in a Web3 product".
+"""
 
 
 def render_profile_short(profile: Profile) -> str:
@@ -869,6 +966,39 @@ class TextGen:
                 logging.getLogger("jobbot").warning("[textgen] повторная генерация не удалась; сохранён первый вариант", exc_info=True)
         return normalize_typography(result)
 
+    def _letter_draft(self, prompt: str, max_tokens: int, vacancy_text: str,
+                      allowed_phrases, profile: Profile) -> str:
+        profile_text = render_profile(profile)
+        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                             allowed_phrases=allowed_phrases, profile_text=profile_text)
+        names = profile_company_names(profile)
+        if any(_company_pattern(name).search(result) for name in names):
+            retry = prompt + "\n\nNever include these forbidden names: " + ", ".join(names) + ". Rewrite the letter without them."
+            try:
+                result = self._draft(retry, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                                     allowed_phrases=allowed_phrases, profile_text=profile_text)
+            except RuntimeError:
+                logging.getLogger("jobbot").warning("[textgen] company-name retry failed", exc_info=True)
+        return result
+
+    @staticmethod
+    def _clean_letter_companies(text: str, profile: Profile, russian: bool, *, preserve_contacts: bool = False) -> str:
+        generic = "предыдущей компании" if russian else "previous company"
+        if preserve_contacts:
+            values = [value.casefold() for value in (getattr(profile, "contacts", None) or {}).values()
+                      if isinstance(value, str) and value.strip()]
+            cleaned = "".join(
+                line if re.match(r"\s*(?:telegram|телеграм|тг|e-?mail|почта|мейл|телефон|phone)\s*:", line, re.I)
+                or any(value in line.casefold() for value in values)
+                else _replace_company_names(line, profile, generic=generic)
+                for line in text.splitlines(keepends=True)
+            )
+        else:
+            cleaned = _replace_company_names(text, profile, generic=generic)
+        if cleaned != text:
+            logging.getLogger("jobbot").warning("[textgen] forbidden company names replaced in letter")
+        return cleaned
+
     def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT,
                      title: str = "", salary: str = "") -> str:
         phrases = safe_phrases(vacancy_text)
@@ -884,19 +1014,22 @@ class TextGen:
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian)
         prompt = COVER_PROMPT.format(
             style=style, closing=closing, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
-            profile=render_profile(profile), vacancy_text=vacancy_text,
+            profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
             salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
         )
-        prompt += _phrase_instruction(phrases)
+        prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
         try:
-            result = self._draft(prompt, max_tokens=2000, vacancy_text=vacancy_text,
-                                 allowed_phrases=[closing] + phrases, profile_text=render_profile(profile))
+            result = self._letter_draft(prompt, max_tokens=2000, vacancy_text=vacancy_text,
+                                        allowed_phrases=[closing] + phrases, profile=profile)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return _ensure_code_phrases(normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title, salary=salary)), phrases)
+            result = normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title, salary=salary))
+            result = self._clean_letter_companies(result, profile, russian, preserve_contacts=True)
+            return _ensure_code_phrases(result, phrases)
+        result = self._clean_letter_companies(result, profile, russian)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
     def recruiter_doubts(self, vacancy_text: str, profile: Profile) -> list[tuple[str, str]]:
@@ -997,18 +1130,18 @@ class TextGen:
             relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         prompt = OUTREACH_PROMPT.format(
             style=_STYLE_RULES, voice=VOICE_BLOCK + "\n\n" if variant == VOICE_VARIANT else "",
-            profile=render_profile(profile), vacancy_text=vacancy_text,
+            profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
-            doubts="\n".join(f"• {answer.strip()}" for _, answer in doubts if answer.strip()) or "(пусто)",
+            doubts=_replace_company_names("\n".join(f"• {answer.strip()}" for _, answer in doubts if answer.strip()), profile) or "(пусто)",
             cv_instruction=("скажи, что CV во вложении (например, CV attached)." if has_cv else
                             "скажи, что можешь прислать CV (например, happy to send my CV)."),
         )
-        prompt += _phrase_instruction(phrases)
+        prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
         try:
-            result = self._draft(prompt, max_tokens=1000, vacancy_text=vacancy_text,
-                                 allowed_phrases=phrases, profile_text=render_profile(profile))
+            result = self._letter_draft(prompt, max_tokens=1000, vacancy_text=vacancy_text,
+                                        allowed_phrases=phrases, profile=profile)
         except RuntimeError:
             if self.fallback is None:
                 raise
@@ -1021,7 +1154,10 @@ class TextGen:
             else:
                 fallback_text = self.fallback.outreach(vacancy_text, profile, with_signature,
                                                        variant=variant, title=title, has_cv=has_cv)
-            return _ensure_code_phrases(normalize_typography(fallback_text), phrases)
+            result = normalize_typography(fallback_text)
+            result = self._clean_letter_companies(result, profile, russian, preserve_contacts=True)
+            return _ensure_code_phrases(result, phrases)
+        result = self._clean_letter_companies(result, profile, russian)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

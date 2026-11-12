@@ -1,0 +1,182 @@
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from core.config import Profile
+from core.letter_guard import LetterGuard, extract_numbers
+from core.text_gen import (
+    TextGen,
+    _company_pattern,
+    _replace_company_names,
+    company_product_type,
+    profile_company_names,
+    render_profile,
+    render_profile_for_letter,
+)
+
+
+@pytest.fixture
+def profile():
+    return Profile(
+        headline="Recruiter at Soft Construct",
+        summary="SoftConstruct hired DevOps",
+        metrics=["Fastex: 25 hires"],
+        experience=[{"role": "Recruiter", "company": "SoftConstruct (крипто-продукт Fastex)",
+                     "period": "2020-2022", "highlights": ["Soft-Construct: 25 DevOps"]}],
+    )
+
+
+def test_company_extraction_and_letter_rendering(profile):
+    assert profile_company_names(profile) == ["SoftConstruct", "Fastex"]
+    assert company_product_type(profile.experience[0]["company"], profile) == "Web3-продукт"
+    text = render_profile_for_letter(profile)
+    assert "Soft" not in text and "Fastex" not in text
+    assert "Web3-продукт" in text and "25 DevOps" in text
+    assert "SoftConstruct" in render_profile(profile)
+
+
+def test_unknown_and_word_boundaries():
+    profile = Profile(summary="Acme and Acmeology", experience=[{"company": "Acme"}])
+    assert company_product_type("Acme", profile) == ""
+    text = render_profile_for_letter(profile)
+    assert "прошлое место and Acmeology" in text
+
+
+@pytest.mark.parametrize("method", ["cover_letter", "outreach"])
+def test_letter_with_minimal_profile(monkeypatch, method):
+    profile = SimpleNamespace(style={})
+    gen = object.__new__(TextGen)
+    gen.fallback = None
+    monkeypatch.setattr(gen, "_draft", lambda *args, **kwargs: "Draft")
+    monkeypatch.setattr("core.text_gen._finalize_contacts", lambda text, *args, **kwargs: text)
+    assert profile_company_names(profile) == []
+    assert company_product_type("Unknown", profile) == ""
+    assert render_profile_for_letter(profile) == "(профиль не заполнен)"
+    assert getattr(gen, method)("Recruiter", profile) == "Draft"
+
+
+def test_recruiter_doubts_receives_original_profile(monkeypatch, profile):
+    prompts = []
+    gen = object.__new__(TextGen)
+    gen.relevance_model = "fake"
+    monkeypatch.setattr(gen, "_call", lambda model, prompt, **kwargs: prompts.append(prompt) or "[]")
+    assert gen.recruiter_doubts("Recruiter", profile) == []
+    assert "SoftConstruct" in prompts[0] and "Fastex" in prompts[0]
+
+
+def test_profile_like_with_experience_is_sanitized():
+    profile = SimpleNamespace(summary="Soft Construct", experience=[{"company": "SoftConstruct"}])
+    assert "Soft" not in render_profile_for_letter(profile)
+
+
+@pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
+@pytest.mark.parametrize("second,expected", [
+    ("Опыт найма DevOps в Web3-продукте.", "Web3-продукте"),
+    ("Опыт в Soft Construct и Fastex.", "предыдущей компании"),
+])
+def test_letter_retries_and_sanitizes(monkeypatch, caplog, profile, method, second, expected):
+    calls = []
+    responses = iter(["Работал в Soft-Construct.", second])
+    gen = object.__new__(TextGen)
+    gen.generation_model = "fake"
+    gen.fallback = None
+
+    def fake_call(model, prompt, **kwargs):
+        calls.append(prompt)
+        return next(responses)
+
+    monkeypatch.setattr(gen, "_call", fake_call)
+    monkeypatch.setattr("core.text_gen.detect_flags", lambda *a, **kw: [])
+    monkeypatch.setattr("core.text_gen.cover_gap_warning", lambda text: False)
+    with caplog.at_level(logging.WARNING):
+        if method == "cover_letter":
+            text = gen.cover_letter("Требуется нанимать DevOps", profile)
+        else:
+            text = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[]).text
+    assert len(calls) == 2
+    assert "SoftConstruct" not in calls[0] and "Fastex" not in calls[0]
+    assert "SoftConstruct" in calls[1] and "Fastex" in calls[1]
+    assert expected in text
+    assert "Soft" not in text and "Fastex" not in text
+    if "Soft" in second:
+        assert "forbidden company names replaced" in caplog.text
+
+
+@pytest.mark.parametrize("form", ["ООО", "ОАО", "ЗАО", "АО", "ПАО", "ИП", "LLC", "Inc", "Inc.",
+                                  "Ltd", "Ltd.", "GmbH", "LLP", "Corp", "Corporation", "Group"])
+def test_legal_forms_and_quotes_are_removed(form):
+    profile = Profile(experience=[{"company": f"{form} «Ромашка»"}])
+    assert profile_company_names(profile) == ["Ромашка"]
+    assert _replace_company_names("Работал в Ромашке", profile) == "Работал в прошлое место"
+
+
+@pytest.mark.parametrize("word", ["Ромашка", "Ромашке", "Ромашкой", "Ромашку"])
+def test_cyrillic_last_word_inflections(word):
+    assert _company_pattern("Новая Ромашка").search(f"в Новая {word}")
+    assert not _company_pattern("Новая Ромашка").search(f"в Новую {word}")
+
+
+def test_latin_name_boundary_and_possessive():
+    pattern = _company_pattern("Acme")
+    assert pattern.search("Acme's team").group() == "Acme's"
+    assert not pattern.search("Acmeology")
+
+
+@pytest.mark.parametrize("name", ["IT", "hr", "ai", "group", "team", "company", "компания",
+                                  "фриланс", "freelance", "self-employed", "самозанятый", "123", "AB"])
+def test_ambiguous_company_names_are_skipped(name, caplog):
+    profile = Profile(experience=[{"company": name}])
+    with caplog.at_level(logging.DEBUG, logger="jobbot"):
+        assert profile_company_names(profile) == []
+    assert "skipped ambiguous company name" in caplog.text
+    assert _replace_company_names("IT recruiter, HR-tech", profile) == "IT recruiter, HR-tech"
+
+
+@pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_cleanup_precedes_code_phrase_and_contacts(monkeypatch, method, fallback):
+    profile = Profile(experience=[{"company": "Acme"}], contacts={"telegram": "@Acme", "email": "acme@example.com"})
+    gen = object.__new__(TextGen)
+    gen.fallback = SimpleNamespace(
+        cover_letter=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
+        outreach=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme\nEmail: acme@example.com",
+    ) if fallback else None
+    def draft(*args, **kwargs):
+        if fallback:
+            raise RuntimeError("offline")
+        return "Worked at Acme"
+    monkeypatch.setattr(gen, "_letter_draft", draft)
+    monkeypatch.setattr("core.text_gen.safe_phrases", lambda _: ["Acme code phrase"])
+    text = (gen.cover_letter("Recruiter", profile) if method == "cover_letter" else
+            gen.outreach_draft("Recruiter", profile, doubts=[]).text)
+    assert "Worked at previous company" in text
+    if fallback:
+        signature = "Telegram: @Acme"
+        if method == "outreach_draft":
+            signature += "\nEmail: acme@example.com"
+        assert text.endswith(signature)
+    else:
+        assert "Acme code phrase" in text
+        assert "@Acme" in text
+        if method == "outreach_draft":
+            assert "acme@example.com" in text
+
+
+@pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
+def test_flag_check_uses_original_profile_facts(monkeypatch, method):
+    profile = Profile(metrics=["25 hires"], experience=[{"company": "25 hires"}])
+    gen = object.__new__(TextGen)
+    gen.fallback = None
+    seen = []
+    def draft(prompt, **kwargs):
+        seen.append((prompt, kwargs["profile_text"]))
+        return "Hired 25 people."
+    monkeypatch.setattr(gen, "_draft", draft)
+    if method == "cover_letter":
+        gen.cover_letter("Recruiter", profile)
+    else:
+        gen.outreach_draft("Recruiter", profile, doubts=[])
+    assert "25 hires" not in seen[0][0]
+    assert "25 hires" in seen[0][1]
+    assert not LetterGuard(allowed_numbers=extract_numbers(seen[0][1])).check("Hired 25 people.")

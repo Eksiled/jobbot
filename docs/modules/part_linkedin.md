@@ -62,7 +62,11 @@
   `max_age_days` → `filtered`). Сначала дослать недоставленные `matched`, затем до `max_details` `pending`: карточка (None → `gone`;
   нет описания → +попытка, кап → `failed`) → формат → `eligible_profiles` (пусто → `filtered`, `remote_cut`) → скоринг только
   допущенных профилей (`score_profiles` + `analyze_vacancy`; нераспознанный ответ → +попытка; исключение LLM → `llm_errors`+1 и стоп,
-  кап `max_llm_errors` → `error`) → порог `threshold_for_key` → `matched` (+ v2 в тени `with_v2`) / `below`; формат пишется в строку.
+  кап `max_llm_errors` → `error`) → потолок языка (`core.language_req.cap_profiles`, 12.11) → порог `threshold_for_key` → `matched` (+ v2 в тени `with_v2`) / `below`;
+  формат пишется в строку. **Гео (12.11):** после фильтра удалёнки — `core.remote_geo.geo_eligible_profiles(..., location=vac.location)`;
+  никого не осталось → `filtered`, `geo_cut`. **Фильтр «1б» (12.11):** текстовый формат `unclear`, а v2 (факты LLM) говорит `office`/`hybrid`, и эффективный
+  `format_preference` победителя = `remote_only` → `filtered` (не доставляется), счётчик `remote_cut_llm`, INFO «офис по разбору LLM»;
+  v2 выключен / фактов нет / формат None → как раньше (карточка с «❓»). В итоге ручного прохода `remote_cut_llm` входит в «отсечено (офис/гибрид)».
   Пауза `request_pause` между ВСЕМИ HTTP-запросами, модульный `asyncio.Lock`. `LinkedInUnavailable` → стоп, результат `unavailable`,
   kv `linkedin_backoff_until` = сейчас + `backoff_hours`; активный бэкофф проверяется и в начале прохода (результат `backoff`, 0 запросов).
   Курсор ротации сдвигается только за ПОЛНОСТЬЮ обработанные пары (оборванная лимитом `max_pages` пара — первая в следующем проходе);

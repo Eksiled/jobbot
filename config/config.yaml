@@ -8,6 +8,7 @@ letters:
   voice_share: 0.5        # доля voice в режиме split
 
 general:
+  language_cap: 30  # потолок при отсутствии обязательного языка
   timezone: "UTC"   # свой пояс (напр. "Europe/Moscow") — в config/config.local.yaml или data/overrides.yaml (general.timezone)
   relocation_penalty: 15  # штраф за офис за рубежом без помощи с переездом
   # Полный автопилот по модулям. По умолчанию ВСЁ false -> human-in-the-loop:

@@ -33,12 +33,19 @@ from core.hh_delivery import (
     tg_hh_block_reason,
 )
 from core.hh_delivery import delivery_lock as _delivery_lock
+from core.language_req import (
+    cap_profiles,
+    language_gate_score,
+    language_settings,
+    required_languages,
+)
 from core.relocation import (
     RELOC_ABROAD,
     RELOCATION_BADGE,
     apply_relocation_penalty,
     relocation_verdict,
 )
+from core.remote_geo import geo_eligible_profiles
 from core.scoring import (
     LOW_INFO_BADGE,
     apply_low_info_cap,
@@ -712,19 +719,35 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
     verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
+    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
+    cap, base = language_settings(ctx.app.cfg, profiles)
+    profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
+    if not profiles:
+        async with _delivery_lock:
+            if _dedup() is not None:
+                ctx.db.update_tg_vacancy(
+                    vac_id, status="low_match",
+                    match_reason=f"удалёнка только {', '.join(sorted(geo_lock))}",
+                )
+        return "terminal"
     if ctx.textgen is not None:
         try:
-            profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             # Bound burst LLM calls to avoid 429s and unscored cards.
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            raw_score = result.best_score
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-            scores = apply_relocation_penalty(apply_agency_cap(result.scores, agency, caps), verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+            required = required_languages(apply_text)
+            language_scores = cap_profiles(result.scores, required, profiles, base, cap)
+            scores = apply_agency_cap(language_scores, agency, caps)
+            scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
             scores = apply_low_info_cap(scores, low_info, low_info_cap)
             best_key = best_key_from_scores(scores)
+            gate_score = language_gate_score(
+                result.scores, language_scores, result.best_score, scores[best_key]['score'],
+            )
+            raw_score = result.best_score
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
@@ -737,7 +760,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     resolved_username = None
-    if ((score is None or raw_score >= ctx.app.cfg.tg_monitor.min_match_score)
+    if ((score is None or gate_score >= ctx.app.cfg.tg_monitor.min_match_score)
             and not is_test and origin_kind == "original" and msg is not None
             and _dedup(write=False) is not None):
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
@@ -748,7 +771,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         apply_ids, statuses, hh_applied = checked
         if score is not None:
-            if raw_score < ctx.app.cfg.tg_monitor.min_match_score:
+            if gate_score < ctx.app.cfg.tg_monitor.min_match_score:
                 ctx.db.update_tg_vacancy(vac_id, match_score=score,
                                          match_reason=match_reason, match_scores=match_scores,
                                          status="low_match")
@@ -759,7 +782,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             # На доставку/порог/выбор профиля не влияет; смоук-фикстуры считают v2 так же (для проверок /smoke).
             # Считается под локом доставки (в отличие от v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
             # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
-            shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
+            shadow = await with_v2(
+                ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT, required=required,
+            )
             if shadow is not scores:
                 try:
                     ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))

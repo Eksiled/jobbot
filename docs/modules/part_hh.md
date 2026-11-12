@@ -44,6 +44,9 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   Карточка триажа строится лениво (при отмене) из свежей строки БД, фолбэк `title`/`url` (не пустая).
   /stop в момент отмены → терминальный `skipped` + `stopped`. `include_decide=False` (фон) — нет DECIDE и
   нет Назад на выборе резюме; `CHOOSE_BACK` не утекает в COVER.
+- **Гео и язык (12.11):** `_analyze_profiles` до LLM зовёт `core.remote_geo.geo_eligible_profiles`; все профили исключены → `HHGeoLocked(countries)`
+  → вакансия пропускается с `skip_reason` «удалёнка только …» без LLM. Языковой потолок `core.language_req` — `info['language_gate_score']`, порог =
+  min(raw итогового победителя, языковой гейт); неязыковые потолки — как в dev. См. `scoring.md`.
 - **`show_deferred(ctx)` — ЕДИНЫЙ просмотр отложенных HH+TG+Хабр (`/deferred`/кнопка 📌):** реентранс-гард
   `hh_deferred_active` (атомарный, второй запуск отбивается); фоновые таски держатся в `_bg_tasks`
   вызывающих модулей (GC). Сначала HH-строки (`hh_deferred()`, префикс «🌐 HH: », триаж → `apply_single`),

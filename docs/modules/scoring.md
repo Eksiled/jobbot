@@ -37,6 +37,66 @@
   `/onboard`; пусто → `''`, без вложения). Гарантирует, что
   приложенный CV соответствует профилю черновика (TG-аутрич).
 
+### `core/language_req.py` — обязательный язык (12.11, решение владельца «2а»; чистое, без LLM)
+Потолок `general.language_cap` (30) на мэтч, если вакансия ЯВНО требует язык, которого нет у кандидата. Работает во ВСЕХ источниках
+(TG, HH, Хабр, LinkedIn) ДО порога — вакансия ниже порога не приходит. Повод: LinkedIn 4488401325 (Мюнхен, «Fluent German required») — v1 72 / v2 87.
+- `required_languages(text) -> set[str]` — только обязательные требования, явными шаблонами по границе слова (класс A): «<Lang> (is) required /
+  a must / mandatory / essential / needed», «must speak / be fluent in <Lang>», «<Lang>-speaking role/position», «<Lang> speaker required»,
+  «Deutschkenntnisse», «fließend Deutsch», «verhandlungssicher Deutsch», «немецк\w* (язык\w*) обязател/необходим/требуется», «требуется/обязательно
+  знание <яз>». Фраза (до . ; ! ? или новой строки) с «plus / nice to have / advantage / preferred / bonus / желательно / будет плюсом /
+  приветствуется / как преимущество» пропускается ЦЕЛИКОМ (осторожно: лишнего не режем, но обязательный язык в той же фразе тоже не увидим).
+  Голое «fluent German» без маркера обязательности — НЕ требование. Язык, на котором написана вакансия, — не требование.
+- `candidate_languages(profile, base=None) -> set|None` — коды из `Profile.languages` («Английский — C1», «Russian (native)»); уровни A1/A2/basic/
+  начальный не считаются; пустой список → наследуется у базового (первого) профиля; всё пусто ИЛИ ни одна запись не распознана как язык («B2», «родной») → None = неизвестно.
+- `missing_languages(text, profile, base)` — требуемые минус известные; неизвестно → пусто (класс B: «не знаем» ≠ «не говорит»).
+- `apply_language_cap(scores, missing_by_profile, cap)` — контракт `apply_agency_cap` (копия, `raw_score`, причина «⚠️ нужен немецкий»);
+  `cap_profiles(scores, required, profiles, base, cap)` — то же по всем профилям (требования считаются ОДИН раз на вакансию и передаются
+  дальше, в т.ч. в v2); `language_warning(missing)` — текст пометки. Регулярки собраны при импорте.
+- Разбор по КЛАУЗАМ (точка, `;`, `,`, and/but/и/но/а): маркер «plus / nice to have / preferred / желательно…» гасит только свою клаузу;
+  «advantage» необязательно только в «is/would be/as an advantage», не в «take advantage of» («German required, Spanish is a plus» → {de}).
+- Общие хелперы: `language_settings(cfg, profiles) -> (cap, base)`; `capped_analysis(result, text, profiles, base, cap, analyses)` — потолок +
+  пересчёт победителя + разбор LLM НОВОГО победителя (Хабр/LinkedIn; нет разбора для нового победителя → WARN и фолбэк на прежний / пустой,
+  НЕ сбой LLM — класс B); `language_gate_score(raw, capped, best_score)` — языковой гейт.
+- Встраивание: TG (`_deliver_row`) и HH (`_analyze_profiles`) — рядом с `apply_agency_cap`; у них порог считается по `raw_score`, поэтому для
+  языка отдельный «гейт»-балл (`language_gate_score` = min(raw, cap)) — без него потолок не мешал бы доставке. Гейт берётся у ИТОГОВОГО победителя после потолка (иначе победитель A 90→30 и новый B 40 проходили бы порог по 90 A). Неязыковые
+  потолки гейтят КАК В dev (решение мейна): TG — по максимуму raw (`result.best_score`), HH — по raw итогового победителя; порог HH =
+  min(raw победителя, языковой гейт). Если языковой потолок задел хоть один профиль, языковой гейт = ИТОГОВЫЙ балл победителя после ВСЕХ потолков (язык + агентство + релокация/low-info) — иначе A 90→30 (язык) при B 80→20 (агентство) проходил бы по 80. В TG языковой гейт считается ДО `_sender_username` (срезанные вакансии не тратят ResolveUsername). Хабр/LinkedIn — после оценки,
+  перед `threshold_for_key`, с пересчётом победителя. v2 (`compute_v2`): не покрыт язык → балл v2 = cap, `raw_language` = прежний, предупреждение
+  «⚠️ нужен …» в `warnings` (видно в разбивке).
+
+### `core/remote_geo.py` — «удалёнка только из страны X» (12.11, решения владельца «1б» — все источники, «2а» — отсекать; чистое)
+Повод: из 9 доставленных LinkedIn-карточек 6 были «remote», но с привязкой к стране (UK-remote, «US citizenship», India, Ontario, Philippines),
+кандидат — в Армении. Если удалёнка ЯВНО привязана к стране/региону, куда кандидату нельзя, профиль исключается ДО LLM; не осталось профилей —
+вакансия отсекается без вызова LLM.
+- `country_resolver(cfg)` — кэшируется по содержимому словарей конфига (пересобирается только при их изменении), скомпилированные шаблоны —
+  тоже один раз; `remote_geo_lock` считается ОДИН раз на вакансию, профили только сравнивают множества. Публичные хелперы, на которые
+  опирается модуль: `core.relocation.alias_pattern(alias)` (шаблон алиаса страны со склонениями) и `core.scoring_v2.country_key(name, preset)`
+  (каноническое имя страны через `country_aliases`).
+- `country_resolver(cfg)` — распознаватель стран из СУЩЕСТВУЮЩИХ словарей: `scoring_v2` пресет `country_aliases` / `known_countries` /
+  `country_groups` (EU…) + русские/ISO алиасы `core.relocation.COUNTRY_ALIASES`; новых словарей стран нет.
+- `remote_geo_lock(text, location=None, *, countries) -> set|None` — страны/группы, которыми ограничена удалёнка, только при явном маркере
+  (по границе слова): «<C>[- ]only», «remote within/in <C>», «<C>-based candidates/applicants/talent/residents», «must be <C>-based» (просто «US-based company» — НЕ привязка, это локация работодателя), «must be based/reside/live in <C>», «authorized / eligible /
+  right to work in <C>», «<C> work authorization», «<C> citizenship», «green card», «no visa sponsorship» + страна, рус. «удалённо (только) из/по <C>»,
+  «только для резидентов/граждан <C>», «гражданство <C> обязательно». НЕ привязка: часовой пояс («US time zone overlap», «CET hours»),
+  «worldwide/anywhere/из любой точки», «clients in the US», «US market», страна без маркера, простое упоминание граждан («We help US citizens
+  relocate») — `<C> citizen` только как требование («must be a US citizen», «US citizenship required/only»). Отрицание гасит ТОЛЬКО ту привязку, что попала
+  в саму фразу отрицания, и только если там есть гео-слово (location/based/reside/citizenship/work authorization/visa/residency, рус. стемы
+  гражданств\w*/резидент\w*/виз\w*/местонахожден\w*/проживан\w*/разрешени\w* на работу) или страна, привязанная к такому слову («US citizenship is
+  not required», «No UK work authorization needed», «гражданство РФ не требуется» → не режем); «UK only — no degree required» / «UK only — US
+  citizenship not required» / «UK only — no experience with US clients required» → UK-привязка остаётся. «РФ» — в `core.relocation.COUNTRY_ALIASES`; «no visa sponsorship» — НЕ отрицание,
+  а сам признак привязки (но в клаузе с отрицанием ничего не добавляет). «remote position in Ontario, Canada» — следующая клауза
+  смотрится, только если в ней одно название страны. Все шаблоны — по клаузам (`core.text_norm.split_clauses`). Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра (решение мейна 12.11), чтобы местоимение «us» не читалось как США; **ограничение:** строчное «within the uk» не ловится. None = привязки нет/неясно (класс B).
+  `location` (LinkedIn) — только подсказка, какая страна имелась в виду («authorized to work in this country»); одна страна в location без
+  текстового маркера НЕ режет.
+- `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через
+  общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
+- `geo_locked_out(text, profile, base, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается
+  с допустимыми), иначе None. `geo_eligible_profiles(profiles, text, cfg, location=None) -> (profiles, lock)` — оставшиеся профили + привязка.
+- Встраивание (одна реализация на все источники): TG `_deliver_row` — ДО LLM и ДО `_sender_username`/ResolveUsername (анти-бан), всех исключило →
+  `status='low_match'`, `match_reason` «удалёнка только …», без карточки. HH `_analyze_profiles` — исключение `HHGeoLocked(countries)` → пропуск
+  с `skip_reason` «удалёнка только …» без LLM. Хабр/LinkedIn — `filtered`, счётчик `geo_cut`, INFO «удалёнка только …» (LinkedIn — после
+  фильтра удалёнки, `location=vac.location`; в итоге ручного прохода «· отсечено по стране N» при N > 0).
+
 ### Profile-driven HH-поиск (шаг 8, чистое)
 - `effective_roles(binding, hh_cfg) -> list[int]` — роли биндинга с **наследованием**: его
   `professional_role`, а если пусто — глобальный `hh_cfg.search.professional_role` (дефолт-наследование);
@@ -102,7 +162,11 @@ full 1.0 / контракт ≥3 мес 0.8 / <3 мес или project 0.4 / к�
 валюта по `location_region` · стек — доля пунктов `stack_vacancy`, найденных в `skills` (точное совпадение без
 регистра; только если непусты оба). У HR-профиля `skills` — фразы, стек почти всегда ≈0 (вес 0.02, осознанно).
 
+- **3а (12.11):** `_score_format` — формат в фактах не указан и `format_preference == 'remote_only'` → 0.5 с пометкой «формат не указан»
+  (раньше критерий выпадал → v2 завышал офисные вакансии без слова «офис»); остальные предпочтения при неизвестном формате — как было (None).
+
 ### Скоринг v2 в тени (11.11, кусок В) — `core/scoring_v2_shadow.py` (чистое) + `core/scoring_v2_shadow_io.py` (I/O)
+- С 12.11 запись `v2_entry` несёт `work_format` из фактов LLM (remote/hybrid/office/None; старые записи без ключа — `.get`), его использует фильтр LinkedIn «1б».
 **Зачем:** сравнить v2 с v1 на живых вакансиях, ничего не меняя в работе бота. v2 НЕ влияет на доставку, пороги, сортировку,
 выбор профиля (`best_key`) и автопилот; в `/smoke` v2 считается только ради отдельных проверок v2 (`smoke.check_v2`) и на
 проверки пайплайна смоука не влияет. Считается ПОСЛЕ v1, только для профиля-победителя и только для вакансии,

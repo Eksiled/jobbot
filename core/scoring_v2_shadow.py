@@ -56,12 +56,13 @@ def check_scoring_v2(cfg, profiles, default_profile) -> list[str]:
         return [f"проверка конфигурации упала: {type(exc).__name__}: {exc}"]
 
 
-def v2_entry(result: V2Result, preset_name: str | None) -> dict | None:
+def v2_entry(result: V2Result, preset_name: str | None, work_format=None) -> dict | None:
     """Результат v2 → сериализуемая запись для `match_scores[<победитель>]["v2"]`; нет балла → None."""
     if result is None or type(result.score) is not int:
         return None
     return {
         "score": result.score,
+        "work_format": work_format if work_format in ("remote", "hybrid", "office") else None,
         "raw": round(result.raw, 2) if _is_num(result.raw) else None,
         "cap": result.cap,
         "bonuses": {name: round(points, 2) for name, points in result.bonuses.items()},

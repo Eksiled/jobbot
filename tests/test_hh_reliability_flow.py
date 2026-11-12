@@ -46,6 +46,21 @@ def vacancies(count, *, duplicate=False):
                  url=f'https://hh.ru/vacancy/{i}') for i in range(1, count + 1)]
 
 
+def test_geo_locked_vacancy_is_skipped_without_llm(tmp_path, monkeypatch):
+    analyze = runner._analyze_profiles
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    monkeypatch.setattr(runner, '_analyze_profiles', analyze)
+    ctx.app.profile.scoring = {'location_country': 'Armenia'}
+    ctx.textgen = NS(analyze_vacancy=Mock(side_effect=AssertionError('must not call LLM')))
+    fetch.return_value = 'Fully remote within the UK'
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    row = ctx.db.hh_get('1')
+    assert row['status'] == 'skipped'
+    assert row['skip_reason'] == 'удалёнка только united kingdom'
+    ctx.textgen.analyze_vacancy.assert_not_called()
+    ctx.db.close()
+
+
 @pytest.mark.parametrize('status', ['questionnaire', 'unknown'])
 def test_cycle_manual_result_sends_keyboard(tmp_path, monkeypatch, status):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))

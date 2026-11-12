@@ -27,6 +27,8 @@
 - `TgMonitorCfg.low_info_cap` (B87, 10.11) = 30 (0..100) — потолок мэтча TG-поста без компании и без деталей роли (`core.catalog.low_info_post`).
 - `TgMonitorCfg` ретрай (A1, 08.11): `retry_interval_minutes`=20 (интервал job `tg_retry` и база бэкоффа) ·
   `retry_max_attempts`=5 · `retry_max_age_hours`=48 (старше — `failed` без доставки).
+- `GeneralCfg.language_cap` (`cfg.general.language_cap`=30, 0..100, 12.11) — потолок мэтча, если вакансия явно требует язык, которого нет
+  в `Profile.languages` (`core/language_req`), во всех источниках до порога и в v2. См. `scoring.md`.
 - `GeneralCfg.relocation_penalty` (`cfg.general.relocation_penalty`=15, 0..100, 09.11) — штраф к мэтчу за офис/гибрид за
   рубежом без релокации (`core/relocation.py`; TG и HH).
 - `HabrCfg` (`cfg.habr`, 09.11) — источник Хабр Карьера (`part_habr`): `enabled`=**false** · `base_url` · `interval_hours`=6 ·
@@ -90,7 +92,7 @@
 Дрейф-скрипт требует упоминания КАЖДОГО поля: новое поле → строка здесь (или в доке модуля-потребителя).
 - **Settings:** `anthropic_api_key` = `из .env` · `gemini_api_key` = `из .env` · `deepseek_api_key` = `из .env` · `tg_api_id` = `из .env` · `tg_api_hash` = `из .env` · `tg_phone` = `из .env` · `tg_bot_token` = `из .env` · `owner_tg_id` = `из .env` · `tgstat_token` = `из .env` — legacy: TGStat больше не используется (заменён нативным /similar)
 - **AutopilotCfg:** `hh` = `False` · `tg_outreach` = `False` · `linkedin` = `False` · `tg_outreach_mode` = `'off'`
-- **GeneralCfg:** `timezone` = `"UTC"` — в общем `config/config.yaml` тоже `UTC` (с 12.11; личный пояс владельца в общую базу НЕ класть); свой — `general.timezone` в `config/config.local.yaml` или `data/overrides.yaml` (пункта в `/settings` нет); влияет на cron-расписания (`main._build_scheduler`), «день» через `core/timeutils.tz_of`, время в сводке/диагностике/карточках · `relocation_penalty` = `Field(15, ge=0, le=100)` · `autopilot` = `AutopilotCfg`
+- **GeneralCfg:** `timezone` = `"UTC"` — в общем `config/config.yaml` тоже `UTC` (с 12.11; личный пояс владельца в общую базу НЕ класть); свой — `general.timezone` в `config/config.local.yaml` или `data/overrides.yaml` (пункта в `/settings` нет); влияет на cron-расписания (`main._build_scheduler`), «день» через `core/timeutils.tz_of`, время в сводке/диагностике/карточках · `relocation_penalty` = `Field(15, ge=0, le=100)` · `language_cap` = `Field(30, ge=0, le=100)` · `autopilot` = `AutopilotCfg`
 - **ModelsCfg:** `deepseek_low_balance_usd` = `2.0` · `provider` = `"ollama"` — ollama (локально) | anthropic (облако) · `generation` = `"qwen2.5:7b"` — для провайдера: модель генерации · `relevance` = `"qwen2.5:7b"` — модель фильтра релевантности · `ollama_host` = `"http://localhost:11434"`
 - **TgFilterCfg:** `keywords` = `list` · `stop_words` = `list` · `role_exclude` = `list` · `use_llm` = `True` · `llm_on_keyword_match_only` = `True` · `require_remote` = `False` — оставлять только удалёнку
 - **TgMonitorCfg:** `retry_interval_minutes` = `20` · `retry_max_attempts` = `5` · `retry_max_age_hours` = `48` · `channels` = `list` · `digest_chat` = `""` · `filter` = `TgFilterCfg` · `min_match_score` = `0` · `low_info_cap` = `30` — B87: потолок без компании и деталей роли · `sender_resolve_daily_cap` = `20`

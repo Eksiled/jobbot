@@ -466,7 +466,7 @@ def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
 
 
-def _country_key(name: str, preset: Preset) -> str:
+def country_key(name: str, preset: Preset) -> str:
     """Каноническое название страны для сравнения: без регистра, через `country_aliases`."""
     key = _norm(name)
     for alias, target in preset.country_aliases.items():
@@ -475,7 +475,10 @@ def _country_key(name: str, preset: Preset) -> str:
     return key
 
 
-def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
+_country_key = country_key
+
+
+def allowed_scoring_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
     groups: dict[str, list[str]] = {}
     for name, members in preset.country_groups.items():
         if isinstance(name, str) and isinstance(members, list):
@@ -492,12 +495,14 @@ def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
 
 def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     work_format = _enum(facts.get("work_format"), WORK_FORMATS)
+    if facts.get("work_format") is None and sp.format_preference == "remote_only":
+        return 0.5, "формат не указан"
     if work_format is None or sp.format_preference is None:
         return None, ""
     office_country = _text(facts.get("office_country"))
     # Правило «чужой офис» работает только если в профиле вообще задана география:
     # пустой список стран = «нет данных», а не «никуда не готов».
-    allowed = _allowed_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
+    allowed = allowed_scoring_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
     note = ""
     if allowed:
         country = _country_key(office_country, preset)

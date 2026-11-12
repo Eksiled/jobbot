@@ -32,6 +32,8 @@
   отрицательно (класс B).
 
 ### `runner.py` — оркестратор
+- 12.11: перед LLM — `core.remote_geo.geo_eligible_profiles` (никого → `filtered`, счётчик `geo_cut`) и после оценки — языковой
+  потолок `core.language_req.capped_analysis` (разбор нового победителя), см. `scoring.md`.
 - `run_habr_pass(ctx) -> dict` (счётчики): страницы 1..`max_pages` (стоп на `totalPages`/пустой странице; ранний стоп
   «всё уже видели» убран — иначе прерванный проход терял глубокие страницы) → новые id: `filtered` только по явным
   признакам (archived, remoteWork=false, старше `max_age_days`, непустые divisions вне списка); **пустые divisions не

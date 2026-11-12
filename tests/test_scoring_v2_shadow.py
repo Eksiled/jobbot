@@ -110,7 +110,25 @@ def _profile(**over) -> Profile:
 def _entry(facts=None) -> dict:
     scoring = effective_scoring(_profile())
     preset = resolve_preset(Config(), scoring)
-    return v2_entry(score_v2(facts or FACTS, scoring, preset), preset.name)
+    return v2_entry(score_v2(facts or FACTS, scoring, preset), preset.name,
+                    (facts or FACTS).get('work_format'))
+
+
+def test_v2_language_cap_and_format():
+    profile = _profile()
+    profile.languages = ['English C1', 'Russian native']
+    ctx = _ctx(_textgen({**FACTS, 'work_format': 'office'}), profiles={'one': profile})
+    entry = asyncio.run(compute_v2(ctx, 'German is required', profile))
+    assert entry['score'] == 30
+    assert entry['raw_language'] > 30
+    assert entry['work_format'] == 'office'
+    assert '⚠️ нужен немецкий' in format_breakdown(entry)
+
+
+def test_old_v2_entry_without_work_format():
+    entry = _entry()
+    entry.pop('work_format')
+    assert v2_of({'one': {'score': 80, 'v2': entry}}).get('work_format') is None
 
 
 def _ctx(textgen=None, enabled=True, profiles=None, **extra):
@@ -137,7 +155,7 @@ def test_v2_entry_shape_is_serializable():
 
 
 def test_v2_entry_none_score_is_none_not_zero():
-    scoring = effective_scoring(_profile())
+    scoring = effective_scoring(_profile(format_preference="any"))
     preset = resolve_preset(Config(), scoring)
     result = score_v2({}, scoring, preset)
     assert result.score is None and v2_entry(result, "hr") is None
@@ -302,8 +320,9 @@ def test_compute_v2_unparsed_facts_is_none(facts, caplog):
 
 
 def test_compute_v2_no_data_is_none_not_zero(caplog):
+    profile = _profile(format_preference="any")
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(compute_v2(_ctx(_textgen({})), "вакансия", _profile())) is None
+        assert asyncio.run(compute_v2(_ctx(_textgen({})), "вакансия", profile)) is None
     assert "нет данных для оценки" in caplog.text
 
 
@@ -428,6 +447,20 @@ def test_with_v2_scores_only_winner():
     result = asyncio.run(with_v2(ctx, "вакансия", scores, "two"))
     assert result["two"]["v2"] == _entry() and "v2" not in result["one"] and "v2" not in scores["two"]
     assert textgen.extract_match_facts.call_count == 1
+
+
+def test_with_v2_uses_precomputed_language_requirements(monkeypatch):
+    profile = _profile()
+    profile.languages = ['English C1']
+    ctx = _ctx(_textgen(), profiles={'one': profile})
+    scores = {'one': {'score': 80, 'reason': 'match'}}
+
+    def unexpected_scan(_text):
+        raise AssertionError('language requirements were scanned twice')
+
+    monkeypatch.setattr('core.language_req.required_languages', unexpected_scan)
+    result = asyncio.run(with_v2(ctx, 'German required', scores, 'one', required={'de'}))
+    assert result['one']['v2']['score'] == 30
 
 
 def test_with_v2_failure_returns_same_scores():
@@ -815,7 +848,7 @@ def test_tg_passes_15s_timeout_under_delivery_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "_sent_ids", set())
     seen = {}
 
-    async def fake_with_v2(_ctx, _text, scores, _best_key, timeout=None):
+    async def fake_with_v2(_ctx, _text, scores, _best_key, timeout=None, *, required=None):
         seen.update(timeout=timeout, locked=monitor._delivery_lock.locked())
         return scores
 
@@ -886,7 +919,7 @@ def test_tg_smoke_row_computes_v2_like_live(tmp_path, monkeypatch):
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none", is_test=True)
         info = {}
         assert _tg_deliver(ctx, vac_id, is_test=True, smoke_title="смоук", smoke_info=info) == "delivered"
-        assert seen == {"timeout": 15.0}   # тот же потолок ожидания, что у живых
+        assert seen == {"timeout": 15.0, "required": set()}
         textgen.extract_match_facts.assert_called_once_with(POST, ctx.app.profiles["two"])
         scores = json.loads(db.get_tg_vacancy(vac_id)["match_scores"])
         assert scores["two"]["v2"] == _entry() and "v2" not in scores["one"]

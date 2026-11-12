@@ -54,6 +54,12 @@ def test_country_matching():
     assert not vacancy_countries('trust us and uk')
 
 
+def test_russian_federation_alias_obeys_word_boundaries():
+    assert vacancy_countries('Работа в РФ') == {'RU'}
+    assert candidate_country('РФ') == 'RU'
+    assert not vacancy_countries('суперРФкомпания')
+
+
 @pytest.mark.parametrize(('text', 'country'), [
     ('в Дубае', 'AE'), ('в Лимассоле', 'CY'), ('на Кипре', 'CY'),
     ('из Москвы', 'RU'), ('в Риге', 'LV'), ('в Таиланде', 'TH'), ('во Вьетнаме', 'VN'),
@@ -199,7 +205,8 @@ def test_hh_analysis_preserves_raw_best_and_reselects_winner():
         {'score': 50 if profile is profiles['abroad'] else 40, 'reason': 'match'}))
     result, info = asyncio.run(_analyze_profiles(ctx, POST))
     assert result.best_key == 'local' and info['score'] == 40
-    assert info['raw_score'] == 40 and not info['relocation_flag']
+    assert info['raw_score'] == 40 and info['language_gate_score'] == 50
+    assert not info['relocation_flag']
     assert result.scores['abroad']['score'] == 35
 
 

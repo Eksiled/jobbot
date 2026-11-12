@@ -222,9 +222,20 @@ def test_format_matrix(preference, expected):
 
 
 def test_format_none_cases():
-    assert _value("format", {}) is None
+    assert _value("format", {}) == 0.5
+    assert _value("format", {}, format_preference="hybrid") is None
     assert _value("format", {"work_format": "onsite"}) is None
     assert _value("format", {"work_format": "remote"}, format_preference=None) is None
+
+
+def test_missing_format_depends_on_preference():
+    for preference, expected, note in [
+        ("remote_only", 0.5, "формат не указан"),
+        ("any", None, ""),
+        (None, None, ""),
+    ]:
+        assert _value("format", {}, format_preference=preference) == expected
+        assert _note("format", {}, format_preference=preference) == note
 
 
 @pytest.mark.parametrize("country,blocked", [
@@ -342,7 +353,7 @@ def test_stack(stack, expected):
 
 
 def test_stack_needs_profile_skills():
-    sp = effective_scoring(Profile(scoring=copy.deepcopy(SCORING)))
+    sp = effective_scoring(Profile(scoring={**copy.deepcopy(SCORING), 'format_preference': 'any'}))
     preset = resolve_preset(Config(), sp)
     result = score_v2({"stack_vacancy": ["Python"]}, sp, preset)
     assert result.breakdown[-1].value is None
@@ -351,7 +362,7 @@ def test_stack_needs_profile_skills():
 
 # --------------------------- Математика ---------------------------
 def test_normalization_redistributes_missing_weights():
-    sp, preset = _setup()
+    sp, preset = _setup(format_preference='any')
     # Отсутствующая зарплата исключена из нормировки.
     result = score_v2({"tasks_fit": 1.0, "domain": "it"}, sp, preset)
     expected = (0.16 * 1.0 + 0.10 * 0.6) / (0.16 + 0.10) * 100
@@ -364,7 +375,7 @@ def test_normalization_redistributes_missing_weights():
 
 
 def test_single_criterion_gets_full_weight():
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference='any')
     # salary: сумма есть, планок нет → None; остаётся один tasks.
     result = score_v2({"tasks_fit": 0.4, "salary_max": 100, "salary_currency": "USD"}, sp, preset)
     assert result.raw == pytest.approx(40.0)
@@ -372,7 +383,7 @@ def test_single_criterion_gets_full_weight():
 
 
 def test_all_none_gives_none_score_not_zero():
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference='any')
     result = score_v2({"salary_max": 100, "salary_currency": "USD", "benefits": True, "detail_level": "empty"},
                       sp, preset)
     assert result.score is None and result.raw is None and result.cap is None
@@ -382,7 +393,7 @@ def test_all_none_gives_none_score_not_zero():
 
 
 def test_zero_weight_sum_gives_none():
-    sp, preset = _setup(weight_overrides={"tasks": 0})
+    sp, preset = _setup(weight_overrides={"tasks": 0}, format_preference="any")
     result = score_v2({"tasks_fit": 1.0, "salary_max": 1, "salary_currency": "other"}, sp, preset)
     assert result.score is None and result.raw is None
 
@@ -429,7 +440,7 @@ def test_detail_cap_after_bonuses(detail, expected_score, expected_cap):
 
 
 def test_cap_applies_after_bonuses_not_before():
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference="any")
     facts = {"tasks_fit": 0.28, "salary_max": 1, "salary_currency": "other", "relocation_offered": True,
              "detail_level": "empty"}
     result = score_v2(facts, sp, preset)
@@ -438,7 +449,7 @@ def test_cap_applies_after_bonuses_not_before():
 
 
 def test_cap_not_biting_has_no_note():
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference="any")
     result = score_v2({"tasks_fit": 0.2, "salary_max": 1, "salary_currency": "other", "detail_level": "empty"},
                       sp, preset)
     assert result.score == 20 and result.cap == 30
@@ -456,14 +467,14 @@ def test_reason_joins_notes():
 
 
 def test_score_is_rounded_int():
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference="any")
     result = score_v2({"tasks_fit": 0.426, "salary_max": 1, "salary_currency": "other"}, sp, preset)
     assert result.score == 43 and type(result.score) is int
 
 
 # --------------------------- Регрессы ревью ---------------------------
 def test_empty_facts_give_none_not_50():
-    sp, preset = _setup()
+    sp, preset = _setup(format_preference='any')
     for facts in ({}, {"salary_currency": "USD"}, {"benefits": True, "detail_level": "empty"}):
         result = score_v2(facts, sp, preset)
         assert result.score is None and result.raw is None and result.cap is None and result.bonuses == {}
@@ -474,7 +485,7 @@ def test_empty_facts_give_none_not_50():
 
 
 def test_salary_missing_drops_out_next_to_other_data():
-    sp, preset = _setup()
+    sp, preset = _setup(format_preference="any")
     result = score_v2({"domain": "crypto"}, sp, preset)
     assert result.breakdown[0].value is None
     assert result.raw == pytest.approx(100)
@@ -586,7 +597,7 @@ def test_role_tasks_cap_from_preset_and_tasks_criterion_unchanged():
     assert _role(facts, cfg)[0] == 0.5
     # Отдельный критерий tasks остаётся как был (осознанный двойной учёт).
     assert _value("tasks", facts, cfg) == 1.0
-    sp, preset = _setup(salary_expectations=[])
+    sp, preset = _setup(salary_expectations=[], format_preference="any")
     result = score_v2({**facts, "salary_max": 1, "salary_currency": "other"}, sp, preset)
     assert result.raw == pytest.approx((0.20 * 0.8 + 0.16 * 1.0) / 0.36 * 100)
     assert "роль оценена по задачам" in result.reason.split("; ")
@@ -655,7 +666,7 @@ def test_salary_period_guess_bounds_from_preset():
 
 
 def test_salary_unclear_period_alone_is_no_data():
-    sp, preset = _setup()
+    sp, preset = _setup(format_preference='any')
     result = score_v2({"salary_max": 30000, "salary_currency": "USD"}, sp, preset)
     assert result.score is None and result.raw is None
     assert result.breakdown[0].value is None and result.breakdown[0].note == "период з/п неясен"
@@ -767,17 +778,19 @@ def test_validate_country_aliases_and_known(field, value):
     (0.725, 73), (0.625, 63), (0.125, 13), (0.005, 1), (0.375, 38), (0.724, 72), (0.004, 0), (0.995, 100),
 ])
 def test_rounding_half_up(tasks_fit, expected):
-    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1})
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1}, format_preference="any")
     result = score_v2({"tasks_fit": tasks_fit, "salary_max": 1, "salary_currency": "other"}, sp, preset)
     assert result.score == expected and type(result.score) is int
 
 
 def test_rounding_half_up_after_bonus():
-    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.0625})
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.0625},
+                        format_preference="any")
     result = score_v2({"tasks_fit": 0.5, "salary_max": 1, "salary_currency": "other", "relocation_offered": True},
                       sp, preset)
     assert result.raw == 50.0 and result.bonuses == {"relocation": 6.25} and result.score == 56
-    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.125})
+    sp, preset = _setup(salary_expectations=[], weight_overrides={"tasks": 1, "relocation": 0.125},
+                        format_preference="any")
     result = score_v2({"tasks_fit": 0.5, "salary_max": 1, "salary_currency": "other", "relocation_offered": True},
                       sp, preset)
     assert result.score == 63  # 62.5 → 63, не 62
@@ -815,7 +828,7 @@ def test_junk_behaves_as_none(key, criterion, junk):
 
 @pytest.mark.parametrize("facts", [None, [], "facts", 5])
 def test_facts_not_a_dict(facts):
-    sp, preset = _setup()
+    sp, preset = _setup(format_preference='any')
     result = score_v2(facts, sp, preset)
     assert result.score is None and result.raw is None
 

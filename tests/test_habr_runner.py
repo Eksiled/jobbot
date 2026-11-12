@@ -1,11 +1,12 @@
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from core.config import Config
+from core.config import Config, Profile
 from core.db import DB
 from part_habr import parse_habr_callback, runner
 
@@ -40,6 +41,53 @@ def test_matched_and_already_seen(setup):
     assert result['sent'] == 1 and ctx.db.habr_get('1')['delivered_at']
     asyncio.run(runner.run_habr_pass(ctx))
     assert detail.await_count == 1
+
+
+def test_geo_locked_excluded_without_llm(setup):
+    ctx, _, detail = setup
+    profile = Profile(scoring={'location_country': 'Armenia'})
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Fully remote within the UK"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['geo_cut'] == 1
+    assert ctx.db.habr_get('1')['status'] == 'filtered'
+
+
+def test_required_language_below_threshold(setup):
+    ctx, _, detail = setup
+    profile = SimpleNamespace(languages=['Russian native', 'English C1'])
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"German is required"}</script>')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['sent'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'below'
+    assert ctx.db.habr_get('1')['best_score'] == 30
+
+
+def test_language_cap_uses_new_winner_analysis(setup):
+    ctx, _, detail = setup
+    first = Profile(languages=['English C1'])
+    second = Profile(languages=['German C1'])
+    ctx.app.profile = first
+    ctx.app.profiles = {'a': first, 'b': second}
+    ctx.app.cfg.hh.min_match_score = 35
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"German required"}</script>')
+    ctx.textgen.analyze_vacancy = lambda text, profile: {
+        'score': 90 if profile is first else 40,
+        'reason': 'A' if profile is first else 'B',
+        'summary': 'Summary A' if profile is first else 'Summary B',
+    }
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    row = ctx.db.habr_get('1')
+    assert counts['sent'] == 1 and row['best_key'] == 'b'
+    assert json.loads(row['analysis_info'])['summary'] == 'Summary B'
+    assert 'Summary B' in ctx.notifier.send.await_args.args[0]
 
 
 def test_delivery_remembers_card(setup):

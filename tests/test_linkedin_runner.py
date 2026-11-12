@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -43,6 +44,49 @@ def test_delivery_unclear_rotation_and_pause(setup):
     assert source.search.await_count == 1 and sleep.await_count == 1
 
 
+def test_required_language_below_threshold(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.languages = ['Russian native', 'English C1']
+    source.fetch_detail.return_value.description = 'Fluent German is required.'
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert counts['sent'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'below'
+    assert ctx.db.linkedin_get('1')['best_score'] == 30
+
+
+def test_language_cap_uses_new_winner_analysis(setup):
+    ctx, source, _ = setup
+    first = Profile(languages=['English C1'])
+    second = Profile(languages=['German C1'])
+    ctx.app.profile = first
+    ctx.app.profiles = {'a': first, 'b': second}
+    ctx.app.cfg.hh.min_match_score = 35
+    source.fetch_detail.return_value.description = 'German required'
+    ctx.textgen.analyze_vacancy = lambda text, profile: {
+        'score': 90 if profile is first else 40,
+        'reason': 'A' if profile is first else 'B',
+        'summary': 'Summary A' if profile is first else 'Summary B',
+    }
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    row = ctx.db.linkedin_get('1')
+    assert counts['sent'] == 1 and row['best_key'] == 'b'
+    assert json.loads(row['analysis_info'])['summary'] == 'Summary B'
+    assert 'Summary B' in ctx.notifier.send.await_args.args[0]
+
+
+def test_llm_office_filters_unclear_remote_only(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'format_preference': 'remote_only'}
+
+    async def with_office(_ctx, _text, scores, key, *, required=None):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+
+    monkeypatch.setattr(runner, 'with_v2', with_office)
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert counts['remote_cut_llm'] == 1 and counts['sent'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
 def test_rotation_advances_when_pages_per_query_exceeds_page_cap(setup):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.pages_per_query = 4
@@ -70,6 +114,16 @@ def test_onsite_excluded_without_llm(setup):
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['remote_cut'] == 1 and ctx.db.linkedin_get('1')['status'] == 'filtered'
     assert result['found'] == 1 and result['matched'] == 0
+
+
+def test_geo_locked_excluded_without_llm(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'location_country': 'Armenia'}
+    source.fetch_detail.return_value.description = 'Fully remote within the UK'
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['geo_cut'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
 
 
 def test_llm_failure_and_unavailable(setup):
@@ -233,6 +287,20 @@ def test_manual_notification_failure_is_logged(setup, monkeypatch, caplog):
 
     asyncio.run(check())
     assert 'manual notification failed' in caplog.text
+
+
+def test_manual_completion_shows_country_cuts_when_nonzero(setup, monkeypatch):
+    ctx, _, _ = setup
+    counts = {'result': 'ok', 'found': 2, 'new': 2, 'matched': 1,
+              'remote_cut': 0, 'geo_cut': 1, 'errors': 0}
+    monkeypatch.setattr(runner, 'run_linkedin_pass', AsyncMock(return_value=counts))
+
+    async def check():
+        await runner.start_manual_pass(ctx)
+        await asyncio.gather(*runner._MANUAL_TASKS)
+
+    asyncio.run(check())
+    assert '· отсечено по стране 1' in ctx.notifier.send.await_args.args[0]
 
 
 def test_manual_pass_runs_when_disabled_and_outside_hours(setup, monkeypatch):

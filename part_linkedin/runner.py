@@ -12,7 +12,7 @@ from core.background import background_sleep, mark_progress
 from core.scoring import score_profiles, threshold_for_key
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
-from core.timeutils import local_hour
+from core.timeutils import local_hour, tz_of
 from part_linkedin.logic import (
     default_queries,
     eligible_profiles,
@@ -35,6 +35,9 @@ from part_linkedin.source import (
 )
 
 _LOCK = asyncio.Lock()
+_MANUAL_TASKS: set[asyncio.Task] = set()
+
+
 class _UnparsedAnalysis(Exception):
     pass
 
@@ -77,6 +80,54 @@ def _backoff_remaining(ctx):
         until = until.replace(tzinfo=UTC)
     return (until - datetime.now(UTC)).total_seconds() if until else 0
 
+
+def backoff_time(ctx):
+    """Return the active backoff's end time in the owner's timezone."""
+    if _backoff_remaining(ctx) <= 0:
+        return None
+    until = datetime.fromisoformat(ctx.db.get_meta('linkedin_backoff_until'))
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    return until.astimezone(tz_of(ctx.app.cfg)).strftime('%H:%M')
+
+
+async def _manual_pass(ctx):
+    try:
+        counts = await run_linkedin_pass(ctx, skip_if_busy=True)
+        if counts['result'] == 'busy':
+            message = 'LinkedIn: проход уже идёт (фоновый), ручной запуск пропущен'
+        elif counts['result'] == 'backoff':
+            message = f"LinkedIn: пауза после ограничения LinkedIn до {backoff_time(ctx)}"
+        else:
+            message = (
+                f"LinkedIn: проход завершён — найдено {counts['found']} · новых {counts['new']}"
+                f" · подошло {counts['matched']} · отсечено (офис/гибрид) {counts['remote_cut']}"
+            )
+            if counts['errors']:
+                message += f" · ошибок {counts['errors']}"
+            if counts['result'] == 'unavailable':
+                message += f" · остановлен: ограничение LinkedIn, пауза до {backoff_time(ctx)}"
+    except Exception:
+        ctx.log.warning('[linkedin] manual pass failed', exc_info=True)
+        message = 'LinkedIn: ошибка ручного прохода'
+    try:
+        await ctx.notifier.send(message)
+    except Exception:
+        ctx.log.warning('[linkedin] manual notification failed', exc_info=True)
+
+
+async def start_manual_pass(ctx) -> str:
+    if _LOCK.locked() or any(not task.done() for task in _MANUAL_TASKS):
+        return 'LinkedIn: проход уже идёт'
+    until = backoff_time(ctx)
+    if until:
+        return f'LinkedIn: пауза после ограничения LinkedIn до {until} (местное время)'
+    task = asyncio.create_task(_manual_pass(ctx))
+    _MANUAL_TASKS.add(task)
+    task.add_done_callback(_MANUAL_TASKS.discard)
+    return 'LinkedIn: проход запущен…'
+
+
 async def _deliver(ctx, row, counts):
     try:
         await ctx.notifier.send(linkedin_card(ctx, row), reply_markup=card_kb(row['linkedin_id'], row['url'], scores_from_json(row['match_scores'])))
@@ -102,10 +153,17 @@ def _bump(ctx, ident, max_attempts):
         ctx.log.warning('[linkedin] vacancy %s failed after %s attempts', ident, max_attempts)
 
 
-async def run_linkedin_pass(ctx, source=None):
+async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
+    counts = dict.fromkeys(
+        ('pages', 'found', 'new', 'matched', 'filtered', 'scored', 'sent',
+         'pending', 'errors', 'remote_cut', 'unclear'),
+        0,
+    )
+    if skip_if_busy and _LOCK.locked():
+        counts['result'] = 'busy'
+        return counts
     async with _LOCK:
         cfg = ctx.app.cfg.linkedin
-        counts = dict.fromkeys(('pages', 'new', 'filtered', 'scored', 'sent', 'pending', 'errors', 'remote_cut', 'unclear'), 0)
         if _backoff_remaining(ctx) > 0:
             ctx.log.info('[linkedin] pass skipped during backoff')
             counts['result'] = 'backoff'
@@ -154,6 +212,7 @@ async def run_linkedin_pass(ctx, source=None):
                         break
                     vacancies = await request(source.search, query, location, cfg.posted_within, page * 10)
                     counts['pages'] += 1
+                    counts['found'] += len(vacancies)
                     ctx.db.set_meta('linkedin_markup_fail_streak', '0')
                     ctx.db.set_meta('linkedin_markup_alerted', '0')
                     seen = ctx.db.linkedin_seen_ids([v.linkedin_id for v in vacancies])
@@ -221,6 +280,7 @@ async def run_linkedin_pass(ctx, source=None):
                 saved = await with_v2(ctx, text, scores.scores, scores.best_key) if status == 'matched' else scores.scores
                 ctx.db.linkedin_save_score(ident, status, json.dumps(saved, ensure_ascii=False), scores.best_key, scores.best_score, json.dumps(info, ensure_ascii=False), fmt)
                 if status == 'matched':
+                    counts['matched'] += 1
                     await _deliver(ctx, ctx.db.linkedin_get(ident), counts)
         except LinkedInUnavailable as exc:
             if isinstance(exc, LinkedInMarkupChanged) and not counts['pages']:
@@ -265,8 +325,8 @@ async def linkedin_loop(ctx):
                     delay = max(600, remaining)
                 else:
                     mark_progress(ctx, 'linkedin', 'поиск вакансий')
-                    await run_linkedin_pass(ctx)
-                    delay = next_sleep_seconds(cfg.interval_hours)
+                    counts = await run_linkedin_pass(ctx, skip_if_busy=True)
+                    delay = 600 if counts['result'] == 'busy' else next_sleep_seconds(cfg.interval_hours)
         except Exception as exc:
             mark_progress(ctx, 'linkedin', 'ошибка цикла', error=type(exc).__name__)
             ctx.log.exception('[linkedin] ошибка фонового цикла')

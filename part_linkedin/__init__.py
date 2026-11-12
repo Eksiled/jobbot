@@ -2,10 +2,11 @@
 import re
 
 from aiogram import F
+from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import start_background_loop
-from part_linkedin.runner import linkedin_loop
+from part_linkedin.runner import linkedin_loop, start_manual_pass
 
 LINKEDIN_DEFERRED_OPTIONS = [
     ('applied', '✅ Откликнулся вручную'),
@@ -35,6 +36,9 @@ def parse_linkedin_callback(data):
 
 
 async def setup(ctx):
+    async def on_linkedin(msg):
+        await msg.answer(await start_manual_pass(ctx))
+
     async def on_callback(cb):
         parsed = parse_linkedin_callback(cb.data)
         if not parsed:
@@ -62,6 +66,7 @@ async def setup(ctx):
                             else 'Уже в отложенных' if defer and row and row['status'] == 'deferred' else 'Статус уже изменился')
     dp = ctx.notifier.dp
     owner = ctx.notifier.owner_id
+    dp.message.register(on_linkedin, Command('linkedin'), F.from_user.id == owner)
     dp.callback_query.register(on_callback, F.data.startswith('lidefer:'), F.from_user.id == owner)
     dp.callback_query.register(on_callback, F.data.startswith('liskip:'), F.from_user.id == owner)
     dp.callback_query.register(on_callback, F.data.startswith('liapplied:'), F.from_user.id == owner)

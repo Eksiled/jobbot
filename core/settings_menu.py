@@ -160,6 +160,28 @@ def _panel_kb() -> InlineKeyboardMarkup:
     ])
 
 
+def _linkedin_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
+    from part_linkedin.runner import backoff_time
+
+    enabled = ctx.app.cfg.linkedin.enabled
+    state = 'вкл ✅' if enabled else 'выкл'
+    lines = ['🔗 LinkedIn (гость, только чтение)', f'Сбор: {state}']
+    until = backoff_time(ctx)
+    if until:
+        lines.append(f'Пауза после ограничения до {until}')
+    lines.append(
+        f"Ожидают: {ctx.db.linkedin_count('pending')} · "
+        f"Подошли: {ctx.db.linkedin_count('matched')} · "
+        f"Отложены: {len(ctx.db.linkedin_deferred())}"
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f'📥 Сбор (фон): {state}', 'p_li_toggle')],
+        [_btn('▶️ Запустить проход сейчас', 'do_li_run')],
+        [_btn('⬅ Назад', 'panel')],
+    ])
+    return '\n'.join(lines), keyboard
+
+
 def _tg_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
     """Раздел Telegram: шапка-статус и навигация."""
     c = ctx.app.cfg
@@ -350,8 +372,25 @@ async def setup(ctx: AppContext) -> None:
             await start_onboard(ctx, cb.message)
             await cb.answer()
             return
-        if data == "p_li":
-            await cb.answer("🔗 LinkedIn — скоро (заглушка)", show_alert=True)
+        if data in ("p_li", "p_li_toggle"):
+            if data == "p_li_toggle":
+                c.linkedin.enabled = not c.linkedin.enabled
+                set_override(["linkedin", "enabled"], c.linkedin.enabled)
+            text, keyboard = _linkedin_view(ctx)
+            await _edit_or_send(cb, text, keyboard)
+            if data == "p_li_toggle":
+                state = (
+                    "вкл — проходы по расписанию; сразу — «▶️ Запустить проход сейчас»"
+                    if c.linkedin.enabled else "выкл"
+                )
+                await cb.answer(f"LinkedIn: сбор {state}")
+            else:
+                await cb.answer()
+            return
+        if data == "do_li_run":
+            from part_linkedin.runner import start_manual_pass
+
+            await cb.answer(await start_manual_pass(ctx), show_alert=False)
             return
         if data == "p_autodisc":
             c.discovery.auto_enabled = not c.discovery.auto_enabled

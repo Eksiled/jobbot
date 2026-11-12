@@ -15,7 +15,7 @@
   дубль ключа → `ValueError`, нет файла → `FileNotFoundError`. Её зовёт `load_app` (с `PROJECT_ROOT`).
 - `is_single_mode(root) -> bool` (07.11) — есть `config/profile.local.yaml`; единое правило для `reload_profiles` и
   гарда `part_onboard._profile_allowed`.
-- `reload_profiles(app) -> bool` (07.11) — **hot-reload** без рестарта: single-mode (`config/profile.local.yaml`)
+- `reload_profiles(app, textgen=None) -> bool` (07.11; `textgen` с 12.11, #107 — обновляет `TextGen.set_private_values` контактами перечитанных профилей) — **hot-reload** без рестарта: single-mode (`config/profile.local.yaml`)
   → no-op/True; иначе собирает НОВЫЙ словарь целиком и подменяет `app.profiles` ОДНИМ присваиванием (атомарно
   для asyncio, идущие операции доживают на старом снимке). Сбой → старый словарь остаётся, WARN, `False`.
   `app.profile` (основной) НЕ трогает — решение юзера 07.11, обновится по рестарту. Зовёт `part_onboard`.

@@ -35,7 +35,8 @@ def setup_label(monkeypatch, rows, args):
     monkeypatch.setattr(sys, "argv", ["label", *args])
     monkeypatch.setattr(label, "DB", lambda path: db)
     monkeypatch.setattr(label, "load_app", lambda: SimpleNamespace(
-        cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.5))))
+        cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.5)),
+        profile=SimpleNamespace(contacts={}), profiles={}))
     monkeypatch.setattr(label, "collect_from_pools", lambda pattern: {
         r["username"]: {"texts": ["job", "article"]} for r in rows})
     monkeypatch.setattr(label, "looks_like_job_post", lambda text: text == "job")

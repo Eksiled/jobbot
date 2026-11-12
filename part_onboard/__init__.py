@@ -104,7 +104,7 @@ def _kb(rows):
 
 def _reload_profiles(ctx) -> bool:
     """Перечитать профили и перепроверить конфигурацию скоринга v2 (флаг в обе стороны)."""
-    ok = reload_profiles(ctx.app)
+    ok = reload_profiles(ctx.app, getattr(ctx, 'textgen', None))
     revalidate_scoring_v2(ctx)
     return ok
 
@@ -627,6 +627,11 @@ async def _profile_callback(ctx, cb):
                 _save_resumes(cfg, [*cfg.resumes, b])
                 if not _reload_profiles(ctx):
                     raise _InvalidProfileChange
+                from core.privacy import private_values
+                textgen = getattr(ctx, 'textgen', None)
+                if callable(getattr(textgen, 'set_private_values', None)):
+                    textgen.set_private_values([*getattr(textgen, 'private_values', []),
+                                                *private_values([Profile.model_validate(profile)])])
             except Exception:
                 if save_reached:
                     try:
@@ -850,6 +855,12 @@ async def setup(ctx) -> None:
             _LOG.exception("Не удалось применить настройки онбординга")
             await cb.answer("Не удалось сохранить настройки; проверь лог.", show_alert=True)
             return
+        from core.privacy import private_values
+        textgen = getattr(ctx, 'textgen', None)
+        if callable(getattr(textgen, 'set_private_values', None)):
+            saved = Profile.model_validate(data.get('profile', {}))
+            values = [*getattr(textgen, 'private_values', []), *private_values([saved])]
+            textgen.set_private_values(values)
         _pending.pop(owner, None)
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "

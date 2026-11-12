@@ -109,8 +109,9 @@ def test_apply_main_preserves_other_columns_and_cache(db, tmp_path, monkeypatch)
     monkeypatch.setattr(rescore, 'DB_PATH', tmp_path / 'test.sqlite')
     monkeypatch.setattr(rescore, 'load_app', lambda: app)
 
-    def build(models, settings, *, db, log):
+    def build(models, settings, *, db, log, profiles):
         assert db is None
+        assert profiles == [profile, profile]
         return SimpleNamespace(match_score=lambda text, profile: (90, 'new'))
 
     monkeypatch.setattr(rescore, 'build_textgen', build)

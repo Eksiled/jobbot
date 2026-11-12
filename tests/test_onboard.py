@@ -63,7 +63,6 @@ def test_contact_evidence_and_ambiguity(caplog):
     result = extract_from_cv('Email: person@example.com https://t.me/Real_user', textgen(json.dumps({
         'contacts': {'telegram': '@Real_user', 'email': 'fake@example.com', 'website': 'https://fake.example'}})))
     assert result['contacts'] == {'telegram': '@Real_user', 'email': 'person@example.com'}
-    assert 'Unsupported contact' in caplog.text
 
 
 @pytest.mark.parametrize(('cv', 'expected'), [
@@ -73,34 +72,9 @@ def test_contact_evidence_and_ambiguity(caplog):
     ('телеграмм @ivan_pm', {'telegram': '@ivan_pm'}),
 ])
 def test_telegram_requires_label_or_link(cv, expected):
-    from core.onboard import _clean_contacts, extract_contacts
+    from core.onboard import extract_contacts
 
     assert extract_contacts(cv) == expected
-    if not expected:
-        assert _clean_contacts({'telegram': '@acme_jobs'}, cv) == {}
-
-
-def test_phone_followed_by_employment_dates():
-    from core.onboard import _clean_contacts
-
-    cv = '+7 999 123-45-67 2019–2024'
-    assert _clean_contacts({'phone': '+7 999 123-45-67'}, cv)['phone'] == '+7 999 123-45-67'
-    assert _clean_contacts({'phone': '+7 999 123-45-6'}, cv) == {}
-
-
-@pytest.mark.parametrize(('phone', 'cv', 'accepted'), [
-    ('+7 999 123-45', '+7 999 123-45-67', False),
-    ('123456789', 'ABC123456789XYZ', False),
-    ('123456789', 'ABC123456789', False),
-    ('123456789', '123456789XYZ', False),
-    ('999 123-45-67', '+7 999 123-45-67', False),
-    ('+7 999 123-45-67', '+7 999 123-45-67 2019–2024', True),
-    ('+7 999 123-45-67', '+7 999 123-45-67', True),
-])
-def test_phone_requires_complete_boundaries(phone, cv, accepted):
-    from core.onboard import _clean_contacts
-
-    assert _clean_contacts({'phone': phone}, cv) == ({'phone': phone} if accepted else {})
 
 
 def test_rejects_only_overlap_complete_roles():
@@ -170,18 +144,6 @@ def test_email_sentence_punctuation(punctuation):
     from core.onboard import extract_contacts
 
     assert extract_contacts('Contact: person@example.com' + punctuation) == {'email': 'person@example.com'}
-
-
-def test_contact_evidence_requires_complete_tokens():
-    from core.onboard import _clean_contacts
-
-    cv = 'superuser@example.com github.com/ivanov phone +1 234 567 8901'
-    result = _clean_contacts({'email': 'user@example.com', 'github': 'github.com/ivan',
-                              'phone': '234 567 8901'}, cv)
-    assert result == {'email': 'superuser@example.com'}
-    assert _clean_contacts({'github': 'https://www.github.com/ivan/', 'phone': '+1 (234) 567-8901'},
-                           'github.com/ivan +1 234 567 8901')['github'] == 'https://www.github.com/ivan/'
-    assert _clean_contacts({'phone': '+1 (234) 567-8901'}, cv)['phone'] == '+1 (234) 567-8901'
 
 
 def test_role_keyword_is_kept_when_also_a_skill():

@@ -6,7 +6,7 @@
 **вся генерация завязана на МЕТОДЫ `TextGen`, а не на провайдера** (`_call` диспетчеризует).
 
 ## Публичное API
-- `build_textgen(models_cfg, settings, db, log) -> TextGen | None` — фабрика. `None` при отсутствии
+- `build_textgen(models_cfg, settings, db, log, profiles=None) -> TextGen | None` — фабрика (`profiles` с 12.11, #107 — сразу `set_private_values`). `None` при отсутствии
   ключа/ошибке → система работает ТОЛЬКО на keyword-фильтре (легальное состояние). Для облачных
   (deepseek/gemini) поднимает локальный фолбэк `ollama qwen2.5:7b`, чтобы лимит/сбой облака не ронял фильтр.
 - `TextGen` — провайдеры: `deepseek` (боевой, через OpenAI-клиент на `api.deepseek.com`), `ollama`
@@ -63,6 +63,11 @@
 
 - **`classify_short(prompt, max_tokens=20) -> str` (07.11)** — короткая классификация на `relevance_model`,
   temperature 0, фолбэк на `fallback` при `RuntimeError`; БЕЗ `llm_cache` (приватный текст ЛС). Зовёт трекер TG-ответов.
+
+- **`set_private_values(values)` (12.11, #107)** — список контактов владельца (из `core.privacy.private_values`), которые
+  `_call` маскирует перед ОБЛАЧНЫМ провайдером (deepseek/gemini/anthropic; ollama локальная — без маскировки). Дедуп,
+  пробрасывается в `fallback`. Нашли контакт → WARN с числом замен (без значений). Заполняет `build_textgen(..., profiles=)`;
+  обновляют `config.reload_profiles(app, textgen)` и сохранение профиля в онборде. Чужие контакты (рекрутёров в вакансиях) НЕ трогаются.
 
 ## Инварианты-грабли
 - **Одно утверждение = одно место работы (08.11, P0 3 шаг 1).** Правило в `_STYLE_RULES` (общее для `COVER_PROMPT`
@@ -182,6 +187,14 @@
   ссылки/email/телефоны/@-контакты и числа вне «капсулы» (профиль + вилка вакансии). НЕ блокирует
   (есть подтверждение человеком) — показывает предупреждение. `check()` → список нарушений.
   Контакт-паттерны (`EMAIL_RE`/`TG_RE`) берёт из `core/contacts.py`; `URL_RE`/`PHONE_RE`/`NUM_RE` — локальные.
+- **`core/privacy.py` (12.11, #107; чистое)** — гард приватности перед LLM. `private_values(profiles)` — контакты из
+  `Profile.contacts` (email/phone/telegram/linkedin/github/website) с типом; `mask_private(text, values) -> (text, n)` — замена
+  только ЭТИХ значений на `[EMAIL]`/`[PHONE]`/`[TELEGRAM]`/`[LINK]`: телефон — по национальной части (+7/8/без кода, любые
+  разделители), TG — только с `@`/`t.me/` (голое слово не трогаем — портит текст вакансии), ссылки — по границе домена;
+  `mask_all_contacts(cv_text) -> (masked, contacts)` — для CV на онборде: маскирует ВСЕ контакты и достаёт их кодом. Ссылка =
+  только `http(s)://`/`www.`/linkedin.com/github.com/t.me или домен с меткой «сайт/site/portfolio:» (голые «Kaspi.kz», «Node.js» — НЕ
+  ссылка); телефон = `+…`, РФ-формат или 7–15 цифр в строке с меткой телефон/тел/моб/whatsapp (суммы и годы — НЕ телефон);
+  TG без метки — первый `@handle` в первых 15 строках CV.
 - **`core/contacts.py`** — ЕДИНЫЙ источник контакт-паттернов (email / TG @handle / t.me-ссылка). Общие
   фрагменты → `EMAIL_RE`/`TG_RE` (гард) и `CONTACT_RE` (стриппер `strip_foreign_contacts`). Чтобы стриппер
   и гард не расходились в определении контакта (F3). Осознанно: тело хэндла `[a-zA-Z0-9_]{3,}` (ASCII, min 3)
@@ -189,6 +202,6 @@
 
 ## Связи
 - **Зовёт:** клиенты провайдеров (openai/ollama/google-genai/anthropic), `core/config.Profile`,
-  `core/text_norm`, `core/db` (кэш релевантности и фактов v2).
+  `core/text_norm`, `core/privacy` (маскировка в `_call`), `core/db` (кэш релевантности и фактов v2).
 - **Кто зовёт:** `part_tg_monitor` (relevance-гейт), `part_hh` (analyze/match/cover + letter_guard),
   `part_tg_outreach` (outreach), `core/scoring` (через `score_fn`=match_score), `main.build_textgen`.

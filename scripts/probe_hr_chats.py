@@ -338,7 +338,8 @@ async def run_filter(args):
         records.extend(rows)
         skipped += count
     app = load_app()
-    textgen = None if args.no_llm else build_textgen(app.cfg.models, app.settings, db=None, log=log)
+    textgen = None if args.no_llm else build_textgen(app.cfg.models, app.settings, db=None, log=log,
+                                                    profiles=[app.profile, *app.profiles.values()])
     verdicts, calls = await classify_records(records, app, textgen, use_llm=not args.no_llm,
                                              llm_cap=args.llm_cap, log=log)
     report = summarize_filtered(verdicts, llm=not args.no_llm, llm_calls_used=calls, llm_cap=args.llm_cap)

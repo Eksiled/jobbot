@@ -21,6 +21,7 @@ from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.letter_flags import detect_flags, flags_instruction
+from core.privacy import mask_private
 from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
 from core.text_norm import normalize_typography
 from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
@@ -658,6 +659,7 @@ class TextGen:
         self.relevance_model = relevance_model
         self.db = db  # для кэша релевантности (опционально)
         self.fallback = fallback  # запасной провайдер при сбое основного
+        self.private_values: list[str] = []
         if provider == "anthropic":
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
@@ -681,11 +683,19 @@ class TextGen:
         else:
             raise ValueError(f"Неизвестный models.provider: {provider!r}")
 
+    def set_private_values(self, values: list[str]) -> None:
+        self.private_values = list(dict.fromkeys(values))
+        if getattr(self, 'fallback', None) is not None:
+            self.fallback.set_private_values(self.private_values)
+
     # ---------------- низкоуровневый вызов ----------------
     def _call(self, model: str, prompt: str, max_tokens: int,
               effort: str | None = None, temperature: float = 0.3) -> str:
         if self.provider == "ollama":
             return self._call_ollama(model, prompt, max_tokens, temperature)
+        prompt, count = mask_private(prompt, getattr(self, 'private_values', []))
+        if count:
+            logging.getLogger(__name__).warning("Masked %d private contacts in cloud prompt (model=%s)", count, model)
         if self.provider == "gemini":
             return self._call_gemini(model, prompt, max_tokens, temperature)
         if self.provider == "deepseek":
@@ -1158,7 +1168,7 @@ class TextGen:
         return facts
 
 
-def build_textgen(models_cfg, settings, db=None, log=None) -> TextGen | None:
+def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> TextGen | None:
     """Собрать TextGen по config.models + секретам (.env). Возвращает None, если провайдер
     без ключа/недоступен — тогда работает только keyword-фильтр.
 
@@ -1168,12 +1178,17 @@ def build_textgen(models_cfg, settings, db=None, log=None) -> TextGen | None:
     import logging
     m = models_cfg
     log = log or logging.getLogger("jobbot")
+    def guarded(generator):
+        if profiles is not None:
+            from core.privacy import private_values
+            generator.set_private_values(private_values(profiles))
+        return generator
     try:
         if m.provider == "ollama":
             tg = TextGen(provider="ollama", generation_model=m.generation,
                          relevance_model=m.relevance, ollama_host=m.ollama_host, db=db)
             log.info("LLM: ollama (%s), фильтр релевантности включён", m.relevance)
-            return tg
+            return guarded(tg)
         if m.provider in ("gemini", "deepseek"):
             key = (settings.gemini_api_key if m.provider == "gemini"
                    else settings.deepseek_api_key)
@@ -1191,7 +1206,7 @@ def build_textgen(models_cfg, settings, db=None, log=None) -> TextGen | None:
                          relevance_model=m.relevance, api_key=key, db=db, fallback=fb)
             log.info("LLM: %s (%s) + фолбэк ollama(qwen2.5:7b): %s",
                      m.provider, m.relevance, "да" if fb else "нет")
-            return tg
+            return guarded(tg)
         if m.provider == "anthropic":
             if not settings.anthropic_api_key:
                 log.warning("LLM недоступна (anthropic без ключа) — только ключевые слова")
@@ -1200,7 +1215,7 @@ def build_textgen(models_cfg, settings, db=None, log=None) -> TextGen | None:
                          relevance_model=m.relevance,
                          api_key=settings.anthropic_api_key, db=db)
             log.info("LLM: anthropic (%s)", m.relevance)
-            return tg
+            return guarded(tg)
         log.warning("LLM недоступна (неизвестный provider=%s) — только ключевые слова", m.provider)
         return None
     except Exception:

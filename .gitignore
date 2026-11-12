@@ -8,6 +8,8 @@ config/profile*.yaml
 !config/profile.example.yaml
 data/hh_token.json
 data/tg_login_qr.png
+# QR входа Telegram (part_tg_monitor/login.py) — содержит токен входа
+data/qr_login.png
 data/*.sqlite
 data/*.sqlite-*
 data/backups/

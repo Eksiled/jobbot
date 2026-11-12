@@ -422,3 +422,9 @@
   После: каталог hr = 62 (в целевых доменах crypto/fintech/hft/web3 — 3); неразмечено осталось 1458 (из них чаты 633, остальное — без постов / <5 постов).
 - 12.11 ~00:03 (решение владельца «1 да, вернуть»): 4 канала, ушедшие при LLM-разметке hr→other, возвращены в `hr` вручную — @docrecruiting, @iraqtawtheef, @moskow_opinion, @step_up_agency (бэкап `db.sqlite.20261112-000239`). HR в каталоге: 66.
 - 12.11 02:50 рестарт через задачу (апрув владельца «да, рестартуй»; бэкап `db.sqlite.20261112-025006`; 0 процессов перед стартом, после — норм. пара 7612/7944): в бою онборд/discovery под основной профиль, профили вне git (`config/profile.<key>.local.yaml`), блок отправки при пустом профиле, часовой пояс из `data/overrides.yaml`. В логе: `[scoring_v2] конфигурация в порядке`, слушаю 105 каналов, WARN про профиль/направление discovery — нет.
+
+## 12.11 ~21:55 — QA-теги для каталога партнёра (2-й акк, `catalog_collector validate --pages 2`, апрув владельца «Б»)
+12 вызовов, 0 FloodWait, в каталог НЕ писалось (validate). Теги — временный файл в scratchpad мейн-сессии (не в `config/catalog_collector_tags.yaml`).
+- keep: `sdet` (13 реальных каналов, 8 новых: jobsopportunitiesintech, techhirewithabhi, genuinetechjobopportunities, uejobs, pro_mir_it, dailyremote_gigs, autopsytechofficial, backendfullstack — в основном англ./индийские агрегаторы), `qa_automation` (2 новых: itworkhubchannel, remote_qa_jobs), `автотестировщик` (1 новый: secureqa).
+- spam: `aqa` (100 постов за 2 часа, 98% без просмотров). dead: `тестировщик_вакансии`, `qa_вакансии`, `qa_remote`, `тестировщик_удаленно`.
+- Вывод: QA уже покрыт в каталоге (13 профильных каналов в engineering); новых ~11, ценность для РФ-партнёра низкая (англ. агрегаторы).

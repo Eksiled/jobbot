@@ -435,12 +435,14 @@ async def onboard_loop(ctx, client, join, index_dialogs):
             except Exception:
                 ctx.log.warning('[tg_onboard] failed to count newly onboarded channels', exc_info=True)
                 new = None
-            await ctx.notifier.send(completion_text(new, counts, sum(counts.values())))
             try:
-                ctx.db.delete_meta('onboard_batch_started')
-            except Exception:
-                ctx.log.warning('[tg_onboard] failed to delete batch start', exc_info=True)
-            had_work = False
+                await ctx.notifier.send(completion_text(new, counts, sum(counts.values())))
+            finally:
+                try:
+                    ctx.db.delete_meta('onboard_batch_started')
+                except Exception:
+                    ctx.log.warning('[tg_onboard] failed to delete batch start', exc_info=True)
+                had_work = False
         delay = next_tick_seconds(cfg.tick_minutes, cfg.tick_jitter_minutes, random)
         await background_sleep(ctx, 'tg_onboard', delay)
 

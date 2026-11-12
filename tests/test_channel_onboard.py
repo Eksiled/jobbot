@@ -215,6 +215,28 @@ def test_onboard_loop_reports_batch_delta(tmp_path, monkeypatch):
         ctx.db.close()
 
 
+def test_onboard_loop_clears_batch_start_when_send_fails(tmp_path, monkeypatch):
+    import pytest
+
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.notifier.send = AsyncMock(side_effect=RuntimeError('send failed'))
+    ctx.db.onboard_enqueue([('new', 'pull', 1)])
+
+    async def activate(ctx, client, row, join, index_dialogs):
+        ctx.db.onboard_mark(row['username'], status='active', done_at=io.utcnow_iso())
+
+    monkeypatch.setattr(io, 'process_one', activate)
+    monkeypatch.setattr(io, 'maybe_check_manual_unsubscribes', AsyncMock())
+    try:
+        with pytest.raises(RuntimeError, match='send failed'):
+            asyncio.run(io.onboard_loop(ctx, None, None, None))
+        assert ctx.db.get_meta('onboard_batch_started') is None
+    finally:
+        ctx.db.close()
+
+
 def test_onboard_loop_preserves_batch_start_after_restart(tmp_path, monkeypatch):
     import part_tg_monitor.channel_onboard_io as io
 

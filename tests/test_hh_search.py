@@ -37,7 +37,7 @@ def test_add_role_targets_binding_only(monkeypatch):
     assert _add_binding_role(updated, "missing", 2, cfg.hh) is None
     assert _add_binding_role(cfg.resumes, "b", 2, cfg.hh)[1].professional_role == [9, 2]
     assert cfg.resumes[1].professional_role == []
-    monkeypatch.setattr("core.settings_menu.catalogs.roles", lambda: {})
+    monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {})
     kb = _binding_roles_kb(cfg.resumes[0], cfg)
     assert any(button.callback_data == "set:addbp:a"
@@ -88,7 +88,7 @@ def test_search_roles_inherit_override_and_mix():
 def test_inherited_roles_menu_and_toggle(monkeypatch):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[1, 2, 3])),
                           resumes=[binding("a")])
-    monkeypatch.setattr("core.settings_menu.catalogs.roles", lambda: {1: "one", 2: "two", 3: "three"})
+    monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {1: "one", 2: "two", 3: "three"})
     override = Mock()
     monkeypatch.setattr("core.settings_menu.set_override", override)
     assert _binding_picker_kb(cfg).inline_keyboard[0][0].text == "a (3)"
@@ -186,7 +186,7 @@ def test_binding_key_validation():
 def test_extra_selected_roles_are_visible_and_fallback(monkeypatch, caplog):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[107])),
                           resumes=[binding("a")])
-    monkeypatch.setattr("core.settings_menu.catalogs.roles", lambda: {38: "HR"})
+    monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {38: "HR"})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {107: "Руководитель проектов"})
     kb = _binding_roles_kb(cfg.resumes[0], cfg)
     assert [(row[0].text, row[0].callback_data) for row in kb.inline_keyboard[:2]] == [
@@ -202,7 +202,7 @@ def test_extra_selected_roles_are_visible_and_fallback(monkeypatch, caplog):
 def test_roles_callbacks_with_local_profile(monkeypatch):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[1, 2])),
                           resumes=[binding("default", professional_role=[107])])
-    monkeypatch.setattr("core.settings_menu.catalogs.roles", lambda: {1: "one", 2: "two"})
+    monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {1: "one", 2: "two"})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {107: "project"})
     monkeypatch.setattr("core.settings_menu.set_override", Mock())
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
@@ -232,7 +232,7 @@ def test_roles_callbacks_with_local_profile(monkeypatch):
 
 def test_global_roles_include_selected_extras_on_render_and_toggle(monkeypatch):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[107])), resumes=[])
-    monkeypatch.setattr("core.settings_menu.catalogs.roles", lambda: {1: "one"})
+    monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {1: "one"})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {107: "project"})
     monkeypatch.setattr("core.settings_menu.set_override", Mock())
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
@@ -254,7 +254,7 @@ def test_role_navigation_clears_add_target(monkeypatch):
     import core.settings_menu as menu
 
     cfg = SimpleNamespace(hh=HhCfg(), resumes=[binding("a")])
-    monkeypatch.setattr(menu.catalogs, "roles", lambda: {})
+    monkeypatch.setattr(menu.catalogs, "added_roles", lambda: {})
     monkeypatch.setattr(menu.catalogs, "all_hh_roles", lambda: {})
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
                          callback_query=SimpleNamespace(register=Mock()))
@@ -327,3 +327,21 @@ def test_role_callbacks_handle_catalog_failure_and_bad_ids(monkeypatch, caplog):
     assert "HH role catalog lookup failed" in caplog.text
     for data in ("role:nope", "role:", "pickrole:nope", "pickrole:"):
         call(data).answer.assert_awaited_once_with("Некорректно")
+
+
+def test_role_items_only_selected_and_added(monkeypatch):
+    from core import settings_menu as menu
+
+    monkeypatch.setattr(menu.catalogs, "added_roles", lambda: {2: "Добавленная"})
+    monkeypatch.setattr(menu.catalogs, "all_hh_roles", lambda: {1: "Тестировщик"})
+    assert menu._role_items([1]) == {1: "Тестировщик", 2: "Добавленная"}
+
+
+def test_added_role_appears_in_menu(tmp_path, monkeypatch):
+    from core import catalogs, settings_menu
+
+    monkeypatch.setattr(catalogs, "CATALOG_PATH", tmp_path / "catalogs.json")
+    monkeypatch.setattr(catalogs, "all_hh_roles", lambda: {1: "Тестировщик"})
+    assert settings_menu._role_items([1]) == {1: "Тестировщик"}
+    catalogs.add_role(2, "Добавленная")
+    assert settings_menu._role_items([1]) == {1: "Тестировщик", 2: "Добавленная"}

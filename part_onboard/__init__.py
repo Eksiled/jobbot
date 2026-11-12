@@ -33,7 +33,7 @@ from core.cv_store import (
     write_cv_atomic,
 )
 from core.direction import DIRECTION_LABELS, MARKERS, direction_label, profile_direction
-from core.onboard import build_profile_yaml, extract_from_cv, onboard, resolve_hh_roles
+from core.onboard import build_profile_yaml, extract_from_cv, onboard, select_hh_roles
 from core.scoring import effective_roles
 from core.scoring_v2_shadow_io import revalidate_scoring_v2
 
@@ -64,13 +64,11 @@ def _binding(key, data, groups, hh_title, cv_path=""):
 
 def _role_ids(groups):
     ids = []
-    for group in groups:
-        candidates = group.get("candidates") or []
-        if candidates:
-            try:
-                ids.append(int(candidates[0]["id"]))
-            except (KeyError, TypeError, ValueError, OverflowError):
-                _LOG.warning("Invalid HH role candidate", exc_info=True)
+    for role in groups:
+        try:
+            ids.append(int(role["id"]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            _LOG.warning("Invalid HH role candidate", exc_info=True)
     return list(dict.fromkeys(ids))
 
 
@@ -411,7 +409,7 @@ async def start_profile(ctx, cb):
 
 def _extract_profile(path, textgen):
     data = extract_from_cv(read_cv(path), textgen)
-    return data, resolve_hh_roles(data["hh_role_names"])
+    return data, select_hh_roles(data["target_roles"], data["hh_role_names"], textgen)
 
 
 def _suggest_key(data):
@@ -531,10 +529,9 @@ async def _profile_review(ctx, message, hh_title):
         return
     flow.update(step="review", hh_title=hh_title)
     b = _binding(flow["key"], flow["data"], flow["roles"], hh_title)
-    roles = [f"{g['candidates'][0].get('name', '—')} (ID: {g['candidates'][0].get('id', '—')})"
-             for g in flow["roles"] if g.get("candidates")]
+    roles = [f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in flow["roles"]]
     if not b.professional_role:
-        roles = ["⚠️ Не найдены: будут использованы базовые роли HH; настрой роли после добавления"]
+        roles = ["⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"]
     sent = await message.answer(f"📋 Профиль: {b.key}\nНазвание: {b.title}\nРоли: {', '.join(roles) or '—'}\n"
                                 f"Направление: {direction_label(flow['data']['direction']) if flow['data'].get('direction') else 'авто'}\n"
                                 f"HH: {hh_title or '⚠️ не привязано'}\nФайл: {b.profile}\n"
@@ -696,16 +693,15 @@ def summary_text(result: dict) -> str:
              f"Направление: {direction_label(profile['direction']) if profile.get('direction') else 'авто'}",
              f"Целевые роли: {items(profile.get('target_roles'))}",
              f"Целевые домены: {items(profile.get('target_domains'))}",
-             f"Ключевые слова: {items(keywords[:12])}", "HH — роли-кандидаты:"]
+             f"Ключевые слова: {items(keywords[:12])}"]
     if (config.get("tg_monitor") or {}).get("channels") == []:
-        lines.insert(-1, "Каналы: пусто — после применения подбери /channels")
-    for group in result.get("hh_roles") or []:
-        candidates = group.get("candidates") or []
-        lines.append(f"{group.get('query') or '—'}: " +
-                     (", ".join(f"{role.get('name', '—')} (ID: {role.get('id', '—')})"
-                                for role in candidates) or "—"))
-    if not result.get("hh_roles"):
-        lines.append("—")
+        lines.append("Каналы: пусто — после применения подбери /channels")
+    roles = result.get("hh_roles") or []
+    if roles:
+        lines.append("HH — назначенные роли: " + ", ".join(
+            f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in roles))
+    else:
+        lines.append("HH — роли не подобраны: добавь /addrole <слово>")
     return "\n".join(lines)
 
 
@@ -863,7 +859,7 @@ async def setup(ctx) -> None:
         _pending.pop(owner, None)
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "
-                                   "HH professional_role задай командой /addrole (кандидаты выше). Каналы подбери командой /channels.")
+                                   "Роли HH назначены автоматически — поправить можно в /panel → HH → 👔 Роли или /addrole. Каналы подбери командой /channels.")
         await cb.answer()
 
     async def on_cancel(cb):

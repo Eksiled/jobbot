@@ -135,13 +135,14 @@ def test_add_profile_uses_current_default_binding_contacts(tmp_path, monkeypatch
 def test_apply_and_summary(tmp_path):
     result = {"profile": {"target_sphere": "HR", "target_roles": ["Рекрутер"], "target_domains": []},
               "config": {"tg_monitor": {"filter": {"keywords": ["подбор"]}}},
-              "hh_roles": [{"query": "Рекрутер", "candidates": [{"name": "Подбор", "id": "1"}]}]}
+              "hh_roles": [{"name": "Подбор", "id": 1}]}
     paths = module.apply_onboard(result, tmp_path)
     assert paths == [tmp_path / "profile.local.yaml", tmp_path / "config.local.yaml"]
     assert [yaml.safe_load(p.read_text(encoding="utf-8")) for p in paths] == [result["profile"], result["config"]]
     text = module.summary_text(result)
     assert all(value in text for value in ("HR", "Рекрутер", "подбор", "Подбор", "ID: 1"))
-    assert module.summary_text({"profile": {"target_sphere": "", "target_roles": []}, "hh_roles": []})
+    assert "HH — назначенные роли: Подбор (ID: 1)" in text
+    assert "HH — роли не подобраны: добавь /addrole <слово>" in module.summary_text({"hh_roles": []})
     module.apply_onboard(result, tmp_path, "data/cv/local/cv.txt")
     assert "cv_path" not in result["config"]
 
@@ -236,6 +237,7 @@ def test_single_apply_refreshes_active_generator(tmp_path, monkeypatch):
                              message=SimpleNamespace(edit_text=AsyncMock()))
         await apply(cb)
         assert gen.private_values == ['old@example.com', 'new@example.com']
+        assert '/panel → HH → 👔 Роли' in cb.message.edit_text.await_args.args[0]
         assert (tmp_path / 'config/profile.local.yaml').exists()
     asyncio.run(run())
 

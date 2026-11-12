@@ -104,7 +104,7 @@ def _checkbox_kb(items: dict[int, str], selected: list[int], prefix: str,
 
 
 def _role_items(selected: list[int]) -> dict[int, str]:
-    items = catalogs.roles()
+    items = catalogs.added_roles()
     extra = [rid for rid in selected if rid not in items]
     if extra:
         items = {**items, **{rid: _role_name(rid) for rid in extra}}

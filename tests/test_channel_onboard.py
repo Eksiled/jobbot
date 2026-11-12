@@ -210,6 +210,38 @@ def test_onboard_loop_reports_batch_delta(tmp_path, monkeypatch):
         text = ctx.notifier.send.call_args.args[0]
         assert '+2 новых' in text
         assert 'всего на чтении 3' in text
+        assert ctx.db.get_meta('onboard_batch_started') is None
+    finally:
+        ctx.db.close()
+
+
+def test_onboard_loop_preserves_batch_start_after_restart(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.notifier.send = AsyncMock()
+    started = '2020-01-01T00:00:00+00:00'
+    ctx.db.set_meta('onboard_batch_started', started)
+    ctx.db.onboard_enqueue([('before', 'pull', 2), ('after', 'pull', 1)])
+    ctx.db.onboard_mark('before', status='active', done_at='2021-01-01T00:00:00+00:00')
+
+    async def activate(ctx, client, row, join, index_dialogs):
+        assert ctx.db.get_meta('onboard_batch_started') == started
+        ctx.db.onboard_mark(row['username'], status='active', done_at=io.utcnow_iso())
+
+    async def sleep(ctx, name, delay):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(io, 'process_one', activate)
+    monkeypatch.setattr(io, 'background_sleep', sleep)
+    monkeypatch.setattr(io, 'maybe_check_manual_unsubscribes', AsyncMock())
+    try:
+        try:
+            asyncio.run(io.onboard_loop(ctx, None, None, None))
+        except asyncio.CancelledError:
+            pass
+        assert '+2 новых' in ctx.notifier.send.call_args.args[0]
+        assert ctx.db.get_meta('onboard_batch_started') is None
     finally:
         ctx.db.close()
 

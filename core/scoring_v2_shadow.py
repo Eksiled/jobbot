@@ -104,6 +104,12 @@ def v2_of(scores) -> dict | None:
     return entry
 
 
+def v2_warnings(entry) -> list[str]:
+    """Return only string warnings from a saved v2 entry."""
+    warnings = entry.get("warnings") if isinstance(entry, dict) else None
+    return [item for item in warnings if isinstance(item, str)] if isinstance(warnings, list) else []
+
+
 def v2_callback_data(src: str, ident) -> str | None:
     """`v2b:<src>:<id>` для кнопки разбивки; чужой источник / нечисловой id → None."""
     data = f"{V2_CALLBACK_PREFIX}{src}:{ident}"
@@ -132,9 +138,7 @@ def format_breakdown(entry) -> str | None:
     if isinstance(preset, str) and preset:
         head += f" (пресет {preset})"
     lines = [head]
-    warnings = entry.get("warnings")
-    if isinstance(warnings, list):
-        lines.extend(item for item in warnings if isinstance(item, str))
+    lines.extend(v2_warnings(entry))
     lines.append("Пункт — вес × оценка:")
     breakdown = entry.get("breakdown")
     for item in breakdown if isinstance(breakdown, list) else []:

@@ -181,8 +181,7 @@ def format_card(vac, info, hh_status, v2_score=None, v2_warnings=()):
     lines = [f"🟪 Хабр: {vac.title} — мэтч {info.get('score', 0)}%"]
     if type(v2_score) is int:
         lines.append(f'🧪 v2: {v2_score}%')
-        if isinstance(v2_warnings, (list, tuple)):
-            lines.extend(item for item in v2_warnings if isinstance(item, str))
+        lines.extend(item for item in v2_warnings if isinstance(item, str))
     lines.append(f"🏢 {vac.company}" + (f" · {vac.grade}" if vac.grade else ''))
     if info.get('summary'):
         lines.append(f"📝 {info['summary']}")

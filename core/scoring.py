@@ -121,10 +121,10 @@ def match_lines(scores, profiles=None, score=None, show_v2=False) -> list[str]:
             # Скоринг v2 считается в тени: строка есть только при готовом целочисленном балле.
             v2 = entry.get('v2')
             if show_v2 and isinstance(v2, dict) and type(v2.get('score')) is int:
+                from core.scoring_v2_shadow import v2_warnings
+
                 lines.append(f"🧪 v2: {v2['score']}%")
-                warnings = v2.get("warnings")
-                if isinstance(warnings, list):
-                    lines.extend(item for item in warnings if isinstance(item, str))
+                lines.extend(v2_warnings(v2))
             reason = reason_line(entry.get('reason'))
             if reason:
                 lines.append(reason)

@@ -411,6 +411,9 @@ def _to_month(amount: float, period: Any, hours_per_month: float | None) -> floa
 
 _SALARY_MISSING_NOTE = "зарплата не указана"
 _SALARY_PERIOD_NOTE = "период з/п неясен"
+_SALARY_NEGOTIABLE_NOTE = "з/п ниже ожиданий, но обсуждается"
+
+
 def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     scale = _scale(preset, "salary")
     amount = _pos(facts.get("salary_max")) or _pos(facts.get("salary_min"))
@@ -459,7 +462,7 @@ def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     if ratio >= low:
         return None, "зарплата около ожиданий"
     if facts.get("salary_negotiable") is True:
-        return None, "з/п ниже ожиданий, но обсуждается"
+        return None, _SALARY_NEGOTIABLE_NOTE
     return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
 
 
@@ -601,6 +604,14 @@ _SCORERS = {
 _CAP_NOTES = {"empty": "мало деталей", "medium": "средняя детализация"}
 
 
+def _salary_warning(facts: dict) -> str:
+    amounts = sorted({_pos(facts.get(key)) for key in ("salary_min", "salary_max")} - {None})
+    amount = "–".join(str(int(value)) if value.is_integer() else str(value) for value in amounts)
+    currency = facts.get("salary_currency")
+    suffix = {"year": "/год", "hour": "/час"}.get(_enum(facts.get("salary_period"), PERIODS), "")
+    return f"⚠️ указано {amount} {currency}{suffix}, но з/п обсуждается"
+
+
 # --------------------------- Итог ---------------------------
 def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2Result:
     """Итоговый балл: raw = Σ(w·v)/Σ(w по критериям с данными)·100 → бонусы → ≤100 → потолок."""
@@ -615,14 +626,8 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
         scored.append((name, weight, value, note))
 
     warnings: tuple[str, ...] = ()
-    if scored[0][3] == "з/п ниже ожиданий, но обсуждается":
-        amounts = [_pos(facts.get(key)) for key in ("salary_min", "salary_max")]
-        numbers = [str(int(amount)) if amount.is_integer() else str(amount)
-                   for amount in amounts if amount is not None]
-        amount = "–".join(numbers)
-        currency = facts.get("salary_currency")
-        suffix = {"year": "/год", "hour": "/час"}.get(_enum(facts.get("salary_period"), PERIODS), "")
-        warnings = (f"⚠️ указано {amount} {currency}{suffix}, но з/п обсуждается",)
+    if any(name == "salary" and note == _SALARY_NEGOTIABLE_NOTE for name, _, _, note in scored):
+        warnings = (_salary_warning(facts),)
 
     weight_sum = sum(weight for _, weight, value, _ in scored if value is not None)
     has_data = weight_sum > 0

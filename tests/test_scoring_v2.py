@@ -1228,6 +1228,17 @@ def test_negotiable_salary_warning_and_high_boost():
     assert result.breakdown[0].value == 1.0 and result.warnings == ()
 
 
+@pytest.mark.parametrize(("minimum", "maximum", "amount"), [
+    (1000, 1000, "1000 USD"),
+    (1000, 800, "800–1000 USD"),
+])
+def test_negotiable_salary_warning_normalizes_range(minimum, maximum, amount):
+    sp, preset = _setup(salary_expectations=[{"amount": 2000, "currency": "USD", "period": "month"}])
+    facts = {"salary_min": minimum, "salary_max": maximum, "salary_currency": "USD",
+             "salary_period": "month", "salary_negotiable": True, "tasks_fit": 0.5}
+    assert score_v2(facts, sp, preset).warnings == (f"⚠️ указано {amount}, но з/п обсуждается",)
+
+
 def test_salary_scale_threshold_order_and_legacy_keys():
     cfg = Config()
     scale = cfg.scoring_v2.presets["hr"]["scales"]["salary"]

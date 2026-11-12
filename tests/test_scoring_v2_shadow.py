@@ -31,6 +31,7 @@ from core.scoring_v2_shadow import (
     v2_callback_data,
     v2_entry,
     v2_of,
+    v2_warnings,
 )
 from core.scoring_v2_shadow_io import (
     compute_v2,
@@ -198,6 +199,14 @@ def test_match_lines_v2_line(v2, shown):
 def test_match_lines_without_v2_key_unchanged():
     assert match_lines({"a": {"score": 80, "reason": "ok"}}) == ["🎯 Мэтч: 80% · a", "💬 ok"]
     assert match_lines(None, None, 70) == ["🎯 Мэтч: 70%"]
+
+
+@pytest.mark.parametrize(("entry", "expected"), [
+    (None, []), ({}, []), ({"warnings": "bad"}, []),
+    ({"warnings": ("bad",)}, []), ({"warnings": ["first", 42, None, "second"]}, ["first", "second"]),
+])
+def test_v2_warnings(entry, expected):
+    assert v2_warnings(entry) == expected
 
 
 def test_format_breakdown_text():

@@ -114,6 +114,7 @@ contribution}], reason, preset}`; остальные ключи записи и 
 Чистое (`core/scoring_v2_shadow.py`):
 - `check_scoring_v2(cfg, profiles, default_profile) -> list[str]` — обёртка над `validate_scoring_v2` для старта: пустые
   `profiles` (single-режим) → `{"default": default_profile}`; исключение проверки превращается в ошибку из списка.
+- `v2_warnings(entry) -> list[str]` (12.11) — строки-предупреждения сохранённой v2-записи (только `str` из списка `warnings`, иначе `[]`); общий фильтр для `match_lines`, `format_breakdown` и Хабр-карточки.
 - `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись (с 12.11 + `warnings: list[str]`); `score` не `int` → `None`.
 - `attach_v2(scores, best_key, entry) -> dict` — копия `scores` с `v2` у победителя (вход не мутирует); нет записи
   победителя → возвращает исходный объект.

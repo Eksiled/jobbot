@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
-from core.scoring import score_profiles, threshold_for_key
+from core.language_req import cap_profiles
+from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
@@ -181,6 +182,12 @@ async def run_habr_pass(ctx):
                         ctx.log.warning('[habr] vacancy %s set to error after %s LLM errors', row['habr_id'], cfg.max_llm_errors)
                     break
                 counts['scored'] += 1
+                profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+                capped = cap_profiles(scores.scores, text, profiles, next(iter(profiles.values())),
+                                      getattr(ctx.app.cfg.general, 'language_cap', 30))
+                best_key = best_key_from_scores(capped)
+                scores = ProfileScores(capped, best_key, capped[best_key]['score'], capped[best_key]['reason'])
+                info.update(score=scores.best_score, reason=scores.best_reason)
                 threshold = threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key)
                 status = 'matched' if scores.best_score >= threshold else 'below'
                 saved_scores = scores.scores

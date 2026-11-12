@@ -43,6 +43,29 @@ def test_delivery_unclear_rotation_and_pause(setup):
     assert source.search.await_count == 1 and sleep.await_count == 1
 
 
+def test_required_language_below_threshold(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.languages = ['Russian native', 'English C1']
+    source.fetch_detail.return_value.description = 'Fluent German is required.'
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert counts['sent'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'below'
+    assert ctx.db.linkedin_get('1')['best_score'] == 30
+
+
+def test_llm_office_filters_unclear_remote_only(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'format_preference': 'remote_only'}
+
+    async def with_office(_ctx, _text, scores, key):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+
+    monkeypatch.setattr(runner, 'with_v2', with_office)
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert counts['remote_cut_llm'] == 1 and counts['sent'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
 def test_rotation_advances_when_pages_per_query_exceeds_page_cap(setup):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.pages_per_query = 4

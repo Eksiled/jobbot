@@ -42,6 +42,19 @@ def test_matched_and_already_seen(setup):
     assert detail.await_count == 1
 
 
+def test_required_language_below_threshold(setup):
+    ctx, _, detail = setup
+    profile = SimpleNamespace(languages=['Russian native', 'English C1'])
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"German is required"}</script>')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['sent'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'below'
+    assert ctx.db.habr_get('1')['best_score'] == 30
+
+
 def test_delivery_remembers_card(setup):
     ctx, _, _ = setup
     ctx.notifier.send.return_value = 123

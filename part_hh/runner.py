@@ -100,13 +100,20 @@ async def _analyze_profiles(ctx, text):
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-    scores = apply_relocation_penalty(apply_agency_cap(result.scores, agency, caps), verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+    from core.language_req import cap_profiles, missing_languages
+
+    scores = apply_agency_cap(result.scores, agency, caps)
+    scores = cap_profiles(scores, text, profiles, next(iter(profiles.values())),
+                          getattr(ctx.app.cfg.general, 'language_cap', 30))
+    scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
     best_key = best_key_from_scores(scores)
     raw_score = result.scores[best_key]['score']
     for key, analysis in zip(profiles, analyses, strict=False):
         analysis.update(scores[key])
     info = dict(zip(profiles, analyses, strict=False))[best_key]
     info['raw_score'] = raw_score
+    if missing_languages(text, profiles[best_key], next(iter(profiles.values()))):
+        info['language_gate_score'] = min(raw_score, getattr(ctx.app.cfg.general, 'language_cap', 30))
     info['relocation_flag'] = verdicts[best_key] == RELOC_ABROAD
     info['agency_flag'] = agency == AGENCY
     return ProfileScores(scores, best_key, scores[best_key]['score'], scores[best_key]['reason']), info
@@ -1121,9 +1128,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if best is None or score > best[0]:
                     best = (score, v, info)
                 threshold = threshold_for_key(cfg, ctx.app.cfg.resumes, best_key)
-                if info.get('raw_score', score) < threshold:
+                if info.get('language_gate_score', info.get('raw_score', score)) < threshold:
                     if not ctx.db.hh_update_pre_send(v["id"], status="skipped",
-                                     skip_reason=f"match {info.get('raw_score', score)}% < {threshold}%"):
+                                     skip_reason=f"match {info.get('language_gate_score', info.get('raw_score', score))}% < {threshold}%"):
                         continue
                     ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
                     continue

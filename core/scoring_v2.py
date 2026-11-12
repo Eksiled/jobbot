@@ -492,6 +492,8 @@ def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
 
 def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     work_format = _enum(facts.get("work_format"), WORK_FORMATS)
+    if facts.get("work_format") is None and sp.format_preference == "remote_only":
+        return 0.5, "формат не указан"
     if work_format is None or sp.format_preference is None:
         return None, ""
     office_country = _text(facts.get("office_country"))

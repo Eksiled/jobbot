@@ -719,12 +719,18 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            raw_score = result.best_score
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-            scores = apply_relocation_penalty(apply_agency_cap(result.scores, agency, caps), verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+            from core.language_req import cap_profiles, missing_languages
+
+            scores = apply_agency_cap(result.scores, agency, caps)
+            scores = cap_profiles(scores, apply_text, profiles, next(iter(profiles.values())),
+                                  getattr(ctx.app.cfg.general, 'language_cap', 30))
+            scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
             scores = apply_low_info_cap(scores, low_info, low_info_cap)
             best_key = best_key_from_scores(scores)
+            raw_score = result.scores[best_key]['score']
+            language_missing = missing_languages(apply_text, profiles[best_key], next(iter(profiles.values())))
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
@@ -748,7 +754,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         apply_ids, statuses, hh_applied = checked
         if score is not None:
-            if raw_score < ctx.app.cfg.tg_monitor.min_match_score:
+            gate_score = min(raw_score, getattr(ctx.app.cfg.general, 'language_cap', 30)) if language_missing else raw_score
+            if gate_score < ctx.app.cfg.tg_monitor.min_match_score:
                 ctx.db.update_tg_vacancy(vac_id, match_score=score,
                                          match_reason=match_reason, match_scores=match_scores,
                                          status="low_match")

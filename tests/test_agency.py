@@ -236,6 +236,116 @@ def test_hh_analysis_and_cards():
     assert scores.best_score == 92 and not info['agency_flag']
 
 
+def test_hh_language_cap_sets_gate():
+    profile = Profile(languages=['Russian native', 'English C1'])
+    ctx = NS(app=NS(profiles={'one': profile}, cfg=NS(general=GeneralCfg())),
+             textgen=NS(analyze_vacancy=lambda *_: {'score': 80, 'reason': 'ok'}))
+    scores, info = asyncio.run(_analyze_profiles(ctx, 'German is required'))
+    assert scores.best_score == 30
+    assert info['language_gate_score'] == 30
+
+
+def test_hh_language_cap_changed_winner_uses_winner_gate(tmp_path, monkeypatch):
+    from core.config import Config, ResumeBinding
+
+    db = DB(tmp_path / 'language_gate.sqlite')
+    cfg = Config()
+    cfg.resumes = [
+        ResumeBinding(key='a', title='A', profile='a.yaml', min_match_score=50),
+        ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50),
+    ]
+    profiles = {
+        'a': Profile(languages=['English C1']),
+        'b': Profile(languages=['German C1']),
+    }
+    vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[vacancy]))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='German is required'))
+    monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, '_send_screen_results', AsyncMock(return_value=0))
+    ctx = NS(
+        db=db, log=logging.getLogger('test'), app=NS(cfg=cfg, profiles=profiles),
+        textgen=NS(analyze_vacancy=Mock(side_effect=[
+            {'score': 90, 'reason': 'a'},
+            {'score': 40, 'reason': 'b'},
+        ])),
+        notifier=NS(send=AsyncMock()), run_id='run', hh_running=False,
+        hh_deferred_active=False, hh_stop_requested=False,
+    )
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        row = db.hh_get('1')
+        assert row['status'] == 'skipped'
+        assert row['skip_reason'] == 'match 40% < 50%'
+    finally:
+        db.close()
+
+
+def test_monitor_language_cap_changed_winner_uses_winner_gate(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'language_winner.sqlite')
+    profiles = {
+        'a': Profile(languages=['English C1']),
+        'b': Profile(languages=['German C1']),
+    }
+    sent = AsyncMock()
+    ctx = NS(
+        db=db, log=Mock(), notifier=NS(send=sent),
+        textgen=NS(match_score=Mock(side_effect=[(90, 'a'), (40, 'b')])),
+        app=NS(
+            profile=profiles['a'], profiles=profiles,
+            cfg=NS(
+                general=NS(timezone='UTC', relocation_penalty=15, language_cap=30),
+                tg_monitor=NS(min_match_score=50, low_info_cap=30),
+            ),
+        ),
+    )
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    text = 'German is required. Responsibilities: recruiting and interviewing candidates.'
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(
+            ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None,
+            sender_id=None, sender_username=None, origin_kind='channel',
+            origin_label='jobs', published_dt=None,
+        ))
+        row = db.get_tg_vacancy(vac_id)
+        assert row['status'] == 'low_match'
+        assert best_key_from_scores(json.loads(row['match_scores'])) == 'b'
+        sent.assert_not_awaited()
+    finally:
+        db.close()
+
+
+def test_monitor_language_cap_stops_delivery(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'language.sqlite')
+    profile = Profile(languages=['Russian native', 'English C1'])
+    sent = AsyncMock()
+    ctx = NS(db=db, log=Mock(), notifier=NS(send=sent),
+             textgen=NS(match_score=Mock(return_value=(80, 'ok'))),
+             app=NS(profile=profile, profiles={'default': profile}, cfg=NS(
+                 general=NS(timezone='UTC', relocation_penalty=15, language_cap=30),
+                 tg_monitor=NS(min_match_score=50, low_info_cap=30))))
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    text = 'German is required. Responsibilities: recruiting and interviewing candidates.'
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+        assert db.get_tg_vacancy(vac_id)['status'] == 'low_match'
+        sent.assert_not_awaited()
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(('text', 'expected', 'badge'), [(POST, 75, True),
     ('Наш клиент — финтех, удалённо', 92, False)])
 def test_monitor_caps_after_raw_gate(tmp_path, monkeypatch, text, expected, badge):

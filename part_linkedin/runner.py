@@ -9,7 +9,9 @@ from datetime import UTC, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
-from core.scoring import score_profiles, threshold_for_key
+from core.language_req import cap_profiles
+from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
+from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour, tz_of
@@ -101,7 +103,7 @@ async def _manual_pass(ctx):
         else:
             message = (
                 f"LinkedIn: проход завершён — найдено {counts['found']} · новых {counts['new']}"
-                f" · подошло {counts['matched']} · отсечено (офис/гибрид) {counts['remote_cut']}"
+                f" · подошло {counts['matched']} · отсечено (офис/гибрид) {counts['remote_cut'] + counts.get('remote_cut_llm', 0)}"
             )
             if counts['errors']:
                 message += f" · ошибок {counts['errors']}"
@@ -156,7 +158,7 @@ def _bump(ctx, ident, max_attempts):
 async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
     counts = dict.fromkeys(
         ('pages', 'found', 'new', 'matched', 'filtered', 'scored', 'sent',
-         'pending', 'errors', 'remote_cut', 'unclear'),
+         'pending', 'errors', 'remote_cut', 'remote_cut_llm', 'unclear'),
         0,
     )
     if skip_if_busy and _LOCK.locked():
@@ -276,8 +278,22 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     counts['errors'] += 1
                     break
                 counts['scored'] += 1
+                base = next(iter(profiles.values()))
+                capped = cap_profiles(scores.scores, text, eligible, base,
+                                      getattr(ctx.app.cfg.general, 'language_cap', 30))
+                best_key = best_key_from_scores(capped)
+                scores = ProfileScores(capped, best_key, capped[best_key]['score'], capped[best_key]['reason'])
+                info.update(score=scores.best_score, reason=scores.best_reason)
                 status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
                 saved = await with_v2(ctx, text, scores.scores, scores.best_key) if status == 'matched' else scores.scores
+                entry = v2_of(saved)
+                llm_format = entry.get('work_format') if entry else None
+                if (status == 'matched' and fmt == 'unclear' and llm_format in {'office', 'hybrid'}
+                        and effective_scoring(profiles[scores.best_key], base=base).format_preference == 'remote_only'):
+                    status = 'filtered'
+                    counts['remote_cut_llm'] += 1
+                    counts['filtered'] += 1
+                    ctx.log.info('[linkedin] %s filtered: офис по разбору LLM (%s)', ident, llm_format)
                 ctx.db.linkedin_save_score(ident, status, json.dumps(saved, ensure_ascii=False), scores.best_key, scores.best_score, json.dumps(info, ensure_ascii=False), fmt)
                 if status == 'matched':
                     counts['matched'] += 1

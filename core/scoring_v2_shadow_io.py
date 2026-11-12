@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from aiogram import F
 from aiogram.types import InlineKeyboardButton
 
+from core.language_req import language_warning, missing_languages
 from core.scoring_v2 import effective_scoring, resolve_preset, score_v2
 from core.scoring_v2_shadow import (
     NO_V2_TEXT,
@@ -97,7 +98,7 @@ async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = 
         except TimeoutError:
             ctx.log.warning("[scoring_v2] LLM не ответила за %s с; v2 пропущен", limit)
             return None
-        if not isinstance(facts, dict):
+        if not isinstance(facts, dict) or not facts:
             ctx.log.warning("[scoring_v2] факты вакансии не извлечены; v2 пропущен")
             return None
         base = next(iter(_profiles(ctx).values()))
@@ -106,7 +107,13 @@ async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = 
         if preset is None:
             ctx.log.warning("[scoring_v2] пресет %r не найден; v2 пропущен", scoring.preset)
             return None
-        entry = v2_entry(score_v2(facts, scoring, preset), preset.name)
+        entry = v2_entry(score_v2(facts, scoring, preset), preset.name, facts.get('work_format'))
+        missing = missing_languages(vacancy_text, winner_profile, base)
+        cap = getattr(ctx.app.cfg.general, 'language_cap', 30)
+        if entry is not None and missing and entry['score'] > cap:
+            entry['raw_language'] = entry['score']
+            entry['score'] = cap
+            entry['warnings'].append(language_warning(missing))
         if entry is None:
             ctx.log.warning("[scoring_v2] нет данных для оценки; v2 пропущен")
         return entry

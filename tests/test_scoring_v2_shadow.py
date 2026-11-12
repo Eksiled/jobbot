@@ -110,7 +110,25 @@ def _profile(**over) -> Profile:
 def _entry(facts=None) -> dict:
     scoring = effective_scoring(_profile())
     preset = resolve_preset(Config(), scoring)
-    return v2_entry(score_v2(facts or FACTS, scoring, preset), preset.name)
+    return v2_entry(score_v2(facts or FACTS, scoring, preset), preset.name,
+                    (facts or FACTS).get('work_format'))
+
+
+def test_v2_language_cap_and_format():
+    profile = _profile()
+    profile.languages = ['English C1', 'Russian native']
+    ctx = _ctx(_textgen({**FACTS, 'work_format': 'office'}), profiles={'one': profile})
+    entry = asyncio.run(compute_v2(ctx, 'German is required', profile))
+    assert entry['score'] == 30
+    assert entry['raw_language'] > 30
+    assert entry['work_format'] == 'office'
+    assert '⚠️ нужен немецкий' in format_breakdown(entry)
+
+
+def test_old_v2_entry_without_work_format():
+    entry = _entry()
+    entry.pop('work_format')
+    assert v2_of({'one': {'score': 80, 'v2': entry}}).get('work_format') is None
 
 
 def _ctx(textgen=None, enabled=True, profiles=None, **extra):
@@ -137,7 +155,7 @@ def test_v2_entry_shape_is_serializable():
 
 
 def test_v2_entry_none_score_is_none_not_zero():
-    scoring = effective_scoring(_profile())
+    scoring = effective_scoring(_profile(format_preference="any"))
     preset = resolve_preset(Config(), scoring)
     result = score_v2({}, scoring, preset)
     assert result.score is None and v2_entry(result, "hr") is None
@@ -304,7 +322,7 @@ def test_compute_v2_unparsed_facts_is_none(facts, caplog):
 def test_compute_v2_no_data_is_none_not_zero(caplog):
     with caplog.at_level(logging.WARNING):
         assert asyncio.run(compute_v2(_ctx(_textgen({})), "вакансия", _profile())) is None
-    assert "нет данных для оценки" in caplog.text
+    assert "факты вакансии не извлечены" in caplog.text
 
 
 def test_compute_v2_unknown_preset_is_none(caplog):

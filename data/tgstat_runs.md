@@ -436,3 +436,4 @@ recruiter_crypto, hr_удаленка, blockchain_jobs; crypto_jobs (9 пост�
 Вывод: составные нишевые теги в RU/СНГ-сегменте не используются; крипто-вакансии помечают одиночными тегами в связке
 (напр. «#вакансия #DevOps #remote #crypto #blockchain» — @relocaty_jobs, @helloworldagencyfaq). Следующий шаг (не запускался) —
 одиночные `crypto`/`web3`/`igaming`/`blockchain`/`fintech`/`gambling` (риск спам-захвата, как у слитных англ. IT-тегов 09.11).
+- 12.11 ~22:20 — одиночные `crypto`/`web3`/`igaming`/`blockchain`/`fintech`/`gambling` (12 вызовов, 0 FloodWait, 1 RpcCallFail «internal issues» — повтор прошёл): ВСЕ 6 — spam (100 постов за минуты, 96–100% без просмотров, 0 реальных). Вывод: хэштег-поиск по крипто/iGaming-нише для HR — тупик; каналы этой ниши искать другим путём (similar/snowball от уже читаемых @relocaty_jobs, @helloworldagencyfaq; каталог TGStat по категории).

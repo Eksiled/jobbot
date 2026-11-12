@@ -368,6 +368,68 @@ def _deferred_card(row, profiles=None) -> str:
     return "\n".join(lines)
 
 
+async def _show_external_deferred(
+    ctx, rows, getter, card_fn, minimal_card_fn, options, mark_fn,
+    applied_action, decline_action, source_label, id_column,
+):
+    from aiogram.types import InlineKeyboardButton
+
+    nf = ctx.notifier
+    for row in rows:
+        if ctx.hh_stop_requested:
+            break
+        try:
+            cur = getter(row[id_column])
+            if cur is None or cur['status'] != 'deferred':
+                continue
+            extra = [[InlineKeyboardButton(text='🌐 Открыть', url=cur['url'])]] if cur['url'] else None
+            try:
+                card = card_fn(ctx, cur)
+            except Exception:
+                ctx.log.warning(f'[part_hh] Не удалось построить карточку {source_label}', exc_info=True)
+                card = minimal_card_fn(cur)
+            choice = await nf.triage(card, options,
+                                     header="Отложенная вакансия:", extra_rows=extra)
+        except Exception:
+            ctx.log.warning(f'[part_hh] Не удалось обработать отложенную вакансию {source_label}', exc_info=True)
+            try:
+                url = row['url']
+                await nf.send(f'Не удалось показать отложенную вакансию {source_label}, проверьте её вручную.'
+                              + ('\n' + url if url else ''))
+            except Exception:
+                ctx.log.warning(f'[part_hh] Не удалось отправить уведомление об ошибке {source_label}', exc_info=True)
+            continue
+        if ctx.hh_stop_requested:
+            break
+        try:
+            if choice in ('applied', 'decline'):
+                action = applied_action if choice == 'applied' else decline_action
+                updated = mark_fn(ctx, cur[id_column], action, ('deferred',))
+                message = ("✅ Отметил как отклик." if choice == 'applied'
+                           else "👎 Убрал из отложенных.")
+                message = message if updated else "Статус вакансии уже изменился."
+            elif choice == 'defer':
+                current = getter(row[id_column])
+                message = ("📌 Оставил в отложенных." if current is not None
+                              and current['status'] == 'deferred'
+                              else "Статус вакансии уже изменился.")
+            else:
+                continue
+        except Exception:
+            ctx.log.warning(f'[part_hh] Не удалось сохранить выбор по вакансии {source_label}', exc_info=True)
+            try:
+                url = cur['url'] or row['url']
+                await nf.send(f'Не удалось сохранить выбор по вакансии {source_label}, проверьте её вручную.'
+                              + ('\n' + url if url else ''))
+            except Exception:
+                ctx.log.warning(f'[part_hh] Не удалось отправить уведомление об ошибке {source_label}', exc_info=True)
+            continue
+        try:
+            await nf.send(message)
+        except Exception:
+            ctx.log.warning(f'[part_hh] Не удалось обработать результат вакансии {source_label}', exc_info=True)
+
+
 async def show_deferred(ctx: AppContext) -> None:
     nf = ctx.notifier
     if ctx.hh_deferred_active:
@@ -464,123 +526,21 @@ async def show_deferred(ctx: AppContext) -> None:
                     ctx.db.update_tg_vacancy(row['id'], outreach_status='declined')
                     await nf.send("🚫 Убрал из отложенных.")
         if habr_rows:
-            from aiogram.types import InlineKeyboardButton
-
             from part_habr import HABR_DEFERRED_OPTIONS, habr_mark
             from part_habr.runner import habr_card, habr_card_minimal
 
-            for row in habr_rows:
-                if ctx.hh_stop_requested:
-                    break
-                try:
-                    cur = ctx.db.habr_get(row['habr_id'])
-                    if cur is None or cur['status'] != 'deferred':
-                        continue
-                    extra = [[InlineKeyboardButton(text='🌐 Открыть', url=cur['url'])]] if cur['url'] else None
-                    try:
-                        card = habr_card(ctx, cur)
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось построить карточку Хабра', exc_info=True)
-                        card = habr_card_minimal(cur)
-                    choice = await nf.triage(card, HABR_DEFERRED_OPTIONS,
-                                             header="Отложенная вакансия:", extra_rows=extra)
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось обработать отложенную вакансию Хабра', exc_info=True)
-                    try:
-                        url = row['url']
-                        await nf.send('Не удалось показать отложенную вакансию Хабра, проверьте её вручную.'
-                                      + ('\n' + url if url else ''))
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке Хабра', exc_info=True)
-                    continue
-                if ctx.hh_stop_requested:
-                    break
-                try:
-                    if choice in ('applied', 'decline'):
-                        action = 'habrapplied' if choice == 'applied' else 'habrskip'
-                        updated = habr_mark(ctx, cur['habr_id'], action, ('deferred',))
-                        message = ("✅ Отметил как отклик." if choice == 'applied'
-                                   else "👎 Убрал из отложенных.")
-                        message = message if updated else "Статус вакансии уже изменился."
-                    elif choice == 'defer':
-                        current = ctx.db.habr_get(row['habr_id'])
-                        message = ("📌 Оставил в отложенных." if current is not None
-                                      and current['status'] == 'deferred'
-                                      else "Статус вакансии уже изменился.")
-                    else:
-                        continue
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось сохранить выбор по вакансии Хабра', exc_info=True)
-                    try:
-                        url = cur['url'] or row['url']
-                        await nf.send('Не удалось сохранить выбор по вакансии Хабра, проверьте её вручную.'
-                                      + ('\n' + url if url else ''))
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке Хабра', exc_info=True)
-                    continue
-                try:
-                    await nf.send(message)
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось обработать результат вакансии Хабра', exc_info=True)
+            await _show_external_deferred(
+                ctx, habr_rows, ctx.db.habr_get, habr_card, habr_card_minimal,
+                HABR_DEFERRED_OPTIONS, habr_mark, 'habrapplied', 'habrskip', 'Хабра', 'habr_id',
+            )
         if linkedin_rows:
-            from aiogram.types import InlineKeyboardButton
-
             from part_linkedin import LINKEDIN_DEFERRED_OPTIONS, linkedin_mark
             from part_linkedin.runner import linkedin_card, linkedin_card_minimal
 
-            for row in linkedin_rows:
-                if ctx.hh_stop_requested:
-                    break
-                try:
-                    cur = ctx.db.linkedin_get(row['linkedin_id'])
-                    if cur is None or cur['status'] != 'deferred':
-                        continue
-                    extra = [[InlineKeyboardButton(text='🌐 Открыть', url=cur['url'])]] if cur['url'] else None
-                    try:
-                        card = linkedin_card(ctx, cur)
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось построить карточку LinkedIn', exc_info=True)
-                        card = linkedin_card_minimal(cur)
-                    choice = await nf.triage(card, LINKEDIN_DEFERRED_OPTIONS,
-                                             header="Отложенная вакансия:", extra_rows=extra)
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось обработать отложенную вакансию LinkedIn', exc_info=True)
-                    try:
-                        url = row['url']
-                        await nf.send('Не удалось показать отложенную вакансию LinkedIn, проверьте её вручную.'
-                                      + ('\n' + url if url else ''))
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке LinkedIn', exc_info=True)
-                    continue
-                if ctx.hh_stop_requested:
-                    break
-                try:
-                    if choice in ('applied', 'decline'):
-                        action = 'liapplied' if choice == 'applied' else 'liskip'
-                        updated = linkedin_mark(ctx, cur['linkedin_id'], action, ('deferred',))
-                        message = ("✅ Отметил как отклик." if choice == 'applied'
-                                   else "👎 Убрал из отложенных.")
-                        message = message if updated else "Статус вакансии уже изменился."
-                    elif choice == 'defer':
-                        current = ctx.db.linkedin_get(row['linkedin_id'])
-                        message = ("📌 Оставил в отложенных." if current is not None
-                                      and current['status'] == 'deferred'
-                                      else "Статус вакансии уже изменился.")
-                    else:
-                        continue
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось сохранить выбор по вакансии LinkedIn', exc_info=True)
-                    try:
-                        url = cur['url'] or row['url']
-                        await nf.send('Не удалось сохранить выбор по вакансии LinkedIn, проверьте её вручную.'
-                                      + ('\n' + url if url else ''))
-                    except Exception:
-                        ctx.log.warning('[part_hh] Не удалось отправить уведомление об ошибке LinkedIn', exc_info=True)
-                    continue
-                try:
-                    await nf.send(message)
-                except Exception:
-                    ctx.log.warning('[part_hh] Не удалось обработать результат вакансии LinkedIn', exc_info=True)
+            await _show_external_deferred(
+                ctx, linkedin_rows, ctx.db.linkedin_get, linkedin_card, linkedin_card_minimal,
+                LINKEDIN_DEFERRED_OPTIONS, linkedin_mark, 'liapplied', 'liskip', 'LinkedIn', 'linkedin_id',
+            )
     finally:
         ctx.hh_deferred_active = False
         if not ctx.hh_running:

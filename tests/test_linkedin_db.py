@@ -27,3 +27,15 @@ def test_callbacks():
     assert parse_linkedin_callback('lidefer:123x') is None
     assert parse_linkedin_callback('lidefer:' + '1' * 21) is None
     assert parse_v2_callback('v2b:linkedin:123') == ('linkedin', '123')
+
+
+def test_detail_salary_migrates_existing_linkedin_table(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    conn = sqlite3.connect(path)
+    conn.execute('CREATE TABLE linkedin_vacancies (id INTEGER PRIMARY KEY, status TEXT)')
+    conn.commit()
+    conn.close()
+    db = DB(path)
+    columns = {row[1] for row in db.conn.execute('PRAGMA table_info(linkedin_vacancies)')}
+    assert 'detail_salary' in columns
+    db.close()

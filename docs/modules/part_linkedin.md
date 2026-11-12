@@ -22,6 +22,9 @@
 - `GuestHttpSource` — stdlib `urllib` в `asyncio.to_thread`, таймаут 20 с, браузерный UA, без cookie/личных данных;
   `GET /jobs-guest/jobs/api/seeMoreJobPostings/search?keywords&location&f_TPR&start` и `GET /jobs-guest/jobs/api/jobPosting/<id>`.
   Крошечное тело (< 50 байт) = конец выдачи → `[]`.
+- `LinkedInMarkupChanged(LinkedInUnavailable)` — непустая (>50 байт) выдача без челленджа и без единой разобранной карточки = вероятная
+  смена вёрстки. Runner считает такие проходы подряд (kv `linkedin_markup_fail_streak`, сброс при любой разобранной странице); на 3-м —
+  ОДНО уведомление владельцу в Telegram («проверь selectors.yaml»), флаг kv `linkedin_markup_alerted` не даёт повторять до сброса.
 - `LinkedInUnavailable` — 429/5xx/403/999/таймаут/сеть/страница-челлендж: **транзиент** (класс B), проход прерывается, ничего не
   помечается отрицательно.
 - `make_source(cfg)` — `cfg.source == 'guest'` → `GuestHttpSource`; иное → `ValueError` (точка подключения `BrowserSource`).
@@ -42,10 +45,14 @@
   исключаются профили с ЭФФЕКТИВНЫМ `format_preference == 'remote_only'` (`core.scoring_v2.effective_scoring(p, base=первый профиль)` —
   ребёнок без поля наследует `remote_only` базы). remote/unclear → никто не исключается. Пустой результат → вакансия `filtered`
   БЕЗ вызова LLM.
+- `parse_posted_within('r<секунды>') -> int|None` — окно поиска в секундах; runner пишет WARN, если полный цикл ротации
+  (`rotation_cycle_hours(n_pairs, pages_per_query, max_pages, interval_hours)` = `ceil(пары / (max_pages // min(pages_per_query, max_pages))) × interval_hours`;
+  курсор сдвигается только за целую пару, поэтому страниц на пару берётся не больше `max_pages`) длиннее окна (часть вакансий пропадёт — меньше запросов / больше `max_pages`).
+  К запросу НЕ добавляется `remote`, если слово уже есть (`remote`, без регистра).
 - `default_queries(profiles)` (объединение `target_roles` всех профилей, дедуп без учёта регистра) · `query_plan(queries, locations)`
   (декартово произведение) · `scoring_text` (кап 8000) · `format_card(vac, info, *, unclear_format, dup_status, v2_score, v2_warnings)`
   («🟦 LinkedIn: … — мэтч N%», «🧪 v2: N%» + предупреждения, «❓ удалёнка не указана», «⚠️ Похоже, уже есть: HH/Хабр (статус: …)»,
-  кап 3500 с сохранением ссылки) · реэкспорт `norm_key`, `is_fresh`, `is_transient_analysis`, `next_sleep_seconds` из Хабра/ядра.
+  строка «💰 з/п»: зарплата из выдачи, иначе со страницы вакансии (`detail_salary`), иначе из разбора LLM; кап 3500 с сохранением ссылки) · реэкспорт `norm_key`, `is_fresh`, `is_transient_analysis`, `next_sleep_seconds` из Хабра/ядра.
 
 ### `runner.py` — оркестратор
 - `run_linkedin_pass(ctx, source=None) -> dict` (счётчики pages/new/filtered/scored/sent/pending/errors/remote_cut/unclear + result):
@@ -85,9 +92,9 @@
 
 ## Конфиг — `linkedin:` (`core/config.LinkedInCfg`)
 `enabled` (false) · `source` ('guest') · `queries` ([] → из профилей) · `append_remote` (true) · `locations` (Worldwide, European Union) ·
-`posted_within` ('r86400' = 24 ч, параметр `f_TPR`) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
+`posted_within` ('r604800' = неделя, параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
 `max_details` (15) · `request_pause` ([6,12]) · `backoff_hours` (2) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) ·
-`proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`.
+`proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
 
 ## Связи
 - **Зовёт:** `core/relocation` (`work_format`), `core/scoring_v2` (`effective_scoring`), `core/scoring` (`score_profiles`,
@@ -100,6 +107,6 @@
 ## Таблицы БД
 `linkedin_vacancies` (linkedin_id UNIQUE; title, company, company_slug, location, url, posted_at, salary, work_format, norm_key;
 статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error`; attempts, llm_errors; match_scores/best_key/best_score/
-analysis_info; delivered_at). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
+analysis_info; delivered_at; `detail_salary` — с 12.11, ALTER в `_migrate`, пишется при дочитывании карточки для любого исхода). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
 `linkedin_pending`, `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score`
-(+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`; read-only `habr_status_by_key`.
+(+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`, `linkedin_save_detail_salary`; read-only `habr_status_by_key`.

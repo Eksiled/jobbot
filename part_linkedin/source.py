@@ -29,6 +29,9 @@ class LinkedInDetail:
 class LinkedInUnavailable(RuntimeError):
     pass
 
+class LinkedInMarkupChanged(LinkedInUnavailable):
+    pass
+
 class LinkedInSource(Protocol):
     async def search(self, keywords: str, location: str, posted_within: str, start: int) -> list[LinkedInVacancy]: ...
     async def fetch_detail(self, linkedin_id: str) -> LinkedInDetail | None: ...
@@ -58,7 +61,7 @@ class GuestHttpSource:
         if skipped:
             _LOG.warning('[linkedin] skipped %s cards vs %s parsed; check selectors.yaml', skipped, len(cards))
         if not cards:
-            raise LinkedInUnavailable('unexpected search response')
+            raise LinkedInMarkupChanged('unexpected search response')
         return cards
 
     async def fetch_detail(self, linkedin_id):

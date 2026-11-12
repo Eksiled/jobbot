@@ -15,6 +15,15 @@ from part_habr.logic import next_sleep_seconds as next_sleep_seconds
 from part_linkedin.source import LinkedInDetail, LinkedInVacancy
 
 _LOG = logging.getLogger(__name__)
+
+
+def rotation_cycle_hours(n_pairs, pages_per_query, max_pages, interval_hours):
+    effective_pages = min(pages_per_query, max_pages)
+    pairs_per_pass = max_pages // effective_pages
+    passes = (n_pairs + pairs_per_pass - 1) // pairs_per_pass
+    return passes * interval_hours
+
+
 _DEFAULTS = dict(title='base-search-card__title', company='base-search-card__subtitle', location='job-search-card__location', salary='job-search-card__salary-info', description='show-more-less-html__markup', detail_salary='compensation__salary', criteria_header='description__job-criteria-subheader', criteria_text='description__job-criteria-text', detail_location='topcard__flavor--bullet')
 try:
     SELECTORS = yaml.safe_load(Path(__file__).with_name('selectors.yaml').read_text(encoding='utf-8'))['guest']
@@ -135,6 +144,11 @@ def eligible_profiles(profiles, work_format):
     base = next(iter(profiles.values()))
     return {k: p for k, p in profiles.items() if effective_scoring(p, base=base).format_preference != 'remote_only'}
 
+def parse_posted_within(value):
+    if not isinstance(value, str) or not re.fullmatch(r'r[0-9]+', value):
+        return None
+    return int(value[1:])
+
 def query_plan(queries, locations):
     return [(q, loc) for q in queries for loc in locations]
 
@@ -150,7 +164,7 @@ def default_queries(profiles):
 def scoring_text(vac, detail):
     return '\n'.join(filter(None, [vac.title, vac.company, vac.location, vac.salary, detail.location, detail.salary, *(f'{k}: {v}' for k, v in detail.criteria.items()), detail.description]))[:8000]
 
-def format_card(vac, info, *, unclear_format, dup_status, v2_score=None, v2_warnings=()):
+def format_card(vac, info, *, unclear_format, dup_status, detail_salary=None, v2_score=None, v2_warnings=()):
     lines = [f"🟦 LinkedIn: {vac.title} — мэтч {info.get('score', 0)}%"]
     if type(v2_score) is int:
         lines += [f'🧪 v2: {v2_score}%', *(x for x in v2_warnings if isinstance(x, str))]
@@ -162,8 +176,8 @@ def format_card(vac, info, *, unclear_format, dup_status, v2_score=None, v2_warn
     meta = [f'{label}: {info[key]}' for key, label in [('format', 'формат'), ('domain', 'домен')] if info.get(key)]
     if meta:
         lines.append('• ' + ' · '.join(meta))
-    if vac.salary or info.get('salary'):
-        lines.append(f"💰 з/п: {vac.salary or info['salary']}")
+    if vac.salary or detail_salary or info.get('salary'):
+        lines.append(f"💰 з/п: {vac.salary or detail_salary or info['salary']}")
     if info.get('reason'):
         lines.append(f"💡 {info['reason']}")
     if unclear_format:

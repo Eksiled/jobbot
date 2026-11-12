@@ -42,6 +42,25 @@ def test_delivery_unclear_rotation_and_pause(setup):
     assert source.search.await_count == 1 and sleep.await_count == 1
 
 
+def test_rotation_advances_when_pages_per_query_exceeds_page_cap(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.pages_per_query = 4
+    ctx.app.cfg.linkedin.max_pages = 2
+
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert [call.args[0] for call in source.search.await_args_list] == [
+        'recruiter remote', 'recruiter remote',
+    ]
+    assert ctx.db.get_meta('linkedin_query_cursor') == '1'
+
+    source.search.reset_mock()
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert [call.args[0] for call in source.search.await_args_list] == [
+        'hr remote', 'hr remote',
+    ]
+    assert ctx.db.get_meta('linkedin_query_cursor') == '0'
+
+
 def test_onsite_excluded_without_llm(setup):
     ctx, source, _ = setup
     ctx.app.profiles['default'].scoring = {'format_preference': 'remote_only'}
@@ -86,7 +105,7 @@ def test_rotation_retries_pair_interrupted_by_page_cap(setup):
     ctx.app.cfg.linkedin.max_pages = 1
     asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert source.search.await_args.args[0] == 'hr remote'
-    assert ctx.db.get_meta('linkedin_query_cursor') == '1'
+    assert ctx.db.get_meta('linkedin_query_cursor') == '0'
 
 
 def test_empty_pairs_skip_search_but_process_pending(setup, caplog):
@@ -101,3 +120,68 @@ def test_empty_pairs_skip_search_but_process_pending(setup, caplog):
     source.search.assert_not_awaited()
     source.fetch_detail.assert_awaited_once()
     assert 'no query/location pairs' in caplog.text
+
+
+def test_rotation_window_cursor_and_remote_query(setup, caplog):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.queries = ['REMOTE recruiter', 'remotely']
+    ctx.app.cfg.linkedin.posted_within = 'r1'
+    ctx.db.set_meta('linkedin_query_cursor', 'invalid')
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.search.await_args.args[0] == 'REMOTE recruiter'
+    assert 'rotation of 2 pairs exceeds search window' in caplog.text
+    assert 'invalid query cursor' in caplog.text
+    source.search.reset_mock()
+    ctx.app.cfg.linkedin.posted_within = 'unknown'
+    caplog.clear()
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.search.await_args.args[0] == 'remotely remote'
+    assert 'exceeds search window' not in caplog.text
+
+
+def test_detail_salary_saved_even_for_failed_and_filtered(setup):
+    ctx, source, _ = setup
+    source.fetch_detail.return_value = LinkedInDetail('', '$100', {}, '')
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.linkedin_get('1')['detail_salary'] == '$100'
+    source.fetch_detail.return_value = LinkedInDetail('On-site role', '$200', {}, '')
+    ctx.app.profile.scoring = {'format_preference': 'remote_only'}
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.linkedin_get('1')['detail_salary'] == '$200'
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
+def test_markup_streak_alert_and_reset(setup):
+    from part_linkedin.source import LinkedInMarkupChanged
+
+    ctx, source, _ = setup
+    source.search.side_effect = LinkedInMarkupChanged('unexpected search response')
+    for _ in range(4):
+        ctx.db.set_meta('linkedin_backoff_until', '')
+        asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.get_meta('linkedin_markup_fail_streak') == '4'
+    assert ctx.notifier.send.await_count == 1
+    assert '3 прохода подряд' in ctx.notifier.send.await_args.args[0]
+    ctx.db.set_meta('linkedin_backoff_until', '')
+    source.search.side_effect = None
+    source.search.return_value = []
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.get_meta('linkedin_markup_fail_streak') == '0'
+    assert ctx.db.get_meta('linkedin_markup_alerted') == '0'
+
+
+def test_failed_attempt_warning_for_both_paths(setup, caplog):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.max_attempts = 1
+    source.fetch_detail.return_value.description = ''
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert 'vacancy 1 failed after 1 attempts' in caplog.text
+    ctx.db.linkedin_set_status('1', ('failed',), 'pending')
+    source.fetch_detail.return_value.description = 'A job'
+    ctx.textgen.analyze_vacancy = lambda *args: None
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert 'vacancy 1 failed after 1 attempts' in caplog.text

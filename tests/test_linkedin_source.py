@@ -52,3 +52,12 @@ def test_partial_search_parse_warns_with_skipped_count(monkeypatch, caplog):
     assert [card.linkedin_id for card in cards] == ['1']
     assert 'skipped 2 cards vs 1 parsed' in caplog.text
     assert 'selectors.yaml' in caplog.text
+
+
+def test_markup_change_has_dedicated_exception(monkeypatch):
+    from part_linkedin.source import LinkedInMarkupChanged
+
+    monkeypatch.setattr('part_linkedin.source._get', lambda url: '<html>' + 'x' * 60 + '</html>')
+    with pytest.raises(LinkedInMarkupChanged, match='unexpected search response'):
+        asyncio.run(GuestHttpSource().search('a', 'b', 'r604800', 0))
+    assert LinkedInCfg().posted_within == 'r604800'

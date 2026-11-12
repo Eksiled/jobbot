@@ -98,3 +98,12 @@ def test_deferred_bad_card_uses_fallback(db):
     asyncio.run(show_deferred(ctx))
     assert '#1' in ctx.notifier.triage.await_args.args[0]
     assert db.linkedin_get('1')['status'] == 'declined'
+
+
+def test_deferred_card_uses_saved_detail_salary(db):
+    insert(db, 'pending')
+    db.linkedin_save_detail_salary('1', '$200')
+    db.linkedin_set_status('1', ('pending',), 'deferred')
+    ctx = context(db)
+    asyncio.run(show_deferred(ctx))
+    assert 'з/п: $200' in ctx.notifier.triage.await_args.args[0]

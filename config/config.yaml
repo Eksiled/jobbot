@@ -292,7 +292,7 @@ linkedin:
   queries: []                 # пусто: роли из профиля
   append_remote: true         # добавить remote к запросам
   locations: [Worldwide, European Union]
-  posted_within: r86400       # период публикации LinkedIn
+  posted_within: r604800       # период публикации LinkedIn
   interval_hours: 8
   hours: [9, 23]              # часы поиска
   max_pages: 6

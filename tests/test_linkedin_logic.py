@@ -8,8 +8,15 @@ from part_linkedin.logic import (
     parse_detail,
     parse_search,
     query_plan,
+    rotation_cycle_hours,
     work_format_of,
 )
+
+
+def test_rotation_cycle_counts_whole_pairs_per_pass():
+    assert rotation_cycle_hours(3, 4, 6, 2) == 6
+    assert rotation_cycle_hours(2, 4, 2, 2) == 4
+    assert rotation_cycle_hours(0, 4, 6, 2) == 0
 
 
 def test_guest_cards_and_detail():
@@ -83,3 +90,17 @@ def test_relocation_work_format_keeps_precedence_and_office_exclusions():
     assert work_format('office optional') == 'unclear'
     assert work_format('office optional; on-site') == 'onsite'
     assert work_format_signals('Hybrid role; remote team; office optional') == {'hybrid', 'remote'}
+
+
+def test_salary_fallback_and_search_window_parser():
+    from part_linkedin.logic import parse_posted_within
+
+    vac = parse_search('<li data-entity-urn="urn:li:jobPosting:1"><h3 class="base-search-card__title">Role</h3></li>')[0]
+    info = {'salary': 'estimated'}
+    assert 'detail' in format_card(vac, info, unclear_format=False, dup_status=None, detail_salary='detail')
+    vac.salary = 'search'
+    assert 'з/п: search' in format_card(vac, info, unclear_format=False, dup_status=None, detail_salary='detail')
+    vac.salary = ''
+    assert 'з/п: estimated' in format_card(vac, info, unclear_format=False, dup_status=None)
+    assert parse_posted_within('r604800') == 604800
+    assert parse_posted_within('604800') is None

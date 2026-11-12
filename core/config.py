@@ -132,7 +132,7 @@ class LinkedInCfg(BaseModel):
     queries: list[str] = Field(default_factory=list)
     append_remote: bool = True
     locations: list[str] = Field(default_factory=lambda: ['Worldwide', 'European Union'])
-    posted_within: str = 'r86400'
+    posted_within: str = 'r604800'
     interval_hours: float = Field(8, gt=0)
     hours: IntPair = Field(default_factory=lambda: [9, 23])
     max_pages: int = Field(6, ge=1, le=20)

@@ -31,7 +31,7 @@
 `metrics.daily_summary_enabled` (конфиг, по умолчанию вкл). Зачем: set-and-forget без сводки = «бот молчит».
 - **Чистое:** `profile_breakdown(score_jsons, habr_best_keys)` (победитель по `best_key_from_scores`) · `avg`/`fmt_delta(value, avg)`
   (↑/↓/= к среднему за 7 дн; нет истории → без дельты) · `is_empty_day(funnel, counts)` · `render_summary(data)` (блоки 📥 Нашёл ·
-  📤 Сделано · ⏳ Ждут тебя · ⚠️ Сбои · 🆕 Новые каналы; нулевой блок не выводится; Habr — только при `habr.enabled`; пустые сутки →
+  📤 Сделано · ⏳ Ждут тебя · ⚠️ Сбои · 🆕 Новые каналы; нулевой блок не выводится; Habr — только при `habr.enabled`; строка «LinkedIn: N → мэтчей M» — только при `linkedin.enabled` (12.11, `profile_breakdown(..., linkedin_best_keys=())`); пустые сутки →
   «работал, новых 0» + ненулевые ⏳/⚠️/🆕) · `failure_lines(hh_blocked, tg_flood_until, now, tz, log, *, events=None)` (10.11, 1a: первой строкой
   «За вчера: FloodWait TG n · капча HH n · разлогин HH n · анализ LLM не распознан n · авто-отложено HH n» — фикс. порядок, только
   ненулевые, из `db.failure_event_counts`; затем ТЕКУЩЕЕ состояние пауз, время в локальной TZ; мусор в meta → WARN) · `should_send(now_local, hhmm, last_sent_date)`.

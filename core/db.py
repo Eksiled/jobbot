@@ -48,7 +48,7 @@ SCHEMA: list[str] = [
     """CREATE TABLE IF NOT EXISTS linkedin_vacancies (
         id INTEGER PRIMARY KEY AUTOINCREMENT, linkedin_id TEXT NOT NULL UNIQUE,
         title TEXT, company TEXT, company_slug TEXT, location TEXT, url TEXT, posted_at TEXT,
-        salary TEXT, work_format TEXT, norm_key TEXT, status TEXT NOT NULL,
+        salary TEXT, detail_salary TEXT, work_format TEXT, norm_key TEXT, status TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0, llm_errors INTEGER NOT NULL DEFAULT 0,
         match_scores TEXT, best_key TEXT, best_score INTEGER, analysis_info TEXT,
         delivered_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
@@ -213,6 +213,7 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
+    "linkedin_vacancies": {"detail_salary": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
@@ -1377,6 +1378,8 @@ class DB:
             "ext_manual": count("SELECT (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND outreach_by='manual' AND apply_method IN ('site','linkedin','hh') AND outreach_sent_at>=? AND outreach_sent_at<?) + (SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?) + (SELECT COUNT(*) FROM linkedin_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?)", (s, u, s, u, s, u)),
             "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred') + (SELECT COUNT(*) FROM habr_vacancies WHERE status='deferred') + (SELECT COUNT(*) FROM linkedin_vacancies WHERE status='deferred')", ()),
             "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
+            "linkedin_seen": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE created_at>=? AND created_at<?"),
+            "linkedin_matched": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
             "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
         }
@@ -1394,6 +1397,8 @@ class DB:
             "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
         result["habr_best_keys"] = [row[0] for row in self.conn.execute(
             "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
+        result["linkedin_best_keys"] = [row[0] for row in self.conn.execute(
+            "SELECT best_key FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
         return result
 
     @_db_locked
@@ -1939,6 +1944,14 @@ class DB:
     @_db_locked
     def linkedin_undelivered(self, limit):
         return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='matched' AND delivered_at IS NULL ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def linkedin_save_detail_salary(self, linkedin_id, salary):
+        self.conn.execute(
+            "UPDATE linkedin_vacancies SET detail_salary=? WHERE linkedin_id=? AND status='pending'",
+            (salary, linkedin_id),
+        )
+        self.conn.commit()
 
     @_db_locked
     def linkedin_bump_attempt(self, linkedin_id, max_attempts):

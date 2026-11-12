@@ -85,8 +85,10 @@ def _casefold_resolver(cfg):
     return _casefold_value
 
 
+_COUNTRY_ONLY = r"{c}[-\s]+only\b"
+_PAREN_REMOTE = r"\bremote\s*\(\s*{c}(?:\s+only)?\s*\)"
 _TEMPLATES = (
-    ('residence', r"{c}[-\s]+only\b"),
+    ('residence', _COUNTRY_ONLY),
     ('residence', r"\bremote\s+(?:within|in|from)\s+(?:the\s+)?{c}(?!\s+time\s+zone)"),
     ('residence', r"\bremote\s+position\s+in\s+(?:[^,;\n]+,\s*)?{c}"),
     ('residence', r"{c}[-\s]+based\s+(?:candidates|applicants|talent|professionals|residents)\b"),
@@ -105,7 +107,7 @@ _TEMPLATES = (
     ('residence', r"\bтолько\s+(?:для\s+)?резидентов\s+{c}"),
     ('citizenship', r"\bтолько\s+(?:для\s+)?граждан\s+{c}"),
     ('residence', r"\b(?:находиться|проживать)\s+в\s+{c}"),
-    ('residence', r"\bremote\s*\(\s*{c}(?:\s+only)?\s*\)"),
+    ('either', _PAREN_REMOTE),
     ('citizenship', r"(?<!\bне )\b(?:требуется|обязател\w*|необходим\w*|нужно)\s+гражданство\s+{c}"),
     ('citizenship', r"\bгражданство\s+{c}\s+(?:обязательно|требуется|обязательное)\b"),
 )
@@ -224,8 +226,14 @@ def remote_geo_requirements(text, location=None, *, countries):
                 add(canonical, 'residence')
             if any(_outside_negation(match, negated_spans) for match in citizenship.finditer(clause)):
                 current_citizenship = True
+            parenthesized_remote = list(re.finditer(_PAREN_REMOTE.format(c=alias.pattern), clause, re.I))
             for kind, template in templates:
                 for match in template.finditer(clause):
+                    if template.pattern == _COUNTRY_ONLY.format(c=alias.pattern) and any(
+                        outer.start() <= match.start() and match.end() <= outer.end()
+                        for outer in parenthesized_remote
+                    ):
+                        continue
                     if _outside_negation(match, negated_spans):
                         add(canonical, kind)
             if region_and_country and re.fullmatch(

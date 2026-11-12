@@ -424,6 +424,7 @@ def test_mail_task_keeps_signature():
     ctx.db.row['apply_method'] = 'email'
     asyncio.run(mail_task(ctx, 1))
     assert ctx.textgen.outreach.call_args.kwargs.get('with_signature', True) is True
+    assert ctx.textgen.outreach_draft.call_args.kwargs['has_cv'] is True
 
 
 def test_mail_task_selects_variant_without_recording(monkeypatch):

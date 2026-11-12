@@ -314,6 +314,25 @@ def test_russian_kind_pairing_and_residence_participle():
     assert geo_locked_out(text, profile, profile, cfg) == {'russia'}
 
 
+@pytest.mark.parametrize('text', ['Recruiter, Remote (Russia)', 'Remote (Russia only)'])
+def test_parenthesized_remote_accepts_citizenship_or_residence(text):
+    cfg = Config()
+    citizen = Profile(citizenship=['Россия'], scoring={'location_country': 'Armenia'})
+    noncitizen = Profile(scoring={'location_country': 'Armenia'})
+    assert geo_locked_out(text, citizen, citizen, cfg) is None
+    assert geo_locked_out(text, noncitizen, noncitizen, cfg) == {'russia'}
+    assert geo_locked_out('Remote (USA)', citizen, citizen, cfg) == {'united states'}
+    assert geo_locked_out('удалённо из РФ', citizen, citizen, cfg) == {'russia'}
+    relocating = Profile(scoring={'location_country': 'Armenia', 'relocation_ready': ['Cyprus']})
+    assert geo_locked_out('Remote (Cyprus)', relocating, relocating, cfg) is None
+
+
+def test_parenthesized_remote_group_accepts_citizenship():
+    cfg = Config()
+    profile = Profile(citizenship=['Germany'], scoring={'location_country': 'Armenia'})
+    assert geo_locked_out('Remote (EU)', profile, profile, cfg) is None
+
+
 @pytest.mark.parametrize(('text', 'expected'), [
     ('только для проживающих в РФ', {'russia': {'residence'}}),
     ('Только для граждан России, проживающих в РФ', {'russia': {'citizenship', 'residence'}}),

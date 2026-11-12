@@ -146,4 +146,10 @@ python main.py
   убрать на сессию — `Remove-Item Env:TG_API_ID`, насовсем — «Изменение переменных среды» (пользователь и система), потом новое окно
   терминала. Проверить заодно `TG_API_HASH`, `OWNER_TG_ID`, `TG_BOT_TOKEN`, `DEEPSEEK_API_KEY`. Валидатор `_empty_to_zero` ни при чём
   (в 0 превращает только пустое значение) — не править. (Сетап партнёра 12.11.)
+- `playwright … EPERM: operation not permitted, mkdtemp C:\Users\XXXX~1\AppData\Local\Temp\playwright-artifacts-…` (HH-логин или
+  HH в боте) → имя пользователя Windows с кириллицей (`C:\Users\Олег` → короткое `XXXX~1`), Playwright не создаёт временную папку.
+  Разово: `mkdir C:\pwtemp -Force; $env:TEMP="C:\pwtemp"; $env:TMP="C:\pwtemp"` в том же окне перед командой. Насовсем (и для
+  бота): «Изменение переменных среды» → переменные пользователя `TEMP` и `TMP` = `C:\pwtemp` → новое окно терминала. (B92, 12.11.)
+- `part_hh.login` запущен агентом в фоне → «Не вижу явных признаков входа»: скрипт ждёт Enter, у фона нет клавиатуры — запускать
+  самому в своём окне.
 - Два процесса `pythonw.exe main.py` — это НОРМА (venv-редиректор), не два бота.

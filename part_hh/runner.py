@@ -80,6 +80,7 @@ _ANALYSIS_FAILS: dict[str, int] = {}
 _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
 _profile_missing_logged = False
+_roles_missing_notified = False
 
 
 class HHAnalysisUnparsed(Exception):
@@ -955,12 +956,16 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
     return delivered
 
 
+def _hh_search_has_roles(search) -> bool:
+    return bool(search.professional_role)
+
+
 async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        max_apply: int | None = None, preview: bool = False,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
-    global _profile_missing_logged
+    global _profile_missing_logged, _roles_missing_notified
     if not dry_run and not screen_only and block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
         return
@@ -1005,6 +1010,16 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             await ensure_resume_ids(ctx, page)
             profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
+            if not _hh_search_has_roles(search):
+                ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
+                if not _roles_missing_notified:
+                    try:
+                        await nf.send("⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли")
+                    except Exception:
+                        ctx.log.warning("[part_hh] не удалось отправить уведомление об отсутствии ролей", exc_info=True)
+                    else:
+                        _roles_missing_notified = True
+                return
             vacs = await parser.collect_vacancies(page, cfg.base_url, search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 

@@ -35,12 +35,24 @@ def _old():
     return ResumeBinding(key="hr", title="HR", profile="config/profile.hr.yaml", professional_role=[1])
 
 
-def test_binding_uses_first_candidates_and_validates_key():
-    roles = [{"candidates": [{"id": "12", "name": "PM"}, {"id": "13"}]},
-             {"candidates": [{"id": "12"}]}]
+def test_profile_review_explains_inherited_roles(monkeypatch):
+    from part_onboard import _profile_review
+
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123))
+    monkeypatch.setitem(_profile_flow, 123, {"step": "hh_title", "key": "pm",
+                                            "data": {"headline": "PM"}, "roles": [],
+                                            "cv_name": "cv.txt"})
+    message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=5)))
+    asyncio.run(_profile_review(ctx, message, ""))
+    assert ("⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"
+            in message.answer.await_args.args[0])
+
+
+def test_binding_uses_all_roles_and_validates_key():
+    roles = [{"id": "12", "name": "PM"}, {"id": "13"}, {"id": "12"}]
     binding = _binding("pm", {"headline": "Project manager"}, roles, "Exact title")
     assert binding.profile == "config/profile.pm.local.yaml"
-    assert binding.professional_role == [12]
+    assert binding.professional_role == [12, 13]
     assert binding.hh_title == "Exact title" and binding.hh_id == ""
     for key in ("bad:key", "a" * 33, "../escape", "profile local", "local", "LOCAL",
                 "con", "PRN", "Aux", "nul", "COM1", "com9", "lpt1", "LPT9"):
@@ -53,6 +65,19 @@ def test_binding_reports_windows_reserved_key():
         _binding("con", {}, [], "")
 
 
+def test_extract_profile_selects_roles_from_target_and_hints(monkeypatch):
+    import part_onboard
+
+    data = {"target_roles": ["QA Engineer"], "hh_role_names": ["QA"]}
+    monkeypatch.setattr(part_onboard, "read_cv", lambda path: "CV")
+    monkeypatch.setattr(part_onboard, "extract_from_cv", lambda cv, gen: data)
+    select = Mock(return_value=[{"id": 1, "name": "Тестировщик"}])
+    monkeypatch.setattr(part_onboard, "select_hh_roles", select)
+    gen = object()
+    assert part_onboard._extract_profile("cv", gen) == (data, select.return_value)
+    select.assert_called_once_with(["QA Engineer"], ["QA"], gen)
+
+
 def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch):
     (tmp_path / "config").mkdir()
     cfg = SimpleNamespace(resumes=[_old()])
@@ -63,7 +88,7 @@ def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch)
     monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     _profile_flow[123] = {"step": "review", "review_id": 5, "key": "pm",
                           "data": {"headline": "PM"}, "hh_title": "PM CV",
-                          "roles": [{"candidates": [{"id": "2", "name": "PM"}]}],
+                          "roles": [{"id": "2", "name": "PM"}],
                           "cv_name": "Резюме.docx", "cv_bytes": b"cv"}
     cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5, edit_text=AsyncMock()),
                          answer=AsyncMock())

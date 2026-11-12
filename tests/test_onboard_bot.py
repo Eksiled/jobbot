@@ -135,15 +135,218 @@ def test_add_profile_uses_current_default_binding_contacts(tmp_path, monkeypatch
 def test_apply_and_summary(tmp_path):
     result = {"profile": {"target_sphere": "HR", "target_roles": ["Рекрутер"], "target_domains": []},
               "config": {"tg_monitor": {"filter": {"keywords": ["подбор"]}}},
-              "hh_roles": [{"query": "Рекрутер", "candidates": [{"name": "Подбор", "id": "1"}]}]}
+              "hh_roles": [{"name": "Подбор", "id": 1}]}
     paths = module.apply_onboard(result, tmp_path)
     assert paths == [tmp_path / "profile.local.yaml", tmp_path / "config.local.yaml"]
     assert [yaml.safe_load(p.read_text(encoding="utf-8")) for p in paths] == [result["profile"], result["config"]]
     text = module.summary_text(result)
     assert all(value in text for value in ("HR", "Рекрутер", "подбор", "Подбор", "ID: 1"))
-    assert module.summary_text({"profile": {"target_sphere": "", "target_roles": []}, "hh_roles": []})
+    assert "HH — назначенные роли: Подбор (ID: 1)" in text
+    assert "HH — роли не подобраны: добавь /addrole <слово>" in module.summary_text({"hh_roles": []})
     module.apply_onboard(result, tmp_path, "data/cv/local/cv.txt")
     assert "cv_path" not in result["config"]
+
+
+@pytest.mark.parametrize('source,warning', [
+    ('fallback', 'Нейросеть не ответила'),
+    ('unavailable', 'Справочник ролей HH недоступен'),
+])
+def test_role_warning_and_retry_keyboard(source, warning):
+    assert warning in module.summary_text({'hh_roles_source': source})
+    assert any(button.callback_data == 'onb:reroles'
+               for row in module._keyboard(source=source).inline_keyboard for button in row)
+    assert len(module._keyboard(source='llm').inline_keyboard) == 1
+
+
+def test_single_retry_updates_roles_and_rejects_stale(monkeypatch, tmp_path):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        messages, callbacks = Registry(), Registry()
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=messages, callback_query=callbacks),
+                              owner_id=123, bot=None), textgen=object(),
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        await module.setup(ctx)
+        retry = next(h for h in callbacks.handlers if h.__name__ == 'on_reroles')
+        data = {'_summary_id': 42, 'profile': {'target_roles': ['QA']}, 'hh_role_names': ['Tester'],
+                'config': {}, 'hh_roles': [], 'hh_roles_source': 'fallback'}
+        monkeypatch.setitem(module._pending, 123, data)
+        select = Mock(return_value={'roles': [{'id': 1, 'name': 'Tester'}], 'source': 'llm'})
+        monkeypatch.setattr(module, 'select_hh_roles', select)
+        cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
+        await retry(cb)
+        select.assert_called_once_with(['QA'], ['Tester'], ctx.textgen)
+        assert data['config']['resumes'][0]['professional_role'] == [1]
+        assert data['hh_roles_source'] == 'llm'
+        module._reset_onboard(123)
+        await retry(cb)
+        assert 'Нет данных онбординга' in cb.answer.await_args.args[0]
+        select.assert_called_once()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('profile_mode', [False, True])
+@pytest.mark.parametrize('error,detail', [(RuntimeError('x' * 250), 'x' * 200),
+                                         (ValueError(), 'ValueError')])
+def test_retry_selection_error_reports_and_preserves_state(monkeypatch, tmp_path, caplog,
+                                                           profile_mode, error, detail):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        callbacks = Registry()
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=Registry(), callback_query=callbacks),
+                              owner_id=123, bot=None), textgen=object(),
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        await module.setup(ctx)
+        data = {'_summary_id': 42, '_reroles_seq': 0, 'profile': {'target_roles': ['QA']},
+                'hh_role_names': [], 'config': {}, 'hh_roles': [], 'hh_roles_source': 'fallback'}
+        flow = {'step': 'review', 'review_id': 42, '_reroles_seq': 0,
+                'data': {'target_roles': ['QA'], 'hh_role_names': []},
+                'roles': [], 'roles_source': 'fallback'}
+        monkeypatch.setitem(module._pending, 123, data)
+        monkeypatch.setitem(module._profile_flow, 123, flow)
+        state = flow if profile_mode else data
+        before = dict(state)
+        before['_reroles_seq'] = 1
+        monkeypatch.setattr(module, 'select_hh_roles', Mock(side_effect=error))
+        cb = SimpleNamespace(data='profile:reroles' if profile_mode else 'onb:reroles',
+                             answer=AsyncMock(), message=SimpleNamespace(
+                                 message_id=42, answer=AsyncMock(), edit_text=AsyncMock()))
+        if profile_mode:
+            await module._profile_callback(ctx, cb)
+        else:
+            retry = next(h for h in callbacks.handlers if h.__name__ == 'on_reroles')
+            await retry(cb)
+        cb.answer.assert_awaited_once_with('Подбираю роли…')
+        cb.message.answer.assert_awaited_once_with(
+            f'Не удалось подобрать роли: {detail}. Попробуй ещё раз.')
+        cb.message.edit_text.assert_not_awaited()
+        assert state == before
+        assert any(record.levelname == 'WARNING' and record.exc_info
+                   and record.exc_info[1] is error for record in caplog.records)
+    asyncio.run(run())
+
+
+def test_profile_retry_rechecks_flow_after_selection(monkeypatch):
+    async def run():
+        ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123), textgen=object())
+        flow = {'step': 'review', 'review_id': 42, 'key': 'pm', 'data': {
+            'target_roles': ['QA'], 'hh_role_names': ['Tester']}, 'roles': [],
+            'roles_source': 'fallback', 'hh_title': '', 'cv_name': 'cv.txt'}
+        monkeypatch.setitem(module._profile_flow, 123, flow)
+        cb = SimpleNamespace(data='profile:reroles', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
+        select = Mock(return_value={'roles': [{'id': 1, 'name': 'Tester'}], 'source': 'unavailable'})
+        monkeypatch.setattr(module, 'select_hh_roles', select)
+        await module._profile_callback(ctx, cb)
+        assert flow['roles_source'] == 'unavailable'
+        assert 'Справочник ролей HH недоступен' in cb.message.edit_text.await_args.args[0]
+        assert any(b.callback_data == 'profile:reroles' for row in
+                   cb.message.edit_text.await_args.kwargs['reply_markup'].inline_keyboard for b in row)
+        module._profile_flow.pop(123)
+        await module._profile_callback(ctx, cb)
+        assert 'Нет данных онбординга' in cb.answer.await_args.args[0]
+        select.assert_called_once()
+    asyncio.run(run())
+
+
+def test_profile_retry_does_not_restore_cancelled_flow(monkeypatch):
+    async def run():
+        ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123), textgen=object())
+        flow = {'step': 'review', 'review_id': 42, 'data': {'target_roles': ['QA'], 'hh_role_names': []},
+                'roles': [], 'roles_source': 'fallback'}
+        monkeypatch.setitem(module._profile_flow, 123, flow)
+        async def cancelled_selection(*args):
+            module._profile_flow.pop(123)
+            return {'roles': [{'id': 1, 'name': 'QA'}], 'source': 'llm'}
+        monkeypatch.setattr(module.asyncio, 'to_thread', cancelled_selection)
+        cb = SimpleNamespace(data='profile:reroles', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
+        await module._profile_callback(ctx, cb)
+        cb.message.edit_text.assert_not_awaited()
+        assert flow['roles'] == []
+    asyncio.run(run())
+
+
+def test_retry_order_and_unchanged_feedback(monkeypatch, tmp_path):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        callbacks = Registry()
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=Registry(), callback_query=callbacks),
+                              owner_id=123, bot=None), textgen=object(),
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        await module.setup(ctx)
+        retry = next(h for h in callbacks.handlers if h.__name__ == 'on_reroles')
+        data = {'_summary_id': 42, 'profile': {'target_roles': ['QA']}, 'hh_role_names': [],
+                'config': {}, 'hh_roles': [], 'hh_roles_source': 'fallback'}
+        flow = {'step': 'review', 'review_id': 42, 'data': {'target_roles': ['QA'], 'hh_role_names': [],
+                'direction': None}, 'roles': [], 'roles_source': 'fallback', 'hh_title': '',
+                'cv_name': 'cv.txt', 'key': 'qa'}
+        monkeypatch.setitem(module._pending, 123, data)
+        monkeypatch.setitem(module._profile_flow, 123, flow)
+        for handler, state in [(retry, data), (lambda cb: module._profile_callback(ctx, cb), flow)]:
+            started, release = asyncio.Event(), asyncio.Event()
+            calls = 0
+            async def selection(*args, started=started, release=release):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    started.set()
+                    await release.wait()
+                    return {'roles': [{'id': 1, 'name': 'Old'}], 'source': 'llm'}
+                return {'roles': [], 'source': 'fallback'}
+            monkeypatch.setattr(module.asyncio, 'to_thread', selection)
+            cb = SimpleNamespace(data='profile:reroles', answer=AsyncMock(),
+                                 message=SimpleNamespace(message_id=42, edit_text=AsyncMock(), answer=AsyncMock()))
+            first = asyncio.create_task(handler(cb))
+            await started.wait()
+            await handler(cb)
+            release.set()
+            await first
+            assert state.get('roles', state.get('hh_roles')) == []
+            cb.message.edit_text.assert_not_awaited()
+            assert 'Роли не изменились:' in cb.message.answer.await_args.args[0]
+            assert cb.answer.await_args.args[0] == 'Подбираю роли…'
+    asyncio.run(run())
+
+
+def test_retry_cannot_replace_overwrite_confirmation(monkeypatch, tmp_path):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        callbacks = Registry()
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=Registry(), callback_query=callbacks),
+                              owner_id=123, bot=None), textgen=object(),
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[object()])))
+        await module.setup(ctx)
+        retry = next(h for h in callbacks.handlers if h.__name__ == 'on_reroles')
+        apply = next(h for h in callbacks.handlers if h.__name__ == 'on_apply')
+        data = {'_summary_id': 42, 'profile': {'target_roles': ['QA']}, 'hh_role_names': [],
+                'config': {}, 'hh_roles': [], 'hh_roles_source': 'fallback'}
+        monkeypatch.setitem(module._pending, 123, data)
+        started, release = asyncio.Event(), asyncio.Event()
+        async def selection(*args):
+            started.set()
+            await release.wait()
+            return {'roles': [{'id': 1, 'name': 'QA'}], 'source': 'llm'}
+        monkeypatch.setattr(module.asyncio, 'to_thread', selection)
+        cb = SimpleNamespace(data='onb:apply', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=42, edit_text=AsyncMock(), answer=AsyncMock()))
+        task = asyncio.create_task(retry(cb))
+        await started.wait()
+        await apply(cb)
+        release.set()
+        await task
+        assert data['_overwrite_confirmed']
+        assert data['hh_roles'] == []
+        assert cb.message.edit_text.await_count == 1
+        assert 'Точно применить?' in cb.message.edit_text.await_args.args[0]
+    asyncio.run(run())
 
 
 def test_handlers_guard_cancel_and_ignore_documents(tmp_path, monkeypatch):
@@ -236,6 +439,7 @@ def test_single_apply_refreshes_active_generator(tmp_path, monkeypatch):
                              message=SimpleNamespace(edit_text=AsyncMock()))
         await apply(cb)
         assert gen.private_values == ['old@example.com', 'new@example.com']
+        assert '/panel → HH → 👔 Роли' in cb.message.edit_text.await_args.args[0]
         assert (tmp_path / 'config/profile.local.yaml').exists()
     asyncio.run(run())
 

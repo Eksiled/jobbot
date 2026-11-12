@@ -357,7 +357,7 @@ def test_extract_rejects_bad_response(raw):
 
 
 def test_build_and_onboard(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.onboard.resolve_hh_roles", lambda names: [])
+    monkeypatch.setattr("core.onboard.select_hh_roles", lambda *args: {"roles": [], "source": "llm"})
     cv = tmp_path / "cv.md"
     cv.write_text("Experience " * 10, encoding="utf-8")
     real_profile = tmp_path / "profile.local.yaml"
@@ -376,7 +376,7 @@ def test_build_and_onboard(tmp_path, monkeypatch):
 
 
 def test_roles_offline(monkeypatch):
-    monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=AssertionError("network")))
+    monkeypatch.setattr("core.onboard.all_hh_roles", Mock(side_effect=AssertionError("network")))
     catalog = {"categories": [{"roles": [{"id": "1", "name": "Руководитель проектов"},
                                            {"id": "2", "name": "Менеджер проектов"}]}]}
     result = resolve_hh_roles(["Руководитель проектов", "Несуществующая роль"], catalog)
@@ -394,17 +394,17 @@ def test_roles_deduplicate_before_top_three():
 
 
 def test_network_error(monkeypatch):
-    monkeypatch.setattr("core.onboard.urlopen", Mock(side_effect=OSError("offline")))
+    monkeypatch.setattr("core.onboard.all_hh_roles", Mock(side_effect=OSError("offline")))
     assert resolve_hh_roles(["role"]) == []
 
 
 def test_onboard_roles_and_work_format(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.onboard.resolve_hh_roles", lambda names: [
-        {"query": "role", "candidates": [{"id": "12", "name": "Role"}]}])
+    monkeypatch.setattr("core.onboard.select_hh_roles", lambda *args: {"roles": [
+        {"id": 12, "name": "Role"}, {"id": 13, "name": "Other"}], "source": "llm"})
     cv = tmp_path / "cv.txt"
     cv.write_text("experience " * 20, encoding="utf-8")
     result = onboard(cv, tmp_path, textgen(json.dumps({"work_format": "office"})))
-    assert result["config"]["resumes"][0]["professional_role"] == [12]
+    assert result["config"]["resumes"][0]["professional_role"] == [12, 13]
     assert result["profile"]["work_format"] == "office"
     assert result["profile"]["location"].startswith("TODO:")
     assert build_profile_yaml({})["work_format"] == "remote"
@@ -443,13 +443,126 @@ def test_profile_ignores_non_dict_base_contacts(base):
 
 def test_config_suggestions_skip_invalid_role_ids(caplog):
     roles = [
-        {"candidates": [{"id": "12"}]},
-        {"candidates": [{"id": "invalid"}]},
-        {"candidates": [{}]},
-        {"candidates": [{"id": None}]},
-        {"candidates": [{"id": "12"}]},
-        {"candidates": []},
+        {"id": "12"}, {"id": "invalid"}, {}, {"id": None}, {"id": "12"},
     ]
     result = build_config_suggestions({}, roles)
     assert result["resumes"][0]["professional_role"] == [12]
     assert "Invalid HH role candidate id" in caplog.text
+
+
+def test_select_hh_roles_closed_catalog_and_fenced_json(caplog):
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Тестировщик"},
+                                          {"id": "2", "name": "Менеджер"}]}]}
+    gen = textgen('```json\n["1", 1]\n```')
+    assert select_hh_roles(["QA Engineer"], [], gen, catalog) == {"roles": [{"id": 1, "name": "Тестировщик"}], "source": "llm"}
+    assert select_hh_roles(["Менеджер проектов"], [], textgen('[1, 999]'), catalog) == {"roles": [], "source": "fallback"}
+    assert "unknown ID: 999" in caplog.text
+
+
+@pytest.mark.parametrize("response", [None, "garbage", '[1, true]', '{"id": 1}'])
+def test_select_hh_roles_fallback_all_matches(response):
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": str(i), "name": f"Тестировщик {i}"}
+                                          for i in range(1, 6)]}]}
+    gen = None if response is None else textgen(response)
+    assert [r["id"] for r in select_hh_roles(["Тестировщик"], [], gen, catalog)["roles"]] == list(range(1, 6))
+
+
+@pytest.mark.parametrize("query,role,expected", [
+    ("менеджер", "Менеджер", False),
+    ("менеджер", "Менеджер проектов", False),
+    ("Тестировщик", "Тестировщик", True),
+    ("Руководитель проектов", "Руководитель проектов", True),
+    ("Senior руководитель проектов", "Руководитель проектов", True),
+    ("QA-инженер", "Тестировщик", False),
+    ("тест", "Тестировщик", False),
+    ("  ТЕСТИРОВЩИК! ", "Тестировщик", True),
+])
+def test_fallback_hh_role_matches(query, role, expected):
+    from core.onboard import _fallback_hh_role_matches
+
+    assert _fallback_hh_role_matches(query, role) is expected
+
+
+def test_select_hh_roles_prompt_budget():
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]}
+    gen = textgen("[]")
+    gen._call = Mock(return_value="[]")
+    targets = [f"target{i}-" + "x" * 100 for i in range(11)]
+    hints = [f"hint{i}-" + "y" * 100 for i in range(11)]
+    select_hh_roles(targets, hints, gen, catalog)
+    args, kwargs = gen._call.call_args
+    assert kwargs["max_tokens"] == 500
+    assert json.dumps([item[:80] for item in targets[:10]], ensure_ascii=False) in args[1]
+    assert json.dumps([item[:80] for item in hints[:10]], ensure_ascii=False) in args[1]
+    assert "target10-" not in args[1] and "hint10-" not in args[1]
+
+
+def test_select_hh_roles_exception_and_empty_verdict(monkeypatch):
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]}
+    gen = textgen("[]")
+    gen._call = Mock(side_effect=RuntimeError("offline"))
+    assert select_hh_roles(["Tester"], [], gen, catalog) == {"roles": [{"id": 1, "name": "Tester"}], "source": "fallback"}
+    assert select_hh_roles(["Tester"], [], textgen("[]"), catalog) == {"roles": [], "source": "llm"}
+    monkeypatch.setattr("core.onboard.all_hh_roles", Mock(side_effect=OSError("offline")))
+    assert select_hh_roles(["Tester"], [], textgen("[1]")) == {"roles": [], "source": "unavailable"}
+
+
+def test_fallback_generic_phrases_and_input_limits():
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Руководитель отдела персонала"},
+                                            {"id": "2", "name": "Руководитель отдела продаж"},
+                                            {"id": "3", "name": "Tester"}]}]}
+    assert select_hh_roles(["Руководитель отдела"], [], None, catalog)["roles"] == []
+    assert select_hh_roles(["Руководитель отдела персонала"], [], None, catalog)["roles"] == [
+        {"id": 1, "name": "Руководитель отдела персонала"}]
+    assert select_hh_roles(["head of"], [], None, catalog)["roles"] == []
+    assert select_hh_roles(["x"] * 10 + ["Tester"], [], None, catalog)["roles"] == []
+    assert select_hh_roles(["x" * 80 + " Tester"], [], None, catalog)["roles"] == []
+
+
+def test_role_selection_propagates_programming_errors_and_uses_catalog(monkeypatch):
+    from core.onboard import select_hh_roles
+
+    fetch = Mock(return_value={1: "Tester"})
+    monkeypatch.setattr("core.onboard.all_hh_roles", fetch)
+    gen = textgen("[]")
+    gen._call = Mock(side_effect=AttributeError("provider error"))
+    assert select_hh_roles(["Tester"], [], gen)["source"] == "fallback"
+    fetch.assert_called_once_with()
+    gen._call.side_effect = TypeError("bug")
+    assert select_hh_roles(["Tester"], [], gen)["source"] == "fallback"
+    with pytest.raises(TypeError):
+        select_hh_roles([object()], [], gen)
+
+
+def test_empty_roles_catalog_is_retried(monkeypatch):
+    import core.catalogs as catalogs
+
+    fetch = Mock(side_effect=[{"categories": []}, {"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]}])
+    monkeypatch.setattr(catalogs, '_roles_cache', None)
+    monkeypatch.setattr(catalogs, '_fetch_json', fetch)
+    assert catalogs.all_hh_roles() == {}
+    assert catalogs._roles_cache is None
+    assert catalogs.all_hh_roles() == {1: 'Tester'}
+    assert fetch.call_count == 2
+
+
+def test_role_selection_reuses_catalog_cache(monkeypatch):
+    import core.catalogs as catalogs
+    from core.onboard import select_hh_roles
+
+    fetch = Mock(return_value={"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]})
+    monkeypatch.setattr(catalogs, '_roles_cache', None)
+    monkeypatch.setattr(catalogs, '_fetch_json', fetch)
+    select_hh_roles(['Tester'], [], None)
+    select_hh_roles(['Tester'], [], None)
+    fetch.assert_called_once_with('https://api.hh.ru/professional_roles')

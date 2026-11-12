@@ -188,6 +188,7 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
                           textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False,
                           hh_stop_requested=False, log=logging.getLogger('test'))
+    ctx.app.cfg.hh.search.professional_role = [118]
 
     if choice == 'cancel_stop':
         async def confirm_with_stop(*args, **kwargs):

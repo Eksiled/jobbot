@@ -1,9 +1,9 @@
 """Динамический каталог ролей HH и стран/регионов для меню /settings.
 
-Дефолты зашиты; пользователь расширяет пул через /addrole <слово>
+Дефолты регионов зашиты; пользователь расширяет пул через /addrole <слово>
 — поиск по официальным справочникам api.hh.ru/professional_roles и /areas, выбор
-кнопкой (без знания ID). Добавленные записи — в data/catalogs.json, мёржатся поверх
-дефолтов. Фетч справочников — stdlib urllib (без новых зависимостей), кэш на процесс.
+кнопкой (без знания ID). Добавленные записи — в data/catalogs.json.
+Фетч справочников — stdlib urllib (без новых зависимостей), кэш на процесс.
 """
 from __future__ import annotations
 
@@ -17,9 +17,6 @@ _log = logging.getLogger("jobbot")
 CATALOG_PATH = PROJECT_ROOT / "data" / "catalogs.json"
 _UA = {"User-Agent": "jobbot/1.0"}
 
-DEFAULT_ROLES = {118: "Рекрутер / подбор", 69: "Менеджер по персоналу",
-                 171: "Рук. отдела персонала", 38: "Директор по персоналу (HRD)",
-                 117: "Специалист по кадрам", 153: "Менеджер по C&B"}
 DEFAULT_AREAS = {113: "Россия", 40: "Казахстан", 16: "Беларусь", 28: "Грузия",
                  9: "Азербайджан", 48: "Киргизия", 97: "Узбекистан", 5: "Украина",
                  1001: "Другие регионы"}
@@ -45,9 +42,8 @@ def _save_added(d: dict) -> None:
     CATALOG_PATH.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def roles() -> dict[int, str]:
-    added = {int(k): v for k, v in _load_added()["roles"].items()}
-    return {**DEFAULT_ROLES, **added}
+def added_roles() -> dict[int, str]:
+    return {int(k): v for k, v in _load_added()["roles"].items()}
 
 
 def areas() -> dict[int, str]:
@@ -78,6 +74,8 @@ def all_hh_roles() -> dict[int, str]:
         for cat in data.get("categories", []):
             for role in cat.get("roles", []):
                 out[int(role["id"])] = role["name"]
+        if not out:
+            return out
         _roles_cache = out
     return _roles_cache
 

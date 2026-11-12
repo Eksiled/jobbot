@@ -4,10 +4,10 @@ import json
 import logging
 import re
 from pathlib import Path
-from urllib.request import urlopen
 
 import yaml
 
+from core.catalogs import all_hh_roles
 from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
 from core.direction import MARKERS, map_target_domains
@@ -273,11 +273,10 @@ def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
 def build_config_suggestions(data: dict, hh_roles=None) -> dict:
     ids = []
     for item in hh_roles or []:
-        if item.get("candidates"):
-            try:
-                ids.append(int(item["candidates"][0]["id"]))
-            except (KeyError, TypeError, ValueError, OverflowError):
-                logging.getLogger(__name__).warning("Invalid HH role candidate id", exc_info=True)
+        try:
+            ids.append(int(item["id"]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            logging.getLogger(__name__).warning("Invalid HH role candidate id", exc_info=True)
     ids = list(dict.fromkeys(ids))
     return {"resumes": [{"key": "default", "title": "Основное резюме",
                          "profile": "config/profile.local.yaml", "professional_role": ids}],
@@ -286,18 +285,33 @@ def build_config_suggestions(data: dict, hh_roles=None) -> dict:
         "hh": {"search": {"professional_role": [], "schedule": "remote"}}}
 
 
+def _hh_catalog(catalog):
+    if catalog is None:
+        try:
+            roles = all_hh_roles()
+            if not roles:
+                raise ValueError("empty catalog")
+            return [{"id": rid, "name": name} for rid, name in roles.items()]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning("Не удалось загрузить каталог ролей HH: %s", exc)
+            return None
+    try:
+        roles = [role for category in catalog["categories"]
+                 for role in category["roles"] if "id" in role and "name" in role]
+        if not roles:
+            raise ValueError("empty catalog")
+        return roles
+    except (KeyError, TypeError, ValueError) as exc:
+        _LOG.warning("Invalid HH role catalog: %s", exc)
+        return None
+
+
 def resolve_hh_roles(names: list[str], catalog: dict | None = None) -> list[dict]:
     if not names:
         return []
-    if catalog is None:
-        try:
-            with urlopen("https://api.hh.ru/professional_roles", timeout=15) as response:
-                catalog = json.load(response)
-        except (OSError, ValueError) as exc:
-            logging.getLogger(__name__).warning("Не удалось загрузить каталог ролей HH: %s", exc)
-            return []
-    roles = [role for category in catalog.get("categories", [])
-             for role in category.get("roles", []) if "id" in role and "name" in role]
+    roles = _hh_catalog(catalog)
+    if roles is None:
+        return []
 
     def score(query, role):
         # base: точное/подстрочное совпадение (только оно допускает кандидата);
@@ -320,10 +334,81 @@ def resolve_hh_roles(names: list[str], catalog: dict | None = None) -> list[dict
             if base > 0 and role["id"] not in seen_ids:
                 seen_ids.add(role["id"])
                 candidates.append({"id": role["id"], "name": role["name"]})
-                if len(candidates) == 3:
-                    break
         result.append({"query": name, "candidates": candidates})
     return result
+
+
+_HH_GENERIC_WORDS = frozenset(["менеджер", "руководитель", "специалист", "директор", "начальник", "помощник", "ассистент", "заместитель", "главный", "ведущий", "старший", "младший", "отдел", "отдела", "по", "и", "manager", "head", "lead", "senior", "junior", "specialist", "director", "of", "the", "team"])
+
+
+def _fallback_hh_role_matches(query: str, role_name: str) -> bool:
+    def normalize(value):
+        return " ".join(re.sub(r"[^\w\s]", " ", value.casefold()).split())
+
+    query, role_name = normalize(query), normalize(role_name)
+    if not query or not role_name:
+        return False
+    def contains(phrase, text):
+        words = phrase.split()
+        return any(word not in _HH_GENERIC_WORDS for word in words) and (
+            f" {phrase} " in f" {text} ")
+    return contains(query, role_name) or contains(role_name, query)
+
+
+def select_hh_roles(target_roles: list[str], hh_role_names: list[str], textgen,
+                    catalog: dict | None = None) -> dict:
+    roles = _hh_catalog(catalog)
+    if roles is None:
+        return {"roles": [], "source": "unavailable"}
+    try:
+        by_id = {int(role["id"]): role["name"] for role in roles}
+    except (TypeError, ValueError, OverflowError) as exc:
+        _LOG.warning("Invalid HH role catalog: %s", exc)
+        return {"roles": [], "source": "unavailable"}
+    targets = [item[:80] for item in target_roles[:10]]
+    hints = [item[:80] for item in hh_role_names[:10]]
+    listing = "\n".join(f"{rid}: {name}" for rid, name in by_id.items())
+    prompt = ("Select ALL HH catalog roles matching the candidate's target positions. "
+                  "Synonyms are valid (QA Engineer corresponds to Тестировщик). "
+                  "Do not select unrelated roles merely for generic words like менеджер or руководитель. "
+                  "Return only a JSON array of IDs from the catalog; return [] if none match.\n"
+                  f"Target roles: {json.dumps(targets, ensure_ascii=False)}\n"
+                  f"Hints: {json.dumps(hints, ensure_ascii=False)}\nCatalog:\n{listing}")
+    try:
+        raw = textgen._call(textgen.relevance_model, prompt, max_tokens=500,
+                            effort="low", temperature=0)
+    except Exception:
+        _LOG.warning("HH role selection call failed; using conservative fallback", exc_info=True)
+    else:
+        try:
+            if not isinstance(raw, str):
+                raise ValueError("non-string response")
+            text = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.IGNORECASE)
+            text = re.sub(r"\s*```$", "", text)
+            selected = json.loads(text)
+            if not isinstance(selected, list) or any(
+                isinstance(value, bool) or not (isinstance(value, int) or
+                isinstance(value, str) and re.fullmatch(r"[0-9]+", value)) for value in selected
+            ):
+                raise ValueError("expected a list of integer IDs")
+            if not selected:
+                _LOG.info("HH role selection returned no matches")
+            result = []
+            seen = set()
+            for value in selected:
+                rid = int(value)
+                if rid not in by_id:
+                    raise ValueError(f"unknown ID: {rid}")
+                if rid not in seen:
+                    seen.add(rid)
+                    result.append({"id": rid, "name": by_id[rid]})
+            return {"roles": result, "source": "llm"}
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            _LOG.warning("HH role selection failed; using conservative fallback: %s", exc)
+    queries = targets + hints
+    return {"roles": [{"id": rid, "name": name} for rid, name in by_id.items()
+                      if any(_fallback_hh_role_matches(query, name) for query in queries)],
+            "source": "fallback"}
 
 
 def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
@@ -335,7 +420,8 @@ def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
         raise RuntimeError("LLM недоступна: проверьте настройки и ключ провайдера")
     data = extract_from_cv(cv_text, textgen)
     profile = build_profile_yaml(data)
-    hh_roles = resolve_hh_roles(data["hh_role_names"])
+    selection = select_hh_roles(data["target_roles"], data["hh_role_names"], textgen)
+    hh_roles = selection["roles"]
     config = build_config_suggestions(data, hh_roles)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -344,7 +430,8 @@ def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
         with path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
     return {"profile": profile, "config": config,
-            "hh_roles": hh_roles, "proposed_paths": paths}
+            "hh_roles": hh_roles, "hh_roles_source": selection["source"],
+            "hh_role_names": data["hh_role_names"], "proposed_paths": paths}
 
 
 def main() -> None:
@@ -360,9 +447,8 @@ def main() -> None:
     print(f"Целевые роли: {', '.join(profile['target_roles'])}")
     print(f"Целевые домены: {', '.join(profile['target_domains'])}")
     for item in result["hh_roles"]:
-        print(f"HH — {item['query']}:")
-        for role in item["candidates"]:
-            print(f"  {role['name']} (ID: {role['id']})")
+        print(f"HH — {item['name']} (ID: {item['id']})")
+    print(f"Источник подбора ролей HH: {result['hh_roles_source']}")
     print("Проверь предложенные роли и .proposed.yaml, при согласии переименуй в "
           "config/profile.local.yaml / config/config.local.yaml.")
     if profile["location"].startswith("TODO:"):

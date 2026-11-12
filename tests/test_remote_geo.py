@@ -98,7 +98,19 @@ def test_profile_geography_and_inheritance():
     'гражданство России необязательно',
 ])
 def test_negated_geo_requirements(text):
-    assert remote_geo_lock(text, countries=country_resolver(Config())) is None
+    countries = country_resolver(Config())
+    assert geo._negates_geo(text, countries)
+    assert remote_geo_lock(text, countries=countries) is None
+
+
+def test_russian_geo_subject_without_country_alias():
+    assert geo._negates_geo('гражданство не требуется', {})
+
+
+def test_russian_federation_uses_shared_country_alias():
+    countries = country_resolver(Config())
+    assert countries['РФ'] == 'russia'
+    assert geo._negates_geo('гражданство РФ не обязательно', countries)
 
 
 def test_negation_and_sponsorship_are_clause_local():
@@ -110,6 +122,57 @@ def test_negation_and_sponsorship_are_clause_local():
     assert remote_geo_lock(
         'US citizenship not required; UK: no visa sponsorship', countries=countries,
     ) == {'united kingdom'}
+
+
+@pytest.mark.parametrize('text', [
+    'Remote within the UK only — no degree required',
+    'Remote within the UK only — degree is not required',
+    'Remote within the UK only — no degree required and no experience needed',
+])
+def test_unrelated_negation_preserves_geo_lock(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) == {'united kingdom'}
+
+
+def test_sponsorship_is_not_a_geo_negation():
+    assert not geo._negates_geo('US: no visa sponsorship', country_resolver(Config()))
+
+
+@pytest.mark.parametrize('text', [
+    'UK only — US citizenship not required',
+    'UK only — no visa required',
+    'UK only — no experience with US clients required',
+    'UK only — No UK work authorization needed',
+])
+def test_negation_only_cancels_overlapping_locks(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) == {
+        'united kingdom',
+    }
+
+
+@pytest.mark.parametrize('text', [
+    'No UK work authorization needed',
+    'US citizenship is not required',
+    'гражданство РФ не требуется',
+])
+def test_negated_geo_lock_is_not_returned(text):
+    assert remote_geo_lock(text, countries=country_resolver(Config())) is None
+
+
+@pytest.mark.parametrize('text', [
+    'быть резидентом не требуется',
+    'наличие визы не требуется',
+])
+def test_inflected_russian_geo_requirement_negations(text):
+    assert geo._negates_geo(text, {})
+
+
+@pytest.mark.parametrize('text', [
+    'псевдорезидентом не требуется',
+    'телевизы не требуется',
+    'no experience with US clients required',
+])
+def test_unrelated_words_and_country_mentions_are_not_geo_negations(text):
+    assert not geo._negates_geo(text, country_resolver(Config()))
 
 
 @pytest.mark.parametrize(

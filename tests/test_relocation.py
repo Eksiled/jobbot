@@ -54,6 +54,12 @@ def test_country_matching():
     assert not vacancy_countries('trust us and uk')
 
 
+def test_russian_federation_alias_obeys_word_boundaries():
+    assert vacancy_countries('Работа в РФ') == {'RU'}
+    assert candidate_country('РФ') == 'RU'
+    assert not vacancy_countries('суперРФкомпания')
+
+
 @pytest.mark.parametrize(('text', 'country'), [
     ('в Дубае', 'AE'), ('в Лимассоле', 'CY'), ('на Кипре', 'CY'),
     ('из Москвы', 'RU'), ('в Риге', 'LV'), ('в Таиланде', 'TH'), ('во Вьетнаме', 'VN'),

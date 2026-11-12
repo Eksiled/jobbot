@@ -79,8 +79,11 @@
   right to work in <C>», «<C> work authorization», «<C> citizenship», «green card», «no visa sponsorship» + страна, рус. «удалённо (только) из/по <C>»,
   «только для резидентов/граждан <C>», «гражданство <C> обязательно». НЕ привязка: часовой пояс («US time zone overlap», «CET hours»),
   «worldwide/anywhere/из любой точки», «clients in the US», «US market», страна без маркера, простое упоминание граждан («We help US citizens
-  relocate») — `<C> citizen` только как требование («must be a US citizen», «US citizenship required/only»). Отрицание в той же клаузе гасит
-  привязку («US citizenship is not required», «No UK work authorization needed», «гражданство не требуется»); «no visa sponsorship» — НЕ отрицание,
+  relocate») — `<C> citizen` только как требование («must be a US citizen», «US citizenship required/only»). Отрицание гасит ТОЛЬКО ту привязку, что попала
+  в саму фразу отрицания, и только если там есть гео-слово (location/based/reside/citizenship/work authorization/visa/residency, рус. стемы
+  гражданств\w*/резидент\w*/виз\w*/местонахожден\w*/проживан\w*/разрешени\w* на работу) или страна, привязанная к такому слову («US citizenship is
+  not required», «No UK work authorization needed», «гражданство РФ не требуется» → не режем); «UK only — no degree required» / «UK only — US
+  citizenship not required» / «UK only — no experience with US clients required» → UK-привязка остаётся. «РФ» — в `core.relocation.COUNTRY_ALIASES`; «no visa sponsorship» — НЕ отрицание,
   а сам признак привязки (но в клаузе с отрицанием ничего не добавляет). «remote position in Ontario, Canada» — следующая клауза
   смотрится, только если в ней одно название страны. Все шаблоны — по клаузам (`core.text_norm.split_clauses`). Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра (решение мейна 12.11), чтобы местоимение «us» не читалось как США; **ограничение:** строчное «within the uk» не ловится. None = привязки нет/неясно (класс B).
   `location` (LinkedIn) — только подсказка, какая страна имелась в виду («authorized to work in this country»); одна страна в location без

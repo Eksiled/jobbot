@@ -96,6 +96,14 @@ _NEGATED = re.compile(
     r'\b(?:needed|required)|не\s+(?:требуется|обязатель\w*)|необязатель\w*)\b',
     re.I,
 )
+_GEO_REQUIREMENT = re.compile(
+    r'\b(?:location|located|based|reside|residence|residency|resident|'
+    r'citizenship|citizen|work\s+authori[sz]ation|authori[sz]ed|'
+    r'work\s+permit|right\s+to\s+work|visa|гражданств\w*|граждан\w*|'
+    r'резидент\w*|местонахожден\w*|проживан\w*|'
+    r'разрешени\w*\s+на\s+работу|виз\w*)\b',
+    re.I,
+)
 _SPONSORSHIP = re.compile(r'\bno\s+visa\s+sponsorship\b', re.I)
 _THIS_COUNTRY = re.compile(r'\bauthori[sz]ed\s+to\s+work\s+in\s+this\s+country\b', re.I)
 
@@ -114,6 +122,41 @@ def _compiled_patterns(items):
     return tuple(result)
 
 
+def _negated_geo_spans(clause, patterns):
+    aliases = [alias for _, alias, _ in patterns]
+    spans = []
+    for match in _NEGATED.finditer(clause):
+        phrase = match.group()
+        if re.match(r'no\s', phrase, re.I):
+            if _GEO_REQUIREMENT.search(phrase):
+                spans.append(match.span())
+            continue
+
+        subject = re.sub(r'\s+is\s*$', '', clause[:match.start()], flags=re.I).rstrip()
+        words = list(_GEO_REQUIREMENT.finditer(subject))
+        country_matches = [candidate for alias in aliases for candidate in alias.finditer(subject)]
+        for word in words:
+            end = word.end()
+            start = word.start()
+            for country in country_matches:
+                if country.end() <= start and not subject[country.end():start].strip():
+                    start = country.start()
+                if end <= country.start() and not subject[end:country.start()].strip():
+                    end = country.end()
+            if end == len(subject):
+                spans.append((start, match.end()))
+                break
+    return spans
+
+
+def _negates_geo(clause, countries):
+    return bool(_negated_geo_spans(clause, _compiled_patterns(tuple(countries.items()))))
+
+
+def _outside_negation(match, spans):
+    return not any(match.start() < end and start < match.end() for start, end in spans)
+
+
 def remote_geo_lock(text, location=None, *, countries):
     if not text:
         return None
@@ -122,8 +165,7 @@ def remote_geo_lock(text, location=None, *, countries):
     clauses = split_clauses(text)
     for index, clause in enumerate(clauses):
         sponsorship = _SPONSORSHIP.search(clause)
-        if _NEGATED.search(clause):
-            continue
+        negated_spans = _negated_geo_spans(clause, patterns)
         next_clause = clauses[index + 1] if index + 1 < len(clauses) else ''
         region_and_country = (
             re.search(r'\bremote\s+position\s+in\s+\S', clause, re.I)
@@ -131,8 +173,13 @@ def remote_geo_lock(text, location=None, *, countries):
             and re.search(re.escape(clause) + ',' + re.escape(next_clause), text)
         )
         for canonical, alias, templates in patterns:
-            if alias.search(clause) and (
-                sponsorship or any(template.search(clause) for template in templates)
+            alias_matches = [
+                match for match in alias.finditer(clause)
+                if _outside_negation(match, negated_spans)
+            ]
+            if (sponsorship and alias_matches) or any(
+                _outside_negation(match, negated_spans)
+                for template in templates for match in template.finditer(clause)
             ):
                 found.add(canonical)
             if region_and_country and re.fullmatch(
@@ -141,7 +188,10 @@ def remote_geo_lock(text, location=None, *, countries):
                 alias.flags,
             ):
                 found.add(canonical)
-        if location and _THIS_COUNTRY.search(clause):
+        if location and any(
+            _outside_negation(match, negated_spans)
+            for match in _THIS_COUNTRY.finditer(clause)
+        ):
             found.update(value for value, alias, _ in patterns if alias.search(location))
     return found or None
 

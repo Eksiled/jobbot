@@ -36,6 +36,7 @@ def test_delivery_unclear_rotation_and_pause(setup):
     ctx, source, sleep = setup
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['sent'] == 1
+    assert result['found'] == 1 and result['matched'] == 1
     assert ctx.db.linkedin_get('1')['status'] == 'matched'
     assert '❓ удалёнка не указана' in ctx.notifier.send.await_args.args[0]
     assert ctx.db.get_meta('linkedin_query_cursor') == '1'
@@ -68,6 +69,7 @@ def test_onsite_excluded_without_llm(setup):
     ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['remote_cut'] == 1 and ctx.db.linkedin_get('1')['status'] == 'filtered'
+    assert result['found'] == 1 and result['matched'] == 0
 
 
 def test_llm_failure_and_unavailable(setup):
@@ -92,6 +94,160 @@ def test_pass_respects_active_backoff(setup, caplog):
     source.search.assert_not_awaited()
     source.fetch_detail.assert_not_awaited()
     assert 'pass skipped during backoff' in caplog.text
+
+
+def test_busy_pass_skips_io_and_pass_log(setup, monkeypatch):
+    ctx, source, _ = setup
+    monkeypatch.setattr(ctx.db, 'log', lambda *args, **kwargs: pytest.fail('pass logged'))
+
+    async def check():
+        async with runner._LOCK:
+            return await asyncio.wait_for(
+                runner.run_linkedin_pass(ctx, source, skip_if_busy=True), timeout=1
+            )
+
+    result = asyncio.run(check())
+    assert result['result'] == 'busy'
+    assert all(value == 0 for key, value in result.items() if key != 'result')
+    source.search.assert_not_awaited()
+    source.fetch_detail.assert_not_awaited()
+
+
+def test_manual_pass_skips_if_background_acquires_lock_after_start(setup, monkeypatch):
+    ctx, source, _ = setup
+    monkeypatch.setattr(runner, 'make_source', lambda cfg: source)
+    monkeypatch.setattr(ctx.db, 'log', lambda *args, **kwargs: pytest.fail('pass logged'))
+
+    async def check():
+        assert await runner.start_manual_pass(ctx) == 'LinkedIn: проход запущен…'
+        async with runner._LOCK:
+            await asyncio.wait_for(asyncio.gather(*runner._MANUAL_TASKS), timeout=1)
+
+    asyncio.run(check())
+    ctx.notifier.send.assert_awaited_once_with(
+        'LinkedIn: проход уже идёт (фоновый), ручной запуск пропущен'
+    )
+    source.search.assert_not_awaited()
+
+
+def test_background_loop_retries_busy_pass_after_ten_minutes(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.enabled = True
+    ctx.app.cfg.linkedin.hours = [0, 24]
+    ctx.monitoring_active = True
+    monkeypatch.setattr(runner, 'mark_progress', lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, 'local_hour', lambda cfg: 12)
+    monkeypatch.setattr(runner, 'make_source', lambda cfg: source)
+    monkeypatch.setattr(ctx.db, 'log', lambda *args, **kwargs: pytest.fail('pass logged'))
+    sleeps = []
+
+    async def sleep(_ctx, _name, delay, *args):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(runner, 'background_sleep', sleep)
+
+    async def check():
+        async with runner._LOCK:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(runner.linkedin_loop(ctx), timeout=1)
+
+    asyncio.run(check())
+    assert sleeps == [180, 600]
+    source.search.assert_not_awaited()
+
+
+def test_manual_pass_busy_and_backoff(setup, monkeypatch):
+    ctx, _, _ = setup
+    run = AsyncMock()
+    monkeypatch.setattr(runner, 'run_linkedin_pass', run)
+
+    async def check():
+        async with runner._LOCK:
+            assert await runner.start_manual_pass(ctx) == 'LinkedIn: проход уже идёт'
+        pending = asyncio.create_task(asyncio.Event().wait())
+        runner._MANUAL_TASKS.add(pending)
+        assert await runner.start_manual_pass(ctx) == 'LinkedIn: проход уже идёт'
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        runner._MANUAL_TASKS.discard(pending)
+        ctx.app.cfg.general.timezone = 'UTC'
+        until = datetime.now(UTC) + timedelta(hours=1)
+        ctx.db.set_meta('linkedin_backoff_until', until.isoformat())
+        assert await runner.start_manual_pass(ctx) == (
+            f"LinkedIn: пауза после ограничения LinkedIn до {until:%H:%M} (местное время)"
+        )
+        run.assert_not_awaited()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('result', ['ok', 'unavailable', 'backoff', 'exception'])
+def test_manual_pass_completion(setup, monkeypatch, caplog, result):
+    ctx, _, _ = setup
+    ctx.app.cfg.linkedin.enabled = False
+    ctx.app.cfg.linkedin.hours = [0, 1]
+    ctx.app.cfg.general.timezone = 'UTC'
+    until = datetime.now(UTC) + timedelta(hours=1)
+    counts = {'result': result, 'found': 7, 'new': 5, 'matched': 3, 'remote_cut': 2, 'errors': 1}
+
+    async def run(_ctx, *, skip_if_busy):
+        assert skip_if_busy is True
+        if result == 'exception':
+            raise RuntimeError('failure')
+        if result in ('unavailable', 'backoff'):
+            ctx.db.set_meta('linkedin_backoff_until', until.isoformat())
+        return counts
+
+    monkeypatch.setattr(runner, 'run_linkedin_pass', run)
+
+    async def check():
+        assert await runner.start_manual_pass(ctx) == 'LinkedIn: проход запущен…'
+        tasks = list(runner._MANUAL_TASKS)
+        assert len(tasks) == 1
+        await asyncio.gather(*tasks)
+        message = ctx.notifier.send.await_args.args[0]
+        if result == 'exception':
+            assert message == 'LinkedIn: ошибка ручного прохода'
+            assert 'manual pass failed' in caplog.text
+        elif result == 'backoff':
+            assert message == f'LinkedIn: пауза после ограничения LinkedIn до {until:%H:%M}'
+        else:
+            assert 'найдено 7 · новых 5 · подошло 3 · отсечено (офис/гибрид) 2 · ошибок 1' in message
+            if result == 'unavailable':
+                assert f'остановлен: ограничение LinkedIn, пауза до {until:%H:%M}' in message
+        ctx.notifier.send.assert_awaited_once()
+
+    asyncio.run(check())
+
+
+def test_manual_notification_failure_is_logged(setup, monkeypatch, caplog):
+    ctx, _, _ = setup
+    monkeypatch.setattr(runner, 'run_linkedin_pass', AsyncMock(side_effect=RuntimeError('failed')))
+    ctx.notifier.send.side_effect = RuntimeError('notification failed')
+
+    async def check():
+        await runner.start_manual_pass(ctx)
+        await asyncio.gather(*runner._MANUAL_TASKS)
+
+    asyncio.run(check())
+    assert 'manual notification failed' in caplog.text
+
+
+def test_manual_pass_runs_when_disabled_and_outside_hours(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.enabled = False
+    ctx.app.cfg.linkedin.hours = [0, 0]
+    monkeypatch.setattr(runner, 'make_source', lambda cfg: source)
+
+    async def check():
+        assert await runner.start_manual_pass(ctx) == 'LinkedIn: проход запущен…'
+        await asyncio.gather(*runner._MANUAL_TASKS)
+
+    asyncio.run(check())
+    source.search.assert_awaited_once()
+    assert 'найдено 1 · новых 1 · подошло 1' in ctx.notifier.send.await_args.args[0]
 
 
 def test_rotation_retries_pair_interrupted_by_page_cap(setup):

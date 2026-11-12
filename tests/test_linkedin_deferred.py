@@ -28,6 +28,25 @@ def insert(db, status='matched'):
                         'url': 'https://example.com/job'}, status)
 
 
+def test_manual_command_is_owner_only(db, monkeypatch):
+    ctx = context(db)
+    ctx.notifier.owner_id = 1
+    ctx.notifier.dp = NS(callback_query=NS(register=Mock()), message=NS(register=Mock()))
+    monkeypatch.setattr(part_linkedin, 'start_background_loop', Mock())
+    start = AsyncMock(return_value='started')
+    monkeypatch.setattr(part_linkedin, 'start_manual_pass', start)
+    asyncio.run(part_linkedin.setup(ctx))
+    handler, command, owner = ctx.notifier.dp.message.register.call_args.args
+    event = NS(text='/linkedin', from_user=NS(id=1), answer=AsyncMock())
+    assert 'linkedin' in command.commands
+    assert owner.resolve(event)
+    event.from_user.id = 2
+    assert not owner.resolve(event)
+    asyncio.run(handler(event))
+    start.assert_awaited_once_with(ctx)
+    event.answer.assert_awaited_once_with('started')
+
+
 @pytest.mark.parametrize('action,start,status,metric', [
     ('lidefer', 'matched', 'deferred', 'deferred'),
     ('liskip', 'matched', 'declined', 'declined'),
@@ -40,7 +59,7 @@ def test_callback_transition_and_repeat(db, monkeypatch, action, start, status, 
     ctx = context(db)
     callbacks = Mock()
     ctx.notifier.owner_id = 1
-    ctx.notifier.dp = NS(callback_query=callbacks)
+    ctx.notifier.dp = NS(callback_query=callbacks, message=NS(register=Mock()))
     monkeypatch.setattr(part_linkedin, 'start_background_loop', Mock())
     asyncio.run(part_linkedin.setup(ctx))
     handler = callbacks.register.call_args_list[0].args[0]

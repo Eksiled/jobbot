@@ -1,5 +1,6 @@
 import ast
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, call
@@ -34,6 +35,53 @@ def callback(data, message=None):
 def router(ctx):
     asyncio.run(menu.setup(ctx))
     return ctx.notifier.dp.callback_query.register.call_args.args[0]
+
+
+def test_linkedin_panel_and_toggle(monkeypatch):
+    ctx = context()
+    ctx.app.cfg.linkedin = NS(enabled=False)
+    ctx.app.cfg.general.timezone = 'UTC'
+    ctx.db.linkedin_count = Mock(side_effect=lambda status: {'pending': 2, 'matched': 3}[status])
+    ctx.db.linkedin_deferred = Mock(return_value=[1, 2, 3, 4])
+    until = datetime.now(UTC) + timedelta(hours=1)
+    ctx.db.get_meta.return_value = until.isoformat()
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    handler = router(ctx)
+    cb = callback('p_li')
+    asyncio.run(handler(cb))
+    text = cb.message.edit_text.await_args.args[0]
+    keyboard = cb.message.edit_text.await_args.kwargs['reply_markup']
+    assert '🔗 LinkedIn (гость, только чтение)\nСбор: выкл' in text
+    assert f'Пауза после ограничения до {until:%H:%M}' in text
+    assert 'Ожидают: 2 · Подошли: 3 · Отложены: 4' in text
+    assert callbacks(keyboard) == {'set:p_li_toggle', 'set:do_li_run', 'set:panel'}
+    ctx.db.get_meta.return_value = None
+    cb = callback('p_li_toggle')
+    asyncio.run(handler(cb))
+    assert ctx.app.cfg.linkedin.enabled is True
+    override.assert_called_with(['linkedin', 'enabled'], True)
+    assert 'Сбор: вкл ✅' in cb.message.edit_text.await_args.args[0]
+    assert 'Пауза после ограничения' not in cb.message.edit_text.await_args.args[0]
+    cb.answer.assert_awaited_once_with(
+        'LinkedIn: сбор вкл — проходы по расписанию; сразу — «▶️ Запустить проход сейчас»'
+    )
+    cb = callback('p_li_toggle')
+    asyncio.run(handler(cb))
+    override.assert_called_with(['linkedin', 'enabled'], False)
+    cb.answer.assert_awaited_once_with('LinkedIn: сбор выкл')
+
+
+def test_linkedin_panel_manual_run(monkeypatch):
+    from part_linkedin import runner
+
+    ctx = context()
+    start = AsyncMock(return_value='LinkedIn: проход запущен…')
+    monkeypatch.setattr(runner, 'start_manual_pass', start)
+    cb = callback('do_li_run')
+    asyncio.run(router(ctx)(cb))
+    start.assert_awaited_once_with(ctx)
+    cb.answer.assert_awaited_once_with('LinkedIn: проход запущен…', show_alert=False)
 
 
 def test_navigation_keyboards():

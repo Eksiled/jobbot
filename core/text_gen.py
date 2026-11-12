@@ -688,6 +688,10 @@ class TextGen:
         if getattr(self, 'fallback', None) is not None:
             self.fallback.set_private_values(self.private_values)
 
+    def refresh_private_values(self, profiles) -> None:
+        from core.privacy import private_values
+        self.set_private_values([*self.private_values, *private_values(profiles)])
+
     # ---------------- низкоуровневый вызов ----------------
     def _call(self, model: str, prompt: str, max_tokens: int,
               effort: str | None = None, temperature: float = 0.3) -> str:
@@ -1180,8 +1184,7 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
     log = log or logging.getLogger("jobbot")
     def guarded(generator):
         if profiles is not None:
-            from core.privacy import private_values
-            generator.set_private_values(private_values(profiles))
+            generator.refresh_private_values(profiles)
         return generator
     try:
         if m.provider == "ollama":

@@ -1,5 +1,7 @@
 """Pure contact extraction and redaction for prompts sent to language models."""
+import logging
 import re
+from functools import lru_cache
 
 from core.contacts import EMAIL_RE, TG_RE
 from core.letter_guard import PHONE_RE
@@ -17,12 +19,27 @@ def private_values(profiles) -> list[str]:
     """Collect typed contact values from a mapping or iterable of profiles."""
     result = []
     for profile in profiles.values() if hasattr(profiles, 'values') else profiles:
-        contacts = getattr(profile, 'contacts', {})
-        if isinstance(contacts, dict):
-            for kind, value in contacts.items():
-                if kind in ('email', 'phone', 'telegram', 'linkedin', 'github', 'website') and isinstance(value, str) and value.strip():
-                    result.append(_Contact(value.strip(), kind))
+        try:
+            contacts = getattr(profile, 'contacts', {})
+            profile_values = []
+            if isinstance(contacts, dict):
+                for kind, value in contacts.items():
+                    if kind in ('email', 'phone', 'telegram', 'linkedin', 'github', 'website') and isinstance(value, str) and value.strip():
+                        profile_values.append(_Contact(value.strip(), kind))
+            result.extend(profile_values)
+        except Exception:
+            logging.getLogger(__name__).warning('Could not read profile contacts for private protection')
     return result
+
+
+def refresh_private_values(textgen, profiles):
+    """Refresh a real generator; tolerate absent or lightweight test doubles."""
+    refresh = getattr(textgen, 'refresh_private_values', None)
+    if callable(refresh):
+        try:
+            refresh(profiles)
+        except Exception:
+            logging.getLogger(__name__).warning('Could not refresh private contact protection')
 
 
 def _pattern(value, kind):
@@ -46,14 +63,20 @@ def _pattern(value, kind):
     return r'(?<![\w@./-])(?:https?://)?(?:www\.)?' + re.escape(normalized) + r'/?(?![\w/-]|\.(?=\w))', 'LINK'
 
 
-def mask_private(text: str, values: list[str]) -> tuple[str, int]:
+@lru_cache(maxsize=128)
+def _compiled_patterns(values):
     patterns = []
-    for value in sorted((v for v in values if isinstance(v, str) and v.strip()), key=len, reverse=True):
-        pattern, label = _pattern(value.strip(), getattr(value, 'kind', None))
+    for value, kind in sorted(values, key=lambda item: len(item[0]), reverse=True):
+        pattern, label = _pattern(value, kind)
         if pattern:
             patterns.append((re.compile(pattern, re.I), label))
+    return patterns
+
+
+def mask_private(text: str, values: list[str]) -> tuple[str, int]:
+    key = tuple((v.strip(), getattr(v, 'kind', None)) for v in values if isinstance(v, str) and v.strip())
     spans = []
-    for pattern, label in patterns:
+    for pattern, label in _compiled_patterns(key):
         for match in pattern.finditer(text):
             if not any(match.start() < end and match.end() > start for start, end, _ in spans):
                 spans.append((match.start(), match.end(), label))
@@ -63,12 +86,14 @@ def mask_private(text: str, values: list[str]) -> tuple[str, int]:
 
 
 _TG_LINK = re.compile(r'(?<![\w.@])(?:https?://)?(?:www\.)?t\.me/([a-zA-Z][a-zA-Z0-9_]{2,31})(?![\w/])', re.I)
-_PHONE = re.compile(r'(?<![\w\d])\+\d(?:[ \t().-]*\d){6,14}(?!\w|[().-]\d)')
+_PHONE = re.compile(r'(?<![\w\d])\+\d(?:[ \t().-]*\d){9,14}(?![ \t().-]*\d)')
 _LOCAL_PHONE = re.compile(r'(?<![\w\d])\d(?:[ \t().-]*\d){6,14}(?!\w|[().-]\d)')
 _URL = re.compile(r'(?<![\w@.])(?:(?:https?://|www\.)[^\s<>]+|(?:linkedin\.com|github\.com|t\.me)/[^\s<>]+)', re.I)
 _LABELED_DOMAIN = re.compile(r'(?im)^[ \t]*(?:site|website|portfolio|сайт|портфолио)(?:[ \t]*:[ \t]*|[ \t]+)(?P<url>[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/[^\s<>]*)?)', re.I)
 _DOMAIN_VALUE = re.compile(r'[^\s]+')
 _PHONE_LABEL = re.compile(r'(?im)^[ \t]*(?:phone|tel|mobile|whatsapp|телефон|тел|моб)\b[ \t]*:?[ \t]*')
+_SOCIAL_LABEL = re.compile(r'(?im)^[ \t]*(linkedin|github)[ \t]*[:：\-–—][ \t]*(?P<value>[a-z0-9][a-z0-9._/-]*)')
+_BARE_DOMAIN = re.compile(r'(?<![\w@./-])[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/[^\s<>]*)?', re.I)
 
 
 def mask_all_contacts(text: str) -> tuple[str, dict]:
@@ -76,8 +101,8 @@ def mask_all_contacts(text: str) -> tuple[str, dict]:
     spans = []
     contacts = {}
 
-    def add(match, kind, label, value=None):
-        start, end = match.span()
+    def add(match, kind, label, value=None, span=None):
+        start, end = span or match.span()
         if any(start < e and end > s for s, e, _ in spans):
             return
         spans.append((start, end, label))
@@ -106,18 +131,50 @@ def mask_all_contacts(text: str) -> tuple[str, dict]:
             if regex is _LABELED_DOMAIN:
                 start, end = match.span('url')
                 match = _DOMAIN_VALUE.match(text, start, end)
-            url = match.group().rstrip('.,;:!?')
+            url = match.group().rstrip('.,;:!?]}»"\'')
+            while url.endswith(')') and url.count(')') > url.count('('):
+                url = url[:-1]
             domain = re.sub(r'^(?:https?://)?(?:www\.)?', '', url, flags=re.I).split('/')[0].lower()
             kind = 'linkedin' if domain == 'linkedin.com' else 'github' if domain == 'github.com' else 'website'
-            add(match, kind, 'LINK', url)
+            add(match, kind, 'LINK', url, (match.start(), match.start() + len(url)))
+    for match in _SOCIAL_LABEL.finditer(text):
+        raw = match.group('value').rstrip('.,;:!?')
+        kind = match.group(1).lower()
+        # Bare social handles are stored as canonical URLs, like explicit links.
+        value = raw if '.' in raw else ('https://www.linkedin.com/in/' if kind == 'linkedin' else 'https://github.com/') + raw
+        add(match, kind, 'LINK', value, (match.start('value'), match.start('value') + len(raw)))
     for regex in (PHONE_RE, _PHONE):
         for match in regex.finditer(text):
+            if match.group().startswith('+') and not _PHONE.fullmatch(match.group()):
+                continue
+            suffix = text[match.end():]
+            if (match.group().startswith('+')
+                    and re.match(r'[ \t]*(?:[₽$€£%]|(?:руб|р\.|k|m|млн|млрд|тыс|users|пользователей|клиентов|subscribers|подписчиков)(?!\w))', suffix, re.I)):
+                continue
             add(match, 'phone', 'PHONE')
     for label in _PHONE_LABEL.finditer(text):
         line_end = text.find('\n', label.end())
         line_end = len(text) if line_end < 0 else line_end
         for match in _LOCAL_PHONE.finditer(text, label.end(), line_end):
             add(match, 'phone', 'PHONE')
+    offset = 0
+    for line in text.splitlines(keepends=True)[:15]:
+        end = offset + len(line)
+        if any(offset <= s < end and label in ('EMAIL', 'PHONE', 'TELEGRAM') for s, _, label in spans):
+            domains = list(_BARE_DOMAIN.finditer(text, offset, end))
+            removed = [(s, e) for s, e, _ in spans if offset <= s < end]
+            removed.extend(match.span() for match in domains)
+            remainder = ''.join(char for pos, char in enumerate(text[offset:end], offset)
+                                if not any(start <= pos < stop for start, stop in removed))
+            if not re.fullmatch(r'[\s|,;/·•–—]*', remainder):
+                offset = end
+                continue
+            for match in domains:
+                url = match.group().rstrip('.,;:!?]}»"\'')
+                while url.endswith(')') and url.count(')') > url.count('('):
+                    url = url[:-1]
+                add(match, 'website', 'LINK', url, (match.start(), match.start() + len(url)))
+        offset = end
     for start, end, label in sorted(spans, reverse=True):
         text = text[:start] + f'[{label}]' + text[end:]
     return text, contacts

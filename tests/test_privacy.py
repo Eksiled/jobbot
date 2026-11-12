@@ -77,11 +77,13 @@ def test_reload_refreshes_contacts(monkeypatch):
     old = SimpleNamespace(contacts={'email': 'old@example.com'})
     new = SimpleNamespace(contacts={'email': 'new@example.com'})
     app = SimpleNamespace(root='root', cfg=SimpleNamespace(resumes=[]), profile=old, profiles={})
-    generator = SimpleNamespace(set_private_values=Mock())
+    generator = object.__new__(TextGen)
+    generator.fallback = None
+    generator.set_private_values([])
     monkeypatch.setattr(config, 'is_single_mode', lambda root: False)
     monkeypatch.setattr(config, 'load_profiles', lambda root, resumes: {'new': new})
     assert config.reload_profiles(app, generator)
-    assert generator.set_private_values.call_args.args[0] == ['old@example.com', 'new@example.com']
+    assert generator.private_values == ['old@example.com', 'new@example.com']
 
 
 def test_single_profile_reload_deduplicates_contacts(monkeypatch):
@@ -147,9 +149,125 @@ def test_uninitialized_generator_and_reload_fake(monkeypatch):
 
 def test_factory_initializes_guard(monkeypatch):
     from core import text_gen
-    built = SimpleNamespace(set_private_values=Mock())
+    built = SimpleNamespace(refresh_private_values=Mock())
     monkeypatch.setattr(text_gen, 'TextGen', lambda **kwargs: built)
     cfg = SimpleNamespace(provider='ollama', generation='g', relevance='r', ollama_host='host')
     profile = SimpleNamespace(contacts={'email': 'owner@example.com'})
     assert text_gen.build_textgen(cfg, SimpleNamespace(), profiles=[profile]) is built
-    built.set_private_values.assert_called_once_with(['owner@example.com'])
+    built.refresh_private_values.assert_called_once_with([profile])
+
+
+def test_apply_contacts_survive_multi_profile_reload(monkeypatch):
+    from core import config
+    gen = object.__new__(TextGen)
+    gen.fallback = None
+    gen.set_private_values([])
+    gen.refresh_private_values([SimpleNamespace(contacts={'email': 'apply@example.com'})])
+    profile = SimpleNamespace(contacts={'email': 'current@example.com'})
+    app = SimpleNamespace(root='root', cfg=SimpleNamespace(resumes=[]), profile=profile)
+    monkeypatch.setattr(config, 'is_single_mode', lambda root: False)
+    monkeypatch.setattr(config, 'load_profiles', lambda *args: {'current': profile})
+    assert config.reload_profiles(app, gen)
+    assert mask_private('apply@example.com current@example.com', gen.private_values)[1] == 2
+
+
+def test_patterns_are_cached_by_value_and_kind():
+    from core.privacy import _compiled_patterns
+    _compiled_patterns.cache_clear()
+    values = private_values([SimpleNamespace(contacts={'email': 'x@example.com'})])
+    mask_private('x@example.com', values)
+    mask_private('x@example.com', values)
+    assert _compiled_patterns.cache_info().hits == 1
+    changed = private_values([SimpleNamespace(contacts={'email': 'y@example.com'})])
+    assert mask_private('x@example.com y@example.com', changed) == ('x@example.com [EMAIL]', 1)
+    different_kind = private_values([SimpleNamespace(contacts={'website': 'y@example.com'})])
+    assert mask_private('y@example.com', different_kind) == ('[LINK]', 1)
+
+
+def test_plus_metrics_are_not_phones():
+    for value in ('+12 000 000 ₽', '+1 200 000 users', '+15%', '+12 000 000 000 ₽'):
+        assert mask_all_contacts(value) == (value, {})
+    for value in ('+374 91 123456', '+1 (415) 555-2671', '+7 999 123-45-67'):
+        assert mask_all_contacts(value) == ('[PHONE]', {'phone': value})
+
+
+def test_url_punctuation_and_balanced_parentheses():
+    assert mask_all_contacts('(linkedin.com/in/ivan),') == ('([LINK]),', {'linkedin': 'linkedin.com/in/ivan'})
+    assert mask_all_contacts('(https://example.com/wiki/Foo_(bar)).') == (
+        '([LINK]).', {'website': 'https://example.com/wiki/Foo_(bar)'})
+
+
+def test_labeled_social_handles_and_header_domains():
+    for line, kind, value in [
+        ('LinkedIn: ivan-petrov', 'linkedin', 'https://www.linkedin.com/in/ivan-petrov'),
+        ('LinkedIn: linkedin.com/in/ivan', 'linkedin', 'linkedin.com/in/ivan'),
+        ('GitHub: ivanp', 'github', 'https://github.com/ivanp'),
+        ('GitHub — ivanp', 'github', 'https://github.com/ivanp'),
+    ]:
+        masked, contacts = mask_all_contacts(line)
+        assert masked.endswith('[LINK]') and contacts == {kind: value}
+    for domain in ('ivanpetrov.dev', 'ivan-petrov.com'):
+        masked, contacts = mask_all_contacts('me@example.com | ' + domain)
+        assert masked == '[EMAIL] | [LINK]' and contacts['website'] == domain
+    text = ('Experience\n' * 15) + 'Kaspi.kz Node.js Ozon.ru'
+    assert mask_all_contacts(text) == (text, {})
+
+
+def test_labeled_social_urls_are_masked_whole():
+    for line, kind, value in (
+        ('LinkedIn: https://linkedin.com/in/ivan', 'linkedin', 'https://linkedin.com/in/ivan'),
+        ('GitHub: https://github.com/ivanp', 'github', 'https://github.com/ivanp'),
+        ('LinkedIn: www.linkedin.com/in/ivan', 'linkedin', 'www.linkedin.com/in/ivan'),
+        ('LinkedIn — linkedin.com/in/ivan', 'linkedin', 'linkedin.com/in/ivan'),
+    ):
+        masked, contacts = mask_all_contacts(line)
+        assert masked == line[:line.index(value)] + '[LINK]'
+        assert contacts == {kind: value}
+
+
+def test_broken_profile_does_not_block_cloud_guard_refresh(caplog):
+    class BrokenProfile:
+        @property
+        def contacts(self):
+            raise ValueError('secret should not be logged')
+
+    from core.privacy import refresh_private_values
+    generator = object.__new__(TextGen)
+    generator.provider, generator.fallback = 'deepseek', None
+    generator._call_deepseek = Mock(return_value='ok')
+    generator.set_private_values(['old@example.com'])
+    profiles = [SimpleNamespace(contacts={'email': 'first@example.com'}), BrokenProfile(),
+                SimpleNamespace(contacts={'email': 'last@example.com'})]
+    with caplog.at_level(logging.WARNING):
+        refresh_private_values(generator, profiles)
+        generator._call('model', 'old@example.com first@example.com last@example.com', 10)
+    assert generator._call_deepseek.call_args.args[1] == '[EMAIL] [EMAIL] [EMAIL]'
+    assert 'Could not read profile contacts' in caplog.text
+    assert 'secret should not be logged' not in caplog.text
+
+
+def test_phones_followed_by_prose_are_masked():
+    for phone, suffix in (('+1 415 555 2671', ' available on WhatsApp'),
+                          ('+7 999 123-45-67', ' доб. 123'),
+                          ('+374 91 123456', ' (WhatsApp)')):
+        masked, contacts = mask_all_contacts(phone + suffix)
+        assert masked == '[PHONE]' + suffix
+        assert contacts == {'phone': phone}
+
+
+def test_long_plus_metrics_with_units_are_not_phones():
+    for unit in ('₽', 'руб', 'р.', '$', '€', '£', '%', 'k', 'K', 'm', 'M',
+                 'млн', 'млрд', 'тыс', 'users', 'пользователей', 'клиентов',
+                 'subscribers', 'подписчиков'):
+        value = '+1 200 000 000 ' + unit
+        assert mask_all_contacts(value) == (value, {})
+
+
+def test_header_bare_domain_requires_contact_only_line():
+    text = 'me@example.com | Recruiter at Kaspi.kz | Node.js'
+    assert mask_all_contacts(text) == ('[EMAIL] | Recruiter at Kaspi.kz | Node.js',
+                                       {'email': 'me@example.com'})
+    text = 'me@example.com | ivanpetrov.dev | +7 999 123-45-67'
+    assert mask_all_contacts(text) == ('[EMAIL] | [LINK] | [PHONE]',
+                                       {'email': 'me@example.com', 'phone': '+7 999 123-45-67',
+                                        'website': 'ivanpetrov.dev'})

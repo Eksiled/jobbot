@@ -627,11 +627,6 @@ async def _profile_callback(ctx, cb):
                 _save_resumes(cfg, [*cfg.resumes, b])
                 if not _reload_profiles(ctx):
                     raise _InvalidProfileChange
-                from core.privacy import private_values
-                textgen = getattr(ctx, 'textgen', None)
-                if callable(getattr(textgen, 'set_private_values', None)):
-                    textgen.set_private_values([*getattr(textgen, 'private_values', []),
-                                                *private_values([Profile.model_validate(profile)])])
             except Exception:
                 if save_reached:
                     try:
@@ -666,6 +661,11 @@ async def _profile_callback(ctx, cb):
             _LOG.warning("Не удалось сохранить профиль", exc_info=True)
             await cb.answer("Не удалось сохранить профиль; проверь лог и файл профиля.", show_alert=True)
             return
+        try:
+            from core.privacy import refresh_private_values
+            refresh_private_values(getattr(ctx, 'textgen', None), [Profile.model_validate(profile)])
+        except Exception:
+            _LOG.warning("Не удалось обновить защиту контактов профиля")
         _profile_flow.pop(owner, None)
         await cb.message.edit_text("✅ Профиль добавлен.")
     else:
@@ -855,12 +855,11 @@ async def setup(ctx) -> None:
             _LOG.exception("Не удалось применить настройки онбординга")
             await cb.answer("Не удалось сохранить настройки; проверь лог.", show_alert=True)
             return
-        from core.privacy import private_values
-        textgen = getattr(ctx, 'textgen', None)
-        if callable(getattr(textgen, 'set_private_values', None)):
-            saved = Profile.model_validate(data.get('profile', {}))
-            values = [*getattr(textgen, 'private_values', []), *private_values([saved])]
-            textgen.set_private_values(values)
+        try:
+            from core.privacy import refresh_private_values
+            refresh_private_values(getattr(ctx, 'textgen', None), [Profile.model_validate(data.get('profile', {}))])
+        except Exception:
+            _LOG.warning("Не удалось обновить защиту контактов профиля")
         _pending.pop(owner, None)
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "

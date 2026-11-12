@@ -750,18 +750,14 @@ def is_single_mode(root: Path) -> bool:
 
 
 def reload_profiles(app, textgen=None) -> bool:
+    from core.privacy import refresh_private_values
     try:
         if is_single_mode(app.root):
-            if callable(getattr(textgen, 'set_private_values', None)):
-                from core.privacy import private_values
-                textgen.set_private_values([*getattr(textgen, 'private_values', []),
-                                            *private_values([app.profile])])
+            refresh_private_values(textgen, [app.profile])
             return True
         profiles = load_profiles(app.root, app.cfg.resumes)
         app.profiles = profiles
-        if callable(getattr(textgen, 'set_private_values', None)):
-            from core.privacy import private_values
-            textgen.set_private_values(private_values([app.profile, *profiles.values()]))
+        refresh_private_values(textgen, [app.profile, *profiles.values()])
         return True
     except Exception:
         logging.getLogger(__name__).warning("Не удалось перезагрузить профили", exc_info=True)

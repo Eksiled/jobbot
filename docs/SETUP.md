@@ -104,6 +104,7 @@ python main.py
   - решения и договорённости проекта (почему сделано так, а не иначе) — [`docs/DECISIONS.md`](DECISIONS.md);
   - правила для Codex — `AGENTS.md`; правила для Qwen Code — `QWEN.md` (корень репы, Qwen Code подхватывает его сам);
   - устройство модулей — `docs/modules/<module>.md`, обзор — `docs/PROJECT.md`, реестр багов — `docs/BUGS.md`.
+- **Промпт для «пульта» (GigaCode + DeepSeek)** — [`docs/PARTNER_PULT_PROMPT.md`](PARTNER_PULT_PROMPT.md): вставить в GigaCode первым сообщением.
 - **Связка инструментов:**
   - **Codex** пишет код и тесты (правила в `AGENTS.md`; тесты он пишет, но гоняешь их ты сам);
   - **Qwen Code** ревьюит диффы Codex и обновляет `docs/modules/*.md` под твои изменения (правила в `QWEN.md`);

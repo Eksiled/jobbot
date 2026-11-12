@@ -176,7 +176,7 @@
   `may_process` (дневной кап + флуд) · `next_tick_seconds` · `next_onboard_action(start, available)` →
   `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested` (чтобы ретрай mute или проверка
   заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
-  `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»).
+  `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»). `completion_text(new, counts, total)` (12.11) — текст уведомления «Онбординг каналов завершён: +N новых · всего на чтении M · ошибок F» + строка «Подробно: …»; `new` не int → без «+N новых». `new` = `DB.onboard_done_since(<начало пакета>)`, начало пакета хранится в kv `onboard_batch_started` (переживает рестарт посреди пакета; ставится, когда появилась работа, удаляется после уведомления; сбой kv → WARN). Одобренная в этом пакете заявка из прошлого пакета тоже считается новой (осознанно).
 - `assign_modes_by_direction` распределяет push по квотам активных направлений и mixed; внутри квоты
   `domain_priority` задаёт порядок доменов для каждого направления и mixed; при пустом или отсутствующем
   списке используется `TARGET_DOMAINS`. Далее сортировка по качеству и username. Mixed включается только при корректных попаданиях

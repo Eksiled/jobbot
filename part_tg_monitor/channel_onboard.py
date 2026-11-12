@@ -249,14 +249,27 @@ def cleanup_sets(onboard_rows, extra_channels):
     return queue, legacy
 
 
-def progress_text(counts, total):
+def _progress_counts(counts, total):
     push = counts.get(('push', 'active'), 0)
     pull = counts.get(('pull', 'active'), 0)
     queued = sum(n for (_, status), n in counts.items() if status in ('queued', 'joining'))
     failed = sum(n for (_, status), n in counts.items() if status == 'failed')
     requested = sum(n for (_, status), n in counts.items() if status == 'requested')
     total -= sum(n for (_, status), n in counts.items() if status == 'left')
+    return push, pull, queued, requested, failed, total
+
+
+def progress_text(counts, total):
+    push, pull, queued, requested, failed, total = _progress_counts(counts, total)
     return (f'Подключено {push + pull} из {total} '
             f'(push {push} — подписка, pull {pull} — чтение без подписки)'
             f' · ждут подключения {queued} · ждут одобрения заявки {requested}'
             f' · ошибок {failed}')
+
+
+def completion_text(new, counts, total):
+    push, pull, queued, requested, failed, _ = _progress_counts(counts, total)
+    delta = f'+{new} новых · ' if type(new) is int else ''
+    return (f'Онбординг каналов завершён: {delta}всего на чтении {push + pull} · ошибок {failed}\n'
+            f'Подробно: push {push} — подписка, pull {pull} — чтение без подписки'
+            f' · ждут подключения {queued} · ждут одобрения заявки {requested}')

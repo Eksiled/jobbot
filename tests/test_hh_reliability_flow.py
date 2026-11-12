@@ -46,6 +46,21 @@ def vacancies(count, *, duplicate=False):
                  url=f'https://hh.ru/vacancy/{i}') for i in range(1, count + 1)]
 
 
+@pytest.mark.parametrize('status', ['questionnaire', 'unknown'])
+def test_cycle_manual_result_sends_keyboard(tmp_path, monkeypatch, status):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    monkeypatch.setattr(runner, '_dialog_guarded', AsyncMock(
+        return_value=runner.ApplyDialogOutcome('send', 'a', 'cover')))
+    submit = AsyncMock(return_value={'status': status})
+    monkeypatch.setattr(runner, '_submit_locked', submit)
+    asyncio.run(runner.run_hh_cycle(ctx))
+    submit.assert_awaited_once()
+    assert ctx.db.hh_get('1')['status'] == 'needs_manual'
+    assert any(call.kwargs.get('reply_markup') == runner.manual_needed_keyboard('1')
+               for call in ctx.notifier.send.await_args_list)
+    ctx.db.close()
+
+
 def test_interactive_limit_stops_scanning(tmp_path, monkeypatch):
     ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(3))
     monkeypatch.setattr(runner, '_dialog_guarded', AsyncMock(return_value=runner.ApplyDialogOutcome('handled')))

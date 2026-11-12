@@ -581,6 +581,9 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 elif manual and choice in ('manual', 'decline'):
                     updated = (ctx.db.hh_mark_manual_if_needs_manual(vid) if choice == 'manual'
                                else ctx.db.hh_decline_if_needs_manual(vid))
+                    if updated:
+                        ctx.db.log('hh', 'manual_applied' if choice == 'manual' else 'declined',
+                                   target=vid, result='ok')
                     await nf.send(("✅ Отметил как отклик вручную." if choice == 'manual' else "❌ Убрал.")
                                   if updated else "Статус вакансии уже изменился.")
                 elif choice in ('defer', 'decline'):

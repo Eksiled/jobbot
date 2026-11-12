@@ -97,6 +97,25 @@ def test_hh_needs_manual_actions(db, choice, status):
     assert not db.no_reaction_items(CUTOFF)
 
 
+@pytest.mark.parametrize('choice,event,method', [
+    ('manual', 'manual_applied', 'hh_mark_manual_if_needs_manual'),
+    ('decline', 'declined', 'hh_decline_if_needs_manual'),
+])
+@pytest.mark.parametrize('updated', [True, False])
+def test_hh_needs_manual_logs_only_updated(db, monkeypatch, choice, event, method, updated):
+    add_hh(db, '123', 80, 'needs_manual')
+    monkeypatch.setattr(db, method, Mock(return_value=updated))
+    log = Mock()
+    monkeypatch.setattr(db, 'log', log)
+    ctx = context(db, [choice])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    getattr(db, method).assert_called_once_with('123')
+    if updated:
+        log.assert_called_once_with('hh', event, target='123', result='ok')
+    else:
+        log.assert_not_called()
+
+
 @pytest.mark.parametrize('choice,status', [('manual', 'sent'), ('decline', 'declined')])
 def test_tg_needs_manual_actions(db, monkeypatch, choice, status):
     row_id = add_tg(db, 1, 90, outreach_status='needs_manual')

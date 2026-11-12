@@ -16,11 +16,11 @@ from part_tg_monitor.channel_onboard import (
     JoinOutcome,
     JoinResult,
     cached_pull,
+    completion_text,
     detect_manual_unsubscribes,
     may_activate,
     next_onboard_action,
     next_tick_seconds,
-    progress_text,
     pull_pause,
     silent_pull_rows,
 )
@@ -370,6 +370,16 @@ async def check_requested(ctx, client, index_dialogs, row):
 async def onboard_loop(ctx, client, join, index_dialogs):
     cfg = ctx.app.cfg.onboard
     had_work = bool(ctx.db.onboard_next_queued())
+
+    def ensure_batch_start():
+        try:
+            if ctx.db.get_meta('onboard_batch_started') is None:
+                ctx.db.set_meta('onboard_batch_started', utcnow_iso())
+        except Exception:
+            ctx.log.warning('[tg_onboard] failed to persist batch start', exc_info=True)
+
+    if had_work:
+        ensure_batch_start()
     next_kind = 0
     settings_index = 0
     while True:
@@ -386,6 +396,8 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                                          cached_only=attempts >= cfg.daily_cap)
         if row:
             had_work = True
+        if had_work:
+            ensure_batch_start()
         can_activate = may_activate(row, attempts, cfg.daily_cap, in_flood_backoff(ctx))
         pending = [item for item in ctx.db.onboard_list(status='active', mode='push')
                    if not item['was_member'] and not item['settings_ok']]
@@ -412,9 +424,25 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                 await check_requested(ctx, client, index_dialogs, due)
         if had_work and not ctx.db.onboard_next_queued():
             counts = ctx.db.onboard_counts()
-            await ctx.notifier.send('Онбординг каналов завершён: ' +
-                                    progress_text(counts, sum(counts.values())))
-            had_work = False
+            try:
+                batch_started_iso = ctx.db.get_meta('onboard_batch_started')
+                if not batch_started_iso:
+                    raise ValueError('missing batch start')
+                parsed_start = datetime.fromisoformat(batch_started_iso)
+                if parsed_start.utcoffset() is None:
+                    raise ValueError('batch start has no timezone')
+                new = ctx.db.onboard_done_since(batch_started_iso)
+            except Exception:
+                ctx.log.warning('[tg_onboard] failed to count newly onboarded channels', exc_info=True)
+                new = None
+            try:
+                await ctx.notifier.send(completion_text(new, counts, sum(counts.values())))
+            finally:
+                try:
+                    ctx.db.delete_meta('onboard_batch_started')
+                except Exception:
+                    ctx.log.warning('[tg_onboard] failed to delete batch start', exc_info=True)
+                had_work = False
         delay = next_tick_seconds(cfg.tick_minutes, cfg.tick_jitter_minutes, random)
         await background_sleep(ctx, 'tg_onboard', delay)
 

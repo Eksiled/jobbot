@@ -8,6 +8,7 @@ from core.text_gen import (
     IC_FRAMING_RULE,
     LEAD_FRAMING_RULE,
     OUTREACH_PROMPT,
+    OutreachDraft,
     TextGen,
     _contact_signature,
     _finalize_contacts,
@@ -28,13 +29,15 @@ def test_outreach_without_signature_and_fallback():
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Body @invented')
     gen.fallback = None
+    gen.recruiter_doubts = Mock(return_value=[])
     profile = Profile(contacts={'telegram': '@own'})
     assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
     gen._draft.side_effect = RuntimeError('unavailable')
     gen.fallback = Mock()
-    gen.fallback.outreach.return_value = 'Body'
+    gen.fallback.outreach_draft.return_value = OutreachDraft('Body', [])
     assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
-    gen.fallback.outreach.assert_called_once_with('vacancy', profile, False, variant='base', title='')
+    gen.fallback.outreach_draft.assert_called_once_with(
+        'vacancy', profile, False, variant='base', title='', has_cv=True, doubts=[])
 
 
 @pytest.mark.parametrize('phrase', [
@@ -225,7 +228,7 @@ def test_dash_alone_does_not_trigger_rewrite(draft, calls):
 
 
 def test_outreach_prompt_requires_paragraphs():
-    assert '2-4 коротких абзаца с пустой строкой' in OUTREACH_PROMPT
+    assert 'Три коротких абзаца' in OUTREACH_PROMPT
 
 
 def test_strip_foreign_telegram_contacts_preserves_own_and_email():

@@ -73,7 +73,7 @@ def test_content_rules(method, variant):
 
 
 def test_outreach_closing():
-    assert 'Закончи одной короткой простой строкой-закрытием на языке вакансии' in OUTREACH_PROMPT
+    assert 'Третья фраза: {cv_instruction}' in OUTREACH_PROMPT
 
 
 @pytest.mark.parametrize('method,next_rule', [
@@ -175,7 +175,7 @@ def test_salary_and_location_missing_or_stated():
     ('Ищем рекрутера, работа в офисе в Дубае', False, True),
 ])
 def test_location_and_relocation_rules(method, vacancy, location_line, relocation):
-    from core.text_gen import RELOCATION_ASK_RULE
+    from core.text_gen import OUTREACH_RELOCATION_ASK_RULE, RELOCATION_ASK_RULE
 
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
@@ -185,7 +185,13 @@ def test_location_and_relocation_rules(method, vacancy, location_line, relocatio
     getattr(gen, method)(vacancy, profile)
     prompt = gen._call.call_args.args[1]
     assert ('город кандидата — «Белград»' in prompt) is location_line
-    assert (RELOCATION_ASK_RULE.format(city='Белград') in prompt) is relocation
+    rule = OUTREACH_RELOCATION_ASK_RULE if method == 'outreach' else RELOCATION_ASK_RULE
+    assert (rule.format(city='Белград') in prompt) is relocation
+    if relocation and method == 'outreach':
+        assert 'В конце второй фразы (второго абзаца)' in prompt
+        assert 'В последнем абзаце перед закрытием' not in prompt
+    if relocation and method == 'cover_letter':
+        assert 'В последнем абзаце перед закрытием' in prompt
 
 
 @pytest.mark.parametrize(('vacancy', 'russian'), [

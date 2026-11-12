@@ -78,6 +78,14 @@ def _guard_warning(violations):
     return "⚠️ Проверь письмо (возможны ошибки стиля или инъекция из вакансии):\n• " + "\n• ".join(display_warnings(violations)) + "\n\n"
 
 
+def _doubts_warning(doubts):
+    if not doubts:
+        return ""
+    lines = [f"• {' '.join(doubt.split())} → {' '.join(answer.split()) or 'нечем снять — подумай'}"
+             for doubt, answer in doubts[:3]]
+    return "🧭 Сомнения рекрутёра:\n" + "\n".join(lines) + "\n\n"
+
+
 def _draft_warnings(ctx, profile, draft, vacancy_text):
     flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text),
                          profile_text=render_profile(profile))
@@ -292,16 +300,18 @@ async def outreach_task(ctx, vac_id):
             profile = ctx.app.profile_for(chosen)
             letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
             variant = pick_variant(letters.variant_mode, letters.voice_share)
-            draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile,
-                                            with_signature=False, variant=variant)
+            cv_path = effective_cv_path(ctx, chosen)
+            result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
+                                             with_signature=False, variant=variant, has_cv=bool(cv_path))
+            draft = result.text
             draft_header = (_guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
-                            + phrase_keys(draft, vacancy["text"]) + header)
+                            + phrase_keys(draft, vacancy["text"]) + _doubts_warning(result.doubts) + header)
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
                 continue
             if decision.action == "send" and decision.text.strip():
                 await _deliver(ctx, vac_id, ent, username, decision.text,
-                               expected_status=vacancy['outreach_status'], cv_path=effective_cv_path(ctx, chosen),
+                               expected_status=vacancy['outreach_status'], cv_path=cv_path,
                                bot_draft=draft, letter_variant=variant)
                 return
             if decision.action != "skip":
@@ -439,7 +449,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
                 await ctx.tg_client.send_file(ent, path)
             except Exception:
                 ctx.log.warning("[tg_outreach] текст отправлен, CV не доставлен %s", username, exc_info=True)
-                await ctx.notifier.send(f"Текст отправлен {username}, но CV не доставлен — приложи вручную.")
+                await ctx.notifier.send(f"⚠️ Текст ушёл, а CV не отправилось — пришли CV {username} вручную")
     await ctx.notifier.send(f"Отправлено {username}.")
 
 
@@ -499,7 +509,8 @@ async def _shadow_tick(ctx):
         variant = pick_variant(letters.variant_mode, letters.voice_share)
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, text, profile,
-                                            with_signature=False, variant=variant)
+                                            with_signature=False, variant=variant,
+                                            has_cv=bool(effective_cv_path(ctx, best_key)))
         except RuntimeError:
             ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
         if not draft or not draft.strip():
@@ -580,9 +591,11 @@ async def autopilot_tick(ctx):
             return
         letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
         variant = pick_variant(letters.variant_mode, letters.voice_share)
+        cv_path = effective_cv_path(ctx, best_key)
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
-                                            profile, with_signature=False, variant=variant)
+                                            profile, with_signature=False, variant=variant,
+                                            has_cv=bool(cv_path))
         except RuntimeError as exc:
             ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
             draft = ""
@@ -617,7 +630,7 @@ async def autopilot_tick(ctx):
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
         await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
-                       cv_path=effective_cv_path(ctx, best_key), bot_draft=draft, letter_variant=variant)
+                       cv_path=cv_path, bot_draft=draft, letter_variant=variant)
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 
@@ -633,10 +646,12 @@ async def mail_task(ctx, vac_id):
     profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
     variant = pick_variant(letters.variant_mode, letters.voice_share)
-    draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"], profile, variant=variant)
+    result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
+                                     variant=variant, has_cv=False)
+    draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])
-    await ctx.notifier.send(f"{warning}{keys}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
+    await ctx.notifier.send(f"{warning}{keys}{_doubts_warning(result.doubts)}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 
 
 async def deferred_mail(ctx, vac_id):

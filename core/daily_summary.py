@@ -10,7 +10,7 @@ from core.autopilot import effective_mode, shadow_ready, shadow_stats
 from core.scoring import best_key_from_scores
 
 
-def profile_breakdown(score_jsons, habr_best_keys) -> dict[str, int]:
+def profile_breakdown(score_jsons, habr_best_keys, linkedin_best_keys=()) -> dict[str, int]:
     result = {}
     for raw in score_jsons:
         try:
@@ -19,7 +19,7 @@ def profile_breakdown(score_jsons, habr_best_keys) -> dict[str, int]:
             continue
         if isinstance(key, str) and key:
             result[key] = result.get(key, 0) + 1
-    for key in habr_best_keys:
+    for key in (*habr_best_keys, *linkedin_best_keys):
         if isinstance(key, str) and key:
             result[key] = result.get(key, 0) + 1
     return result
@@ -41,6 +41,7 @@ def fmt_delta(value, average) -> str:
 def is_empty_day(day_funnel, counts) -> bool:
     return not any([day_funnel.get('tg', {}).get('seen', 0),
                     day_funnel.get('hh', {}).get('scanned', 0), counts.get('habr_seen', 0),
+                    counts.get('linkedin_seen', 0),
                     *(counts.get(k, 0) for k in ('hh_sent_bot', 'hh_sent_manual', 'tg_dm', 'tg_email', 'ext_manual')),
                     *counts.get('outcomes', {}).values()])
 
@@ -90,6 +91,8 @@ def render_summary(data: dict) -> str:
               f"  HH: проверено {hh['scanned']} → мэтчей {hh['matched']}{delta(hh['matched'], lambda h: h['funnel']['hh']['matched'])}"]
     if data.get('habr_enabled'):
         blocks[-1] += f"\n  Habr: {c.get('habr_seen', 0)} → мэтчей {c.get('habr_matched', 0)}"
+    if data.get('linkedin_enabled'):
+        blocks[-1] += f"\n  LinkedIn: {c.get('linkedin_seen', 0)} → мэтчей {c.get('linkedin_matched', 0)}"
     profiles = data.get('profiles', {})
     if profiles:
         blocks[-1] += "\n  По профилям: " + ' · '.join(f"{k} {v}" for k, v in sorted(profiles.items(), key=lambda item: (-item[1], item[0])))
@@ -189,8 +192,11 @@ def collect(ctx) -> dict:
         autopilot = None
     return {'autopilot': autopilot, 'date': date, 'funnel': db.funnel(s, u), 'counts': counts, 'invites': db.invite_counts(),
             'history': history,
-            'profiles': profile_breakdown(counts['profile_scores'], counts['habr_best_keys']),
+            'profiles': profile_breakdown(
+                counts['profile_scores'], counts['habr_best_keys'], counts.get('linkedin_best_keys', ()),
+            ),
             'habr_enabled': cfg.habr.enabled,
+            'linkedin_enabled': getattr(getattr(cfg, 'linkedin', None), 'enabled', False),
             'no_reaction': db.no_reaction(no_reaction_cutoff(now, cfg.metrics.no_reaction_days), cfg.metrics.no_reaction_since),
             'no_reaction_days': cfg.metrics.no_reaction_days,
             'failures': failure_lines(db.get_meta('hh_blocked'), db.get_meta('tg_flood_until_utc'),

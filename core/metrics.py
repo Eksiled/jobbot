@@ -65,7 +65,7 @@ def _fmt_funnel(f: dict) -> str:
         f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry), "
         f"не интересно {hh.get('declined', 0)}, отложено {hh.get('deferred', 0)}",
         f"📨 Показано {f.get('shown', {}).get('total', 0)} → откликнулся {f['applied']} "
-        f"(бот {by.get('bot', 0)} · руками {by.get('manual', 0)} · TG {by.get('tg', 0)} (руками {by.get('tg_manual', 0)}) · Хабр {by.get('habr', 0)}) → "
+        f"(бот {by.get('bot', 0)} · руками {by.get('manual', 0)} · TG {by.get('tg', 0)} (руками {by.get('tg_manual', 0)}) · Хабр {by.get('habr', 0)} · LinkedIn {by.get('linkedin', 0)}) → "
         f"ответили {f['replied']} ({rate:.0f}% response) → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
         f"   отдельно: 👁 просмотрено {f.get('viewed', o.get('viewed', 0))} · ❌ отказы {f.get('rejects', o.get('reject', 0))}",
     ]

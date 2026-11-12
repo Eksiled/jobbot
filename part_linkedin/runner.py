@@ -1,0 +1,274 @@
+"""Collect and score LinkedIn guest vacancies."""
+import asyncio
+import json
+import random
+import re
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from core.background import background_sleep, mark_progress
+from core.scoring import score_profiles, threshold_for_key
+from core.scoring_v2_shadow import v2_of, v2_warnings
+from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
+from core.timeutils import local_hour
+from part_linkedin.logic import (
+    default_queries,
+    eligible_profiles,
+    format_card,
+    is_fresh,
+    is_transient_analysis,
+    next_sleep_seconds,
+    norm_key,
+    parse_posted_within,
+    query_plan,
+    rotation_cycle_hours,
+    scoring_text,
+    work_format_of,
+)
+from part_linkedin.source import (
+    LinkedInMarkupChanged,
+    LinkedInUnavailable,
+    LinkedInVacancy,
+    make_source,
+)
+
+_LOCK = asyncio.Lock()
+class _UnparsedAnalysis(Exception):
+    pass
+
+def card_kb(linkedin_id, url, scores=None):
+    rows = [[InlineKeyboardButton(text='🔗 Открыть', url=url), InlineKeyboardButton(text='✅ Откликнулся вручную', callback_data=f'liapplied:{linkedin_id}')], [InlineKeyboardButton(text='📌 Отложить', callback_data=f'lidefer:{linkedin_id}'), InlineKeyboardButton(text='👎 Не интересно', callback_data=f'liskip:{linkedin_id}')]]
+    v2 = v2_button_row('linkedin', linkedin_id, scores)
+    if v2:
+        rows.append(v2)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def _vacancy(row):
+    return LinkedInVacancy(*(row[k] for k in ('linkedin_id', 'title', 'company', 'company_slug', 'location', 'url', 'posted_at', 'salary')))
+
+def linkedin_card_minimal(row):
+    return f"🟦 LinkedIn: {row['title'] or 'вакансия'} (#{row['linkedin_id']})\n{row['company'] or ''}\n{row['url'] or ''}"
+
+def linkedin_card(ctx, row):
+    vac = _vacancy(row)
+    info = json.loads(row['analysis_info'] or '{}')
+    info.setdefault('score', row['best_score'])
+    key = norm_key(vac.company, vac.title)
+    hh = ctx.db.hh_status_by_key(key)
+    habr = ctx.db.habr_status_by_key(key) if hh is None else None
+    duplicate = f'HH (статус: {hh})' if hh is not None else f'Хабр (статус: {habr})' if habr is not None else None
+    v2 = v2_of(scores_from_json(row['match_scores']))
+    return format_card(
+        vac, info, detail_salary=row['detail_salary'],
+        unclear_format=row['work_format'] == 'unclear', dup_status=duplicate,
+        v2_score=v2['score'] if v2 else None, v2_warnings=v2_warnings(v2) if v2 else (),
+    )
+
+def _backoff_remaining(ctx):
+    raw = ctx.db.get_meta('linkedin_backoff_until')
+    try:
+        until = datetime.fromisoformat(raw) if raw else None
+    except (ValueError, TypeError):
+        ctx.log.warning('[linkedin] invalid backoff timestamp')
+        return 0
+    if until and until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    return (until - datetime.now(UTC)).total_seconds() if until else 0
+
+async def _deliver(ctx, row, counts):
+    try:
+        await ctx.notifier.send(linkedin_card(ctx, row), reply_markup=card_kb(row['linkedin_id'], row['url'], scores_from_json(row['match_scores'])))
+        ctx.db.linkedin_mark_delivered(row['linkedin_id'])
+        counts['sent'] += 1
+    except Exception as exc:
+        counts['errors'] += 1
+        ctx.log.warning('[linkedin] delivery failed: %s', type(exc).__name__)
+
+async def _analyze(ctx, text, profiles):
+    analyses = {}
+    def analyze(vacancy_text, profile):
+        info = ctx.textgen.analyze_vacancy(vacancy_text, profile)
+        if is_transient_analysis(info):
+            raise _UnparsedAnalysis()
+        analyses[id(profile)] = info
+        return info['score'], info.get('reason', '')
+    scores = await asyncio.to_thread(score_profiles, analyze, text, profiles)
+    return scores, analyses[id(profiles[scores.best_key])]
+
+def _bump(ctx, ident, max_attempts):
+    if ctx.db.linkedin_bump_attempt(ident, max_attempts) == 'failed':
+        ctx.log.warning('[linkedin] vacancy %s failed after %s attempts', ident, max_attempts)
+
+
+async def run_linkedin_pass(ctx, source=None):
+    async with _LOCK:
+        cfg = ctx.app.cfg.linkedin
+        counts = dict.fromkeys(('pages', 'new', 'filtered', 'scored', 'sent', 'pending', 'errors', 'remote_cut', 'unclear'), 0)
+        if _backoff_remaining(ctx) > 0:
+            ctx.log.info('[linkedin] pass skipped during backoff')
+            counts['result'] = 'backoff'
+            return counts
+        source = source or make_source(cfg)
+        result, requests = 'ok', 0
+        async def request(fn, *args):
+            nonlocal requests
+            if requests:
+                await asyncio.sleep(random.uniform(*cfg.request_pause))
+            requests += 1
+            return await fn(*args)
+        try:
+            profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+            queries = cfg.queries or default_queries(profiles)
+            pairs = query_plan(
+                [q + ' remote' if cfg.append_remote and not re.search(r'\bremote\b', q, re.I) else q
+                 for q in queries],
+                cfg.locations,
+            )
+            window = parse_posted_within(cfg.posted_within)
+            effective_pages = min(cfg.pages_per_query, cfg.max_pages)
+            cycle_hours = rotation_cycle_hours(
+                len(pairs), cfg.pages_per_query, cfg.max_pages, cfg.interval_hours,
+            )
+            if window is not None and cycle_hours * 3600 > window:
+                ctx.log.warning(
+                    '[linkedin] rotation of %s pairs exceeds search window; use fewer queries or larger max_pages',
+                    len(pairs),
+                )
+            if not pairs:
+                ctx.log.warning('[linkedin] no query/location pairs; search skipped')
+            try:
+                cursor = int(ctx.db.get_meta('linkedin_query_cursor') or 0)
+            except (TypeError, ValueError):
+                ctx.log.warning('[linkedin] invalid query cursor', exc_info=True)
+                cursor = 0
+            processed = 0
+            for index in range(len(pairs)):
+                if counts['pages'] >= cfg.max_pages:
+                    break
+                query, location = pairs[(cursor + index) % len(pairs)]
+                complete = False
+                for page in range(effective_pages):
+                    if counts['pages'] >= cfg.max_pages:
+                        break
+                    vacancies = await request(source.search, query, location, cfg.posted_within, page * 10)
+                    counts['pages'] += 1
+                    ctx.db.set_meta('linkedin_markup_fail_streak', '0')
+                    ctx.db.set_meta('linkedin_markup_alerted', '0')
+                    seen = ctx.db.linkedin_seen_ids([v.linkedin_id for v in vacancies])
+                    for vac in vacancies:
+                        if vac.linkedin_id in seen:
+                            continue
+                        filtered = not is_fresh(vac.posted_at, datetime.now(UTC), cfg.max_age_days)
+                        fields = asdict(vac)
+                        fields['norm_key'] = norm_key(vac.company, vac.title)
+                        if ctx.db.linkedin_insert(fields, 'filtered' if filtered else 'pending'):
+                            counts['new'] += 1
+                            counts['filtered'] += int(filtered)
+                    if not vacancies:
+                        complete = True
+                        break
+                else:
+                    complete = True
+                if not complete:
+                    break
+                processed += 1
+                ctx.db.set_meta('linkedin_query_cursor', str((cursor + processed) % len(pairs)))
+            for row in ctx.db.linkedin_undelivered(cfg.max_details):
+                await _deliver(ctx, row, counts)
+            for row in ctx.db.linkedin_pending(cfg.max_details):
+                if ctx.textgen is None:
+                    ctx.log.warning('[linkedin] textgen unavailable; pending retained')
+                    break
+                ident = row['linkedin_id']
+                detail = await request(source.fetch_detail, ident)
+                if detail is None:
+                    ctx.db.linkedin_set_status(ident, ('pending',), 'gone')
+                    continue
+                ctx.db.linkedin_save_detail_salary(ident, detail.salary)
+                if not detail.description:
+                    ctx.log.warning('[linkedin] vacancy %s has no description', ident)
+                    _bump(ctx, ident, cfg.max_attempts)
+                    counts['errors'] += 1
+                    continue
+                vac = _vacancy(row)
+                fmt = work_format_of(vac, detail.description)
+                counts['unclear'] += int(fmt == 'unclear')
+                eligible = eligible_profiles(profiles, fmt)
+                if not eligible:
+                    ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt)
+                    counts['remote_cut'] += 1
+                    counts['filtered'] += 1
+                    continue
+                text = scoring_text(vac, detail)
+                try:
+                    scores, info = await _analyze(ctx, text, eligible)
+                except _UnparsedAnalysis:
+                    ctx.log.warning('[linkedin] unparsed analysis')
+                    _bump(ctx, ident, cfg.max_attempts)
+                    counts['errors'] += 1
+                    continue
+                except Exception as exc:
+                    ctx.log.warning('[linkedin] analysis failed: %s', type(exc).__name__)
+                    status = ctx.db.linkedin_bump_llm_error(ident, cfg.max_llm_errors)
+                    if status == 'error':
+                        ctx.log.warning('[linkedin] vacancy %s reached LLM error limit', ident)
+                    counts['errors'] += 1
+                    break
+                counts['scored'] += 1
+                status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
+                saved = await with_v2(ctx, text, scores.scores, scores.best_key) if status == 'matched' else scores.scores
+                ctx.db.linkedin_save_score(ident, status, json.dumps(saved, ensure_ascii=False), scores.best_key, scores.best_score, json.dumps(info, ensure_ascii=False), fmt)
+                if status == 'matched':
+                    await _deliver(ctx, ctx.db.linkedin_get(ident), counts)
+        except LinkedInUnavailable as exc:
+            if isinstance(exc, LinkedInMarkupChanged) and not counts['pages']:
+                try:
+                    streak = int(ctx.db.get_meta('linkedin_markup_fail_streak') or 0) + 1
+                except (TypeError, ValueError):
+                    ctx.log.warning('[linkedin] invalid markup streak', exc_info=True)
+                    streak = 1
+                ctx.db.set_meta('linkedin_markup_fail_streak', str(streak))
+                if streak >= 3 and ctx.db.get_meta('linkedin_markup_alerted') != '1':
+                    try:
+                        await ctx.notifier.send(
+                            'LinkedIn: 3 прохода подряд выдача не разбирается — похоже, '
+                            'поменялась вёрстка, проверь part_linkedin/selectors.yaml'
+                        )
+                        ctx.db.set_meta('linkedin_markup_alerted', '1')
+                    except Exception:
+                        ctx.log.warning('[linkedin] markup alert failed', exc_info=True)
+            result = 'unavailable'
+            counts['errors'] += 1
+            ctx.log.warning('[linkedin] unavailable: %s', exc)
+            ctx.db.set_meta('linkedin_backoff_until', (datetime.now(UTC) + timedelta(hours=cfg.backoff_hours)).isoformat())
+        finally:
+            counts['pending'] = ctx.db.linkedin_count('pending')
+            ctx.db.log('linkedin', 'pass', result=result, detail=json.dumps(counts, ensure_ascii=False))
+        counts['result'] = result
+        return counts
+
+async def linkedin_loop(ctx):
+    await background_sleep(ctx, 'linkedin', 180, 'стартовая пауза')
+    while True:
+        try:
+            cfg = ctx.app.cfg.linkedin
+            mark_progress(ctx, 'linkedin', 'проверка условий')
+            if not cfg.enabled or not ctx.monitoring_active:
+                delay = 600
+            elif not cfg.hours[0] <= local_hour(ctx.app.cfg) < cfg.hours[1]:
+                delay = 900
+            else:
+                remaining = _backoff_remaining(ctx)
+                if remaining > 0:
+                    delay = max(600, remaining)
+                else:
+                    mark_progress(ctx, 'linkedin', 'поиск вакансий')
+                    await run_linkedin_pass(ctx)
+                    delay = next_sleep_seconds(cfg.interval_hours)
+        except Exception as exc:
+            mark_progress(ctx, 'linkedin', 'ошибка цикла', error=type(exc).__name__)
+            ctx.log.exception('[linkedin] ошибка фонового цикла')
+            delay = 1800
+        await background_sleep(ctx, 'linkedin', delay)

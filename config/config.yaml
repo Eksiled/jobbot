@@ -285,14 +285,25 @@ tg_outreach:
   # shadow_min_samples: 10 # минимум решений
   # shadow_target: 0.9 # целевая точность
 
-# ---------------------- ЧАСТЬ 4: LinkedIn (Playwright) --------------------
+# ---------------------- ЧАСТЬ 4: LinkedIn (гостевой поиск) --------------------
 linkedin:
-  proxy: null                 # резидентный прокси твоего гео: http://user:pass@host:port
-  connects_daily_limit: 12    # коннекты в день (LinkedIn режет на ~20-25)
-  messages_daily_limit: 5
-  easy_apply_daily_limit: 5
-  work_hours: [9, 20]         # активность только в эти часы (локальное время)
-  selectors_file: "part_linkedin/selectors.yaml"
+  enabled: false              # включить источник
+  source: guest               # открытый гостевой поиск
+  queries: []                 # пусто: роли из профиля
+  append_remote: true         # добавить remote к запросам
+  locations: [Worldwide, European Union]
+  posted_within: r604800       # период публикации LinkedIn
+  interval_hours: 8
+  hours: [9, 23]              # часы поиска
+  max_pages: 6
+  pages_per_query: 1
+  max_details: 15
+  request_pause: [6, 12]      # пауза между запросами, секунды
+  backoff_hours: 2            # пауза при недоступности
+  max_age_days: 14
+  max_attempts: 3
+  max_llm_errors: 6
+  proxy: null                 # резерв для будущего браузерного источника
 
 anomalies:
   enabled: true

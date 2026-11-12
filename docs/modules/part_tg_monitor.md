@@ -90,6 +90,9 @@
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при
   `cfg.tg_monitor.filter.require_remote` (читается из живого cfg на каждом вызове; тот же флаг в discovery-скрининге).
   С 07.11 его переключает ЕДИНЫЙ тумблер «🖥 Формат» в ⚙️ Настройках вместе с `hh.search.schedule` (см. settings_menu).
+- **`core/relocation.work_format_signals(text)` (12.11):** множество ВСЕХ найденных форматов (remote/hybrid/onsite) с теми же исключениями
+  «офис опционально», что у `work_format` (общий хелпер `_valid_onsite_match`); `work_format` (первая категория по порядку remote→hybrid→onsite)
+  не изменился. Зовёт `part_linkedin.logic.work_format_of`.
 - **Релокация в скоринге (09.11):** `_deliver_row` после `score_profiles` — вердикт `relocation_verdict(apply_text, profile.location)`
   на каждый профиль → `apply_relocation_penalty` (−`general.relocation_penalty`) → победитель пересчитан; порог `min_match_score`
   (`low_match`) — по СЫРОМУ скору (решение юзера: в ленте остаются), хранится/показывается штрафованный; карточка +

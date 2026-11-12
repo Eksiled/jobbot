@@ -1,0 +1,112 @@
+# part_linkedin — LinkedIn как источник вакансий (read-only, гостевой режим, 12.11, M2 #14)
+
+## Назначение
+Фоновый сбор вакансий LinkedIn через гостевые HTTP-эндпоинты (без логина и cookie) → дочитывание описания → жёсткий фильтр
+удалёнки по профилю → тот же мультипрофильный LLM-скоринг, что у HH/Хабра (v1 + v2 в тени) → карточка владельцу.
+**Отклик — руками** (владелец залогинен в своём браузере); Easy Apply, коннекты и сообщения с аккаунта НЕ делаем (основной
+аккаунт = главный проф. актив). **Выключено по умолчанию** (`linkedin.enabled=false`); живой прогон и включение — через мейн.
+Разведка эндпоинтов — `docs/linkedin_guest_probe.md`.
+
+Решения владельца 12.11: источник — гость (1а), позже возможен браузер с логином (1б) → источник = заменяемый слой;
+удалёнка — жёстко по профилю (вариант Б, см. ниже), формат не указан → не отсекаем, пометка «❓ удалёнка не указана»;
+гео Worldwide + European Union; компании из `eastern_roots_companies.xlsx` — отдельный следующий слайс; посты — отдельный слайс
+под вторым аккаунтом LinkedIn (4б).
+
+## Под-сервисы
+### `source.py` — слой источника (I/O)
+- `LinkedInVacancy` (dataclass: linkedin_id, title, company, company_slug, location, url `…/jobs/view/<id>/`, posted_at, salary) ·
+  `LinkedInDetail` (description, salary, criteria, location).
+- `LinkedInSource` (`typing.Protocol`): `search(keywords, location, posted_within, start) -> list[LinkedInVacancy]` и
+  `fetch_detail(linkedin_id) -> LinkedInDetail | None` (None = вакансия снята, 404/410). **Зачем:** runner/logic знают только
+  протокол → будущий `BrowserSource` (Playwright с логином, 1б/4б) встаёт без переделки.
+- `GuestHttpSource` — stdlib `urllib` в `asyncio.to_thread`, таймаут 20 с, браузерный UA, без cookie/личных данных;
+  `GET /jobs-guest/jobs/api/seeMoreJobPostings/search?keywords&location&f_TPR&start` и `GET /jobs-guest/jobs/api/jobPosting/<id>`.
+  Крошечное тело (< 50 байт) = конец выдачи → `[]`.
+- `LinkedInMarkupChanged(LinkedInUnavailable)` — непустая (>50 байт) выдача без челленджа и без единой разобранной карточки = вероятная
+  смена вёрстки. Runner считает такие проходы подряд (kv `linkedin_markup_fail_streak`, сброс при любой разобранной странице); на 3-м —
+  ОДНО уведомление владельцу в Telegram («проверь selectors.yaml»), флаг kv `linkedin_markup_alerted` не даёт повторять до сброса.
+- `LinkedInUnavailable` — 429/5xx/403/999/таймаут/сеть/страница-челлендж: **транзиент** (класс B), проход прерывается, ничего не
+  помечается отрицательно.
+- `make_source(cfg)` — `cfg.source == 'guest'` → `GuestHttpSource`; иное → `ValueError` (точка подключения `BrowserSource`).
+
+### `logic.py` — чистое (без I/O), тесты `tests/test_linkedin_logic.py`
+- `parse_search(html)` — карточки выдачи (`<li>`, id из `urn:li:jobPosting:<id>`, без id/названия → пропуск, никогда не падает) ·
+  `is_challenge_page(html)` (meta-refresh на linkedin.com без карточек — ответ анти-бота) · `parse_detail(html)` (описание
+  `show-more-less-html__markup`, зарплата, критерии, локация; нет описания → None).
+- `SELECTORS` — CSS-классы из `selectors.yaml` (секция `guest:`), битый/нет файла → встроенные дефолты + WARN. LinkedIn меняет
+  вёрстку — правим YAML, не код.
+- `work_format_of(vac, description)` → remote/hybrid/onsite/unclear: сначала `core.relocation.work_format(название+локация)` (сильный
+  сигнал, «Recruiter (Remote, …)»); не ясно → описание через `core.relocation.work_format_signals` (все найденные категории): только remote →
+  remote; remote вместе с hybrid/onsite → unclear (не режем, «❓»; иначе «Hybrid role; manage a remote team» = ложная удалёнка); без remote:
+  hybrid → hybrid, только onsite → onsite; ничего → unclear.
+- `parse_search_with_skipped(html) -> (vacancies, skipped)` — то же, что `parse_search`, + число карточек с id, но без названия/полей;
+  `GuestHttpSource.search` пишет WARN при skipped > 0 (вёрстка поменялась → сверить `selectors.yaml`).
+- `eligible_profiles(profiles, work_format)` — **жёсткий фильтр удалёнки по профилю (вариант Б):** для hybrid/onsite из оценки
+  исключаются профили с ЭФФЕКТИВНЫМ `format_preference == 'remote_only'` (`core.scoring_v2.effective_scoring(p, base=первый профиль)` —
+  ребёнок без поля наследует `remote_only` базы). remote/unclear → никто не исключается. Пустой результат → вакансия `filtered`
+  БЕЗ вызова LLM.
+- `parse_posted_within('r<секунды>') -> int|None` — окно поиска в секундах; runner пишет WARN, если полный цикл ротации
+  (`rotation_cycle_hours(n_pairs, pages_per_query, max_pages, interval_hours)` = `ceil(пары / (max_pages // min(pages_per_query, max_pages))) × interval_hours`;
+  курсор сдвигается только за целую пару, поэтому страниц на пару берётся не больше `max_pages`) длиннее окна (часть вакансий пропадёт — меньше запросов / больше `max_pages`).
+  К запросу НЕ добавляется `remote`, если слово уже есть (`remote`, без регистра).
+- `default_queries(profiles)` (объединение `target_roles` всех профилей, дедуп без учёта регистра) · `query_plan(queries, locations)`
+  (декартово произведение) · `scoring_text` (кап 8000) · `format_card(vac, info, *, unclear_format, dup_status, v2_score, v2_warnings)`
+  («🟦 LinkedIn: … — мэтч N%», «🧪 v2: N%» + предупреждения, «❓ удалёнка не указана», «⚠️ Похоже, уже есть: HH/Хабр (статус: …)»,
+  строка «💰 з/п»: зарплата из выдачи, иначе со страницы вакансии (`detail_salary`), иначе из разбора LLM; кап 3500 с сохранением ссылки) · реэкспорт `norm_key`, `is_fresh`, `is_transient_analysis`, `next_sleep_seconds` из Хабра/ядра.
+
+### `runner.py` — оркестратор
+- `run_linkedin_pass(ctx, source=None) -> dict` (счётчики pages/new/filtered/scored/sent/pending/errors/remote_cut/unclear + result):
+  пары (запрос × локация), запросы = `cfg.queries` или `default_queries`, при `append_remote` к запросу добавляется слово `remote`
+  (гостю фильтр `f_WT` НЕ работает — разведка). **Ротация:** курсор kv `linkedin_query_cursor` — проход начинает с курсора и берёт
+  не больше `max_pages` страниц выдачи суммарно, курсор сдвигается на число обработанных пар. Новые id → `pending` (старше
+  `max_age_days` → `filtered`). Сначала дослать недоставленные `matched`, затем до `max_details` `pending`: карточка (None → `gone`;
+  нет описания → +попытка, кап → `failed`) → формат → `eligible_profiles` (пусто → `filtered`, `remote_cut`) → скоринг только
+  допущенных профилей (`score_profiles` + `analyze_vacancy`; нераспознанный ответ → +попытка; исключение LLM → `llm_errors`+1 и стоп,
+  кап `max_llm_errors` → `error`) → порог `threshold_for_key` → `matched` (+ v2 в тени `with_v2`) / `below`; формат пишется в строку.
+  Пауза `request_pause` между ВСЕМИ HTTP-запросами, модульный `asyncio.Lock`. `LinkedInUnavailable` → стоп, результат `unavailable`,
+  kv `linkedin_backoff_until` = сейчас + `backoff_hours`; активный бэкофф проверяется и в начале прохода (результат `backoff`, 0 запросов).
+  Курсор ротации сдвигается только за ПОЛНОСТЬЮ обработанные пары (оборванная лимитом `max_pages` пара — первая в следующем проходе);
+  пустой список пар → WARN, поиск пропущен. Итог → `action_log` (`linkedin`/`pass`).
+- `linkedin_loop(ctx)` — фон (`core.background`, имя `linkedin`): старт через 180 с; выключено/мониторинг на паузе → 10 мин; вне
+  `hours` → 15 мин; активный бэкофф → сон до его конца (мин. 10 мин); иначе проход и сон ~`interval_hours` (джиттер ±20%); сбой → 30 мин.
+- `linkedin_card(ctx, row)` / `linkedin_card_minimal(row)` — карточка из строки БД (общая для доставки и `/deferred`) и запасная без
+  разбора JSON. Кросс-дубль: `hh_status_by_key`, иначе `habr_status_by_key` по `norm_key` — **помечаем, не скрываем**.
+- `card_kb(linkedin_id, url, scores=None)` — «🔗 Открыть» (URL) + «✅ Откликнулся вручную» (`liapplied:`), «📌 Отложить» (`lidefer:`)
+  + «👎 Не интересно» (`liskip:`), при v2 — ряд «🧪 разбивка v2» (`v2b:linkedin:<id>`).
+
+### `__init__.py`
+- `linkedin_mark(ctx, ident, action, allowed_from)` — единый переход статуса (`lidefer` matched→deferred, `liskip` matched|deferred→
+  declined, `liapplied` matched|deferred→applied) через атомарный `db.linkedin_set_status` + `action_log` `linkedin/deferred|declined|
+  applied_manual`. Зовут колбэк карточки и блок LinkedIn в `/deferred`.
+- `parse_linkedin_callback(data)` — строгий `fullmatch` `(lidefer|liskip|liapplied):[0-9]{1,20}`. `LINKEDIN_DEFERRED_OPTIONS` — триаж в `/deferred`.
+- `setup(ctx)` — колбэки (только владелец), после действия на карточке остаётся «🔗 Открыть» (+ «✅» после defer); старт фон-петли.
+
+## Инварианты-грабли
+- **Класс B:** сеть/HTTP/челлендж/LLM ≠ вердикт; `filtered`/`below`/`gone` — только по реальному признаку.
+- **Анти-бан:** ≤ `max_pages` + `max_details` запросов за проход (дефолт 6 + 15), пауза 6–12 с, раз в ~8 ч, бэкофф 2 ч на 429.
+  429 ловили уже на 2-м запросе разведки — порог непредсказуем.
+- **Класс A:** формат работы — регэкспы по границе слова (`core.relocation`), не подстрока.
+- Гостю НЕ отдаётся ссылка на внешний ATS и нет поля «формат работы» — только текст.
+- Доставка at-least-once (как Хабр): `delivered_at` после `send`.
+- Старая таблица `linkedin_actions` (заглушка эпохи коннектов/Easy Apply) не используется этим модулем.
+
+## Конфиг — `linkedin:` (`core/config.LinkedInCfg`)
+`enabled` (false) · `source` ('guest') · `queries` ([] → из профилей) · `append_remote` (true) · `locations` (Worldwide, European Union) ·
+`posted_within` ('r604800' = неделя, параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
+`max_details` (15) · `request_pause` ([6,12]) · `backoff_hours` (2) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) ·
+`proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
+
+## Связи
+- **Зовёт:** `core/relocation` (`work_format`), `core/scoring_v2` (`effective_scoring`), `core/scoring` (`score_profiles`,
+  `threshold_for_key`), `core/scoring_v2_shadow(_io)` (`with_v2`, `v2_button_row`), `core/text_gen` (`analyze_vacancy`), `core/notify`,
+  `core/db` (`linkedin_*`, `hh_status_by_key`, `habr_status_by_key`, kv), `core/background`, `core/timeutils`, `core/vacancy_key`,
+  `part_habr.logic` (общие чистые хелперы).
+- **Кто зовёт:** `main.PARTS` (после `part_habr`); `part_hh.runner.show_deferred` (блок LinkedIn); `core/scoring_v2_shadow_io`
+  (разбивка v2 по `linkedin_vacancies`).
+
+## Таблицы БД
+`linkedin_vacancies` (linkedin_id UNIQUE; title, company, company_slug, location, url, posted_at, salary, work_format, norm_key;
+статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error`; attempts, llm_errors; match_scores/best_key/best_score/
+analysis_info; delivered_at; `detail_salary` — с 12.11, ALTER в `_migrate`, пишется при дочитывании карточки для любого исхода). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
+`linkedin_pending`, `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score`
+(+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`, `linkedin_save_detail_salary`; read-only `habr_status_by_key`.

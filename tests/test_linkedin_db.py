@@ -1,0 +1,41 @@
+import sqlite3
+
+from core.db import DB
+from core.scoring_v2_shadow import parse_v2_callback
+from core.vacancy_key import norm_key
+from part_linkedin import parse_linkedin_callback
+
+
+def test_migration_and_transitions(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    sqlite3.connect(path).close()
+    db = DB(path)
+    assert db.conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='ix_linkedin_status'").fetchone()
+    assert db.linkedin_insert({'linkedin_id': '123', 'title': 'Role', 'company': 'Acme'}, 'matched')
+    assert db.linkedin_set_status('123', ('matched',), 'deferred')
+    assert not db.linkedin_set_status('123', ('matched',), 'declined')
+    assert db.linkedin_set_status('123', ('deferred',), 'applied')
+    assert db.funnel('0000', '9999')['applied_by']['linkedin'] == 1
+    key = norm_key('Acme', 'Role')
+    db.habr_insert({'habr_id': '1', 'norm_key': key}, 'deferred')
+    assert db.habr_status_by_key(key) == 'deferred'
+    db.close()
+
+
+def test_callbacks():
+    assert parse_linkedin_callback('lidefer:123') == ('lidefer', '123')
+    assert parse_linkedin_callback('lidefer:123x') is None
+    assert parse_linkedin_callback('lidefer:' + '1' * 21) is None
+    assert parse_v2_callback('v2b:linkedin:123') == ('linkedin', '123')
+
+
+def test_detail_salary_migrates_existing_linkedin_table(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    conn = sqlite3.connect(path)
+    conn.execute('CREATE TABLE linkedin_vacancies (id INTEGER PRIMARY KEY, status TEXT)')
+    conn.commit()
+    conn.close()
+    db = DB(path)
+    columns = {row[1] for row in db.conn.execute('PRAGMA table_info(linkedin_vacancies)')}
+    assert 'detail_salary' in columns
+    db.close()

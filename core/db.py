@@ -45,6 +45,13 @@ SCHEMA: list[str] = [
         created_at        TEXT NOT NULL
     )
     """,
+    """CREATE TABLE IF NOT EXISTS linkedin_vacancies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, linkedin_id TEXT NOT NULL UNIQUE,
+        title TEXT, company TEXT, company_slug TEXT, location TEXT, url TEXT, posted_at TEXT,
+        salary TEXT, detail_salary TEXT, work_format TEXT, norm_key TEXT, status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, llm_errors INTEGER NOT NULL DEFAULT 0,
+        match_scores TEXT, best_key TEXT, best_score INTEGER, analysis_info TEXT,
+        delivered_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS habr_vacancies (
         id INTEGER PRIMARY KEY AUTOINCREMENT, habr_id TEXT NOT NULL UNIQUE,
         title TEXT, company TEXT, url TEXT, divisions TEXT, grade TEXT, salary TEXT,
@@ -206,6 +213,7 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
+    "linkedin_vacancies": {"detail_salary": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
@@ -392,6 +400,7 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_linkedin_status ON linkedin_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
@@ -1298,7 +1307,8 @@ class DB:
         }
         habr_applied = self.conn.execute(
             "SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
-        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u) + habr_applied
+        linkedin_applied = self.conn.execute("SELECT COUNT(*) FROM linkedin_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
+        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u) + habr_applied + linkedin_applied
         outcomes = {}
         for val in ("reply", "interview", "offer", "reject", "viewed"):
             outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
@@ -1315,6 +1325,7 @@ class DB:
             "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
             "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u),
             "habr": habr_applied,
+            "linkedin": linkedin_applied,
         }
         return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
@@ -1369,9 +1380,11 @@ class DB:
             "hh_sent_manual": count("SELECT COUNT(*) FROM hh_applications WHERE status='sent' AND COALESCE(applied_by,'')<>'bot' AND sent_at>=? AND sent_at<?"),
             "tg_email": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND apply_method='email' AND outreach_sent_at>=? AND outreach_sent_at<?"),
             "tg_dm": count("SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND COALESCE(apply_method,'')<>'email' AND NOT (COALESCE(outreach_by,'')='manual' AND COALESCE(apply_method,'') IN ('site','linkedin','hh')) AND outreach_sent_at>=? AND outreach_sent_at<?"),
-            "ext_manual": count("SELECT (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND outreach_by='manual' AND apply_method IN ('site','linkedin','hh') AND outreach_sent_at>=? AND outreach_sent_at<?) + (SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?)", (s, u, s, u)),
-            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred') + (SELECT COUNT(*) FROM habr_vacancies WHERE status='deferred')", ()),
+            "ext_manual": count("SELECT (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='sent' AND outreach_by='manual' AND apply_method IN ('site','linkedin','hh') AND outreach_sent_at>=? AND outreach_sent_at<?) + (SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?) + (SELECT COUNT(*) FROM linkedin_vacancies WHERE status='applied' AND updated_at>=? AND updated_at<?)", (s, u, s, u, s, u)),
+            "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred') + (SELECT COUNT(*) FROM habr_vacancies WHERE status='deferred') + (SELECT COUNT(*) FROM linkedin_vacancies WHERE status='deferred')", ()),
             "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
+            "linkedin_seen": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE created_at>=? AND created_at<?"),
+            "linkedin_matched": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
             "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
         }
@@ -1389,6 +1402,8 @@ class DB:
             "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
         result["habr_best_keys"] = [row[0] for row in self.conn.execute(
             "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
+        result["linkedin_best_keys"] = [row[0] for row in self.conn.execute(
+            "SELECT best_key FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
         return result
 
     @_db_locked
@@ -1900,6 +1915,99 @@ class DB:
             "SELECT * FROM habr_vacancies WHERE status='deferred' ORDER BY created_at DESC"
         ).fetchall()
 
+    # ---------------- LinkedIn ----------------
+    @_db_locked
+    def linkedin_seen_ids(self, ids):
+        if not ids:
+            return set()
+        result = set()
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            query = ','.join('?' for _ in batch)
+            result.update(row[0] for row in self.conn.execute(
+                f'SELECT linkedin_id FROM linkedin_vacancies WHERE linkedin_id IN ({query})', batch))
+        return result
+
+    @_db_locked
+    def linkedin_insert(self, vac_fields, status):
+        fields = ('linkedin_id', 'title', 'company', 'company_slug', 'location', 'url', 'posted_at', 'salary', 'norm_key')
+        now = utcnow_iso()
+        values = [vac_fields.get(key) for key in fields] + [status, now, now]
+        columns = ','.join(fields) + ',status,created_at,updated_at'
+        cursor = self.conn.execute(f"INSERT OR IGNORE INTO linkedin_vacancies ({columns}) VALUES ({','.join('?' for _ in values)})", values)
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    @_db_locked
+    def linkedin_pending(self, limit):
+        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at, id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def linkedin_count(self, status):
+        return self.conn.execute('SELECT COUNT(*) FROM linkedin_vacancies WHERE status=?', (status,)).fetchone()[0]
+
+    @_db_locked
+    def linkedin_undelivered(self, limit):
+        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='matched' AND delivered_at IS NULL ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def linkedin_save_detail_salary(self, linkedin_id, salary):
+        self.conn.execute(
+            "UPDATE linkedin_vacancies SET detail_salary=? WHERE linkedin_id=? AND status='pending'",
+            (salary, linkedin_id),
+        )
+        self.conn.commit()
+
+    @_db_locked
+    def linkedin_bump_attempt(self, linkedin_id, max_attempts):
+        self.conn.execute("UPDATE linkedin_vacancies SET attempts=attempts+1, status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END, updated_at=? WHERE linkedin_id=? AND status='pending'", (max_attempts, utcnow_iso(), linkedin_id))
+        row = self.conn.execute('SELECT status FROM linkedin_vacancies WHERE linkedin_id=?', (linkedin_id,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def linkedin_bump_llm_error(self, linkedin_id, max_llm_errors) -> str:
+        self.conn.execute("UPDATE linkedin_vacancies SET llm_errors=llm_errors+1, status=CASE WHEN llm_errors+1>=? THEN 'error' ELSE 'pending' END, updated_at=? WHERE linkedin_id=? AND status='pending'", (max_llm_errors, utcnow_iso(), linkedin_id))
+        row = self.conn.execute('SELECT status FROM linkedin_vacancies WHERE linkedin_id=?', (linkedin_id,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def linkedin_save_score(self, linkedin_id, status, match_scores_json, best_key, best_score, analysis_info=None, work_format=None):
+        self.conn.execute("UPDATE linkedin_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,work_format=?,updated_at=? WHERE linkedin_id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, work_format, utcnow_iso(), linkedin_id))
+        self.conn.commit()
+
+    @_db_locked
+    def linkedin_mark_delivered(self, linkedin_id):
+        now = utcnow_iso()
+        self.conn.execute("UPDATE linkedin_vacancies SET delivered_at=?,updated_at=? WHERE linkedin_id=? AND status='matched'", (now, now, linkedin_id))
+        self.conn.commit()
+
+    @_db_locked
+    def linkedin_set_status(self, linkedin_id, from_statuses, to):
+        if not from_statuses:
+            return False
+        placeholders = ','.join('?' for _ in from_statuses)
+        cur = self.conn.execute(f'UPDATE linkedin_vacancies SET status=?,updated_at=? WHERE linkedin_id=? AND status IN ({placeholders})', (to, utcnow_iso(), linkedin_id, *from_statuses))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def linkedin_get(self, linkedin_id):
+        return self.conn.execute('SELECT * FROM linkedin_vacancies WHERE linkedin_id=?', (linkedin_id,)).fetchone()
+
+    @_db_locked
+    def linkedin_deferred(self):
+        return self.conn.execute(
+            "SELECT * FROM linkedin_vacancies WHERE status='deferred' ORDER BY created_at DESC"
+        ).fetchall()
+
+    @_db_locked
+    def habr_status_by_key(self, key):
+        if not key:
+            return None
+        row = self.conn.execute('SELECT status FROM habr_vacancies WHERE norm_key=? ORDER BY id DESC LIMIT 1', (key,)).fetchone()
+        return row['status'] if row else None
     @_db_locked
     def hh_status_by_key(self, key):
         from core.vacancy_key import norm_key

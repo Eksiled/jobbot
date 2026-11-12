@@ -227,3 +227,23 @@ def test_autopilot_optional_blocks():
                                  'precision': .75, 'missed': 1, 'blocked': 2}}
     assert 'Тень автопилота (7 дн)' in ds.render_summary(d)
     assert '✅ можно включать' in ds.render_summary(d)
+
+
+def test_linkedin_summary_counts_and_profile_breakdown(tmp_path):
+    db = DB(tmp_path / 'summary.sqlite')
+    db.linkedin_insert({'linkedin_id': '1'}, 'matched')
+    db.linkedin_insert({'linkedin_id': '2'}, 'pending')
+    db.conn.execute("UPDATE linkedin_vacancies SET best_key='hr' WHERE linkedin_id='1'")
+    db.conn.commit()
+    counts = db.daily_summary_counts('0000', '9999')
+    assert counts['linkedin_seen'] == 2
+    assert counts['linkedin_matched'] == 1
+    assert counts['linkedin_best_keys'] == ['hr']
+    assert ds.profile_breakdown([], [], counts['linkedin_best_keys']) == {'hr': 1}
+    d = data()
+    d.update(counts=counts, linkedin_enabled=True, habr_enabled=True)
+    text = ds.render_summary(d)
+    assert '  Habr: 0 → мэтчей 0\n  LinkedIn: 2 → мэтчей 1' in text
+    d['linkedin_enabled'] = False
+    assert 'LinkedIn:' not in ds.render_summary(d)
+    db.close()

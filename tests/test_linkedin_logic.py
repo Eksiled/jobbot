@@ -1,0 +1,106 @@
+from core.config import Profile
+from core.relocation import work_format, work_format_signals
+from part_linkedin.logic import (
+    default_queries,
+    eligible_profiles,
+    format_card,
+    is_challenge_page,
+    parse_detail,
+    parse_search,
+    query_plan,
+    rotation_cycle_hours,
+    work_format_of,
+)
+
+
+def test_rotation_cycle_counts_whole_pairs_per_pass():
+    assert rotation_cycle_hours(3, 4, 6, 2) == 6
+    assert rotation_cycle_hours(2, 4, 2, 2) == 4
+    assert rotation_cycle_hours(0, 4, 6, 2) == 0
+
+
+def test_guest_cards_and_detail():
+    html = '''<li><div data-entity-urn="urn:li:jobPosting:123"><h3 class="base-search-card__title">Recruiter</h3><h4 class="base-search-card__subtitle"><a href="/company/acme">Acme &amp; Co</a></h4><span class="job-search-card__location">Remote</span><time datetime="2026-11-12"></time><span class="job-search-card__salary-info">$100</span></div></li><li><div data-entity-urn="urn:li:jobPosting:456"><h3 class="base-search-card__title">Engineer</h3></div></li><li><div data-entity-urn="urn:li:jobPosting:789"></div></li>'''
+    cards = parse_search(html)
+    assert [v.linkedin_id for v in cards] == ['123', '456']
+    assert cards[0].company == 'Acme & Co'
+    assert cards[0].company_slug == 'acme'
+    assert work_format_of(cards[0], '') == 'remote'
+    detail = parse_detail('''<div class="show-more-less-html__markup"><p>First<br>Second</p><li>Third</li></div><span class="compensation__salary">$100</span><h3 class="description__job-criteria-subheader">Level</h3><span class="description__job-criteria-text">Senior</span>''')
+    assert detail.description == 'First\nSecond\nThird'
+    assert detail.criteria == {'Level': 'Senior'}
+    assert detail.salary == '$100'
+    assert is_challenge_page('<meta http-equiv="refresh" content="0;url=https://www.linkedin.com/">')
+    card = format_card(cards[0], {'score': 80, 'reason': 'x' * 4000}, unclear_format=True, dup_status='HH (статус: applied)', v2_score=90)
+    assert '🧪 v2: 90%' in card and len(card) <= 3500 and card.endswith(cards[0].url)
+
+
+def test_profile_inheritance_and_queries():
+    base = Profile(target_roles=['Recruiter'], scoring={'format_preference': 'remote_only'})
+    child = Profile(target_roles=['recruiter', 'HR'])
+    profiles = {'base': base, 'child': child}
+    assert not eligible_profiles(profiles, 'onsite')
+    assert not eligible_profiles(profiles, 'hybrid')
+    assert eligible_profiles(profiles, 'unclear') == profiles
+    assert eligible_profiles(profiles, 'remote') == profiles
+    assert default_queries(profiles) == ['Recruiter', 'HR']
+    assert query_plan(['a', 'b'], ['x', 'y']) == [('a', 'x'), ('a', 'y'), ('b', 'x'), ('b', 'y')]
+
+
+def test_work_format_prioritizes_card_and_handles_conflicting_description():
+    vac = parse_search('<li data-entity-urn="urn:li:jobPosting:1"><h3 class="base-search-card__title">Recruiter</h3></li>')[0]
+    assert work_format_of(vac, 'Hybrid role in Berlin; manage a remote team') == 'unclear'
+    assert work_format_of(vac, 'Hybrid role in Berlin') == 'hybrid'
+    assert work_format_of(vac, 'Remote; office optional') == 'remote'
+    vac.title = 'Senior Recruiter (Remote, Santiago)'
+    assert work_format_of(vac, 'Hybrid role') == 'remote'
+    vac.title = 'Recruiter'
+    vac.location = 'On-site'
+    assert work_format_of(vac, 'Remote team') == 'onsite'
+
+
+def test_description_hybrid_and_onsite_excludes_remote_only_profile():
+    vac = parse_search(
+        '<li data-entity-urn="urn:li:jobPosting:1">'
+        '<h3 class="base-search-card__title">Recruiter</h3></li>'
+    )[0]
+    profiles = {
+        'remote': Profile(scoring={'format_preference': 'remote_only'}),
+    }
+
+    work_format = work_format_of(vac, 'Hybrid role with on-site work')
+
+    assert work_format == 'hybrid'
+    assert eligible_profiles(profiles, work_format) == {}
+
+
+def test_description_remote_and_onsite_is_unclear():
+    vac = parse_search(
+        '<li data-entity-urn="urn:li:jobPosting:1">'
+        '<h3 class="base-search-card__title">Recruiter</h3></li>'
+    )[0]
+
+    assert work_format_of(vac, 'Remote role with on-site work') == 'unclear'
+
+
+def test_relocation_work_format_keeps_precedence_and_office_exclusions():
+    assert work_format('Hybrid role; remote team') == 'remote'
+    assert work_format('Hybrid role; on-site') == 'hybrid'
+    assert work_format('Microsoft Office: Word') == 'unclear'
+    assert work_format('office optional') == 'unclear'
+    assert work_format('office optional; on-site') == 'onsite'
+    assert work_format_signals('Hybrid role; remote team; office optional') == {'hybrid', 'remote'}
+
+
+def test_salary_fallback_and_search_window_parser():
+    from part_linkedin.logic import parse_posted_within
+
+    vac = parse_search('<li data-entity-urn="urn:li:jobPosting:1"><h3 class="base-search-card__title">Role</h3></li>')[0]
+    info = {'salary': 'estimated'}
+    assert 'detail' in format_card(vac, info, unclear_format=False, dup_status=None, detail_salary='detail')
+    vac.salary = 'search'
+    assert 'з/п: search' in format_card(vac, info, unclear_format=False, dup_status=None, detail_salary='detail')
+    vac.salary = ''
+    assert 'з/п: estimated' in format_card(vac, info, unclear_format=False, dup_status=None)
+    assert parse_posted_within('r604800') == 604800
+    assert parse_posted_within('604800') is None

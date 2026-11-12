@@ -57,16 +57,25 @@ def _alias_pattern(alias):
 
 _COUNTRY_PATTERNS = {code: tuple(_alias_pattern(a) for a in aliases) for code, aliases in COUNTRY_ALIASES.items()}
 
+def _valid_onsite_match(text, match):
+    if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
+        return False
+    before = _CLAUSE_BREAK.split(text[max(0, match.start() - 40):match.start()])[-1]
+    tail = _CLAUSE_BREAK.split(text[match.end():match.end() + 40], maxsplit=1)[0]
+    return not (_OPTIONAL_OFFICE.search(before) or _OPTIONAL_OFFICE.search(tail))
+
+def work_format_signals(text: str) -> set[str]:
+    signals = set()
+    for pattern, name in ((_REMOTE, 'remote'), (_HYBRID, 'hybrid'), (_ONSITE, 'onsite')):
+        if any(name != 'onsite' or _valid_onsite_match(text, match) for match in pattern.finditer(text)):
+            signals.add(name)
+    return signals
+
 def work_format(text: str) -> str:
     for pattern, name in ((_REMOTE, 'remote'), (_HYBRID, 'hybrid'), (_ONSITE, 'onsite')):
         for match in pattern.finditer(text):
-            if name == 'onsite':
-                if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
-                    continue
-                before = _CLAUSE_BREAK.split(text[max(0, match.start() - 40):match.start()])[-1]
-                tail = _CLAUSE_BREAK.split(text[match.end():match.end() + 40], maxsplit=1)[0]
-                if _OPTIONAL_OFFICE.search(before) or _OPTIONAL_OFFICE.search(tail):
-                    continue
+            if name == 'onsite' and not _valid_onsite_match(text, match):
+                continue
             return name
     return 'unclear'
 

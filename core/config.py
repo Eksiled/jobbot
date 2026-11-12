@@ -126,6 +126,26 @@ def _validate_pair(v: list[int]) -> list[int]:
 IntPair = Annotated[list[int], AfterValidator(_validate_pair)]
 
 
+class LinkedInCfg(BaseModel):
+    enabled: bool = False
+    source: str = 'guest'
+    queries: list[str] = Field(default_factory=list)
+    append_remote: bool = True
+    locations: list[str] = Field(default_factory=lambda: ['Worldwide', 'European Union'])
+    posted_within: str = 'r604800'
+    interval_hours: float = Field(8, gt=0)
+    hours: IntPair = Field(default_factory=lambda: [9, 23])
+    max_pages: int = Field(6, ge=1, le=20)
+    pages_per_query: int = Field(1, ge=1, le=5)
+    max_details: int = Field(15, ge=1, le=50)
+    request_pause: IntPair = Field(default_factory=lambda: [6, 12])
+    backoff_hours: float = Field(2, gt=0)
+    max_age_days: int = 14
+    max_attempts: int = Field(3, ge=1)
+    max_llm_errors: int = Field(6, ge=1)
+    proxy: str | None = None  # Reserved for a future browser source; unused by guest.
+
+
 class HabrCfg(BaseModel):
     enabled: bool = False
     base_url: str = "https://career.habr.com"
@@ -211,15 +231,6 @@ class TgOutreachCfg(BaseModel):
     shadow_window_days: int = Field(default=7, ge=1)
     shadow_min_samples: int = Field(default=10, ge=1)
     shadow_target: float = Field(default=0.9, gt=0, le=1)
-
-
-class LinkedinCfg(BaseModel):
-    proxy: str | None = None
-    connects_daily_limit: int = 12
-    messages_daily_limit: int = 5
-    easy_apply_daily_limit: int = 5
-    work_hours: IntPair = Field(default_factory=lambda: [9, 20])
-    selectors_file: str = "part_linkedin/selectors.yaml"
 
 
 class DiscoveryCfg(BaseModel):
@@ -567,8 +578,8 @@ class Config(BaseModel):
     tg_monitor: TgMonitorCfg = Field(default_factory=TgMonitorCfg)
     hh: HhCfg = Field(default_factory=HhCfg)
     habr: HabrCfg = Field(default_factory=HabrCfg)
+    linkedin: LinkedInCfg = Field(default_factory=LinkedInCfg)
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
-    linkedin: LinkedinCfg = Field(default_factory=LinkedinCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
     onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     hashtag: HashtagDiscoveryCfg = Field(default_factory=HashtagDiscoveryCfg)

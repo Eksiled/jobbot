@@ -123,7 +123,7 @@ contribution}], reason, preset}`; остальные ключи записи и 
   «(нет данных)», бонусы, балл до бонусов и потолка, потолок детальности, пометки. Русские названия пунктов —
   `CRITERION_LABELS`, бонусов — `BONUS_LABELS`. Битая запись → `None`.
 - `v2_callback_data(src, ident) -> str|None` / `parse_v2_callback(data) -> (src, id)|None` — кнопка **`v2b:<src>:<id>`**,
-  `src` ∈ `tg|hh|habr` (`V2_SOURCES`), `id` — только цифры (1–20), разбор `fullmatch`. Константы: `V2_KEY`,
+  `src` ∈ `tg|hh|habr|linkedin` (`V2_SOURCES`), `id` — только цифры (1–20), разбор `fullmatch`. Константы: `V2_KEY`,
   `V2_CALLBACK_PREFIX`, `V2_BUTTON_TEXT` «🧪 разбивка v2», `NO_V2_TEXT` «Для этой вакансии нет оценки v2».
 
 I/O (`core/scoring_v2_shadow_io.py`):
@@ -155,7 +155,7 @@ I/O (`core/scoring_v2_shadow_io.py`):
 
 **Где считается:** TG — `_deliver_row` после проверки порога `low_match` (не для смоука `is_test`); HH — в момент отправки
 карточки (`part_hh.runner._ensure_v2` в `run_hh_cycle`/`_send_screen_results`) и `apply_from_tg` после оценки; Хабр — `run_habr_pass` до
-`habr_save_score`, только при статусе `matched`. Подробности — в доках частей.
+`habr_save_score`, только при статусе `matched`; LinkedIn — так же в `run_linkedin_pass` (12.11). Подробности — в доках частей.
 
 ## Инварианты-грабли
 - **Скоринг v2 в тени не трогает v1.** Сбой v2 → карточка уходит без строки и кнопки v2; запись v2 лежит только у

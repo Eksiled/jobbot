@@ -2,10 +2,11 @@
 import re
 
 from aiogram import F
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton
 
 from core.background import start_background_loop
 from core.config import HabrCfg
+from part_habr.card_state import final_card_markup, forget_card
 from part_habr.logic import normalize_division
 from part_habr.runner import habr_loop
 
@@ -66,13 +67,15 @@ async def setup(ctx):
         applied = action == 'habrapplied'
         allowed = ('matched',) if defer else ('matched', 'deferred')
         if habr_mark(ctx, ident, action, allowed):
+            if not defer:
+                forget_card(ctx, ident)
             row = ctx.db.habr_get(ident)
             await cb.answer('✅ Отметил как отклик' if applied else '📌 Отложено' if defer else '👎 Скрыто')
-            if cb.message and row and row['url']:
-                buttons = [InlineKeyboardButton(text='🔗 Открыть', url=row['url'])]
-                if defer:
+            if cb.message and row and (row['url'] or not defer):
+                kb = final_card_markup(row['url'])
+                if defer and kb:
+                    buttons = kb.inline_keyboard[0]
                     buttons.append(InlineKeyboardButton(text='✅ Откликнулся вручную', callback_data=f'habrapplied:{ident}'))
-                kb = InlineKeyboardMarkup(inline_keyboard=[buttons])
                 try:
                     await cb.message.edit_reply_markup(reply_markup=kb)
                 except Exception:

@@ -52,6 +52,16 @@
   `/deferred`, когда `habr_card` падает на битой строке: вакансию всё равно можно отметить/убрать, а не держать вечно.
 - `card_kb(habr_id, url, scores=None)` — клавиатура карточки; при v2 у победителя (`scores` — разобранный `match_scores`) третий ряд — «🧪 разбивка v2» (`v2b:habr:<id>`).
 
+### `card_state.py` (12.11, #5) — кнопки исходной карточки после действия из `/deferred`
+- kv-ключ **`habr_card:<habr_id>`** → `message_id` доставленной карточки (чат всегда владельца — `notifier.owner_id`). Без миграции.
+- `remember_card(ctx, habr_id, message_id)` — из `_deliver` после `notifier.send` (он возвращает `message_id`); перечитывает статус и,
+  если он уже финальный (не `matched`/`deferred` — гонка с кликом по карточке), сразу стирает ключ. Сбой — WARN, доставку не ломает.
+- `final_card_markup(url)` — ЕДИНАЯ финальная разметка «🔗 Открыть» (нет url → `None`, кнопки убираются); её же использует прямой клик.
+- `forget_card(ctx, habr_id)` — `db.delete_meta`; зовётся при финальном статусе (прямой клик applied/skip, после `refresh_card`).
+- `refresh_card(ctx, habr_id, url)` — из `/deferred` после applied/decline: ключа нет (карточка до 12.11/уже стёрт) → молча; битый id →
+  стереть; иначе `bot.edit_message_reply_markup(owner_id, message_id, final_card_markup(url))`; любая ошибка (удалено/старое/«not
+  modified») → WARN, без исключения; ключ стирается в любом случае. «📌 Отложить» исходную карточку не трогает.
+
 ### `__init__.py`
 - `habr_mark(ctx, ident, action, allowed_from)` (11.11) — ЕДИНЫЙ переход статуса для `habrdefer`/`habrskip`/`habrapplied`:
   атомарный `db.habr_set_status` из `allowed_from` + метрика `habr/deferred|declined|applied_manual` (сбой метрики — WARN).

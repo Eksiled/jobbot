@@ -19,7 +19,8 @@ def db(tmp_path):
 
 
 def context(db, choice='defer'):
-    nf = NS(triage=AsyncMock(return_value=choice), send=AsyncMock())
+    nf = NS(triage=AsyncMock(return_value=choice), send=AsyncMock(), owner_id=42,
+            bot=NS(edit_message_reply_markup=AsyncMock()))
     return NS(db=db, notifier=nf, log=logging.getLogger(__name__), hh_running=False,
               hh_deferred_active=False, hh_stop_requested=False)
 
@@ -67,6 +68,71 @@ def test_review_choice(db, choice, status, metric, message):
     ctx.notifier.send.assert_awaited_with(message)
     logs = db.conn.execute("SELECT action FROM action_log WHERE module='habr'").fetchall()
     assert [row['action'] for row in logs] == ([metric] if metric else [])
+
+
+@pytest.mark.parametrize('choice', ['applied', 'decline', 'defer'])
+def test_review_updates_original_card(db, choice):
+    insert(db)
+    db.set_meta('habr_card:1', '123')
+    ctx = context(db, choice)
+    asyncio.run(show_deferred(ctx))
+    edit = ctx.notifier.bot.edit_message_reply_markup
+    if choice == 'defer':
+        edit.assert_not_awaited()
+        assert db.get_meta('habr_card:1') == '123'
+    else:
+        edit.assert_awaited_once()
+        kwargs = edit.await_args.kwargs
+        assert kwargs['chat_id'] == 42 and kwargs['message_id'] == 123
+        rows = kwargs['reply_markup'].inline_keyboard
+        assert len(rows) == 1 and len(rows[0]) == 1
+        assert rows[0][0].text == '🔗 Открыть'
+        assert rows[0][0].url == 'https://example.com/job'
+        assert db.get_meta('habr_card:1') is None
+
+
+@pytest.mark.parametrize('value', [None, 'invalid', '0'])
+def test_review_missing_or_invalid_card_id(db, value):
+    insert(db)
+    if value is not None:
+        db.set_meta('habr_card:1', value)
+    ctx = context(db, 'applied')
+    asyncio.run(show_deferred(ctx))
+    ctx.notifier.bot.edit_message_reply_markup.assert_not_awaited()
+    assert db.get_meta('habr_card:1') is None
+    assert db.habr_get('1')['status'] == 'applied'
+    ctx.notifier.send.assert_awaited_with('✅ Отметил как отклик.')
+
+
+def test_review_edit_failure_keeps_status_and_confirmation(db, caplog):
+    insert(db)
+    db.set_meta('habr_card:1', '123')
+    ctx = context(db, 'decline')
+    ctx.notifier.bot.edit_message_reply_markup.side_effect = RuntimeError('deleted')
+    asyncio.run(show_deferred(ctx))
+    assert db.habr_get('1')['status'] == 'declined'
+    assert db.get_meta('habr_card:1') is None
+    ctx.notifier.send.assert_awaited_with('👎 Убрал из отложенных.')
+    assert 'не удалось обновить кнопки карточки' in caplog.text
+
+
+@pytest.mark.parametrize('action', ['habrapplied', 'habrskip', 'habrdefer'])
+def test_direct_click_card_key(db, monkeypatch, action):
+    insert(db, status='matched')
+    db.set_meta('habr_card:1', '123')
+    ctx = context(db)
+    ctx.app = NS(cfg=NS(habr=NS(enabled=False)))
+    callbacks = Mock()
+    ctx.notifier.dp = NS(callback_query=callbacks)
+    monkeypatch.setattr(part_habr, 'start_background_loop', Mock())
+    asyncio.run(part_habr.setup(ctx))
+    message = NS(edit_reply_markup=AsyncMock())
+    event = NS(data=f'{action}:1', answer=AsyncMock(), message=message)
+    asyncio.run(callbacks.register.call_args_list[0].args[0](event))
+    assert db.get_meta('habr_card:1') == ('123' if action == 'habrdefer' else None)
+    buttons = message.edit_reply_markup.await_args.kwargs['reply_markup'].inline_keyboard[0]
+    assert buttons[0].text == '🔗 Открыть'
+    assert len(buttons) == (2 if action == 'habrdefer' else 1)
 
 
 @pytest.mark.parametrize('choice', ['decline', 'defer'])

@@ -42,6 +42,42 @@ def test_matched_and_already_seen(setup):
     assert detail.await_count == 1
 
 
+def test_delivery_remembers_card(setup):
+    ctx, _, _ = setup
+    ctx.notifier.send.return_value = 123
+    result = asyncio.run(runner.run_habr_pass(ctx))
+    assert result['sent'] == 1
+    assert ctx.db.get_meta('habr_card:1') == '123'
+    ctx.db.delete_meta('habr_card:1')
+    assert ctx.db.get_meta('habr_card:1') is None
+
+
+def test_delivery_forgets_card_when_applied_before_remember(setup):
+    ctx, _, _ = setup
+
+    async def send(*args, **kwargs):
+        assert ctx.db.habr_set_status('1', ('matched',), 'applied')
+        return 123
+
+    ctx.notifier.send.side_effect = send
+    result = asyncio.run(runner.run_habr_pass(ctx))
+    assert result['sent'] == 1 and result['errors'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'applied'
+    assert ctx.db.get_meta('habr_card:1') is None
+
+
+def test_remember_failure_does_not_fail_delivery(setup, monkeypatch, caplog):
+    ctx, _, _ = setup
+    ctx.notifier.send.return_value = 123
+    def fail(*args):
+        raise RuntimeError('storage failed')
+    monkeypatch.setattr(ctx.db, 'set_meta', fail)
+    result = asyncio.run(runner.run_habr_pass(ctx))
+    assert result['sent'] == 1 and result['errors'] == 0
+    assert ctx.db.habr_get('1')['delivered_at']
+    assert 'карточку' in caplog.text
+
+
 def test_below_gone_and_missing_description(setup):
     ctx, listing, detail = setup
     ctx.textgen.analyze_vacancy = lambda text, profile: {'score': 0, 'reason': 'no'}

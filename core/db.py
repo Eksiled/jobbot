@@ -499,6 +499,11 @@ class DB:
         self.conn.commit()
 
     @_db_locked
+    def delete_meta(self, key: str) -> None:
+        self.conn.execute("DELETE FROM kv WHERE key=?", (key,))
+        self.conn.commit()
+
+    @_db_locked
     def next_onboard_observation(self) -> int:
         """Persist a strictly increasing order for fetch starts and strike records."""
         key = 'onboard_observation_sequence'

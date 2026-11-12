@@ -370,7 +370,7 @@ def _deferred_card(row, profiles=None) -> str:
 
 async def _show_external_deferred(
     ctx, rows, getter, card_fn, minimal_card_fn, options, mark_fn,
-    applied_action, decline_action, source_label, id_column,
+    applied_action, decline_action, source_label, id_column, on_final=None,
 ):
     from aiogram.types import InlineKeyboardButton
 
@@ -405,6 +405,8 @@ async def _show_external_deferred(
             if choice in ('applied', 'decline'):
                 action = applied_action if choice == 'applied' else decline_action
                 updated = mark_fn(ctx, cur[id_column], action, ('deferred',))
+                if updated and on_final is not None:
+                    await on_final(ctx, cur[id_column], cur['url'])
                 message = ("✅ Отметил как отклик." if choice == 'applied'
                            else "👎 Убрал из отложенных.")
                 message = message if updated else "Статус вакансии уже изменился."
@@ -527,11 +529,12 @@ async def show_deferred(ctx: AppContext) -> None:
                     await nf.send("🚫 Убрал из отложенных.")
         if habr_rows:
             from part_habr import HABR_DEFERRED_OPTIONS, habr_mark
+            from part_habr.card_state import refresh_card
             from part_habr.runner import habr_card, habr_card_minimal
 
             await _show_external_deferred(
                 ctx, habr_rows, ctx.db.habr_get, habr_card, habr_card_minimal,
-                HABR_DEFERRED_OPTIONS, habr_mark, 'habrapplied', 'habrskip', 'Хабра', 'habr_id',
+                HABR_DEFERRED_OPTIONS, habr_mark, 'habrapplied', 'habrskip', 'Хабра', 'habr_id', on_final=refresh_card,
             )
         if linkedin_rows:
             from part_linkedin import LINKEDIN_DEFERRED_OPTIONS, linkedin_mark

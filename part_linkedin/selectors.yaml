@@ -1,23 +1,10 @@
-# Селекторы LinkedIn вынесены сюда: LinkedIn часто меняет вёрстку.
-# Значения ниже — ПЛЕЙСХОЛДЕРЫ, проверяются при реализации Части 4.
-
-search:
-  result_card: ".reusable-search__result-container"
-  profile_link: "a.app-aware-link"
-
-connect:
-  connect_button: "button[aria-label*='Connect']"
-  add_note_button: "button[aria-label='Add a note']"
-  note_textarea: "#custom-message"
-  send_button: "button[aria-label='Send now']"
-
-easy_apply:
-  easy_apply_button: ".jobs-apply-button"
-  next_button: "button[aria-label='Continue to next step']"
-  review_button: "button[aria-label='Review your application']"
-  submit_button: "button[aria-label='Submit application']"
-
-antibot:
-  captcha_markers:
-    - "security verification"
-    - "unusual activity"
+﻿guest:
+  title: base-search-card__title
+  company: base-search-card__subtitle
+  location: job-search-card__location
+  salary: job-search-card__salary-info
+  description: show-more-less-html__markup
+  detail_salary: compensation__salary
+  criteria_header: description__job-criteria-subheader
+  criteria_text: description__job-criteria-text
+  detail_location: topcard__flavor--bullet

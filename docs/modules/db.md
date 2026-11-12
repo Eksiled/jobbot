@@ -41,6 +41,7 @@
   (`hh_sent_since`/`hh_manual_since`).
 - **Ручной отклик HH:** `hh_mark_manual_if_needs_manual(vacancy_id)` отмечает `sent` и ручное происхождение,
   `hh_decline_if_needs_manual(vacancy_id)` отмечает отказ; оба меняют только `needs_manual`, чтобы не перезаписать изменившийся статус.
+- **LinkedIn (12.11, `part_linkedin`):** таблица `linkedin_vacancies` (linkedin_id UNIQUE, work_format, статусы как у Хабра + `applied`; индекс `ix_linkedin_status` в `_migrate`). Методы-зеркало `habr_*`: `linkedin_seen_ids`, `linkedin_insert`, `linkedin_pending`, `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score` (+`work_format`), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`; read-only `habr_status_by_key(norm_key)` (статус последней строки Хабра — кросс-дубль карточки LinkedIn). Воронка/сводка: `applied_by.linkedin`, LinkedIn `applied` входит в `applied`, `ext_manual` и `deferred` — как у Хабра. Подробно — `part_linkedin.md`.
 - **Хабр Карьера (09.11, `part_habr`):** таблица `habr_vacancies` (habr_id UNIQUE, статусы pending/filtered/matched/below/
   deferred/declined/gone/failed/error, attempts, llm_errors, match_scores/best_key/best_score/analysis_info, delivered_at; индекс `ix_habr_status` в
   `_migrate`). Методы `habr_seen_ids`, `habr_insert` (INSERT OR IGNORE), `habr_pending`, `habr_undelivered`, `habr_count`,
@@ -104,7 +105,7 @@
 
 ## Таблицы
 `tg_vacancies` · `hh_applications` (+`hh_delivered`, `hh_canonical_delivered`) · `linkedin_actions` ·
-`action_log` · `habr_vacancies` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
+`action_log` · `habr_vacancies` · `linkedin_vacancies` · `llm_cache` · `discovered_channels` · `channel_catalog` · `channel_onboard` · `metrics_daily` · `kv`.
 `channel_catalog`: миграционные поля `domain` (метка домена) и `direction_hits` (JSON числа постов по направлениям), обновляются через `upsert_catalog_channel`.
 `channel_onboard`: username PK · mode push|pull · status queued|joining|requested|active|failed|left · was_member ·
 attempts · last_error · peer_id/access_hash (кэш pull) · last_msg_id (курсор pull) · quality_score ·

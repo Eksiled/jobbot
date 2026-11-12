@@ -220,6 +220,8 @@ def _stored_scores(ctx, src: str, ident: str):
         row = ctx.db.get_tg_vacancy(int(ident))
     elif src == "hh":
         row = ctx.db.hh_get(ident)
+    elif src == "linkedin":
+        row = ctx.db.linkedin_get(ident)
     else:
         row = ctx.db.habr_get(ident)
     return scores_from_json(row["match_scores"]) if row is not None else None

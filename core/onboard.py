@@ -11,6 +11,7 @@ import yaml
 from core.config import CONFIG_DIR, load_app
 from core.cv_read import read_cv
 from core.direction import MARKERS, map_target_domains
+from core.privacy import mask_all_contacts
 from core.text_gen import build_textgen
 from core.text_match import TG_SERVICE_PATHS, _kw_hit
 
@@ -37,8 +38,6 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "location": "<город; готовность к релокации/удалёнке если есть>",
  "work_format": "<remote, office или hybrid; если неизвестно — пусто>",
  "salary_expectation": "<вилка если указана в CV, иначе пусто>",
- "contacts": {{"telegram": "...", "email": "...", "phone": "...", "linkedin": "...",
-               "github": "...", "website": "..."}},
  "target_roles": ["<желаемые роли, 3-7>"],
  "target_sphere": "<1-3 предложения: ЦЕЛЕВАЯ сфера/направление ролей, которые искать>",
  "relevant_examples": ["<5-10 названий ролей, ПОДХОДЯЩИХ под цель>"],
@@ -56,7 +55,6 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
 роли, которые легко спутать, но кандидат их НЕ ищет.
 Никогда не включай в reject_examples роли из опыта, заголовка или целевые роли.
-Контакты: только значения буквально присутствующие в CV, отсутствующие ключи опускай.
 filter_keywords: только названия целевых ролей/профессий и их основы (RU и EN), никогда отрасли/домены
 (fintech, e-commerce, crypto) или общие слова (product, metrics, roadmap, discovery).
 Факты бери ТОЛЬКО из текста CV, никогда не выдумывай числа, компании или результаты. Если в CV нет цифр, metrics = [].
@@ -97,40 +95,6 @@ def extract_contacts(cv_text: str) -> dict:
     email = _EMAIL.search(cv_text)
     if email:
         result['email'] = email.group()
-    return result
-
-
-def _clean_contacts(contacts: dict, cv_text: str) -> dict:
-    result = {}
-    cv_lower = cv_text.casefold()
-    emails = {m.group().casefold() for m in _EMAIL.finditer(cv_text)}
-    for key, value in contacts.items():
-        value = value.strip()
-        if key == 'telegram':
-            handle = re.fullmatch(r"(?:@|(?:https?://)?t\.me/)?(" + _HANDLE + r")", value, re.I)
-            found = handle and any(m.group(1).casefold() == handle.group(1).casefold()
-                                   for pattern in (_LABELED_TG, _TG_LINK)
-                                   for m in pattern.finditer(_EMAIL.sub('', cv_text)))
-        elif key == 'email':
-            found = value.casefold() in emails
-        elif key == 'phone':
-            digits = re.sub(r'\D', '', value)
-            pattern = r'(?<![\w])\+?' + r'[\s().-]*'.join(map(re.escape, digits)) + r'(?!\w)(?![().-]\d)'
-            matches = re.finditer(pattern, cv_text) if digits else ()
-            found = any(not re.search(r'\d[ ().-]+$', cv_text[:m.start()]) for m in matches)
-        elif key in ('linkedin', 'github', 'website'):
-            normalized = re.sub(r'^(?:https?://)?(?:www\.)?', '', value.casefold()).rstrip('/')
-            found = bool(normalized) and bool(re.search(
-                r'(?<![\w.@/-])(?:https?://)?(?:www\.)?' + re.escape(normalized)
-                + r'(?![\w-]|/[\w])', cv_lower))
-        else:
-            found = False
-        if found:
-            result[key] = '@' + handle.group(1) if key == 'telegram' else value
-        else:
-            _LOG.warning("Unsupported contact %s in CV extraction; discarded", key)
-    for key, value in extract_contacts(cv_text).items():
-        result.setdefault(key, value)
     return result
 
 
@@ -250,7 +214,8 @@ def _clean_experience(items, cv_text: str) -> list:
 
 
 def extract_from_cv(cv_text: str, textgen) -> dict:
-    prompt = ONBOARD_PROMPT.format(cv_text=cv_text)
+    masked_cv, contacts = mask_all_contacts(cv_text)
+    prompt = ONBOARD_PROMPT.format(cv_text=masked_cv)
     raw = textgen._call(textgen.relevance_model, prompt, max_tokens=4000,
                         effort="low", temperature=0.2)
     if not isinstance(raw, str):
@@ -287,7 +252,7 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
             "experience": experience,
             "reject_examples": _clean_rejects(data.get('reject_examples', []), roles),
             "filter_keywords": _clean_keywords(data),
-            "contacts": _clean_contacts(data.get('contacts', {}), cv_text)}
+            "contacts": contacts}
 
 
 def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
@@ -365,7 +330,7 @@ def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
     cv_text = read_cv(cv_path)
     if textgen is None:
         app = load_app()
-        textgen = build_textgen(app.cfg.models, app.settings)
+        textgen = build_textgen(app.cfg.models, app.settings, profiles=[app.profile, *app.profiles.values()])
     if textgen is None:
         raise RuntimeError("LLM недоступна: проверьте настройки и ключ провайдера")
     data = extract_from_cv(cv_text, textgen)

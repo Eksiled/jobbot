@@ -104,7 +104,7 @@ def _kb(rows):
 
 def _reload_profiles(ctx) -> bool:
     """Перечитать профили и перепроверить конфигурацию скоринга v2 (флаг в обе стороны)."""
-    ok = reload_profiles(ctx.app)
+    ok = reload_profiles(ctx.app, getattr(ctx, 'textgen', None))
     revalidate_scoring_v2(ctx)
     return ok
 
@@ -661,6 +661,11 @@ async def _profile_callback(ctx, cb):
             _LOG.warning("Не удалось сохранить профиль", exc_info=True)
             await cb.answer("Не удалось сохранить профиль; проверь лог и файл профиля.", show_alert=True)
             return
+        try:
+            from core.privacy import refresh_private_values
+            refresh_private_values(getattr(ctx, 'textgen', None), [Profile.model_validate(profile)])
+        except Exception:
+            _LOG.warning("Не удалось обновить защиту контактов профиля")
         _profile_flow.pop(owner, None)
         await cb.message.edit_text("✅ Профиль добавлен.")
     else:
@@ -850,6 +855,11 @@ async def setup(ctx) -> None:
             _LOG.exception("Не удалось применить настройки онбординга")
             await cb.answer("Не удалось сохранить настройки; проверь лог.", show_alert=True)
             return
+        try:
+            from core.privacy import refresh_private_values
+            refresh_private_values(getattr(ctx, 'textgen', None), [Profile.model_validate(data.get('profile', {}))])
+        except Exception:
+            _LOG.warning("Не удалось обновить защиту контактов профиля")
         _pending.pop(owner, None)
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "

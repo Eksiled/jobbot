@@ -68,7 +68,7 @@ def main() -> None:
 
     app = load_app()
     f = app.cfg.tg_monitor.filter
-    textgen = build_textgen(app.cfg.models, app.settings)
+    textgen = build_textgen(app.cfg.models, app.settings, profiles=[app.profile, *app.profiles.values()])
     if textgen is None:
         print("⚠️ LLM недоступен (нет ключа) — будет только keyword-воронка, без доли relevant.")
 

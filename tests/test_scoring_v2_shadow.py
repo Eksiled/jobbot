@@ -553,7 +553,8 @@ def test_revalidate_skips_uninitialised_context_and_never_raises():
 def test_onboard_profile_reload_revalidates_v2(monkeypatch):
     ctx = _ctx(_textgen(), notifier=NS(send=AsyncMock()))
 
-    def reload(app):
+    def reload(app, textgen=None):
+        assert textgen is ctx.textgen
         app.profiles = {"one": _profile(preset="nope")}
         return True
 
@@ -566,7 +567,7 @@ def test_onboard_profile_reload_revalidates_v2(monkeypatch):
     asyncio.run(run())
     assert ctx.scoring_v2_enabled is False
     ctx.notifier.send.assert_awaited_once()
-    monkeypatch.setattr(part_onboard, "reload_profiles", lambda app: setattr(app, "profiles", {"one": _profile()}) or True)
+    monkeypatch.setattr(part_onboard, "reload_profiles", lambda app, textgen=None: setattr(app, "profiles", {"one": _profile()}) or True)
     assert part_onboard._reload_note(ctx) == "" and ctx.scoring_v2_enabled is True
 
 

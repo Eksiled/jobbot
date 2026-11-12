@@ -60,7 +60,7 @@ def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch)
                           notifier=SimpleNamespace(owner_id=123))
     override = Mock()
     monkeypatch.setattr("part_onboard.set_override", override)
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     _profile_flow[123] = {"step": "review", "review_id": 5, "key": "pm",
                           "data": {"headline": "PM"}, "hh_title": "PM CV",
                           "roles": [{"candidates": [{"id": "2", "name": "PM"}]}],
@@ -218,7 +218,7 @@ def test_add_failed_restore_preserves_files(tmp_path, monkeypatch, caplog, failu
     save = Mock(side_effect=[OSError("save failed") if failure == "save" else None,
                              OSError("restore failed")])
     monkeypatch.setattr("part_onboard._save_resumes", save)
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: False)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: False)
     cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5), answer=AsyncMock())
     asyncio.run(_profile_callback(ctx, cb))
     assert save.call_count == 2
@@ -324,7 +324,7 @@ def test_hh_menu_and_background_pick(tmp_path, monkeypatch):
     ctx.app.cfg.resumes[0] = ctx.app.cfg.resumes[0].model_copy(update={"hh_id": "old"})
     override = Mock()
     monkeypatch.setattr("part_onboard.set_override", override)
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     cb = _edit_callback("profedit:hr")
     asyncio.run(profile_menu(ctx, cb, "profedit:hr"))
     keyboard = cb.message.edit_text.await_args.kwargs["reply_markup"]
@@ -372,7 +372,7 @@ def test_hh_fetch_failure_offers_manual_entry(tmp_path, monkeypatch, failure, re
     flow = {"step": "profedit_hh_loading", "key": "hr"}
     monkeypatch.setitem(_profile_flow, 125, flow)
     monkeypatch.setattr("part_onboard.set_override", Mock())
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     errors = {"busy": runner.HHBusy(), "paused": runner.HHPaused(),
               "blocked": parser.HHBlocked(), "logged_out": parser.HHLoggedOut(),
               "error": RuntimeError("failure")}
@@ -445,7 +445,7 @@ def test_profile_list_clears_pending_edit(tmp_path, monkeypatch):
 
 def test_edit_headline_writes_profile(tmp_path, monkeypatch):
     ctx = _edit_context(tmp_path)
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     (tmp_path / "config").mkdir()
     path = tmp_path / "config/profile.hr.yaml"
     path.write_text("headline: Old\nsummary: Keep\n", encoding="utf-8")
@@ -527,7 +527,7 @@ def test_add_invalid_and_reload_failure_roll_back(tmp_path, monkeypatch):
     assert not (tmp_path / "config/profile.new.local.yaml").exists()
     assert "изменение отменено" in cb.answer.await_args.args[0]
     monkeypatch.setattr("part_onboard.build_profile_yaml", lambda *args: {"headline": "OK"})
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: False)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: False)
     asyncio.run(_profile_callback(ctx, cb))
     assert [b.key for b in ctx.app.cfg.resumes] == ["hr", "pm"]
     assert saved.call_args.args[1] == [b.model_dump() for b in ctx.app.cfg.resumes]
@@ -542,7 +542,7 @@ def test_headline_invalid_or_reload_failure_restores_file(tmp_path, monkeypatch,
     (tmp_path / "config").mkdir()
     path = tmp_path / "config/profile.hr.yaml"
     path.write_text(content, encoding="utf-8")
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: reload_ok)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: reload_ok)
     monkeypatch.setitem(_profile_flow, 125, {"step": "profedit_headline", "key": "hr"})
     message = SimpleNamespace(text="New", answer=AsyncMock())
     asyncio.run(_profile_text(ctx, message))
@@ -554,7 +554,7 @@ def test_hh_pick_duplicate_and_reload_warning(tmp_path, monkeypatch):
     ctx = _edit_context(tmp_path)
     ctx.db.get_meta.return_value = "{}"
     monkeypatch.setattr("part_onboard.set_override", Mock())
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: False)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: False)
     monkeypatch.setitem(_profile_flow, 125, {"step": "profedit_hh_pick", "key": "hr", "prompt_id": 9,
                                            "entries": [("Same", "one"), ("Same", "two")]})
     message = SimpleNamespace(message_id=9, answer=AsyncMock())
@@ -573,7 +573,7 @@ def test_hh_save_warns_when_cache_update_fails(tmp_path, monkeypatch, caplog, fa
     ctx.db.get_meta.return_value = "{}"
     getattr(ctx.db, failure).side_effect = OSError("cache failed")
     monkeypatch.setattr("part_onboard.set_override", Mock())
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     monkeypatch.setitem(_profile_flow, 125, {"step": "profedit_hh", "key": "hr"})
     message = SimpleNamespace(text="Manual", answer=AsyncMock())
     asyncio.run(_profile_text(ctx, message))
@@ -589,7 +589,7 @@ def test_hh_save_waits_for_run_and_rechecks_profile(tmp_path, monkeypatch, delet
     ctx.db.get_meta.return_value = "{}"
     save = Mock()
     monkeypatch.setattr("part_onboard.set_override", save)
-    monkeypatch.setattr("part_onboard.reload_profiles", lambda app: True)
+    monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     async def scenario():
         monkeypatch.setitem(_profile_flow, 125, {"step": "profedit_hh", "key": "hr"})
         message = SimpleNamespace(text="Manual", answer=AsyncMock())

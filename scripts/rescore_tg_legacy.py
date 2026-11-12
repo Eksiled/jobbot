@@ -136,7 +136,8 @@ def main(argv=None):
             sqlite3.connect(DB_PATH.resolve().as_uri() + '?mode=ro', uri=True))
     conn.row_factory = sqlite3.Row
     try:
-        textgen = build_textgen(app.cfg.models, Settings(), db=None, log=log)
+        textgen = build_textgen(app.cfg.models, Settings(), db=None, log=log,
+                                profiles=[app.profile, *app.profiles.values()])
         if textgen is None:
             print('No text generator configured; cannot score vacancies.', file=sys.stderr)
             return 1

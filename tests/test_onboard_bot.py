@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -19,7 +19,7 @@ def test_direction_menu_writes_and_reloads(tmp_path, monkeypatch):
     ctx = SimpleNamespace(app=app, notifier=SimpleNamespace(owner_id=1))
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
     monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
-    def reload(app):
+    def reload(app, textgen=None):
         app.profiles['x'] = Profile.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
         return True
     monkeypatch.setattr(module, 'reload_profiles', reload)
@@ -36,7 +36,7 @@ def test_profile_update_rolls_back_on_reload_failure(tmp_path, monkeypatch, chan
     path.write_text(original, encoding='utf-8')
     ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path))
     binding = SimpleNamespace(profile='profile.yaml')
-    monkeypatch.setattr(module, 'reload_profiles', lambda app: False)
+    monkeypatch.setattr(module, 'reload_profiles', lambda app, textgen=None: False)
     with pytest.raises(module._InvalidProfileChange):
         module._update_profile_yaml(ctx, binding, change)
     assert path.read_text(encoding='utf-8') == original
@@ -212,6 +212,82 @@ def test_single_apply_old_cv_unlink_failure_is_not_apply_failure(tmp_path, monke
         assert (cv_dir / "old.txt").exists() and 123 not in module._pending
         assert "old unlink failed" in caplog.text
         cb.message.edit_text.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_single_apply_refreshes_active_generator(tmp_path, monkeypatch):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        dp = SimpleNamespace(message=Registry(), callback_query=Registry())
+        from core.text_gen import TextGen
+        gen = object.__new__(TextGen)
+        gen.fallback = None
+        gen.set_private_values(['old@example.com'])
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=123, bot=SimpleNamespace()),
+                              textgen=gen, app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        monkeypatch.setattr(module, 'CONFIG_DIR', tmp_path / 'config')
+        await module.setup(ctx)
+        apply = next(h for h in dp.callback_query.handlers if h.__name__ == 'on_apply')
+        monkeypatch.setitem(module._pending, 123, {'profile': {'contacts': {'email': 'new@example.com'}},
+                                                   'config': {}, '_cv': ('cv.txt', b'cv')})
+        cb = SimpleNamespace(data='onb:apply', answer=AsyncMock(),
+                             message=SimpleNamespace(edit_text=AsyncMock()))
+        await apply(cb)
+        assert gen.private_values == ['old@example.com', 'new@example.com']
+        assert (tmp_path / 'config/profile.local.yaml').exists()
+    asyncio.run(run())
+
+
+def test_single_apply_refresh_failure_keeps_success(tmp_path, monkeypatch, caplog):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        dp = SimpleNamespace(message=Registry(), callback_query=Registry())
+        gen = SimpleNamespace(refresh_private_values=Mock(side_effect=ValueError('secret@example.com')))
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=123, bot=SimpleNamespace()),
+                              textgen=gen, app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        monkeypatch.setattr(module, 'CONFIG_DIR', tmp_path / 'config')
+        await module.setup(ctx)
+        apply = next(h for h in dp.callback_query.handlers if h.__name__ == 'on_apply')
+        monkeypatch.setitem(module._pending, 123, {'profile': {'contacts': {'email': 'secret@example.com'}},
+                                                   'config': {}, '_cv': ('cv.txt', b'cv')})
+        cb = SimpleNamespace(data='onb:apply', answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
+        await apply(cb)
+        assert '✅ Применено' in cb.message.edit_text.await_args.args[0]
+        assert (tmp_path / 'config/profile.local.yaml').exists()
+        assert 'secret@example.com' not in caplog.text
+        assert 'refresh private' in caplog.text
+    asyncio.run(run())
+
+
+def test_add_profile_refresh_failure_does_not_roll_back(tmp_path, monkeypatch, caplog):
+    async def run():
+        (tmp_path / 'config').mkdir()
+        binding = SimpleNamespace(key='new', profile='config/profile.new.yaml')
+        cfg = SimpleNamespace(resumes=[])
+        gen = SimpleNamespace(refresh_private_values=Mock(side_effect=ValueError('secret@example.com')))
+        ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123), textgen=gen,
+                              app=SimpleNamespace(root=tmp_path, cfg=cfg, profile=SimpleNamespace(contacts={})))
+        cb = SimpleNamespace(data='profile:apply', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=42, edit_text=AsyncMock()))
+        monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
+        monkeypatch.setattr(module, '_binding', lambda *args: binding)
+        save = Mock()
+        monkeypatch.setattr(module, '_save_resumes', save)
+        monkeypatch.setattr(module, '_reload_profiles', lambda ctx: True)
+        monkeypatch.setitem(module._profile_flow, 123, {
+            'step': 'review', 'review_id': 42, 'key': 'new', 'data': {},
+            'roles': [], 'hh_title': '', 'cv_name': 'cv.txt', 'cv_bytes': b'cv',
+        })
+        await module._profile_callback(ctx, cb)
+        assert (tmp_path / 'config/profile.new.yaml').exists()
+        assert save.call_count == 1
+        assert 'Профиль добавлен' in cb.message.edit_text.await_args.args[0]
+        assert 'secret@example.com' not in caplog.text
+        assert 'refresh private' in caplog.text
     asyncio.run(run())
 
 

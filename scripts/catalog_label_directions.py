@@ -128,7 +128,8 @@ def main() -> None:
     if args.llm_all:
         print(f"LLM: до {args.llm_cap} вызовов (кап)")
     logging.basicConfig(level=logging.WARNING)
-    direction_min_job_share = load_app().cfg.onboard.direction_min_job_share
+    app = load_app()
+    direction_min_job_share = app.cfg.onboard.direction_min_job_share
 
     pools = collect_from_pools(args.pools)
     db = None
@@ -147,6 +148,8 @@ def main() -> None:
             llm = TextGen(provider="deepseek", generation_model="deepseek-chat",
                           relevance_model="deepseek-chat", api_key=settings.deepseek_api_key,
                           db=db)
+            from core.privacy import private_values
+            llm.set_private_values(private_values([app.profile, *app.profiles.values()]))
         except Exception as exc:
             log.warning("DeepSeek недоступен, остаётся keyword-разметка: %s", exc)
 

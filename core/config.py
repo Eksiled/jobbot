@@ -749,12 +749,15 @@ def is_single_mode(root: Path) -> bool:
     return (root / "config" / "profile.local.yaml").exists()
 
 
-def reload_profiles(app) -> bool:
+def reload_profiles(app, textgen=None) -> bool:
+    from core.privacy import refresh_private_values
     try:
         if is_single_mode(app.root):
+            refresh_private_values(textgen, [app.profile])
             return True
         profiles = load_profiles(app.root, app.cfg.resumes)
         app.profiles = profiles
+        refresh_private_values(textgen, [app.profile, *profiles.values()])
         return True
     except Exception:
         logging.getLogger(__name__).warning("Не удалось перезагрузить профили", exc_info=True)

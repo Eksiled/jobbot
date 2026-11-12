@@ -48,7 +48,7 @@ for _code, _aliases in LANGUAGES.items():
         rf'\b(?:must|need\s+to|have\s+to)\s+(?:speak|be\s+fluent\s+in|have\s+fluent)\s+{_lang}',
         rf'{_lang}[- ](?:speaking|speaker)\s+(?:(?:is\s+)?required|role|position)\b',
         rf'{_lang}(?:\s+язык\w*)?\s+(?:обязател\w*|необходим\w*|требуется)\b',
-        rf'\b(?:требуется|обязательно)\s+знание\s+{_lang}',
+        rf'(?<!\bне )\b(?:обязател\w*|необходим\w*|требуется|нужно)\s+(?:знание\s+|владение\s+)?{_lang}(?:\s+язык\w*)?',
     )
     _REQUIRED_PATTERNS[_code] = tuple(re.compile(pattern, re.I) for pattern in _patterns)
 _GERMAN = re.compile(

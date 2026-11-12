@@ -727,8 +727,9 @@ def test_country_config_defaults():
     known = {c.casefold() for c in section.known_countries}
     assert len(section.known_countries) >= 195 and len(known) == len(section.known_countries)
     assert all(c.casefold() in known for c in section.country_groups["EU"])
+    assert all(c.casefold() in known for members in section.country_groups.values() for c in members)
     for alias, target in section.country_aliases.items():
-        assert target == "EU" or target.casefold() in known, alias
+        assert target in section.country_groups or target.casefold() in known, alias
         assert alias.casefold() not in known, alias
     assert section.country_aliases["United Arab Emirates"] == "UAE"
     assert section.country_aliases["USA"] == section.country_aliases["United States of America"] == "United States"

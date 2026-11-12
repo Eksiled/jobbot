@@ -48,7 +48,8 @@ for _code, _aliases in LANGUAGES.items():
         rf'\b(?:must|need\s+to|have\s+to)\s+(?:speak|be\s+fluent\s+in|have\s+fluent)\s+{_lang}',
         rf'{_lang}[- ](?:speaking|speaker)\s+(?:(?:is\s+)?required|role|position)\b',
         rf'{_lang}(?:\s+язык\w*)?\s+(?:обязател\w*|необходим\w*|требуется)\b',
-        rf'\b(?:требуется|обязательно)\s+знание\s+{_lang}',
+        rf'(?<!\bне )\b(?:обязател\w*|необходим\w*|требуется|нужно)\s+'
+        rf'(?:(?:знание|владение|уровень)\s+(?:\w+\s+)?{_lang}|{_lang}\s+язык\w*\b)',
     )
     _REQUIRED_PATTERNS[_code] = tuple(re.compile(pattern, re.I) for pattern in _patterns)
 _GERMAN = re.compile(
@@ -60,7 +61,7 @@ _BEGINNER = re.compile(r'\b(?:a1|a2|basic|начальн\w*)\b', re.I)
 
 def required_languages(text):
     result = set()
-    for clause in split_clauses(text or ''):
+    for clause in split_clauses(re.sub(r'[^\S\n]+', ' ', text or '')):
         if _OPTIONAL.search(clause):
             continue
         for code, patterns in _REQUIRED_PATTERNS.items():

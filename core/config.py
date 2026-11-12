@@ -464,6 +464,8 @@ _KNOWN_COUNTRIES = [
 
 # Варианты написания → каноническое название (сравнение без учёта регистра, обе стороны).
 _COUNTRY_ALIASES = {
+    "Latin America": "LATAM", "LatAm": "LATAM", "Asia-Pacific": "APAC", "Asia Pacific": "APAC",
+    "Middle East and North Africa": "MENA",
     "United Arab Emirates": "UAE", "U.A.E.": "UAE", "Emirates": "UAE",
     "USA": "United States", "US": "United States", "U.S.": "United States", "U.S.A.": "United States",
     "United States of America": "United States",
@@ -552,7 +554,21 @@ class ScoringV2Cfg(BaseModel):
     # ТЕСТОВЫЕ курсы: сколько USD за единицу валюты.
     fx_to_usd: Any = Field(default_factory=lambda: {"USD": 1.0, "USDT": 1.0, "EUR": 1.08, "RUB": 0.011})
     # Группы стран для relocation_ready (например «EU» = любая страна ЕС).
-    country_groups: Any = Field(default_factory=lambda: {"EU": list(_EU_COUNTRIES)})
+    country_groups: Any = Field(default_factory=lambda: {
+        "EU": list(_EU_COUNTRIES),
+        "LATAM": ["Mexico", "Guatemala", "Belize", "Honduras", "El Salvador", "Nicaragua",
+                  "Costa Rica", "Panama", "Cuba", "Dominican Republic", "Argentina", "Bolivia",
+                  "Brazil", "Chile", "Colombia", "Ecuador", "Paraguay", "Peru", "Uruguay", "Venezuela"],
+        "APAC": ["Australia", "New Zealand", "Japan", "South Korea", "North Korea", "China", "Hong Kong",
+                 "Taiwan", "Mongolia", "Singapore", "Malaysia", "Indonesia", "Philippines", "Thailand",
+                 "Vietnam", "Brunei", "Cambodia", "Laos", "Myanmar", "Timor-Leste", "India", "Pakistan",
+                 "Bangladesh", "Bhutan", "Nepal", "Sri Lanka", "Maldives", "Afghanistan", "Fiji", "Kiribati",
+                 "Marshall Islands", "Micronesia", "Nauru", "Palau", "Papua New Guinea", "Samoa",
+                 "Solomon Islands", "Tonga", "Tuvalu", "Vanuatu"],
+        "MENA": ["UAE", "Saudi Arabia", "Qatar", "Bahrain", "Kuwait", "Oman", "Israel", "Jordan",
+                 "Lebanon", "Egypt", "Morocco", "Tunisia", "Algeria", "Libya", "Iran", "Iraq",
+                 "Palestine", "Syria", "Yemen"],
+    })
     # Варианты написания страны → каноническое название.
     country_aliases: Any = Field(default_factory=lambda: dict(_COUNTRY_ALIASES))
     # Известные страны: офис в стране не из списка — «не распознана», а не вердикт.
@@ -648,9 +664,16 @@ class Profile(BaseModel):
     experience: list[dict[str, Any]] = Field(default_factory=list)
     education: list[str] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
+    # Страны гражданства кандидата; пусто = неизвестно.
+    citizenship: list[str] = Field(default_factory=list)
     style: dict[str, Any] = Field(default_factory=dict)
     # Скоринг v2: пресет, грейд, ожидания и т.п. (разбирает core.scoring_v2, мягко).
     scoring: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator('citizenship', mode='before')
+    @classmethod
+    def validate_citizenship(cls, value):
+        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
     @field_validator('scoring', mode='before')
     @classmethod

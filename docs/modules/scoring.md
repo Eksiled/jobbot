@@ -43,7 +43,10 @@
 - `required_languages(text) -> set[str]` — только обязательные требования, явными шаблонами по границе слова (класс A): «<Lang> (is) required /
   a must / mandatory / essential / needed», «must speak / be fluent in <Lang>», «<Lang>-speaking role/position», «<Lang> speaker required»,
   «Deutschkenntnisse», «fließend Deutsch», «verhandlungssicher Deutsch», «немецк\w* (язык\w*) обязател/необходим/требуется», «требуется/обязательно
-  знание <яз>». Фраза (до . ; ! ? или новой строки) с «plus / nice to have / advantage / preferred / bonus / желательно / будет плюсом /
+  знание <яз>», обратный порядок «обязател\w*/необходим\w*/требуется/нужно + знание/владение/уровень (\w+) <яз>» или «… <яз> язык\w*» («Обязателен
+  немецкий язык», «Необходим уровень английского B2», #120). Без «язык»/«знание» НЕ требование — «Обязательно немецкое гражданство»,
+  «Требуется испанский NIE» потолок не дают (цена: «Требуется английский для работы с клиентами» тоже не ловится — осторожный выбор);
+  с «не » перед маркером — НЕ требование. Пробелы (NBSP, табы, двойные) перед разбором схлопываются в один. Фраза (до . ; ! ? или новой строки) с «plus / nice to have / advantage / preferred / bonus / желательно / будет плюсом /
   приветствуется / как преимущество» пропускается ЦЕЛИКОМ (осторожно: лишнего не режем, но обязательный язык в той же фразе тоже не увидим).
   Голое «fluent German» без маркера обязательности — НЕ требование. Язык, на котором написана вакансия, — не требование.
 - `candidate_languages(profile, base=None) -> set|None` — коды из `Profile.languages` («Английский — C1», «Russian (native)»); уровни A1/A2/basic/
@@ -88,6 +91,28 @@
   смотрится, только если в ней одно название страны. Все шаблоны — по клаузам (`core.text_norm.split_clauses`). Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра (решение мейна 12.11), чтобы местоимение «us» не читалось как США; **ограничение:** строчное «within the uk» не ловится. None = привязки нет/неясно (класс B).
   `location` (LinkedIn) — только подсказка, какая страна имелась в виду («authorized to work in this country»); одна страна в location без
   текстового маркера НЕ режет.
+- `remote_geo_requirements(text, location=None, *, countries) -> dict[str, set[str]]|None` (#120) — то же, но с ВИДОМ требования на страну:
+  `citizenship` («must be a <C> citizen», «<C> citizenship required/only», «requires <C> citizenship», «green card», «только (для) граждан <C>»,
+  «гражданство <C> обязательно/требуется», «требуется/обязательно/необходимо/нужно гражданство <C>» — с «не » перед маркером не считается),
+  `residence` («<C> only», «remote within/in/from <C>», «Remote (<C>)», «<C>-based candidates», «must be based/reside/live in», «удалённо из/по/в <C>»,
+  «только для резидентов <C>», «находиться / проживать в <C>»; причастие «проживающ\w* в <C>» — только как требование: сразу после «(не-)только/исключительно/обязательно
+  (для) (кандидатов/специалистов)», или в начале клаузы после «только (для) граждан <X>,» — «Для кандидатов, проживающих в РФ, — по ТК»,
+  «Не обязательно проживающим в РФ» НЕ режут), `either` (work authorization / authorized / right·eligible to work in <C>,
+  «no visa sponsorship» + страна, «authorized to work in this country» + location). `remote_geo_lock` = ключи этого словаря (контракт прежний).
+  Шаблоны — пары `(вид, шаблон)` в `_TEMPLATES`. Название «Middle East and North Africa» защищено от разреза клауз по «and» (ограничение: прочие названия с «and» — «Bosnia and
+  Herzegovina only» — режутся `split_clauses` и привязкой не ловятся). Пробелы (NBSP, двойные) перед разбором схлопываются.
+  «Remote (<C>)» — для ЛЮБОЙ страны, не только регионов (ждёт решения владельца, находка /code-review №6).
+- `candidate_citizenship(profile, base, cfg) -> set|None` — `Profile.citizenship` (пусто → у базового профиля), имена через `country_resolver`
+  («Россия»/«РФ»/«Russia» → russia), группы раскрываются; «Российская Федерация» — общий алиас RU в `core.relocation.COUNTRY_ALIASES`, «Russian»/«RF» — алиасы ТОЛЬКО для
+  гражданства (`_CITIZENSHIP_ALIASES`, в словари вакансий не идут: иначе «Russian language» стал бы упоминанием страны); casefold-резолвер
+  кэшируется (`_casefold_resolver`). Хоть одна запись не распознана → None (неизвестно) + WARN один раз на значение.
+- Решение по профилю (`_locked_out`): по каждой стране привязки (с раскрытием групп) все её виды должны выполниться; профиль остаётся, если
+  выполнена ХОТЬ ОДНА страна (как раньше — «любое пересечение»; ограничение: «US citizenship; remote within EU» читается как ИЛИ).
+  `residence` — пересечение с `allowed_countries` (пустая география → не применяется); `citizenship` — с гражданством, а если оно неизвестно —
+  прежнее поведение (по странам проживания); `either` — гражданство неизвестно → вердикт по проживанию; география пуста → только «да» по
+  гражданству, иначе не применяется; оба известны → ИЛИ. Неизвестное никогда не превращается в «нет» сверх прежнего (класс B).
+- Группы регионов (`core/config.py` `ScoringV2Cfg.country_groups`): EU, LATAM, APAC, MENA (+ алиасы «Latin America»/«LatAm», «Asia-Pacific»/
+  «Asia Pacific», «Middle East and North Africa»): «LATAM only», «Remote (LATAM)», «Latin America only» → привязка {latam}.
 - `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через
   общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
 - `geo_locked_out(text, profile, base, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается

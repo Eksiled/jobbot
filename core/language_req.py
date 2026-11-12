@@ -19,30 +19,50 @@ LANGUAGE_NAMES = dict(zip(LANGUAGES, (
 
 
 def _pattern(aliases):
-    return r'\b(?:' + '|'.join(re.escape(a) + (r'\w*' if re.search('[а-я]', a) else '')
-                               for a in aliases) + r')\b'
+    alternatives = (
+        re.escape(alias) + (r'\w*' if any('а' <= ch <= 'я' for ch in alias) else '')
+        for alias in aliases
+    )
+    return r'\b(?:' + '|'.join(alternatives) + r')\b'
+
+
+_CLAUSE = re.compile(r'[.;!?,\n]|\b(?:and|but|и|но|а)\b', re.I)
+_OPTIONAL = re.compile(
+    r'\b(?:plus|nice\s+to\s+have|preferred|bonus|желатель\w*|'
+    r'будет\s+плюсом|приветствуется|как\s+преимуществ\w*|'
+    r'(?:is|would\s+be|as)\s+an\s+advantage|is\s+advantageous)\b', re.I,
+)
+_LANGUAGE_PATTERNS = {
+    code: re.compile(_pattern(aliases), re.I) for code, aliases in LANGUAGES.items()
+}
+_REQUIRED_PATTERNS = {}
+for _code, _aliases in LANGUAGES.items():
+    _lang = _pattern(_aliases)
+    _patterns = (
+        rf'{_lang}(?:\s+language)?(?:\s+(?:skills|proficiency))?\s+(?:is\s+)?'
+        r'(?:required|a\s+must|mandatory|essential|needed)\b',
+        rf'\b(?:must|need\s+to|have\s+to)\s+(?:speak|be\s+fluent\s+in|have\s+fluent)\s+{_lang}',
+        rf'{_lang}[- ](?:speaking|speaker)\s+(?:(?:is\s+)?required|role|position)\b',
+        rf'{_lang}(?:\s+язык\w*)?\s+(?:обязател\w*|необходим\w*|требуется)\b',
+        rf'\b(?:требуется|обязательно)\s+знание\s+{_lang}',
+    )
+    _REQUIRED_PATTERNS[_code] = tuple(re.compile(pattern, re.I) for pattern in _patterns)
+_GERMAN = re.compile(
+    r'\b(?:deutschkenntnisse|fließend(?:e)?\s+deutsch|'
+    r'verhandlungssicher(?:e|es)?\s+deutsch)\b', re.I,
+)
+_BEGINNER = re.compile(r'\b(?:a1|a2|basic|начальн\w*)\b', re.I)
 
 
 def required_languages(text):
     result = set()
-    for clause in re.split(r'[.;!?\n]', text or ''):
-        if re.search(r'\b(?:plus|nice\s+to\s+have|advantage|preferred|bonus|желатель\w*|'
-                     r'будет\s+плюсом|приветствуется|как\s+преимуществ\w*)\b', clause, re.I):
+    for clause in _CLAUSE.split(text or ''):
+        if _OPTIONAL.search(clause):
             continue
-        for code, aliases in LANGUAGES.items():
-            lang = _pattern(aliases)
-            patterns = (
-                rf'{lang}(?:\s+language)?(?:\s+(?:skills|proficiency))?\s+(?:is\s+)?'
-                r'(?:required|a\s+must|mandatory|essential|needed)\b',
-                rf'\b(?:must|need\s+to|have\s+to)\s+(?:speak|be\s+fluent\s+in|have\s+fluent)\s+{lang}',
-                rf'{lang}[- ](?:speaking|speaker)\s+(?:(?:is\s+)?required|role|position)\b',
-                rf'{lang}(?:\s+язык\w*)?\s+(?:обязател\w*|необходим\w*|требуется)\b',
-                rf'\b(?:требуется|обязательно)\s+знание\s+{lang}',
-            )
-            if any(re.search(pattern, clause, re.I) for pattern in patterns):
+        for code, patterns in _REQUIRED_PATTERNS.items():
+            if any(pattern.search(clause) for pattern in patterns):
                 result.add(code)
-        if re.search(r'\b(?:deutschkenntnisse|fließend(?:e)?\s+deutsch|'
-                     r'verhandlungssicher(?:e|es)?\s+deutsch)\b', clause, re.I):
+        if _GERMAN.search(clause):
             result.add('de')
     return result
 
@@ -56,17 +76,17 @@ def candidate_languages(profile, base=None):
     for entry in entries:
         if not isinstance(entry, str):
             continue
-        named = {code for code, aliases in LANGUAGES.items()
-                 if re.search(_pattern(aliases), entry, re.I)}
+        named = {code for code, pattern in _LANGUAGE_PATTERNS.items() if pattern.search(entry)}
         recognised = recognised or bool(named)
-        if not re.search(r'\b(?:a1|a2|basic|начальн\w*)\b', entry, re.I):
+        if not _BEGINNER.search(entry):
             result.update(named)
     return result if recognised else None
 
 
 def missing_languages(text, profile, base=None):
     known = candidate_languages(profile, base)
-    return required_languages(text) - known if known is not None else set()
+    required = required_languages(text) if isinstance(text, str) else text
+    return required - known if known is not None else set()
 
 
 def language_warning(missing):
@@ -86,5 +106,28 @@ def apply_language_cap(scores, missing_by_profile, cap):
 
 
 def cap_profiles(scores, text, profiles, base, cap):
-    missing = {key: missing_languages(text, profile, base) for key, profile in profiles.items()}
+    required = required_languages(text) if isinstance(text, str) else text
+    missing = {key: missing_languages(required, profile, base) for key, profile in profiles.items()}
     return apply_language_cap(scores, missing, cap)
+
+
+def language_settings(cfg, profiles):
+    general = getattr(cfg, 'general', None)
+    return getattr(general, 'language_cap', 30), next(iter(profiles.values()), None)
+
+
+def capped_analysis(result, text, profiles, base, cap, analyses):
+    from core.scoring import ProfileScores, best_key_from_scores
+
+    scores = cap_profiles(result.scores, text, profiles, base, cap)
+    key = best_key_from_scores(scores)
+    result = ProfileScores(scores, key, scores[key]['score'], scores[key]['reason'])
+    info = dict(analyses[key])
+    info.update(score=result.best_score, reason=result.best_reason)
+    return result, info
+
+
+def language_gate_score(raw, capped, best_score, final_score):
+    if any(capped[key]['score'] < value['score'] for key, value in raw.items()):
+        return final_score
+    return best_score

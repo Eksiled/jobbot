@@ -320,9 +320,10 @@ def test_compute_v2_unparsed_facts_is_none(facts, caplog):
 
 
 def test_compute_v2_no_data_is_none_not_zero(caplog):
+    profile = _profile(format_preference="any")
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(compute_v2(_ctx(_textgen({})), "вакансия", _profile())) is None
-    assert "факты вакансии не извлечены" in caplog.text
+        assert asyncio.run(compute_v2(_ctx(_textgen({})), "вакансия", profile)) is None
+    assert "нет данных для оценки" in caplog.text
 
 
 def test_compute_v2_unknown_preset_is_none(caplog):
@@ -446,6 +447,20 @@ def test_with_v2_scores_only_winner():
     result = asyncio.run(with_v2(ctx, "вакансия", scores, "two"))
     assert result["two"]["v2"] == _entry() and "v2" not in result["one"] and "v2" not in scores["two"]
     assert textgen.extract_match_facts.call_count == 1
+
+
+def test_with_v2_uses_precomputed_language_requirements(monkeypatch):
+    profile = _profile()
+    profile.languages = ['English C1']
+    ctx = _ctx(_textgen(), profiles={'one': profile})
+    scores = {'one': {'score': 80, 'reason': 'match'}}
+
+    def unexpected_scan(_text):
+        raise AssertionError('language requirements were scanned twice')
+
+    monkeypatch.setattr('core.language_req.required_languages', unexpected_scan)
+    result = asyncio.run(with_v2(ctx, 'German required', scores, 'one', required={'de'}))
+    assert result['one']['v2']['score'] == 30
 
 
 def test_with_v2_failure_returns_same_scores():
@@ -833,7 +848,7 @@ def test_tg_passes_15s_timeout_under_delivery_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "_sent_ids", set())
     seen = {}
 
-    async def fake_with_v2(_ctx, _text, scores, _best_key, timeout=None):
+    async def fake_with_v2(_ctx, _text, scores, _best_key, timeout=None, *, required=None):
         seen.update(timeout=timeout, locked=monitor._delivery_lock.locked())
         return scores
 
@@ -904,7 +919,7 @@ def test_tg_smoke_row_computes_v2_like_live(tmp_path, monkeypatch):
         vac_id = db.add_tg_vacancy("@jobs", 1, POST, relevance="relevant", apply_method="none", is_test=True)
         info = {}
         assert _tg_deliver(ctx, vac_id, is_test=True, smoke_title="смоук", smoke_info=info) == "delivered"
-        assert seen == {"timeout": 15.0}   # тот же потолок ожидания, что у живых
+        assert seen == {"timeout": 15.0, "required": set()}
         textgen.extract_match_facts.assert_called_once_with(POST, ctx.app.profiles["two"])
         scores = json.loads(db.get_tg_vacancy(vac_id)["match_scores"])
         assert scores["two"]["v2"] == _entry() and "v2" not in scores["one"]

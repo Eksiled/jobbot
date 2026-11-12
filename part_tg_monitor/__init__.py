@@ -33,12 +33,19 @@ from core.hh_delivery import (
     tg_hh_block_reason,
 )
 from core.hh_delivery import delivery_lock as _delivery_lock
+from core.language_req import (
+    cap_profiles,
+    language_gate_score,
+    language_settings,
+    required_languages,
+)
 from core.relocation import (
     RELOC_ABROAD,
     RELOCATION_BADGE,
     apply_relocation_penalty,
     relocation_verdict,
 )
+from core.remote_geo import geo_eligible_profiles
 from core.scoring import (
     LOW_INFO_BADGE,
     apply_low_info_cap,
@@ -47,7 +54,6 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.remote_geo import geo_eligible_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scoring_v2_enabled, v2_button_row, with_v2
 from part_tg_monitor.filtering import (
@@ -713,8 +719,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
     verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
-    profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
-    base = next(iter(profiles.values()))
+    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
+    cap, base = language_settings(ctx.app.cfg, profiles)
     profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
     if not profiles:
         async with _delivery_lock:
@@ -732,16 +738,16 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-            from core.language_req import cap_profiles, missing_languages
-
-            scores = apply_agency_cap(result.scores, agency, caps)
-            scores = cap_profiles(scores, apply_text, profiles, base,
-                                  getattr(ctx.app.cfg.general, 'language_cap', 30))
+            required = required_languages(apply_text)
+            language_scores = cap_profiles(result.scores, required, profiles, base, cap)
+            scores = apply_agency_cap(language_scores, agency, caps)
             scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
             scores = apply_low_info_cap(scores, low_info, low_info_cap)
             best_key = best_key_from_scores(scores)
-            raw_score = result.scores[best_key]['score']
-            language_missing = missing_languages(apply_text, profiles[best_key], base)
+            gate_score = language_gate_score(
+                result.scores, language_scores, result.best_score, scores[best_key]['score'],
+            )
+            raw_score = result.best_score
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
@@ -754,7 +760,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     resolved_username = None
-    if ((score is None or raw_score >= ctx.app.cfg.tg_monitor.min_match_score)
+    if ((score is None or gate_score >= ctx.app.cfg.tg_monitor.min_match_score)
             and not is_test and origin_kind == "original" and msg is not None
             and _dedup(write=False) is not None):
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
@@ -765,7 +771,6 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             return "terminal"
         apply_ids, statuses, hh_applied = checked
         if score is not None:
-            gate_score = min(raw_score, getattr(ctx.app.cfg.general, 'language_cap', 30)) if language_missing else raw_score
             if gate_score < ctx.app.cfg.tg_monitor.min_match_score:
                 ctx.db.update_tg_vacancy(vac_id, match_score=score,
                                          match_reason=match_reason, match_scores=match_scores,
@@ -777,7 +782,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             # На доставку/порог/выбор профиля не влияет; смоук-фикстуры считают v2 так же (для проверок /smoke).
             # Считается под локом доставки (в отличие от v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
             # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
-            shadow = await with_v2(ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT)
+            shadow = await with_v2(
+                ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT, required=required,
+            )
             if shadow is not scores:
                 try:
                     ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))

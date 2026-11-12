@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from aiogram import F
 from aiogram.types import InlineKeyboardButton
 
-from core.language_req import language_warning, missing_languages
+from core.language_req import language_settings, language_warning, missing_languages
 from core.scoring_v2 import effective_scoring, resolve_preset, score_v2
 from core.scoring_v2_shadow import (
     NO_V2_TEXT,
@@ -68,7 +68,9 @@ def _profiles(ctx) -> dict:
     return getattr(app, "profiles", None) or {"default": getattr(app, "profile", None)}
 
 
-async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = None) -> dict | None:
+async def compute_v2(
+    ctx, vacancy_text, winner_profile, timeout: float | None = None, *, required=None,
+) -> dict | None:
     """Запись v2 для профиля-победителя или None. Выключено / нет LLM → None БЕЗ вызова LLM.
 
     `timeout` — потолок ожидания LLM в секундах; None → `V2_LLM_TIMEOUT` (TG передаёт свой, короче).
@@ -98,18 +100,19 @@ async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = 
         except TimeoutError:
             ctx.log.warning("[scoring_v2] LLM не ответила за %s с; v2 пропущен", limit)
             return None
-        if not isinstance(facts, dict) or not facts:
+        if not isinstance(facts, dict):
             ctx.log.warning("[scoring_v2] факты вакансии не извлечены; v2 пропущен")
             return None
-        base = next(iter(_profiles(ctx).values()))
+        cap, base = language_settings(ctx.app.cfg, _profiles(ctx))
         scoring = effective_scoring(winner_profile, base)
         preset = resolve_preset(ctx.app.cfg, scoring)
         if preset is None:
             ctx.log.warning("[scoring_v2] пресет %r не найден; v2 пропущен", scoring.preset)
             return None
         entry = v2_entry(score_v2(facts, scoring, preset), preset.name, facts.get('work_format'))
-        missing = missing_languages(vacancy_text, winner_profile, base)
-        cap = getattr(ctx.app.cfg.general, 'language_cap', 30)
+        missing = missing_languages(
+            vacancy_text if required is None else required, winner_profile, base,
+        )
         if entry is not None and missing and entry['score'] > cap:
             entry['raw_language'] = entry['score']
             entry['score'] = cap
@@ -122,7 +125,9 @@ async def compute_v2(ctx, vacancy_text, winner_profile, timeout: float | None = 
         return None
 
 
-async def with_v2(ctx, vacancy_text, scores, best_key, timeout: float | None = None) -> dict:
+async def with_v2(
+    ctx, vacancy_text, scores, best_key, timeout: float | None = None, *, required=None,
+) -> dict:
     """`scores` с записью v2 у победителя — или ТОТ ЖЕ объект `scores`, если v2 нет. Не бросает.
 
     Остальные профили не оцениваются (один LLM-вызов на вакансию). Сохраняет результат вызывающий.
@@ -130,7 +135,9 @@ async def with_v2(ctx, vacancy_text, scores, best_key, timeout: float | None = N
     try:
         if not scoring_v2_enabled(ctx) or not isinstance(scores, dict) or best_key not in scores:
             return scores
-        entry = await compute_v2(ctx, vacancy_text, _profiles(ctx).get(best_key), timeout)
+        entry = await compute_v2(
+            ctx, vacancy_text, _profiles(ctx).get(best_key), timeout, required=required,
+        )
         return attach_v2(scores, best_key, entry) if entry is not None else scores
     except Exception as exc:
         ctx.log.warning("[scoring_v2] расчёт v2 не удался: %s", type(exc).__name__, exc_info=True)

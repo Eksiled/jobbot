@@ -50,11 +50,40 @@
   начальный не считаются; пустой список → наследуется у базового (первого) профиля; всё пусто ИЛИ ни одна запись не распознана как язык («B2», «родной») → None = неизвестно.
 - `missing_languages(text, profile, base)` — требуемые минус известные; неизвестно → пусто (класс B: «не знаем» ≠ «не говорит»).
 - `apply_language_cap(scores, missing_by_profile, cap)` — контракт `apply_agency_cap` (копия, `raw_score`, причина «⚠️ нужен немецкий»);
-  `cap_profiles(scores, text, profiles, base, cap)` — то же по всем профилям; `language_warning(missing)` — текст пометки.
+  `cap_profiles(scores, required, profiles, base, cap)` — то же по всем профилям (требования считаются ОДИН раз на вакансию и передаются
+  дальше, в т.ч. в v2); `language_warning(missing)` — текст пометки. Регулярки собраны при импорте.
+- Разбор по КЛАУЗАМ (точка, `;`, `,`, and/but/и/но/а): маркер «plus / nice to have / preferred / желательно…» гасит только свою клаузу;
+  «advantage» необязательно только в «is/would be/as an advantage», не в «take advantage of» («German required, Spanish is a plus» → {de}).
+- Общие хелперы: `language_settings(cfg, profiles) -> (cap, base)`; `capped_analysis(result, text, profiles, base, cap, analyses)` — потолок +
+  пересчёт победителя + разбор LLM НОВОГО победителя (Хабр/LinkedIn); `language_gate_score(raw, capped, best_score)` — языковой гейт.
 - Встраивание: TG (`_deliver_row`) и HH (`_analyze_profiles`) — рядом с `apply_agency_cap`; у них порог считается по `raw_score`, поэтому для
-  языка отдельный «гейт»-балл (`language_gate_score` = min(raw, cap)) — без него потолок не мешал бы доставке. Гейт берётся у ИТОГОВОГО победителя после потолка (иначе победитель A 90→30 и новый B 40 проходили бы порог по 90 A). Хабр/LinkedIn — после оценки,
+  языка отдельный «гейт»-балл (`language_gate_score` = min(raw, cap)) — без него потолок не мешал бы доставке. Гейт берётся у ИТОГОВОГО победителя после потолка (иначе победитель A 90→30 и новый B 40 проходили бы порог по 90 A). Неязыковые
+  потолки гейтят КАК В dev (решение мейна): TG — по максимуму raw (`result.best_score`), HH — по raw итогового победителя; порог HH =
+  min(raw победителя, языковой гейт). Если языковой потолок задел хоть один профиль, языковой гейт = ИТОГОВЫЙ балл победителя после ВСЕХ потолков (язык + агентство + релокация/low-info) — иначе A 90→30 (язык) при B 80→20 (агентство) проходил бы по 80. В TG языковой гейт считается ДО `_sender_username` (срезанные вакансии не тратят ResolveUsername). Хабр/LinkedIn — после оценки,
   перед `threshold_for_key`, с пересчётом победителя. v2 (`compute_v2`): не покрыт язык → балл v2 = cap, `raw_language` = прежний, предупреждение
   «⚠️ нужен …» в `warnings` (видно в разбивке).
+
+### `core/remote_geo.py` — «удалёнка только из страны X» (12.11, решения владельца «1б» — все источники, «2а» — отсекать; чистое)
+Повод: из 9 доставленных LinkedIn-карточек 6 были «remote», но с привязкой к стране (UK-remote, «US citizenship», India, Ontario, Philippines),
+кандидат — в Армении. Если удалёнка ЯВНО привязана к стране/региону, куда кандидату нельзя, профиль исключается ДО LLM; не осталось профилей —
+вакансия отсекается без вызова LLM.
+- `country_resolver(cfg)` — распознаватель стран из СУЩЕСТВУЮЩИХ словарей: `scoring_v2` пресет `country_aliases` / `known_countries` /
+  `country_groups` (EU…) + русские/ISO алиасы `core.relocation.COUNTRY_ALIASES`; новых словарей стран нет.
+- `remote_geo_lock(text, location=None, *, countries) -> set|None` — страны/группы, которыми ограничена удалёнка, только при явном маркере
+  (по границе слова): «<C>[- ]only», «remote within/in <C>», «<C>-based candidates/applicants/talent/residents», «must be <C>-based» (просто «US-based company» — НЕ привязка, это локация работодателя), «must be based/reside/live in <C>», «authorized / eligible /
+  right to work in <C>», «<C> work authorization», «<C> citizenship», «green card», «no visa sponsorship» + страна, рус. «удалённо (только) из/по <C>»,
+  «только для резидентов/граждан <C>», «гражданство <C> обязательно». НЕ привязка: часовой пояс («US time zone overlap», «CET hours»),
+  «worldwide/anywhere/из любой точки», «clients in the US», «US market», страна без маркера. Клаузы режутся по . ; ! ? и новой строке с защитой сокращений U.S./U.K. (иначе «clients in the US. No visa sponsorship» склеивалось в привязку). Двухбуквенные коды (US/UK) — с учётом регистра, чтобы местоимение «us» не читалось как США. None = привязки нет/неясно (класс B).
+  `location` (LinkedIn) — только подсказка, какая страна имелась в виду («authorized to work in this country»); одна страна в location без
+  текстового маркера НЕ режет.
+- `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через
+  общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
+- `geo_locked_out(text, profile, base, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается
+  с допустимыми), иначе None. `geo_eligible_profiles(profiles, text, cfg, location=None) -> (profiles, lock)` — оставшиеся профили + привязка.
+- Встраивание (одна реализация на все источники): TG `_deliver_row` — ДО LLM и ДО `_sender_username`/ResolveUsername (анти-бан), всех исключило →
+  `status='low_match'`, `match_reason` «удалёнка только …», без карточки. HH `_analyze_profiles` — исключение `HHGeoLocked(countries)` → пропуск
+  с `skip_reason` «удалёнка только …» без LLM. Хабр/LinkedIn — `filtered`, счётчик `geo_cut`, INFO «удалёнка только …» (LinkedIn — после
+  фильтра удалёнки, `location=vac.location`; в итоге ручного прохода «· отсечено по стране N» при N > 0).
 
 ### Profile-driven HH-поиск (шаг 8, чистое)
 - `effective_roles(binding, hh_cfg) -> list[int]` — роли биндинга с **наследованием**: его

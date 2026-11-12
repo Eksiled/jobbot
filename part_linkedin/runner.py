@@ -9,9 +9,9 @@ from datetime import UTC, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
-from core.language_req import cap_profiles
+from core.language_req import capped_analysis, language_settings, required_languages
 from core.remote_geo import geo_eligible_profiles
-from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
+from core.scoring import score_profiles, threshold_for_key
 from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
@@ -105,8 +105,9 @@ async def _manual_pass(ctx):
             message = (
                 f"LinkedIn: проход завершён — найдено {counts['found']} · новых {counts['new']}"
                 f" · подошло {counts['matched']} · отсечено (офис/гибрид) {counts['remote_cut'] + counts.get('remote_cut_llm', 0)}"
-                f" · отсечено по стране {counts.get('geo_cut', 0)}"
             )
+            if counts.get('geo_cut', 0):
+                message += f" · отсечено по стране {counts['geo_cut']}"
             if counts['errors']:
                 message += f" · ошибок {counts['errors']}"
             if counts['result'] == 'unavailable':
@@ -150,7 +151,7 @@ async def _analyze(ctx, text, profiles):
         analyses[id(profile)] = info
         return info['score'], info.get('reason', '')
     scores = await asyncio.to_thread(score_profiles, analyze, text, profiles)
-    return scores, analyses[id(profiles[scores.best_key])]
+    return scores, {key: analyses[id(profile)] for key, profile in profiles.items()}
 
 def _bump(ctx, ident, max_attempts):
     if ctx.db.linkedin_bump_attempt(ident, max_attempts) == 'failed':
@@ -289,14 +290,13 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     counts['errors'] += 1
                     break
                 counts['scored'] += 1
-                base = next(iter(profiles.values()))
-                capped = cap_profiles(scores.scores, text, eligible, base,
-                                      getattr(ctx.app.cfg.general, 'language_cap', 30))
-                best_key = best_key_from_scores(capped)
-                scores = ProfileScores(capped, best_key, capped[best_key]['score'], capped[best_key]['reason'])
-                info.update(score=scores.best_score, reason=scores.best_reason)
+                cap, base = language_settings(ctx.app.cfg, profiles)
+                required = required_languages(text)
+                scores, info = capped_analysis(scores, required, eligible, base, cap, info)
                 status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
-                saved = await with_v2(ctx, text, scores.scores, scores.best_key) if status == 'matched' else scores.scores
+                saved = scores.scores
+                if status == 'matched':
+                    saved = await with_v2(ctx, text, saved, scores.best_key, required=required)
                 entry = v2_of(saved)
                 llm_format = entry.get('work_format') if entry else None
                 if (status == 'matched' and fmt == 'unclear' and llm_format in {'office', 'hybrid'}

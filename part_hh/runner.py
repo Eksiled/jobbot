@@ -29,6 +29,12 @@ from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import hh_canonical_key
 from core.hh_delivery import tg_hh_block_reason
+from core.language_req import (
+    cap_profiles,
+    language_gate_score,
+    language_settings,
+    required_languages,
+)
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
 from core.relocation import (
@@ -37,6 +43,7 @@ from core.relocation import (
     apply_relocation_penalty,
     relocation_verdict,
 )
+from core.remote_geo import geo_eligible_profiles
 from core.scoring import (
     ProfileScores,
     best_key_from_scores,
@@ -51,7 +58,6 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.remote_geo import geo_eligible_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning, pick_variant, render_profile
@@ -92,8 +98,9 @@ class HHGeoLocked(Exception):
 
 async def _analyze_profiles(ctx, text):
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
-    base = next(iter(profiles.values()))
-    profiles, lock = geo_eligible_profiles(profiles, text, getattr(ctx.app, 'cfg', None))
+    cfg = getattr(ctx.app, 'cfg', None)
+    cap, base = language_settings(cfg, profiles)
+    profiles, lock = geo_eligible_profiles(profiles, text, cfg)
     if not profiles:
         raise HHGeoLocked(lock)
     analyses = []
@@ -110,20 +117,22 @@ async def _analyze_profiles(ctx, text):
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-    from core.language_req import cap_profiles, missing_languages
-
-    scores = apply_agency_cap(result.scores, agency, caps)
-    scores = cap_profiles(scores, text, profiles, base,
-                          getattr(ctx.app.cfg.general, 'language_cap', 30))
-    scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
+    required = required_languages(text)
+    language_scores = cap_profiles(result.scores, required, profiles, base, cap)
+    scores = apply_agency_cap(language_scores, agency, caps)
+    general = getattr(cfg, 'general', None)
+    scores = apply_relocation_penalty(scores, verdicts, getattr(general, 'relocation_penalty', 15))
     best_key = best_key_from_scores(scores)
+    gate_score = language_gate_score(
+        result.scores, language_scores, result.best_score, scores[best_key]['score'],
+    )
     raw_score = result.scores[best_key]['score']
     for key, analysis in zip(profiles, analyses, strict=False):
         analysis.update(scores[key])
     info = dict(zip(profiles, analyses, strict=False))[best_key]
     info['raw_score'] = raw_score
-    if missing_languages(text, profiles[best_key], base):
-        info['language_gate_score'] = min(raw_score, getattr(ctx.app.cfg.general, 'language_cap', 30))
+    info['language_gate_score'] = gate_score
+    info['_required_languages'] = sorted(required)
     info['relocation_flag'] = verdicts[best_key] == RELOC_ABROAD
     info['agency_flag'] = agency == AGENCY
     return ProfileScores(scores, best_key, scores[best_key]['score'], scores[best_key]['reason']), info
@@ -828,13 +837,13 @@ def _apply_kb(vac_id: str, scores=None):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _shadow_v2(ctx, vac_id, text, scores, best_key):
+async def _shadow_v2(ctx, vac_id, text, scores, best_key, required=None):
     """Скоринг v2 в тени для победителя: посчитать и дописать в `match_scores` строки HH.
 
     Возвращает оценки для карточки: с v2, если он посчитан И сохранён, иначе исходные. Не бросает.
     """
     try:
-        shadow = await with_v2(ctx, text, scores, best_key)
+        shadow = await with_v2(ctx, text, scores, best_key, required=required)
         if shadow is scores:
             return scores
         if ctx.db.hh_update_pre_send(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False)):
@@ -864,7 +873,7 @@ def _vacancy_url(base_url: str, vacancy_id: str) -> str:
     return f"{base_url.rstrip('/')}/vacancy/{vacancy_id}"
 
 
-async def _ensure_v2(ctx, vac_id, text) -> bool:
+async def _ensure_v2(ctx, vac_id, text, required=None) -> bool:
     """Досчитать v2 победителя для карточки, которая сейчас уйдёт владельцу. Не бросает.
 
     Идемпотентно: у победителя уже есть v2 (в т.ч. восстановленная карточка) → LLM не зовём.
@@ -877,7 +886,9 @@ async def _ensure_v2(ctx, vac_id, text) -> bool:
         scores = scores_from_json(row['match_scores']) if row is not None else None
         if not scores or v2_of(scores) is not None:
             return False
-        return await _shadow_v2(ctx, vac_id, text, scores, best_key_from_scores(scores)) is not scores
+        return await _shadow_v2(
+            ctx, vac_id, text, scores, best_key_from_scores(scores), required=required,
+        ) is not scores
     except Exception as exc:
         ctx.log.warning('[part_hh] оценка v2 не посчитана: %s', type(exc).__name__, exc_info=True)
         return False
@@ -916,7 +927,10 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
         # Скоринг v2 в тени — ДО лока доставки: LLM-вызов не держит другие карточки (TG/HH).
         # Сначала дешёвая проверка «карточка ещё пойдёт» (без записей), полные проверки — ниже под локом.
         if text and _screen_card_pending(ctx, v, cfg):
-            await _ensure_v2(ctx, v["id"], text)
+            required = info.get('_required_languages') if info else None
+            await _ensure_v2(
+                ctx, v["id"], text, required=set(required) if required is not None else None,
+            )
         async with _HH_CARD_LOCK:
             row = ctx.db.hh_get(v["id"])
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
@@ -1144,9 +1158,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if best is None or score > best[0]:
                     best = (score, v, info)
                 threshold = threshold_for_key(cfg, ctx.app.cfg.resumes, best_key)
-                if info.get('language_gate_score', info.get('raw_score', score)) < threshold:
+                raw_score = info.get('raw_score', score)
+                gate_score = min(raw_score, info.get('language_gate_score', raw_score))
+                if gate_score < threshold:
                     if not ctx.db.hh_update_pre_send(v["id"], status="skipped",
-                                     skip_reason=f"match {info.get('language_gate_score', info.get('raw_score', score))}% < {threshold}%"):
+                                     skip_reason=f"match {gate_score}% < {threshold}%"):
                         continue
                     ctx.log.info("[part_hh] пропуск «%s» (match %d%%)", v["title"], score)
                     continue
@@ -1181,7 +1197,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                           skip_reason='дубль вакансии (другой регион)')
                 continue
             # Скоринг v2 в тени — прямо перед показом карточки, после проверок стопа/квоты/дублей.
-            await _ensure_v2(ctx, v['id'], text)
+            required = info.get('_required_languages')
+            await _ensure_v2(
+                ctx, v['id'], text, required=set(required) if required is not None else None,
+            )
             card = _format_card(v, info, published_at, ctx.db.hh_get(v['id']), ctx_profiles(ctx))
             outcome = await _dialog_guarded(
                 ctx, vac_id=v['id'], url=v['url'], title=v['title'],
@@ -1608,7 +1627,11 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
         if scores is not None:
             # Скоринг v2 в тени (вне try v1: сбой v2 не должен выглядеть как сбой оценки v1).
             # Карточка этой вакансии показывается всегда — порога здесь нет.
-            scores = await _shadow_v2(ctx, hh_id, text, scores, best_key_from_scores(scores))
+            required = info.get('_required_languages')
+            scores = await _shadow_v2(
+                ctx, hh_id, text, scores, best_key_from_scores(scores),
+                required=set(required) if required is not None else None,
+            )
         warning = await _link_check(ctx, tg['text'], title, text)
         card = f'🟦 {title}\n{company}'
         for line in match_lines(scores, ctx_profiles(ctx), score, show_v2=True):

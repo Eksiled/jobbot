@@ -5,9 +5,12 @@ import pytest
 from core.language_req import (
     apply_language_cap,
     candidate_languages,
+    capped_analysis,
+    language_gate_score,
     missing_languages,
     required_languages,
 )
+from core.scoring import ProfileScores
 
 
 @pytest.mark.parametrize(('text', 'expected'), [
@@ -20,6 +23,9 @@ from core.language_req import (
     ('must speak French', {'fr'}),
     ('English-speaking role', {'en'}),
     ('fluent German', set()),
+    ('German required, Spanish is a plus', {'de'}),
+    ('Fluent German is required and Spanish would be an advantage', {'de'}),
+    ('take advantage of our German office', set()),
 ])
 def test_required_languages(text, expected):
     assert required_languages(text) == expected
@@ -53,3 +59,25 @@ def test_cap_copies_and_preserves_raw_score():
     assert capped['b'] == scores['b']
     assert scores['a']['score'] == 80
     assert capped['a'] is not scores['a']
+
+
+def test_cap_selects_new_winner_and_its_analysis():
+    profiles = {
+        'a': SimpleNamespace(languages=['English C1']),
+        'b': SimpleNamespace(languages=['German C1']),
+    }
+    scores = {'a': {'score': 90, 'reason': 'A'}, 'b': {'score': 40, 'reason': 'B'}}
+    result = ProfileScores(scores, 'a', 90, 'A')
+    result, info = capped_analysis(
+        result, 'German required', profiles, profiles['a'], 30,
+        {'a': {'summary': 'A'}, 'b': {'summary': 'B'}},
+    )
+    assert result.best_key == 'b'
+    assert info['summary'] == 'B'
+    assert info['score'] == 40
+    assert language_gate_score(scores, result.scores, 90, 40) == 40
+
+
+def test_non_language_caps_do_not_change_gate():
+    raw = {'a': {'score': 80}, 'b': {'score': 76}}
+    assert language_gate_score(raw, raw, 80, 20) == 80

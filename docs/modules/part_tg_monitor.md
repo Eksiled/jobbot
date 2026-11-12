@@ -90,6 +90,8 @@
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при
   `cfg.tg_monitor.filter.require_remote` (читается из живого cfg на каждом вызове; тот же флаг в discovery-скрининге).
   С 07.11 его переключает ЕДИНЫЙ тумблер «🖥 Формат» в ⚙️ Настройках вместе с `hh.search.schedule` (см. settings_menu).
+- **Гео и язык в `_deliver_row` (12.11):** до LLM и до `_sender_username` — `core.remote_geo.geo_eligible_profiles` (все исключены →
+  `low_match`, «удалёнка только …») и языковой гейт `core.language_req` (срезанное ниже порога не резолвит username). См. `scoring.md`.
 - **`core/relocation.work_format_signals(text)` (12.11):** множество ВСЕХ найденных форматов (remote/hybrid/onsite) с теми же исключениями
   «офис опционально», что у `work_format` (общий хелпер `_valid_onsite_match`); `work_format` (первая категория по порядку remote→hybrid→onsite)
   не изменился. Зовёт `part_linkedin.logic.work_format_of`.

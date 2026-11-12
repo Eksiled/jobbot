@@ -8,9 +8,9 @@ from datetime import UTC, datetime
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
-from core.language_req import cap_profiles
+from core.language_req import capped_analysis, language_settings, required_languages
 from core.remote_geo import geo_eligible_profiles
-from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
+from core.scoring import score_profiles, threshold_for_key
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
@@ -67,7 +67,7 @@ async def _analyze(ctx, text, profiles=None):
         analyses[id(profile)] = info
         return info['score'], info.get('reason', '')
     result = await asyncio.to_thread(score_profiles, analyze, text, profiles)
-    return result, analyses[id(profiles[result.best_key])]
+    return result, {key: analyses[id(profile)] for key, profile in profiles.items()}
 
 
 def habr_card_minimal(row):
@@ -193,17 +193,17 @@ async def run_habr_pass(ctx):
                     break
                 counts['scored'] += 1
                 profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
-                capped = cap_profiles(scores.scores, text, profiles, next(iter(profiles.values())),
-                                      getattr(ctx.app.cfg.general, 'language_cap', 30))
-                best_key = best_key_from_scores(capped)
-                scores = ProfileScores(capped, best_key, capped[best_key]['score'], capped[best_key]['reason'])
-                info.update(score=scores.best_score, reason=scores.best_reason)
+                cap, base = language_settings(ctx.app.cfg, profiles)
+                required = required_languages(text)
+                scores, info = capped_analysis(scores, required, eligible, base, cap, info)
                 threshold = threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key)
                 status = 'matched' if scores.best_score >= threshold else 'below'
                 saved_scores = scores.scores
                 if status == 'matched':
                     # Скоринг v2 в тени: только победитель и только прошедшие порог (идут в карточку).
-                    saved_scores = await with_v2(ctx, text, saved_scores, scores.best_key)
+                    saved_scores = await with_v2(
+                        ctx, text, saved_scores, scores.best_key, required=required,
+                    )
                 ctx.db.habr_save_score(row['habr_id'], status, json.dumps(saved_scores, ensure_ascii=False),
                     scores.best_key, scores.best_score, json.dumps(info, ensure_ascii=False))
                 if status == 'matched':

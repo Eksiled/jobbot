@@ -43,18 +43,55 @@ def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=Non
         sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
 
 
-def test_geo_locked_excluded_without_llm(env):
+def test_geo_locked_excluded_without_llm(env, monkeypatch):
     ctx = env
     ctx.app.cfg.scoring_v2 = Config().scoring_v2
     ctx.app.profile = Profile(scoring={'location_country': 'Armenia'})
     ctx.textgen = NS(match_score=lambda *args: pytest.fail('must not call LLM'))
+    resolve = AsyncMock()
+    monkeypatch.setattr(monitor, '_sender_username', resolve)
     text = 'Fully remote within the UK'
     vac_id = insert(ctx, 100, text)
-    assert asyncio.run(deliver(ctx, vac_id, 100, text)) == 'terminal'
+    assert asyncio.run(deliver(
+        ctx, vac_id, 100, text, origin='original', msg=NS(id=100), sender_id=123,
+    )) == 'terminal'
     row = ctx.db.get_tg_vacancy(vac_id)
     assert row['status'] == 'low_match'
     assert row['match_reason'] == 'удалёнка только united kingdom'
     ctx.notifier.send.assert_not_awaited()
+    resolve.assert_not_awaited()
+
+
+def test_language_cut_does_not_resolve_sender(env, monkeypatch):
+    ctx = env
+    ctx.app.profile = NS(languages=['English C1'])
+    ctx.app.cfg.tg_monitor.min_match_score = 50
+    ctx.textgen = NS(match_score=lambda *args: (90, 'match'))
+    resolve = AsyncMock()
+    monkeypatch.setattr(monitor, '_sender_username', resolve)
+    text = 'Remote recruiter vacancy. German required.'
+    vac_id = insert(ctx, 101, text)
+    msg = NS(id=101)
+    result = asyncio.run(deliver(ctx, vac_id, 101, text, origin='original', msg=msg, sender_id=123))
+    assert result == 'terminal'
+    assert ctx.db.get_tg_vacancy(vac_id)['status'] == 'low_match'
+    resolve.assert_not_awaited()
+
+
+def test_agency_cap_keeps_original_raw_gate(env, monkeypatch):
+    ctx = env
+    first = Profile(agency_cap=75)
+    second = Profile()
+    ctx.app.profile = first
+    ctx.app.profiles = {'a': first, 'b': second}
+    ctx.app.cfg.tg_monitor.min_match_score = 78
+    ctx.textgen = NS(match_score=lambda text, profile: (80 if profile is first else 76, 'match'))
+    monkeypatch.setattr(monitor, 'agency_verdict', lambda text: monitor.AGENCY)
+    monkeypatch.setattr(monitor, 'low_info_post', lambda text: False)
+    text = 'Recruiter role with responsibilities and employment details.'
+    vac_id = insert(ctx, 102, text)
+    assert asyncio.run(deliver(ctx, vac_id, 102, text)) == 'delivered'
+    assert ctx.db.get_tg_vacancy(vac_id)['match_score'] == 76
 
 
 def test_slow_v1_does_not_block_another_delivery_or_hh(env):

@@ -1,6 +1,19 @@
 """Structural keys for HH regional copies."""
 import re
 
+_HR_ROLE = re.compile(
+    r"\b(?:рекрутер\w*|recruit\w*|hr(?:bp|d|m|g)?\b|talent\b|sourc\w*|"
+    r"подбор\w*|персонал(?:а|у|ом|е)?\b|кадр(?:ов|овый|овая|овик)\w*|people\b)"
+)
+_IT_TRAILING_PHRASE = re.compile(r"\b(?:в\s+(?:it|ит)|in\s+it)\b[^\w(]*$")
+_IT_PAREN = re.compile(r"\(\s*(?:it|ит|айти)\s*\)")
+_IT_PREFIX = re.compile(r"\b(?:it|ит|айти)-(?=\w)")
+_IT_WORD = re.compile(r"\b(?:it|ит|айти)\b")
+_REMOTE = r"(?:удалённо|удаленно|удалёнка|удаленка|remote)"
+_REMOTE_PAREN = re.compile(rf"\([\s,/\-—–]*{_REMOTE}[\s,/\-—–]*\)")
+_REMOTE_LEADING = re.compile(rf"^{_REMOTE}\s*[,/\-—–]\s*(?=\w)")
+_REMOTE_TRAILING = re.compile(rf"(?<!\w){_REMOTE}\s*$")
+
 
 def _normalize_title(title: str) -> str:
     original = " ".join(title.lower().split())
@@ -12,12 +25,14 @@ def _normalize_title(title: str) -> str:
             r"\b(?:полного\s+цикла|full(?:-cycle|\s+cycle|cycle))\b",
             " ", title,
         )
-        remote = r"(?:удалённо|удаленно|удалёнка|удаленка|remote)"
-        title = re.sub(rf"\([\s,/\-—]*{remote}[\s,/\-—]*\)", " ", title)
-        title = re.sub(rf"^{remote}\s*[,/\-—]\s*(?=\w)", "", title)
-        title = re.sub(rf"(?<!\w){remote}\s*$", " ", title)
-        title = re.sub(r"\b(?:it|ит|айти)-(?=\w)", "", title)
-        title = re.sub(r"\b(?:it|ит|айти)\b(?=\s+\w)", " ", title)
+        title = _REMOTE_PAREN.sub(" ", title)
+        title = _REMOTE_LEADING.sub("", title)
+        title = _REMOTE_TRAILING.sub(" ", title)
+        if _HR_ROLE.search(title):
+            title = _IT_TRAILING_PHRASE.sub(" ", title)
+            title = _IT_PAREN.sub(" ", title)
+            title = _IT_PREFIX.sub("", title)
+            title = _IT_WORD.sub(" ", title)
         title = re.sub(r"[^\w()]|_", " ", title)
         title = re.sub(r"\(\s*\)", " ", title)
         title = re.sub(r"\s*\(\s*", " (", title)
@@ -32,8 +47,3 @@ def hh_canonical_key(company: str, title: str) -> str:
     title = _normalize_title(title)
     company = re.sub(r"^(?:ооо|оао|зао|пао|ао|ип|нко|ано)\b\s*", "", company)
     return f"{company}|{title}"
-
-
-def renormalize_canonical_key(stored_key: str) -> str:
-    company, separator, title = stored_key.rpartition("|")
-    return f"{company}|{_normalize_title(title)}" if separator else stored_key

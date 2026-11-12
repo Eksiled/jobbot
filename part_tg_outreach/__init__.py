@@ -647,7 +647,7 @@ async def mail_task(ctx, vac_id):
     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
     variant = pick_variant(letters.variant_mode, letters.voice_share)
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                     variant=variant, has_cv=False)
+                                     variant=variant, has_cv=True)
     draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])

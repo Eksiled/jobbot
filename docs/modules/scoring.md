@@ -94,7 +94,7 @@
 - `remote_geo_requirements(text, location=None, *, countries) -> dict[str, set[str]]|None` (#120) — то же, но с ВИДОМ требования на страну:
   `citizenship` («must be a <C> citizen», «<C> citizenship required/only», «requires <C> citizenship», «green card», «только (для) граждан <C>»,
   «гражданство <C> обязательно/требуется», «требуется/обязательно/необходимо/нужно гражданство <C>» — с «не » перед маркером не считается),
-  `residence` («<C> only», «remote within/in/from <C>», «Remote (<C>)», «<C>-based candidates», «must be based/reside/live in», «удалённо из/по/в <C>»,
+  `either` дополнительно — «Remote (<C>)» / «Remote (<C> only)» (решение владельца 2б, 13.11: гражданство ИЛИ проживание; вложенное «<C> only» внутри скобок отдельно не считается); `residence` («<C> only», «remote within/in/from <C>», «<C>-based candidates», «must be based/reside/live in», «удалённо из/по/в <C>»,
   «только для резидентов <C>», «находиться / проживать в <C>»; причастие «проживающ\w* в <C>» — только как требование: сразу после «(не-)только/исключительно/обязательно
   (для) (кандидатов/специалистов)», или в начале клаузы после «только (для) граждан <X>,» — «Для кандидатов, проживающих в РФ, — по ТК»,
   «Не обязательно проживающим в РФ» НЕ режут), `either` (work authorization / authorized / right·eligible to work in <C>,

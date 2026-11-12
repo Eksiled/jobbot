@@ -141,6 +141,9 @@ LLM: **DeepSeek** (`deepseek-chat`, основной) + **Ollama qwen2.5:7b** (�
   секреты/сессия/БД не уходят; реальные профили кандидата — только `config/profile.local.yaml` / `config/profile.<key>.local.yaml` (gitignored), в репе — обезличенный `config/profile.example.yaml` (с 12.11; в старых коммитах профили остались — историю не переписывали).
 - **CI:** GitHub Actions `.github/workflows/ci.yml` — pytest на push в `main/master/dev` и на PR.
   Зелёный CI обязателен перед `dev→master`.
+- **Доска задач (правило 13.11):** GitHub Projects `github.com/users/Eksiled/projects/1`. Взяли задачу в работу (новую — сначала
+  завести issue) → assignee владелец (`Eksiled`) + статус «В работе»; код влит → «На ревью»; ПОСЛЕ обкатки в бою (подтверждение
+  владельца) → «Готово» + закрыть issue. Статусы ставить сразу, не в конце сессии.
 
 ## Старт сессии — что читать ПЕРЕД работой
 Сессия обычно начинается словом «продолжим». Прежде чем что-либо делать, Claude восстанавливает

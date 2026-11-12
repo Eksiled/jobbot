@@ -763,6 +763,14 @@ def _cover_header(base: str, warns: list[str]) -> str:
             + "\n• ".join(display_warnings(warns)) + "\n\n" + base)
 
 
+def manual_needed_keyboard(vac_id: str):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Откликнулся вручную", callback_data=f"hhmanual:{vac_id}"),
+        InlineKeyboardButton(text="❌ Не интересно", callback_data=f"hhmdecline:{vac_id}"),
+    ]])
+
+
 def _apply_kb(vac_id: str, scores=None):
     """Кнопки фоновой карточки: отклик, отложить или «не интересно» (+ разбивка v2, если есть)."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -1184,11 +1192,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 ctx.db.update_hh(v["id"], status="needs_manual",
                                  skip_reason="анкета работодателя")
                 await nf.send(f"📋 У «{v['title']}» анкета работодателя — авто-отклик не "
-                              f"шлю, ответь вручную:\n{v['url']}")
+                              f"шлю, ответь вручную:\n{v['url']}",
+                              reply_markup=manual_needed_keyboard(v['id']))
             elif st == "unknown":
                 detail = res.get("detail", "HH не подтвердил результат отправки")
                 ctx.db.update_hh(v["id"], status="needs_manual", skip_reason=detail)
-                await nf.send(f"⚠️ Проверь отклик вручную: {v['title']} — {detail}\n{v['url']}")
+                await nf.send(f"⚠️ Проверь отклик вручную: {v['title']} — {detail}\n{v['url']}",
+                              reply_markup=manual_needed_keyboard(v['id']))
             else:
                 ctx.db.update_hh(v["id"], status="failed", skip_reason=res.get("detail", ""))
                 await nf.send(f"⚠️ Не вышло: {v['title']} — {res.get('detail','')}")
@@ -1435,11 +1445,12 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         ctx.db.update_hh(vac_id, status="needs_manual",
                          skip_reason="анкета работодателя")
         await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
-                      f"ответь вручную:\n{url}")
+                      f"ответь вручную:\n{url}", reply_markup=manual_needed_keyboard(vac_id))
     elif st == "unknown":
         detail = res.get("detail", "HH не подтвердил результат отправки")
         ctx.db.update_hh(vac_id, status="needs_manual", skip_reason=detail)
-        await nf.send(f"⚠️ Проверь отклик вручную: {title} — {detail}\n{url}")
+        await nf.send(f"⚠️ Проверь отклик вручную: {title} — {detail}\n{url}",
+                      reply_markup=manual_needed_keyboard(vac_id))
     else:
         ctx.db.update_hh(vac_id, status="failed", skip_reason=res.get("detail", ""))
         await nf.send(f"⚠️ Не вышло: {title} — {res.get('detail','')}")

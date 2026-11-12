@@ -197,6 +197,32 @@ async def setup(ctx: AppContext) -> None:
             ctx.log.warning('[part_hh] не удалось убрать кнопки карточки', exc_info=True)
         await cb.answer("📌 Отложено — смотри /deferred")
 
+    async def on_manual_cb(cb: CallbackQuery) -> None:
+        vac_id = cb.data.split(":", 1)[1]
+        async with _HH_CARD_LOCK:
+            if not ctx.db.hh_mark_manual_if_needs_manual(vac_id):
+                await cb.answer("Статус уже изменился.", show_alert=True)
+                return
+        ctx.db.log("hh", "manual_applied", target=vac_id, result="ok")
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            ctx.log.warning('[part_hh] не удалось убрать кнопки карточки', exc_info=True)
+        await cb.answer("✅ Отметил как отклик вручную")
+
+    async def on_manual_decline_cb(cb: CallbackQuery) -> None:
+        vac_id = cb.data.split(":", 1)[1]
+        async with _HH_CARD_LOCK:
+            if not ctx.db.hh_decline_if_needs_manual(vac_id):
+                await cb.answer("Статус уже изменился.", show_alert=True)
+                return
+        ctx.db.log("hh", "declined", target=vac_id, result="ok")
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            ctx.log.warning('[part_hh] не удалось убрать кнопки карточки', exc_info=True)
+        await cb.answer("❌ Убрал")
+
     dp.message.register(on_hh_test, Command("hh_test"))
     dp.message.register(on_invites, Command("invites"), F.from_user.id == owner)
     dp.callback_query.register(on_invite_cb, F.data.startswith("hhinv:"), F.from_user.id == owner)
@@ -213,6 +239,10 @@ async def setup(ctx: AppContext) -> None:
     dp.callback_query.register(on_skip_cb, F.data.startswith("hhskip:"),
                                F.from_user.id == owner)
     dp.callback_query.register(on_defer_cb, F.data.startswith("hhdefer:"),
+                               F.from_user.id == owner)
+    dp.callback_query.register(on_manual_cb, F.data.startswith("hhmanual:"),
+                               F.from_user.id == owner)
+    dp.callback_query.register(on_manual_decline_cb, F.data.startswith("hhmdecline:"),
                                F.from_user.id == owner)
 
     # Фоновые циклы: скрининг + HH-няня (оба крутятся всегда, работают по тумблеру).

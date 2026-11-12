@@ -92,24 +92,25 @@
 | 3 | Клон | `git clone https://github.com/Eksiled/jobbot.git` → `cd jobbot` → `git checkout dev` | ветка `dev` | — |
 | 4 | Окружение | `py -3.12 -m venv .venv` → `.\.venv\Scripts\python.exe -m pip install -r requirements.lock` → `.\.venv\Scripts\python.exe -m playwright install chrome` → `.\.venv\Scripts\python.exe -m pip install ruff==0.17.3` | без ошибок | venv не переносим между машинами/папками — только создавать заново |
 | 5 | Проверки «на сухую» | все команды §5 | все зелёные на чистом `dev` (проверено 12.11 на чистом клоне) | `python -m core.db` СОЗДАЁТ `data/db.sqlite` — это нормально (игнорируется git) |
-| 6 | **Безопасный конфиг ДО первого старта** | `Copy-Item setup\config.local.safe.yaml config\config.local.yaml` → вписать свой `timezone` | см. §4.1 | без этого бот стартует на HR-настройках владельца (HH-скрининг его ролей, няня) |
+| 6 | **Безопасные настройки ДО первого старта** | `Copy-Item setup\overrides.safe.yaml data\overrides.yaml` → вписать свой `timezone` | см. §4.1 | без этого бот стартует на HR-настройках владельца (HH-скрининг его ролей, няня, его каналы) |
 | 7 | Секреты | `Copy-Item .env.example .env` → партнёр САМ заполняет в своём редакторе (§6) | `.\.venv\Scripts\python.exe -m core.config` → «Конфиг прочитан успешно» — это проверка ЗАГРУЗКИ, не валидности ключей (ключи проверятся на шагах 8 и 10) | `TG_API_ID = 0` при верном `.env` → переменная окружения Windows; проверять её **партнёр сам, агенту значения не показывать** (§6) |
 | 8 | Логин Telegram | **партнёр сам, в ОТДЕЛЬНОМ окне PowerShell, вывод которого агент не видит** (скрипт печатает QR-токен в терминал): `.\.venv\Scripts\python.exe -m part_tg_monitor.login` → откроется `data\qr_login.png` → Telegram на телефоне: Настройки → Устройства → Подключить устройство → сканировать КАРТИНКУ; при 2FA ввести облачный пароль в терминале (символы не видны). Агенту — только «✅/❌ и текст ошибки без QR» | «Готово. Авторизован как …», появился `data/jobbot.session` | QR истекает (~30 с); скрипт каждые 40 с перезаписывает PNG, но окно просмотра НЕ обновляет само — закрыть и открыть `data\qr_login.png` заново; квадрат из символов в терминале часто не читается; «нельзя подключить устройство» → аккаунт на телефоне вошёл <24 ч назад, ждать |
 | 9 | Логин HH | `.\.venv\Scripts\python.exe -m part_hh.login` → войти вручную в открывшемся Chrome | профиль `.hh_profile/` | — |
 | 10 | Первый запуск | `.\.venv\Scripts\python.exe main.py` | бот пишет в Telegram «🤖 Jobbot запущен»; WARN «Профиль кандидата не найден» + сообщение «пройди /onboard» — **НОРМА** | Ctrl+C — стоп |
-| 11 | Профиль по CV | в своём боте `/onboard` → CV одним файлом → проверить извлечённое (роли, **ключевые слова фильтра Telegram** — они должны быть про СВОЁ направление) → «✅ Применить» → **СНОВА влить блок из `setup/config.local.safe.yaml`** в `config/config.local.yaml` (онбординг ПЕРЕЗАПИСЫВАЕТ этот файл целиком: остаются его `tg_monitor.filter.keywords`, `channels: []`, `resumes: []`, а `hh`/`discovery`/`general` нужно дописать заново) → перезапуск бота | `config/profile.local.yaml`; в `config/config.local.yaml` — свои ключевые слова + безопасный блок; «Каналы: пусто» — норма | CV уходит в облачную LLM, но контакты (почта/телефон/TG/ссылки) заменяются заглушками и извлекаются кодом (#107); CV хранится локально в `data/cv/` (в git не идёт). Без онбординга Telegram-фильтр остаётся HR-шным (ключевые слова владельца из `config.yaml`) |
+| 11 | Профиль по CV | в своём боте `/onboard` → CV одним файлом → проверить извлечённое (роли, **ключевые слова фильтра Telegram** — они должны быть про СВОЁ направление) → «✅ Применить» → перезапуск бота | `config/profile.local.yaml` + `config/config.local.yaml` (онбординг пишет туда резюме-привязку, ключевые слова, HH-роли из CV — файл перезаписывается целиком, это норма); безопасные настройки из `data/overrides.yaml` при этом сохраняются (проверено 12.11); «Каналы: пусто» — норма | CV уходит в облачную LLM, но контакты (почта/телефон/TG/ссылки) заменяются заглушками и извлекаются кодом (#107); CV хранится локально в `data/cv/` (в git не идёт). Без онбординга Telegram-фильтр остаётся HR-шным (ключевые слова владельца из `config.yaml`) |
 | 12 | Каталог каналов | файл `catalog.json` от владельца (лично, не через git) положить **ВНЕ папки проекта** (напр. `$HOME\Downloads\catalog.json`) → `.\.venv\Scripts\python.exe scripts/catalog_import.py $HOME\Downloads\catalog.json --dry-run` → показать партнёру «Dry run: added: N; …» → по его «ок» то же без `--dry-run` | `added: N` (≈3474 при пустой БД); повторный запуск безопасен (существующие не перезаписываются) | второй запуск ПИШЕТ в БД — только после «ок»; в корне проекта файл не игнорируется git |
-| 13 | Каналы и HH под себя | в боте `/channels` → подобрать каналы своего направления; HH-роли — `/addrole <слово по-русски>`; затем включить нужное в `config/config.local.yaml` (§4.1, по одному) и перезапустить | карточки по своему направлению | включать фоновые функции по одной, наблюдать лог |
+| 13 | Каналы и HH под себя | в боте `/channels` → подобрать каналы своего направления; HH-роли — `/addrole <слово по-русски>`; затем по одной включать фоновые функции: тумблеры в `/settings` / `/panel` или правкой `data/overrides.yaml` (`hh.screen_enabled`, `hh.nanny_enabled`, `discovery.enabled`) → перезапуск | карточки по своему направлению | включать по одной, наблюдать лог |
 | 14 | Отчёт | короткий отчёт партнёру по шаблону §8 → партнёр пересылает владельцу | — | без секретов и сырого лога |
 
-### 4.1. Шаблон безопасного первого старта — `setup/config.local.safe.yaml`
-Файл-шаблон лежит в репо: [`setup/config.local.safe.yaml`](config.local.safe.yaml) (копируется в `config/config.local.yaml`, шаг 6;
-после `/onboard` его блоки `general`/`hh`/`discovery` вливаются в перезаписанный файл заново, шаг 11). Что он делает:
-`resumes: []` (не наследовать резюме владельца), свой `general.timezone`, `tg_monitor.channels: []` (каналы владельца не слушать),
-`hh.screen_enabled/nanny_enabled/canary_enabled: false` и `hh.search.professional_role: []` (HH-поиск — после своих `/addrole`),
-`discovery.enabled/auto_enabled: false` (авторасширение пула — после `/channels`).
-Проверено на чистом клоне 12.11: с этим файлом выключены HH-скрининг/няня/канарейка, discovery, Хабр и LinkedIn (по умолчанию
-выключены), часовой пояс и `resumes` — свои, каналов в мониторинге — 0. `data/extra_channels.txt` (каналы, которые бот
+### 4.1. Безопасный первый старт — `setup/overrides.safe.yaml` → `data/overrides.yaml`
+Шаблон: [`setup/overrides.safe.yaml`](overrides.safe.yaml). Копируется в `data/overrides.yaml` — это тот же файл, куда пишет меню бота
+(`/panel`, `/settings`, `/addrole`); он главнее `config/config.yaml` и `config/config.local.yaml`, а `/onboard` его НЕ трогает, поэтому
+настройки переживают онбординг. Что он делает: свой `general.timezone`; `tg_monitor.channels: []` (каналы владельца не слушать);
+`hh.screen_enabled/nanny_enabled/canary_enabled: false` и `hh.search.professional_role: []` (HH-поиск — после своих `/addrole`);
+`discovery.enabled/auto_enabled: false` (авторасширение пула — после `/channels`). `resumes` в шаблоне НЕТ намеренно: в `config.yaml`
+и так `resumes: []`, а в `data/overrides.yaml` он перебил бы резюме-привязку, которую создаёт `/onboard`.
+Проверено на чистом клоне 12.11 (в т.ч. онбординг поверх шаблона и `/addrole`): выключены HH-скрининг/няня/канарейка, discovery, Хабр и LinkedIn (по умолчанию
+выключены), часовой пояс свой, каналов в мониторинге — 0. `data/extra_channels.txt` (каналы, которые бот
 дописывает сам) с 12.11 у каждого свой и в git не идёт — у тебя его нет, пока твой бот сам не добавит канал.
 
 Приоритет конфигов: `config/config.yaml` (общая база, в git) → `config/config.local.yaml` (твой, перекрывает; списки заменяются
@@ -147,7 +148,7 @@ CI (`.github/workflows/ci.yml`) запускается на push в `main`/`mast
 | QR входа (временный, с токеном) | `data/qr_login.png` (удаляется после входа; при прерванном входе — удалить руками) | нет | никто |
 | HH-браузерный профиль (куки) | `.hh_profile/` | нет | никто |
 | БД (вакансии, переписка) | `data/db.sqlite`, `data/backups/` | нет | только партнёр |
-| Профиль/конфиг партнёра | `config/profile.local.yaml`, `config/profile.<key>.local.yaml`, `config/config.local.yaml`, `config/*.proposed.yaml`, `data/overrides.yaml` | нет | только партнёр |
+| Профиль/конфиг партнёра | `config/profile.local.yaml`, `config/profile.<key>.local.yaml`, `config/config.local.yaml` (пишет `/onboard`), `config/*.proposed.yaml`, `data/overrides.yaml` (безопасные настройки + меню бота) | нет | только партнёр |
 | CV | `data/cv/` | нет | только партнёр (в облачную LLM уходит без контактов) |
 | Логи | `data/*.log` | нет | могут содержать названия каналов/вакансий — в отчёты не вставлять сырыми |
 

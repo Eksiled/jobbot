@@ -59,7 +59,7 @@ python -m part_hh.login           # HH: залогинься вручную в �
 ```
 
 ## 5. Первый запуск
-> Перед первым стартом: `Copy-Item setup\config.local.safe.yaml config\config.local.yaml` — подробности в [`setup/PARTNER_START.md` §4.1](PARTNER_START.md)
+> Перед первым стартом: `Copy-Item setup\overrides.safe.yaml data\overrides.yaml` — подробности в [`setup/PARTNER_START.md` §4.1](PARTNER_START.md)
 > (иначе бот стартует на HR-настройках владельца: HH-скрининг его ролей, няня, его каналы).
 
 ```bash

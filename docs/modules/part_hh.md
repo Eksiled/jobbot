@@ -50,7 +50,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   затем TG-строки (`db.tg_deferred()`, префикс «✈️ TG: », триаж → `outreach_task`/`tg_deferred_open`/`mail_task` (по `tg_deferred_options`)/decline через
   `update_tg_vacancy('declined')`). TG-зависимости (`outreach_task`/`mail_task`/`tg_deferred_card`/`tg_deferred_options`/`tg_deferred_open`)
   импортируются ЛЕНИВО из `part_tg_outreach` (нет цикла). Последним — блок Хабра (11.11; `db.habr_deferred()`, карточка `part_habr.runner.habr_card` с «🟪 Хабр:», v1 и строкой
-  v2; URL-кнопка «🌐 Открыть» в `extra_rows`; варианты `HABR_DEFERRED_OPTIONS`: applied/decline → `part_habr.habr_mark(…, ('deferred',))`
+  v2; URL-кнопка «🌐 Открыть» в `extra_rows`; варианты `HABR_DEFERRED_OPTIONS`: applied/decline → `part_habr.habr_mark(…, ('deferred',))`,
+  при успехе → `part_habr.card_state.refresh_card` (12.11, #5: исходная карточка в чате → только «🔗 Открыть»; сбой правки — WARN, статус не откатывается)
   — тот же путь, что `habrapplied:`/`habrskip:`; defer → перечитать статус; гонка (статус сменили кнопкой исходной карточки) →
   «Статус вакансии уже изменился.»; битая строка (`habr_card` падает) → WARN + `habr_card_minimal` с теми же действиями; сбой до/при
   показе карточки → WARN + уведомление со ссылкой; сбой сохранения выбора (`habr_mark`/перечитка) → WARN + «Не удалось сохранить

@@ -83,19 +83,21 @@ class Notifier:
         self._register()
 
     # ---------------- публичное API ----------------
-    async def send(self, text: str, parse_mode: str | None = None, reply_markup=None) -> None:
+    async def send(self, text: str, parse_mode: str | None = None, reply_markup=None) -> int | None:
         """Одностороннее уведомление владельцу. parse_mode=None — обычный текст
         (дефолт, безопасно для произвольных строк); "HTML" — для карточек с разметкой,
         и тогда вызывающий ОБЯЗАН экранировать динамические вставки (html.escape),
-        иначе спецсимволы из чужого текста сломают сообщение."""
+        иначе спецсимволы из чужого текста сломают сообщение. Возвращает message_id
+        последней части сообщения."""
         chunks = _split(text)
         for chunk in chunks[:-1]:
             await self.bot.send_message(self.owner_id, chunk, parse_mode=parse_mode)
         if reply_markup is None:
-            await self.bot.send_message(self.owner_id, chunks[-1], parse_mode=parse_mode)
+            message = await self.bot.send_message(self.owner_id, chunks[-1], parse_mode=parse_mode)
         else:
-            await self.bot.send_message(self.owner_id, chunks[-1], parse_mode=parse_mode,
-                                        reply_markup=reply_markup)
+            message = await self.bot.send_message(self.owner_id, chunks[-1], parse_mode=parse_mode,
+                                                  reply_markup=reply_markup)
+        return message.message_id
 
     async def confirm(self, draft: str, *, header: str = "Черновик",
                       allow_edit: bool = True, send_label: str = "✅ Отправить",

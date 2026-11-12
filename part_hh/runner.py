@@ -466,6 +466,7 @@ async def show_deferred(ctx: AppContext) -> None:
             from aiogram.types import InlineKeyboardButton
 
             from part_habr import HABR_DEFERRED_OPTIONS, habr_mark
+            from part_habr.card_state import refresh_card
             from part_habr.runner import habr_card, habr_card_minimal
 
             for row in habr_rows:
@@ -498,6 +499,8 @@ async def show_deferred(ctx: AppContext) -> None:
                     if choice in ('applied', 'decline'):
                         action = 'habrapplied' if choice == 'applied' else 'habrskip'
                         updated = habr_mark(ctx, cur['habr_id'], action, ('deferred',))
+                        if updated:
+                            await refresh_card(ctx, cur['habr_id'], cur['url'])
                         message = ("✅ Отметил как отклик." if choice == 'applied'
                                    else "👎 Убрал из отложенных.")
                         message = message if updated else "Статус вакансии уже изменился."

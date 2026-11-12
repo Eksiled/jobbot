@@ -13,6 +13,7 @@ from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
 from part_habr import client
+from part_habr.card_state import remember_card
 from part_habr.logic import (
     HabrVacancy,
     division_matches,
@@ -90,8 +91,10 @@ async def _deliver(ctx, row, counters):
     vac = _vacancy(row)
     try:
         scores = scores_from_json(row['match_scores'])
-        await ctx.notifier.send(habr_card(ctx, row),
-                                reply_markup=card_kb(vac.habr_id, vac.url, scores))
+        message_id = await ctx.notifier.send(habr_card(ctx, row),
+                                             reply_markup=card_kb(vac.habr_id, vac.url, scores))
+        if isinstance(message_id, int):
+            remember_card(ctx, vac.habr_id, message_id)
         ctx.db.habr_mark_delivered(vac.habr_id)
         counters['sent'] += 1
     except Exception as exc:

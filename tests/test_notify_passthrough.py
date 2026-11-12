@@ -12,6 +12,17 @@ from core.notify import Decision, Notifier
 OWNER = 42
 
 
+@pytest.mark.parametrize('length,ids', [(10, [12]), (5000, [12, 13])])
+def test_send_returns_last_message_id(length, ids):
+    notifier = Notifier('123:abc', OWNER)
+    notifier.bot.send_message = AsyncMock(
+        side_effect=[SimpleNamespace(message_id=ident) for ident in ids])
+    markup = object()
+    assert asyncio.run(notifier.send('x' * length, reply_markup=markup)) == ids[-1]
+    assert notifier.bot.send_message.await_count == len(ids)
+    assert notifier.bot.send_message.await_args.kwargs['reply_markup'] is markup
+
+
 @pytest.mark.parametrize("kind", ["doc", "text"])
 def test_owner_message_reaches_later_handler(kind):
     async def check():

@@ -22,7 +22,7 @@
   идемпотентны: повторный старт ничего не меняет.
 
 ## Публичные методы (семействами)
-- **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta`,
+- **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta/delete_meta` (12.11),
   `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested`/`tg_contained_digested` (дедуп; последний — B79: кросс-канальное «вложение»,
   digested `is_test=0` за 48 ч, ≤500 кандидатов + префильтр по `length(text)`; `apply_url` равен либо отличающийся живёт только в шапке/хвосте длинного

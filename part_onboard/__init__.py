@@ -567,8 +567,13 @@ async def _profile_callback(ctx, cb):
         flow["_reroles_seq"] = flow.get("_reroles_seq", 0) + 1
         seq = flow["_reroles_seq"]
         await cb.answer("Подбираю роли…")
-        selection = await asyncio.to_thread(select_hh_roles, flow["data"]["target_roles"],
-                                            flow["data"]["hh_role_names"], ctx.textgen)
+        try:
+            selection = await asyncio.to_thread(select_hh_roles, flow["data"]["target_roles"],
+                                                flow["data"]["hh_role_names"], ctx.textgen)
+        except Exception as exc:
+            _LOG.warning("Failed to retry HH role selection", exc_info=True)
+            await cb.message.answer(f"Не удалось подобрать роли: {str(exc)[:200] or type(exc).__name__}. Попробуй ещё раз.")
+            return
         if (_profile_flow.get(owner) is not flow or flow.get("step") != "review"
                 or flow.get("review_id") != cb.message.message_id or flow.get("_reroles_seq") != seq):
             return
@@ -846,8 +851,13 @@ async def setup(ctx) -> None:
         data["_reroles_seq"] = data.get("_reroles_seq", 0) + 1
         seq = data["_reroles_seq"]
         await cb.answer("Подбираю роли…")
-        selection = await asyncio.to_thread(select_hh_roles, data["profile"]["target_roles"],
-                                            data["hh_role_names"], textgen)
+        try:
+            selection = await asyncio.to_thread(select_hh_roles, data["profile"]["target_roles"],
+                                                data["hh_role_names"], textgen)
+        except Exception as exc:
+            _LOG.warning("Failed to retry HH role selection", exc_info=True)
+            await cb.message.answer(f"Не удалось подобрать роли: {str(exc)[:200] or type(exc).__name__}. Попробуй ещё раз.")
+            return
         if (_generation.get(owner, 0) != generation or _pending.get(owner) is not data
                 or data.get("_reroles_seq") != seq or data.get("_overwrite_confirmed")):
             return

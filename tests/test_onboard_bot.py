@@ -186,6 +186,49 @@ def test_single_retry_updates_roles_and_rejects_stale(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('profile_mode', [False, True])
+@pytest.mark.parametrize('error,detail', [(RuntimeError('x' * 250), 'x' * 200),
+                                         (ValueError(), 'ValueError')])
+def test_retry_selection_error_reports_and_preserves_state(monkeypatch, tmp_path, caplog,
+                                                           profile_mode, error, detail):
+    async def run():
+        class Registry:
+            def __init__(self): self.handlers = []
+            def register(self, handler, *filters): self.handlers.append(handler)
+        callbacks = Registry()
+        ctx = SimpleNamespace(notifier=SimpleNamespace(dp=SimpleNamespace(message=Registry(), callback_query=callbacks),
+                              owner_id=123, bot=None), textgen=object(),
+                              app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[])))
+        await module.setup(ctx)
+        data = {'_summary_id': 42, '_reroles_seq': 0, 'profile': {'target_roles': ['QA']},
+                'hh_role_names': [], 'config': {}, 'hh_roles': [], 'hh_roles_source': 'fallback'}
+        flow = {'step': 'review', 'review_id': 42, '_reroles_seq': 0,
+                'data': {'target_roles': ['QA'], 'hh_role_names': []},
+                'roles': [], 'roles_source': 'fallback'}
+        monkeypatch.setitem(module._pending, 123, data)
+        monkeypatch.setitem(module._profile_flow, 123, flow)
+        state = flow if profile_mode else data
+        before = dict(state)
+        before['_reroles_seq'] = 1
+        monkeypatch.setattr(module, 'select_hh_roles', Mock(side_effect=error))
+        cb = SimpleNamespace(data='profile:reroles' if profile_mode else 'onb:reroles',
+                             answer=AsyncMock(), message=SimpleNamespace(
+                                 message_id=42, answer=AsyncMock(), edit_text=AsyncMock()))
+        if profile_mode:
+            await module._profile_callback(ctx, cb)
+        else:
+            retry = next(h for h in callbacks.handlers if h.__name__ == 'on_reroles')
+            await retry(cb)
+        cb.answer.assert_awaited_once_with('Подбираю роли…')
+        cb.message.answer.assert_awaited_once_with(
+            f'Не удалось подобрать роли: {detail}. Попробуй ещё раз.')
+        cb.message.edit_text.assert_not_awaited()
+        assert state == before
+        assert any(record.levelname == 'WARNING' and record.exc_info
+                   and record.exc_info[1] is error for record in caplog.records)
+    asyncio.run(run())
+
+
 def test_profile_retry_rechecks_flow_after_selection(monkeypatch):
     async def run():
         ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123), textgen=object())

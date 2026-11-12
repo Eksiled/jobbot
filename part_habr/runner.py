@@ -9,6 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import cap_profiles
+from core.remote_geo import geo_eligible_profiles
 from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
@@ -56,8 +57,8 @@ def _vacancy(row):
         json.loads(row['locations'] or '[]'), bool(row['remote']), row['published_at'], False)
 
 
-async def _analyze(ctx, text):
-    profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+async def _analyze(ctx, text, profiles=None):
+    profiles = profiles or getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
     analyses = {}
     def analyze(vacancy_text, profile):
         info = ctx.textgen.analyze_vacancy(vacancy_text, profile)
@@ -113,7 +114,7 @@ def _bump(ctx, ident, cfg, counters):
 async def run_habr_pass(ctx):
     async with _LOCK:
         cfg = ctx.app.cfg.habr
-        counts = dict.fromkeys(('pages', 'new', 'filtered', 'incomplete', 'scored', 'sent', 'pending', 'errors'), 0)
+        counts = dict.fromkeys(('pages', 'new', 'filtered', 'incomplete', 'scored', 'sent', 'pending', 'errors', 'geo_cut'), 0)
         unmatched = set()
         wanted = {normalize_division(title) for title in cfg.divisions}
         requests = 0
@@ -168,8 +169,17 @@ async def run_habr_pass(ctx):
                     _bump(ctx, row['habr_id'], cfg, counts)
                     continue
                 text = scoring_text(_vacancy(row), description)
+                profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+                geo_text = f"{row['title']}\n{description}"
+                eligible, lock = geo_eligible_profiles(profiles, geo_text, ctx.app.cfg)
+                if not eligible:
+                    ctx.db.habr_set_status(row['habr_id'], ('pending',), 'filtered')
+                    counts['filtered'] += 1
+                    counts['geo_cut'] += 1
+                    ctx.log.info('[habr] %s filtered: удалёнка только %s', row['habr_id'], ', '.join(sorted(lock)))
+                    continue
                 try:
-                    scores, info = await _analyze(ctx, text)
+                    scores, info = await _analyze(ctx, text, eligible)
                 except _UnparsedAnalysis as exc:
                     ctx.log.warning('[habr] analysis failed: %s', type(exc).__name__)
                     _bump(ctx, row['habr_id'], cfg, counts)

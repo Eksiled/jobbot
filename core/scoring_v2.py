@@ -475,7 +475,7 @@ def _country_key(name: str, preset: Preset) -> str:
     return key
 
 
-def _allowed_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
+def allowed_scoring_countries(sp: ScoringProfile, preset: Preset) -> set[str]:
     groups: dict[str, list[str]] = {}
     for name, members in preset.country_groups.items():
         if isinstance(name, str) and isinstance(members, list):
@@ -499,7 +499,7 @@ def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     office_country = _text(facts.get("office_country"))
     # Правило «чужой офис» работает только если в профиле вообще задана география:
     # пустой список стран = «нет данных», а не «никуда не готов».
-    allowed = _allowed_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
+    allowed = allowed_scoring_countries(sp, preset) if work_format != "remote" and office_country is not None else set()
     note = ""
     if allowed:
         country = _country_key(office_country, preset)

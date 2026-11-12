@@ -95,6 +95,16 @@ def test_onsite_excluded_without_llm(setup):
     assert result['found'] == 1 and result['matched'] == 0
 
 
+def test_geo_locked_excluded_without_llm(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'location_country': 'Armenia'}
+    source.fetch_detail.return_value.description = 'Fully remote within the UK'
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['geo_cut'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
 def test_llm_failure_and_unavailable(setup):
     ctx, source, _ = setup
     def fail(*args):

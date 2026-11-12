@@ -51,6 +51,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
+from core.remote_geo import geo_eligible_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning, pick_variant, render_profile
@@ -84,8 +85,17 @@ def _analysis_unparsed(info) -> bool:
             or type(info.get('score')) is not int)
 
 
+class HHGeoLocked(Exception):
+    def __init__(self, countries):
+        self.countries = countries
+
+
 async def _analyze_profiles(ctx, text):
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+    base = next(iter(profiles.values()))
+    profiles, lock = geo_eligible_profiles(profiles, text, getattr(ctx.app, 'cfg', None))
+    if not profiles:
+        raise HHGeoLocked(lock)
     analyses = []
 
     def analyze_profile(vacancy_text, profile):
@@ -103,7 +113,7 @@ async def _analyze_profiles(ctx, text):
     from core.language_req import cap_profiles, missing_languages
 
     scores = apply_agency_cap(result.scores, agency, caps)
-    scores = cap_profiles(scores, text, profiles, next(iter(profiles.values())),
+    scores = cap_profiles(scores, text, profiles, base,
                           getattr(ctx.app.cfg.general, 'language_cap', 30))
     scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
     best_key = best_key_from_scores(scores)
@@ -112,7 +122,7 @@ async def _analyze_profiles(ctx, text):
         analysis.update(scores[key])
     info = dict(zip(profiles, analyses, strict=False))[best_key]
     info['raw_score'] = raw_score
-    if missing_languages(text, profiles[best_key], next(iter(profiles.values()))):
+    if missing_languages(text, profiles[best_key], base):
         info['language_gate_score'] = min(raw_score, getattr(ctx.app.cfg.general, 'language_cap', 30))
     info['relocation_flag'] = verdicts[best_key] == RELOC_ABROAD
     info['agency_flag'] = agency == AGENCY
@@ -1094,6 +1104,12 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if info is None:
                     try:
                         result, info = await _analyze_profiles(ctx, text)
+                    except HHGeoLocked as exc:
+                        ctx.db.hh_update_pre_send(
+                            v['id'], status='skipped',
+                            skip_reason=f"удалёнка только {', '.join(sorted(exc.countries))}",
+                        )
+                        continue
                     except Exception as exc:
                         vac_id = v['id']
                         ctx.log.warning('[part_hh] analysis failed vacancy=%s: %s', vac_id, type(exc).__name__)
@@ -1568,6 +1584,12 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             ):
                 await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
                 return
+        except HHGeoLocked as exc:
+            ctx.db.hh_update_pre_send(
+                hh_id, status='skipped',
+                skip_reason=f"удалёнка только {', '.join(sorted(exc.countries))}",
+            )
+            return
         except Exception as exc:
             ctx.log.warning('[part_hh] scoring failed: %s', type(exc).__name__)
             if isinstance(exc, HHAnalysisUnparsed):

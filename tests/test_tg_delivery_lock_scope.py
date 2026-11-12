@@ -9,7 +9,7 @@ import pytest
 from telethon.tl.types import PeerUser, User
 
 import part_tg_monitor as monitor
-from core.config import TgMonitorCfg
+from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
 from core.timeutils import local_day_start_utc
 
@@ -41,6 +41,20 @@ def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=Non
         ctx, vac_id, text=text, apply_text=text, source="@jobs", mid=mid, matched="",
         reason="", contact="", apply_method="none", apply_url=None, sender_id=sender_id,
         sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
+
+
+def test_geo_locked_excluded_without_llm(env):
+    ctx = env
+    ctx.app.cfg.scoring_v2 = Config().scoring_v2
+    ctx.app.profile = Profile(scoring={'location_country': 'Armenia'})
+    ctx.textgen = NS(match_score=lambda *args: pytest.fail('must not call LLM'))
+    text = 'Fully remote within the UK'
+    vac_id = insert(ctx, 100, text)
+    assert asyncio.run(deliver(ctx, vac_id, 100, text)) == 'terminal'
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row['status'] == 'low_match'
+    assert row['match_reason'] == 'удалёнка только united kingdom'
+    ctx.notifier.send.assert_not_awaited()
 
 
 def test_slow_v1_does_not_block_another_delivery_or_hh(env):

@@ -10,6 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import cap_profiles
+from core.remote_geo import geo_eligible_profiles
 from core.scoring import ProfileScores, best_key_from_scores, score_profiles, threshold_for_key
 from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
@@ -104,6 +105,7 @@ async def _manual_pass(ctx):
             message = (
                 f"LinkedIn: проход завершён — найдено {counts['found']} · новых {counts['new']}"
                 f" · подошло {counts['matched']} · отсечено (офис/гибрид) {counts['remote_cut'] + counts.get('remote_cut_llm', 0)}"
+                f" · отсечено по стране {counts.get('geo_cut', 0)}"
             )
             if counts['errors']:
                 message += f" · ошибок {counts['errors']}"
@@ -158,7 +160,7 @@ def _bump(ctx, ident, max_attempts):
 async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
     counts = dict.fromkeys(
         ('pages', 'found', 'new', 'matched', 'filtered', 'scored', 'sent',
-         'pending', 'errors', 'remote_cut', 'remote_cut_llm', 'unclear'),
+         'pending', 'errors', 'remote_cut', 'remote_cut_llm', 'geo_cut', 'unclear'),
         0,
     )
     if skip_if_busy and _LOCK.locked():
@@ -263,6 +265,15 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     counts['filtered'] += 1
                     continue
                 text = scoring_text(vac, detail)
+                geo_text = f'{vac.title}\n{detail.description}'
+                geo_eligible, lock = geo_eligible_profiles(profiles, geo_text, ctx.app.cfg, vac.location)
+                eligible = {key: profile for key, profile in eligible.items() if key in geo_eligible}
+                if not eligible:
+                    ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt)
+                    counts['geo_cut'] += 1
+                    counts['filtered'] += 1
+                    ctx.log.info('[linkedin] %s filtered: удалёнка только %s', ident, ', '.join(sorted(lock)))
+                    continue
                 try:
                     scores, info = await _analyze(ctx, text, eligible)
                 except _UnparsedAnalysis:

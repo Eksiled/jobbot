@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.config import Config
+from core.config import Config, Profile
 from core.db import DB
 from part_habr import parse_habr_callback, runner
 
@@ -40,6 +40,19 @@ def test_matched_and_already_seen(setup):
     assert result['sent'] == 1 and ctx.db.habr_get('1')['delivered_at']
     asyncio.run(runner.run_habr_pass(ctx))
     assert detail.await_count == 1
+
+
+def test_geo_locked_excluded_without_llm(setup):
+    ctx, _, detail = setup
+    profile = Profile(scoring={'location_country': 'Armenia'})
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Fully remote within the UK"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['geo_cut'] == 1
+    assert ctx.db.habr_get('1')['status'] == 'filtered'
 
 
 def test_required_language_below_threshold(setup):

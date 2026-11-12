@@ -47,6 +47,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
+from core.remote_geo import geo_eligible_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scoring_v2_enabled, v2_button_row, with_v2
 from part_tg_monitor.filtering import (
@@ -712,9 +713,19 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
     verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
+    profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
+    base = next(iter(profiles.values()))
+    profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
+    if not profiles:
+        async with _delivery_lock:
+            if _dedup() is not None:
+                ctx.db.update_tg_vacancy(
+                    vac_id, status="low_match",
+                    match_reason=f"удалёнка только {', '.join(sorted(geo_lock))}",
+                )
+        return "terminal"
     if ctx.textgen is not None:
         try:
-            profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             # Bound burst LLM calls to avoid 429s and unscored cards.
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
@@ -724,13 +735,13 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             from core.language_req import cap_profiles, missing_languages
 
             scores = apply_agency_cap(result.scores, agency, caps)
-            scores = cap_profiles(scores, apply_text, profiles, next(iter(profiles.values())),
+            scores = cap_profiles(scores, apply_text, profiles, base,
                                   getattr(ctx.app.cfg.general, 'language_cap', 30))
             scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
             scores = apply_low_info_cap(scores, low_info, low_info_cap)
             best_key = best_key_from_scores(scores)
             raw_score = result.scores[best_key]['score']
-            language_missing = missing_languages(apply_text, profiles[best_key], next(iter(profiles.values())))
+            language_missing = missing_languages(apply_text, profiles[best_key], base)
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']

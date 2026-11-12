@@ -23,7 +23,7 @@
     `cache_key("match_facts_v2", model, prompt)`). Контракт — dict РОВНО с ключами `MATCH_FACTS_KEYS` (перечисления —
     `MATCH_FACTS_ENUMS`; потребитель импортирует обе константы): `role_kind` target|adjacent|other (обязателен) · `role_title` ·
     `adjacent_role` · `vacancy_grade` intern..c_level · `tasks_fit` float 0..1 + `tasks_reason` · `company_tier` · `company_model` ·
-    `domain` · `work_format` · `office_country` · `relocation_offered`/`benefits` (bool) · `salary_min`/`salary_max` (число) ·
+    `domain` · `work_format` · `office_country` · `relocation_offered`/`benefits`/`salary_negotiable` (bool; `salary_negotiable` с 12.11 — «з/п обсуждается индивидуально», даже при цифре) · `salary_min`/`salary_max` (число) ·
     `salary_currency` USD|EUR|RUB|USDT|other · `salary_period` · `pay_currency_kind` · `employment` · `contract_months` (int > 0) ·
     `stack_vacancy` (list[str], всегда список) · `detail_level` empty|medium|full · `reason` (≤ `MATCH_FACTS_REASON_MAX` = 160).
     Нет в тексте / вне контракта → `None`. `company_tier=faang` включает глобальный big tech и перечисленные в промпте крупные IT-компании России и СНГ, в том числе их IT-подразделения (например Яндекс и Ozon Tech). В промпт идут `render_profile`, `target_roles`, грейд и НАЗВАНИЯ смежных ролей из

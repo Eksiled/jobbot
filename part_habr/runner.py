@@ -9,7 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.scoring import score_profiles, threshold_for_key
-from core.scoring_v2_shadow import v2_of
+from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
 from part_habr import client
@@ -82,7 +82,8 @@ def habr_card(ctx, row):
     info.setdefault('score', row['best_score'])
     status = ctx.db.hh_status_by_key(norm_key(vac.company, vac.title))
     v2 = v2_of(scores_from_json(row['match_scores']))
-    return format_card(vac, info, status, v2['score'] if v2 else None)
+    return format_card(vac, info, status, v2['score'] if v2 else None,
+                       v2_warnings(v2) if v2 else ())
 
 
 async def _deliver(ctx, row, counters):

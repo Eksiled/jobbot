@@ -133,18 +133,18 @@ def test_tasks(tasks_fit, expected):
 
 
 @pytest.mark.parametrize("amount,expected", [
-    (1800, 1.0), (1799, 0.9), (1531, 0.9), (1530, 0.8), (1500, 0.8), (1470, 0.8), (1469, 0.4), (1200, 0.4),
+    (1800, 1.0), (1799, None), (1531, None), (1530, None), (1500, None), (1470, None), (1469, None), (1200, None),
     (1199, 0.0),
 ])
 def test_salary_ratio_bands(amount, expected):
     assert _value("salary", {"salary_max": amount, "salary_currency": "USD", "salary_period": "month"}) == expected
 
 
-def test_salary_missing_is_half_not_none():
-    assert _value("salary", {}) == 0.5
-    assert _value("salary", {"salary_currency": "USD"}) == 0.5
-    assert _value("salary", {"salary_max": 0, "salary_min": -5}) == 0.5
-    assert _value("salary", {"salary_max": True, "salary_min": "3000", "salary_currency": "USD"}) == 0.5
+def test_salary_missing_is_none():
+    assert _value("salary", {}) is None
+    assert _value("salary", {"salary_currency": "USD"}) is None
+    assert _value("salary", {"salary_max": 0, "salary_min": -5}) is None
+    assert _value("salary", {"salary_max": True, "salary_min": "3000", "salary_currency": "USD"}) is None
 
 
 def test_salary_max_preferred_then_min():
@@ -162,43 +162,43 @@ def test_salary_unknown_currency_is_none(currency):
 
 def test_salary_no_planks_is_none():
     assert _value("salary", {"salary_max": 5000, "salary_currency": "USD"}, salary_expectations=[]) is None
-    assert _value("salary", {}, salary_expectations=[]) == 0.5
+    assert _value("salary", {}, salary_expectations=[]) is None
 
 
 def test_salary_period_year_and_hour():
-    assert _value("salary", {"salary_max": 18000, "salary_currency": "USD", "salary_period": "year"}) == 0.8
+    assert _value("salary", {"salary_max": 18000, "salary_currency": "USD", "salary_period": "year"}) is None
     assert _value("salary", {"salary_max": 21600, "salary_currency": "USD", "salary_period": "year"}) == 1.0
     # 9.375 USD/час × 160 = 1500 USD/мес.
-    assert _value("salary", {"salary_max": 9.375, "salary_currency": "USD", "salary_period": "hour"}) == 0.8
+    assert _value("salary", {"salary_max": 9.375, "salary_currency": "USD", "salary_period": "hour"}) is None
     assert _value("salary", {"salary_max": 5, "salary_currency": "USD", "salary_period": "hour"}) == 0.0
     # Неизвестный период трактуется как месяц.
-    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD", "salary_period": "week"}) == 0.8
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD", "salary_period": "week"}) is None
 
 
 def test_salary_plank_period_normalized():
     planks = [{"amount": 18000, "currency": "USD", "period": "year"}]
-    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) is None
     planks = [{"amount": 9.375, "currency": "USD", "period": "hour"}]
-    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) == 0.8
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USD"}, salary_expectations=planks) is None
 
 
 def test_salary_usdt_equals_usd():
-    assert _value("salary", {"salary_max": 1500, "salary_currency": "USDT"}) == 0.8
+    assert _value("salary", {"salary_max": 1500, "salary_currency": "USDT"}) is None
     planks = [{"amount": 1500, "currency": "USDT", "period": "month"}]
     assert _value("salary", {"salary_max": 1800, "salary_currency": "USD"}, salary_expectations=planks) == 1.0
     # Конвертация из USDT-планки идёт по курсу USD.
-    assert _value("salary", {"salary_max": 1500 / 1.08, "salary_currency": "EUR"}, salary_expectations=planks) == 0.8
+    assert _value("salary", {"salary_max": 1500 / 1.08, "salary_currency": "EUR"}, salary_expectations=planks) is None
 
 
 def test_salary_rub_vacancy_uses_rub_plank_directly():
     # По курсу 1500 USD = ~136 364 RUB; прямая планка 120 000 RUB должна победить.
-    assert _value("salary", {"salary_max": 120000, "salary_currency": "RUB"}) == 0.8
+    assert _value("salary", {"salary_max": 120000, "salary_currency": "RUB"}) is None
     assert _value("salary", {"salary_max": 144000, "salary_currency": "RUB"}) == 1.0
 
 
 def test_salary_eur_vacancy_converted_from_first_plank():
     # 1500 USD / 1.08 = 1388.89 EUR.
-    assert _value("salary", {"salary_max": 1389, "salary_currency": "EUR"}) == 0.8
+    assert _value("salary", {"salary_max": 1389, "salary_currency": "EUR"}) is None
     assert _value("salary", {"salary_max": 1700, "salary_currency": "EUR"}) == 1.0
     assert _value("salary", {"salary_max": 1000, "salary_currency": "EUR"}) == 0.0
 
@@ -352,13 +352,13 @@ def test_stack_needs_profile_skills():
 # --------------------------- Математика ---------------------------
 def test_normalization_redistributes_missing_weights():
     sp, preset = _setup()
-    # Только tasks (0.16) и domain (0.10) — но salary «не указана» = 0.5 тоже участвует.
+    # Отсутствующая зарплата исключена из нормировки.
     result = score_v2({"tasks_fit": 1.0, "domain": "it"}, sp, preset)
-    expected = (0.22 * 0.5 + 0.16 * 1.0 + 0.10 * 0.6) / (0.22 + 0.16 + 0.10) * 100
+    expected = (0.16 * 1.0 + 0.10 * 0.6) / (0.16 + 0.10) * 100
     assert result.raw == pytest.approx(expected)
     assert result.score == round(expected)
     by_name = {c.name: c for c in result.breakdown}
-    assert by_name["tasks"].contribution == pytest.approx(0.16 / 0.48 * 100)
+    assert by_name["tasks"].contribution == pytest.approx(0.16 / 0.26 * 100)
     assert by_name["format"].value is None and by_name["format"].contribution == 0.0
     assert sum(c.contribution for c in result.breakdown) == pytest.approx(result.raw)
 
@@ -469,18 +469,18 @@ def test_empty_facts_give_none_not_50():
         assert result.score is None and result.raw is None and result.cap is None and result.bonuses == {}
         assert all(c.value is None and c.contribution == 0.0 for c in result.breakdown)
         assert "нет данных для оценки" in result.reason
-        # Отброшенное значение по умолчанию не оставляет пометки.
-        assert result.breakdown[0].note == "" and "зарплата не указана" not in result.reason
+        assert result.breakdown[0].note == "зарплата не указана"
+        assert "зарплата не указана" in result.reason
 
 
-def test_salary_missing_counts_next_to_other_data():
+def test_salary_missing_drops_out_next_to_other_data():
     sp, preset = _setup()
     result = score_v2({"domain": "crypto"}, sp, preset)
-    assert result.breakdown[0].value == 0.5
-    assert result.raw == pytest.approx((0.22 * 0.5 + 0.10 * 1.0) / 0.32 * 100)
+    assert result.breakdown[0].value is None
+    assert result.raw == pytest.approx(100)
     # Другой критерий с нулевым значением — тоже данные.
     result = score_v2({"role_kind": "other"}, sp, preset)
-    assert result.breakdown[0].value == 0.5 and result.score == round(0.11 / 0.42 * 100)
+    assert result.breakdown[0].value is None and result.score == 0
 
 
 def test_foreign_office_rule_needs_profile_geography():
@@ -500,8 +500,8 @@ HUGE = 10 ** 400
 def test_huge_int_is_not_a_number_and_never_raises():
     sp, preset = _setup()
     assert _value("tasks", {"tasks_fit": HUGE}) is None
-    assert _value("salary", {"salary_max": HUGE, "salary_min": HUGE, "salary_currency": "USD"}) == 0.5
-    assert _value("salary", {"salary_max": HUGE, "salary_min": 1500, "salary_currency": "USD"}) == 0.8
+    assert _value("salary", {"salary_max": HUGE, "salary_min": HUGE, "salary_currency": "USD"}) is None
+    assert _value("salary", {"salary_max": HUGE, "salary_min": 1500, "salary_currency": "USD"}) is None
     assert _value("employment", {"employment": "contract", "contract_months": HUGE}) == 0.6
     assert score_v2({key: HUGE for key in FACT_KEYS}, sp, preset).score is None
 
@@ -613,23 +613,23 @@ def test_validate_role_tasks_cap(value):
 # --------------------------- Раунд 2: период з/п ---------------------------
 @pytest.mark.parametrize("facts,value,note", [
     # Правдоподобно месячная (0.2×..5× от ожидания 1500 USD) → месяц.
-    ({"salary_max": 1500, "salary_currency": "USD"}, 0.8, ""),
+    ({"salary_max": 1500, "salary_currency": "USD"}, None, "зарплата около ожиданий"),
     ({"salary_max": 300, "salary_currency": "USD"}, 0.0, "зарплата сильно ниже ожиданий"),
     ({"salary_max": 7500, "salary_currency": "USD"}, 1.0, "зарплата заметно выше ожиданий"),
-    ({"salary_max": 1500, "salary_currency": "USDT", "salary_period": None}, 0.8, ""),
+    ({"salary_max": 1500, "salary_currency": "USDT", "salary_period": None}, None, "зарплата около ожиданий"),
     # Неправдоподобно → «не указана».
-    ({"salary_max": 30000, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 7501, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 299, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 25, "salary_currency": "USD"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "week"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": 12}, 0.5, "период з/п неясен"),
+    ({"salary_max": 30000, "salary_currency": "USD"}, None, "период з/п неясен"),
+    ({"salary_max": 7501, "salary_currency": "USD"}, None, "период з/п неясен"),
+    ({"salary_max": 299, "salary_currency": "USD"}, None, "период з/п неясен"),
+    ({"salary_max": 25, "salary_currency": "USD"}, None, "период з/п неясен"),
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "week"}, None, "период з/п неясен"),
+    ({"salary_max": 30000, "salary_currency": "USD", "salary_period": 12}, None, "период з/п неясен"),
     # Сравнение — с планкой в ТОЙ ЖЕ валюте: RUB-планка 120 000, EUR — пересчёт первой (1388.89).
-    ({"salary_max": 120000, "salary_currency": "RUB"}, 0.8, ""),
-    ({"salary_max": 2000000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
-    ({"salary_max": 2000, "salary_currency": "RUB"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 120000, "salary_currency": "RUB"}, None, "зарплата около ожиданий"),
+    ({"salary_max": 2000000, "salary_currency": "RUB"}, None, "период з/п неясен"),
+    ({"salary_max": 2000, "salary_currency": "RUB"}, None, "период з/п неясен"),
     ({"salary_max": 6900, "salary_currency": "EUR"}, 1.0, "зарплата заметно выше ожиданий"),
-    ({"salary_max": 7000, "salary_currency": "EUR"}, 0.5, "период з/п неясен"),
+    ({"salary_max": 7000, "salary_currency": "EUR"}, None, "период з/п неясен"),
     # Период указан — догадка не применяется.
     ({"salary_max": 30000, "salary_currency": "USD", "salary_period": "year"}, 1.0,
      "зарплата заметно выше ожиданий"),
@@ -658,11 +658,11 @@ def test_salary_unclear_period_alone_is_no_data():
     sp, preset = _setup()
     result = score_v2({"salary_max": 30000, "salary_currency": "USD"}, sp, preset)
     assert result.score is None and result.raw is None
-    assert result.breakdown[0].value is None and result.breakdown[0].note == ""
-    assert "период з/п неясен" not in result.reason
-    # Рядом с другими данными — считается как «не указана» и оставляет пометку.
+    assert result.breakdown[0].value is None and result.breakdown[0].note == "период з/п неясен"
+    assert "период з/п неясен" in result.reason
+    # Рядом с другими данными также исключена из нормировки.
     result = score_v2({"salary_max": 30000, "salary_currency": "USD", "domain": "crypto"}, sp, preset)
-    assert result.breakdown[0].value == 0.5 and "период з/п неясен" in result.reason.split("; ")
+    assert result.breakdown[0].value is None and "период з/п неясен" in result.reason.split("; ")
 
 
 @pytest.mark.parametrize("key", ["period_guess_low", "period_guess_high"])
@@ -788,7 +788,7 @@ JUNK = [True, False, "x", "", 5, -1, 1.5, float("nan"), float("inf"), [], ["a"],
 FACT_KEYS = [
     "role_kind", "role_title", "adjacent_role", "vacancy_grade", "tasks_fit", "tasks_reason", "company_tier",
     "company_model", "domain", "work_format", "office_country", "relocation_offered", "benefits", "salary_min",
-    "salary_max", "salary_currency", "salary_period", "pay_currency_kind", "employment", "contract_months",
+    "salary_max", "salary_currency", "salary_period", "salary_negotiable", "pay_currency_kind", "employment", "contract_months",
     "stack_vacancy", "detail_level", "reason",
 ]
 
@@ -1205,3 +1205,49 @@ def test_real_profile_end_to_end_score():
     assert result.raw == pytest.approx((0.98 - 0.20 * 0.2) / 0.98 * 100)
     assert result.score == 96
     assert "роль оценена по задачам" in result.reason
+
+
+@pytest.mark.parametrize("ratio, expected", [(0.5, 0.0), (0.79, 0.0), (1.0, None), (1.19, None), (1.20, 1.0)])
+def test_salary_neutral_boundaries(ratio, expected):
+    sp, preset = _setup(salary_expectations=[{"amount": 2000, "currency": "USD", "period": "month"}])
+    result = score_v2({"salary_max": 2000 * ratio, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
+    assert result.breakdown[0].value == expected
+    if ratio == 1.0:
+        assert result.breakdown[0].note == "зарплата около ожиданий"
+
+
+def test_negotiable_salary_warning_and_high_boost():
+    sp, preset = _setup(salary_expectations=[{"amount": 2000, "currency": "USD", "period": "month"}])
+    facts = {"salary_min": 800, "salary_max": 1000, "salary_currency": "USD", "salary_period": "month",
+             "salary_negotiable": True, "tasks_fit": 0.5}
+    result = score_v2(facts, sp, preset)
+    assert result.breakdown[0].value is None
+    assert result.breakdown[0].note == "з/п ниже ожиданий, но обсуждается"
+    assert result.warnings == ("⚠️ указано 800–1000 USD, но з/п обсуждается",)
+    result = score_v2({**facts, "salary_max": 3000}, sp, preset)
+    assert result.breakdown[0].value == 1.0 and result.warnings == ()
+
+
+@pytest.mark.parametrize(("minimum", "maximum", "amount"), [
+    (1000, 1000, "1000 USD"),
+    (1000, 800, "800–1000 USD"),
+])
+def test_negotiable_salary_warning_normalizes_range(minimum, maximum, amount):
+    sp, preset = _setup(salary_expectations=[{"amount": 2000, "currency": "USD", "period": "month"}])
+    facts = {"salary_min": minimum, "salary_max": maximum, "salary_currency": "USD",
+             "salary_period": "month", "salary_negotiable": True, "tasks_fit": 0.5}
+    assert score_v2(facts, sp, preset).warnings == (f"⚠️ указано {amount}, но з/п обсуждается",)
+
+
+def test_salary_scale_threshold_order_and_legacy_keys():
+    cfg = Config()
+    scale = cfg.scoring_v2.presets["hr"]["scales"]["salary"]
+    scale.update({"above_ratio": 1.02, "equal_ratio": 0.98, "missing": 0.5})
+    assert validate_scoring_v2(cfg, {"p": _profile()}) == []
+    scale["low_ratio"] = scale["high_ratio"]
+    assert any("salary.low_ratio" in error for error in validate_scoring_v2(cfg, {"p": _profile()}))
+    scale.clear()
+    scale.update({"missing": 0.5, "above_ratio": 1.02, "equal_ratio": 0.98})
+    errors = validate_scoring_v2(cfg, {"p": _profile()})
+    assert any("salary.high" in error for error in errors)
+    assert any("salary.low_ratio" in error for error in errors)

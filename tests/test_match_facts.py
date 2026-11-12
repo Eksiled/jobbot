@@ -37,6 +37,7 @@ FULL = {
     "salary_max": 4500,
     "salary_currency": "USD",
     "salary_period": "month",
+    "salary_negotiable": None,
     "pay_currency_kind": "crypto",
     "employment": "full_time",
     "contract_months": None,
@@ -212,7 +213,7 @@ def test_enum_constants_match_contract():
     assert set(MATCH_FACTS_ENUMS) < set(MATCH_FACTS_KEYS)
     assert MATCH_FACTS_ENUMS["role_kind"] == {"target", "adjacent", "other"}
     assert MATCH_FACTS_ENUMS["salary_currency"] == {"USD", "EUR", "RUB", "USDT", "other"}
-    assert len(MATCH_FACTS_KEYS) == 23
+    assert len(MATCH_FACTS_KEYS) == 24
 
 
 @pytest.mark.parametrize("value, expected", [
@@ -261,9 +262,10 @@ def test_parse_contract_months(value, expected):
     (True, True), (False, False), ("true", None), (1, None), (0, None), (None, None), ("да", None),
 ])
 def test_parse_bools_strict(value, expected):
-    facts = parse(raw_of(relocation_offered=value, benefits=value))
+    facts = parse(raw_of(relocation_offered=value, benefits=value, salary_negotiable=value))
     assert facts["relocation_offered"] is expected
     assert facts["benefits"] is expected
+    assert facts["salary_negotiable"] is expected
 
 
 def test_parse_stack():

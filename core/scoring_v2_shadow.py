@@ -75,6 +75,7 @@ def v2_entry(result: V2Result, preset_name: str | None) -> dict | None:
             for item in result.breakdown
         ],
         "reason": result.reason,
+        "warnings": list(result.warnings),
         "preset": preset_name,
     }
 
@@ -101,6 +102,12 @@ def v2_of(scores) -> dict | None:
     if not isinstance(entry, dict) or type(entry.get("score")) is not int:
         return None
     return entry
+
+
+def v2_warnings(entry) -> list[str]:
+    """Return only string warnings from a saved v2 entry."""
+    warnings = entry.get("warnings") if isinstance(entry, dict) else None
+    return [item for item in warnings if isinstance(item, str)] if isinstance(warnings, list) else []
 
 
 def v2_callback_data(src: str, ident) -> str | None:
@@ -130,7 +137,9 @@ def format_breakdown(entry) -> str | None:
     preset = entry.get("preset")
     if isinstance(preset, str) and preset:
         head += f" (пресет {preset})"
-    lines = [head, "Пункт — вес × оценка:"]
+    lines = [head]
+    lines.extend(v2_warnings(entry))
+    lines.append("Пункт — вес × оценка:")
     breakdown = entry.get("breakdown")
     for item in breakdown if isinstance(breakdown, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):

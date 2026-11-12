@@ -6,7 +6,7 @@
 из переданного `ctx`/`vacancy`-строки).
 
 ## Публичные функции
-- `match_lines(scores, profiles=None, score=None, show_v2=False) -> list[str]` — строки карточки с оценкой победителя, ключом профиля, его headline и короткой причиной; при битых оценках — только переданный int score. **Скоринг v2 (11.11, кусок В):** при `show_v2=True` сразу после строки «🎯 Мэтч» добавляется «🧪 v2: N%», если в записи победителя есть `v2.score` строго `int` (не `bool`/`None`/строка); иначе строки нет. `show_v2=True` передают ТОЛЬКО карточки с кнопкой разбивки (TG-карточка, HH `_format_card` и карточка `apply_from_tg`; Хабр рисует строку сам); отложенные карточки (`_deferred_card`, `tg_deferred_card`) и черновики аутрича строку не показывают. На выбор победителя ключ `v2` не влияет.
+- `match_lines(scores, profiles=None, score=None, show_v2=False) -> list[str]` — строки карточки с оценкой победителя, ключом профиля, его headline и короткой причиной; при битых оценках — только переданный int score. **Скоринг v2 (11.11, кусок В):** при `show_v2=True` сразу после строки «🎯 Мэтч» добавляется «🧪 v2: N%», если в записи победителя есть `v2.score` строго `int` (не `bool`/`None`/строка); иначе строки нет; сразу после неё — строки `v2.warnings` (только `list` из `str`, 12.11). `show_v2=True` передают ТОЛЬКО карточки с кнопкой разбивки (TG-карточка, HH `_format_card` и карточка `apply_from_tg`; Хабр рисует строку сам); отложенные карточки (`_deferred_card`, `tg_deferred_card`) и черновики аутрича строку не показывают. На выбор победителя ключ `v2` не влияет.
 - `ctx_profiles(ctx)` — профили из `ctx.app.profiles` или `None`, если `ctx.app` нет (тестовые/урезанные контексты): рендер карточки не должен падать — фолбэк «только ключ».
 - `reason_line(reason)` — общая строка «💬 причина» (одна строка, ≤160 симв., «…»); зовут `match_lines` и HH `_format_card` (фолбэк на `info.reason`, если в `match_scores` причины нет).
 - `score_profiles(score_fn, text, profiles) -> ProfileScores` — прогоняет `score_fn(text, profile)`
@@ -67,7 +67,7 @@
   (`empty` ≤30, `medium` ≤70, ПОСЛЕ бонусов) → округление half-up (`floor(x+0.5)`, 72.5→73).
 - `V2Result` — `score:int|None` · `raw` · `cap` (потолок, если `detail_level` empty/medium) · `bonuses` (реально
   начисленные баллы) · `breakdown: list[CriterionScore]` (все 10 пунктов в порядке `CRITERIA`; `contribution` — баллы
-  в `raw`, сумма = `raw`) · `reason` (русские пометки через «; »). `CriterionScore` — `name/weight/value/contribution/note`.
+  в `raw`, сумма = `raw`) · `reason` (русские пометки через «; ») · `warnings: tuple[str]` (12.11 — строки-предупреждения для карточки, пока только «з/п обсуждается»). `CriterionScore` — `name/weight/value/contribution/note`.
 - `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); `Preset` — веса/бонусы/шкалы
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
 - `employment_preference` — необязательное наследуемое поле профиля: `full_time`, `part_time`, `contract`,
@@ -92,10 +92,7 @@
 без `tasks_fit` → None); **other — всегда 0.0, задачи НЕ поднимают** (медиабаинг в CV ≠ цель). Пункт «задачи» считается
 отдельно — двойной счёт осознанный (решение владельца) ·
 задачи — `tasks_fit` как есть · з/п — `salary_max` или `salary_min` к месяцу (year/12, hour×`hours_per_month`=160);
-планка в валюте вакансии (USDT=USD), иначе ПЕРВАЯ планка через `fx_to_usd`; ratio ≥1.20 1.0 · >1.02 0.9 · ≥0.98 0.8 ·
-≥0.80 0.4 · ниже 0.0; не указана 0.5 (НЕ None); период не указан — сумма в 0.2×…5× месячной планки → месяц, иначе 0.5
-«период з/п неясен»; валюта `other`/нет, нет планок, нет курса → None. Значение 0.5 «по умолчанию» считается только рядом
-с другими пунктами с данными (иначе итог None, пометка убирается) · формат — матрица
+планка в валюте вакансии (USDT=USD), иначе ПЕРВАЯ планка через `fx_to_usd`. **Правило 12.11 (#101): з/п двигает балл, только когда реально отклоняется** — ratio ≥`high_ratio` 1.20 → `high` 1.0 «заметно выше» · `low_ratio` 0.80 ≤ ratio < 1.20 → **None** «зарплата около ожиданий» (пункт выпадает, вес перераспределяется) · < 0.80 → `below` 0.0 «сильно ниже», НО при факте `salary_negotiable is True` → **None** «з/п ниже ожиданий, но обсуждается» + предупреждение карточки `V2Result.warnings` «⚠️ указано 800–1000 USD, но з/п обсуждается» (буст ≥1.20 — всегда); не указана → **None** «зарплата не указана» (раньше 0.5; работодатели часто не пишут з/п намеренно); период не указан — сумма в 0.2×…5× месячной планки → месяц, иначе None «период з/п неясен»; валюта `other`/нет, нет планок, нет курса → None. Валидатор: ключи `high/below` 0..1, `hours_per_month/high_ratio/low_ratio/period_guess_*` > 0, `low_ratio < high_ratio` · формат — матрица
 по `format_preference` (remote_only 1/0.2/0.1 · hybrid 0.6/1/0.85 · office 0.5/0.9/1 · any 1); офис/гибрид в
 `office_country` вне `relocation_ready`+`location_country` (с группами `country_groups`, напр. EU) → 0.0 при ЛЮБОМ
 предпочтении (страны — через `country_aliases`; не из `known_countries` → «страна офиса не распознана», по матрице;
@@ -117,7 +114,8 @@ contribution}], reason, preset}`; остальные ключи записи и 
 Чистое (`core/scoring_v2_shadow.py`):
 - `check_scoring_v2(cfg, profiles, default_profile) -> list[str]` — обёртка над `validate_scoring_v2` для старта: пустые
   `profiles` (single-режим) → `{"default": default_profile}`; исключение проверки превращается в ошибку из списка.
-- `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись; `score` не `int` → `None`.
+- `v2_warnings(entry) -> list[str]` (12.11) — строки-предупреждения сохранённой v2-записи (только `str` из списка `warnings`, иначе `[]`); общий фильтр для `match_lines`, `format_breakdown` и Хабр-карточки.
+- `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись (с 12.11 + `warnings: list[str]`); `score` не `int` → `None`.
 - `attach_v2(scores, best_key, entry) -> dict` — копия `scores` с `v2` у победителя (вход не мутирует); нет записи
   победителя → возвращает исходный объект.
 - `v2_of(scores) -> dict|None` — запись v2 победителя (по `best_key_from_scores`) из разобранного `match_scores`.

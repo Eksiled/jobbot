@@ -261,11 +261,9 @@ def test_check_v2_common_checks_only(key):
     ('agency', _v2(company_model=0.1 + 0.2), [('v2 модель компании = 0.3 (факт 0.3)', True)]),
     ('agency', _v2(company_model=1.0), [('v2 модель компании = 0.3 (факт 1)', False)]),
     ('agency', _v2(company_model=None), [('v2 модель компании = 0.3 (нет данных)', False)]),
-    ('code_phrase', _v2(salary=0.7), [('v2 зарплата 0.7–0.9 (факт 0.7)', True)]),
-    ('code_phrase', _v2(salary=0.9), [('v2 зарплата 0.7–0.9 (факт 0.9)', True)]),
-    ('code_phrase', _v2(salary=1.0), [('v2 зарплата 0.7–0.9 (факт 1)', False)]),
-    ('code_phrase', _v2(salary=0.5), [('v2 зарплата 0.7–0.9 (факт 0.5)', False)]),
-    ('code_phrase', _v2(salary=True), [('v2 зарплата 0.7–0.9 (нет данных)', False)]),
+    ('code_phrase', _v2(salary=1.0), [('v2 зарплата = 1 (факт 1)', True)]),
+    ('code_phrase', _v2(salary=0.0), [('v2 зарплата = 1 (факт 0)', False)]),
+    ('code_phrase', _v2(salary=True), [('v2 зарплата = 1 (нет данных)', False)]),
 ])
 def test_check_v2_fixture_rules(key, v2, labels):
     checks = check_v2(_fx(key), v2, **_V2_OK)
@@ -280,7 +278,7 @@ def test_check_v2_broken_breakdown_is_no_data():
 
 def test_render_report_v2_block_lists_only_failures():
     ok = FixtureResult(_fx('code_phrase'), True, score=80, checks=[CheckResult('a', True)],
-                       v2_checks=check_v2(_fx('code_phrase'), _v2(salary=0.8), **_V2_OK))
+                       v2_checks=check_v2(_fx('code_phrase'), _v2(salary=1.0), **_V2_OK))
     bad = FixtureResult(_fx('relocation'), True, score=70, checks=[CheckResult('b', True)],
                         v2_checks=check_v2(_fx('relocation'), _v2(format=0.6), **_V2_OK))
     none = FixtureResult(_fx('agency'), True, score=60, checks=[CheckResult('c', False)],

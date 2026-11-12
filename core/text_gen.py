@@ -389,7 +389,7 @@ MATCH_FACTS_KEYS: tuple[str, ...] = (
     "role_kind", "role_title", "adjacent_role", "vacancy_grade", "tasks_fit", "tasks_reason",
     "company_tier", "company_model", "domain", "work_format", "office_country",
     "relocation_offered", "benefits", "salary_min", "salary_max", "salary_currency",
-    "salary_period", "pay_currency_kind", "employment", "contract_months", "stack_vacancy",
+    "salary_period", "salary_negotiable", "pay_currency_kind", "employment", "contract_months", "stack_vacancy",
     "detail_level", "reason",
 )
 MATCH_FACTS_ENUMS: dict[str, frozenset[str]] = {
@@ -407,7 +407,7 @@ MATCH_FACTS_ENUMS: dict[str, frozenset[str]] = {
 }
 MATCH_FACTS_REASON_MAX = 160
 _FACTS_STR_KEYS = ("role_title", "adjacent_role", "office_country", "tasks_reason", "reason")
-_FACTS_BOOL_KEYS = ("relocation_offered", "benefits")
+_FACTS_BOOL_KEYS = ("relocation_offered", "benefits", "salary_negotiable")
 # `{` в начале строки (допустим ```-фенс перед ним на той же строке) — кандидат в объект верхнего уровня
 _FACTS_LINE_OBJ_RE = re.compile(r"^[ \t]*(?:```[A-Za-z]*[ \t]*)?\{", re.MULTILINE)
 _FACTS_SALARY_RE = re.compile(  # ОДНО число: цифры | тысячи через пробел/NBSP | тысячи через запятую
@@ -449,6 +449,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
     но кратко; full — подробное описание задач, требований и условий.
 - office_country: название СТРАНЫ на английском, никогда не город (Dubai → "United Arab Emirates",
   Yerevan → "Armenia", Limassol → "Cyprus"); страну определить нельзя — null.
+- salary_negotiable: true, если з/п обсуждается индивидуально/по договорённости/по итогам собеседования (даже с цифрой); false, если цифра без оговорок; null, если про з/п ничего нет.
 - reason и tasks_reason — на русском, каждое не длиннее 160 символов.
 
 Верни JSON строго с такими полями:
@@ -470,6 +471,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
   "salary_max": <число или null>,
   "salary_currency": "USD|EUR|RUB|USDT|other или null",
   "salary_period": "month|year|hour или null",
+  "salary_negotiable": <true|false|null>,
   "pay_currency_kind": "fiat_foreign|crypto|rub или null",
   "employment": "full_time|part_time|contract|project или null",
   "contract_months": <целое число месяцев или null>,

@@ -8,7 +8,7 @@
 (→`hh_decline_if_pre_send`), **`hhdefer:` (`on_defer_cb`, 07.11, «📌 Отложить» на первой карточке) → `hh_defer_if_matched`
 только из `matched`** (`drafted` = отклик уже начат, отложка затёрлась бы `hh_save_cover_draft`); повтор →
 «Уже в отложенных», иной статус → алерт «Статус уже изменился»; успех убирает кнопки, метрика `hh/deferred`.
-**Кнопки ручного отклика (13.11):** сообщения «📋 анкета работодателя» и «⚠️ Проверь отклик вручную» (статус `needs_manual`,
+**Кнопки ручного отклика (12.11):** сообщения «📋 анкета работодателя» и «⚠️ Проверь отклик вручную» (статус `needs_manual`,
 пакетный прогон + `_handle_apply_result`) несут `manual_needed_keyboard(vac_id)`: `hhmanual:` (`on_manual_cb` →
 `hh_mark_manual_if_needs_manual`, статус `sent`, `applied_by='manual'`, метрика `hh/manual_applied`) и `hhmdecline:`
 (`on_manual_decline_cb` → `hh_decline_if_needs_manual`, метрика `hh/declined`). Только из `needs_manual`, иначе алерт

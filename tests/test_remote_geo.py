@@ -2,6 +2,7 @@ import pytest
 
 import core.remote_geo as geo
 from core.config import Config, Profile
+from core.relocation import vacancy_countries
 from core.remote_geo import country_resolver, geo_eligible_profiles, geo_locked_out, remote_geo_lock
 from core.scoring_v2 import validate_scoring_v2
 
@@ -311,6 +312,46 @@ def test_russian_kind_pairing_and_residence_participle():
     }
     profile = Profile(citizenship=['Russia'], scoring={'location_country': 'Armenia'})
     assert geo_locked_out(text, profile, profile, cfg) == {'russia'}
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('только для проживающих в РФ', {'russia': {'residence'}}),
+    ('Только для граждан России, проживающих в РФ', {'russia': {'citizenship', 'residence'}}),
+    ('Для кандидатов, проживающих в РФ, — оформление по ТК, для остальных — контракт', None),
+    ('Не обязательно проживающим в РФ', None),
+    ('Только зарплата в долларах, проживающим в РФ предоставим технику', None),
+    ('Только для граждан России, помощь проживающим в РФ', {'russia': {'citizenship'}}),
+    ('Только для граждан России, проживающих в Сербии',
+     {'russia': {'citizenship'}, 'serbia': {'residence'}}),
+    ('если вы проживаете в России, поможем с техникой', None),
+    ('не  требуется гражданство РФ', None),
+    ('не\u00a0требуется гражданство РФ', None),
+    ('не\u202fтребуется гражданство РФ', None),
+    ('только для граждан России. проживающих в РФ', {'russia': {'citizenship'}}),
+])
+def test_residence_requirement_context_and_whitespace(text, expected):
+    assert geo.remote_geo_requirements(text, countries=country_resolver(Config())) == expected
+
+
+@pytest.mark.parametrize('citizenship', [
+    'Российская Федерация', 'Российской Федерации', 'Russian', 'RF',
+])
+def test_citizenship_aliases(citizenship):
+    cfg = Config()
+    profile = Profile(citizenship=[citizenship], scoring={'location_country': 'Armenia'})
+    assert geo.candidate_citizenship(profile, profile, cfg) == {'russia'}
+    assert geo_locked_out('только для граждан РФ', profile, profile, cfg) is None
+    assert 'RU' not in vacancy_countries('Russian speaking')
+
+
+def test_casefold_resolver_cache_tracks_resolver_content():
+    cfg = Config()
+    first = geo._casefold_resolver(cfg)
+    assert geo._casefold_resolver(cfg) is first
+    cfg.scoring_v2.country_aliases['Testland'] = 'canada'
+    updated = geo._casefold_resolver(cfg)
+    assert updated is not first
+    assert updated['testland'] == 'canada'
 
 
 @pytest.mark.parametrize('text', [

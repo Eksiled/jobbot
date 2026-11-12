@@ -19,7 +19,7 @@ from core.scoring import ProfileScores
     ('nice to have German', set()),
     ('знание немецкого языка обязательно', {'de'}),
     ('Обязателен немецкий язык', {'de'}),
-    ('Необходим английский', {'en'}),
+    ('Необходим английский', set()),
     ('Требуется знание немецкого', {'de'}),
     ('не требуется знание немецкого', set()),
     ('не обязательно знание немецкого', set()),
@@ -40,6 +40,22 @@ from core.scoring import ProfileScores
     ('U.S. clients. German required', {'de'}),
 ])
 def test_required_languages(text, expected):
+    assert required_languages(text) == expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Обязателен немецкий язык', {'de'}),
+    ('Требуется знание немецкого', {'de'}),
+    ('Необходим уровень английского B2', {'en'}),
+    ('Обязательно немецкое гражданство или ВНЖ', set()),
+    ('Требуется испанский NIE', set()),
+    ('Необходимо русское гражданство', set()),
+    ('не\u00a0требуется знание немецкого', set()),
+    ('не\tтребуется знание немецкого', set()),
+    ('Обязателен\u00a0немецкий язык', {'de'}),
+    ('Обязателен\nнемецкий язык', set()),
+])
+def test_russian_requirement_context_and_whitespace(text, expected):
     assert required_languages(text) == expected
 
 

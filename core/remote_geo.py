@@ -58,6 +58,9 @@ def _freeze(value):
 
 _resolver_key = None
 _resolver_value = None
+_casefold_source = None
+_casefold_value = None
+_CITIZENSHIP_ALIASES = {'russian': 'russia', 'rf': 'russia'}
 
 
 def country_resolver(cfg):
@@ -71,6 +74,15 @@ def country_resolver(cfg):
         _resolver_value = _build_country_resolver(cfg)
         _resolver_key = key
     return _resolver_value
+
+
+def _casefold_resolver(cfg):
+    global _casefold_source, _casefold_value
+    resolver = country_resolver(cfg)
+    if resolver is not _casefold_source:
+        _casefold_source = resolver
+        _casefold_value = {key.casefold(): value for key, value in resolver.items()}
+    return _casefold_value
 
 
 _TEMPLATES = (
@@ -92,7 +104,7 @@ _TEMPLATES = (
     ('residence', r"\bудал[её]нно\s+(?:только\s+)?(?:из|по|в)\s+{c}"),
     ('residence', r"\bтолько\s+(?:для\s+)?резидентов\s+{c}"),
     ('citizenship', r"\bтолько\s+(?:для\s+)?граждан\s+{c}"),
-    ('residence', r"\b(?:находиться|прожива\w*)\s+в\s+{c}"),
+    ('residence', r"\b(?:находиться|проживать)\s+в\s+{c}"),
     ('residence', r"\bremote\s*\(\s*{c}(?:\s+only)?\s*\)"),
     ('citizenship', r"(?<!\bне )\b(?:требуется|обязател\w*|необходим\w*|нужно)\s+гражданство\s+{c}"),
     ('citizenship', r"\bгражданство\s+{c}\s+(?:обязательно|требуется|обязательное)\b"),
@@ -113,6 +125,7 @@ _GEO_REQUIREMENT = re.compile(
 )
 _SPONSORSHIP = re.compile(r'\bno\s+visa\s+sponsorship\b', re.I)
 _THIS_COUNTRY = re.compile(r'\bauthori[sz]ed\s+to\s+work\s+in\s+this\s+country\b', re.I)
+_REQUIRED_RESIDENCE = r'(?<!\bне )\b(?:только|исключительно|обязательно)\s+(?:для\s+)?(?:кандидатов\s+|специалистов\s+)?'
 
 
 @lru_cache(maxsize=16)
@@ -125,12 +138,15 @@ def _compiled_patterns(items):
         result.append((
             canonical, re.compile(pattern, re.I),
             tuple((kind, re.compile(template.format(c=pattern), re.I)) for kind, template in _TEMPLATES),
+            re.compile(_REQUIRED_RESIDENCE + r'прожива\w*\s+в\s+' + pattern, re.I),
+            re.compile(r'^\s*прожива\w*\s+в\s+' + pattern, re.I),
+            re.compile(r'\bтолько\s+(?:для\s+)?граждан\s+' + pattern, re.I),
         ))
     return tuple(result)
 
 
 def _negated_geo_spans(clause, patterns):
-    aliases = [alias for _, alias, _ in patterns]
+    aliases = [alias for _, alias, *_ in patterns]
     spans = []
     for match in _NEGATED.finditer(clause):
         phrase = match.group()
@@ -167,6 +183,7 @@ def _outside_negation(match, spans):
 def remote_geo_requirements(text, location=None, *, countries):
     if not text:
         return None
+    text = re.sub(r'[^\S\n]+', ' ', text)
     found = {}
 
     def add(canonical, kind):
@@ -176,22 +193,37 @@ def remote_geo_requirements(text, location=None, *, countries):
     protected = re.sub(r'\bMiddle East and North Africa\b',
                        lambda m: re.sub(r'\band\b', '\ue001', m.group(), flags=re.I), text, flags=re.I)
     clauses = [clause.replace('\ue001', 'and') for clause in split_clauses(protected)]
+    previous_citizenship = False
     for index, clause in enumerate(clauses):
         sponsorship = _SPONSORSHIP.search(clause)
         negated_spans = _negated_geo_spans(clause, patterns)
         next_clause = clauses[index + 1] if index + 1 < len(clauses) else ''
+        previous = clauses[index - 1] if index else ''
+        previous_required = (
+            previous and previous_citizenship
+            and re.search(re.escape(previous) + ',' + re.escape(clause), text)
+        )
+        current_citizenship = False
         region_and_country = (
             re.search(r'\bremote\s+position\s+in\s+\S', clause, re.I)
             and next_clause
             and re.search(re.escape(clause) + ',' + re.escape(next_clause), text)
         )
-        for canonical, alias, templates in patterns:
+        for canonical, alias, templates, residence, continued_residence, citizenship in patterns:
             alias_matches = [
                 match for match in alias.finditer(clause)
                 if _outside_negation(match, negated_spans)
             ]
             if sponsorship and alias_matches:
                 add(canonical, 'either')
+            for match in residence.finditer(clause):
+                if _outside_negation(match, negated_spans):
+                    add(canonical, 'residence')
+            match = continued_residence.search(clause) if previous_required else None
+            if match and _outside_negation(match, negated_spans):
+                add(canonical, 'residence')
+            if any(_outside_negation(match, negated_spans) for match in citizenship.finditer(clause)):
+                current_citizenship = True
             for kind, template in templates:
                 for match in template.finditer(clause):
                     if _outside_negation(match, negated_spans):
@@ -206,9 +238,10 @@ def remote_geo_requirements(text, location=None, *, countries):
             _outside_negation(match, negated_spans)
             for match in _THIS_COUNTRY.finditer(clause)
         ):
-            for value, alias, _ in patterns:
+            for value, alias, *_ in patterns:
                 if alias.search(location):
                     add(value, 'either')
+        previous_citizenship = current_citizenship
     return found or None
 
 
@@ -236,7 +269,7 @@ def candidate_citizenship(profile, base, cfg):
     entries = getattr(profile, 'citizenship', None) or getattr(base, 'citizenship', None) or []
     if not isinstance(entries, list):
         return None
-    resolver = {key.casefold(): value for key, value in country_resolver(cfg).items()}
+    resolver = _casefold_resolver(cfg)
     resolved = set()
     unknown = False
     for entry in entries:
@@ -244,6 +277,7 @@ def candidate_citizenship(profile, base, cfg):
             continue
         value = entry.strip()
         key = value.casefold()
+        key = _CITIZENSHIP_ALIASES.get(key, key)
         if key in resolver:
             resolved.add(resolver[key])
         else:

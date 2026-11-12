@@ -65,10 +65,10 @@ def test_cv_contacts_masked_and_extracted():
     }
 
 
-def test_cv_masks_unlabelled_handles_outside_header_without_assigning_them():
-    masked, contacts = mask_all_contacts(('Experience\n' * 15) + 'References: @some_recruiter')
+def test_cv_extracts_unlabelled_handle_outside_header():
+    masked, contacts = mask_all_contacts(('Experience\n' * 29) + 'References: @some_recruiter')
     assert masked.endswith('References: [TELEGRAM]')
-    assert contacts == {}
+    assert contacts == {'telegram': '@some_recruiter'}
 
 
 def test_reload_refreshes_contacts(monkeypatch):
@@ -127,11 +127,16 @@ def test_phone_national_part_and_url_boundaries():
     assert 'example.com.evil.org example.company' in masked
 
 
-def test_telegram_header_fallback_and_labeled_precedence():
-    _, contacts = mask_all_contacts('Email: a@example.com\n@first_user\nTelegram: @chosen_user')
+def test_telegram_fallback_and_labeled_precedence():
+    _, contacts = mask_all_contacts('Email: a@example.com\n@first_user\n' +
+                                    'Experience\n' * 29 + 'Telegram: @chosen_user')
     assert contacts['telegram'] == '@chosen_user'
     _, contacts = mask_all_contacts('a@example.com\n@first_user')
     assert contacts['telegram'] == '@first_user'
+    _, contacts = mask_all_contacts('user@example.com\n@joinchat\n@first_user\n@second_user')
+    assert contacts == {'email': 'user@example.com', 'telegram': '@first_user'}
+    _, contacts = mask_all_contacts('@first_user\nhttps://t.me/chosen_user')
+    assert contacts['telegram'] == '@chosen_user'
 
 
 def test_uninitialized_generator_and_reload_fake(monkeypatch):

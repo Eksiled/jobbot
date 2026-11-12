@@ -65,6 +65,12 @@ def test_contact_evidence_and_ambiguity(caplog):
     assert result['contacts'] == {'telegram': '@Real_user', 'email': 'person@example.com'}
 
 
+def test_cv_extraction_finds_late_unlabeled_telegram_and_prefers_labeled():
+    cv = 'Experience\n' * 29 + '@first_user'
+    assert extract_from_cv(cv, textgen('{}'))['contacts']['telegram'] == '@first_user'
+    assert extract_from_cv(cv + '\nTelegram: @chosen_user', textgen('{}'))['contacts']['telegram'] == '@chosen_user'
+
+
 @pytest.mark.parametrize(('cv', 'expected'), [
     ('Experience: @acme_jobs', {}),
     ('тг: @ivan_pm', {'telegram': '@ivan_pm'}),

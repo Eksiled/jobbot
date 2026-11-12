@@ -113,19 +113,20 @@ def mask_all_contacts(text: str) -> tuple[str, dict]:
     for match in _TG_LINK.finditer(text):
         if match.group(1).lower() not in TG_SERVICE_PATHS:
             add(match, 'telegram', 'TELEGRAM', '@' + match.group(1))
-    header_end = sum(len(line) for line in text.splitlines(keepends=True)[:15])
-    header_handle = None
+    fallback_handle = None
     for match in TG_RE.finditer(text):
+        if any(match.start() < end and match.end() > start for start, end, _ in spans):
+            continue
         before = text[max(0, match.start() - 30):match.start()]
         labeled = re.search(r'(?:telegram|tg|телеграмм?|тг)\s*[:：\-–—]?\s*$', before, re.I)
         old = contacts.get('telegram')
         add(match, 'telegram', 'TELEGRAM')
         if not labeled and old is None:
             contacts.pop('telegram', None)
-            if match.start() < header_end and header_handle is None and match.group()[1:].lower() not in TG_SERVICE_PATHS:
-                header_handle = match.group()
-    if 'telegram' not in contacts and header_handle:
-        contacts['telegram'] = header_handle
+            if fallback_handle is None and match.group()[1:].lower() not in TG_SERVICE_PATHS:
+                fallback_handle = match.group()
+    if 'telegram' not in contacts and fallback_handle:
+        contacts['telegram'] = fallback_handle
     for regex in (_URL, _LABELED_DOMAIN):
         for match in regex.finditer(text):
             if regex is _LABELED_DOMAIN:

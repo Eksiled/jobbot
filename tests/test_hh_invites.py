@@ -125,7 +125,7 @@ def test_reporting_pending_and_old_snapshot(tmp_path):
     assert '⏳ HH-приглашений ждут подтверждения: 2 — /invites' in render_summary(data)
 
 
-def test_funnel_invites_use_creation_window_and_pending_cas(tmp_path):
+def test_funnel_invites_use_outcome_window_and_pending_cas(tmp_path):
     db = DB(tmp_path / 'window.sqlite')
     db.add_hh('1', 'old', '', 'url', status='sent')
     db.conn.execute("UPDATE hh_applications SET created_at='2020-01-01', outcome='viewed' WHERE vacancy_id='1'")
@@ -133,6 +133,7 @@ def test_funnel_invites_use_creation_window_and_pending_cas(tmp_path):
     assert not db.hh_set_invite_pending('1', None)
     assert db.hh_get('1')['outcome'] == 'viewed'
     assert db.hh_set_invite_pending('1', 'viewed')
+    db.conn.execute("UPDATE hh_applications SET outcome_at='2020-01-01' WHERE vacancy_id='1'")
     assert db.funnel('2026-11-09', '2026-11-10')['invites']['pending'] == 0
     assert db.funnel('0000', '9999')['invites']['pending'] == 1
 

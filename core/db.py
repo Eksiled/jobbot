@@ -1279,11 +1279,20 @@ class DB:
         return list(grouped.values())
 
     @_db_locked
-    def funnel(self, since_iso: str, until_iso: str) -> dict:
-        """Воронка TG+HH и исходы за [since, until) по UTC-времени создания записей.
-        TG declined считается по времени обратной связи.
-        extra-условия — фиксированные литералы из кода (без пользовательского ввода)."""
+    def funnel(self, since_iso: str, until_iso: str, *, all_time: bool = False) -> dict:
+        """Count discovery by created_at, sends by sent_at/outreach_sent_at,
+        Habr/LinkedIn applications by updated_at, and outcomes by outcome_at.
+        TG feedback uses feedback_at; untimed declines count only with all_time.
+        Action errors use ts. All windows are half-open UTC intervals.
+        """
         s, u = since_iso, until_iso
+        def event_count(table, condition, timestamp):
+            test_filter = " AND is_test=0" if table == "tg_vacancies" else ""
+            time_filter = "" if all_time else f" AND {timestamp}>=? AND {timestamp}<?"
+            params = () if all_time else (s, u)
+            return self.conn.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE {condition}{test_filter}{time_filter}",
+                params).fetchone()[0]
         tg = {
             "seen": self._count("tg_vacancies", "", s, u),
             "relevant": self._count("tg_vacancies", "status='digested'", s, u),
@@ -1294,44 +1303,57 @@ class DB:
                 "SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND user_feedback='disliked' "
                 "AND feedback_at>=? AND feedback_at<?", (s, u)).fetchone()[0],
         }
+        if all_time:
+            tg["declined"] += self.conn.execute(
+                "SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 "
+                "AND outreach_status='declined' AND user_feedback IS NULL").fetchone()[0]
         hh = {
             "scanned": self._count("hh_applications", "", s, u),
             "below": self._count("hh_applications",
                                  "status='skipped' AND skip_reason LIKE '%<%'", s, u),
             "matched": self._count("hh_applications",
                                    "status IN ('matched','drafted','sent')", s, u),
-            "sent": self._count("hh_applications", "status='sent'", s, u),
+            "sent": event_count("hh_applications", "status='sent'", "sent_at"),
             "dry": self._count("hh_applications", "status='drafted'", s, u),
             "declined": self._count("hh_applications", "status='declined'", s, u),
             "deferred": self._count("hh_applications", "status='deferred'", s, u),
         }
-        habr_applied = self.conn.execute(
-            "SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
-        linkedin_applied = self.conn.execute("SELECT COUNT(*) FROM linkedin_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
-        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u) + habr_applied + linkedin_applied
+        sources = {}
+        for source in ("habr", "linkedin"):
+            table = f"{source}_vacancies"
+            sources[source] = {
+                "seen": self._count(table, "", s, u),
+                "matched": self._count(table, "status IN ('matched','deferred','applied','declined')", s, u),
+                "applied": event_count(table, "status='applied'", "updated_at"),
+            }
+        habr_applied, linkedin_applied = sources["habr"]["applied"], sources["linkedin"]["applied"]
+        tg_sent = event_count("tg_vacancies", "outreach_status='sent'", "outreach_sent_at")
+        applied = hh["sent"] + tg_sent + habr_applied + linkedin_applied
         outcomes = {}
         for val in ("reply", "interview", "offer", "reject", "viewed"):
-            outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
-                             + self._count("tg_vacancies", f"outcome='{val}'", s, u))
+            outcomes[val] = (event_count("hh_applications", f"outcome='{val}'", "outcome_at")
+                             + event_count("tg_vacancies", f"outcome='{val}'", "outcome_at"))
         replied = outcomes["reply"] + outcomes["interview"] + outcomes["offer"]
         errors = self.conn.execute(
             "SELECT COUNT(*) AS c FROM action_log WHERE ts>=? AND ts<? AND result='error'",
             (s, u)).fetchone()["c"]
         shown_hh = self._count("hh_applications", "(recommendation_delivered_at IS NOT NULL OR status IN ('matched','needs_manual','drafted','deferred','declined','sent') OR applied_by='bot')", s, u)
-        shown = {"tg": tg["relevant"], "hh": shown_hh, "total": tg["relevant"] + shown_hh}
+        shown = {"tg": tg["relevant"], "hh": shown_hh,
+                 "habr": sources["habr"]["matched"], "linkedin": sources["linkedin"]["matched"]}
+        shown["total"] = sum(shown.values())
         applied_by = {
-            "bot": self._count("hh_applications", "status='sent' AND applied_by='bot'", s, u),
-            "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u),
-            "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
-            "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u),
+            "bot": event_count("hh_applications", "status='sent' AND applied_by='bot'", "sent_at"),
+            "manual": event_count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", "sent_at"),
+            "tg": tg_sent,
+            "tg_manual": event_count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", "outreach_sent_at"),
             "habr": habr_applied,
             "linkedin": linkedin_applied,
         }
-        return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
+        return {"tg": tg, "hh": hh, **sources, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
                 "interviews": outcomes["interview"] + outcomes["offer"],
                 "rejects": outcomes["reject"], "viewed": outcomes["viewed"],
-                "invites": {key: self._count("hh_applications", f"outcome='{value}'", s, u)
+                "invites": {key: event_count("hh_applications", f"outcome='{value}'", "outcome_at")
                             for key, value in (("pending", "invite_pending"), ("form", "invite_form"),
                                                ("auto", "invite_auto"))}}
 

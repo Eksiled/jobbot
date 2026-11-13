@@ -94,7 +94,8 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
         def letter_variant_stats(self):
             return []
 
-        def funnel(self, since, until):
+        def funnel(self, since, until, *, all_time=False):
+            assert all_time == (since == "0000" and until == "9999")
             return _funnel(0, 0)
 
         def interviews_since(self, since, until):

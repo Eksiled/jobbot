@@ -55,6 +55,7 @@ def _local_day_bounds_utc(ctx: AppContext, day_offset: int = 0) -> tuple[str, st
 
 def _fmt_funnel(f: dict) -> str:
     tg, hh, o = f["tg"], f["hh"], f["outcomes"]
+    habr, linkedin = f.get('habr', {}), f.get('linkedin', {})
     rate = (100 * f["replied"] / f["applied"]) if f["applied"] else 0
     by = f.get("applied_by", {})
     lines = [
@@ -64,6 +65,11 @@ def _fmt_funnel(f: dict) -> str:
         f"🟥 HH: просмотрено {hh['scanned']} → мэтч {hh['matched']} "
         f"(ниже порога {hh['below']}) → откликов {hh['sent']} (+{hh['dry']} dry), "
         f"не интересно {hh.get('declined', 0)}, отложено {hh.get('deferred', 0)}",
+        f"🟦 Хабр: увидено {habr.get('seen', 0)} → мэтч {habr.get('matched', 0)} → откликнулся {habr.get('applied', by.get('habr', 0))} · "
+        f"LinkedIn: увидено {linkedin.get('seen', 0)} → мэтч {linkedin.get('matched', 0)} → откликнулся {linkedin.get('applied', by.get('linkedin', 0))}",
+        f"🧮 Все источники: увидено {tg.get('seen', 0) + hh.get('scanned', 0) + habr.get('seen', 0) + linkedin.get('seen', 0)} "
+        f"→ мэтч {tg.get('relevant', 0) + hh.get('matched', 0) + habr.get('matched', 0) + linkedin.get('matched', 0)} "
+        f"→ откликнулся {f.get('applied', 0)} → ответили {f.get('replied', 0)} → собес {_interviews(f)}",
         f"📨 Показано {f.get('shown', {}).get('total', 0)} → откликнулся {f['applied']} "
         f"(бот {by.get('bot', 0)} · руками {by.get('manual', 0)} · TG {by.get('tg', 0)} (руками {by.get('tg_manual', 0)}) · Хабр {by.get('habr', 0)} · LinkedIn {by.get('linkedin', 0)}) → "
         f"ответили {f['replied']} ({rate:.0f}% response) → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
@@ -117,7 +123,7 @@ def render_metrics(ctx: AppContext) -> str:
     """Текстовый срез метрик — для команды /metrics и кнопки панели."""
     db = ctx.db
     s, u, today = _local_day_bounds_utc(ctx, 0)
-    total = db.funnel("0000", "9999")
+    total = db.funnel("0000", "9999", all_time=True)
     week_start, _, _ = _local_day_bounds_utc(ctx, -6)
     week = db.interviews_since(week_start, u)
     days = ctx.app.cfg.metrics.no_reaction_days

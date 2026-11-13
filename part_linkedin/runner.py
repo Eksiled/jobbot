@@ -10,8 +10,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_for
-from core.remote_geo import country_resolver, geo_eligible_profiles
-from core.scoring import score_profiles, threshold_for_key
+from core.remote_geo import _expand_lock, country_resolver, geo_eligible_profiles
+from core.scoring import score_profiles
 from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
@@ -22,6 +22,7 @@ from part_linkedin.logic import (
     format_card,
     is_fresh,
     is_transient_analysis,
+    location_country,
     location_in_profile_countries,
     next_sleep_seconds,
     norm_key,
@@ -196,9 +197,17 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             resolver = country_resolver(ctx.app.cfg)
             queries = cfg.queries or default_queries(profiles)
             locations = cfg.locations
+            scope_countries_resolved = True
             if locations:
                 names = {loc.casefold(): loc for loc in reversed(locations)}
                 locations = [names[key] for key in dict.fromkeys(loc.casefold() for loc in locations)]
+                resolved = [(loc, location_country(loc, resolver)) for loc in locations if not _is_worldwide(loc)]
+                unresolved = [loc for loc, country in resolved if country is None]
+                if unresolved:
+                    scope_countries_resolved = False
+                    ctx.log.warning('[linkedin] unresolved explicit locations: %s', ', '.join(unresolved))
+                explicit_countries = {country for _, country in resolved if country is not None}
+                allowed = allowed.union(_expand_lock(explicit_countries, ctx.app.cfg))
             if not locations:
                 locations = profile_locations(profiles, cfg.location_names)
                 if not locations:
@@ -268,7 +277,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             for row in ctx.db.linkedin_pending(cfg.max_details):
                 ident = row['linkedin_id']
                 vac = _vacancy(row)
-                if (row['search_origin'] != 'country'
+                if (scope_countries_resolved
                         and location_in_profile_countries(vac.location, allowed, resolver) is False
                         and not remote_anywhere(vac.title, vac.location)):
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None,
@@ -307,10 +316,12 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     counts['filtered'] += 1
                     ctx.log.info('[linkedin] %s filtered: удалёнка только %s', ident, ', '.join(sorted(lock)))
                     continue
-                if (row['search_origin'] != 'country'
-                        and not location_in_profile_countries(vac.location, allowed, resolver)
-                        and not location_in_profile_countries(detail.location, allowed, resolver)
-                        and not remote_anywhere(vac.title, vac.location, detail.description)):
+                card_country = location_in_profile_countries(vac.location, allowed, resolver)
+                detail_country = location_in_profile_countries(detail.location, allowed, resolver)
+                known = [country for country in (card_country, detail_country) if country is not None]
+                if (((scope_countries_resolved and known and not any(known))
+                     or (not known and row['search_origin'] != 'country'))
+                        and not remote_anywhere(vac.title, vac.location, detail.location, detail.description)):
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt,
                                                search_origin='scope_cut')
                     counts['geo_scope_cut'] += 1
@@ -335,7 +346,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 cap, base = language_settings(ctx.app.cfg, profiles)
                 required = required_for(text, info.values())
                 scores, info = capped_analysis(scores, required, eligible, base, cap, info)
-                status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
+                status = 'matched' if scores.best_score >= cfg.min_match_score else 'below'
                 saved = scores.scores
                 if status == 'matched':
                     saved = await with_v2(ctx, text, saved, scores.best_key, required=required)

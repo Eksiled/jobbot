@@ -189,18 +189,23 @@ def profile_country_set(profiles, cfg):
     return frozenset().union(*(allowed_countries(p, base, cfg) for p in profiles.values()))
 
 
-def location_in_profile_countries(location, allowed, resolver):
+def location_country(location, resolver):
     if not location:
         return None
     if re.search(r'\bunited\s+states\b', location, re.I) or re.search(r'\b(?:USA|US)\b', location):
-        return any(canonical in allowed for alias, canonical in resolver.items()
-                   if alias.casefold() == 'us')
-    for segment in reversed(location.split(',')):
-        matches = [(alias, canonical) for alias, canonical in resolver.items()
-                   if alias.casefold() not in {'us', 'usa'} and alias_pattern(alias).search(segment)]
-        if matches:
-            return max(matches, key=lambda item: len(item[0]))[1] in allowed
+        return next((canonical for alias, canonical in resolver.items()
+                     if alias.casefold() == 'us'), None)
+    segment = location.split(',')[-1]
+    matches = [(alias, canonical) for alias, canonical in resolver.items()
+               if alias.casefold() not in {'us', 'usa'} and alias_pattern(alias).search(segment)]
+    if matches:
+        return max(matches, key=lambda item: len(item[0]))[1]
     return None
+
+
+def location_in_profile_countries(location, allowed, resolver):
+    country = location_country(location, resolver)
+    return country in allowed if country is not None else None
 
 def default_queries(profiles):
     result, seen = [], set()

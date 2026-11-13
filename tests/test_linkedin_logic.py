@@ -38,22 +38,34 @@ def test_remote_anywhere_signals():
 
 def test_country_matching_uses_boundaries_and_groups():
     from core.config import Config
-    from part_linkedin.logic import location_in_profile_countries
+    from core.remote_geo import country_resolver
+    from part_linkedin.logic import location_in_profile_countries, profile_country_set
     profiles = {'base': Profile(scoring={'relocation_ready': ['EU']})}
-    assert location_in_profile_countries('Paris, France', profiles, Config())
-    assert not location_in_profile_countries('Bogota, Colombia', profiles, Config())
-    assert not location_in_profile_countries('Francestown', profiles, Config())
+    cfg = Config()
+    allowed, resolver = profile_country_set(profiles, cfg), country_resolver(cfg)
+    assert location_in_profile_countries('Paris, France', allowed, resolver) is True
+    assert location_in_profile_countries('Bogota, Colombia', allowed, resolver) is False
+    assert location_in_profile_countries('Francestown', allowed, resolver) is None
+    assert location_in_profile_countries('', allowed, resolver) is None
+    assert location_in_profile_countries('Remote - join us, Cyprus', allowed, resolver) is True
+    assert location_in_profile_countries('Remote - join us', allowed, resolver) is None
+    assert location_in_profile_countries('Atlanta, GA, US', allowed, resolver) is False
 
 
 def test_country_matching_uses_country_segment_and_us_override():
     from core.config import Config
-    from part_linkedin.logic import location_in_profile_countries
+    from core.remote_geo import country_resolver
+    from part_linkedin.logic import location_in_profile_countries, profile_country_set
     georgia = {'base': Profile(scoring={'location_country': 'Georgia'})}
     eu = {'base': Profile(scoring={'relocation_ready': ['EU']})}
-    assert not location_in_profile_countries('Atlanta, Georgia, United States', georgia, Config())
-    assert not location_in_profile_countries('United States, Georgia', georgia, Config())
-    assert location_in_profile_countries('Tbilisi, Georgia', georgia, Config())
-    assert location_in_profile_countries('Paris, Île-de-France, France', eu, Config())
+    cfg = Config()
+    resolver = country_resolver(cfg)
+    georgia_allowed = profile_country_set(georgia, cfg)
+    eu_allowed = profile_country_set(eu, cfg)
+    assert location_in_profile_countries('Atlanta, Georgia, United States', georgia_allowed, resolver) is False
+    assert location_in_profile_countries('United States, Georgia', georgia_allowed, resolver) is False
+    assert location_in_profile_countries('Tbilisi, Georgia', georgia_allowed, resolver) is True
+    assert location_in_profile_countries('Paris, Île-de-France, France', eu_allowed, resolver) is True
 
 
 @pytest.mark.parametrize(('text', 'expected'), [

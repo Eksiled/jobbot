@@ -1940,7 +1940,15 @@ class DB:
 
     @_db_locked
     def linkedin_country_origin(self, linkedin_id):
-        self.conn.execute("UPDATE linkedin_vacancies SET search_origin='country',status='pending' WHERE linkedin_id=? AND (status='pending' OR (status='filtered' AND search_origin='scope_cut'))", (linkedin_id,))
+        self.linkedin_country_origin_many([linkedin_id])
+
+    @_db_locked
+    def linkedin_country_origin_many(self, linkedin_ids):
+        ids = list(linkedin_ids)
+        if not ids:
+            return
+        placeholders = ','.join('?' for _ in ids)
+        self.conn.execute(f"UPDATE linkedin_vacancies SET search_origin='country',status='pending' WHERE linkedin_id IN ({placeholders}) AND (status='pending' OR (status='filtered' AND search_origin='scope_cut'))", ids)
         self.conn.commit()
 
     @_db_locked

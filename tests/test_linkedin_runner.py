@@ -141,6 +141,7 @@ def test_search_origin_geo_scope(setup, origin, location, description, cut):
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['geo_scope_cut'] == cut
     assert ctx.db.linkedin_get('1')['status'] == ('filtered' if cut else 'matched')
+    assert source.fetch_detail.await_count == (0 if cut else 1)
 
 
 def test_country_sighting_wins_and_origin_survives_passes(setup):
@@ -189,7 +190,7 @@ def test_country_sighting_does_not_requeue_other_filtered_rows(setup):
 
 @pytest.mark.parametrize(('card_location', 'detail_location'), [
     ('', 'Paris, France'),
-    ('Bogota, Colombia', 'Paris, France'),
+    ('Unknown place', 'Paris, France'),
     ('Paris, France', 'Bogota, Colombia'),
 ])
 def test_scope_accepts_card_or_detail_location(setup, card_location, detail_location):
@@ -201,6 +202,64 @@ def test_scope_accepts_card_or_detail_location(setup, card_location, detail_loca
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['geo_scope_cut'] == 0
     assert ctx.db.linkedin_get('1')['status'] == 'matched'
+
+
+def test_non_target_card_with_anywhere_signal_fetches_detail(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'relocation_ready': ['EU']}
+    ctx.app.cfg.linkedin.locations = ['Worldwide']
+    source.search.return_value[0].location = 'Bogota, Colombia'
+    source.search.return_value[0].title = 'Recruiter - remote anywhere'
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.fetch_detail.await_count == 1
+    assert result['geo_scope_cut'] == 0
+
+
+def test_country_origin_many_preserves_other_statuses(setup):
+    ctx, source, _ = setup
+    fields = asdict(source.search.return_value[0])
+    fields['search_origin'] = 'worldwide'
+    ctx.db.linkedin_insert(fields, 'pending')
+    fields['linkedin_id'] = '2'
+    fields['search_origin'] = 'scope_cut'
+    ctx.db.linkedin_insert(fields, 'filtered')
+    fields['linkedin_id'] = '3'
+    fields['search_origin'] = 'worldwide'
+    ctx.db.linkedin_insert(fields, 'filtered')
+    ctx.db.linkedin_country_origin_many(['1', '2', '3'])
+    assert [(ctx.db.linkedin_get(i)['status'], ctx.db.linkedin_get(i)['search_origin'])
+            for i in ('1', '2', '3')] == [
+                ('pending', 'country'), ('pending', 'country'), ('filtered', 'worldwide')]
+
+
+def test_country_page_batches_seen_ids(setup, monkeypatch):
+    ctx, source, _ = setup
+    first = source.search.return_value[0]
+    second = LinkedInVacancy('2', 'Recruiter', 'Acme', 'acme', '',
+                             'https://www.linkedin.com/jobs/view/2/', None, '')
+    for vacancy in (first, second):
+        ctx.db.linkedin_insert(asdict(vacancy), 'pending')
+    source.search.return_value = [first, second]
+    calls = []
+    original = ctx.db.linkedin_country_origin_many
+    def record(ids):
+        calls.append(set(ids))
+        original(ids)
+    monkeypatch.setattr(ctx.db, 'linkedin_country_origin_many', record)
+    ctx.textgen = None
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert calls == [{'1', '2'}]
+
+
+def test_precheck_cuts_without_textgen(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'relocation_ready': ['EU']}
+    ctx.app.cfg.linkedin.locations = ['Worldwide']
+    source.search.return_value[0].location = 'Bogota, Colombia'
+    ctx.textgen = None
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['geo_scope_cut'] == 1
+    assert source.fetch_detail.await_count == 0
 
 
 def test_explicit_locations_deduplicate_before_query_plan(setup):

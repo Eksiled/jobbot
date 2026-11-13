@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_languages
-from core.remote_geo import geo_eligible_profiles
+from core.remote_geo import country_resolver, geo_eligible_profiles
 from core.scoring import score_profiles, threshold_for_key
 from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
@@ -26,6 +26,7 @@ from part_linkedin.logic import (
     next_sleep_seconds,
     norm_key,
     parse_posted_within,
+    profile_country_set,
     profile_locations,
     query_plan,
     remote_anywhere,
@@ -46,6 +47,9 @@ _MANUAL_TASKS: set[asyncio.Task] = set()
 
 class _UnparsedAnalysis(Exception):
     pass
+
+def _is_worldwide(location):
+    return location.strip().casefold() == 'worldwide'
 
 def card_kb(linkedin_id, url, scores=None):
     rows = [[InlineKeyboardButton(text='🔗 Открыть', url=url), InlineKeyboardButton(text='✅ Откликнулся вручную', callback_data=f'liapplied:{linkedin_id}')], [InlineKeyboardButton(text='📌 Отложить', callback_data=f'lidefer:{linkedin_id}'), InlineKeyboardButton(text='👎 Не интересно', callback_data=f'liskip:{linkedin_id}')]]
@@ -188,17 +192,18 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             return await fn(*args)
         try:
             profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+            allowed = profile_country_set(profiles, ctx.app.cfg)
+            resolver = country_resolver(ctx.app.cfg)
             queries = cfg.queries or default_queries(profiles)
             locations = cfg.locations
             if locations:
-                seen_locations = set()
-                locations = [loc for loc in locations
-                             if not (loc.casefold() in seen_locations or seen_locations.add(loc.casefold()))]
+                names = {loc.casefold(): loc for loc in reversed(locations)}
+                locations = [names[key] for key in dict.fromkeys(loc.casefold() for loc in locations)]
             if not locations:
                 locations = profile_locations(profiles, cfg.location_names)
                 if not locations:
                     ctx.log.warning('[linkedin] no profile countries; searching Worldwide only')
-                if not any(loc.casefold() == 'worldwide' for loc in locations):
+                if not any(_is_worldwide(loc) for loc in locations):
                     locations.append('Worldwide')
             pairs = query_plan(
                 [q + ' remote' if cfg.append_remote and not re.search(r'\bremote\b', q, re.I) else q
@@ -237,15 +242,15 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     ctx.db.set_meta('linkedin_markup_fail_streak', '0')
                     ctx.db.set_meta('linkedin_markup_alerted', '0')
                     seen = ctx.db.linkedin_seen_ids([v.linkedin_id for v in vacancies])
+                    if seen and not _is_worldwide(location):
+                        ctx.db.linkedin_country_origin_many(seen)
                     for vac in vacancies:
                         if vac.linkedin_id in seen:
-                            if location.strip().casefold() != 'worldwide':
-                                ctx.db.linkedin_country_origin(vac.linkedin_id)
                             continue
                         filtered = not is_fresh(vac.posted_at, datetime.now(UTC), cfg.max_age_days)
                         fields = asdict(vac)
                         fields['norm_key'] = norm_key(vac.company, vac.title)
-                        fields['search_origin'] = 'worldwide' if location.strip().casefold() == 'worldwide' else 'country'
+                        fields['search_origin'] = 'worldwide' if _is_worldwide(location) else 'country'
                         if ctx.db.linkedin_insert(fields, 'filtered' if filtered else 'pending'):
                             counts['new'] += 1
                             counts['filtered'] += int(filtered)
@@ -261,10 +266,19 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             for row in ctx.db.linkedin_undelivered(cfg.max_details):
                 await _deliver(ctx, row, counts)
             for row in ctx.db.linkedin_pending(cfg.max_details):
+                ident = row['linkedin_id']
+                vac = _vacancy(row)
+                if (row['search_origin'] != 'country'
+                        and location_in_profile_countries(vac.location, allowed, resolver) is False
+                        and not remote_anywhere(vac.title, vac.location)):
+                    ctx.db.linkedin_save_score(ident, 'filtered', None, None, None,
+                                               search_origin='scope_cut')
+                    counts['geo_scope_cut'] += 1
+                    counts['filtered'] += 1
+                    continue
                 if ctx.textgen is None:
                     ctx.log.warning('[linkedin] textgen unavailable; pending retained')
                     break
-                ident = row['linkedin_id']
                 detail = await request(source.fetch_detail, ident)
                 if detail is None:
                     ctx.db.linkedin_set_status(ident, ('pending',), 'gone')
@@ -275,7 +289,6 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     _bump(ctx, ident, cfg.max_attempts)
                     counts['errors'] += 1
                     continue
-                vac = _vacancy(row)
                 fmt = work_format_of(vac, detail.description)
                 counts['unclear'] += int(fmt == 'unclear')
                 eligible = eligible_profiles(profiles, fmt)
@@ -295,8 +308,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     ctx.log.info('[linkedin] %s filtered: удалёнка только %s', ident, ', '.join(sorted(lock)))
                     continue
                 if (row['search_origin'] != 'country'
-                        and not location_in_profile_countries(vac.location, profiles, ctx.app.cfg)
-                        and not location_in_profile_countries(detail.location, profiles, ctx.app.cfg)
+                        and not location_in_profile_countries(vac.location, allowed, resolver)
+                        and not location_in_profile_countries(detail.location, allowed, resolver)
                         and not remote_anywhere(vac.title, vac.location, detail.description)):
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt,
                                                search_origin='scope_cut')

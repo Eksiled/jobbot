@@ -7,8 +7,8 @@ from pathlib import Path
 import yaml
 
 from core.relocation import alias_pattern, work_format, work_format_signals
-from core.remote_geo import _geo_preset, country_resolver
-from core.scoring_v2 import allowed_scoring_countries, effective_scoring
+from core.remote_geo import allowed_countries
+from core.scoring_v2 import effective_scoring
 from core.vacancy_key import norm_key as norm_key
 from part_habr.logic import is_fresh as is_fresh
 from part_habr.logic import is_transient_analysis as is_transient_analysis
@@ -182,23 +182,25 @@ def remote_anywhere(*texts):
     return any(_ANYWHERE.search(text or '') for text in texts)
 
 
-def location_in_profile_countries(location, profiles, cfg):
-    if not location or not profiles:
-        return False
-    preset = _geo_preset(cfg)
+def profile_country_set(profiles, cfg):
+    if not profiles:
+        return frozenset()
     base = next(iter(profiles.values()))
-    allowed = set().union(*(allowed_scoring_countries(effective_scoring(p, base=base), preset)
-                            for p in profiles.values()))
-    resolver = country_resolver(cfg)
-    if re.search(r'\b(?:united\s+states|usa|us)\b', location, re.I):
+    return frozenset().union(*(allowed_countries(p, base, cfg) for p in profiles.values()))
+
+
+def location_in_profile_countries(location, allowed, resolver):
+    if not location:
+        return None
+    if re.search(r'\bunited\s+states\b', location, re.I) or re.search(r'\b(?:USA|US)\b', location):
         return any(canonical in allowed for alias, canonical in resolver.items()
                    if alias.casefold() == 'us')
     for segment in reversed(location.split(',')):
         matches = [(alias, canonical) for alias, canonical in resolver.items()
-                   if alias_pattern(alias).search(segment)]
+                   if alias.casefold() not in {'us', 'usa'} and alias_pattern(alias).search(segment)]
         if matches:
             return max(matches, key=lambda item: len(item[0]))[1] in allowed
-    return False
+    return None
 
 def default_queries(profiles):
     result, seen = [], set()

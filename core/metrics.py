@@ -20,7 +20,7 @@ from aiogram.types import Message
 from core.context import AppContext
 from core.timeutils import local_day_bounds_utc
 
-APP_VERSION = "0.2 (собесы)"   # ← бампать при заметных правках: это тег итерации
+APP_VERSION = "0.3 (метрики по времени события)"   # ← бампать при заметных правках: это тег итерации
 
 _OUTCOMES = {"reply": "ответ", "interview": "интервью", "offer": "оффер", "reject": "отказ", "viewed": "просмотрено"}
 

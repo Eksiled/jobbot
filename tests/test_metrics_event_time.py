@@ -62,13 +62,33 @@ def test_outcomes_and_invites_use_outcome_time(db):
 
 def test_declined_external_matches_remain_shown(db):
     for source in ('habr', 'linkedin'):
-        db.conn.execute(f"INSERT INTO {source}_vacancies ({source}_id, status, created_at, updated_at) "
-                        "VALUES ('declined', 'declined', '2026-01-10', '2026-01-10')")
+        db.conn.execute(f"INSERT INTO {source}_vacancies ({source}_id, status, created_at, updated_at, best_key) "
+                        "VALUES ('declined', 'declined', '2026-01-10', '2026-01-10', 'hr')")
     funnel = db.funnel('2026-01-10', '2026-01-11')
+    summary = db.daily_summary_counts('2026-01-10', '2026-01-11')
     for source in ('habr', 'linkedin'):
         assert funnel[source]['matched'] == 1
         assert funnel['shown'][source] == 1
+        assert summary[f'{source}_matched'] == 1
+        assert summary[f'{source}_best_keys'] == ['hr']
     assert funnel['shown']['total'] == 2
+
+
+def test_hh_matched_includes_owner_decisions_but_not_skipped(db):
+    for status in ('matched', 'needs_manual', 'drafted', 'deferred', 'declined', 'sent', 'skipped'):
+        db.add_hh(status, 'job', '', '', status=status)
+        db.conn.execute("UPDATE hh_applications SET created_at='2026-01-10' WHERE vacancy_id=?", (status,))
+    hh = db.funnel('2026-01-10', '2026-01-11')['hh']
+    assert hh['matched'] == 6
+    assert hh['deferred'] == hh['declined'] == 1
+
+
+def test_count_uses_selected_timestamp_and_all_time_includes_null(db):
+    for vid, sent_at in (('null', None), ('start', '2026-01-10'), ('end', '2026-01-11')):
+        db.add_hh(vid, 'job', '', '', status='sent')
+        db.conn.execute('UPDATE hh_applications SET sent_at=? WHERE vacancy_id=?', (sent_at, vid))
+    assert db._count('hh_applications', "status='sent'", '2026-01-10', '2026-01-11', column='sent_at') == 1
+    assert db._count('hh_applications', "status='sent'", '2026-01-10', '2026-01-11', column='sent_at', all_time=True) == 3
 
 
 def test_all_time_counts_events_with_null_timestamps(db):

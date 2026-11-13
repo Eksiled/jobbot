@@ -81,7 +81,7 @@ def test_headline_uses_legacy_outcomes_when_interviews_missing():
     assert "всего 3 · за 7 дней 4 · офферы 1" in metrics._fmt_headline(total, {"interviews": 4})
     total["interviews"] = 0
     assert "всего 0" in metrics._fmt_headline(total, {})
-    assert metrics.APP_VERSION == '0.2 (собесы)'
+    assert metrics.APP_VERSION == '0.3 (метрики по времени события)'
     funnel = _funnel(1, 0)
     funnel['outcomes'].update(interview=2, offer=1)
     assert 'собес 3' in metrics._fmt_funnel(funnel)

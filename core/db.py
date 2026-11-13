@@ -1566,11 +1566,13 @@ class DB:
 
     @_db_locked
     def reject_catalog_channels(
-        self, select: Callable[[list[dict]], dict[str, str]]
-    ) -> tuple[dict[str, str], int]:
+        self, select: Callable[[list[dict]], dict[str, str]], *,
+        before: Callable[[], object] | None = None,
+    ) -> tuple[dict[str, str], int, object]:
         """Classify and reject eligible catalog rows in one write transaction."""
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            before_result = before() if before is not None else None
             rows = [dict(row) for row in self.conn.execute("SELECT * FROM channel_catalog")]
             marks = select(rows)
             now = utcnow_iso()
@@ -1584,7 +1586,7 @@ class DB:
         except BaseException:
             self.conn.rollback()
             raise
-        return marks, count
+        return marks, count, before_result
 
     @_db_locked
     def upsert_catalog_channel(self, username: str, **fields: Any) -> bool:
@@ -1626,7 +1628,8 @@ class DB:
     @_db_locked
     def get_catalog(self, tier: str | None = None, direction: str | None = None,
                     status: str | None = None, limit: int = 500,
-                    exclude_chats: bool = False, known_type_only: bool = False) -> list:
+                    exclude_chats: bool = False, known_type_only: bool = False, *,
+                    exclude_rejected: bool = False) -> list:
         """Выборка из каталога, отсортированная по качеству (лучшие первыми).
 
         `exclude_chats` убирает группы (`peer_type='chat'`): в чате постит кто угодно,
@@ -1643,6 +1646,8 @@ class DB:
         отсутствие данных как вердикт (класс B из CLAUDE.md).
         """
         where, params = [], []
+        if exclude_rejected:
+            where.append("status <> 'rejected'")
         if exclude_chats:
             where.append("(peer_type IS NULL OR peer_type <> 'chat')")
         if known_type_only:
@@ -1852,6 +1857,7 @@ class DB:
     def onboard_catalog_candidates(self, spam_cutoff):
         return self.conn.execute(
             "SELECT * FROM channel_catalog WHERE tier IN ('shortlist','keep') "
+            "AND status <> 'rejected' "
             "AND (spam_share IS NULL OR spam_share < ?) ORDER BY quality_score DESC, username",
             (spam_cutoff,)).fetchall()
 

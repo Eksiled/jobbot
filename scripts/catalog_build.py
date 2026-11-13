@@ -303,7 +303,7 @@ def main() -> None:
 
         print(f"\n=== ТОП-{args.top} НА ПОДПИСКУ (tier=shortlist) ===")
         print(f"  {'score':>5}  {'канал':<26} {'job':>8}  {'подп':>7}  {'тип':<8} категория")
-        for row in db.get_catalog(tier="shortlist", limit=args.top):
+        for row in db.get_catalog(tier="shortlist", limit=args.top, exclude_rejected=True):
             subs = f"{row['subscribers']:,}" if row["subscribers"] else "-"
             print(f"  {row['quality_score']:>5.1f}  @{row['username']:<25} "
                   f"{row['job_posts']:>3}/{row['posts_seen']:<4}  {subs:>7}  "
@@ -311,7 +311,7 @@ def main() -> None:
 
         print(f"\n=== ТОП-{args.top} КАНАЛОВ БЕЗ ЧАТОВ (то, что реально в пул) ===")
         print(f"  {'score':>5}  {'канал':<26} {'job':>8}  {'подп':>7}  категория")
-        for row in db.get_catalog(limit=args.top, exclude_chats=True):
+        for row in db.get_catalog(limit=args.top, exclude_chats=True, exclude_rejected=True):
             if (row["tier"] or "") not in ("shortlist", "keep"):
                 continue
             subs = f"{row['subscribers']:,}" if row["subscribers"] else "-"
@@ -320,7 +320,7 @@ def main() -> None:
                   f"{(row['category'] or '-')[:26]}")
 
         # Очередь на дочитывание: имя намекает на работу, но текстов не было.
-        pending = [r for r in db.get_catalog(limit=100000)
+        pending = [r for r in db.get_catalog(limit=100000, exclude_rejected=True)
                    if r["tier"] is None and name_suggests_job(r["username"], r["title"])]
         print(f"\n=== ОЧЕРЕДЬ НА ДОЧИТЫВАНИЕ: {len(pending)} каналов ===")
         print("  (имя намекает на job-канал, но постов не видели — читать через t.me/s/<name>)")

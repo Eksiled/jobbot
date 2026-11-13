@@ -1,4 +1,5 @@
 """Pure classification and summaries for catalog cleanup."""
+import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -8,21 +9,31 @@ EXAMPLE_FIELDS = ("username", "title", "posts_seen", "job_posts", "spam_share",
                   "last_post_ts", "tier", "direction")
 
 
+def _parse_timestamp(row: Mapping, *, warn: bool = True) -> tuple[datetime | None, bool]:
+    timestamp = row.get("last_post_ts")
+    if timestamp is None or timestamp == "":
+        return None, False
+    try:
+        return datetime.fromisoformat(timestamp), False
+    except (ValueError, TypeError):
+        if warn:
+            logging.getLogger(__name__).warning(
+                "Unparseable last_post_ts for %s: %r", row.get("username"), timestamp)
+        return None, True
+
+
 def classify_junk(row: Mapping, *, now: datetime, network: frozenset[str] = frozenset(),
                   dead_days: int = 90, spam_min: float = 0.5,
-                  no_jobs_min_posts: int = 30) -> list[str]:
+                  no_jobs_min_posts: int = 30, _warn_timestamp: bool = True) -> list[str]:
     reasons = []
     posts = row.get("posts_seen")
     jobs = row.get("job_posts")
     timestamp = row.get("last_post_ts")
+    parsed, _ = _parse_timestamp(row, warn=_warn_timestamp)
     if posts == 0:
         if timestamp is None or timestamp == "":
             reasons.append("dead_nodata")
         else:
-            try:
-                parsed = datetime.fromisoformat(timestamp)
-            except (ValueError, TypeError):
-                parsed = None
             if parsed is not None:
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=UTC)
@@ -58,18 +69,24 @@ def parse_network_list(text: str) -> frozenset[str]:
 def summarize(rows: Iterable[Mapping], *, now: datetime,
               network: frozenset[str] = frozenset(), dead_days: int = 90,
               spam_min: float = 0.5, no_jobs_min_posts: int = 30,
-              examples: int = 10) -> dict:
+              examples: int = 10, warn_unparsed: bool = True) -> dict:
     result = {"total": 0, "skipped_non_candidate": 0,
               "counts": dict.fromkeys(REASONS, 0),
               "examples": {reason: [] for reason in REASONS},
-              "overlaps": Counter(), "union": 0, "matches": {}}
+              "overlaps": Counter(), "union": 0, "matches": {}, "unparsed_ts": 0,
+              "unparsed_values": []}
     for item in sorted((dict(row) for row in rows), key=lambda row: row.get("username") or ""):
         result["total"] += 1
+        _, unparsed = _parse_timestamp(item, warn=warn_unparsed)
+        if unparsed:
+            result["unparsed_ts"] += 1
+            result["unparsed_values"].append((item.get("username"), item.get("last_post_ts")))
         if item.get("status") != "candidate":
             result["skipped_non_candidate"] += 1
             continue
         reasons = classify_junk(item, now=now, network=network, dead_days=dead_days,
-                                spam_min=spam_min, no_jobs_min_posts=no_jobs_min_posts)
+                                spam_min=spam_min, no_jobs_min_posts=no_jobs_min_posts,
+                                _warn_timestamp=False)
         if not reasons:
             continue
         result["union"] += 1

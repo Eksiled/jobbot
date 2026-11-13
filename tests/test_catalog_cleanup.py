@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -150,8 +151,9 @@ def test_reject_catalog_selector_and_rollback(tmp_path):
     try:
         db.upsert_catalog_channel("candidate")
         db.upsert_catalog_channel("kept", status="shortlisted")
-        marks, count = db.reject_catalog_channels(
+        marks, count, before_result = db.reject_catalog_channels(
             lambda rows: {item["username"]: "spam" for item in rows})
+        assert before_result is None
         assert marks == {"candidate": "spam", "kept": "spam"}
         assert count == 1
         db.upsert_catalog_channel("another")
@@ -170,3 +172,106 @@ def test_reject_catalog_selector_and_rollback(tmp_path):
         assert not db.conn.in_transaction
     finally:
         db.close()
+
+
+def test_rejected_excluded_from_onboarding_and_optional_listing(tmp_path):
+    db = DB(tmp_path / "catalog.sqlite")
+    try:
+        db.upsert_catalog_channel("rejected", tier="shortlist", status="rejected")
+        db.upsert_catalog_channel("candidate", tier="shortlist")
+        assert {r["username"] for r in db.onboard_catalog_candidates(0.5)} == {"candidate"}
+        assert {r["username"] for r in db.get_catalog()} == {"candidate", "rejected"}
+        assert {r["username"] for r in db.get_catalog(exclude_rejected=True)} == {"candidate"}
+    finally:
+        db.close()
+
+
+def test_unparsed_timestamps_are_counted_and_logged(caplog):
+    rows = [row(username="bad", posts_seen=0, last_post_ts="not-a-date"),
+            row(username="also_bad", last_post_ts="invalid"),
+            row(username="empty", last_post_ts=""),
+            row(username="skipped", status="rejected", last_post_ts="invalid")]
+    with caplog.at_level(logging.WARNING, logger="core.catalog_cleanup"):
+        summary = summarize(rows, now=NOW)
+    assert summary["unparsed_ts"] == 3
+    assert summary["counts"]["dead"] == 0
+    assert "bad" in caplog.text and "not-a-date" in caplog.text
+    assert "also_bad" in caplog.text and "invalid" in caplog.text
+    assert "skipped" in caplog.text
+
+
+def test_before_runs_in_transaction_and_failure_rolls_back(tmp_path):
+    db = DB(tmp_path / "catalog.sqlite")
+    try:
+        db.upsert_catalog_channel("candidate")
+
+        def before():
+            assert db.conn.in_transaction
+            return "snapshot"
+
+        marks, count, result = db.reject_catalog_channels(lambda rows: {}, before=before)
+        assert (marks, count, result) == ({}, 0, "snapshot")
+
+        def fail():
+            assert db.conn.in_transaction
+            db.conn.execute("UPDATE channel_catalog SET status='rejected'")
+            raise RuntimeError("backup failed")
+
+        with pytest.raises(RuntimeError, match="backup failed"):
+            db.reject_catalog_channels(lambda rows: {"candidate": "spam"}, before=fail)
+        assert db.conn.execute("SELECT status FROM channel_catalog").fetchone()[0] == "candidate"
+        assert not db.conn.in_transaction
+    finally:
+        db.close()
+
+
+def test_apply_backup_matches_preupdate_and_reports_after_commit(tmp_path, monkeypatch, capsys):
+    import scripts.catalog_cleanup as cleanup
+
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("bad", posts_seen=0, last_post_ts="invalid", spam_share=0.8)
+    db.upsert_catalog_channel("other", posts_seen=1)
+    expected = [tuple(r) for r in db.conn.execute("SELECT * FROM channel_catalog ORDER BY username")]
+    db.close()
+    original_reject = DB.reject_catalog_channels
+    original_report = cleanup._report
+
+    def reject(self, select, *, before):
+        def checked_select(rows):
+            marks = select(rows)
+            assert capsys.readouterr().out == ""
+            return marks
+        return original_reject(self, checked_select, before=before)
+
+    def report(summary, selected):
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT status FROM channel_catalog WHERE username='bad'").fetchone()[0] == "rejected"
+        return original_report(summary, selected)
+
+    monkeypatch.setattr(DB, "reject_catalog_channels", reject)
+    monkeypatch.setattr(cleanup, "_report", report)
+    assert main(["--db", str(path), "--apply"]) == 0
+    output = capsys.readouterr().out
+    assert "Unparsed timestamps: 1" in output and "Updated: 1" in output
+    backup, = (tmp_path / "backups").glob("*.pre_catalog_cleanup")
+    with sqlite3.connect(backup) as conn:
+        assert conn.execute("SELECT * FROM channel_catalog ORDER BY username").fetchall() == expected
+
+
+def test_apply_backup_failure_returns_error_without_updates(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("candidate", spam_share=0.8)
+    db.close()
+
+    def fail(_path):
+        raise RuntimeError("backup failed")
+
+    monkeypatch.setattr("scripts.catalog_cleanup._backup", fail)
+    assert main(["--db", str(path), "--apply"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "backup failed" in captured.err
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT status, reject_reason FROM channel_catalog").fetchone() == (
+            "candidate", None)

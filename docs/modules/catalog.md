@@ -126,12 +126,15 @@
 - `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
 - `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;
   только `status='candidate'` (остальные — `skipped_non_candidate`).
-- Скрипт: по умолчанию **dry-run** через `connect_readonly` (без миграций и записи); `--apply` — сначала бэкап
-  `data/backups/db.sqlite.<ts>.pre_catalog_cleanup` (sqlite backup API; сбой → exit 2, частичный файл удаляется), затем
-  `DB.reject_catalog_channels(select)`: отбор и UPDATE в ОДНОЙ транзакции `BEGIN IMMEDIATE` (бот пишет ту же БД — без гонки
-  «прочитал старое, пометил новое»), только `candidate` → `status='rejected'`, `reject_reason` = причины через запятую; повтор = 0.
-  Без DELETE, без Telegram. Имён каналов в коде нет — список сетки передаётся файлом `--network-file`.
-- ⚠️ Потребители каталога статус пока НЕ фильтруют (`onboard_catalog_candidates` — только tier/spam) — открытый вопрос #149.
+- Скрипт: по умолчанию **dry-run** через `connect_readonly` (без миграций и записи); `--apply` — `DB(path)` (миграция `reject_reason`),
+  затем `DB.reject_catalog_channels(select, before=backup)`: внутри `BEGIN IMMEDIATE` сначала бэкап
+  `data/backups/db.sqlite.<ts>.pre_catalog_cleanup` (отдельное read-only соединение + sqlite backup API; под нашей блокировкой записи
+  другие писатели ждут → бэкап = ровно состояние до пометки, без окна потери чужих вставок; сбой → ROLLBACK, exit 2, частичный файл
+  удаляется), потом отбор и UPDATE (только `candidate` → `status='rejected'`, `reject_reason` = причины через запятую), COMMIT;
+  отчёт печатается ПОСЛЕ коммита (бот не ждёт вывод в консоль). Повтор = 0. Без DELETE, без Telegram. Имён каналов в коде нет —
+  список сетки передаётся файлом `--network-file`. Непарсящийся `last_post_ts` → WARN в лог + счётчик `unparsed_ts` в отчёте.
+- Rejected-строки исключены из онборда (`DB.onboard_catalog_candidates`) и из отчётных списков `catalog_build.py`
+  (`get_catalog(..., exclude_rejected=True)`); полный пересчёт метрик и разметка направлений их по-прежнему обновляют.
 
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).

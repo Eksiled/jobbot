@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Report or soft-reject catalog candidates matching cleanup criteria."""
+"""Report or soft-reject candidates; apply backups are taken after DB migration."""
 import argparse
+import logging
 import sqlite3
 import sys
 from contextlib import closing
@@ -39,6 +40,7 @@ def _backup(path: Path) -> Path:
 def _report(summary: dict, selected: set[str]) -> dict[str, str]:
     print(f"Scanned: {summary['total']}; skipped non-candidate: "
           f"{summary['skipped_non_candidate']}")
+    print(f"Unparsed timestamps: {summary['unparsed_ts']}")
     for reason in REASONS:
         print(f"{reason}: {summary['counts'][reason]}")
         for row in summary["examples"][reason]:
@@ -50,11 +52,15 @@ def _report(summary: dict, selected: set[str]) -> dict[str, str]:
     print("Overlaps:")
     for reasons, count in sorted(summary["overlaps"].items()):
         print(f"  {', '.join(reasons)}: {count}")
-    marks = {username: ",".join(reason for reason in reasons if reason in selected)
-             for username, reasons in summary["matches"].items()
-             if any(reason in selected for reason in reasons)}
+    marks = _marks(summary, selected)
     print(f"Union: {summary['union']}; would mark: {len(marks)}")
     return marks
+
+
+def _marks(summary: dict, selected: set[str]) -> dict[str, str]:
+    return {username: ",".join(reason for reason in reasons if reason in selected)
+             for username, reasons in summary["matches"].items()
+             if any(reason in selected for reason in reasons)}
 
 
 def main(argv=None) -> int:
@@ -79,17 +85,24 @@ def main(argv=None) -> int:
         network = (parse_network_list(args.network_file.read_text(encoding="utf-8"))
                    if args.network_file else frozenset())
         if args.apply:
-            print(f"Backup: {_backup(args.db)}")
             db = DB(args.db)
             try:
+                summary = None
+
                 def select(rows):
+                    nonlocal summary
                     summary = summarize(rows, now=datetime.now(UTC), network=network,
                                         dead_days=args.dead_days, spam_min=args.spam_min,
                                         no_jobs_min_posts=args.no_jobs_min_posts,
-                                        examples=args.examples)
-                    return _report(summary, selected)
+                                        examples=args.examples, warn_unparsed=False)
+                    return _marks(summary, selected)
 
-                _, count = db.reject_catalog_channels(select)
+                _, count, backup = db.reject_catalog_channels(select, before=lambda: _backup(args.db))
+                for username, value in summary["unparsed_values"]:
+                    logging.getLogger("core.catalog_cleanup").warning(
+                        "Unparseable last_post_ts for %s: %r", username, value)
+                print(f"Backup: {backup}")
+                _report(summary, selected)
                 print(f"Updated: {count}")
             finally:
                 db.close()
@@ -100,7 +113,7 @@ def main(argv=None) -> int:
                                 dead_days=args.dead_days, spam_min=args.spam_min,
                                 no_jobs_min_posts=args.no_jobs_min_posts, examples=args.examples)
             _report(summary, selected)
-    except (sqlite3.Error, OSError, ValueError) as exc:
+    except Exception as exc:
         print(f"Cleanup failed: {exc}", file=sys.stderr)
         return 2
     return 0

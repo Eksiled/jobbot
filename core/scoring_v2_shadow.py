@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from core.scoring import best_key_from_scores
-from core.scoring_v2 import V2Result, validate_scoring_v2
+from core.scoring_v2 import ProfileCheck, V2Result, validate_scoring_v2, validate_scoring_v2_split
 
 V2_KEY = "v2"
 V2_CALLBACK_PREFIX = "v2b:"
@@ -54,6 +54,15 @@ def check_scoring_v2(cfg, profiles, default_profile) -> list[str]:
         return list(validate_scoring_v2(cfg, mapping))
     except Exception as exc:
         return [f"проверка конфигурации упала: {type(exc).__name__}: {exc}"]
+
+
+def check_scoring_v2_split(cfg, profiles, default_profile) -> tuple[list[str], dict[str, ProfileCheck]]:
+    """Return global and profile errors; failures are global errors."""
+    mapping = profiles if isinstance(profiles, Mapping) and profiles else {"default": default_profile}
+    try:
+        return validate_scoring_v2_split(cfg, mapping)
+    except Exception as exc:
+        return [f"проверка конфигурации упала: {type(exc).__name__}: {exc}"], {}
 
 
 def v2_entry(result: V2Result, preset_name: str | None, work_format=None) -> dict | None:

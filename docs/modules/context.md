@@ -59,6 +59,9 @@
   `try/except` — сбой не мешает запуску). Читать через `getattr(ctx, "scoring_v2_enabled", False)`: тестовые/урезанные
   контексты без атрибута = v2 выключен. Ошибки конфигурации → WARN + одно уведомление владельцу, бот работает на v1.
   Описание — `scoring.md`, раздел «Скоринг v2 в тени».
+- `AppContext.scoring_v2_disabled_profiles: frozenset[str]` (#148, 13.11) — профили, выключенные из v2 (неполные или с ошибкой
+  в своём блоке); остальные профили считаются. `scoring_v2_invalid_profiles: dict[str, tuple[str, ...]]` — последние ошибки
+  кривых профилей (уведомление при изменении). Ставит `init_scoring_v2`/`revalidate_scoring_v2`.
 
 - **Флаг меняется и после старта (11.11):** `part_onboard` после перечитывания профилей зовёт
   `core.scoring_v2_shadow_io.revalidate_scoring_v2(ctx)` — `scoring_v2_enabled` переключается в обе стороны без рестарта.

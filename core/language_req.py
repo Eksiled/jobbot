@@ -153,8 +153,8 @@ def required_for(text, analyses):
     return merge_required(required_languages(text), analyses, text)
 
 
-def candidate_languages(profile, base=None):
-    entries = getattr(profile, 'languages', None) or getattr(base, 'languages', None) or []
+def candidate_languages(profile):
+    entries = getattr(profile, 'languages', None) or []
     if not entries:
         return None
     result = set()
@@ -169,8 +169,8 @@ def candidate_languages(profile, base=None):
     return result if recognised else None
 
 
-def missing_languages(text, profile, base=None):
-    known = candidate_languages(profile, base)
+def missing_languages(text, profile):
+    known = candidate_languages(profile)
     required = required_languages(text) if isinstance(text, str) else text
     return required - known if known is not None else set()
 
@@ -191,22 +191,22 @@ def apply_language_cap(scores, missing_by_profile, cap):
     return result
 
 
-def cap_profiles(scores, text, profiles, base, cap):
+def cap_profiles(scores, text, profiles, cap):
     required = required_languages(text) if isinstance(text, str) else text
-    missing = {key: missing_languages(required, profile, base) for key, profile in profiles.items()}
+    missing = {key: missing_languages(required, profile) for key, profile in profiles.items()}
     return apply_language_cap(scores, missing, cap)
 
 
 def language_settings(cfg, profiles):
     general = getattr(cfg, 'general', None)
-    return getattr(general, 'language_cap', 30), next(iter(profiles.values()), None)
+    return getattr(general, 'language_cap', 30)
 
 
-def capped_analysis(result, text, profiles, base, cap, analyses):
+def capped_analysis(result, text, profiles, cap, analyses):
     from core.scoring import ProfileScores, best_key_from_scores
 
     original_key = result.best_key
-    scores = cap_profiles(result.scores, text, profiles, base, cap)
+    scores = cap_profiles(result.scores, text, profiles, cap)
     key = best_key_from_scores(scores)
     result = ProfileScores(scores, key, scores[key]['score'], scores[key]['reason'])
     if key not in analyses:

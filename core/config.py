@@ -490,7 +490,7 @@ def _default_scoring_presets() -> dict[str, Any]:
     Веса — каждый независимо в 0..1 (сумма не обязана быть 1, движок нормирует).
     Значения, помеченные «ТЕСТОВЫЕ», — стартовые, под калибровку на живых вакансиях.
     """
-    return {
+    presets = {
         "hr": {
             "weights": {
                 "role_grade": 0.20, "tasks": 0.16, "format": 0.14, "domain": 0.10,
@@ -549,6 +549,14 @@ def _default_scoring_presets() -> dict[str, Any]:
             },
         },
     }
+    from copy import deepcopy
+
+    presets["neutral"] = deepcopy(presets["hr"])
+    presets["neutral"]["scales"]["domain"] = {
+        key: 0.5 for key in presets["hr"]["scales"]["domain"]
+    }
+    presets["neutral"]["scales"]["startup_risk_domains"] = []
+    return presets
 
 
 class ScoringV2Cfg(BaseModel):

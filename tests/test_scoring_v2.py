@@ -28,6 +28,7 @@ SCORING = {
     "location_region": "abroad",
     "location_country": "Serbia",
     "format_preference": "remote_only",
+    "employment_preference": "full_time",
     "relocation_ready": ["Cyprus", "EU"],
     "salary_expectations": [
         {"amount": 1500, "currency": "USD", "period": "month"},
@@ -39,7 +40,8 @@ SCORING = {
 
 
 def _profile(**over) -> Profile:
-    return Profile(scoring={**copy.deepcopy(SCORING), **over}, skills=["Python", "Executive Search"])
+    return Profile(scoring={**copy.deepcopy(SCORING), **over}, skills=["Python", "Executive Search"],
+                   languages=["English"], citizenship=["Russia"])
 
 
 def _setup(cfg: Config | None = None, **over) -> tuple[ScoringProfile, Preset]:
@@ -905,27 +907,28 @@ def test_effective_scoring_empty_profile():
     assert effective_scoring(Profile()) == ScoringProfile()
 
 
-def test_effective_scoring_inherits_from_base():
+def test_effective_scoring_does_not_inherit_from_base():
     base = _profile(employment_preference="full_time", weight_overrides={"domain": 0.3, "tasks": 0.2})
     child = Profile(scoring={"grade": "senior", "format_preference": None, "relocation_ready": [],
                              "weight_overrides": {"tasks": 0.5, "benefits": 0.05}})
-    sp = effective_scoring(child, base)
+    sp = effective_scoring(child)
+    assert sp.employment_preference != effective_scoring(base).employment_preference
     assert sp.grade == "senior"                       # профиль побеждает
-    assert sp.preset == "hr"                          # отсутствует → от базы
-    assert sp.format_preference == "remote_only"      # None → от базы
-    assert sp.employment_preference == "full_time"
-    assert effective_scoring(Profile(scoring={"employment_preference": "contract"}), base).employment_preference == "contract"
+    assert sp.preset is None
+    assert sp.format_preference is None
+    assert sp.employment_preference is None
+    assert effective_scoring(Profile(scoring={"employment_preference": "contract"})).employment_preference == "contract"
     assert sp.relocation_ready == ()                  # пустой список — осознанное значение
-    assert sp.salary_expectations == ((1500.0, "USD", "month"), (120000.0, "RUB", "month"))
-    assert sp.weight_overrides == {"domain": 0.3, "tasks": 0.5, "benefits": 0.05}
-    assert sp.skills == ("Python", "Executive Search")  # свои пусты → от базы
+    assert sp.salary_expectations == ()
+    assert sp.weight_overrides == {"tasks": 0.5, "benefits": 0.05}
+    assert sp.skills == ()
 
 
 def test_effective_scoring_own_skills_win_and_same_base():
     base = _profile()
     child = Profile(scoring={}, skills=["Go"])
-    assert effective_scoring(child, base).skills == ("Go",)
-    assert effective_scoring(base, base) == effective_scoring(base)
+    assert effective_scoring(child).skills == ("Go",)
+    assert effective_scoring(base).skills
 
 
 def test_effective_scoring_drops_invalid_with_warn(caplog):
@@ -1050,11 +1053,11 @@ def test_validate_scales():
 
 
 def test_validate_missing_and_unknown_preset():
-    assert any("не задан preset" in e for e in _errors(preset=None))
+    assert any("неполный профиль" in e for e in _errors(preset=None))
     assert any("неизвестный preset 'dev'" in e for e in _errors(preset="dev"))
     assert any("неизвестный preset" in e for e in _errors(preset=["hr"]))
     errors = validate_scoring_v2(Config(), {"main": Profile()})
-    assert errors == ["profile 'main' scoring: не задан preset"]
+    assert any("неполный профиль" in e for e in errors)
 
 
 @pytest.mark.parametrize("overrides,fragment", [
@@ -1090,7 +1093,7 @@ def test_validate_bad_salary_planks(plank):
 
 def test_validate_salary_planks_not_a_list():
     errors = _errors(salary_expectations={"amount": 2000})
-    assert len(errors) == 1 and "salary_expectations" in errors[0]
+    assert any("salary_expectations" in e for e in errors)
 
 
 @pytest.mark.parametrize("role", [
@@ -1100,7 +1103,7 @@ def test_validate_salary_planks_not_a_list():
 ])
 def test_validate_bad_adjacent_roles(role):
     errors = _errors(adjacent_roles=[role])
-    assert len(errors) == 1 and "adjacent_roles[0]" in errors[0]
+    assert any("adjacent_roles[0]" in error for error in errors)
 
 
 @pytest.mark.parametrize("key,value", [
@@ -1111,12 +1114,12 @@ def test_validate_bad_adjacent_roles(role):
 ])
 def test_validate_profile_fields(key, value):
     errors = _errors(**{key: value})
-    assert len(errors) == 1 and key in errors[0]
+    assert any(key in e for e in errors)
 
 
 def test_validate_enum_fields_optional():
-    assert _errors(grade=None, location_region=None, format_preference=None, location_country=None,
-                   employment_preference=None) == []
+    assert any("неполный профиль" in e for e in _errors(grade=None, location_region=None, format_preference=None, location_country=None,
+                   employment_preference=None))
 
 
 @pytest.mark.parametrize("value", ["full_time", "part_time", "contract", "project", "any"])
@@ -1128,7 +1131,7 @@ def test_validate_employment_preference(value):
 @pytest.mark.parametrize("value", ["freelance", "", True, ["full_time"]])
 def test_validate_invalid_employment_preference(value):
     errors = _errors(employment_preference=value)
-    assert len(errors) == 1 and ".employment_preference: ожидается одно из" in errors[0]
+    assert any(".employment_preference: ожидается одно из" in e for e in errors)
     assert effective_scoring(_profile(employment_preference=value)).employment_preference is None
 
 
@@ -1150,27 +1153,24 @@ def test_validate_country_groups():
     assert any("country_groups.CIS" in e for e in _errors(cfg))
 
 
-def test_validate_uses_inheritance_and_default_base():
+def test_validate_profiles_independently():
     base = _profile()
     child = Profile(scoring={"grade": "senior"})
-    assert validate_scoring_v2(Config(), {"main": base, "child": child}) == []
-    # Явная база.
-    assert validate_scoring_v2(Config(), {"child": child}, base=base) == []
-    # Без базы у ребёнка нет пресета.
-    assert validate_scoring_v2(Config(), {"child": child}) == ["profile 'child' scoring: не задан preset"]
-    # Ошибка базы всплывает и у наследника; собственная ошибка — только у ребёнка.
+    assert len(validate_scoring_v2(Config(), {"main": base, "child": child})) == 1
+    assert len(validate_scoring_v2(Config(), {"child": child})) == 1
+    # Ошибки одного профиля не появляются у другого.
     bad_base = _profile(grade="guru")
     bad_child = Profile(scoring={"format_preference": "sofa"})
     errors = validate_scoring_v2(Config(), {"main": bad_base, "child": bad_child})
     assert sum("'main'" in e for e in errors) == 1
-    assert sum("'child'" in e for e in errors) == 2
+    assert sum("'child'" in e for e in errors) == 1
 
 
 def test_validate_reports_what_effective_scoring_drops():
     profile = _profile(grade="guru", weight_overrides={"salary": 7})
     sp = effective_scoring(profile)
     assert sp.grade is None and sp.weight_overrides == {}
-    assert len(validate_scoring_v2(Config(), {"main": profile})) == 2
+    assert len(validate_scoring_v2(Config(), {"main": profile})) == 3
 
 
 # --------------------------- Реальные файлы ---------------------------
@@ -1195,14 +1195,14 @@ def test_real_profile_yaml_validates_clean():
     assert resolve_preset(Config(), sp) is not None
 
 
-def test_real_profiles_inherit_scoring_from_base():
+def test_real_profiles_do_not_inherit_scoring_from_base():
     profiles = {"main": _load("profile.example.yaml")}
     profiles["other"] = Profile(headline="Recruiter")
-    assert validate_scoring_v2(Config(), profiles) == []
+    assert len(validate_scoring_v2(Config(), profiles)) == 1
     for name, profile in profiles.items():
-        sp = effective_scoring(profile, profiles["main"])
-        assert sp.preset == "hr", name
-        assert sp.employment_preference == "full_time", name
+        sp = effective_scoring(profile)
+        assert sp.preset == ("hr" if name == "main" else None), name
+        assert sp.employment_preference == ("full_time" if name == "main" else None)
 
 
 def test_real_profile_end_to_end_score():

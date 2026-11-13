@@ -258,8 +258,8 @@ def remote_geo_lock(text, location=None, *, countries):
     return set(requirements) if requirements else None
 
 
-def allowed_countries(profile, base, cfg):
-    return allowed_scoring_countries(effective_scoring(profile, base=base), _geo_preset(cfg))
+def allowed_countries(profile, cfg):
+    return allowed_scoring_countries(effective_scoring(profile), _geo_preset(cfg))
 
 
 def _expand_lock(lock, cfg):
@@ -278,8 +278,8 @@ def expand_countries(countries, cfg):
     return _expand_lock(countries, cfg)
 
 
-def candidate_citizenship(profile, base, cfg):
-    entries = getattr(profile, 'citizenship', None) or getattr(base, 'citizenship', None) or []
+def candidate_citizenship(profile, cfg):
+    entries = getattr(profile, 'citizenship', None) or []
     if not isinstance(entries, list):
         return None
     resolver = _casefold_resolver(cfg)
@@ -303,12 +303,12 @@ def candidate_citizenship(profile, base, cfg):
     return _expand_lock(resolved, cfg) or None
 
 
-def _locked_out(requirements, expanded, profile, base, cfg):
+def _locked_out(requirements, expanded, profile, cfg):
     if not requirements:
         return None
     lock = set(requirements)
-    allowed = allowed_countries(profile, base, cfg)
-    citizenship = candidate_citizenship(profile, base, cfg)
+    allowed = allowed_countries(profile, cfg)
+    citizenship = candidate_citizenship(profile, cfg)
     for country, kinds in requirements.items():
         countries = expanded[country]
         residence = bool(countries & allowed) if allowed else None
@@ -324,22 +324,21 @@ def _locked_out(requirements, expanded, profile, base, cfg):
     return lock
 
 
-def geo_locked_out(text, profile, base, cfg, location=None):
+def geo_locked_out(text, profile, cfg, location=None):
     requirements = remote_geo_requirements(text, location, countries=country_resolver(cfg))
     expanded = {country: _expand_lock({country}, cfg) for country in requirements or {}}
-    return _locked_out(requirements, expanded, profile, base, cfg)
+    return _locked_out(requirements, expanded, profile, cfg)
 
 
 def geo_eligible_profiles(profiles, text, cfg, location=None):
     if not profiles:
         return {}, None
-    base = next(iter(profiles.values()))
     eligible = {}
     removed = None
     requirements = remote_geo_requirements(text, location, countries=country_resolver(cfg))
     expanded = {country: _expand_lock({country}, cfg) for country in requirements or {}}
     for key, profile in profiles.items():
-        lock = _locked_out(requirements, expanded, profile, base, cfg)
+        lock = _locked_out(requirements, expanded, profile, cfg)
         if lock:
             removed = lock
         else:

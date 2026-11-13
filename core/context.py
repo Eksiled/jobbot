@@ -62,3 +62,6 @@ class AppContext:
     # Скоринг v2 в тени: True только после успешной проверки конфигурации на старте
     # (core/scoring_v2_shadow_io.init_scoring_v2). Читать через getattr(ctx, ..., False).
     scoring_v2_enabled: bool = False
+    scoring_v2_disabled_profiles: frozenset[str] = frozenset()
+    # Last invalid details per profile, used to detect changes for alerts.
+    scoring_v2_invalid_profiles: dict[str, tuple[str, ...]] = field(default_factory=dict)

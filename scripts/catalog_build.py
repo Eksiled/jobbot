@@ -125,7 +125,7 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
                                    tuple(item.get('url') for item in it.get('links') or []),
                                    tuple(item.get('url') for item in it.get('buttons') or []))
                 if 'links' in it and (pid not in seen_preview if pid else preview_key not in seen_idless_preview):
-                    rec["posts"].append({"id": it.get("id"), "date": date, "text": text,
+                    rec["posts"].append({"id": it.get("id"), "link": link, "date": date, "text": text,
                                          "links": it.get("links") or [], "buttons": it.get("buttons") or []})
                     if pid:
                         seen_preview.add(pid)

@@ -38,6 +38,14 @@ DEFAULT_EMPLOYER_HOSTS = (
 )
 
 _TAIL_URL = re.compile(r'(?<![\w@.-])(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s<>]*)?', re.I)
+_BARE_URL_TLDS = frozenset((
+    'com', 'net', 'org', 'info', 'biz', 'io', 'ai', 'app', 'dev', 'co', 'me',
+    'pro', 'jobs', 'career', 'careers', 'work', 'works', 'tech', 'online', 'site',
+    'website', 'club', 'link', 'global', 'xyz', 'top', 'space', 'store', 'shop',
+    'live', 'team', 'group', 'agency', 'digital', 'network', 'cloud', 'inc',
+    'ltd', 'company', 'events', 'academy', 'school', 'ph', 'so', 'gg', 'ly',
+    'to', 'cc', 'tv', 'fm',
+))
 _TAIL_CONTACT = re.compile(r'(?<![\w@])(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:mailto:|tel:|tg://)\S+|\+\d[\d ()-]{5,}\d|(?:телефон|тел|tel|phone)[.:]?\s*\+?\d[\d ()-]{5,}\d|\d{10,15}(?!\d))', re.I)
 _MENTION = re.compile(r'(?<![\w@])@[a-z0-9_]+', re.I)
 _EMAIL = re.compile(r'(?<![\w@])[\w.+-]+@[\w.-]+\.[a-z]{2,}', re.I)
@@ -83,7 +91,13 @@ def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
         host = host[4:]
     if any(host == h or host.endswith('.' + h) for h in ('t.me', 'telegram.me', 'telegram.dog')):
         return 'contact'
-    path_segments = unquote(parsed.path).strip('/').lower().split('/')
+    path_segments = []
+    for segment in unquote(parsed.path).lower().split('/'):
+        if segment == '..':
+            if path_segments:
+                path_segments.pop()
+        elif segment and segment != '.':
+            path_segments.append(segment)
     def matches_host(item):
         entry_host, _, entry_path = str(item).strip().lower().removeprefix('www.').rstrip('/').partition('/')
         entry_host = entry_host.rstrip('.')
@@ -92,12 +106,18 @@ def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
         segments = unquote(entry_path).lower().split('/') if entry_path else []
         return path_segments[:len(segments)] == segments
 
-    if path_segments[0] in (
+    if any(matches_host(item) for item in employer_hosts):
+        return 'employer'
+    if not re.match(r'(?i)^(?:https?://|www\.)', value):
+        original_tld = parsed.netloc.split(':', 1)[0].rsplit('.', 1)[-1]
+        if original_tld != original_tld.lower() or not (
+            len(original_tld) == 2 or original_tld in _BARE_URL_TLDS
+        ):
+            return None
+    if (path_segments and path_segments[0] in (
         'careers', 'career', 'vacancies', 'vacancy', 'вакансии',
         'karriere', 'join-us', 'joinus',
-    ) or host.split('.')[0] in ('careers', 'jobs') or any(
-        matches_host(item) for item in employer_hosts
-    ):
+    )) or host.split('.')[0] in ('careers', 'jobs'):
         return 'employer'
     return 'external'
 
@@ -124,7 +144,8 @@ def post_tail_kind(post: Mapping, *, employer_hosts, channel: str | None = None)
         for match in _EMAIL.finditer(line):
             has_email = True
             masked[match.start():match.end()] = ' ' * (match.end() - match.start())
-        urls = list(_TAIL_URL.finditer(''.join(masked)))
+        urls = [m for m in _TAIL_URL.finditer(''.join(masked))
+                if link_kind(m.group(), employer_hosts=employer_hosts) is not None]
         for match in urls:
             masked[match.start():match.end()] = ' ' * (match.end() - match.start())
         contact_text = ''.join(masked)

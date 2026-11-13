@@ -40,10 +40,38 @@ def test_link_kind(value, expected):
     assert link_kind(value, employer_hosts=HOSTS) == expected
 
 
+@pytest.mark.parametrize(('value', 'expected'), [
+    ('skills.Strong', None), ('success.excellent', None),
+    ('remotive.com/remote-jobs', 'external'), ('enbek.kz', 'external'),
+    ('site.io', 'external'), ('https://foo.excellent/x', 'external'),
+    ('www.foo.excellent', 'external'), ('example.COM', None), ('foo.gle', None),
+    ('TELEGRAM.DOG/user', 'contact'),
+])
+def test_bare_url_tld_filter(value, expected):
+    assert link_kind(value, employer_hosts=HOSTS) == expected
+    assert post_tail_kind({'text': value}, employer_hosts=HOSTS) == (expected or 'none')
+
+
+def test_bare_sentence_fragment_does_not_hide_previous_link():
+    text = 'example.com\nGood communication skills.Strong team player'
+    assert post_tail_kind({'text': text}, employer_hosts=HOSTS) == 'external'
+    assert post_tail_kind({'text': text.split('\n')[1]}, employer_hosts=HOSTS) == 'none'
+
+
+@pytest.mark.parametrize(('url', 'expected'), [
+    ('https://docs.google.com/forms/../document/d/1', 'external'),
+    ('https://docs.google.com/forms/%2e%2e/document/d/1', 'external'),
+    ('docs.google.com/forms/d/e/1', 'employer'),
+])
+def test_neutral_host_path_resolves_dot_segments(url, expected):
+    assert link_kind(url, employer_hosts=['docs.google.com/forms']) == expected
+
+
 @pytest.mark.parametrize(('url', 'expected'), [
     ('max.ru/id123_biz', 'employer'), ('vk.com/x', 'employer'),
     ('instagram.com/x', 'employer'), ('wa.me/123', 'employer'),
-    ('forms.gle/x', 'employer'), ('docs.google.com/forms/d/e/1', 'employer'),
+    ('forms.gle/x', 'employer'), ('FORMS.GLE/x', 'employer'),
+    ('docs.google.com/forms/d/e/1', 'employer'),
     ('sub.docs.google.com/FORMS/d/e/1', 'employer'),
     ('docs.google.com/formsxyz', 'external'), ('docs.google.com/document/d/1', 'external'),
     ('notmax.ru/x', 'external'), ('notdocs.google.com/forms', 'external'),

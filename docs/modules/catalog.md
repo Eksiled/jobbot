@@ -154,6 +154,9 @@
   `last_post_ts`; без LLM. Класс B: нет дат / непарсящаяся дата → `no_data`, НЕ `dead`; дата в будущем — активен.
 - `build_prompt(username, title, peer_type, posts) -> str` — до 6 разных постов по 500 симв.; метки определены в промпте
   общо (без ролей/доменов/каналов владельца); `unavailable` модели не предлагается (только для нечитаемых каналов).
+- `select_samples(pool, *, limit=6) -> list[str]` — образцы для промпта: есть `posts` нового парсера превью (дата, ссылки, кнопки;
+  в т.ч. перечитка `recheck_preview_*.jsonl` — берётся общей маской пулов) → 6 САМЫХ СВЕЖИХ разных постов + строка `Links:` с хостами
+  ссылок/кнопок (`t.me/<имя>` отдельно — контакт ≠ сторонний сайт; до 5 хостов); иначе фолбэк на `texts`. Пусто → канал `no_posts`.
 - `parse_labels(answer) -> dict|None` — первый JSON-объект; неизвестный kind/purpose → `None` (не пишется, не кэшируется);
   `direction` (из `core.direction.DIRECTIONS`) только для vacancies/aggregator, иначе `None`.
 - `resolve_kind(llm_kind, peer_type, username)` — поправка только `peer_type='chat'` → chat (имя на `bot` НЕ доказательство бота — канал «jobsrobot»; регресс-тест).

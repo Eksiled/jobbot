@@ -17,7 +17,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.catalog_labels import build_prompt, liveness, parse_labels, resolve_kind, summarize  # noqa: E402
+from core.catalog_labels import (  # noqa: E402
+    build_prompt,
+    liveness,
+    parse_labels,
+    resolve_kind,
+    select_samples,
+    summarize,
+)
 from core.config import DB_PATH, Settings, load_app  # noqa: E402
 from core.db import DB, cache_key, connect_readonly, utcnow_iso  # noqa: E402
 from core.privacy import private_values  # noqa: E402
@@ -203,7 +210,7 @@ def main(argv=None, *, llm_factory=None):
                 label = dict(username=username, title=row['title'], kind=None, purpose=None,
                              purpose_direction=None, liveness=liveness(
                                  pool.get('dates', []), row['last_post_ts'], now=now))
-                posts = pool.get('texts', [])
+                posts = select_samples(pool)
                 if not posts:
                     stats['no_posts'] += 1
                     finish(label)

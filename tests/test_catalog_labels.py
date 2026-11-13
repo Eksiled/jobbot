@@ -6,7 +6,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import scripts.catalog_labels as catalog_script
-from core.catalog_labels import build_prompt, liveness, parse_labels, resolve_kind, summarize
+from core.catalog_labels import (
+    build_prompt,
+    liveness,
+    parse_labels,
+    resolve_kind,
+    select_samples,
+    summarize,
+)
 from core.db import DB
 from scripts.catalog_labels import main
 
@@ -79,6 +86,42 @@ def test_prompt_limits_posts():
     assert 'unique5' in prompt and 'unique6' not in prompt
     assert 'x' * 501 not in prompt
     assert 'Peer type: unknown' in prompt
+
+
+def test_select_samples_freshest_distinct_and_hosts():
+    posts = [{'text': f'post {i}', 'date': i} for i in range(8)]
+    posts += [{'text': ' POST   7 ', 'date': 9,
+               'links': [{'url': 'https://example.com/job'},
+                         {'url': 'https://example.com/other'},
+                         {'url': 'https://t.me/contact/42'}, {'url': '/relative'}],
+               'buttons': [{'url': 'https://jobs.example.org/1'}]},
+              {'text': 'undated', 'date': None}]
+    samples = select_samples({'posts': posts, 'texts': ['old fallback']})
+    assert samples == [' POST   7 \nLinks: example.com, t.me/contact, jobs.example.org',
+                       'post 6', 'post 5', 'post 4', 'post 3', 'post 2']
+
+
+def test_select_samples_fallback_and_long_text_links():
+    assert select_samples({'posts': [{'text': ' ', 'date': 1}],
+                           'texts': ['First', ' first ', 'Second']}) == ['First', 'Second']
+    assert select_samples({}) == []
+    sample = select_samples({'posts': [{'text': 'x' * 700, 'date': 1,
+                                        'buttons': [{'url': 'https://t.me/@recruiter'}]}]})
+    prompt = build_prompt('example', None, None, sample)
+    assert 'x' * 501 not in prompt
+    assert 'x' * 500 + '\nLinks: t.me/@recruiter' in prompt
+
+
+def test_script_with_texts_only_pool(tmp_path, monkeypatch, capsys):
+    path, pool = make_data(tmp_path)
+    monkeypatch.setattr(catalog_script, 'collect_from_pools',
+                        lambda pattern: {'first': {'texts': ['A job opening']}})
+    llm = FakeLLM()
+    assert main(['--db', str(path), '--pools', str(pool), '--usernames', 'first'],
+                llm_factory=lambda: llm) == 0
+    totals = json.loads(capsys.readouterr().out)['totals']
+    assert totals['no_posts'] == 0
+    assert llm.calls == 1
 
 
 class FakeLLM:

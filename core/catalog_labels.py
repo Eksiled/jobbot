@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from core.direction import DIRECTIONS, _distinct_posts
 
@@ -33,9 +34,55 @@ def liveness(post_dates: list[int], last_post_ts: str | None, *, now: datetime,
     return "active_30d" if age <= active_days else "active_90d" if age <= recent_days else "dead"
 
 
+def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
+    """Select the freshest distinct post texts and their linked hosts."""
+    if limit <= 0:
+        return []
+    posts = [post for post in pool.get('posts', []) if post.get('text', '').strip()]
+    if not posts:
+        return _distinct_posts([text for text in pool.get('texts', []) if text.strip()])[:limit]
+    posts.sort(key=lambda post: (post.get('date') is not None, post.get('date') or 0), reverse=True)
+    samples = []
+    seen = set()
+    for post in posts:
+        text = post['text']
+        key = ' '.join(text.lower().split())
+        if key in seen:
+            continue
+        seen.add(key)
+        hosts = []
+        for item in post.get('links', []) + post.get('buttons', []):
+            try:
+                url = urlsplit(item.get('url', ''))
+                host = url.hostname
+            except ValueError:
+                continue
+            if not host:
+                continue
+            if host == 't.me':
+                segment = next((part for part in url.path.split('/') if part), '')
+                if segment:
+                    host += '/' + segment
+            if host not in hosts:
+                hosts.append(host)
+                if len(hosts) == 5:
+                    break
+        sample = text[:500]
+        if hosts:
+            sample += '\nLinks: ' + ', '.join(hosts)
+        samples.append(sample)
+        if len(samples) == limit:
+            break
+    return samples
+
+
 def build_prompt(username: str, title: str | None, peer_type: str | None, posts: list[str]) -> str:
     """Build a classification prompt from source metadata and distinct posts."""
-    samples = "\n\n".join(post[:500] for post in _distinct_posts(posts)[:6])
+    def truncate(post):
+        text, separator, links = post.rpartition('\nLinks: ')
+        return text[:500] + separator + links if separator else post[:500]
+
+    samples = "\n\n".join(truncate(post) for post in _distinct_posts(posts)[:6])
     return (
         "Classify this Telegram source. Return JSON only: "
         '{"kind": ..., "purpose": ..., "direction": ...}.\n'
@@ -47,6 +94,8 @@ def build_prompt(username: str, title: str | None, peer_type: str | None, posts:
         "or job boards instead of direct contacts; news_content = news, articles, education, "
         "career advice or blog content; ads_spam = advertising, scams, crypto pumps, services "
         "for sale, adult content or mass spam; other = anything else.\n"
+        "A Links: line lists hosts the post links to. Aggregators link out to third-party "
+        "sites or job boards; t.me/@ contacts are direct contacts.\n"
         f"direction: for vacancies or aggregator choose one of {', '.join(DIRECTIONS)}; "
         "otherwise null.\n"
         f"Username: {username}\nTitle: {title or ''}\nPeer type: {peer_type or 'unknown'}\n"

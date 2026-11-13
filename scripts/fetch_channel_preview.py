@@ -140,14 +140,11 @@ def main() -> None:
                     time.sleep(random.uniform(*args.delay_seconds))
                 try:
                     exhausted = False
-                    for attempt in range(4 if args.unlabeled else 1):
+                    for attempt in range(4):
                         try:
                             html = fetch_preview(username)
                             break
                         except RateLimited:
-                            if not args.unlabeled:
-                                html = None
-                                break
                             if attempt == 3:
                                 rate_limited += 1
                                 exhausted = True
@@ -191,10 +188,9 @@ def main() -> None:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
     print(f"Всего: {total} постов; файл: {result_path}")
-    if args.unlabeled:
-        print(f"каналов выбрано: {len(usernames)}; с постами: {with_posts}; без превью: {without_preview}; "
-              f"ограничено по частоте: {rate_limited}; ошибок: {errors}; чаты пропущены: {chats_skipped}; "
-              f"постов записано: {total}")
+    print(f"каналов выбрано: {len(usernames)}; с постами: {with_posts}; без превью: {without_preview}; "
+          f"ограничено по частоте: {rate_limited}; ошибок: {errors}; чаты пропущены: {chats_skipped}; "
+          f"постов записано: {total}")
 
 
 if __name__ == "__main__":

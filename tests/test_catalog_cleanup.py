@@ -285,10 +285,10 @@ def test_apply_backup_matches_preupdate_and_reports_after_commit(tmp_path, monke
             return marks
         return original_reject(self, checked_select, before=before)
 
-    def report(summary, selected):
+    def report(summary, selected, streaks):
         with sqlite3.connect(path) as conn:
             assert conn.execute("SELECT status FROM channel_catalog WHERE username='bad'").fetchone()[0] == "rejected"
-        return original_report(summary, selected)
+        return original_report(summary, selected, streaks)
 
     monkeypatch.setattr(DB, "reject_catalog_channels", reject)
     monkeypatch.setattr(cleanup, "_report", report)

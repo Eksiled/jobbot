@@ -61,6 +61,20 @@ def test_posts_are_deduped_across_pools(tmp_path):
     assert len(agg["ch"]["texts"]) == 1
 
 
+def test_idless_preview_links_preserve_channel_for_aggregator_streak(tmp_path):
+    pool = tmp_path / "pool.jsonl"
+    records = [
+        {"link": f"t.me/chan/{number}", "date": number,
+         "text": "site.com/vac | @chan", "links": []}
+        for number in range(5, 11)
+    ]
+    pool.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+
+    posts = catalog_build.collect_from_pools(str(pool))["chan"]["posts"]
+    assert [post["link"] for post in posts] == [record["link"] for record in records]
+    assert catalog_build.aggregator_streak(posts, employer_hosts=[]) == 6
+
+
 def test_broken_json_line_does_not_abort_the_pool(tmp_path):
     pool = tmp_path / "pool.jsonl"
     pool.write_text(

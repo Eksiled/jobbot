@@ -859,6 +859,8 @@ def found(name, peer_id, queries=1):
 def autoadd_context(monkeypatch, tmp_path, candidates, on_preview=None):
     """Context for run_post_search with search, previews and filters stubbed out."""
     ctx = context()
+    from core.config import OnboardCfg
+    ctx.app.cfg.onboard = OnboardCfg()
     ctx.app.cfg.post_search.queries = ['рекрутер']
     ctx.app.cfg.tg_monitor = SimpleNamespace(filter=None, channels=[])
     ctx.app.cfg.hashtag = SimpleNamespace(min_views=20, broadcast_min_channels=3)
@@ -874,8 +876,8 @@ def autoadd_context(monkeypatch, tmp_path, candidates, on_preview=None):
     monkeypatch.setattr(io, 'aggregate_hits', lambda *args, **kwargs: list(candidates))
     monkeypatch.setattr(io, 'fetch_preview', preview)
     monkeypatch.setattr(io, 'parse_preview_html', lambda html: [])
-    monkeypatch.setattr(io, 'preview_stats', lambda posts, filter_cfg: dict(info))
-    monkeypatch.setattr(io, 'preview_eligible', lambda stats, cfg: True)
+    monkeypatch.setattr(io, 'preview_stats', lambda posts, filter_cfg, **kwargs: dict(info))
+    monkeypatch.setattr(io, 'preview_eligible', lambda stats, cfg, **kwargs: True)
     monkeypatch.setattr(io.random, 'uniform', lambda a, b: 0)
     monkeypatch.setattr(io.config, 'REMOVED_CHANNELS_PATH', tmp_path / 'missing')
     return ctx

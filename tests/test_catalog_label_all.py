@@ -163,3 +163,28 @@ def test_preview_rate_limit(monkeypatch, tmp_path, capsys, exhausted):
     assert out.exists() is not exhausted
     if not exhausted:
         assert "test/1" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_preview_usernames_rate_limit(monkeypatch, tmp_path, capsys, exhausted):
+    html = '<div data-post="test/1"><div class="tgme_widget_message_text">OK</div></div>'
+    fetch = Mock(side_effect=[preview.RateLimited()] * 4 if exhausted else [preview.RateLimited(), html])
+    sleep = Mock()
+    monkeypatch.setattr(preview, "fetch_preview", fetch)
+    monkeypatch.setattr(preview.time, "sleep", sleep)
+    out = tmp_path / "out"
+    out.write_text("original", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["preview", "--usernames", "test", "--out", str(out)])
+
+    preview.main()
+
+    assert fetch.call_count == (4 if exhausted else 2)
+    assert [c.args[0] for c in sleep.call_args_list] == ([60, 120, 240] if exhausted else [60])
+    summary = capsys.readouterr().out
+    assert f"ограничено по частоте: {int(exhausted)}" in summary
+    assert "ошибок: 0" in summary
+    assert "без превью: 0" in summary
+    if exhausted:
+        assert out.read_text(encoding="utf-8") == "original"
+    else:
+        assert "test/1" in out.read_text(encoding="utf-8")

@@ -9,10 +9,14 @@ from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies import (
     Msg,
     build_classify_prompt,
+    dialog_url,
     merge_outcome,
+    new_message_notice,
     parse_classification,
     plan_dialog,
+    should_notify,
     to_utc,
+    vacancy_title,
 )
 from part_tg_outreach.routing import contact_key, target_username
 
@@ -21,6 +25,32 @@ _lock = asyncio.Lock()
 
 def replies_config(cfg):
     return getattr(cfg.tg_outreach, "replies", None) or TgRepliesCfg()
+
+
+async def _send_notice(ctx, peer_id, vac_id, username, text, last_id, baseline):
+    key = f'tg_replies_notified:{peer_id}:{vac_id}'
+    pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+    row = ctx.db.get_tg_vacancy(vac_id)
+    title = vacancy_title(row['text'] if row else None, vac_id)
+    notice = new_message_notice(username, title, text)
+    url = dialog_url(username)
+    if not ctx.db.get_meta(key):
+        ctx.db.set_meta(pending_key, str(baseline))
+    try:
+        if url:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Открыть диалог', url=url)]])
+            await ctx.notifier.send(notice, reply_markup=markup)
+        else:
+            await ctx.notifier.send(notice)
+    except Exception as exc:
+        ctx.log.warning('[tg_replies] new message notice failed peer=%s vacancy=%s error=%s',
+                        peer_id, vac_id, type(exc).__name__)
+        return False
+    ctx.db.set_meta(key, str(last_id))
+    if ctx.db.get_meta(pending_key):
+        ctx.db.set_meta(pending_key, '')
+    return True
 
 
 async def scan_replies(ctx, announce: bool = False) -> dict:
@@ -41,7 +71,7 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
             username = target_username(row['recruiter_contact'], row['sender_username'])
             if username:
                 contacts.setdefault(contact_key(username), []).append(row)
-        result = {'dialogs': 0, 'manual': 0, 'outcomes': 0}
+        result = {'dialogs': 0, 'manual': 0, 'outcomes': 0, 'notices': 0}
         changes = []
         if contacts:
             earliest = min(to_utc(row['created_at']) for group in contacts.values() for row in group)
@@ -94,6 +124,9 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                             ctx.db.tg_thread_upsert(peer_id, username, vac_id, first_out_msg_id=msg.id, first_out_at=msg.at_iso)
                         failed = False
                         classification_failed = False
+                        changed_vacancies = set()
+                        persisted = set()
+                        messages_by_id = {msg.id: msg for msg in messages}
                         for vac_id, incoming in plan.incoming.items():
                             if incoming.interview_link:
                                 cls = 'interview'
@@ -137,14 +170,65 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                 if new and updated:
                                     result['outcomes'] += 1
                                     changes.append((new, username, vac_id))
+                                    changed_vacancies.add(vac_id)
+                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
+                            pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+                            if not ctx.db.get_meta(key) and not ctx.db.get_meta(pending_key):
+                                baseline = cursor if cursor else incoming.last_id
+                                ctx.db.set_meta(pending_key, str(baseline))
                             ctx.db.tg_thread_upsert(peer_id, username, vac_id, last_in_msg_id=incoming.last_id,
                                                     last_in_at=incoming.last_at, last_class=cls)
+                            persisted.add(vac_id)
                         if classification_failed:
                             ctx.db.set_meta(failures_key, str(failures + 1))
                         elif not failed:
                             ctx.db.set_meta(failures_key, '0')
                         if not failed and plan.max_id:
                             ctx.db.tg_replies_save_cursor(peer_id, plan.max_id, plan.last_vacancy)
+                        for vac_id in persisted:
+                            incoming = plan.incoming[vac_id]
+                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
+                            pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+                            stored = ctx.db.get_meta(key)
+                            pending = ctx.db.get_meta(pending_key)
+                            notified = int(stored or pending)
+                            if vac_id in changed_vacancies:
+                                ctx.db.set_meta(key, str(max(int(stored or 0), incoming.last_id)))
+                                if pending:
+                                    ctx.db.set_meta(pending_key, '')
+                            elif should_notify(incoming.last_id, notified, False):
+                                if await _send_notice(ctx, peer_id, vac_id, username,
+                                                      messages_by_id[incoming.last_id].text, incoming.last_id, notified):
+                                    result['notices'] += 1
+                            else:
+                                if not stored:
+                                    ctx.db.set_meta(key, str(notified))
+                                if pending:
+                                    ctx.db.set_meta(pending_key, '')
+                        last_in_ids = ctx.db.tg_thread_last_in_ids(peer_id)
+                        for vac_id in matched.keys() - plan.incoming.keys() - changed_vacancies:
+                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
+                            stored = ctx.db.get_meta(key)
+                            pending = ctx.db.get_meta(f'tg_replies_pending:{peer_id}:{vac_id}')
+                            if not stored and not pending:
+                                continue
+                            notified = int(stored or pending)
+                            last_id = last_in_ids.get(vac_id, 0)
+                            if not should_notify(last_id, notified, False):
+                                continue
+                            try:
+                                msg = await client.get_messages(entity, ids=last_id)
+                            except Exception as exc:
+                                if flood_seconds(exc) is not None:
+                                    raise
+                                ctx.log.warning('[tg_replies] message retry failed peer=%s vacancy=%s error=%s',
+                                                peer_id, vac_id, type(exc).__name__)
+                                continue
+                            if msg is None:
+                                ctx.log.warning('[tg_replies] message retry missing peer=%s vacancy=%s', peer_id, vac_id)
+                                continue
+                            if await _send_notice(ctx, peer_id, vac_id, username, msg.message or '', last_id, notified):
+                                result['notices'] += 1
                     except Exception as exc:
                         secs = flood_seconds(exc)
                         if secs is not None:
@@ -167,10 +251,10 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                 await ctx.notifier.send('\n'.join(lines))
             except Exception:
                 ctx.log.warning('[tg_replies] notification failed', exc_info=True)
-        elif announce:
+        elif announce and not result['notices']:
             try:
                 await ctx.notifier.send('📬 TG-отклики: без изменений')
             except Exception:
                 ctx.log.warning('[tg_replies] notification failed', exc_info=True)
-        ctx.db.log('tg', 'replies', result='ok', detail=f"dialogs={result['dialogs']} manual={result['manual']} outcomes={result['outcomes']}")
+        ctx.db.log('tg', 'replies', result='ok', detail=f"dialogs={result['dialogs']} manual={result['manual']} outcomes={result['outcomes']} notices={result['notices']}")
         return result

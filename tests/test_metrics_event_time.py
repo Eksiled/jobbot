@@ -134,8 +134,8 @@ def test_format_sources_and_legacy_snapshot(db):
     f.update(applied=3, replied=1, interviews=1)
     text = _fmt_funnel(f)
     assert '🟦 Хабр: увидено 4 → мэтч 3 → откликнулся 1 · LinkedIn: увидено 5 → мэтч 4 → откликнулся 2' in text
-    assert '🧮 Все источники: увидено 14 → мэтч 10 → откликнулся 3 → ответили 1 → собес 1' in text
+    assert '🧮 Все источники: увидено 13 → мэтч 10 → откликнулся 3 → ответили 1 → собес 1' in text
     del f['habr'], f['linkedin']
     text = _fmt_funnel(f)
     assert 'Хабр: увидено 0 → мэтч 0 → откликнулся 0' in text
-    assert 'Все источники: увидено 5 → мэтч 3' in text
+    assert 'Все источники: увидено 4 → мэтч 3' in text

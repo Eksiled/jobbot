@@ -53,7 +53,7 @@ def _local_day_bounds_utc(ctx: AppContext, day_offset: int = 0) -> tuple[str, st
     return local_day_bounds_utc(ctx.app.cfg, day_offset)
 
 
-def _fmt_funnel(f: dict) -> str:
+def _fmt_funnel(f: dict, *, show_rate: bool = False) -> str:
     tg, hh, o = f["tg"], f["hh"], f["outcomes"]
     habr, linkedin = f.get('habr', {}), f.get('linkedin', {})
     rate = (100 * f["replied"] / f["applied"]) if f["applied"] else 0
@@ -67,12 +67,13 @@ def _fmt_funnel(f: dict) -> str:
         f"не интересно {hh.get('declined', 0)}, отложено {hh.get('deferred', 0)}",
         f"🟦 Хабр: увидено {habr.get('seen', 0)} → мэтч {habr.get('matched', 0)} → откликнулся {habr.get('applied', by.get('habr', 0))} · "
         f"LinkedIn: увидено {linkedin.get('seen', 0)} → мэтч {linkedin.get('matched', 0)} → откликнулся {linkedin.get('applied', by.get('linkedin', 0))}",
-        f"🧮 Все источники: увидено {tg.get('seen', 0) + hh.get('scanned', 0) + habr.get('seen', 0) + linkedin.get('seen', 0)} "
+        f"🧮 Все источники: увидено {tg.get('relevant', 0) + hh.get('scanned', 0) + habr.get('seen', 0) + linkedin.get('seen', 0)} "
         f"→ мэтч {tg.get('relevant', 0) + hh.get('matched', 0) + habr.get('matched', 0) + linkedin.get('matched', 0)} "
         f"→ откликнулся {f.get('applied', 0)} → ответили {f.get('replied', 0)} → собес {_interviews(f)}",
         f"📨 Показано {f.get('shown', {}).get('total', 0)} → откликнулся {f['applied']} "
         f"(бот {by.get('bot', 0)} · руками {by.get('manual', 0)} · TG {by.get('tg', 0)} (руками {by.get('tg_manual', 0)}) · Хабр {by.get('habr', 0)} · LinkedIn {by.get('linkedin', 0)}) → "
-        f"ответили {f['replied']} ({rate:.0f}% response) → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
+        f"ответили {f['replied']}" + (f" ({rate:.0f}% response)" if show_rate else "")
+        + f" → собес {_interviews(f)} → оффер {o.get('offer', 0)}",
         f"   отдельно: 👁 просмотрено {f.get('viewed', o.get('viewed', 0))} · ❌ отказы {f.get('rejects', o.get('reject', 0))}",
     ]
     if 'invites' in f:
@@ -135,7 +136,7 @@ def render_metrics(ctx: AppContext) -> str:
         parts.append(
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
-    parts += ["", "Всего за всё время:", _fmt_funnel(total)]
+    parts += ["", "Всего за всё время:", _fmt_funnel(total, show_rate=True)]
     letters = _fmt_letter_variants(db.letter_variant_stats())
     if letters:
         parts += ["", letters]

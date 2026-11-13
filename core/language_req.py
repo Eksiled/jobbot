@@ -34,14 +34,32 @@ def _pattern(aliases):
 _OPTIONAL = re.compile(
     r'\b(?:plus|nice\s+to\s+have|preferred|bonus|желатель\w*|'
     r'будет\s+плюсом|приветствуется|как\s+преимуществ\w*|'
-    r'(?:is|would\s+be|as)\s+an\s+advantage|is\s+advantageous)\b', re.I,
+    r'(?:is|would\s+be|as)\s+an\s+advantage|is\s+advantageous|'
+    r'speakers\s+(?:are\s+)?welcome)\b', re.I,
 )
 _LANGUAGE_PATTERNS = {
     code: re.compile(_pattern(aliases), re.I) for code, aliases in LANGUAGES.items()
 }
+_ANY_LANGUAGE = _pattern(tuple(alias for aliases in LANGUAGES.values() for alias in aliases))
+_LANGUAGE_SEPARATOR = r'\s*(?:and|or|и|/|,|[-–—])\s*'
+_LANGUAGE_CONJUNCTION = re.compile(
+    rf'({_ANY_LANGUAGE})\s*(?:\b(?:and|и)\b|,)\s*(?={_ANY_LANGUAGE})', re.I,
+)
+_NEGATED = re.compile(
+    r'\b(?:not\s+(?:required|necessary|needed|essential|mandatory|a\s+must)|'
+    r'no\s+need\s+(?:for|to\s+(?:speak|know))|'
+    r'не\s+(?:требуется|обязател\w*|необходим\w*|нужно)|необязател\w*)\b', re.I,
+)
+_EXPLICIT_REQUIREMENT = re.compile(
+    r'\b(?:required|must|need\w*|essential|mandatory|обязател\w*|требуется)\b', re.I,
+)
 _REQUIRED_PATTERNS = {}
+_ADJECTIVE_PATTERNS = {}
+_BEGINNER_LANGUAGE = {}
 for _code, _aliases in LANGUAGES.items():
     _lang = _pattern(_aliases)
+    _before = rf'(?:{_ANY_LANGUAGE}{_LANGUAGE_SEPARATOR})*'
+    _after = rf'(?:{_LANGUAGE_SEPARATOR}{_ANY_LANGUAGE})*'
     _patterns = (
         rf'{_lang}(?:\s+language)?(?:\s+(?:skills|proficiency))?\s+(?:is\s+)?'
         r'(?:required|a\s+must|mandatory|essential|needed)\b',
@@ -50,8 +68,30 @@ for _code, _aliases in LANGUAGES.items():
         rf'{_lang}(?:\s+язык\w*)?\s+(?:обязател\w*|необходим\w*|требуется)\b',
         rf'(?<!\bне )\b(?:обязател\w*|необходим\w*|требуется|нужно)\s+'
         rf'(?:(?:знание|владение|уровень)\s+(?:\w+\s+)?{_lang}|{_lang}\s+язык\w*\b)',
+        rf'\b(?:fluent(?:\s+in)?|fluency\s+in|proficient\s+in|'
+        rf'(?:working\s+)?proficiency\s+in)\s+{_before}{_lang}{_after}(?![-–—]\w)',
+        rf'{_lang}\s+(?:fluency|proficiency)\b',
+        rf'{_lang}\s*(?:[:–—-]\s*|\(\s*|\s+)(?:native|fluent|b2|c1|c2)\b',
+        rf'\bbilingual\s+(?:in\s+)?\(?\s*{_before}{_lang}{_after}',
+        rf'{_before}{_lang}{_after}\s+bilingual\b',
+        rf'\bсвободн\w*\s+(?:владение\s+)?{_lang}',
+        rf'{_lang}\s*[–—-]\s*свободно\b',
+        rf'{_lang}\s+на\s+уровне\s+(?:b2|c1|c2)\b',
+        rf'\bвладение\s+{_lang}\s+язык\w*\s*\(\s*(?:b2|c1|c2)\b',
     )
     _REQUIRED_PATTERNS[_code] = tuple(re.compile(pattern, re.I) for pattern in _patterns)
+    _ADJECTIVE_PATTERNS[_code] = re.compile(
+        rf'\b(?:native|advanced|strong|excellent|business[-\s]+level)\s+'
+        rf'{_before}{_lang}(?>{_after})'
+        r'(?=\s*(?:$|[.,;:!?)]|\(written\s+and\s+spoken\)|'
+        r'\b(?:language|skills|level|proficiency|communication)\b|'
+        r'\bis\s+(?:required|a\s+must)\b))', re.I,
+    )
+    _BEGINNER_LANGUAGE[_code] = re.compile(
+        rf'(?:\b(?:basic|a1|a2|начальн\w*)\s+{_lang}|'
+        rf'{_lang}\s*(?:[:–—-]\s*|\(\s*|\s+)'
+        r'(?:basic|a1|a2|начальн\w*)\b)', re.I,
+    )
 _GERMAN = re.compile(
     r'\b(?:deutschkenntnisse|fließend(?:e)?\s+deutsch|'
     r'verhandlungssicher(?:e|es)?\s+deutsch)\b', re.I,
@@ -61,13 +101,28 @@ _BEGINNER = re.compile(r'\b(?:a1|a2|basic|начальн\w*)\b', re.I)
 
 def required_languages(text):
     result = set()
-    for clause in split_clauses(re.sub(r'[^\S\n]+', ' ', text or '')):
-        if _OPTIONAL.search(clause):
+    text = re.sub(r'[^\S\n]+', ' ', text or '')
+    text = re.sub(r'(?<=written)\s+and\s+(?=spoken\))', ' \ue002 ', text, flags=re.I)
+    while True:
+        protected = _LANGUAGE_CONJUNCTION.sub(lambda m: m.group(1) + '\ue001', text)
+        if protected == text:
+            break
+        text = protected
+    for clause in split_clauses(text):
+        clause = clause.replace('\ue001', '/').replace('\ue002', 'and')
+        if _OPTIONAL.search(clause) or _NEGATED.search(clause):
             continue
         for code, patterns in _REQUIRED_PATTERNS.items():
-            if any(pattern.search(clause) for pattern in patterns):
+            if _BEGINNER_LANGUAGE[code].search(clause):
+                continue
+            speaker = re.search(
+                rf'\bnative\s+{_pattern(LANGUAGES[code])}\s+speakers?\b', clause, re.I,
+            )
+            if (any(pattern.search(clause) for pattern in patterns)
+                    or _ADJECTIVE_PATTERNS[code].search(clause)
+                    or (speaker and _EXPLICIT_REQUIREMENT.search(clause))):
                 result.add(code)
-        if _GERMAN.search(clause):
+        if _GERMAN.search(clause) and not _BEGINNER_LANGUAGE['de'].search(clause):
             result.add('de')
     return result
 

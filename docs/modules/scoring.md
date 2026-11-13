@@ -40,6 +40,13 @@
 ### `core/language_req.py` — обязательный язык (12.11, решение владельца «2а»; чистое, без LLM)
 Потолок `general.language_cap` (30) на мэтч, если вакансия ЯВНО требует язык, которого нет у кандидата. Работает во ВСЕХ источниках
 (TG, HH, Хабр, LinkedIn) ДО порога — вакансия ниже порога не приходит. Повод: LinkedIn 4488401325 (Мюнхен, «Fluent German required») — v1 72 / v2 87.
+- **13.11 (#136, ч.1):** `required_languages` ловит и уровни владения: «fluent/fluency/proficient/proficiency in <Lang>», «<Lang> fluency/proficiency»,
+  «<Lang> (native/fluent/B2/C1/C2)», «bilingual (in) X/Y», «X and Y bilingual», списки из 3+ языков (защита союзов «and/и/,»), прилагательные
+  native/advanced/strong/excellent/business-level — только перед «language/skills/level/proficiency/communication/(written and spoken)/is required»
+  или концом фразы («excellent German cars» — НЕ требование); «native <Lang> speaker» — только с явным required/must/обязател/требуется;
+  RU: «свободн\w* (владение) <яз>», «<яз> — свободно», «<яз> на уровне B2/C1/C2». Отрицание (`_NEGATED`: not required / no need for / не требуется /
+  необязательно) и «speakers welcome» → не требование; начальный уровень (basic/A1/A2/начальн) гасит только СВОЙ язык (`_BEGINNER_LANGUAGE`), не всю фразу.
+  Ч.2 (обязательные языки из LLM-анализа) — после свода #129.
 - `required_languages(text) -> set[str]` — только обязательные требования, явными шаблонами по границе слова (класс A): «<Lang> (is) required /
   a must / mandatory / essential / needed», «must speak / be fluent in <Lang>», «<Lang>-speaking role/position», «<Lang> speaker required»,
   «Deutschkenntnisse», «fließend Deutsch», «verhandlungssicher Deutsch», «немецк\w* (язык\w*) обязател/необходим/требуется», «требуется/обязательно

@@ -5,6 +5,7 @@ import pytest
 from core.language_req import (
     apply_language_cap,
     candidate_languages,
+    cap_profiles,
     capped_analysis,
     language_gate_score,
     missing_languages,
@@ -33,7 +34,7 @@ from core.scoring import ProfileScores
     ('germane; Germany office', set()),
     ('must speak French', {'fr'}),
     ('English-speaking role', {'en'}),
-    ('fluent German', set()),
+    ('fluent German', {'de'}),
     ('German required, Spanish is a plus', {'de'}),
     ('Fluent German is required and Spanish would be an advantage', {'de'}),
     ('take advantage of our German office', set()),
@@ -41,6 +42,98 @@ from core.scoring import ProfileScores
 ])
 def test_required_languages(text, expected):
     assert required_languages(text) == expected
+
+
+@pytest.mark.parametrize('text', [
+    'fluent in Spanish', 'fluency in Spanish', 'fluent Spanish', 'Spanish fluency',
+    'proficient in Spanish', 'proficiency in Spanish', 'Spanish proficiency',
+    'native Spanish', 'Spanish (native)', 'Spanish fluent', 'Spanish (C1)',
+    'Spanish: C2', 'Spanish — B2', 'advanced Spanish',
+    'strong Spanish (written and spoken)', 'excellent Spanish',
+    'business-level Spanish', 'working proficiency in Spanish',
+    'свободный испанский', 'свободное владение испанским', 'испанский — свободно',
+    'испанский на уровне B2', 'испанский на уровне C1',
+    'владение испанским языком (B2+)',
+])
+def test_explicit_proficiency_requires_language(text):
+    assert required_languages(text) == {'es'}
+
+
+@pytest.mark.parametrize('text', [
+    'Fluent in English and Spanish, 8+ years of executive search',
+    'bilingual in English and Spanish', 'bilingual (English/Spanish)',
+    'bilingual English/Spanish', 'bilingual English-Spanish',
+    'English and Spanish bilingual',
+])
+def test_multiple_required_languages(text):
+    assert required_languages(text) == {'en', 'es'}
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('native English speakers team', set()),
+    ('excellent German cars', set()),
+    ('strong Spanish market', set()),
+    ('native English speaker', set()),
+    ('native English speakers required', {'en'}),
+    ('excellent German skills', {'de'}),
+    ('advanced Spanish language', {'es'}),
+    ('strong English communication', {'en'}),
+    ('business-level Spanish is a must', {'es'}),
+    ('excellent English and Spanish', {'en', 'es'}),
+])
+def test_adjective_cues_require_language_context(text, expected):
+    assert required_languages(text) == expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('English required with basic Excel', {'en'}),
+    ('Fluent Spanish with basic Excel', {'es'}),
+    ('basic Spanish', set()),
+    ('Spanish A2', set()),
+    ('испанский — начальный', set()),
+    ('English and Spanish bilingual with Spanish A2', {'en'}),
+])
+def test_beginner_level_is_attached_to_its_language(text, expected):
+    assert required_languages(text) == expected
+
+
+@pytest.mark.parametrize('text', [
+    'Fluent Spanish is not required', 'Spanish not necessary',
+    'no need for Spanish', 'испанский не требуется',
+    'не обязательно знание испанского',
+])
+def test_negated_language_requirements(text):
+    assert required_languages(text) == set()
+
+
+@pytest.mark.parametrize('text', [
+    'Fluent in English and Spanish and French',
+    'English, Spanish and French bilingual',
+    'bilingual in English, Spanish and French',
+])
+def test_three_language_lists(text):
+    assert required_languages(text) == {'en', 'es', 'fr'}
+
+
+@pytest.mark.parametrize('text', [
+    'fluent in Spanish preferred', 'Spanish fluency is a plus',
+    'bilingual English and Spanish is nice to have', 'Spanish B2 желательно',
+    'Spanish speakers are welcome', 'native Spanish speakers are welcome',
+    'fluent Spanish A2', 'Spanish basic proficiency', 'Spanish: A1',
+    'English-speaking team', 'international team speaking many languages',
+    'translate from Spanish', 'excellent Spanish-language product',
+])
+def test_proficiency_optional_beginner_and_non_requirements(text):
+    assert required_languages(text) == set()
+
+
+def test_cap_profiles_for_fluent_english_and_spanish():
+    profile = SimpleNamespace(languages=['English C1', 'Russian native'])
+    scores = {'a': {'score': 62, 'reason': 'match'}}
+    capped = cap_profiles(scores, 'Fluent in English and Spanish, 8+ years of executive search',
+                          {'a': profile}, profile, 30)
+    assert capped['a']['score'] == 30
+    assert capped['a']['raw_score'] == 62
 
 
 @pytest.mark.parametrize(('text', 'expected'), [

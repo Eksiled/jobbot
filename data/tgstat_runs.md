@@ -453,3 +453,12 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - spam: product_manager, продуктовый_аналитик, smm_специалист, seo_специалист, видеомонтажер. dead — список в `config/catalog_collector_tags.yaml` («Отключено 13.11»).
 - Слабые направления (0 keep): finance, education, content, support_ops.
 - `config/catalog_collector_tags.yaml`: 43 → **72 тега / 14 направлений** (+customer_success). Дальше — Б: `collect` по обновлённому файлу.
+
+## 13.11 ~10:35–11:18 МСК — сборщик collect по ревизии 13.11 (2-й акк, апрув владельца «А, потом Б»)
+`collect --pages 2 --max-calls 144` по `config/catalog_collector_tags.yaml` (72 тега, один полный круг; `next_index` был 16 от старого списка — круг замкнулся).
+Часть 1: 63 вызова, оборвана потерей интернета (`ConnectionError`, не FloodWait; state `next_index=48` сохранён), лог `collector_collect_20261113_1102.log`.
+Часть 2: `--max-calls 81` с `next_index=48` → 81 вызов, лог `collector_collect_20261113_1137_part2.log`. **Итого 144 вызова, 0 FloodWait.**
+- Вставлено **+79** кандидатов: engineering 19, design 12, sales 11, hr 9, ops 8, marketing 8, data 4, finance 3, legal 1, content 1, security 1, customer_success 1, product 1.
+  Каталог 3474 → **3553** (tg_hashtag2 183 → 262). Бэкап БД не делали (только вставки кандидатов, как 11.11).
+- Дальше по пайплайну (не запускалось): preview `--source tg_hashtag2` → catalog_build → label — по апруву.
+- Следующий этап (решение владельца 13.11 через мейн): новые теги для слабых направлений finance/education/content/support_ops. 5 тегов `mixed` пропускаем до #135.

@@ -259,7 +259,7 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     await nf.send('✍️ Пишу сопроводительное…')
                     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
                     variant = pick_variant(letters.variant_mode, letters.voice_share)
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title, salary=salary)
+                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title, salary=salary, cfg=ctx.app.cfg)
                     cover_cache[chosen] = (cover, variant)
                 cover, variant = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant):
@@ -535,7 +535,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)), tg_deferred_options(cur),
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -682,7 +682,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             options = ([('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
                        if previous_status == 'needs_manual' else tg_deferred_options(cur))
             choice = await nf.triage(
-                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)),
+                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg),
                 options, header="Без реакции:")
             if ctx.hh_stop_requested:
                 break
@@ -1034,7 +1034,7 @@ async def _alert_missing_roles_locked(ctx):
             message = '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли'
         else:
             message = (f'⚠️ У профиля «{labels[binding_key]}» не заданы роли HH — на HH он не ищется. '
-                       'Задай в /panel → HH → 👔 Роли или /addrole')
+                       'Задай в /panel → HH → 👔 Роли')
         try:
             sent = await ctx.notifier.send(message)
             if sent is None:
@@ -1650,9 +1650,13 @@ def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
     """Prefer profiles matching HH text, then profiles matching the TG post."""
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False)
-    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False) if not hh_profiles else {}
+    if hh_profiles:
+        return hh_profiles
+    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False)
+    if tg_profiles:
+        return tg_profiles
     # Profiles may have changed since the TG card was sent; allow all as a last resort.
-    return hh_profiles or tg_profiles or profiles
+    return profiles
 
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
     if profile_is_empty(ctx.app.profile):

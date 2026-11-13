@@ -7,6 +7,14 @@ from core.remote_geo import country_resolver, geo_eligible_profiles, geo_locked_
 from core.scoring_v2 import validate_scoring_v2
 
 
+def test_relocation_ready_ignores_non_string_known_countries():
+    cfg = Config()
+    cfg.scoring_v2.known_countries = ['Germany', ['Invalid']]
+    profile = Profile(scoring={'relocation_ready': ['Germany']})
+
+    assert 'DE' in geo.relocation_ready_codes(profile, cfg)
+
+
 @pytest.mark.parametrize(
     ('text', 'expected'),
     [

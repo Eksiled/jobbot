@@ -66,6 +66,7 @@ from part_tg_monitor.filtering import (
     NO_PROFILE_KEYWORDS_REASON,
     TG_NO_KEYWORDS_REASON,
     classify_apply,
+    eligible_from_gate,
     extract_contact,
     first_telegram_contact,
     gate_eligible_profiles,
@@ -680,8 +681,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
     f = ctx.app.cfg.tg_monitor.filter
     all_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-    eligible = gate_eligible_profiles(text, all_profiles, f.stop_words,
-                                      llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
+    gate = profile_keyword_gate(text, all_profiles, f.stop_words)
+    eligible = eligible_from_gate(gate, all_profiles,
+                                  llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
 
     def _row_pending():
         current = ctx.db.get_tg_vacancy(vac_id)
@@ -690,7 +692,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     if not eligible:
         async with _delivery_lock:
             if _row_pending():
-                ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=TG_NO_KEYWORDS_REASON)
+                ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=gate.reason if gate.stop_word else TG_NO_KEYWORDS_REASON)
         return 'terminal'
     if retry:
         cut_format = office_format(text)

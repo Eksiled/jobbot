@@ -171,7 +171,8 @@
   **Скорятся и режутся по формату ТОЛЬКО профили, прошедшие гейт** (решение владельца 14.11, HH и TG): `gate_eligible_profiles(text,
   profiles, stop_words, *, llm_without_keywords) -> dict` — прошедшие; если никто и `llm_without_keywords` (TG `llm_on_keyword_match_only=False`)
   — профили с ключами без сработавшего `role_exclude`; стоп-слово → `{}`. TG пересчитывает набор из текста поста при доставке/ретрае
-  (в БД не хранится), HH — один раз на вакансию у гейта (текст гейта = заголовок + описание, работает и при пустом описании).
+  (в БД не хранится; `eligible_from_gate(gate, profiles, *, llm_without_keywords)` — тот же отбор по уже посчитанному `ProfileGateResult`,
+  чтобы отказ по глобальному стоп-слову сохранялся как «стоп-слово: X»), HH — один раз на вакансию у гейта (текст гейта = заголовок + описание, работает и при пустом описании).
   Хелперы: `profile_filter_keywords`, `profile_role_exclude`, `profiles_with_keywords`, `union_keywords`; профили для гейта —
   `core.scoring.gate_profiles(ctx)`. Глобальные `tg_monitor.filter.keywords`/`role_exclude` выведены из употребления: старый yaml
   грузится, списки игнорируются, при непустых — однократный WARN «перенесите в профиль». Нет ключей ни у одного профиля → discovery

@@ -8,6 +8,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import part_habr
 import part_tg_outreach as outreach
+from core.config import Config
 from core.db import DB
 from core.hh_delivery import hh_already_applied, tg_hh_block_reason
 from part_habr.runner import card_kb
@@ -148,7 +149,7 @@ def test_link_manual_triage(db, deferred):
     vid = db.add_tg_vacancy('channel', 1, 'vacancy', apply_method='site', apply_url='https://example.com')
     db.update_tg_vacancy(vid, status='digested', outreach_status='deferred' if deferred else None)
     nf = NS(send=AsyncMock(), triage=AsyncMock(return_value='manual'))
-    ctx = NS(db=db, notifier=nf, app=NS(profile_for=lambda key: NS(location='')),
+    ctx = NS(db=db, notifier=nf, app=NS(cfg=Config(), profile_for=lambda key: NS(location='')),
              hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger(__name__))
     if deferred:
         asyncio.run(runner.show_deferred(ctx))
@@ -233,7 +234,7 @@ def test_triage_rejects_existing_hh_application(db, monkeypatch, deferred):
     mark = Mock()
     monkeypatch.setattr(db, 'tg_mark_applied_manual', mark)
     nf = NS(send=AsyncMock(), triage=AsyncMock(return_value='manual'))
-    ctx = NS(db=db, notifier=nf, app=NS(profile_for=lambda key: NS(location='')),
+    ctx = NS(db=db, notifier=nf, app=NS(cfg=Config(), profile_for=lambda key: NS(location='')),
              hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger(__name__))
     if deferred:
         asyncio.run(runner.show_deferred(ctx))
@@ -252,7 +253,7 @@ def test_no_reaction_rechecks_current_manual_option(db, monkeypatch):
     mark = Mock()
     monkeypatch.setattr(db, 'tg_mark_applied_manual', mark)
     nf = NS(send=AsyncMock(), triage=AsyncMock(side_effect=change_route))
-    ctx = NS(db=db, notifier=nf, app=NS(profile_for=lambda key: NS(location='')),
+    ctx = NS(db=db, notifier=nf, app=NS(cfg=Config(), profile_for=lambda key: NS(location='')),
              hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger(__name__))
     asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items('9999'), 1, 3))
     mark.assert_not_called()

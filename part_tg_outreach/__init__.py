@@ -38,6 +38,7 @@ from core.relocation import (
     RELOCATION_BADGE,
     relocation_verdict,
 )
+from core.remote_geo import relocation_ready_codes
 from core.scoring import (
     LOW_INFO_BADGE,
     _scores_of,
@@ -110,7 +111,7 @@ def _blocking_violations(violations):
     return [violation for violation in violations if violation.startswith(prefixes)]
 
 
-def tg_deferred_card(row, candidate_location: str = "", profiles=None):
+def tg_deferred_card(row, candidate_location: str = "", profiles=None, *, profile=None, cfg=None):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
     scores = None
@@ -121,7 +122,8 @@ def tg_deferred_card(row, candidate_location: str = "", profiles=None):
             pass
     score = row['match_score'] if 'match_score' in keys else None
     parts.extend(match_lines(scores, profiles, score))
-    if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location) == RELOC_ABROAD:
+    if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location,
+                          relocation_ready_codes(profile, cfg) if profile is not None else ()) == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency_verdict(row['text'] if 'text' in keys and row['text'] else '') == AGENCY:
         parts.append(AGENCY_BADGE)
@@ -311,7 +313,7 @@ async def outreach_task(ctx, vac_id):
             variant = pick_variant(letters.variant_mode, letters.voice_share)
             cv_path = effective_cv_path(ctx, chosen)
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                             with_signature=False, variant=variant, has_cv=bool(cv_path))
+                                             with_signature=False, variant=variant, has_cv=bool(cv_path), cfg=ctx.app.cfg)
             draft = result.text
             draft_header = (company_leak_warning(result.company_leak)
                             + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
@@ -327,7 +329,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
                 return
-        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx)), TG_TRIAGE_OPTIONS,
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, vacancy), cfg=ctx.app.cfg), TG_TRIAGE_OPTIONS,
                                           header="Аутрич отменён — что делаем с вакансией?")
         if choice == "write":
             continue
@@ -711,7 +713,7 @@ async def mail_task(ctx, vac_id):
     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
     variant = pick_variant(letters.variant_mode, letters.voice_share)
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                     variant=variant, has_cv=True)
+                                     variant=variant, has_cv=True, cfg=ctx.app.cfg)
     draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])

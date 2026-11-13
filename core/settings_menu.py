@@ -496,8 +496,8 @@ async def setup(ctx: AppContext) -> None:
             await cb.answer()
             return
         if data == "do_help":
-            from core.diagnostics import _HELP
-            await cb.message.answer(_HELP)
+            from core.diagnostics import help_text
+            await cb.message.answer(help_text(c))
             await cb.answer()
             return
         if data.startswith("addbp:"):

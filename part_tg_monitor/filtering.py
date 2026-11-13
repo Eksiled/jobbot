@@ -115,6 +115,10 @@ def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGat
 def gate_eligible_profiles(text: str, profiles: Mapping, stop_words, *, llm_without_keywords: bool) -> dict:
     """Profiles eligible for classification and scoring under the keyword gate."""
     gate = profile_keyword_gate(text, profiles, stop_words)
+    return eligible_from_gate(gate, profiles, llm_without_keywords=llm_without_keywords)
+
+
+def eligible_from_gate(gate: ProfileGateResult, profiles: Mapping, *, llm_without_keywords: bool) -> dict:
     if gate.stop_word:
         return {}
     if gate.passed:

@@ -279,27 +279,57 @@ def expand_countries(countries, cfg):
     return _expand_lock(countries, cfg)
 
 
-def relocation_ready_codes(profile, cfg) -> frozenset[str]:
-    preset = _geo_preset(cfg)
-    resolver = {name.casefold(): key for name, key in country_resolver(cfg).items()}
+@lru_cache(maxsize=32)
+def _relocation_alias_codes(resolver_items):
+    reverse = {}
+    for name, target in resolver_items:
+        reverse.setdefault(target, []).append(name)
+    return {country: tuple(names) for country, names in reverse.items()}
+
+
+@lru_cache(maxsize=512)
+def _relocation_codes(entries, resolver_items, groups, aliases, known, country_aliases):
+    preset = Preset(name='geo', weights={}, bonuses={}, scales={},
+                    country_groups={k: list(v) if is_list else v for k, is_list, v in groups},
+                    country_aliases=dict(aliases), known_countries=known)
+    resolver = dict(resolver_items)
+    reverse = _relocation_alias_codes(resolver_items)
     result = set()
-    for entry in effective_scoring(profile).relocation_ready:
+    unknown = set()
+    for entry in entries:
         value = entry.strip()
         key = resolver.get(value.casefold(), country_key(value, preset))
-        expanded = expand_countries({key}, cfg)
+        expanded = {key}
+        for group, members in preset.country_groups.items():
+            if country_key(group, preset) in expanded and isinstance(members, list):
+                expanded.update(country_key(member, preset) for member in members if isinstance(member, str))
         if len(expanded) > 1:
             expanded.discard(key)
         for country in expanded:
             codes = set()
-            names = [country, *(name for name, target in resolver.items() if target == country)]
+            names = [country, *reverse.get(country, ())]
             for name in names:
                 codes.update(code for code in COUNTRY_ALIASES if code.casefold() == name.casefold())
                 codes.update(vacancy_countries(name))
-            if not codes and country not in _warned_relocation:
-                logger.warning('Unknown relocation country %r', country)
-                _warned_relocation.add(country)
+            if not codes:
+                unknown.add(country)
             result.update(codes)
-    return frozenset(result)
+    return frozenset(result), frozenset(unknown)
+
+
+def relocation_ready_codes(profile, cfg) -> frozenset[str]:
+    preset = _geo_preset(cfg)
+    result, unknown = _relocation_codes(
+        tuple(effective_scoring(profile).relocation_ready),
+        tuple(_casefold_resolver(cfg).items()),
+        tuple((k, isinstance(v, list), _freeze(v)) for k, v in preset.country_groups.items()),
+        _freeze(preset.country_aliases), _freeze(preset.known_countries), _freeze(COUNTRY_ALIASES),
+    )
+    for country in unknown:
+        if country not in _warned_relocation:
+            logger.warning('Unknown relocation country %r', country)
+            _warned_relocation.add(country)
+    return result
 
 
 def candidate_citizenship(profile, cfg):

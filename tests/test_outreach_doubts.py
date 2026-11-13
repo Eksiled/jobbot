@@ -103,7 +103,7 @@ def test_empty_guard_result_regenerates_once_without_doubts(caplog):
         result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')])
     assert result.text == 'Hidden question here?'
     assert gen._outreach_with_doubts.call_count == 2
-    assert gen._outreach_with_doubts.call_args.args[-1] == []
+    assert gen._outreach_with_doubts.call_args.args[-2] == []
     assert 'remains in regenerated draft' in caplog.text
 
 

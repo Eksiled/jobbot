@@ -76,10 +76,10 @@ def _format_block(text: str, profile, cfg) -> str | None:
     if fmt == 'remote' and not negated:
         return None
     if preference != 'remote_only' and fmt in ('onsite', 'hybrid'):
-        if has_relocation(text):
-            return None
         if not format_accepting_profiles({'winner': profile}, fmt):
             return 'формат не подходит профилю'
+        if has_relocation(text):
+            return None
         resolver = {key.casefold(): value for key, value in country_resolver(cfg).items()}
         countries = {resolver[code.casefold()] for code in _office_countries(text)
                      if code.casefold() in resolver}

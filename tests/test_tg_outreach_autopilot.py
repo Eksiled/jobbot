@@ -269,6 +269,42 @@ def test_missing_winner_skips_live_and_shadow(monkeypatch, scores, mode):
 
 @pytest.mark.parametrize('mode', ['on', 'shadow'])
 @pytest.mark.parametrize('missing_winner', [False, True])
+def test_skipped_profiles_do_not_starve_later_candidates(monkeypatch, mode, missing_winner):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    complete, incomplete = profiles()
+    incomplete.scoring.pop('grade', None)
+    ctx.app.profiles = {'bad': incomplete, 'good': complete}
+    ctx.app.profile_for = Mock(side_effect=lambda key: ctx.app.profiles[key])
+    ctx.log = Mock()
+    key = 'removed' if missing_winner else 'bad'
+    rows = [dict(ctx.db.row, id=i, match_scores=f'{{"{key}":{{"score":90}}}}')
+            for i in range(1, 26)]
+    rows.append(dict(ctx.db.row, id=26, match_scores='{"good":{"score":90}}',
+                     text='part-time remote'))
+    query = Mock(side_effect=lambda *args, limit: rows[:limit])
+    ctx.db.tg_outreach_autopilot_candidates = query
+    ctx.db.tg_autopilot_shadow_candidates = query
+    ctx.db.get_tg_vacancy = Mock(return_value=rows[-1])
+    ctx.db.update_tg_vacancy = Mock()
+
+    asyncio.run(autopilot_tick(ctx))
+
+    assert [call.kwargs['limit'] for call in query.call_args_list] == [20, 100]
+    assert ctx.log.warning.call_count == 1
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.textgen.outreach.assert_not_called()
+    if mode == 'shadow':
+        assert ctx.db.add_tg_autopilot_shadow.call_args.args[:2] == (26, 'block')
+        ctx.db.update_tg_vacancy.assert_not_called()
+    else:
+        ctx.db.update_tg_vacancy.assert_called_once_with(26, outreach_status='needs_manual')
+        ctx.db.add_tg_autopilot_shadow.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+@pytest.mark.parametrize('missing_winner', [False, True])
 def test_profile_skips_warn_once_and_process_next(monkeypatch, mode, missing_winner):
     ctx = shadow_context(monkeypatch)
     ctx.app.cfg.general.autopilot.tg_outreach_mode = mode

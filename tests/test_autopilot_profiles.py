@@ -100,12 +100,19 @@ def test_remote_only_rejects_mixed_remote_and_office_formats(text):
     assert checks(text + '; relocation package and visa', profile)['format'].ok
 
 
-@pytest.mark.parametrize('preference', ['hybrid', 'office', 'any'])
+@pytest.mark.parametrize('preference', ['office', 'any', 'remote_only'])
 def test_relocation_offer_bypasses_office_country(preference):
     profile, _ = profiles()
     profile.scoring.update(format_preference=preference, location_country='Armenia', relocation_ready=[])
     text = 'Офис в Лимассоле, Кипр. Релокационный пакет и виза'
     assert checks(text, profile)['format'].ok
+
+
+def test_relocation_does_not_bypass_format_preference():
+    profile, _ = profiles()
+    profile.scoring['format_preference'] = 'hybrid'
+    text = 'Офис в Лимассоле, Кипр. Релокационный пакет и виза'
+    assert _format_block(text, profile, Config()) == 'формат не подходит профилю'
 
 
 def test_legacy_config_keys_are_accepted():

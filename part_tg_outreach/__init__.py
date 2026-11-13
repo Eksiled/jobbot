@@ -487,12 +487,24 @@ def _autopilot_draft_block(ctx, profile, draft, vacancy_text, username=None):
     return None
 
 
+def _candidate_batches(query, *args):
+    seen = set()
+    limit = 20
+    while True:
+        rows = query(*args, limit=limit)
+        for row in rows:
+            if row['id'] not in seen:
+                seen.add(row['id'])
+                yield row
+        if len(rows) < limit:
+            return
+        limit *= 5
+
+
 async def _shadow_tick(ctx):
     cfg = ctx.app.cfg.tg_outreach
     since = (datetime.now(UTC) - timedelta(days=cfg.shadow_silence_days)).isoformat()
-    rows = ctx.db.tg_autopilot_shadow_candidates(cfg.shadow_min_match, since, limit=20)
-    if not rows:
-        return
+    rows = _candidate_batches(ctx.db.tg_autopilot_shadow_candidates, cfg.shadow_min_match, since)
     warned = set()
     for vacancy in rows:
         scores = _scores_of(ctx, vacancy, "[tg_outreach]")
@@ -583,9 +595,7 @@ async def autopilot_tick(ctx):
             return
         if not _can_send(ctx) or _count(ctx, _auto_day_key(ctx)) >= cfg.autopilot_daily_limit:
             return
-        rows = ctx.db.tg_outreach_autopilot_candidates(ctx.app.cfg.tg_outreach.autopilot_min_match, limit=20)
-        if not rows:
-            return
+        rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)
         warned = set()
         for vacancy in rows:
             if dict(vacancy).get('is_test', 0):

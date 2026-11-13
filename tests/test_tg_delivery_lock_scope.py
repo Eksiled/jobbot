@@ -54,7 +54,26 @@ def test_v2_office_is_not_delivered(env, monkeypatch):
     vac_id = insert(ctx, 99, 'Recruiter position')
     assert asyncio.run(deliver(ctx, vac_id, 99, 'Recruiter position')) == 'terminal'
     row = ctx.db.get_tg_vacancy(vac_id)
-    assert row['status'] == 'low_match' and row['match_reason'] == OFFICE_CUT_REASON
+    assert row['status'] == 'new' and row['relevance'] == 'rejected'
+    assert row['matched_keywords'] == OFFICE_CUT_REASON
+    assert isinstance(row['match_score'], int) and row['match_score'] > 0
+    assert row['match_reason'] != OFFICE_CUT_REASON
+    ctx.notifier.send.assert_not_awaited()
+
+
+def test_old_retry_office_row_is_rejected_before_scoring(env):
+    ctx = env
+    text = 'Recruiter, hybrid in Limassol'
+    vac_id = insert(ctx, 98, text)
+    ctx.db.update_tg_vacancy(vac_id, match_score=81, match_reason='previous score')
+    result = asyncio.run(monitor._deliver_row(
+        ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=98, matched='',
+        reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+        sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None, retry=True))
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert result == 'terminal' and row['status'] == 'new' and row['relevance'] == 'rejected'
+    assert row['matched_keywords'] == OFFICE_CUT_REASON
+    assert row['match_score'] == 81 and row['match_reason'] == 'previous score'
     ctx.notifier.send.assert_not_awaited()
 
 

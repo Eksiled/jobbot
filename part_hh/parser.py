@@ -175,16 +175,23 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
     return out
 
 
+class _VacancyText(str):
+    def __new__(cls, value, description_found):
+        result = super().__new__(cls, value)
+        result.description_found = description_found
+        return result
+
+
 async def fetch_vacancy_text(page, url: str) -> str:
     """Открыть страницу вакансии и вернуть текст описания."""
     await _goto_guarded(page, url, wait_ms=1800,
                         block_msg='HH показал капчу на странице вакансии — остановка')
     desc = page.locator(SEL_DESCRIPTION)
     if await desc.count():
-        return (await desc.first.inner_text()).strip()
+        return _VacancyText((await desc.first.inner_text()).strip(), True)
     # запасной вариант — весь основной текст
     try:
-        return (await page.locator("main, body").first.inner_text()).strip()[:6000]
+        return _VacancyText((await page.locator("main, body").first.inner_text()).strip()[:6000], False)
     except Exception:
         return ""
 

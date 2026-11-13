@@ -947,7 +947,8 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
                 continue
             entry = v2_of(scores_from_json(row['match_scores'])) or {}
-            if text and office_cut(f"{v.get('title', '')}\n{text}", llm_format=entry.get('work_format')):
+            llm_format = entry.get('work_format')
+            if text and llm_format and office_cut(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear'):
                 ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
                 ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
                 continue
@@ -1119,6 +1120,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     published_at = recovery.get("published_at")
                 else:
                     text = await parser.fetch_vacancy_text(page, v["url"])
+                    description_found = getattr(text, 'description_found', True)
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
                 if info is None and text:
                     kw = ctx.app.cfg.tg_monitor.filter
@@ -1134,7 +1136,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             continue
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
-                    if office_cut(f"{v.get('title', '')}\n{text}"):
+                    if description_found and office_cut(text):
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=OFFICE_CUT_REASON
                         ):
@@ -1240,7 +1242,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             )
             row = ctx.db.hh_get(v['id'])
             entry = v2_of(scores_from_json(row['match_scores'])) if row else None
-            if office_cut(f"{v.get('title', '')}\n{text}", llm_format=(entry or {}).get('work_format')):
+            llm_format = (entry or {}).get('work_format')
+            if text and llm_format and office_cut(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear'):
                 ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
                 ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
                 continue

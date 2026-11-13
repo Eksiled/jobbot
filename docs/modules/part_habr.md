@@ -34,8 +34,10 @@
 ### `runner.py` — оркестратор
 - **#142 (13.11):** сразу после разбора описания, ДО гео и LLM — `core.relocation.office_cut(title + описание)` (НЕ `scoring_text`:
   тот подставляет «Удалённо» из флага API) → `filtered`, счётчики `filtered` + `office_cut`; после v2 у `matched` — повторно с
-  `llm_format=v2.work_format` → `filtered`. Исключение — визовая поддержка/релокационный пакет. Флаг API `remoteWork=true` отсев
-  не отменяет: «гибрид» в описании режется.
+  `llm_format=v2.work_format` → `filtered`. Исключение — визовая поддержка/релокационный пакет. **Флаг API `remoteWork=true` = признак
+  удалёнки (решение мейна 13.11): такая вакансия НЕ режется** (ни regex, ни LLM); pending создаётся только при remote=true, поэтому на
+  практике отсев срабатывает лишь для строк с remote=false. Недоставленные `matched` (`habr_undelivered`) не перепроверяются — описания
+  в строке нет.
 - 12.11: перед LLM — `core.remote_geo.geo_eligible_profiles` (никого → `filtered`, счётчик `geo_cut`) и после оценки — языковой
   потолок `core.language_req.capped_analysis` (разбор нового победителя), см. `scoring.md`.
 - `run_habr_pass(ctx) -> dict` (счётчики): страницы 1..`max_pages` (стоп на `totalPages`/пустой странице; ранний стоп

@@ -152,11 +152,11 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
         asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
             matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
-            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None, retry=cut))
         row = db.get_tg_vacancy(vac_id)
         if cut:
-            assert row['status'] == 'low_match'
-            assert row['match_reason'] == OFFICE_CUT_REASON
+            assert row['status'] == 'new' and row['relevance'] == 'rejected'
+            assert row['matched_keywords'] == OFFICE_CUT_REASON
             sent.assert_not_awaited()
         else:
             assert row['status'] == 'digested' and row['match_score'] == raw_score
@@ -326,3 +326,35 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     prepare.assert_not_awaited()
     db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
     ctx.notifier.send.assert_awaited_once()
+
+
+def test_russian_relocation_requirements_are_not_offers():
+    from core.relocation import has_relocation
+    for text in ('Гибрид, Лимассол. Релокация обязательна', 'требуется релокация',
+                 'релокация за свой счёт', 'переезд обязателен', 'релокейт обязателен'):
+        assert not has_relocation(text), text
+    for text in ('релокационный пакет', 'помощь с релокацией', 'оплата переезда',
+                 'предоставляем релокацию', 'relocation package', 'relocation support', 'relocation assistance'):
+        assert has_relocation(text), text
+
+
+def test_work_permit_whitespace_normalization():
+    from core.relocation import has_relocation
+    for text in ('Work  permit required', 'work\npermit required'):
+        assert not has_relocation(text)
+
+
+def test_hyphenated_technical_hybrid_is_not_office():
+    from core.relocation import office_cut
+    for text in ('Hybrid-cloud team, fully distributed', 'hybrid-app development'):
+        assert not office_cut(text)
+
+
+def test_trailing_relocation_negations():
+    from core.relocation import has_relocation
+    for text in ('Офис. Оформим визу не можем', 'Визовая поддержка не делаем',
+                 'Визовая поддержка не оформляем', 'Визовая поддержка не помогаем',
+                 'Визовая поддержка не спонсируем', 'Visa sponsorship we cannot offer',
+                 "Visa sponsorship we can't provide", "Visa sponsorship we won't sponsor",
+                 'Visa sponsorship will not be provided', 'Visa sponsorship not offered'):
+        assert not has_relocation(text), text

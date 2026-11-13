@@ -352,7 +352,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     saved = await with_v2(ctx, text, saved, scores.best_key, required=required)
                 entry = v2_of(saved)
                 llm_format = entry.get('work_format') if entry else None
-                if status == 'matched' and office_cut(format_text, llm_format=llm_format, fmt=fmt):
+                if status == 'matched' and llm_format and fmt == 'unclear' and office_cut(format_text, llm_format=llm_format, fmt=fmt):
                     status = 'filtered'
                     counts['remote_cut_llm'] += 1
                     counts['filtered'] += 1

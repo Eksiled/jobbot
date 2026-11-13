@@ -126,9 +126,11 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `RELOC_ABROAD` (по тексту описания; локацию со страницы HH не читаем) и кладёт в `info` `raw_score` (сырой скор победителя) +
   `relocation_flag`; порог `threshold_for_key` и skip_reason — по `raw_score`; плашка `RELOCATION_BADGE` в `_format_card`,
   `_deferred_card` (из `recommendation_data`) и карточке `apply_single`.
-  **Отсев офиса/гибрида (#142, 13.11):** `run_hh_cycle` сразу после keyword-гейта, ДО LLM — `core.relocation.office_cut(title+текст)` →
-  `skipped`, `skip_reason=OFFICE_CUT_REASON`; повторно перед карточкой (интерактив) и в `_send_screen_results` (фон) — с LLM-форматом
-  из v2 (`office_cut(..., llm_format=v2.work_format)`) → `skipped`. Для всех профилей и независимо от `hh.search.schedule`; исключение —
+  **Отсев офиса/гибрида (#142, 13.11):** `run_hh_cycle` сразу после keyword-гейта, ДО LLM — `core.relocation.office_cut(текст описания)` →
+  `skipped`, `skip_reason=OFFICE_CUT_REASON`; regex-отсев только если `parser.fetch_vacancy_text` нашёл блок описания (атрибут
+  `description_found` у возвращённой строки; фолбэк `main, body` — без regex-отсева: шум страницы); повторно перед карточкой (интерактив)
+  и в `_send_screen_results` (фон) — только LLM-ветка при наличии v2 `work_format` → `skipped`. Восстановленные из БД `matched`/`drafted`
+  (текста в строке нет) не перепроверяются. Для всех профилей и независимо от `hh.search.schedule`; исключение —
   визовая поддержка/релокационный пакет. Штраф/плашка релокации на новых вакансиях после этого практически не срабатывают.
   **Потолок агентства (09.11):** `_analyze_profiles` — `agency_verdict(text, analysis.domain, analysis.company)` по каждому
   анализу; AGENCY только если хоть один AGENCY и ни одного CLIENT (противоречие → без потолка); `apply_agency_cap` ДО штрафа

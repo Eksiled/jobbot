@@ -43,25 +43,35 @@ def test_matched_and_already_seen(setup):
     assert detail.await_count == 1
 
 
-def test_hybrid_description_filtered_before_analysis(setup):
+def test_remote_hybrid_description_passes_to_analysis(setup):
     ctx, _, detail = setup
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Hybrid role"}</script>')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'matched'
+
+
+def test_non_remote_pending_hybrid_is_cut(setup):
+    ctx, listing, detail = setup
+    listing.return_value['list'] = []
+    ctx.db.habr_insert({'habr_id': '1', 'title': 'Recruiter', 'url': 'https://example.com', 'remote': False}, 'pending')
     detail.return_value = ('<script type="application/ld+json">'
                            '{"@type":"JobPosting","description":"Hybrid role"}</script>')
     ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
     counts = asyncio.run(runner.run_habr_pass(ctx))
-    assert counts['office_cut'] == counts['filtered'] == 1
+    assert counts['office_cut'] == 1
     assert ctx.db.habr_get('1')['status'] == 'filtered'
 
 
-def test_v2_office_filtered_before_delivery(setup, monkeypatch):
+def test_remote_v2_office_does_not_cut(setup, monkeypatch):
     ctx, _, _ = setup
     async def office(_ctx, _text, scores, key, **kwargs):
         return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
     monkeypatch.setattr(runner, 'with_v2', office)
     counts = asyncio.run(runner.run_habr_pass(ctx))
-    assert counts['office_cut'] == counts['filtered'] == 1
-    assert ctx.db.habr_get('1')['status'] == 'filtered'
-    ctx.notifier.send.assert_not_awaited()
+    assert counts['office_cut'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'matched'
 
 
 def test_geo_locked_excluded_without_llm(setup):

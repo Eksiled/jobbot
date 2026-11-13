@@ -169,7 +169,7 @@ async def run_habr_pass(ctx):
                     ctx.log.warning('[habr] vacancy %s has no JobPosting description', row['habr_id'])
                     _bump(ctx, row['habr_id'], cfg, counts)
                     continue
-                if office_cut(f"{row['title']}\n{description}"):
+                if not row['remote'] and office_cut(f"{row['title']}\n{description}"):
                     ctx.db.habr_set_status(row['habr_id'], ('pending',), 'filtered')
                     counts['filtered'] += 1
                     counts['office_cut'] += 1
@@ -212,7 +212,8 @@ async def run_habr_pass(ctx):
                         ctx, text, saved_scores, scores.best_key, required=required,
                     )
                     entry = v2_of(saved_scores) or {}
-                    if office_cut(f"{row['title']}\n{description}", llm_format=entry.get('work_format')):
+                    llm_format = entry.get('work_format')
+                    if not row['remote'] and llm_format and office_cut(f"{row['title']}\n{description}", llm_format=llm_format, fmt='unclear'):
                         status = 'filtered'
                         counts['filtered'] += 1
                         counts['office_cut'] += 1

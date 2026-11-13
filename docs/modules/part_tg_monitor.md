@@ -89,8 +89,10 @@
   фильтр формата → LLM `relevance` (1 ретрай; устойчивый
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). **Фильтр формата (#142, 13.11):** `core.relocation.office_cut(text)` —
   офис И гибрид режутся ВСЕГДА (`rejected`, причина `OFFICE_CUT_REASON`), независимо от `require_remote` и прохождения ключей; исключение —
-  визовая поддержка/релокационный пакет. Второй рубеж — `_deliver_row` после v2: `office_cut(apply_text, llm_format=v2.work_format)` →
-  `low_match` + `match_reason=OFFICE_CUT_REASON`, карточки нет. `require_remote` по-прежнему действует в discovery-скрининге;
+  визовая поддержка/релокационный пакет. Второй рубеж — `_deliver_row` после v2: `office_cut(apply_text, llm_format=v2.work_format, fmt='unclear')` (только при
+  наличии LLM-формата) → `relevance='rejected'`, `matched_keywords=OFFICE_CUT_REASON`, `status='new'` (как у отказа фильтра; `match_score`/
+  `match_reason` сохраняются, в «низкий мэтч» не считается), карточки нет. Ретрай (`_deliver_row(retry=True)`, старые строки из БД, в т.ч.
+  оценённые до #142) — полный `office_cut(text)` в начале → тот же `rejected`. `require_remote` по-прежнему действует в discovery-скрининге;
   тумблер «🖥 Формат» в ⚙️ Настройках (вместе с `hh.search.schedule`) на этот фильтр больше не влияет.
 - **Гео и язык в `_deliver_row` (12.11):** до LLM и до `_sender_username` — `core.remote_geo.geo_eligible_profiles` (все исключены →
   `low_match`, «удалёнка только …») и языковой гейт `core.language_req` (срезанное ниже порога не резолвит username). См. `scoring.md`.

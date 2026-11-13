@@ -682,6 +682,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                        origin_kind, origin_label, published_dt, msg=None, retry=False,
                        is_test=False, smoke_title='', smoke_info=None):
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
+    if retry and office_cut(text):
+        async with _delivery_lock:
+            ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
+        return 'terminal'
     hh_ids = extract_hh_ids(apply_text)
     from core.db import content_hash
 
@@ -793,8 +797,9 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     v2_save_failed = True
                     ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
             entry = v2_of(shadow) or {}
-            if office_cut(apply_text, llm_format=entry.get('work_format')):
-                ctx.db.update_tg_vacancy(vac_id, status='low_match', match_reason=OFFICE_CUT_REASON)
+            llm_format = entry.get('work_format')
+            if llm_format and office_cut(apply_text, llm_format=llm_format, fmt='unclear'):
+                ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
                 ctx.log.info('[part_tg_monitor] пропуск %s (%s)', vac_id, OFFICE_CUT_REASON)
                 return 'terminal'
         if resolved_username and resolved_username != sender_username:

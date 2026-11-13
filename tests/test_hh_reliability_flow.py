@@ -106,6 +106,25 @@ def test_hybrid_vacancy_is_skipped_before_analysis(tmp_path, monkeypatch):
     ctx.db.close()
 
 
+def test_fallback_page_boilerplate_does_not_trigger_regex_cut(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    fetch.return_value = runner.parser._VacancyText('работа в офисе', False)
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    runner._analyze_profiles.assert_awaited_once()
+    assert ctx.db.hh_get('1')['status'] != 'skipped'
+    ctx.db.close()
+
+
+def test_no_second_office_check_without_v2_format(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    office = Mock(wraps=runner.office_cut)
+    monkeypatch.setattr(runner, 'office_cut', office)
+    monkeypatch.setattr(runner, '_ensure_v2', AsyncMock())
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert office.call_count == 1
+    ctx.db.close()
+
+
 def test_screen_v2_office_is_not_delivered(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
     ctx.notifier.bot = NS(send_message=AsyncMock())

@@ -3,6 +3,10 @@
 # Секреты сюда НЕ пишем — они в .env.
 # ====================================================================
 
+onboard:
+  # Хосты мессенджеров/соцсетей/форм: ссылка в хвосте поста на них — НЕ сторонний сайт для правила «агрегатор».
+  aggregator_neutral_hosts: [max.ru, vk.com, vk.ru, vk.cc, vk.me, ok.ru, instagram.com, instagr.am, whatsapp.com, wa.me, x.com, twitter.com, t.co, youtube.com, youtu.be, facebook.com, fb.com, fb.me, m.me, tiktok.com, threads.net, threads.com, discord.gg, discord.com, viber.com, invite.viber.com, forms.gle, docs.google.com/forms, forms.yandex.ru, forms.yandex.com, forms.office.com]
+
 letters:
   variant_mode: "split"   # split = случайно base/voice на каждое письмо; base / voice = всегда один вариант
   voice_share: 0.5        # доля voice в режиме split

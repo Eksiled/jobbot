@@ -208,7 +208,7 @@ def main() -> None:
     pools = collect_from_pools(args.pools)
     aggregators = {name for name, rec in pools.items()
                    if name not in onboard.aggregator_allow_channels and
-                   is_aggregator(aggregator_streak(rec['posts'], employer_hosts=onboard.employer_link_hosts),
+                   is_aggregator(aggregator_streak(rec['posts'], employer_hosts=onboard.aggregator_link_hosts),
                                  min_streak_exclusive=onboard.aggregator_streak)}
     pool_jobs = {uname: [text for text in rec["texts"] if looks_like_job_post(text)]
                  for uname, rec in pools.items()}

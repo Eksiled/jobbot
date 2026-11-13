@@ -534,3 +534,13 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - **Новые 35: shortlist 22 / keep 5 / drop 8.** shortlist по направлениям: mixed 5, legal 4 (tohuntalawyer, legaltalents, legaljobs_ip_it, aestheticsoflawjob), marketing 3, other 3, data 2 (odsjobs, datajob),
   product 2 (hireproproduct, jobstobefound), content 1 (zdemcv), education 1 (lab_vacancies), support_ops 1 (jobsgovind — индийские госвакансии). **HR — 0.** drop: образовательные медиа и юр. блоги (0 вакансий).
 - Подписку на новые не ставили (ждёт решения владельца).
+
+## 13.11 ~21:30–22:15 — similar по 22 новым + HR веб-поиск + дочитка неразмеченных (апрув владельца в этой сессии: «Если ты говоришь что там риск низкий то запускай сейчас»; подписку на 22 — «нет», не HR)
+- `similar --daily-cap 60` по 22 shortlist-каналам предыдущего прогона (`similar_seeds_new22_20261113.txt`), 3 пачки 8/8/6: **22 резолва (день 56/60), 0 FloodWait, 0 ошибок, +42** (`tg_similar2`).
+  Урожай: datajob 8, freshers_job_work 6, lab_vacancies 5, jobupdates4/odsjobs по 4. Лог `similar_run_20261113_2134_new22.log`.
+- HR веб-поиск (WebSearch ×3 + pampadu/sostav/t-j подборки): 16 хэндлов, 6 уже в каталоге, 10 новых → preview: посты у 4 (hr_jobster, newhrvacancies, hr_programmer, forchiefs), 6 — чаты/закрытые (hr_only, hr_recrute, job_in_hr, hr_logovo, hr_recruiter_ukraine, hrmarket) → не в каталоге.
+- Дочитка `fetch_channel_preview --unlabeled`: выбрано 324, с постами 29 (516 постов), без превью 295 (личные/закрытые), чаты пропущены 633, 429 — 0.
+- Пайплайн: preview 42 (775 постов); бэкап `db.sqlite.20261113-220238` → `catalog_build --new-source web_search` (новых 3 — HR веб, обновлено 3666; `status` сборка/разметка НЕ трогают — проверено по коду для catalog-cleanup);
+  бэкап `db.sqlite.20261113-220513` → label `--llm` (865 попыток, 0 ошибок). Каталог **3725**; HR в каталоге 57, из них shortlist 31.
+- Итог: similar-42 — shortlist 24 (data 6, engineering 5, mixed 5, other 4, legal 3, hr 1) / keep 3 / drop 12 / без тира 3; HR-веб — shortlist 3 (newhrvacancies mixed, hr_programmer marketing, forchiefs mixed), hr_jobster drop;
+  дочитка-29 — shortlist 13 (mixed 5, **hr 2**, engineering 2, finance/support_ops/sales/design по 1) / keep 2 / drop 7 / без тира 7. Подписку не ставили.

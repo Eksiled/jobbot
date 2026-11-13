@@ -152,22 +152,24 @@ def post_tail_kind(post: Mapping, *, employer_hosts, channel: str | None = None)
         kinds = {'contact'} if (has_email or _TAIL_CONTACT.search(contact_text) or any(
             _mention_is_contact(contact_text, m, channel) for m in _MENTION.finditer(contact_text)
         )) else set()
-        kinds.update(link_kind(m.group(), employer_hosts=employer_hosts)
-                     for m in urls if not _self_telegram_link(m.group(), channel))
+        kinds.update(kind for m in urls if not _self_telegram_link(m.group(), channel)
+                     if (kind := link_kind(m.group(), employer_hosts=employer_hosts)) is not None)
         for link in post.get('links') or []:
             label = link.get('text') or ''
             if (label and not _self_telegram_link(link.get('url') or '', channel)
                     and re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', line)):
-                kinds.add(link_kind(link.get('url') or '', employer_hosts=employer_hosts))
+                kind = link_kind(link.get('url') or '', employer_hosts=employer_hosts)
+                if kind is not None:
+                    kinds.add(kind)
         for kind in ('contact', 'external', 'employer'):
             if kind in kinds:
                 return kind
-        if kinds:
-            return 'none'
     kinds = set()
     for button in post.get('buttons') or []:
         if not _self_telegram_link(button.get('url') or '', channel):
-            kinds.add(link_kind(button.get('url') or '', employer_hosts=employer_hosts))
+            kind = link_kind(button.get('url') or '', employer_hosts=employer_hosts)
+            if kind is not None:
+                kinds.add(kind)
     return next((kind for kind in ('external', 'employer', 'contact') if kind in kinds), 'none')
 
 

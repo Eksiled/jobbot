@@ -117,9 +117,23 @@ def test_path_prefix_applies_to_employer_hosts():
     ({'text': 'Job\nApply (here)', 'links': [{'url': 'https://example.com', 'text': 'here'}]}, 'external'),
     ({'text': 'Job\nApply', 'links': [{'url': 'https://example.com', 'text': ''}]}, 'none'),
     ({'text': 'Apply', 'links': [{'url': 'unknown', 'text': 'Apply'}],
-      'buttons': [{'url': 'https://example.com'}]}, 'none'),
+      'buttons': [{'url': 'https://example.com'}]}, 'external'),
 ])
 def test_tail(post, expected):
+    assert post_tail_kind(post, employer_hosts=HOSTS) == expected
+
+
+@pytest.mark.parametrize(('prefix', 'buttons', 'expected'), [
+    ('https://site.example.com/x\n', [], 'external'),
+    ('', [{'url': 'https://t.me/recruiter'}], 'contact'),
+    ('', [], 'none'),
+])
+def test_unclassifiable_hashtag_anchor_does_not_decide_tail(prefix, buttons, expected):
+    post = {
+        'text': prefix + '#Business #Administration',
+        'links': [{'url': '?q=%23Business', 'text': '#Business'}],
+        'buttons': buttons,
+    }
     assert post_tail_kind(post, employer_hosts=HOSTS) == expected
 
 

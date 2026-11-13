@@ -55,9 +55,7 @@ def _read_json(ctx, key, expected):
     except (ValueError, TypeError):
         ctx.log.warning('[tg_post_search] invalid %s', key, exc_info=True)
         value = expected()
-        if key == _RETRY_KEY:
-            ctx.db.set_meta(key, '')
-        elif key == 'post_search_pending':
+        if key == 'post_search_pending':
             _save_json(ctx, key, value)
         return value
 
@@ -84,35 +82,23 @@ def _retry_at(wait_till, run_local_date, tz, jitter_seconds):
 
 
 def _next_wake(now, daily_target, entry, tz, jitter_seconds):
-    """Return (target, is_retry, clear_entry, invalid_entry)."""
-    if not entry:
-        return daily_target, False, False, False
+    """Return the next target and its daily, retry, drop, or invalid mode."""
+    if entry is None:
+        return daily_target, 'daily'
     try:
         at = _parse_utc(entry['at'])
         day = date.fromisoformat(entry['day'])
         if at is None or at > _retry_bound(day, tz) or now.astimezone(UTC) > _retry_bound(day, tz):
             raise ValueError('invalid or expired retry')
     except (KeyError, TypeError, ValueError, OverflowError):
-        return daily_target, False, True, True
+        return daily_target, 'invalid'
     if at <= now.astimezone(UTC):
         at = now.astimezone(UTC) + timedelta(seconds=jitter_seconds)
         if at > _retry_bound(day, tz):
-            return daily_target, False, True, True
+            return daily_target, 'invalid'
     if daily_target.astimezone(UTC) <= at:
-        return daily_target, False, True, False
-    return at, True, False, False
-
-
-async def _quota_wait_till(ctx, client):
-    try:
-        _, wait = await _check_flood_locked(client)
-        return wait.isoformat() if wait else None
-    except Exception as exc:
-        seconds = flood_seconds(exc)
-        if seconds is not None:
-            set_flood_backoff(ctx, seconds)
-        ctx.log.warning('[tg_post_search] quota wait_till check failed', exc_info=True)
-        return None
+        return daily_target, 'drop'
+    return at, 'retry'
 
 
 async def _guard_alert(ctx):
@@ -216,13 +202,13 @@ async def search_query(ctx, client, query, stats):
                     if page == 0:
                         if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
                             return rows, 'cap'
-                        previous = await _check_remains_locked(client)
+                        previous, wait_till = await _check_flood_locked(client)
                         if stats['remains_before'] is None:
                             stats['remains_before'] = previous
                         stats['remains_after'] = previous
                         if previous is None or previous <= 0:
                             if previous == 0:
-                                stats['quota_wait_till'] = await _quota_wait_till(ctx, client)
+                                stats['quota_wait_till'] = wait_till.astimezone(UTC).isoformat() if wait_till else None
                             return rows, 'quota' if previous is not None else 'error'
                         ctx.db.log('tg_post_search', 'search_call', target=query)
                         stats['queries'] += 1
@@ -589,11 +575,18 @@ async def post_search_loop(ctx, client):
         target += timedelta(minutes=random.uniform(0, cfg.jitter_minutes))
         if target <= now:
             target += timedelta(days=1)
-        entry = _read_json(ctx, _RETRY_KEY, dict)
-        target, retry, clear, invalid = _next_wake(
+        raw = ctx.db.get_meta(_RETRY_KEY)
+        try:
+            entry = json.loads(raw) if raw else None
+            if raw and not isinstance(entry, dict):
+                raise ValueError('unexpected type')
+        except (ValueError, TypeError):
+            entry = {}
+        target, mode = _next_wake(
             now, target, entry, tz_of(ctx.app.cfg), random.uniform(60, 300))
-        if clear:
-            if invalid:
+        retry = mode == 'retry'
+        if mode in ('drop', 'invalid'):
+            if mode == 'invalid':
                 ctx.log.warning('[tg_post_search] invalid or expired retry')
             ctx.db.set_meta(_RETRY_KEY, '')
         remaining = (target.astimezone(UTC) - now.astimezone(UTC)).total_seconds()

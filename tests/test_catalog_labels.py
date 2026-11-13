@@ -40,17 +40,17 @@ def test_parse_resolve_and_summary():
              'liveness': 'dead'},
             {'kind': 'channel', 'purpose': 'vacancies', 'purpose_direction': 'hr',
              'liveness': 'active_30d'}]
-    assert summarize(rows)['junk_share'] == 0.5
     assert summarize(rows)['purpose_direction'] == {'hr': 2}
-    assert summarize([])['junk_share'] == 0
     rows.append({'kind': None, 'purpose': None, 'liveness': 'dead'})
+    rows.append({'kind': 'personal', 'purpose': 'ads_spam', 'liveness': 'no_data'})
+    rows.extend({'kind': 'channel', 'purpose': purpose, 'liveness': 'active_30d'}
+                for purpose in ('news_content', 'other'))
     summary = summarize(rows)
-    assert summary['unclassified'] == 1
-    assert summary['junk'] == 2
-    assert summary['junk_share'] == 2 / 3
-    assert summary['junk_share_classified'] == 0.5
-    assert summarize([rows[-1]])['junk_share_classified'] == 0
-    assert summarize([])['unclassified'] == 0
+    assert summary['junk_criteria'] == {'ads_spam': 1, 'news_content': 1, 'other': 1,
+                                        'personal': 2, 'dead': 2, 'no_data': 1,
+                                        'unclassified': 1}
+    assert all(value == 0 for value in summarize([])['junk_criteria'].values())
+    assert not {'junk', 'junk_share', 'junk_share_classified'} & summary.keys()
 
 
 def test_make_llm_disables_sdk_retries(monkeypatch):
@@ -111,9 +111,16 @@ def test_script_dry_run_apply_backup_and_cache(tmp_path):
     path, pool = make_data(tmp_path)
     llm = FakeLLM()
     args = ['--db', str(path), '--pools', str(pool), '--workers', '1']
-    assert main(args, llm_factory=lambda: llm) == 0
+    with pytest.raises(SystemExit):
+        main(args, llm_factory=lambda: llm)
+    assert llm.calls == 0
+    assert main(args + ['--limit', '1'], llm_factory=lambda: llm) == 0
     with sqlite3.connect(path) as conn:
         assert conn.execute('SELECT count(*) FROM channel_catalog WHERE labeled_at IS NOT NULL').fetchone()[0] == 0
+        assert conn.execute('SELECT count(*) FROM llm_cache').fetchone()[0] == 1
+    cached_dry = FakeLLM()
+    assert main(args + ['--limit', '1'], llm_factory=lambda: cached_dry) == 0
+    assert cached_dry.calls == 0
     assert main(args + ['--apply'], llm_factory=lambda: llm) == 0
     assert list((tmp_path / 'backups').glob('*.pre_catalog_labels'))
     with sqlite3.connect(path) as conn:
@@ -126,6 +133,50 @@ def test_script_dry_run_apply_backup_and_cache(tmp_path):
     cached = FakeLLM()
     assert main(args + ['--apply', '--llm-cap', '0'], llm_factory=lambda: cached) == 0
     assert cached.calls == 0
+
+
+def test_partial_batch_is_flushed_after_failure(tmp_path, monkeypatch):
+    path, pool = make_data(tmp_path)
+    calls = iter([('ok', {'kind': 'channel', 'purpose': 'vacancies', 'direction': 'hr'}),
+                  RuntimeError('unexpected failure')])
+
+    def run(self, username, prompt):
+        result = next(calls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(catalog_script._Calls, 'run', run)
+    monkeypatch.setattr(catalog_script, 'as_completed', lambda futures: iter(futures))
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply']
+    with pytest.raises(RuntimeError, match='unexpected failure'):
+        main(args, llm_factory=FakeLLM)
+    with sqlite3.connect(path) as conn:
+        row = conn.execute("SELECT kind, purpose FROM channel_catalog WHERE username='first'").fetchone()
+    assert row == ('channel', 'vacancies')
+
+
+def test_flush_failure_preserves_original_exception(tmp_path, monkeypatch, caplog):
+    path, pool = make_data(tmp_path)
+    monkeypatch.setattr(catalog_script, 'as_completed', lambda futures: iter(futures))
+    results = iter([('ok', {'kind': 'channel', 'purpose': 'vacancies', 'direction': 'hr'}),
+                    RuntimeError('original failure')])
+
+    def run(self, username, prompt):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def fail_flush(self, labels):
+        raise sqlite3.OperationalError('flush failure')
+
+    monkeypatch.setattr(catalog_script._Calls, 'run', run)
+    monkeypatch.setattr(DB, 'set_catalog_labels', fail_flush)
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply']
+    with pytest.raises(RuntimeError, match='original failure'):
+        main(args, llm_factory=FakeLLM)
+    assert 'Cannot flush catalog labels' in caplog.text
 
 
 def test_script_failure_and_cap(tmp_path, monkeypatch):

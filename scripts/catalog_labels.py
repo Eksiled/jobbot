@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 from core.catalog_labels import build_prompt, liveness, parse_labels, resolve_kind, summarize  # noqa: E402
 from core.config import DB_PATH, Settings, load_app  # noqa: E402
-from core.db import DB, cache_key, connect_readonly  # noqa: E402
+from core.db import DB, cache_key, connect_readonly, utcnow_iso  # noqa: E402
 from core.privacy import private_values  # noqa: E402
 from core.text_gen import TextGen  # noqa: E402
 from scripts.catalog_build import POOL_GLOB, collect_from_pools  # noqa: E402
@@ -27,6 +27,44 @@ from scripts.catalog_build import POOL_GLOB, collect_from_pools  # noqa: E402
 log = logging.getLogger(__name__)
 MODEL = "deepseek-chat"
 CACHE_KIND = "catalog_labels_v1"
+
+
+class _Cache:
+    def __init__(self, db, path):
+        self.db = db
+        self.conn = None
+        if db is None:
+            try:
+                self.conn = sqlite3.connect(path, timeout=30)
+            except sqlite3.Error as exc:
+                log.warning("Cannot open LLM cache: %s", exc)
+
+    def get(self, key):
+        try:
+            if self.db is not None:
+                return self.db.cache_get(key)
+            if self.conn is not None:
+                row = self.conn.execute("SELECT response FROM llm_cache WHERE key=?", (key,)).fetchone()
+                return row[0] if row else None
+        except Exception as exc:
+            log.warning("Cannot read LLM cache: %s", exc)
+        return None
+
+    def set(self, key, kind, response):
+        try:
+            if self.db is not None:
+                self.db.cache_set(key, kind, response)
+            elif self.conn is not None:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO llm_cache(key, kind, response, created_at) VALUES (?,?,?,?)",
+                    (key, kind, response, utcnow_iso()))
+                self.conn.commit()
+        except Exception as exc:
+            log.warning("Cannot write LLM cache: %s", exc)
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
 
 
 def make_llm():
@@ -110,6 +148,8 @@ def main(argv=None, *, llm_factory=None):
     parser.add_argument("--usernames")
     parser.add_argument("--report-json")
     args = parser.parse_args(argv)
+    if not args.apply and args.limit is None and args.usernames is None:
+        parser.error("dry run calls the paid API; pass --limit or --usernames, or use --apply")
     if not 1 <= args.workers <= 8 or args.llm_cap < 0 or (args.limit is not None and args.limit < 0):
         parser.error("workers must be 1..8; limit and llm-cap must be nonnegative")
     try:
@@ -129,6 +169,7 @@ def main(argv=None, *, llm_factory=None):
     except Exception as exc:
         log.error("Cannot prepare database or backup: %s", exc)
         return 2
+    cache = _Cache(db, args.db)
     try:
         rows = conn.execute("SELECT username, title, peer_type, last_post_ts FROM channel_catalog "
                             "WHERE status='candidate' ORDER BY quality_score DESC, username").fetchall()
@@ -169,7 +210,7 @@ def main(argv=None, *, llm_factory=None):
                     continue
                 prompt = build_prompt(username, row['title'], row['peer_type'], posts)
                 key = cache_key(CACHE_KIND, MODEL, prompt)
-                cached = db.cache_get(key) if db is not None else None
+                cached = cache.get(key)
                 parsed = parse_labels(cached) if cached else None
                 if parsed is not None:
                     stats['cache_hits'] += 1
@@ -184,8 +225,7 @@ def main(argv=None, *, llm_factory=None):
                 label, key, peer = futures[future]
                 outcome, parsed = future.result()
                 if outcome == 'ok':
-                    if db is not None:
-                        db.cache_set(key, CACHE_KIND, json.dumps(parsed))
+                    cache.set(key, CACHE_KIND, json.dumps(parsed))
                     label.update(kind=resolve_kind(parsed['kind'], peer, label['username']),
                                  purpose=parsed['purpose'], purpose_direction=parsed['direction'])
                     stats['labelled'] += 1
@@ -200,8 +240,15 @@ def main(argv=None, *, llm_factory=None):
             raise
         else:
             executor.shutdown(wait=True)
-        if batch:
-            db.set_catalog_labels(batch)
+        finally:
+            if batch:
+                propagating = sys.exc_info()[0] is not None
+                try:
+                    db.set_catalog_labels(batch)
+                except Exception:
+                    if not propagating:
+                        raise
+                    log.warning("Cannot flush catalog labels while handling an error", exc_info=True)
         stats['api_calls'] = calls.count
         stats['cap_reached'] = calls.cap_reached
         summary = summarize(report)
@@ -215,6 +262,7 @@ def main(argv=None, *, llm_factory=None):
                 indent=2, default=str), encoding='utf-8')
         return 0
     finally:
+        cache.close()
         if db is not None:
             db.close()
         else:

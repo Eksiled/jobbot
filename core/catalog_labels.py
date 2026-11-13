@@ -10,7 +10,6 @@ from core.direction import DIRECTIONS, _distinct_posts
 KINDS = ("channel", "chat", "personal", "bot", "unavailable")
 PURPOSES = ("vacancies", "aggregator", "news_content", "ads_spam", "other")
 LIVENESS = ("active_30d", "active_90d", "dead", "no_data")
-JUNK_PURPOSES = ("ads_spam", "other", "news_content")
 
 
 def liveness(post_dates: list[int], last_post_ts: str | None, *, now: datetime,
@@ -89,19 +88,18 @@ def resolve_kind(llm_kind: str, peer_type: str | None, username: str) -> str:
 
 
 def summarize(labels: list[dict]) -> dict:
-    """Summarize label distributions and the share considered junk."""
+    """Summarize label distributions and individual junk criteria."""
     result = {field: dict(Counter(row.get(field) for row in labels))
               for field in ("kind", "purpose", "liveness")}
     result["purpose_direction"] = dict(Counter(
         row.get("purpose_direction") for row in labels
         if row.get("purpose") in ("vacancies", "aggregator")))
-    junk = sum(row.get("purpose") in JUNK_PURPOSES or row.get("liveness") == "dead"
-               or row.get("kind") == "personal" for row in labels)
-    result["junk"] = junk
-    result["junk_share"] = junk / len(labels) if labels else 0
-    classified = [row for row in labels if row.get("kind") is not None]
-    classified_junk = sum(row.get("purpose") in JUNK_PURPOSES or row.get("liveness") == "dead"
-                          or row.get("kind") == "personal" for row in classified)
-    result["unclassified"] = len(labels) - len(classified)
-    result["junk_share_classified"] = classified_junk / len(classified) if classified else 0
+    result["junk_criteria"] = {
+        **{value: sum(row.get("purpose") == value for row in labels)
+           for value in ("ads_spam", "news_content", "other")},
+        "personal": sum(row.get("kind") == "personal" for row in labels),
+        **{value: sum(row.get("liveness") == value for row in labels)
+           for value in ("dead", "no_data")},
+        "unclassified": sum(row.get("kind") is None for row in labels),
+    }
     return result

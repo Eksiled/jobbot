@@ -167,6 +167,19 @@ def test_ambiguous_company_names_are_skipped(name, caplog):
     assert _replace_company_names("IT recruiter, HR-tech", profile) == "IT recruiter, HR-tech"
 
 
+def test_short_company_with_trailing_legal_form_is_retained():
+    profile = Profile(summary="Worked at X5 Group", experience=[{"company": "X5 Group"}])
+    assert profile_company_names(profile) == ["X5 Group"]
+    assert letter_company_leaks("I worked at X5 Group", profile) == ["X5 Group"]
+    assert _replace_company_names("Worked at X5 Group", profile) == "Worked at прошлое место"
+    assert "X5 Group" not in render_profile_for_letter(profile)
+
+
+@pytest.mark.parametrize("name", ["ООО «X5»", "X5", "AB", "Group"])
+def test_short_or_generic_company_names_are_still_skipped(name):
+    assert profile_company_names(Profile(experience=[{"company": name}])) == []
+
+
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
 @pytest.mark.parametrize("fallback", [False, True])
 def test_final_letter_reports_names_including_fallback(monkeypatch, method, fallback):

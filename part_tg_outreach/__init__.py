@@ -534,6 +534,7 @@ async def _shadow_tick(ctx):
             block = _autopilot_draft_block(ctx, profile, draft, text, username)
             draft_reason = ('деталь из образца голоса' if block and block[0] == 'leak' else
                             'кодовая фраза требует проверки' if block and block[0] == 'phrase' else
+                            'название компании: ' + ', '.join(block[1][:3]) if block and block[0] == 'company' else
                             'подозрительное содержимое: ' + '; '.join(block[1][:3]) if block else '')
         checks.append(Check('draft', not draft_reason, draft_reason or 'проверен'))
     failure = first_failure(checks)

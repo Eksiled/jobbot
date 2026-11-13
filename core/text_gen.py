@@ -684,11 +684,16 @@ def profile_company_names(profile: Profile) -> list[str]:
                "freelance", "self-employed", "самозанятый"}
 
     def add_name(value: str) -> None:
-        value = legal_forms.sub(" ", value.translate(str.maketrans("", "", "«»\"'")))
+        original = " ".join(value.translate(str.maketrans("", "", "«»\"'")).split()).strip(" ,.;")
+        value = legal_forms.sub(" ", original)
         value = " ".join(value.split()).strip(" ,.;")
         if len(value) < 3 or value.isdigit() or value.casefold() in generic:
-            logging.getLogger("jobbot").debug("[textgen] skipped ambiguous company name: %s", value)
-            return
+            if (value and original.startswith(value) and original != value and len(original) >= 3
+                    and original.casefold() not in generic):
+                value = original
+            else:
+                logging.getLogger("jobbot").debug("[textgen] skipped ambiguous company name: %s", value)
+                return
         names.append(value)
 
     for entry in getattr(profile, "experience", None) or []:

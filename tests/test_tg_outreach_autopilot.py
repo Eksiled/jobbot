@@ -262,6 +262,19 @@ def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
     ctx.tg_client.send_file.assert_not_awaited()
 
 
+def test_shadow_company_leak_records_block(monkeypatch):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'X5 Group'}]))
+    ctx.textgen.outreach.return_value = 'Worked at X5 Group.'
+    before = ctx.db.row.copy()
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == (
+        'block', 'draft: название компании: X5 Group')
+    assert ctx.db.row == before
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.notifier.confirm.assert_not_awaited()
+
+
 def test_shadow_blocks_office_before_generation(monkeypatch):
     ctx = shadow_context(monkeypatch)
     ctx.app.profile.location = 'Белград, Сербия'

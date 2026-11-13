@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config
+from core.config import Config, Profile
 from core.db import DB
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL, Decision, Notifier
 from part_hh import runner
@@ -161,6 +161,29 @@ def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
         nf.choose.assert_not_awaited()
         nf.triage.assert_awaited_once()
         assert db.hh_get('1')['status'] == 'declined'
+    finally:
+        db.close()
+
+
+def test_apply_dialog_warns_about_company_leak(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', status='matched')
+    profile = Profile(experience=[{'company': 'Acme'}])
+    nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(),
+                         confirm=AsyncMock(return_value=Decision('send', 'edited')),
+                         triage=AsyncMock())
+    ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
+                          app=SimpleNamespace(profile_for=lambda key: profile),
+                          textgen=SimpleNamespace(cover_letter=Mock(return_value='Worked at Acme')))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
+    monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
+    try:
+        outcome = asyncio.run(runner.run_apply_dialog(
+            ctx, vac_id='1', url='url', title='Title', decide_card=None,
+            triage_card='card', include_decide=False, text='description'))
+        assert outcome.action == 'submit'
+        assert nf.confirm.await_args.kwargs['header'].startswith(
+            '⚠️ В письме осталось название компании: Acme — поправь перед отправкой\n')
     finally:
         db.close()
 

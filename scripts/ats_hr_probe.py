@@ -13,9 +13,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from openpyxl import load_workbook
-
 ROOT = Path(__file__).resolve().parent.parent
+MAX_BYTES = 20 * 1024 * 1024
 OUTPUT = ROOT / 'data' / 'ats_probe'
 DEFAULT_XLSX = r'C:\Users\1\Desktop\Доноры\itrelocate_companies.xlsx'
 HOSTS = {
@@ -70,10 +69,23 @@ def detect_remote(location='', *explicit):
                 return True
             if value in ('on-site', 'onsite', 'office', 'hybrid', 'false'):
                 return False
+    if re.search(r'\b(?:hybrid|on-site|onsite|in-office|office-based|office|гибрид\w*|офис\w*)\b', location or '', re.I):
+        return False
     return True if REMOTE.search(location or '') else None
 
 
+def is_target_company(company):
+    return any(re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', company, re.I) for name in TARGETS)
+
+
+def _cell(row, header, key):
+    index = header[key]
+    return row[index] if index < len(row) else None
+
+
 def read_boards(path):
+    from openpyxl import load_workbook
+
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         rows = workbook['Vacancies'].iter_rows(values_only=True)
@@ -83,18 +95,15 @@ def read_boards(path):
             raise ValueError('Vacancies sheet must contain: ' + ', '.join(required))
         boards, skipped = defaultdict(set), defaultdict(set)
         for row in rows:
-            def cell(key):
-                index = header[key]
-                return row[index] if index < len(row) else None
-            company = str(cell('company') or '').strip()
+            company = str(_cell(row, header, 'company') or '').strip()
             if not company:
                 continue
-            found = {board for board in (extract_board(cell('original url')), extract_board(cell('apply url'))) if board}
+            found = {board for board in (extract_board(_cell(row, header, 'original url')), extract_board(_cell(row, header, 'apply url'))) if board}
             if found:
                 for board in found:
                     boards[board].add(company)
             else:
-                skipped[str(cell('ats') or 'Не указан').strip()].add(company)
+                skipped[str(_cell(row, header, 'ats') or 'Не указан').strip()].add(company)
         return boards, skipped
     finally:
         workbook.close()
@@ -114,21 +123,37 @@ def endpoint(ats, slug):
 
 
 class Fetcher:
-    def __init__(self):
+    def __init__(self, sleep=time.sleep, clock=time.monotonic, opener=urlopen):
         self.requested = False
+        self.sleep = sleep
+        self.clock = clock
+        self.opener = opener
+        self.cooldowns = {}
 
     def get(self, url):
+        host = urlsplit(url).hostname
         for attempt in range(2):
             if self.requested:
-                time.sleep(random.uniform(1.0, 2.5))
+                self.sleep(random.uniform(1.0, 2.5))
+            remaining = self.cooldowns.get(host, 0) - self.clock()
+            if remaining > 0:
+                self.sleep(remaining)
             self.requested = True
             try:
-                with urlopen(Request(url, headers={'User-Agent': 'jobbot-research/1.0'}), timeout=20) as response:
-                    return response.read()
+                with self.opener(Request(url, headers={'User-Agent': 'jobbot-research/1.0'}), timeout=20) as response:
+                    data = response.read(MAX_BYTES + 1)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError('response too large')
+                    return data
             except HTTPError as exc:
-                if exc.code != 429 or attempt:
+                if exc.code != 429:
                     raise
-                time.sleep(60)
+                retry_after = exc.headers.get('Retry-After', '') if exc.headers else ''
+                delay = min(900, max(60, int(retry_after))) if re.fullmatch(r'[+-]?[0-9]+', retry_after) else 60
+                self.cooldowns[host] = self.clock() + delay
+                if attempt:
+                    raise
+                self.sleep(delay)
 
 
 def fetch_board(fetcher, ats, slug):
@@ -254,7 +279,7 @@ def main():
         lines.append(f'- {company}: {count}')
     lines += ['', '## HR-вакансии целевых компаний', '']
     for job in hr:
-        if any(name.casefold() in job['company'].casefold() for name in TARGETS):
+        if is_target_company(job['company']):
             lines.append(f'- {job["company"]}: {job["title"]} — {job["location"]} ({job["url"]})')
     lines += ['', '## Пропущенные ATS: число компаний', '']
     for ats, companies in sorted(skipped.items()):

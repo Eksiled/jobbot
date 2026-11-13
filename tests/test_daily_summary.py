@@ -161,14 +161,14 @@ def test_database_event_counts_and_items(tmp_path):
     con.execute("INSERT INTO action_log (ts,module,action) VALUES (?,'tg','deferred')", (u,))
     con.execute("INSERT INTO hh_applications (vacancy_id,status,created_at) VALUES ('deferred','deferred',?)", (old,))
     con.execute("INSERT INTO tg_vacancies (source_channel,message_id,text,status,created_at,outreach_status) VALUES ('c',5,'Deferred','digested',?,'deferred')", (old,))
-    for status in ('matched', 'drafted', 'sent', 'needs_manual', 'deferred'):
+    for status in ('matched', 'drafted', 'sent', 'needs_manual', 'deferred', 'declined', 'skipped'):
         con.execute("INSERT INTO hh_applications (vacancy_id,status,created_at,match_scores) VALUES (?,?,?,?)",
                     (f'profile-{status}', status, inside, status))
     counts = db.daily_summary_counts(s, u)
     assert (counts['hh_sent_bot'], counts['hh_sent_manual'], counts['tg_email'], counts['tg_dm'], counts['deferred']) == (1, 0, 1, 1, 3)
     assert db.daily_summary_counts(u, '2026-11-10T00:00:00+00:00')['deferred'] == 3
     assert counts['outcomes']['reply'] == 1
-    assert set(counts['profile_scores']) == {None, 'matched', 'drafted', 'sent'}
+    assert set(counts['profile_scores']) == {None, 'matched', 'drafted', 'sent', 'needs_manual', 'deferred', 'declined'}
     con.execute("INSERT INTO tg_vacancies (source_channel,message_id,text,status,created_at) VALUES ('c',4,?,'digested',?)", (' \n\t\n  ' + 'x' * 90 + '\nSecond', old))
     con.execute("INSERT INTO tg_vacancies (source_channel,message_id,text,status,created_at) VALUES ('c',6,?,'digested',?)", (' \n\t', old))
     con.execute("INSERT INTO hh_applications (vacancy_id,title,status,created_at) VALUES ('c','HH role','matched',?)", ('2026-11-02T00:00:00+00:00',))

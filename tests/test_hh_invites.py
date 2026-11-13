@@ -41,7 +41,7 @@ def test_card_and_decision():
         assert nanny_invite_decision(outcome)
 
 
-def test_db_invites_and_migration(tmp_path):
+def test_db_invites_and_migration(tmp_path, monkeypatch):
     db = DB(tmp_path / 'invites.sqlite')
     for i, outcome in enumerate((None, 'viewed', 'reject', 'invite_pending', 'interview', 'invite_form', 'invite_auto')):
         vid = str(i)
@@ -50,9 +50,12 @@ def test_db_invites_and_migration(tmp_path):
     db.conn.commit()
     for i in range(7):
         assert db.hh_set_invite_pending(str(i), db.hh_get(str(i))['outcome']) is (i < 3)
+    monkeypatch.setattr('core.db.utcnow_iso', lambda: '2026-11-13T12:00:00+00:00')
     assert db.hh_confirm_invite('4', 'invite_form') == ('changed', 'invite_form')
-    assert db.hh_get('4')['outcome_at'] == '2020'
+    changed_at = db.hh_get('4')['outcome_at']
+    assert changed_at == '2026-11-13T12:00:00+00:00'
     assert db.hh_confirm_invite('4', 'invite_form') == ('same', 'invite_form')
+    assert db.hh_get('4')['outcome_at'] == changed_at
     db.mark_outcome('2', 'reject')
     assert db.hh_confirm_invite('2', 'interview') == ('locked', 'reject')
     assert db.hh_confirm_invite('missing', 'interview') == ('missing', None)
@@ -125,7 +128,7 @@ def test_reporting_pending_and_old_snapshot(tmp_path):
     assert '⏳ HH-приглашений ждут подтверждения: 2 — /invites' in render_summary(data)
 
 
-def test_funnel_invites_use_creation_window_and_pending_cas(tmp_path):
+def test_funnel_invites_use_outcome_window_and_pending_cas(tmp_path):
     db = DB(tmp_path / 'window.sqlite')
     db.add_hh('1', 'old', '', 'url', status='sent')
     db.conn.execute("UPDATE hh_applications SET created_at='2020-01-01', outcome='viewed' WHERE vacancy_id='1'")
@@ -133,6 +136,7 @@ def test_funnel_invites_use_creation_window_and_pending_cas(tmp_path):
     assert not db.hh_set_invite_pending('1', None)
     assert db.hh_get('1')['outcome'] == 'viewed'
     assert db.hh_set_invite_pending('1', 'viewed')
+    db.conn.execute("UPDATE hh_applications SET outcome_at='2020-01-01' WHERE vacancy_id='1'")
     assert db.funnel('2026-11-09', '2026-11-10')['invites']['pending'] == 0
     assert db.funnel('0000', '9999')['invites']['pending'] == 1
 

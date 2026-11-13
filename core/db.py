@@ -1241,13 +1241,16 @@ class DB:
 
     # ---------------- метрики ----------------
     @_db_locked
-    def _count(self, table: str, extra: str, since: str, until: str) -> int:
-        sql = f"SELECT COUNT(*) AS c FROM {table} WHERE created_at>=? AND created_at<?"
+    def _count(self, table: str, extra: str, since: str, until: str, *,
+               column: str = "created_at", all_time: bool = False) -> int:
+        sql = f"SELECT COUNT(*) AS c FROM {table} WHERE 1=1"
+        if not all_time:
+            sql += f" AND {column}>=? AND {column}<?"
         if table == "tg_vacancies":
             sql += " AND is_test=0"
         if extra:
             sql += " AND " + extra
-        return self.conn.execute(sql, (since, until)).fetchone()["c"]
+        return self.conn.execute(sql, () if all_time else (since, until)).fetchone()["c"]
 
     @_db_locked
     def letter_variant_stats(self) -> list[dict]:
@@ -1279,10 +1282,12 @@ class DB:
         return list(grouped.values())
 
     @_db_locked
-    def funnel(self, since_iso: str, until_iso: str) -> dict:
-        """Воронка TG+HH и исходы за [since, until) по UTC-времени создания записей.
-        TG declined считается по времени обратной связи.
-        extra-условия — фиксированные литералы из кода (без пользовательского ввода)."""
+    def funnel(self, since_iso: str, until_iso: str, *, all_time: bool = False) -> dict:
+        """Count discovery by created_at, sends by sent_at/outreach_sent_at,
+        Habr/LinkedIn applications by updated_at, and outcomes by outcome_at.
+        TG feedback uses feedback_at; untimed declines count only with all_time.
+        Action errors use ts. All windows are half-open UTC intervals.
+        """
         s, u = since_iso, until_iso
         tg = {
             "seen": self._count("tg_vacancies", "", s, u),
@@ -1290,48 +1295,55 @@ class DB:
             "duplicate": self._count("tg_vacancies", "status='duplicate'", s, u),
             "rejected": self._count("tg_vacancies", "relevance='rejected'", s, u),
             "error": self._count("tg_vacancies", "relevance='error'", s, u),
-            "declined": self.conn.execute(
-                "SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND user_feedback='disliked' "
-                "AND feedback_at>=? AND feedback_at<?", (s, u)).fetchone()[0],
+            "declined": self._count("tg_vacancies", "user_feedback='disliked'", s, u, column="feedback_at"),
         }
+        if all_time:
+            tg["declined"] += self._count("tg_vacancies", "outreach_status='declined' AND user_feedback IS NULL", s, u, all_time=True)
         hh = {
             "scanned": self._count("hh_applications", "", s, u),
             "below": self._count("hh_applications",
                                  "status='skipped' AND skip_reason LIKE '%<%'", s, u),
             "matched": self._count("hh_applications",
-                                   "status IN ('matched','drafted','sent')", s, u),
-            "sent": self._count("hh_applications", "status='sent'", s, u),
+                                   "status IN ('matched','needs_manual','drafted','deferred','declined','sent')", s, u),
+            "sent": self._count("hh_applications", "status='sent'", s, u, column="sent_at", all_time=all_time),
             "dry": self._count("hh_applications", "status='drafted'", s, u),
             "declined": self._count("hh_applications", "status='declined'", s, u),
             "deferred": self._count("hh_applications", "status='deferred'", s, u),
         }
-        habr_applied = self.conn.execute(
-            "SELECT COUNT(*) FROM habr_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
-        linkedin_applied = self.conn.execute("SELECT COUNT(*) FROM linkedin_vacancies WHERE status='applied' AND created_at>=? AND created_at<?", (s, u)).fetchone()[0]
-        applied = hh["sent"] + self._count("tg_vacancies", "outreach_status='sent'", s, u) + habr_applied + linkedin_applied
+        sources = {}
+        for source in ("habr", "linkedin"):
+            table = f"{source}_vacancies"
+            sources[source] = {
+                "seen": self._count(table, "", s, u),
+                "matched": self._count(table, "status IN ('matched','deferred','applied','declined')", s, u),
+                "applied": self._count(table, "status='applied'", s, u, column="updated_at", all_time=all_time),
+            }
+        habr_applied, linkedin_applied = sources["habr"]["applied"], sources["linkedin"]["applied"]
+        tg_sent = self._count("tg_vacancies", "outreach_status='sent'", s, u, column="outreach_sent_at", all_time=all_time)
+        applied = hh["sent"] + tg_sent + habr_applied + linkedin_applied
         outcomes = {}
         for val in ("reply", "interview", "offer", "reject", "viewed"):
-            outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u)
-                             + self._count("tg_vacancies", f"outcome='{val}'", s, u))
+            outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time)
+                             + self._count("tg_vacancies", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time))
         replied = outcomes["reply"] + outcomes["interview"] + outcomes["offer"]
-        errors = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM action_log WHERE ts>=? AND ts<? AND result='error'",
-            (s, u)).fetchone()["c"]
+        errors = self._count("action_log", "result='error'", s, u, column="ts")
         shown_hh = self._count("hh_applications", "(recommendation_delivered_at IS NOT NULL OR status IN ('matched','needs_manual','drafted','deferred','declined','sent') OR applied_by='bot')", s, u)
-        shown = {"tg": tg["relevant"], "hh": shown_hh, "total": tg["relevant"] + shown_hh}
+        shown = {"tg": tg["relevant"], "hh": shown_hh,
+                 "habr": sources["habr"]["matched"], "linkedin": sources["linkedin"]["matched"]}
+        shown["total"] = sum(shown.values())
         applied_by = {
-            "bot": self._count("hh_applications", "status='sent' AND applied_by='bot'", s, u),
-            "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u),
-            "tg": self._count("tg_vacancies", "outreach_status='sent'", s, u),
-            "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u),
+            "bot": self._count("hh_applications", "status='sent' AND applied_by='bot'", s, u, column="sent_at", all_time=all_time),
+            "manual": self._count("hh_applications", "status='sent' AND COALESCE(applied_by,'manual')<>'bot'", s, u, column="sent_at", all_time=all_time),
+            "tg": tg_sent,
+            "tg_manual": self._count("tg_vacancies", "outreach_status='sent' AND outreach_by='manual'", s, u, column="outreach_sent_at", all_time=all_time),
             "habr": habr_applied,
             "linkedin": linkedin_applied,
         }
-        return {"tg": tg, "hh": hh, "applied": applied, "replied": replied,
+        return {"tg": tg, "hh": hh, **sources, "applied": applied, "replied": replied,
                 "outcomes": outcomes, "errors": errors, "shown": shown, "applied_by": applied_by,
                 "interviews": outcomes["interview"] + outcomes["offer"],
                 "rejects": outcomes["reject"], "viewed": outcomes["viewed"],
-                "invites": {key: self._count("hh_applications", f"outcome='{value}'", s, u)
+                "invites": {key: self._count("hh_applications", f"outcome='{value}'", s, u, column="outcome_at", all_time=all_time)
                             for key, value in (("pending", "invite_pending"), ("form", "invite_form"),
                                                ("auto", "invite_auto"))}}
 
@@ -1384,9 +1396,9 @@ class DB:
             "deferred": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='deferred') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='deferred') + (SELECT COUNT(*) FROM habr_vacancies WHERE status='deferred') + (SELECT COUNT(*) FROM linkedin_vacancies WHERE status='deferred')", ()),
             "needs_manual": count("SELECT (SELECT COUNT(*) FROM hh_applications WHERE status='needs_manual') + (SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outreach_status='needs_manual')", ()),
             "linkedin_seen": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE created_at>=? AND created_at<?"),
-            "linkedin_matched": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
+            "linkedin_matched": count("SELECT COUNT(*) FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied','declined') AND created_at>=? AND created_at<?"),
             "habr_seen": count("SELECT COUNT(*) FROM habr_vacancies WHERE created_at>=? AND created_at<?"),
-            "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?"),
+            "habr_matched": count("SELECT COUNT(*) FROM habr_vacancies WHERE status IN ('matched','deferred','applied','declined') AND created_at>=? AND created_at<?"),
         }
         result["outcomes"] = {outcome: count(
             "SELECT (SELECT COUNT(*) FROM hh_applications WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
@@ -1399,11 +1411,11 @@ class DB:
         }
         result["profile_scores"] = [row[0] for row in self.conn.execute(
             "SELECT match_scores FROM tg_vacancies WHERE is_test=0 AND status='digested' AND created_at>=? AND created_at<? "
-            "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','drafted','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
+            "UNION ALL SELECT match_scores FROM hh_applications WHERE status IN ('matched','needs_manual','drafted','deferred','declined','sent') AND created_at>=? AND created_at<?", (s, u, s, u))]
         result["habr_best_keys"] = [row[0] for row in self.conn.execute(
-            "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
+            "SELECT best_key FROM habr_vacancies WHERE status IN ('matched','deferred','applied','declined') AND created_at>=? AND created_at<?", (s, u))]
         result["linkedin_best_keys"] = [row[0] for row in self.conn.execute(
-            "SELECT best_key FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied') AND created_at>=? AND created_at<?", (s, u))]
+            "SELECT best_key FROM linkedin_vacancies WHERE status IN ('matched','deferred','applied','declined') AND created_at>=? AND created_at<?", (s, u))]
         return result
 
     @_db_locked
@@ -1461,9 +1473,9 @@ class DB:
         if outcome not in ('interview', 'invite_form', 'invite_auto'):
             raise ValueError('invalid invite outcome')
         cur = self.conn.execute(
-            "UPDATE hh_applications SET outcome=? WHERE vacancy_id=? "
+            "UPDATE hh_applications SET outcome=?, outcome_at=? WHERE vacancy_id=? "
             "AND outcome IN ('invite_pending','interview','invite_form','invite_auto') AND outcome<>?",
-            (outcome, vacancy_id, outcome))
+            (outcome, utcnow_iso(), vacancy_id, outcome))
         if cur.rowcount:
             self.conn.commit()
             return 'changed', outcome

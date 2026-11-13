@@ -72,7 +72,7 @@ def test_interview_funnel_and_no_reaction(db):
         ('matched', None, None), ('deferred', None, None), ('declined', None, None),
     ]):
         db.add_hh(str(i), 'title', '', '', status=status)
-        db.conn.execute("UPDATE hh_applications SET applied_by=?, outcome=?, created_at='2020', sent_at='2020' WHERE vacancy_id=?", (origin, outcome, str(i)))
+        db.conn.execute("UPDATE hh_applications SET applied_by=?, outcome=?, outcome_at='2020', created_at='2020', sent_at='2020' WHERE vacancy_id=?", (origin, outcome, str(i)))
     for i, (outreach, outcome, feedback, method, created) in enumerate([
         (None, None, None, 'none', '2020'), ('no_contact', None, None, 'email', '2020'),
         ('sent', 'viewed', None, 'telegram', '2020'), ('skipped', None, None, 'none', '2020'),
@@ -80,13 +80,13 @@ def test_interview_funnel_and_no_reaction(db):
         ('declined', None, None, 'none', '2020'), (None, None, None, 'none', '2030'),
     ]):
         db.add_tg_vacancy('@c', i, str(i), status='digested')
-        db.conn.execute("UPDATE tg_vacancies SET outreach_status=?, outcome=?, user_feedback=?, apply_method=?, created_at=?, outreach_sent_at='2020' WHERE message_id=?", (outreach, outcome, feedback, method, created, i))
+        db.conn.execute("UPDATE tg_vacancies SET outreach_status=?, outcome=?, outcome_at='2020', user_feedback=?, apply_method=?, created_at=?, outreach_sent_at='2020' WHERE message_id=?", (outreach, outcome, feedback, method, created, i))
     db.conn.commit()
     f = db.funnel('2019', '2025')
     assert f['applied_by'] == {'bot': 1, 'manual': 3, 'tg': 1, 'tg_manual': 0, 'habr': 0, 'linkedin': 0}
     assert f['applied'] == 5 and f['replied'] == 2
     assert f['interviews'] == 2 and f['rejects'] == 1 and f['viewed'] == 2
-    assert f['shown'] == {'tg': 7, 'hh': 7, 'total': 14}
+    assert f['shown'] == {'tg': 7, 'hh': 7, 'habr': 0, 'linkedin': 0, 'total': 14}
     assert db.no_reaction('2025') == {'tg': 2, 'tg_no_contact': 2, 'hh': 1, 'silence': 2, 'total': 3}
 
 
@@ -200,6 +200,7 @@ def test_funnel_counts(db):
     db.update_tg_vacancy(1, status="digested")
     db.add_tg_vacancy("@c", 2, "b", relevance="rejected")
     db.add_hh("111", "T", "Co", "u", status="sent")
+    db.update_hh("111", sent_at="2026-01-01")
     db.add_hh("222", "T2", "Co", "u", status="skipped")
     db.update_hh("222", skip_reason="match 10% < 25%")
     f = db.funnel("0000", "9999")

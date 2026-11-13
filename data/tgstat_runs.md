@@ -522,3 +522,15 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - Пайплайн по 4 новым (апрув «потом 2»): preview `--source tg_similar2` (80 постов, `data/tgstat_pool/similar_preview_20261113.jsonl`); бэкап `db.sqlite.20261113-193743` →
   `catalog_build --new-source tg_similar2` (новых 0 — уже в каталоге, обновлено 3578); бэкап `db.sqlite.20261113-193952` → label `--llm` (805 попыток, почти всё кеш, 0 ошибок).
   Итог: shortlist 3 — devs_it (engineering, 85.8), itjobs_nocode (engineering, 77.8), stablegram (engineering/crypto, 62.0); drop 1 — remoteit (0 вакансий из 18 постов). Каталог 3638.
+
+## 13.11 ~20:40–21:15 — `similar` по 19 seed других направлений + пайплайн (апрув владельца «Да» в этой сессии; кап поднят: «если для снижения риска рестрикта — не нужно»)
+- Seed-файл `data/tg_hashtag_pool/similar_seeds_dirs_20261113.txt` (лучшие shortlist по направлениям: hr, support_ops, finance, education, content, marketing, design, product, legal, data).
+  `similar --daily-cap 35 --max-seeds 8`, 3 пачки (8/8/3), пауза между пачками 2–3 мин, внутри 20–40 с. **19 резолвов (день 34/35), 0 FloodWait, 0 ошибок, новых 35, вставлено 35** (`tg_similar2`).
+  Пустые seed: shtatno_hr, hrjobuz, rabotatochkarosta (все HR — 0), vacandi_finance, work_from_lina, fivetutors, rueventjob, designwork_vacansii. Урожай: ipitlegal 9, remoteraja 6, edujobs 5, onlinevakansii/careerfedoroff/product_jobs по 3.
+  Лог `similar_run_20261113_2039_dirs.log`, отчёты `similar_20261113_*.jsonl`.
+- Пайплайн: 1-й заход вхолостую (мой фильтр по местному времени вместо UTC → пустая выборка; бэкапы `…-205330`/`-205556`, build/label прошли по старым данным, вреда нет).
+  2-й: preview `--usernames <35>` (646 постов, `data/tgstat_pool/similar_preview_dirs_20261113.jsonl`); бэкап `db.sqlite.20261113-210314` → `catalog_build --new-source tg_similar2` (обновлено 3614);
+  бэкап `db.sqlite.20261113-210648` → label `--llm` (826 попыток, 0 ошибок). Каталог 3680.
+- **Новые 35: shortlist 22 / keep 5 / drop 8.** shortlist по направлениям: mixed 5, legal 4 (tohuntalawyer, legaltalents, legaljobs_ip_it, aestheticsoflawjob), marketing 3, other 3, data 2 (odsjobs, datajob),
+  product 2 (hireproproduct, jobstobefound), content 1 (zdemcv), education 1 (lab_vacancies), support_ops 1 (jobsgovind — индийские госвакансии). **HR — 0.** drop: образовательные медиа и юр. блоги (0 вакансий).
+- Подписку на новые не ставили (ждёт решения владельца).

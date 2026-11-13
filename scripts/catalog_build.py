@@ -171,7 +171,10 @@ def main() -> None:
     ap.add_argument("--pools", default=POOL_GLOB, help="маска jsonl-пулов TGStat")
     ap.add_argument("--top", type=int, default=40, help="сколько показать в отчёте")
     ap.add_argument("--report-only", action="store_true", help="не писать в БД, только отчёт")
+    ap.add_argument("--new-source", default="tgstat", help="source for new pool channels")
     args = ap.parse_args()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", args.new_source):
+        ap.error("--new-source must match ^[a-z][a-z0-9_]{1,31}$")
 
     db = None if args.report_only else DB(DB_PATH)
     pools = collect_from_pools(args.pools)
@@ -236,7 +239,7 @@ def main() -> None:
             "category": m.get("category"), "language": m.get("language"),
             "country": m.get("country")}.items() if value is not None}
         is_new = db.upsert_catalog_channel(
-            uname, **({"source": "tgstat"} if uname not in existing else {}), **metadata,
+            uname, **({"source": args.new_source} if uname not in existing else {}), **metadata,
             posts_seen=len(texts), job_posts=jobs,
             job_rate=round(job_rate(texts), 3), avg_views=avg_views, posts_per_day=ppd,
             first_post_ts=_iso(min(rec["dates"])) if rec["dates"] else None,

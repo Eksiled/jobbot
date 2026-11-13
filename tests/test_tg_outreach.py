@@ -588,9 +588,16 @@ def test_autopilot_missing_winner_does_not_attach_default_cv(tmp_path, monkeypat
     ctx.app.cfg.general.autopilot.tg_outreach = True
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.log = Mock()
+    before = ctx.db.row.copy()
     asyncio.run(outreach.autopilot_tick(ctx))
-    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    assert ctx.db.row == before
+    assert ctx.db.row['outreach_status'] is None
+    assert sum('профиль-победитель не найден' in str(call.args)
+               for call in ctx.log.warning.call_args_list) == 1
+    ctx.notifier.send.assert_not_awaited()
     ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
 
 

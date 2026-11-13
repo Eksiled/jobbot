@@ -1,7 +1,7 @@
 import pytest
 from test_scoring_v2_profiles import profiles
 
-from core.autopilot import pre_score_block
+from core.autopilot import _format_block
 from core.config import Config, TgOutreachCfg
 from core.relocation import RELOC_ABROAD, relocation_verdict, work_format
 
@@ -126,7 +126,7 @@ def test_foreign_office_blocks_even_if_profile_lists_relocation():
 
     profile, _ = profiles()
     profile.location = location
-    assert pre_score_block(POST_23184, profile, Config()) == 'офис/гибрид за рубежом, релокация не упомянута'
+    assert _format_block(POST_23184, profile, Config()) == 'офис/гибрид за рубежом, релокация не упомянута'
 
 
 def test_autopilot_threshold_default():

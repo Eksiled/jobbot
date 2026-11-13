@@ -213,10 +213,6 @@ tg_monitor:
     # true -> LLM гоняется только на том, что прошло по ключевым словам
     #         (экономия: явный мусор отсеивается регэкспом бесплатно).
     llm_on_keyword_match_only: true
-    # Формат работы: отсекать ТОЛЬКО явный офис/onsite БЕЗ релокации.
-    # Remote / Hybrid / «формат не указан» / с релокацией — оставляем
-    # (кандидат открыт к переезду, у гибрида есть удалённые дни).
-    require_remote: true
   # Порог match-скора TG-вакансий (0-100): прошедшие фильтр вакансии с мэтчем ниже —
   # помечаются low_match и НЕ шлются карточкой. 0 = показывать все. Транзиентный сбой
   # LLM (score=None) порог НЕ режет — карточка всё равно придёт (fail-open, класс B).
@@ -246,7 +242,6 @@ hh:
     salary: null
     experience: null    # noExperience / between1And3 / between3And6 / moreThan6
     employment: null    # full / part / project / probation
-    schedule: "remote"  # только удалёнка (fullDay / remote / flexible / shift)
     extra_params: {}    # любые доп. query-параметры HH
   stop_words: []        # если встречается в заголовке/компании — пропустить
   daily_limit: 12       # максимум откликов в день (старт консервативный: 10-15)
@@ -276,7 +271,6 @@ tg_outreach:
   # shadow_min_match: 70
   # autopilot_min_salary_rub: null
   # autopilot_min_salary_usd: null
-  # autopilot_forbidden_languages: [немец, german, испан, spanish, португал, portuguese, турец, turkish, француз, french, итальян, italian, араб, arabic, китай, chinese, mandarin, польск, polish]
   autopilot_interval_min: 20 # интервал автопилота в минутах
   # autopilot_daily_limit: 4 # суточный лимит автопилота
   # autopilot_quiet_start: 22 # начало тихих часов

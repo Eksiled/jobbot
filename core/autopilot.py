@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import NamedTuple
 
-from core.direction import POST_MARKERS, profile_direction
 from core.language_req import LANGUAGE_NAMES, LANGUAGES, missing_languages
 from core.relocation import (
     _HYBRID,
@@ -46,15 +45,6 @@ def remote_negated(text: str) -> bool:
     return bool(_REMOTE_NEG.search(text or ""))
 
 
-def pre_score_block(text: str, profile, cfg) -> str | None:
-    missing = missing_scoring_fields(profile)
-    if missing:
-        return 'профиль неполный: ' + ', '.join(missing)
-    if is_mass_hiring(text):
-        return "массовый подбор"
-    return _format_block(text, profile, cfg)
-
-
 _OFFICE_LOCATION = re.compile(r'(?<!\w)(?:location|локация|город|офис(?:е)?\s+в|office\s+in|based\s+in|located\s+in)(?!\w)', re.I)
 _LOCATION_ALIASES = tuple(alias_pattern(alias) for aliases in COUNTRY_ALIASES.values() for alias in aliases)
 
@@ -78,15 +68,16 @@ def _format_block(text: str, profile, cfg) -> str | None:
     fmt = work_format(text)
     negated = remote_negated(text)
     preference = effective_scoring(profile).format_preference
-    if preference != 'remote_only':
-        signals = work_format_signals(text)
-        if 'hybrid' in signals:
-            fmt = 'hybrid'
-        elif 'onsite' in signals:
-            fmt = 'onsite'
+    signals = work_format_signals(text)
+    if 'hybrid' in signals:
+        fmt = 'hybrid'
+    elif 'onsite' in signals:
+        fmt = 'onsite'
     if fmt == 'remote' and not negated:
         return None
     if preference != 'remote_only' and fmt in ('onsite', 'hybrid'):
+        if has_relocation(text):
+            return None
         if not format_accepting_profiles({'winner': profile}, fmt):
             return 'формат не подходит профилю'
         resolver = {key.casefold(): value for key, value in country_resolver(cfg).items()}
@@ -199,24 +190,23 @@ _SALARY = re.compile(rf'(?<!\w)(?:(?P<before>[$€₽])[ \t\u00a0]*)?(?P<low>{_N
 
 
 @lru_cache(maxsize=256)
-def _role_patterns(roles: tuple[tuple[str, bool], ...]):
+def _role_patterns(roles: tuple[str, ...]):
     patterns = []
-    for role, is_stem in roles:
+    for role in roles:
         tokens = role.split()
         last = tokens[-1]
         suffix = (r'(?:а|у|ом|е|ы|и|ой|ей|ов|ам|ами|ах)?'
                   if re.search(r'[А-Яа-яЁё]$', last) and last[-1].lower() not in 'аяыеиь'
                   and len(last) > 3 else '')
         pattern = r'\s+'.join(re.escape(token) for token in tokens)
-        ending = r'\w*' if is_stem else suffix + r'(?!\w)'
-        patterns.append(re.compile(r'(?<!\w)' + pattern + ending, re.I))
+        patterns.append(re.compile(r'(?<!\w)' + pattern + suffix + r'(?!\w)', re.I))
     return tuple(patterns)
 
 
 _ROLE_CACHE = None
 
 
-def _profile_roles(profiles) -> tuple[tuple[str, bool], ...]:
+def _profile_roles(profiles) -> tuple[str, ...]:
     global _ROLE_CACHE
     snapshot = dict(profiles)
     if _ROLE_CACHE is not None:
@@ -225,18 +215,16 @@ def _profile_roles(profiles) -> tuple[tuple[str, bool], ...]:
                 all(cached_profiles[key] is profile for key, profile in snapshot.items())):
             return result
     roles = set()
-    stems = set()
     for profile in profiles.values():
         roles.update(role.strip() for role in (getattr(profile, 'target_roles', None) or [])
                      if isinstance(role, str) and role.strip())
         roles.update(name for name, _ in effective_scoring(profile).adjacent_roles)
-        stems.update(POST_MARKERS.get(profile_direction(profile), ()))
-    result = tuple(sorted((role, False) for role in roles) + sorted((stem, True) for stem in stems))
+    result = tuple(sorted(roles))
     _ROLE_CACHE = (snapshot, result)
     return result
 
 
-def _multiple_vacancies(text: str, lines: list[str], roles: tuple[tuple[str, bool], ...]) -> bool:
+def _multiple_vacancies(text: str, lines: list[str], roles: tuple[str, ...]) -> bool:
     for match in _MULTI.finditer(text):
         clause = re.split(r'[.;!?\n]', text[:match.start()])[-1]
         if not _WORKLOAD_ACTION.search(clause) and not _WORKLOAD_PERIOD.search(text[match.end():]):

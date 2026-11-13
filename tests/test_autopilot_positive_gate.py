@@ -11,6 +11,7 @@ from core.config import Config, TgOutreachCfg
 def checks(text, score=80, username='recruiter', cfg=None):
     profile, _ = profiles()
     profile.direction = 'hr'
+    profile.target_roles = ['Recruiter', 'Рекрутер']
     config = Config(tg_outreach=cfg or TgOutreachCfg())
     return {c.name: c for c in autopilot_checks(text, profile, config, profiles={'p': profile},
                                                  score=score, username=username)}

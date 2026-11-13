@@ -2,7 +2,7 @@ import pytest
 from test_scoring_v2_profiles import profiles
 
 import core.autopilot as autopilot
-from core.autopilot import _office_countries, autopilot_checks, pre_score_block
+from core.autopilot import _format_block, _office_countries, autopilot_checks
 from core.config import Config, Profile, TgOutreachCfg
 
 
@@ -14,7 +14,6 @@ def checks(text, profile, others=None):
 
 def test_incomplete_profile_blocks_before_other_checks():
     profile = Profile()
-    assert pre_score_block('remote', profile, Config()).startswith('профиль неполный: ')
     assert not checks('remote', profile)['profile_complete'].ok
 
 
@@ -83,27 +82,68 @@ def test_office_countries_are_tied_to_location_clause(text, countries):
 def test_office_country_unknown_and_mixed_remote_is_not_a_bypass():
     profile, _ = profiles()
     profile.scoring.update(format_preference='hybrid', relocation_ready=[])
-    assert pre_score_block('Work in office; clients in Serbia', profile, Config()) == 'формат не подходит профилю'
+    assert _format_block('Work in office; clients in Serbia', profile, Config()) == 'формат не подходит профилю'
     profile.scoring['format_preference'] = 'office'
-    assert pre_score_block('Work in office; clients in Serbia', profile, Config()) == 'страна офиса не распознана'
-    assert pre_score_block('Hybrid in Berlin; remote work one day a week', profile, Config()) == 'офис вне стран профиля'
-    assert pre_score_block('Hybrid in Belgrade; headquarters in Germany', profile, Config()) is None
+    assert _format_block('Work in office; clients in Serbia', profile, Config()) == 'страна офиса не распознана'
+    assert _format_block('Hybrid in Berlin; remote work one day a week', profile, Config()) == 'офис вне стран профиля'
+    assert _format_block('Hybrid in Belgrade; headquarters in Germany', profile, Config()) is None
+
+
+@pytest.mark.parametrize('text', [
+    'Hybrid in Berlin; remote work one day a week',
+    'Work in office in Berlin; remote work one day a week',
+])
+def test_remote_only_rejects_mixed_remote_and_office_formats(text):
+    profile, _ = profiles()
+    profile.scoring['format_preference'] = 'remote_only'
+    assert not checks(text, profile)['format'].ok
+    assert checks(text + '; relocation package and visa', profile)['format'].ok
+
+
+@pytest.mark.parametrize('preference', ['hybrid', 'office', 'any'])
+def test_relocation_offer_bypasses_office_country(preference):
+    profile, _ = profiles()
+    profile.scoring.update(format_preference=preference, location_country='Armenia', relocation_ready=[])
+    text = 'Офис в Лимассоле, Кипр. Релокационный пакет и виза'
+    assert checks(text, profile)['format'].ok
+
+
+def test_legacy_config_keys_are_accepted():
+    config = Config.model_validate({'tg_monitor': {'filter': {'require_remote': True}},
+                                    'hh': {'search': {'schedule': 'remote'}},
+                                    'tg_outreach': {'autopilot_forbidden_languages': ['german']}})
+    assert config.tg_monitor.filter.require_remote is True
+    assert config.hh.search.schedule == 'remote'
+    assert 'autopilot_forbidden_languages' not in config.tg_outreach.model_dump()
 
 
 def test_role_bullets_require_word_boundaries_and_allow_russian_inflection():
     profile, _ = profiles()
     profile.direction = 'engineering'
-    profile.target_roles = ['рекрутер']
+    profile.target_roles = ['HR', 'рекрутер']
     assert checks('Jobs\n- HRBP processes\n- HRIS administration', profile)['single_vacancy'].ok
     assert not checks('Jobs\n- HR\n- рекрутера', profile)['single_vacancy'].ok
 
 
-def test_direction_markers_match_stems_at_word_start():
+def test_direction_markers_do_not_add_roles():
     profile, _ = profiles()
     profile.direction = 'hr'
-    profile.target_roles = []
-    assert not checks('Jobs\n— Рекрутер\n— Сорсер\n— HR-менеджер', profile)['single_vacancy'].ok
-    assert checks('Jobs\n— антирекрутер\n— суперсорсер', profile)['single_vacancy'].ok
+    profile.target_roles = ['Recruiter']
+    profile.scoring['adjacent_roles'] = []
+    assert checks('Jobs\n— Рекрутер\n— Сорсер\n— HR-менеджер', profile)['single_vacancy'].ok
+
+
+@pytest.mark.parametrize(('direction', 'role', 'bullets', 'ok'), [
+    ('hr', 'Recruiter', '— Подбор персонала в IT\n— Подбор персонала в регионах', True),
+    ('engineering', 'Backend Developer', '— Backend на Go\n— Frontend на React', True),
+    ('hr', 'Recruiter', '— Recruiter\n— Senior Recruiter', False),
+])
+def test_multiple_vacancies_use_only_complete_profile_roles(direction, role, bullets, ok):
+    profile, _ = profiles()
+    profile.direction = direction
+    profile.target_roles = [role]
+    profile.scoring['adjacent_roles'] = []
+    assert checks('Vacancy\n' + bullets, profile)['single_vacancy'].ok is ok
 
 
 def test_role_cache_uses_profile_identity_and_validated_adjacent_roles(monkeypatch):
@@ -122,8 +162,8 @@ def test_role_cache_uses_profile_identity_and_validated_adjacent_roles(monkeypat
     monkeypatch.setattr(autopilot, 'effective_scoring', count)
     monkeypatch.setattr(autopilot, '_ROLE_CACHE', None)
     first = autopilot._profile_roles({'p': profile})
-    assert ('Illustrator', False) in first
-    assert ('Invalid role', False) not in first
+    assert 'Illustrator' in first
+    assert 'Invalid role' not in first
     assert autopilot._profile_roles({'p': profile}) is first
     assert len(calls) == 1
     replacement = profile.model_copy(deep=True)

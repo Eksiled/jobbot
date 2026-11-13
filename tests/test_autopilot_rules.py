@@ -5,11 +5,11 @@ import pytest
 from test_scoring_v2_profiles import profiles
 
 from core.autopilot import (
+    _format_block,
     effective_mode,
     in_quiet_hours,
     is_mass_hiring,
     owner_decision,
-    pre_score_block,
     remote_negated,
     shadow_ready,
     shadow_stats,
@@ -20,7 +20,7 @@ from core.config import Config
 def format_block(text, location):
     profile, _ = profiles()
     profile.location = location
-    return pre_score_block(text, profile, Config())
+    return _format_block(text, profile, Config())
 
 
 @pytest.mark.parametrize('text', ['массовый подбор', 'массовый найм', 'подбор линейного персонала',

@@ -493,21 +493,24 @@ async def _shadow_tick(ctx):
     rows = ctx.db.tg_autopilot_shadow_candidates(cfg.shadow_min_match, since, limit=20)
     if not rows:
         return
+    warned = set()
     for vacancy in rows:
         scores = _scores_of(ctx, vacancy, "[tg_outreach]")
         best_key = best_key_from_scores(scores)
         score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
         profiles = getattr(ctx.app, 'profiles', None)
         if profiles and (best_key is None or best_key not in profiles):
-            ctx.db.add_tg_autopilot_shadow(vacancy['id'], 'block', 'профиль-победитель не найден',
-                                           score, best_key, None, [])
-            _shadow_attempts.pop(vacancy['id'], None)
-            return
+            _warn_skipped_profile(ctx, warned, best_key, None)
+            continue
         profile = ctx.app.profile_for(best_key)
         text = vacancy['text'] or ''
         username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
         checks = autopilot_checks(text, profile, ctx.app.cfg, profiles=getattr(ctx.app, 'profiles', None) or {'default': profile},
                                   score=score, username=username)
+        incomplete = next((c for c in checks if c.name == 'profile_complete' and not c.ok), None)
+        if incomplete:
+            _warn_skipped_profile(ctx, warned, best_key, incomplete.detail)
+            continue
         reason = None
         if not username:
             reason = 'нет юзернейма рекрутёра'
@@ -553,6 +556,14 @@ async def _shadow_tick(ctx):
     _shadow_attempts.pop(vacancy['id'], None)
     ctx.log.info('[tg_outreach] shadow %s: %s', vacancy['id'], verdict)
 
+
+def _warn_skipped_profile(ctx, warned, key, detail):
+    if key not in warned:
+        warned.add(key)
+        ctx.log.warning('[tg_outreach] автопилот: профиль %r: %s — его вакансии пропускаются',
+                        key, detail or 'профиль-победитель не найден')
+
+
 async def autopilot_tick(ctx):
     global _profile_missing_logged
     if profile_is_empty(ctx.app.profile):
@@ -572,28 +583,35 @@ async def autopilot_tick(ctx):
             return
         if not _can_send(ctx) or _count(ctx, _auto_day_key(ctx)) >= cfg.autopilot_daily_limit:
             return
-        rows = ctx.db.tg_outreach_autopilot_candidates(ctx.app.cfg.tg_outreach.autopilot_min_match, limit=1)
+        rows = ctx.db.tg_outreach_autopilot_candidates(ctx.app.cfg.tg_outreach.autopilot_min_match, limit=20)
         if not rows:
             return
-        vacancy = rows[0]
-        if dict(vacancy).get('is_test', 0):
-            ctx.log.error('[tg_outreach] test vacancy returned by autopilot query')
-            return
-        if vacancy["outreach_status"] not in (None, "pending"):
-            return
-        scores = _scores_of(ctx, vacancy, "[tg_outreach]")
-        best_key = best_key_from_scores(scores)
-        score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
-        profiles = getattr(ctx.app, 'profiles', None)
-        block_reason = ('профиль-победитель не найден'
-                        if profiles and (best_key is None or best_key not in profiles) else None)
-        if not block_reason:
+        warned = set()
+        for vacancy in rows:
+            if dict(vacancy).get('is_test', 0):
+                ctx.log.error('[tg_outreach] test vacancy returned by autopilot query')
+                return
+            if vacancy["outreach_status"] not in (None, "pending"):
+                return
+            scores = _scores_of(ctx, vacancy, "[tg_outreach]")
+            best_key = best_key_from_scores(scores)
+            score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
+            profiles = getattr(ctx.app, 'profiles', None)
+            if profiles and (best_key is None or best_key not in profiles):
+                _warn_skipped_profile(ctx, warned, best_key, None)
+                continue
             profile = ctx.app.profile_for(best_key)
             username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
             failure = first_failure(autopilot_checks(vacancy['text'] or '', profile, ctx.app.cfg,
                                                       profiles=profiles or {'default': profile},
                                                       score=score, username=username))
+            if failure and failure.name == 'profile_complete':
+                _warn_skipped_profile(ctx, warned, best_key, failure.detail)
+                continue
             block_reason = f'{failure.name}: {failure.detail}' if failure else None
+            break
+        else:
+            return
         if block_reason:
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])

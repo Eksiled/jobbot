@@ -328,22 +328,23 @@ I/O (`core/scoring_v2_shadow_io.py`):
 - **Кто зовёт:** `part_hh` (выбор профиля перед письмом + резюме для поповера), `part_tg_outreach`
   (выбор профиля перед ЛС), где нужен `choose`. Оценки (`match_scores`) пишет пайплайн через `core/db`.
 
-`core/autopilot.py`: чистые правила `is_mass_hiring`, `remote_negated`, `pre_score_block`, `in_quiet_hours`, `owner_decision`, `shadow_stats`, `shadow_ready`, `effective_mode` для фильтра автопилота и слепого сравнения.
+`core/autopilot.py`: чистые правила `is_mass_hiring`, `remote_negated`, `in_quiet_hours`, `owner_decision`, `shadow_stats`, `shadow_ready`, `effective_mode` для фильтра автопилота и слепого сравнения.
 
 `core.autopilot.Check` — результат именованной проверки; `autopilot_checks(text, profile, cfg, *, profiles, score, username=None)` (#148 п.5–6: профиль-победитель + все профили) возвращает полный
 упорядоченный набор, `first_failure` находит первый отказ, `extract_salary` извлекает максимум
 зарплатного диапазона и валюту. `shadow_threshold_table` сравнивает решения владельца при
 разных порогах мэтча, исключая старые записи без проверок.
 Набор проверок `autopilot_checks` (порядок = порядок отказа): `profile_complete` (#148: неполный профиль по
-`missing_scoring_fields` → автопилот для него не отправляет; `pre_score_block(text, profile, cfg)` возвращает ту же причину) ·
-`full_time` · `not_mass` · `format` (`_format_block(text, profile, cfg)`: профиль `remote_only` — как раньше, явная удалёнка или
-релокация, вердикт релокации по `Profile.location`; `hybrid`/`office`/`any` — удалёнка проходит, офис/гибрид — только если формат
-принимается (таблица `format_accepting_profiles`) И страна офиса распознана (ровно одна страна в клаузах с маркером офиса/гибрида/локации — «office in», «Локация:», «based in»…; упоминание клиентов/HQ в другой клаузе не считается; смешанные «hybrid…; remote one day» — по `work_format_signals` идут как гибрид) И входит
+`missing_scoring_fields` → вакансия пропускается без изменения статуса и записи в тень; отсутствующий победитель обрабатывается так же; один WARN на ключ профиля за тик) ·
+`full_time` · `not_mass` · `format` (`_format_block(text, profile, cfg)`: для всех профилей смешанные сигналы удалёнки и
+гибрида/офиса по `work_format_signals` считаются гибридом/офисом; профиль `remote_only` — явная удалёнка или
+релокация, вердикт релокации по `Profile.location`; `hybrid`/`office`/`any` — удалёнка и явное предложение релокации проходят, офис/гибрид без предложения — только если формат
+принимается (таблица `format_accepting_profiles`) И страна офиса распознана (ровно одна страна в клаузах с маркером офиса/гибрида/локации — «office in», «Локация:», «based in»…; упоминание клиентов/HQ в другой клаузе не считается) И входит
 в `core.remote_geo.allowed_countries(profile, cfg)` с раскрытием групп; иначе «страна офиса не распознана» / «офис вне стран
 профиля») · `grade` (по грейду кандидата `effective_scoring(profile).grade`: middle+ — блок junior/intern; junior — блок только
 стажёрских сигналов `_GRADE`; intern — без блока; «ассистент/помощник/assistant» в первых двух строках `_ASSISTANT_GRADE` = junior) ·
 `salary` (порог по умолчанию выключен) · `single_vacancy` (детектор мульти-вакансии: роли = `target_roles` + `adjacent_roles[].name`
-всех профилей + `core.direction.POST_MARKERS` их направлений, `_profile_roles(profiles)`, шаблоны `kw_pattern` с кэшем
+всех профилей, `_profile_roles(profiles)`, строгие границы слов и русские окончания последнего кириллического слова, с кэшем
 `_role_patterns`) · `languages` (#148 п.6: вакансия требует язык, которого нет в `Profile.languages` — `core.language_req.missing_languages`;
 глобальный список `autopilot_forbidden_languages` удалён) · `no_location_restriction` · `no_scam` ·
 `match` (≥ `autopilot_min_match`=80). Режим — `general.autopilot.tg_outreach_mode` = off (дефолт) | shadow | on; лимиты

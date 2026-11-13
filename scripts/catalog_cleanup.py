@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT))
 from core.catalog import aggregator_streak, is_aggregator  # noqa: E402
 from core.catalog_cleanup import (  # noqa: E402
     DEFAULT_REASONS,
+    JOB_SHARE_GUARD,
+    JOB_SHARE_MIN_POSTS,
     REASONS,
     SPAM_MIN_POSTS,
     parse_network_list,
@@ -103,6 +105,8 @@ def main(argv=None) -> int:
     parser.add_argument("--spam-min", type=float, default=0.5)
     parser.add_argument("--spam-min-posts", type=int, default=SPAM_MIN_POSTS)
     parser.add_argument("--no-jobs-min-posts", type=int, default=30)
+    parser.add_argument("--job-share-guard", type=float, default=JOB_SHARE_GUARD)
+    parser.add_argument("--job-share-min-posts", type=int, default=JOB_SHARE_MIN_POSTS)
     parser.add_argument("--examples", type=int, default=10)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--shortlist-report", action="store_true")
@@ -144,6 +148,8 @@ def main(argv=None) -> int:
                                         spam_min_posts=args.spam_min_posts,
                                         no_jobs_min_posts=args.no_jobs_min_posts,
                                         with_posts=with_posts,
+                                        job_share_guard=args.job_share_guard,
+                                        job_share_min_posts=args.job_share_min_posts,
                                         examples=args.examples, warn_unparsed=False)
                     return _marks(summary, selected)
 
@@ -169,6 +175,8 @@ def main(argv=None) -> int:
                                 dead_days=args.dead_days, spam_min=args.spam_min,
                                 spam_min_posts=args.spam_min_posts,
                                 no_jobs_min_posts=args.no_jobs_min_posts, with_posts=with_posts,
+                                job_share_guard=args.job_share_guard,
+                                job_share_min_posts=args.job_share_min_posts,
                                 examples=args.examples)
             _report(summary, selected, streaks)
             if args.shortlist_report:

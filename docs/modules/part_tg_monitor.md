@@ -19,7 +19,7 @@
   личные настройки формата и исключений не участвуют.
 - `aggregate_hits(rows, filter_cfg, ...)` исключает известные каналы и межканальные повторы, собирает
   статистику уникальных постов и запросов с сохранением peer_id/access_hash.
-- `preview_stats(posts, filter_cfg)` считает доли HR-вакансий, удалёнки и рекламы; `preview_eligible(stats, cfg, now)`
+- `preview_stats(posts, filter_cfg, *, employer_hosts)` считает доли HR-вакансий, удалёнки и рекламы (+ `aggregator_streak`, 13.11); `preview_eligible(stats, cfg, now, *, aggregator_streak_max=None)` (серия > max → не берём; `run_post_search` передаёт `onboard.aggregator_streak`, кроме каналов из `aggregator_allow_channels`)
   применяет общие отсечения, не отбрасывая каналы по доле удалёнки. Это чистые функции без I/O и БД.
 
 ### `post_search_io.py` + `channel_preview.py` — поиск каналов по постам
@@ -70,7 +70,7 @@
   остаётся); очередь кап 10 записей / 3500 симв. (старые выпадают в шапку «…и ещё K более ранних уведомлений»,
   K копится), легаси-текст >4000 шлётся хвостом. `stats['card_already_sent']` — отдельный флаг: при частичной
   остановке (`network`/`error`) в итоге и алерте видны и причина, и «карточка уже была сегодня».
-- `parse_preview_html(html)` разбирает публичные посты; `fetch_preview(username, ...)` загружает страницу;
+- `parse_preview_html(html)` разбирает публичные посты (13.11: + `links` — скрытые ссылки `{url,text}` из текста поста, `buttons` — URL-кнопки под постом; `text` прежний); `fetch_preview(username, ...)` загружает страницу;
   их также использует совместимый CLI `scripts/fetch_channel_preview.py`.
 - `DB.post_search_action_count_since(action, since)` считает дневные запросы по action_log.
 

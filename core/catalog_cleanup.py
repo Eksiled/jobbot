@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 
-REASONS = ("dead", "dead_nodata", "spam", "no_jobs", "network")
+REASONS = ("dead", "dead_nodata", "spam", "no_jobs", "network", "aggregator")
 DEFAULT_REASONS = tuple(reason for reason in REASONS if reason != "dead_nodata")
 SPAM_MIN_POSTS = 5
 EXAMPLE_FIELDS = ("username", "title", "posts_seen", "job_posts", "spam_share",
@@ -25,6 +25,7 @@ def _parse_timestamp(row: Mapping, *, warn: bool = True) -> tuple[datetime | Non
 
 
 def classify_junk(row: Mapping, *, now: datetime, network: frozenset[str] = frozenset(),
+                  aggregator: frozenset[str] = frozenset(),
                   dead_days: int = 90, spam_min: float = 0.5,
                   spam_min_posts: int = SPAM_MIN_POSTS,
                   no_jobs_min_posts: int = 30, _warn_timestamp: bool = True) -> list[str]:
@@ -51,6 +52,8 @@ def classify_junk(row: Mapping, *, now: datetime, network: frozenset[str] = froz
     if (isinstance(posts, int) and not isinstance(posts, bool) and posts > 0 and jobs == 0
             and (row.get("username") or "").lstrip("@").lower() in network):
         reasons.append("network")
+    if (row.get("username") or "").strip().lstrip("@").lower() in aggregator:
+        reasons.append("aggregator")
     return reasons
 
 
@@ -71,7 +74,7 @@ def parse_network_list(text: str) -> frozenset[str]:
 
 
 def summarize(rows: Iterable[Mapping], *, now: datetime,
-              network: frozenset[str] = frozenset(), dead_days: int = 90,
+              network: frozenset[str] = frozenset(), aggregator: frozenset[str] = frozenset(), dead_days: int = 90,
               spam_min: float = 0.5, spam_min_posts: int = SPAM_MIN_POSTS,
               no_jobs_min_posts: int = 30,
               examples: int = 10, warn_unparsed: bool = True) -> dict:
@@ -89,7 +92,7 @@ def summarize(rows: Iterable[Mapping], *, now: datetime,
         if item.get("status") != "candidate":
             result["skipped_non_candidate"] += 1
             continue
-        reasons = classify_junk(item, now=now, network=network, dead_days=dead_days,
+        reasons = classify_junk(item, now=now, network=network, aggregator=aggregator, dead_days=dead_days,
                                 spam_min=spam_min, spam_min_posts=spam_min_posts,
                                 no_jobs_min_posts=no_jobs_min_posts,
                                 _warn_timestamp=False)

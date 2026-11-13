@@ -35,13 +35,16 @@ class _PreviewParser(HTMLParser):
         self.views_depth = 0
         self.text_parts: list[str] = []
         self.views_parts: list[str] = []
+        self.keyboard_depth = 0
+        self.anchor = None
+        self.anchor_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr = dict(attrs)
         if self.post is None and attr.get("data-post"):
             post_id = attr["data-post"]
             self.post = {"id": post_id, "link": "t.me/" + post_id,
-                         "text": "", "date": None, "views": None}
+                         "text": "", "date": None, "views": None, "links": [], "buttons": []}
             self.depth = 1
             self.text_parts = []
             self.views_parts = []
@@ -51,10 +54,19 @@ class _PreviewParser(HTMLParser):
         if tag not in _VOID:
             self.depth += 1
         classes = (attr.get("class") or "").split()
+        if "tgme_widget_message_inline_keyboard" in classes:
+            self.keyboard_depth = self.depth
         if tag == "div" and "tgme_widget_message_text" in classes:
             self.text_depth = self.depth
         elif tag == "br" and self.text_depth:
             self.text_parts.append("\n")
+        if tag == "a" and attr.get("href"):
+            target = ("links" if self.text_depth else
+                      "buttons" if self.keyboard_depth or "tgme_widget_message_inline_button" in classes else None)
+            if target:
+                self.anchor = {"url": attr["href"], "text": ""}
+                self.post[target].append(self.anchor)
+                self.anchor_depth = self.depth
         if tag == "span" and "tgme_widget_message_views" in classes:
             self.views_depth = self.depth
         if tag == "time" and attr.get("datetime") and self.post["date"] is None:
@@ -72,6 +84,8 @@ class _PreviewParser(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_data(self, data: str) -> None:
+        if self.anchor is not None:
+            self.anchor["text"] += data
         if self.text_depth:
             self.text_parts.append(data)
         if self.views_depth:
@@ -80,6 +94,11 @@ class _PreviewParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if self.post is None or tag in _VOID:
             return
+        if self.depth == self.anchor_depth:
+            self.anchor = None
+            self.anchor_depth = 0
+        if self.depth == self.keyboard_depth:
+            self.keyboard_depth = 0
         if self.depth == self.text_depth:
             self.text_depth = 0
         if self.depth == self.views_depth:

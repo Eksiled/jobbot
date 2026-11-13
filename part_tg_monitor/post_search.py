@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
+from core.catalog import DEFAULT_EMPLOYER_HOSTS, aggregator_streak
 from part_tg_monitor.channel_onboard import normalize
 from part_tg_monitor.filtering import generic_vacancy as generic_vacancy
 from part_tg_monitor.filtering import work_format
@@ -53,7 +54,7 @@ def aggregate_hits(rows, filter_cfg, *, monitored=(), queued=(), removed=(), rej
     return sorted(result, key=lambda c: (-c['distinct_queries'], -c['hits'], c['username']))
 
 
-def preview_stats(posts, filter_cfg):
+def preview_stats(posts, filter_cfg, *, employer_hosts=DEFAULT_EMPLOYER_HOSTS):
     """Summarize generic vacancy, remote and advertising shares in public posts."""
     hr = [post for post in posts if generic_vacancy(post.get('text', ''), filter_cfg)]
     ad = re.compile(r'\b(?:casino|казино|freebet|фрибет|букмекер|ставки\s+на\s+спорт|'
@@ -62,7 +63,8 @@ def preview_stats(posts, filter_cfg):
     ru = len(re.findall(r'[а-яё]', texts, re.I))
     en = len(re.findall(r'[a-z]', texts, re.I))
     dates = [post['date'] for post in posts if isinstance(post.get('date'), (int, float))]
-    return dict(posts_in_preview=len(posts), hr_vacancy_share=len(hr) / len(posts) if posts else 0,
+    return dict(aggregator_streak=aggregator_streak(posts, employer_hosts=employer_hosts),
+                posts_in_preview=len(posts), hr_vacancy_share=len(hr) / len(posts) if posts else 0,
                 remote_share=sum(work_format(post.get('text', '')) == 'remote' for post in hr)
                 / len(hr) if hr else 0,
                 ad_share=sum(bool(ad.search(post.get('text', ''))) for post in posts)
@@ -71,8 +73,10 @@ def preview_stats(posts, filter_cfg):
                 last_post_date=datetime.fromtimestamp(max(dates), UTC).isoformat() if dates else None)
 
 
-def preview_eligible(stats, cfg, now=None):
+def preview_eligible(stats, cfg, now=None, *, aggregator_streak_max: int | None = None):
     """Apply generic preview cuts; remote share is informational only."""
+    if aggregator_streak_max is not None and stats.get('aggregator_streak', 0) > aggregator_streak_max:
+        return False
     if not stats['posts_in_preview'] or not stats['last_post_date']:
         return False
     date = datetime.fromisoformat(stats['last_post_date'])

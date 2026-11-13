@@ -37,15 +37,17 @@ for _s in (sys.stdout, sys.stderr):           # см. ловушку кодир�
         pass
 
 from core.catalog import (  # noqa: E402
+    aggregator_streak,
     broadcast_texts,
     catalog_tier,
     channel_quality,
     channel_spam_share,
+    is_aggregator,
     job_rate,
     looks_like_job_post,
     name_suggests_job,
 )
-from core.config import DB_PATH  # noqa: E402
+from core.config import DB_PATH, OnboardCfg, load_cfg  # noqa: E402
 from core.db import DB, connect_readonly  # noqa: E402
 
 _TAGS = re.compile(r"<[^>]+>")
@@ -53,6 +55,10 @@ POOL_GLOB = str(ROOT / "data" / "tgstat_pool" / "*.jsonl")
 # Minimum pool sample for rating discovery candidates with no relevant posts.
 MIN_PREVIEW_POSTS = 5
 log = logging.getLogger(__name__)
+
+
+def load_onboard_config() -> OnboardCfg:
+    return load_cfg().onboard
 
 
 def _clean(text: str) -> str:
@@ -79,8 +85,9 @@ def _integer(value: object) -> int | None:
 def collect_from_pools(pattern: str) -> dict[str, dict]:
     """jsonl-пулы → агрегаты по каналу. Дедуп постов по id (пулы пересекаются)."""
     seen_posts: set[str] = set()
+    seen_preview: set[str] = set()
     agg: dict[str, dict] = defaultdict(
-        lambda: {"texts": [], "views": [], "dates": [], "channel_id": None})
+        lambda: {"texts": [], "views": [], "dates": [], "posts": [], "channel_id": None})
     for path in glob.glob(pattern):
         with open(path, encoding="utf-8") as fh:
             for line_no, line in enumerate(fh, 1):
@@ -98,8 +105,7 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
                     log.warning("Некорректная строка %s:%d: %s", path, line_no, exc)
                     continue
                 pid = str(it.get("id") or "")
-                if pid and pid in seen_posts:
-                    continue
+                duplicate = bool(pid and pid in seen_posts)
                 parts = link.split("/")
                 if len(parts) < 2 or not parts[1]:
                     continue
@@ -109,9 +115,18 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
                 # «канал @c», склеенный из всех приватных разом.
                 if uname == "c" or uname.isdigit() or uname.startswith("+"):
                     continue
+                if duplicate and ('links' not in it or (pid and pid in seen_preview)):
+                    continue
+                rec = agg[uname]
+                if 'links' in it and (not pid or pid not in seen_preview):
+                    rec["posts"].append({"id": it.get("id"), "date": date, "text": text,
+                                         "links": it.get("links") or [], "buttons": it.get("buttons") or []})
+                    if pid:
+                        seen_preview.add(pid)
+                if duplicate:
+                    continue
                 if pid:
                     seen_posts.add(pid)
-                rec = agg[uname]
                 cleaned = _clean(text).strip()
                 if cleaned:
                     rec["texts"].append(cleaned)
@@ -176,8 +191,17 @@ def main() -> None:
     if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", args.new_source):
         ap.error("--new-source must match ^[a-z][a-z0-9_]{1,31}$")
 
+    try:
+        onboard = load_onboard_config()
+    except Exception as exc:
+        log.error("Cannot load config: %s", exc)
+        raise SystemExit(2) from exc
     db = None if args.report_only else DB(DB_PATH)
     pools = collect_from_pools(args.pools)
+    aggregators = {name for name, rec in pools.items()
+                   if name not in onboard.aggregator_allow_channels and
+                   is_aggregator(aggregator_streak(rec['posts'], employer_hosts=onboard.employer_link_hosts),
+                                 min_streak_exclusive=onboard.aggregator_streak)}
     pool_jobs = {uname: [text for text in rec["texts"] if looks_like_job_post(text)]
                  for uname, rec in pools.items()}
     broadcasts = broadcast_texts(pool_jobs, min_channels=3)
@@ -229,7 +253,7 @@ def main() -> None:
                                 avg_views=avg_views, posts_per_day=ppd,
                                 subscribers=m.get("participants_count"),
                                 is_chat=(m.get("peer_type") == "chat"))
-        tier = catalog_tier(score, spam_share=spam or 0.0) if texts else None
+        tier = 'drop' if uname in aggregators else catalog_tier(score, spam_share=spam or 0.0) if texts else None
         tiers[tier or "не оценён"] += 1
         if args.report_only:
             continue
@@ -275,6 +299,8 @@ def main() -> None:
             # Не ставим тир — канал ждёт дочитывания, а не выбрасывается.
             score, tier = 0.0, None
             unrated += 1
+        if uname in aggregators:
+            tier = 'drop'
         tiers[tier or "не оценён"] += 1
         if args.report_only:
             continue
@@ -293,6 +319,7 @@ def main() -> None:
         new_cnt += is_new
         upd_cnt += (not is_new)
 
+    print(f"aggregator drops: {len(aggregators)}")
     print(f"кандидаты discovery: {len(rows)} (без жанровой оценки: {unrated})")
     print(f"\nзаписей: новых {new_cnt}, обновлено {upd_cnt}")
     print("по тирам: " + ", ".join(f"{k}={v}" for k, v in sorted(tiers.items())))

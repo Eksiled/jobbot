@@ -74,6 +74,27 @@ def test_country_matching_uses_country_segment_and_us_override():
     assert location_in_profile_countries('Paris, Texas', eu_allowed, resolver) is None
 
 
+def test_single_segment_location_matches_longest_alias():
+    from core.config import Config
+    from core.remote_geo import country_resolver
+    from part_linkedin.logic import location_country
+
+    resolver = country_resolver(Config())
+    assert location_country('Greater Hamburg Area', resolver) == resolver['Germany']
+    assert location_country('Hanoi Capital Region', resolver) is None
+    assert location_country('Paris, Texas', resolver) is None
+    assert location_country('Greater New York Area', {'York': 'short', 'New York': 'long'}) == 'long'
+
+
+def test_expand_countries_expands_configured_groups():
+    from core.config import Config
+    from core.remote_geo import country_resolver, expand_countries
+
+    cfg = Config()
+    resolver = country_resolver(cfg)
+    assert resolver['France'] in expand_countries({resolver['EU']}, cfg)
+
+
 @pytest.mark.parametrize(('text', 'expected'), [
     ('remote anywhere in Spain', False),
     ('work from anywhere in the US', False),

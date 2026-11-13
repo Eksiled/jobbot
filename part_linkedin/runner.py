@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_for
-from core.remote_geo import _expand_lock, country_resolver, geo_eligible_profiles
+from core.remote_geo import country_resolver, expand_countries, geo_eligible_profiles
 from core.scoring import score_profiles
 from core.scoring_v2 import effective_scoring
 from core.scoring_v2_shadow import v2_of, v2_warnings
@@ -207,7 +207,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     scope_countries_resolved = False
                     ctx.log.warning('[linkedin] unresolved explicit locations: %s', ', '.join(unresolved))
                 explicit_countries = {country for _, country in resolved if country is not None}
-                allowed = allowed.union(_expand_lock(explicit_countries, ctx.app.cfg))
+                allowed = allowed.union(expand_countries(explicit_countries, ctx.app.cfg))
             if not locations:
                 locations = profile_locations(profiles, cfg.location_names)
                 if not locations:
@@ -319,8 +319,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 card_country = location_in_profile_countries(vac.location, allowed, resolver)
                 detail_country = location_in_profile_countries(detail.location, allowed, resolver)
                 known = [country for country in (card_country, detail_country) if country is not None]
-                if (((scope_countries_resolved and known and not any(known))
-                     or (not known and row['search_origin'] != 'country'))
+                if (((row['search_origin'] != 'country' and not any(known))
+                     or (scope_countries_resolved and known and not any(known)))
                         and not remote_anywhere(vac.title, vac.location, detail.location, detail.description)):
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt,
                                                search_origin='scope_cut')

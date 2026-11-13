@@ -350,6 +350,33 @@ def test_unresolved_explicit_location_disables_known_country_cut(setup, caplog):
     assert len(warnings) == 1 and 'Austin, Texas' in warnings[0].message
 
 
+@pytest.mark.parametrize(('worldwide_location', 'description', 'cut'), [
+    ('Bogota, Colombia', 'Remote role', True),
+    ('Unknown place', 'Remote role', True),
+    ('Yerevan, Armenia', 'Remote role', False),
+    ('Bogota, Colombia', 'Work from anywhere', False),
+])
+def test_unresolved_location_preserves_worldwide_scope(setup, worldwide_location, description, cut):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'location_country': 'Armenia'}
+    ctx.app.cfg.linkedin.queries = ['recruiter']
+    ctx.app.cfg.linkedin.locations = ['Austin, Texas', 'Worldwide']
+    ctx.app.cfg.linkedin.max_pages = 2
+    country = source.search.return_value[0]
+    country.location = 'United States'
+    worldwide = LinkedInVacancy('2', 'Recruiter', 'Other', 'other', worldwide_location,
+                                'https://www.linkedin.com/jobs/view/2/', None, '')
+    source.search.side_effect = [[country], [worldwide]]
+    source.fetch_detail.return_value.description = description
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.linkedin_get('1')['status'] == 'matched'
+    row = ctx.db.linkedin_get('2')
+    assert result['geo_scope_cut'] == int(cut)
+    assert row['status'] == ('filtered' if cut else 'matched')
+    if cut:
+        assert row['search_origin'] == 'scope_cut'
+
+
 def test_empty_profile_countries_warn_and_search_worldwide(setup, caplog):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.locations = []

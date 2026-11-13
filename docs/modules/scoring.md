@@ -123,6 +123,7 @@
   гражданству, иначе не применяется; оба известны → ИЛИ. Неизвестное никогда не превращается в «нет» сверх прежнего (класс B).
 - Группы регионов (`core/config.py` `ScoringV2Cfg.country_groups`): EU, LATAM, APAC, MENA (+ алиасы «Latin America»/«LatAm», «Asia-Pacific»/
   «Asia Pacific», «Middle East and North Africa»): «LATAM only», «Remote (LATAM)», «Latin America only» → привязка {latam}.
+- `expand_countries(countries, cfg)` (13.11, #140) — публичная обёртка `_expand_lock`: раскрыть группы стран (EU → страны ЕС); зовёт `part_linkedin` для стран из ручного `linkedin.locations`.
 - `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через
   общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
 - `geo_locked_out(text, profile, base, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается

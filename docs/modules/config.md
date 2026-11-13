@@ -56,7 +56,7 @@
   объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
   `relevant_examples`/`reject_examples`/`salary_expectation`/`work_format`/`location`/`style`…), драйвит
-  скоринг, генерацию И поиск HH (`work_format` remote/office/hybrid + `location` → `area` в `build_hh_search`).
+  скоринг и генерацию; формат работы для поиска HH/Хабра/автопилота — только `scoring.format_preference` (#148 п.5; свободное `work_format` формат не решает), `location` → `area` в `build_hh_search`.
 - `set_override(keys, value)` / `append_extra_channel` / `add_removed_channel` — запись в
   `data/*.yaml|txt` из меню бота (идемпотентно).
 

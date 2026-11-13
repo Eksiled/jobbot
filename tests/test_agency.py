@@ -24,10 +24,10 @@ from core.relocation import RELOC_ABROAD, apply_relocation_penalty
 from core.scoring import best_key_from_scores
 from part_hh import runner
 from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
-from part_tg_monitor.smoke import FIXTURES, check_pipeline
 from part_tg_outreach import tg_deferred_card
 
 POST = 'Кадровое агентство match ищет Senior-рекрутера для закрытия IT-вакансий клиентов (PM, Lead, Head, C-level)'
+AGENCY_FIXTURE = ('Senior IT-рекрутер — удалённо\nМы — кадровое агентство полного цикла (executive search и IT-подбор), работаем с финтех- и крипто-компаниями.\nЗадачи: закрывать вакансии наших клиентов — от middle до C-level, сорсинг, интервью, презентация кандидатов заказчику.\nТребования: опыт IT-рекрутинга от 3 лет.\nФормат: полностью удалённо, оклад + бонус за закрытие.\nОтклик: @smoke_recruiter_6')
 
 
 @pytest.mark.parametrize('text', [
@@ -86,7 +86,7 @@ def test_in_house_boundaries_and_client_priority():
     assert agency_verdict('Our client needs an in-house recruiter', 'recruitment agency') == AGENCY_CLIENT
     assert agency_verdict(POST) == AGENCY
     assert agency_verdict(POST, 'IT-рекрутмент, executive search (кадровое агентство)') == AGENCY
-    assert agency_verdict(next(f for f in FIXTURES if f.key == 'agency').text) == AGENCY
+    assert agency_verdict(AGENCY_FIXTURE) == AGENCY
 
 
 @pytest.mark.parametrize('text', [
@@ -495,12 +495,3 @@ def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch, caps, raw_s
             assert row['skip_reason'] == f'match {raw_scores[1]}% < {threshold}%'
     finally:
         db.close()
-
-
-def test_agency_smoke_checks():
-    fixture = next(f for f in FIXTURES if f.key == 'agency')
-    assert agency_verdict(fixture.text) == AGENCY
-    row = dict(id=1, relevance='relevant', status='digested', match_score=75, apply_method='telegram')
-    info = dict(agency=True, agency_cap=75, buttons=['tgout:1'])
-    assert all(check.passed for check in check_pipeline(fixture, row, info=info))
-    assert not check_pipeline(fixture, row, info=dict(info, agency_cap=None))[-1].passed

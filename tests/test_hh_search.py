@@ -1,12 +1,14 @@
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from core.config import HhCfg, HhSearchCfg, Profile, ResumeBinding
 from core.scoring import build_hh_search, effective_roles, set_binding_field, threshold_for_key
 from core.settings_menu import _add_binding_role, _binding_picker_kb, _binding_roles_kb, setup
+from part_hh.parser import build_search_url
 from part_hh.runner import _recovered_best_key, resolve_hh_area
 
 
@@ -49,10 +51,27 @@ def test_search_remote_and_role_union():
     resumes = [binding("a", professional_role=[2, 4]), binding("b", professional_role=[3, 5])]
     profiles = {"a": Profile(work_format="remote"), "b": Profile(work_format="office")}
     search = build_hh_search(cfg, resumes, profiles)
-    assert search.area is None
-    assert search.schedule == "remote"
+    assert search.area == [1]
+    assert search.schedule is None
     assert search.professional_role == [2, 4, 3, 5]
     assert cfg.search.area == [1] and cfg.search.professional_role == [3, 2]
+
+
+@pytest.mark.parametrize(('preference', 'legacy', 'expected'), [
+    ('office', 'remote', None),
+    ('remote_only', 'fullDay', ['remote']),
+])
+def test_derived_schedule_wins_over_legacy_extra_params(preference, legacy, expected):
+    from test_scoring_v2_profiles import profiles
+
+    profile, _ = profiles()
+    profile.scoring['format_preference'] = preference
+    cfg = HhCfg(search=HhSearchCfg(extra_params={'schedule': legacy, 'order_by': 'salary_desc'}))
+    search = build_hh_search(cfg, [], {'profile': profile})
+    params = parse_qs(urlsplit(build_search_url('https://hh.ru', search)).query)
+    assert params.get('schedule') == expected
+    assert params['order_by'] == ['salary_desc']
+    assert cfg.search.extra_params['schedule'] == legacy
 
 
 def test_effective_roles_are_independent_copies():
@@ -136,8 +155,20 @@ def test_empty_profiles_and_schedule():
     result = build_hh_search(cfg, [], {})
     assert result == cfg.search and result is not cfg.search
     cfg.search.schedule = "remote"
-    assert build_hh_search(cfg, [], {}).area is None
-    assert build_hh_search(cfg, [], {"a": Profile()}).area is None
+    assert build_hh_search(cfg, [], {}).area == [1, 2]
+    assert build_hh_search(cfg, [], {"a": Profile()}).area == [1, 2]
+
+
+def test_search_uses_complete_profiles_for_remote(monkeypatch):
+    remote = Profile(scoring={'format_preference': 'remote_only'})
+    office = Profile(scoring={'format_preference': 'office'})
+    incomplete = Profile()
+    monkeypatch.setattr('core.scoring_v2.missing_scoring_fields',
+                        lambda profile: ['grade'] if profile is incomplete else [])
+    cfg = HhCfg(search=HhSearchCfg(area=[1], schedule='remote'))
+    assert build_hh_search(cfg, [], {'r': remote, 'i': incomplete}).schedule == 'remote'
+    mixed = build_hh_search(cfg, [], {'r': remote, 'o': office})
+    assert mixed.schedule is None and mixed.area == [1]
 
 
 def test_threshold_and_binding_updates():

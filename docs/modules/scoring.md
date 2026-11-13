@@ -140,9 +140,10 @@
   истины; пустой биндинг наследует глобальную базу; правка из меню «материализует» набор на биндинг.
 - `build_hh_search(hh_cfg, resumes, profiles, resolve_area=None) -> HhSearchCfg` — собирает
   ЭФФЕКТИВНЫЙ поиск: `professional_role` = объединение `effective_roles` по всем биндингам (пустой
-  `resumes` → глобальный список). `area`/`schedule` **производны от формата работы** — любой активный
-  профиль remote (или глоб. `schedule=="remote"`) → `area=None` (все страны) + `schedule="remote"`; все
-  office/hybrid → `area` из локаций профилей через `resolve_area` (при пустой локации / нерезолве /
+  `resumes` → глобальный список). `area`/`schedule` **производны от формата работы** (#148 п.5, 13.11: только из
+  `scoring.format_preference`, глобальный `schedule` и свободное `work_format` больше не решают) — ВСЕ полные профили
+  remote_only (`core.scoring_v2.all_remote_only`) → `area=None` (все страны) + `schedule="remote"` (производный `schedule` важнее `extra_params.schedule`); иначе (есть
+  hybrid/office/any; неполные профили не участвуют) → `area` из локаций профилей через `resolve_area` (при пустой локации / нерезолве /
   исключении — **фолбэк на глобальный `area`**, не сужаем; класс B) + `schedule=None`.
   **Зачем:** профиль драйвит не только скоринг, но и ПОИСК (новый профиль сам приносит роли/гео).
   Поведение идентично до первой правки биндинга (все пусты → наследуют базу → union = база).
@@ -192,6 +193,8 @@
 - `missing_scoring_fields(profile) -> list[str]` — незаполненные обязательные поля в порядке константы (чистая; её возьмёт анкета
   онборда #150). Неполный профиль в v2/тени не участвует (выключается только он).
 - `ProfileCheck(missing: tuple, invalid: tuple)` — результат проверки одного профиля.
+- `all_remote_only(profiles) -> bool` (#148 п.5) — все ПОЛНЫЕ профили `format_preference == remote_only` (неполные не участвуют;
+  полных нет → False). Одно решение для HH `schedule=remote` (`build_hh_search`) и Хабра `remote=true` (`run_habr_pass`).
 - `resolve_preset(cfg, sp) -> Preset|None` — пресет по имени + `weight_overrides` поверх (на критерии и бонусы);
   нет/неизвестный пресет → `None`; битый вес → 0 + WARN.
 - `validate_scoring_v2_split(cfg, profiles) -> (global_errors, {key: ProfileCheck})` (#148 п.1б) — глобальные ошибки (пресеты,
@@ -238,8 +241,7 @@ full 1.0 / контракт ≥3 мес 0.8 / <3 мес или project 0.4 / к�
 ### Скоринг v2 в тени (11.11, кусок В) — `core/scoring_v2_shadow.py` (чистое) + `core/scoring_v2_shadow_io.py` (I/O)
 - С 12.11 запись `v2_entry` несёт `work_format` из фактов LLM (remote/hybrid/office/None; старые записи без ключа — `.get`), его использует фильтр LinkedIn «1б».
 **Зачем:** сравнить v2 с v1 на живых вакансиях, ничего не меняя в работе бота. v2 НЕ влияет на доставку, пороги, сортировку,
-выбор профиля (`best_key`) и автопилот; в `/smoke` v2 считается только ради отдельных проверок v2 (`smoke.check_v2`) и на
-проверки пайплайна смоука не влияет. Считается ПОСЛЕ v1, только для профиля-победителя и только для вакансии,
+выбор профиля (`best_key`) и автопилот; (`/smoke` удалён из бота 13.11, #148 п.8). Считается ПОСЛЕ v1, только для профиля-победителя и только для вакансии,
 которая реально идёт в карточку (после отсева по порогу) — один LLM-вызов `extract_match_facts` на вакансию.
 **Хранение (без миграции):** `match_scores[<победитель>]["v2"] = {score, raw, cap, bonuses, salary_bonus:{points, note},
 breakdown:[{name, weight, value, contribution}], reason, preset}` (`salary_bonus` — с #144, 13.11; старые записи без него и с
@@ -266,8 +268,8 @@ breakdown:[{name, weight, value, contribution}], reason, preset}` (`salary_bonus
 
 I/O (`core/scoring_v2_shadow_io.py`):
 - `breakdown_text(ctx, src, ident) -> str|None` — текст разбивки по сохранённой записи (`format_breakdown(v2_of(<match_scores
-  из БД>))`, без пересчёта); нет строки/v2 → `None`, ошибка чтения БД летит наружу. Общий рендер для обработчика кнопки
-  `v2b:` и для проверок `/smoke` (`smoke_io.run_smoke`) — чтобы смоук проверял ровно то, что увидит владелец.
+  из БД>))`, без пересчёта); нет строки/v2 → `None`, ошибка чтения БД летит наружу. Рендер для обработчика кнопки
+  `v2b:` (и для локальных проверок разработчика).
 - `revalidate_scoring_v2(ctx) -> bool` — перепроверка после перечитывания профилей на лету (зовёт `part_onboard`):
   ставит `ctx.scoring_v2_enabled` (глобально) и `ctx.scoring_v2_disabled_profiles` (по профилю, #148). Глобально сломали → выкл +
   WARN + ОДНО уведомление (только при переходе вкл→выкл); профиль стал кривым ИЛИ его ошибки изменились (`ctx.scoring_v2_invalid_profiles`)
@@ -326,13 +328,26 @@ I/O (`core/scoring_v2_shadow_io.py`):
 - **Кто зовёт:** `part_hh` (выбор профиля перед письмом + резюме для поповера), `part_tg_outreach`
   (выбор профиля перед ЛС), где нужен `choose`. Оценки (`match_scores`) пишет пайплайн через `core/db`.
 
-`core/autopilot.py`: чистые правила `is_mass_hiring`, `remote_negated`, `pre_score_block`, `in_quiet_hours`, `owner_decision`, `shadow_stats`, `shadow_ready`, `effective_mode` для фильтра автопилота и слепого сравнения.
+`core/autopilot.py`: чистые правила `is_mass_hiring`, `remote_negated`, `in_quiet_hours`, `owner_decision`, `shadow_stats`, `shadow_ready`, `effective_mode` для фильтра автопилота и слепого сравнения.
 
-`core.autopilot.Check` — результат именованной проверки; `autopilot_checks` возвращает полный
+`core.autopilot.Check` — результат именованной проверки; `autopilot_checks(text, profile, cfg, *, profiles, score, username=None)` (#148 п.5–6: профиль-победитель + все профили) возвращает полный
 упорядоченный набор, `first_failure` находит первый отказ, `extract_salary` извлекает максимум
 зарплатного диапазона и валюту. `shadow_threshold_table` сравнивает решения владельца при
 разных порогах мэтча, исключая старые записи без проверок.
-Набор проверок `autopilot_checks` (порядок = порядок отказа): `full_time` · `not_mass` · `format` (явная удалёнка или релокация) ·
-`grade` · `salary` (порог по умолчанию выключен) · `single_vacancy` · `languages` · `no_location_restriction` · `no_scam` ·
+Набор проверок `autopilot_checks` (порядок = порядок отказа): `profile_complete` (#148: неполный профиль по
+`missing_scoring_fields` → вакансия пропускается без изменения статуса и записи в тень; отсутствующий победитель обрабатывается так же; один WARN на ключ профиля за тик) ·
+`full_time` · `not_mass` · `format` (`_format_block(text, profile, cfg)`: для всех профилей смешанные сигналы удалёнки и
+гибрида/офиса считаются гибридом/офисом, только если гибрид/офис ТРЕБУЕТСЯ (локальный хелпер автопилота поверх `work_format_signals`:
+отрицание и «по желанию/для желающих/опционально/возможен/optional/not required» рядом с упоминанием его гасят, «офис … обязателен»/«office … required»
+добавляет; `core.relocation` не меняется); профиль `remote_only` — явная удалёнка или
+релокация, вердикт релокации по `Profile.location`; `hybrid`/`office`/`any` — удалёнка и явное предложение релокации проходят, офис/гибрид без предложения — только если формат
+принимается (таблица `format_accepting_profiles`) И страна офиса распознана (ровно одна страна в клаузах с маркером офиса/гибрида/локации — «office in», «Локация:», «based in»…; упоминание клиентов/HQ в другой клаузе не считается) И входит
+в `core.remote_geo.allowed_countries(profile, cfg)` с раскрытием групп; иначе «страна офиса не распознана» / «офис вне стран
+профиля») · `grade` (по грейду кандидата `effective_scoring(profile).grade`: middle+ — блок junior/intern; junior — блок только
+стажёрских сигналов `_GRADE`; intern — без блока; «ассистент/помощник/assistant» в первых двух строках `_ASSISTANT_GRADE` = junior) ·
+`salary` (порог по умолчанию выключен) · `single_vacancy` (детектор мульти-вакансии: роли = `target_roles` + `adjacent_roles[].name`
+всех профилей, `_profile_roles(profiles)`, строгие границы слов и русские окончания последнего кириллического слова, с кэшем
+`_role_patterns`) · `languages` (#148 п.6: вакансия требует язык, которого нет в `Profile.languages` — `core.language_req.missing_languages`;
+глобальный список `autopilot_forbidden_languages` удалён) · `no_location_restriction` · `no_scam` ·
 `match` (≥ `autopilot_min_match`=80). Режим — `general.autopilot.tg_outreach_mode` = off (дефолт) | shadow | on; лимиты
 TG-автопилота — `autopilot_daily_limit`=4/д, тихие часы `autopilot_quiet_start/end` = 22–09, окно тени `shadow_window_days`=7.

@@ -184,8 +184,8 @@
   профиль: `core.scoring_v2.format_accepting_profiles(profiles, cut_format)` (эффективный `format_preference` с наследованием от первого
   профиля: remote_only / нет поля → ничего; hybrid → гибрид; office / any → гибрид и офис; `cut_format=None` → все профили). Если хоть
   один принимает — оценка и доставка только по принявшим; LLM-проверка после v2 режет, если победитель формат не принимает. Профилей
-  нет / поле не задано → remote_only. У владельца (база `lead` = remote_only, остальные наследуют) поведение = жёсткий отсев.
-  Зовут ВСЕ источники независимо от `require_remote`: TG `_classify` +
+  нет / поле не задано → профиль офис/гибрид не принимает (без наследования с #148; неполный профиль выпадает из v2/автопилота).
+  Зовут ВСЕ источники (`require_remote` формат больше не решает, #148): TG `_classify` +
   `_deliver_row` (после v2), HH `run_hh_cycle` (после keyword-гейта и перед карточкой) + `_send_screen_results`, Хабр
   `run_habr_pass` (до LLM и после v2), LinkedIn `run_linkedin_pass` (до LLM и ветка «1б»). Поздние проверки (после v2) — только
   LLM-ветка (`llm_format` есть, `fmt='unclear'`), regex-часть уже отработала на входе. С #142 `_HYBRID` не ловит
@@ -214,7 +214,7 @@
   cap)` только при AGENCY и int-cap, «; потолок N: роль внутри кадрового агентства» в reason + `raw_score` в срезанной записи;
   `AGENCY_BADGE` = «🏢 Агентство». Порядок (решение юзера): ПОТОЛОК → потом штраф релокации (92 → 75 → 60). Автопилот — без
   отдельного гейта (75 ≥ 70). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles` / `apply_from_tg`,
-  `part_tg_outreach.tg_deferred_card`, `smoke.check_pipeline`.
+  `part_tg_outreach.tg_deferred_card`.
 - **`core/vacancy_grade.py` (09.11)** — ЧИСТЫЙ: `GRADE_LEAD`/`GRADE_IC`, `grade_source(title, text)` (title, иначе первые 3 непустые
   строки; `None`-безопасно), `vacancy_grade(source)` — lead, если есть маркер по границе слова (lead/team lead/head/director/chief/vp/
   chro/hrd, руководитель/директор/начальник/тимлид/лид — только словоформы существительного); иначе IC. Решения юзера 09.11: без явного

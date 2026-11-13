@@ -259,7 +259,6 @@ def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
     result = {key: data.get(key, "") for key in _STRINGS}
     direction = data.get('direction')
     result['direction'] = direction if isinstance(direction, str) and direction in MARKERS else ''
-    result["work_format"] = result["work_format"] or "remote"
     if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
         result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
@@ -282,7 +281,7 @@ def build_config_suggestions(data: dict, hh_roles=None) -> dict:
                          "profile": "config/profile.local.yaml", "professional_role": ids}],
         "tg_monitor": {"channels": [], "filter": {
         "keywords": data.get("filter_keywords", []), "role_exclude": data.get("role_exclude", [])}},
-        "hh": {"search": {"professional_role": [], "schedule": "remote"}}}
+        "hh": {"search": {"professional_role": []}}}
 
 
 def _hh_catalog(catalog):

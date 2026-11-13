@@ -26,7 +26,9 @@
   (статус: …)», кап 3500 с сохранением ссылки) · `next_sleep_seconds` · `is_transient_analysis`.
 
 ### `client.py` — HTTP (stdlib `urllib` в `asyncio.to_thread`, таймаут 20 с, браузерный UA, без личных данных)
-- `fetch_list_page(base_url, page, per_page)` → `GET /api/frontend/vacancies?type=all&remote=true&per_page&page`.
+- `fetch_list_page(base_url, page, per_page, remote_only=False)` → `GET /api/frontend/vacancies?type=all[&remote=true]&per_page&page`;
+  `remote=true` и отсев `not vac.remote` — только если ВСЕ полные профили remote_only (`core.scoring_v2.all_remote_only`, #148 п.5), иначе формат
+  режет `format_accepting_profiles` по профилям.
 - `fetch_vacancy_html(url)` → `GET /vacancies/<id>`; 404/410 → `""` (вакансия снята).
 - `HabrUnavailable` — 429/5xx/403/таймаут/сеть/битый JSON: **транзиент**, проход прерывается, ничего не помечается
   отрицательно (класс B).
@@ -76,7 +78,8 @@
   атомарный `db.habr_set_status` из `allowed_from` + метрика `habr/deferred|declined|applied_manual` (сбой метрики — WARN).
   Зовут колбэк карточки и блок Хабра в `/deferred` (там `allowed_from=('deferred',)`). False = статус уже другой.
 - `HABR_DEFERRED_OPTIONS` — варианты триажа в `/deferred`: `applied` «✅ Откликнулся вручную» / `defer` «📌 Отложить» / `decline` «👎 Не интересно».
-- `missing_default_divisions(configured, defaults)` — чистая разница списков с нормализацией названий; сохраняет написание и порядок дефолтов.
+- `habr.divisions` по умолчанию ПУСТО = без фильтра по разделам (#148 п.5, 13.11; список под владельца убран — свои разделы в `config.local`);
+  `missing_default_divisions` и предупреждение о «пропавших дефолтах» удалены.
 - `setup(ctx)` — колбэки `habrdefer:<id>` (`matched`→`deferred`), `habrskip:<id>` (`matched|deferred`→`declined`) и
   `habrapplied:<id>` (11.11, «✅ Откликнулся вручную»: `matched|deferred`→`applied` — новое значение TEXT-статуса, без
   миграции; повтор → «Уже отмечено как отклик»; `action_log` `habr/applied_manual`)

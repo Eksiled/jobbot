@@ -26,8 +26,11 @@ def _get(url, vacancy=False):
         raise HabrUnavailable(type(exc).__name__) from exc
 
 
-async def fetch_list_page(base_url, page, per_page):
-    query = urlencode({'type': 'all', 'remote': 'true', 'per_page': per_page, 'page': page})
+async def fetch_list_page(base_url, page, per_page, remote_only=False):
+    params = {'type': 'all', 'per_page': per_page, 'page': page}
+    if remote_only:
+        params['remote'] = 'true'
+    query = urlencode(params)
     raw = await asyncio.to_thread(_get, f"{base_url.rstrip('/')}/api/frontend/vacancies?{query}")
     try:
         payload = json.loads(raw)

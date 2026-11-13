@@ -92,7 +92,7 @@ class TgFilterCfg(BaseModel):
     role_exclude: list[str] = Field(default_factory=list)
     use_llm: bool = True
     llm_on_keyword_match_only: bool = True
-    require_remote: bool = False       # оставлять только удалёнку
+    require_remote: bool = False       # Deprecated (#148 п.5); retained for old YAML.
 
 
 class TgMonitorCfg(BaseModel):
@@ -114,7 +114,7 @@ class HhSearchCfg(BaseModel):
     salary: int | None = None
     experience: str | None = None
     employment: str | None = None
-    schedule: str | None = None
+    schedule: str | None = None  # Deprecated (#148 п.5); retained for old YAML.
     order_by: str = "publication_time"    # сортировка выдачи HH: свежие сверху (дефицит квоты — на свежие)
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
@@ -166,11 +166,7 @@ class HabrCfg(BaseModel):
     max_age_days: int = 14
     max_attempts: int = Field(3, ge=1)
     max_llm_errors: int = Field(6, ge=1)
-    divisions: list[str] = Field(default_factory=lambda: [
-        "Менеджер проекта", "Менеджер продукта", "Руководитель проектов",
-        "Руководитель продукта", "Product owner", "Рекрутер", "IT-рекрутер",
-        "Менеджер по персоналу", "HR-менеджер", "HR BP", "HR-директор",
-        "Директор по персоналу"])
+    divisions: list[str] = Field(default_factory=list)
 
 
 class HhCfg(BaseModel):
@@ -226,11 +222,6 @@ class TgOutreachCfg(BaseModel):
     shadow_min_match: int = Field(default=70, ge=0, le=100)
     autopilot_min_salary_rub: int | None = None
     autopilot_min_salary_usd: int | None = None
-    autopilot_forbidden_languages: list[str] = Field(default_factory=lambda: [
-        'немец', 'german', 'испан', 'spanish', 'португал', 'portuguese',
-        'турец', 'turkish', 'француз', 'french', 'итальян', 'italian',
-        'араб', 'arabic', 'китай', 'chinese', 'mandarin', 'польск', 'polish',
-    ])
     autopilot_interval_min: int = Field(default=20, ge=1)
     autopilot_daily_limit: int = Field(default=4, ge=0)
     autopilot_quiet_start: int = Field(default=22, ge=0, le=23)

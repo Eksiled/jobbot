@@ -305,7 +305,7 @@ def _stored_scores(ctx, src: str, ident: str):
 def breakdown_text(ctx, src: str, ident) -> str | None:
     """Текст разбивки v2 по сохранённой записи вакансии (БД, без пересчёта); нет строки/v2 → None.
 
-    Один рендер для кнопки «🧪 разбивка v2» и для проверок `/smoke`. Ошибки чтения БД летят наружу.
+    Рендер для кнопки «🧪 разбивка v2». Ошибки чтения БД летят наружу.
     """
     return format_breakdown(v2_of(_stored_scores(ctx, src, str(ident))))
 

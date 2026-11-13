@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.types import User
+from test_scoring_v2_profiles import profiles
 from test_tg_outreach import context
 
-from core.config import Profile
 from core.db import DB
 from part_tg_outreach import autopilot_tick
 
@@ -66,7 +66,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     ctx = context()
     monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    chosen_profile = Profile()
+    chosen_profile, _ = profiles()
     ctx.db.row['match_scores'] = '{"other":{"score":40},"winner":{"score":90}}'
     select = AsyncMock()
     ctx.notifier.choose = select
@@ -91,7 +91,9 @@ def test_company_leak_blocks_autopilot(monkeypatch, caplog):
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'Acme'}]))
+    profile, _ = profiles()
+    profile.experience = [{'company': 'Acme'}]
+    ctx.app.profile_for = Mock(return_value=profile)
     ctx.textgen.outreach.return_value = 'Worked at Acme.'
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
@@ -246,6 +248,92 @@ def shadow_context(monkeypatch):
     return ctx
 
 
+@pytest.mark.parametrize('scores', ['{}', '{"removed":{"score":90}}'])
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+def test_missing_winner_skips_live_and_shadow(monkeypatch, scores, mode):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    ctx.app.profiles = {'active': ctx.app.profile}
+    ctx.app.profile_for = Mock(wraps=ctx.app.profile_for)
+    ctx.db.row['match_scores'] = scores
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['match_scores'] = scores
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=[ctx.db.row.copy()])
+    asyncio.run(autopilot_tick(ctx))
+    ctx.db.add_tg_autopilot_shadow.assert_not_called()
+    assert ctx.db.row['outreach_status'] in (None, 'pending')
+    ctx.notifier.send.assert_not_awaited()
+    ctx.app.profile_for.assert_not_called()
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+@pytest.mark.parametrize('missing_winner', [False, True])
+def test_skipped_profiles_do_not_starve_later_candidates(monkeypatch, mode, missing_winner):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    complete, incomplete = profiles()
+    incomplete.scoring.pop('grade', None)
+    ctx.app.profiles = {'bad': incomplete, 'good': complete}
+    ctx.app.profile_for = Mock(side_effect=lambda key: ctx.app.profiles[key])
+    ctx.log = Mock()
+    key = 'removed' if missing_winner else 'bad'
+    rows = [dict(ctx.db.row, id=i, match_scores=f'{{"{key}":{{"score":90}}}}')
+            for i in range(1, 26)]
+    rows.append(dict(ctx.db.row, id=26, match_scores='{"good":{"score":90}}',
+                     text='part-time remote'))
+    query = Mock(side_effect=lambda *args, limit: rows[:limit])
+    ctx.db.tg_outreach_autopilot_candidates = query
+    ctx.db.tg_autopilot_shadow_candidates = query
+    ctx.db.get_tg_vacancy = Mock(return_value=rows[-1])
+    ctx.db.update_tg_vacancy = Mock()
+
+    asyncio.run(autopilot_tick(ctx))
+
+    assert [call.kwargs['limit'] for call in query.call_args_list] == [20, 100]
+    assert ctx.log.warning.call_count == 1
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.textgen.outreach.assert_not_called()
+    if mode == 'shadow':
+        assert ctx.db.add_tg_autopilot_shadow.call_args.args[:2] == (26, 'block')
+        ctx.db.update_tg_vacancy.assert_not_called()
+    else:
+        ctx.db.update_tg_vacancy.assert_called_once_with(26, outreach_status='needs_manual')
+        ctx.db.add_tg_autopilot_shadow.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+@pytest.mark.parametrize('missing_winner', [False, True])
+def test_profile_skips_warn_once_and_process_next(monkeypatch, mode, missing_winner):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    complete, incomplete = profiles()
+    incomplete.scoring.pop('grade', None)
+    ctx.app.profiles = {'bad': incomplete, 'good': complete}
+    ctx.app.profile_for = Mock(side_effect=lambda key: ctx.app.profiles[key])
+    ctx.log = Mock()
+    key = 'removed' if missing_winner else 'bad'
+    rows = [dict(ctx.db.row, id=i, match_scores=f'{{"{key}":{{"score":90}}}}')
+            for i in (1, 2)]
+    rows.append(dict(ctx.db.row, id=3, match_scores='{"good":{"score":90}}',
+                     text='part-time remote'))
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=rows)
+    ctx.db.tg_autopilot_shadow_candidates.return_value = rows
+    ctx.db.get_tg_vacancy = Mock(return_value=rows[2])
+    ctx.db.update_tg_vacancy = Mock()
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.log.warning.call_count == 1
+    assert key in str(ctx.log.warning.call_args)
+    if mode == 'shadow':
+        assert ctx.db.add_tg_autopilot_shadow.call_args.args[:2] == (3, 'block')
+        ctx.db.update_tg_vacancy.assert_not_called()
+        ctx.notifier.send.assert_not_awaited()
+    else:
+        ctx.db.update_tg_vacancy.assert_called_once_with(3, outreach_status='needs_manual')
+        assert '#3' in ctx.notifier.send.await_args.args[0]
+
+
 def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
     import part_tg_outreach as outreach
 
@@ -264,7 +352,9 @@ def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
 
 def test_shadow_company_leak_records_block(monkeypatch):
     ctx = shadow_context(monkeypatch)
-    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'X5 Group'}]))
+    profile, _ = profiles()
+    profile.experience = [{'company': 'X5 Group'}]
+    ctx.app.profile_for = Mock(return_value=profile)
     ctx.textgen.outreach.return_value = 'Worked at X5 Group.'
     before = ctx.db.row.copy()
     asyncio.run(autopilot_tick(ctx))
@@ -317,18 +407,43 @@ def test_shadow_cap_does_not_block_match_only_failure(monkeypatch):
     ctx.db.tg_autopilot_shadow_send_count.assert_not_called()
 
 
-def test_shadow_cap_skips_send_and_records_next_block(monkeypatch):
+def test_shadow_cap_stops_at_first_send_candidate(monkeypatch):
     ctx = shadow_context(monkeypatch)
+    ctx.log = Mock()
     first = ctx.db.tg_autopilot_shadow_candidates.return_value[0]
-    second = {**first, 'id': first['id'] + 1, 'text': 'Junior Recruiter\nRemote'}
-    ctx.db.tg_autopilot_shadow_candidates.return_value = [first, second]
+    ctx.db.tg_autopilot_shadow_candidates.return_value = [
+        {**first, 'id': first['id'] + i} for i in range(15)
+    ]
     ctx.db.tg_autopilot_shadow_send_count.return_value = ctx.app.cfg.tg_outreach.autopilot_daily_limit
     asyncio.run(autopilot_tick(ctx))
-    args = ctx.db.add_tg_autopilot_shadow.call_args.args
-    assert args[0] == second['id'] and args[1] == 'block' and args[2].startswith('grade:')
-    ctx.db.add_tg_autopilot_shadow.assert_called_once()
+    ctx.db.add_tg_autopilot_shadow.assert_not_called()
+    ctx.db.tg_autopilot_shadow_send_count.assert_called_once()
+    ctx.log.info.assert_called_once()
+    assert 'shadow daily cap reached' in ctx.log.info.call_args.args[0]
     ctx.textgen.outreach.assert_not_called()
     assert ctx.db.tg_autopilot_shadow_candidates.call_args.kwargs['limit'] == 20
+
+
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+def test_incomplete_winner_skips_full_checks_once_per_profile(monkeypatch, mode):
+    import part_tg_outreach as outreach
+
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    _, incomplete = profiles()
+    incomplete.scoring.pop('grade', None)
+    ctx.app.profiles = {'bad': incomplete}
+    ctx.app.profile_for = Mock(return_value=incomplete)
+    ctx.log = Mock()
+    rows = [dict(ctx.db.row, id=i, match_scores='{"bad":{"score":90}}') for i in (1, 2)]
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=rows)
+    ctx.db.tg_autopilot_shadow_candidates.return_value = rows
+    checks = Mock(wraps=outreach.autopilot_checks)
+    monkeypatch.setattr(outreach, 'autopilot_checks', checks)
+    asyncio.run(autopilot_tick(ctx))
+    checks.assert_not_called()
+    ctx.app.profile_for.assert_called_once_with('bad')
+    ctx.log.warning.assert_called_once()
 
 
 def test_shadow_unavailable_defers(monkeypatch):

@@ -59,8 +59,6 @@ from core.scoring import (
 from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import (
-    scoring_v2_enabled,
-    scoring_v2_enabled_for,
     v2_button_row,
     with_v2,
 )
@@ -147,8 +145,6 @@ async def _connect_with_retry(
 
 
 async def setup(ctx: AppContext) -> None:
-    from part_tg_monitor.smoke_io import register_smoke
-    register_smoke(ctx)
     try:
         from part_tg_monitor.hashtag_discovery_io import register_hashtag_handlers
         register_hashtag_handlers(ctx)
@@ -592,8 +588,7 @@ def _make_handler(ctx: AppContext, digest, monitored: set[str]):
 
 
 async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
-                           chat, msg, *, backfill: bool = False, is_test: bool = False,
-                           smoke_title: str = '', smoke_info: dict | None = None) -> bool:
+                           chat, msg, *, backfill: bool = False) -> bool:
     """Обработать одно сообщение: фильтр -> запись в БД -> пересылка в дайджест.
     Общий путь для live-обработчика и бэкфилла. Возвращает True, если переслано."""
     text = msg.message or ""
@@ -603,7 +598,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     mid = msg.id
 
     # снежный ком: собрать упомянутые/форварднутые каналы в кандидаты (только live)
-    if not backfill and not is_test:
+    if not backfill:
         dcfg = ctx.app.cfg.discovery
         if dcfg.enabled and dcfg.snowball:
             try:
@@ -616,8 +611,6 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
         return False
 
     relevance, matched, reason = await _classify(ctx, text)
-    if smoke_info is not None:
-        smoke_info.update(relevance=relevance, reason=reason)
     # ссылки отклика бывают спрятаны за гиперссылкой (entities), не в тексте
     contact = extract_contact(text)
     hidden = _entity_urls(msg)
@@ -643,14 +636,10 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             origin_kind=origin_kind, origin_label=origin_label,
             published_at=_published_iso(getattr(msg, "date", None)),
             retry_last_at=utcnow_iso() if relevance == "error" else None,
-            **({'is_test': True} if is_test else {}),
         )
-        if smoke_info is not None:
-            smoke_info['vac_id'] = vac_id
-        if not is_test:
-            ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
-                       target=f"{source}/{mid}", result=relevance,
-                       detail=(reason or matched or "")[:500])
+        ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
+                   target=f"{source}/{mid}", result=relevance,
+                   detail=(reason or matched or "")[:500])
 
         if relevance in ("relevant", "maybe"):
             _inflight_ids.add(vac_id)
@@ -663,8 +652,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                     matched=matched, reason=reason, contact=contact, apply_method=apply_method,
                     apply_url=apply_url, sender_id=sender_id, sender_username=sender_username,
                     origin_kind=origin_kind, origin_label=origin_label,
-                    published_dt=getattr(msg, "date", None), msg=msg,
-                    **({'is_test': True, 'smoke_title': smoke_title, 'smoke_info': smoke_info} if is_test else {}))
+                    published_dt=getattr(msg, "date", None), msg=msg)
             except Exception:
                 ctx.log.exception("[tg_monitor] delivery failed")
                 result = "failed"
@@ -685,8 +673,7 @@ _v1_scoring_sem = asyncio.Semaphore(_V1_SCORING_CONCURRENCY)
 
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
-                       origin_kind, origin_label, published_dt, msg=None, retry=False,
-                       is_test=False, smoke_title='', smoke_info=None):
+                       origin_kind, origin_label, published_dt, msg=None, retry=False):
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
     if retry:
         cut_format = office_format(text)
@@ -709,7 +696,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 ctx.db.update_tg_vacancy(vac_id, status="duplicate")
             return None
         # дедуп по содержимому: тот же пост из другого канала уже пересылали
-        if not is_test and (ctx.db.tg_content_digested(content_hash(text), apply_url)
+        if (ctx.db.tg_content_digested(content_hash(text), apply_url)
                 or ctx.db.tg_similar_digested(source, contact, text, apply_url)
                 or ctx.db.tg_contained_digested(text, apply_url)):
             if write:
@@ -725,9 +712,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 return "terminal"
             ctx.log.warning("[tg_monitor] duplicate precheck changed for vacancy %s", vac_id)
     score = None
-    raw_score = None
     match_reason = None
-    v2_save_failed = False
     default_profile = getattr(ctx.app, 'profile', None)
     agency = agency_verdict(apply_text)
     low_info = low_info_post(apply_text)
@@ -772,21 +757,14 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             gate_score = language_gate_score(
                 result.scores, language_scores, result.best_score, scores[best_key]['score'],
             )
-            raw_score = result.best_score
             verdict = verdicts[best_key]
             match_scores = json.dumps(scores, ensure_ascii=False)
             score, match_reason = scores[best_key]['score'], scores[best_key]['reason']
-            if smoke_info is not None:
-                smoke_info.update(raw_score=result.scores[best_key]['score'], gate_raw_score=raw_score,
-                                  raw_scores=result.scores,
-                                  verdict=verdict, badge=verdict == RELOC_ABROAD,
-                                  agency=agency == AGENCY, agency_cap=caps.get(best_key),
-                                  low_info=low_info, low_info_cap=low_info_cap)
         except Exception:
             ctx.log.warning("[part_tg_monitor] не удалось оценить мэтч с CV", exc_info=True)
     resolved_username = None
     if ((score is None or gate_score >= ctx.app.cfg.tg_monitor.min_match_score)
-            and not is_test and origin_kind == "original" and msg is not None
+            and origin_kind == "original" and msg is not None
             and _dedup(write=False) is not None):
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
 
@@ -804,7 +782,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             ctx.db.update_tg_vacancy(vac_id, match_score=score, match_reason=match_reason,
                                      match_scores=match_scores)
             # Скоринг v2 в тени: только победитель и только вакансия, прошедшая порог (идёт в карточку).
-            # На доставку/порог/выбор профиля не влияет; смоук-фикстуры считают v2 так же (для проверок /smoke).
+            # На доставку/порог/выбор профиля не влияет.
             # Считается под локом доставки (в отличие от v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
             # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
             shadow = await with_v2(
@@ -815,7 +793,6 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     ctx.db.update_tg_vacancy(vac_id, match_scores=json.dumps(shadow, ensure_ascii=False))
                     scores = shadow
                 except Exception:
-                    v2_save_failed = True
                     ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
             entry = v2_of(shadow) or {}
             llm_format = entry.get('work_format')
@@ -846,8 +823,6 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
         when = _fmt_published(published_dt, ctx.app.cfg.general.timezone)
         parts = []
-        if is_test:
-            parts.append(html.escape(smoke_title, quote=False))
         if retry:
             parts.append("🔁 Доставлено повторно (сбой при первой обработке)")
         if when:
@@ -884,23 +859,11 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     rows.append(first_row)
             except (ValueError, TypeError):
                 ctx.log.warning("[tg_monitor] не удалось создать кнопку", exc_info=True)
-            if smoke_info is not None:
-                smoke_info['buttons'] = [button.callback_data or button.url for button in first_row]
             rows.append([InlineKeyboardButton(text="📌 Отложить", callback_data=f"tgdefer:{vac_id}"),
                          InlineKeyboardButton(text="👎 Не интересно", callback_data=f"tgskip:{vac_id}")])
             v2_row = v2_button_row("tg", vac_id, scores) if score is not None else []
             if v2_row:
                 rows.append(v2_row)
-            if smoke_info is not None:
-                v2 = v2_of(scores) if score is not None else None
-                smoke_info.update(
-                    v2=v2,
-                    v2_reason='' if v2 is not None else
-                    'не удалось сохранить v2' if v2_save_failed else
-                    'v2 выключен' if not (scoring_v2_enabled(ctx) if best_key is None else scoring_v2_enabled_for(ctx, best_key)) else
-                    'нет LLM' if ctx.textgen is None else 'v2 не посчитан (сбой/таймаут — см. лог)',
-                    v2_line=any(part.startswith('🧪 v2') for part in parts),
-                    v2_buttons=[button.callback_data for button in v2_row])
             markup = InlineKeyboardMarkup(inline_keyboard=rows)
             try:
                 await ctx.notifier.send("\n".join(parts), parse_mode="HTML", reply_markup=markup)
@@ -909,16 +872,12 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 # при сбое доставки с кнопкой повторяем без неё.
                 ctx.log.warning("[tg_monitor] карточка с кнопкой не доставлена, повторяем без кнопки", exc_info=True)
                 await ctx.notifier.send("\n".join(parts), parse_mode="HTML")
-                if smoke_info is not None:
-                    smoke_info['buttons'] = []
-                    smoke_info['v2_buttons'] = []
         except Exception:
             ctx.log.exception("[part_tg_monitor] не удалось отправить вакансию в бота")
             return "failed"
         try:
-            if not is_test:
-                for hh_id in hh_ids:
-                    ctx.db.mark_hh_delivered(hh_id)
+            for hh_id in hh_ids:
+                ctx.db.mark_hh_delivered(hh_id)
             ctx.db.update_tg_vacancy(vac_id, status="digested")
         except Exception:
             _sent_ids.add(vac_id)

@@ -7,6 +7,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
+from core.scoring_v2 import all_remote_only
+
 ProfileT = TypeVar("ProfileT")
 LOW_INFO_BADGE = '⚠️ мало данных'
 
@@ -30,9 +32,7 @@ def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
     roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b, hh_cfg)))
              if resumes else list(hh_cfg.search.professional_role))
     active = list(profiles.values()) or [None]
-    remote = any((p.work_format if p else "") == "remote" or
-                 ((p.work_format if p else "") == "" and hh_cfg.search.schedule == "remote")
-                 for p in active)
+    remote = all_remote_only(profiles)
     area = hh_cfg.search.area
     if remote:
         area = None
@@ -51,8 +51,11 @@ def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
                 break
         else:
             area = list(dict.fromkeys(ids))
+    extra_params = {key: value for key, value in (hh_cfg.search.extra_params or {}).items()
+                    if key != 'schedule'}
     return hh_cfg.search.model_copy(deep=True, update={"professional_role": roles, "area": area,
-                                                       "schedule": "remote" if remote else None})
+                                                       "schedule": "remote" if remote else None,
+                                                       "extra_params": extra_params})
 
 
 def threshold_for_key(hh_cfg, resumes, best_key):

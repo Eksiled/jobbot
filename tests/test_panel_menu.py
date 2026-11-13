@@ -88,8 +88,8 @@ def test_navigation_keyboards():
     ctx = context()
     assert 'set:do_deferred' not in callbacks(menu._panel_kb())
     assert not {'set:do_deferred', 'set:p_screen', 'set:p_nanny'} & callbacks(menu._hh_kb(ctx))
-    assert callbacks(menu._main_kb(ctx)) == {'set:prof', 'set:roles', 'set:fmt', 'set:do_onboard', 'set:do_deferred', 'set:do_noreact', 'set:llm', 'set:close'}
-    assert [row[0].callback_data for row in menu._main_kb(ctx).inline_keyboard][3:7] == [
+    assert callbacks(menu._main_kb(ctx)) == {'set:prof', 'set:roles', 'set:do_onboard', 'set:do_deferred', 'set:do_noreact', 'set:llm', 'set:close'}
+    assert [row[0].callback_data for row in menu._main_kb(ctx).inline_keyboard][2:6] == [
         'set:do_onboard', 'set:do_deferred', 'set:do_noreact', 'set:llm']
     assert any(b.text == '⏳ Пропущенное' for row in menu._main_kb(ctx).inline_keyboard for b in row)
     assert any(b.text == '👔 Роли' for row in menu._main_kb(ctx).inline_keyboard for b in row)
@@ -252,25 +252,6 @@ def test_keyboard_callbacks_have_router_branches():
             assert data in literals or any(data.startswith(prefix) for prefix in literals if prefix.endswith(':')), data
 
 
-def test_format_synchronizes_both_sources(monkeypatch):
-    ctx = context()
-    override = Mock()
-    monkeypatch.setattr(menu, 'set_override', override)
-    handler = router(ctx)
-    asyncio.run(handler(callback('fmt')))
-    assert ctx.app.cfg.hh.search.schedule is None
-    assert ctx.app.cfg.tg_monitor.filter.require_remote is False
-    assert override.call_args_list == [call(['hh', 'search', 'schedule'], None),
-                                       call(['tg_monitor', 'filter', 'require_remote'], False)]
-    ctx.app.cfg.tg_monitor.filter.require_remote = True
-    assert 'разный' in menu._main_kb(ctx).inline_keyboard[2][0].text
-    override.reset_mock()
-    asyncio.run(handler(callback('fmt')))
-    assert ctx.app.cfg.hh.search.schedule == 'remote' and ctx.app.cfg.tg_monitor.filter.require_remote is True
-    assert override.call_args_list == [call(['hh', 'search', 'schedule'], 'remote'),
-                                       call(['tg_monitor', 'filter', 'require_remote'], True)]
-
-
 def test_legacy_screen_callback(monkeypatch):
     ctx = context()
     override = Mock()
@@ -286,20 +267,6 @@ def test_legacy_menu_callback_redraws_global_settings():
     asyncio.run(router(ctx)(cb))
     kb = cb.message.edit_reply_markup.await_args.kwargs['reply_markup']
     assert kb == menu._main_kb(ctx)
-
-
-def test_flexible_format_is_any_and_toggles_to_remote(monkeypatch):
-    ctx = context()
-    ctx.app.cfg.hh.search.schedule = 'flexible'
-    ctx.app.cfg.tg_monitor.filter.require_remote = False
-    override = Mock()
-    monkeypatch.setattr(menu, 'set_override', override)
-    assert 'любой' in menu._main_kb(ctx).inline_keyboard[2][0].text
-    asyncio.run(router(ctx)(callback('fmt')))
-    assert ctx.app.cfg.hh.search.schedule == 'remote'
-    assert ctx.app.cfg.tg_monitor.filter.require_remote is True
-    assert override.call_args_list == [call(['hh', 'search', 'schedule'], 'remote'),
-                                       call(['tg_monitor', 'filter', 'require_remote'], True)]
 
 
 def test_start_onboard_cancels_profile_flow(monkeypatch):

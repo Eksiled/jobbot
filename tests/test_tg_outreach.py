@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.types import Channel, User
+from test_scoring_v2_profiles import profiles
 
 from core.config import App, Profile
 from core.notify import CHOOSE_CANCEL, Decision
@@ -276,9 +277,12 @@ def context():
     cfg = SimpleNamespace(general=SimpleNamespace(timezone='UTC', autopilot=SimpleNamespace(tg_outreach=False, tg_outreach_mode='off')),
                           tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20,
                               autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
-                              shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70, autopilot_forbidden_languages=[]),
+                              shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70),
                           resumes=[])
-    app = SimpleNamespace(cfg=cfg, profile=Profile(headline='Recruiter'), profiles={})
+
+    profile, _ = profiles()
+    profile.headline = 'Recruiter'
+    app = SimpleNamespace(cfg=cfg, profile=profile, profiles={})
     app.profile_for = lambda key: App.profile_for(app, key)
     textgen = SimpleNamespace(outreach=Mock(return_value='draft'))
     textgen.outreach_draft = Mock(side_effect=lambda *args, **kwargs: OutreachDraft(textgen.outreach(*args, **kwargs), []))
@@ -562,12 +566,15 @@ def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):
 
 
 @pytest.mark.parametrize('scores', [None, '{broken'])
-def test_autopilot_default_profile_attaches_first_cv(tmp_path, monkeypatch, scores):
+def test_autopilot_missing_winner_does_not_attach_default_cv(tmp_path, monkeypatch, scores):
     import part_tg_outreach as outreach
 
     ctx = context()
     ctx.app.root = tmp_path
-    lead, project = Profile(name='lead'), Profile(name='project')
+    lead, project = profiles()
+    for profile in (lead, project):
+        profile.headline = 'Recruiter'
+        profile.target_roles = ['Recruiter']
     ctx.app.profile = lead
     ctx.app.profiles = {'lead': lead, 'project': project}
     ctx.app.cfg.resumes = [SimpleNamespace(key='lead', cv_path='data/cv/lead.pdf'),
@@ -581,9 +588,17 @@ def test_autopilot_default_profile_attaches_first_cv(tmp_path, monkeypatch, scor
     ctx.app.cfg.general.autopilot.tg_outreach = True
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.log = Mock()
+    before = ctx.db.row.copy()
     asyncio.run(outreach.autopilot_tick(ctx))
-    assert ctx.textgen.outreach.call_args.args[1] is lead
-    assert ctx.tg_client.send_file.await_args.args[1] == tmp_path / 'data' / 'cv' / 'lead.pdf'
+    assert ctx.db.row == before
+    assert ctx.db.row['outreach_status'] is None
+    assert sum('профиль-победитель не найден' in str(call.args)
+               for call in ctx.log.warning.call_args_list) == 1
+    ctx.notifier.send.assert_not_awaited()
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
 
 
 @pytest.mark.parametrize('auto', [False, True])
@@ -592,7 +607,8 @@ def test_selected_profile_cv_is_used(tmp_path, monkeypatch, auto):
 
     ctx = context()
     ctx.app.root = tmp_path
-    ctx.app.profiles = {'lead': Profile(name='lead'), 'project': Profile(name='project')}
+    lead, project = profiles()
+    ctx.app.profiles = {'lead': lead, 'project': project}
     ctx.app.cfg.resumes = [SimpleNamespace(key='lead', title='lead', cv_path='data/cv/lead.pdf'),
                            SimpleNamespace(key='project', title='project', cv_path='data/cv/project.pdf')]
     ctx.db.row['match_scores'] = '{"lead":{"score":40},"project":{"score":90}}'

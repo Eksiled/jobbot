@@ -462,3 +462,9 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
   Каталог 3474 → **3553** (tg_hashtag2 183 → 262). Бэкап БД не делали (только вставки кандидатов, как 11.11).
 - Дальше по пайплайну (не запускалось): preview `--source tg_hashtag2` → catalog_build → label — по апруву.
 - Следующий этап (решение владельца 13.11 через мейн): новые теги для слабых направлений finance/education/content/support_ops. 5 тегов `mixed` пропускаем до #135.
+- 13.11 ~12:20–12:30 пайплайн по 79 новым (апрув владельца «1 да» через мейн; офлайн, без Telegram API): preview `--source tg_hashtag2 --since 2026-11-13
+  --out data/tgstat_pool/collector_preview_tg_hashtag2_20261113.jsonl` (HTTP t.me/s/) — 79 каналов, 1498 постов; бэкап `data/backups/db.sqlite.20261113-122628` →
+  catalog_build: новых 25 (discovery-кандидаты бота) + обновлено 3493; каталог **3578** (shortlist 797 / keep 381 / drop 2066 / NULL 334).
+  Новые tg_hashtag2 (79): shortlist 50 / keep 17 / drop 12. Бэкап `db.sqlite.20261113-122857` → label БЕЗ `--llm`: размечено 984, понижено по доле вакансий 123.
+  Новые 79 по направлениям: mixed 17, engineering 12, other 10, marketing 9, sales 8, design 7, **hr 6**, ops 3, data 2, по 1 — content/education/finance/legal/product.
+  HR во всём каталоге: 43. `--llm` (уточнение shortlist через DeepSeek, ~800 вызовов, копейки) — ждёт отдельного апрува. Логи `data/tgstat_pool/{preview,catalog_build,label}_20261113.log`.

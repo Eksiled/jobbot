@@ -273,6 +273,11 @@ def _expand_lock(lock, cfg):
     return expanded
 
 
+def expand_countries(countries, cfg):
+    """Expand configured country groups into their member countries."""
+    return _expand_lock(countries, cfg)
+
+
 def candidate_citizenship(profile, base, cfg):
     entries = getattr(profile, 'citizenship', None) or getattr(base, 'citizenship', None) or []
     if not isinstance(entries, list):

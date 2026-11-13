@@ -132,9 +132,11 @@ class LinkedInCfg(BaseModel):
     source: str = 'guest'
     queries: list[str] = Field(default_factory=list)
     append_remote: bool = True
+    min_match_score: int = Field(70, ge=0, le=100)
     locations: list[str] = Field(default_factory=list)
     location_names: dict[str, str] = Field(default_factory=lambda: {
         'EU': 'European Union', 'UAE': 'United Arab Emirates', 'Georgia': 'Tbilisi, Georgia',
+        'Armenia': 'Yerevan, Armenia',
     })
     posted_within: str = 'r604800'
     interval_hours: float = Field(8, gt=0)

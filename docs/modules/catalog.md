@@ -117,6 +117,22 @@
   `candidate`. Итог: добавлено / пропущено как существующие / отклонено (+ до 10 причин). `--dry-run` БД не создаёт и не пишет.
 - Файл каталога передаётся **вне git** (личный канал владельца → партнёр).
 
+**Чистка мусора — `core/catalog_cleanup.py` (чистое) + `scripts/catalog_cleanup.py` (I/O), #149, 13.11:**
+- `classify_junk(row, *, now, network=frozenset(), dead_days=90, spam_min=0.5, no_jobs_min_posts=30) -> list[str]` — причины
+  в порядке `REASONS`: `dead` (posts_seen=0 и last_post_ts старше dead_days), `dead_nodata` (posts_seen=0 и last_post_ts пуст —
+  отдельная причина: строка могла быть просто НЕ просмотрена, оператор исключает её через `--reasons`), `spam` (spam_share ≥ spam_min),
+  `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
+  Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
+- `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
+- `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;
+  только `status='candidate'` (остальные — `skipped_non_candidate`).
+- Скрипт: по умолчанию **dry-run** через `connect_readonly` (без миграций и записи); `--apply` — сначала бэкап
+  `data/backups/db.sqlite.<ts>.pre_catalog_cleanup` (sqlite backup API; сбой → exit 2, частичный файл удаляется), затем
+  `DB.reject_catalog_channels(select)`: отбор и UPDATE в ОДНОЙ транзакции `BEGIN IMMEDIATE` (бот пишет ту же БД — без гонки
+  «прочитал старое, пометил новое»), только `candidate` → `status='rejected'`, `reject_reason` = причины через запятую; повтор = 0.
+  Без DELETE, без Telegram. Имён каналов в коде нет — список сетки передаётся файлом `--network-file`.
+- ⚠️ Потребители каталога статус пока НЕ фильтруют (`onboard_catalog_candidates` — только tier/spam) — открытый вопрос #149.
+
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`

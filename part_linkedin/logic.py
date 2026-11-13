@@ -6,7 +6,8 @@ from pathlib import Path
 
 import yaml
 
-from core.relocation import work_format, work_format_signals
+from core.relocation import alias_pattern, work_format, work_format_signals
+from core.remote_geo import allowed_countries
 from core.scoring_v2 import effective_scoring
 from core.vacancy_key import norm_key as norm_key
 from part_habr.logic import is_fresh as is_fresh
@@ -151,6 +152,55 @@ def parse_posted_within(value):
 
 def query_plan(queries, locations):
     return [(q, loc) for q in queries for loc in locations]
+
+
+def profile_locations(profiles, location_names):
+    if not profiles:
+        return []
+    names = {k.casefold(): v for k, v in location_names.items()}
+    base = next(iter(profiles.values()))
+    result, seen = [], set()
+    for profile in profiles.values():
+        scoring = effective_scoring(profile, base=base)
+        for country in (*scoring.relocation_ready, scoring.location_country):
+            if not country or not country.strip():
+                continue
+            name = names.get(country.strip().casefold(), country.strip())
+            if name.casefold() not in seen:
+                seen.add(name.casefold())
+                result.append(name)
+    return result
+
+
+_ANYWHERE = re.compile(
+    r'\b(?:(?:remote\s+anywhere|work\s+from\s+anywhere)\b(?!\s+(?:in|within|across|from)\s+(?!the\s+world\b))|(?:fully\s+)?remote\s+worldwide|'
+    r'anywhere\s+in\s+the\s+world|location\s*:\s*worldwide|global\s+remote)\b', re.I,
+)
+
+
+def remote_anywhere(*texts):
+    return any(_ANYWHERE.search(text or '') for text in texts)
+
+
+def profile_country_set(profiles, cfg):
+    if not profiles:
+        return frozenset()
+    base = next(iter(profiles.values()))
+    return frozenset().union(*(allowed_countries(p, base, cfg) for p in profiles.values()))
+
+
+def location_in_profile_countries(location, allowed, resolver):
+    if not location:
+        return None
+    if re.search(r'\bunited\s+states\b', location, re.I) or re.search(r'\b(?:USA|US)\b', location):
+        return any(canonical in allowed for alias, canonical in resolver.items()
+                   if alias.casefold() == 'us')
+    for segment in reversed(location.split(',')):
+        matches = [(alias, canonical) for alias, canonical in resolver.items()
+                   if alias.casefold() not in {'us', 'usa'} and alias_pattern(alias).search(segment)]
+        if matches:
+            return max(matches, key=lambda item: len(item[0]))[1] in allowed
+    return None
 
 def default_queries(profiles):
     result, seen = [], set()

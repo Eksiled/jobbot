@@ -213,7 +213,7 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
-    "linkedin_vacancies": {"detail_salary": "TEXT"},
+    "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
@@ -1930,13 +1930,26 @@ class DB:
 
     @_db_locked
     def linkedin_insert(self, vac_fields, status):
-        fields = ('linkedin_id', 'title', 'company', 'company_slug', 'location', 'url', 'posted_at', 'salary', 'norm_key')
+        fields = ('linkedin_id', 'title', 'company', 'company_slug', 'location', 'url', 'posted_at', 'salary', 'norm_key', 'search_origin')
         now = utcnow_iso()
         values = [vac_fields.get(key) for key in fields] + [status, now, now]
         columns = ','.join(fields) + ',status,created_at,updated_at'
         cursor = self.conn.execute(f"INSERT OR IGNORE INTO linkedin_vacancies ({columns}) VALUES ({','.join('?' for _ in values)})", values)
         self.conn.commit()
         return cursor.rowcount == 1
+
+    @_db_locked
+    def linkedin_country_origin(self, linkedin_id):
+        self.linkedin_country_origin_many([linkedin_id])
+
+    @_db_locked
+    def linkedin_country_origin_many(self, linkedin_ids):
+        ids = list(linkedin_ids)
+        if not ids:
+            return
+        placeholders = ','.join('?' for _ in ids)
+        self.conn.execute(f"UPDATE linkedin_vacancies SET search_origin='country',status='pending' WHERE linkedin_id IN ({placeholders}) AND (status='pending' OR (status='filtered' AND search_origin='scope_cut'))", ids)
+        self.conn.commit()
 
     @_db_locked
     def linkedin_pending(self, limit):
@@ -1973,8 +1986,8 @@ class DB:
         return row['status'] if row else None
 
     @_db_locked
-    def linkedin_save_score(self, linkedin_id, status, match_scores_json, best_key, best_score, analysis_info=None, work_format=None):
-        self.conn.execute("UPDATE linkedin_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,work_format=?,updated_at=? WHERE linkedin_id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, work_format, utcnow_iso(), linkedin_id))
+    def linkedin_save_score(self, linkedin_id, status, match_scores_json, best_key, best_score, analysis_info=None, work_format=None, search_origin=None):
+        self.conn.execute("UPDATE linkedin_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,work_format=?,updated_at=?,search_origin=COALESCE(?,search_origin) WHERE linkedin_id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, work_format, utcnow_iso(), search_origin, linkedin_id))
         self.conn.commit()
 
     @_db_locked

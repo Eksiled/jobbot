@@ -46,9 +46,13 @@ _LANGUAGE_CONJUNCTION = re.compile(
     rf'({_ANY_LANGUAGE})\s*(?:\b(?:and|и)\b|,)\s*(?={_ANY_LANGUAGE})', re.I,
 )
 _NEGATED = re.compile(
-    r'\b(?:not\s+(?:required|necessary|needed|essential|mandatory|a\s+must)|'
-    r'no\s+need\s+(?:for|to\s+(?:speak|know))|'
-    r'не\s+(?:требуется|обязател\w*|необходим\w*|нужно)|необязател\w*)\b', re.I,
+    rf'(?:{_ANY_LANGUAGE}(?:\s+language|\s+язык\w*)?\s+'
+    r'(?:is\s+)?(?:not\s+(?:required|necessary|needed|essential|mandatory|a\s+must)|'
+    r'optional|не\s+(?:требуется|обязател\w*|необходим\w*|нужно)|необязател\w*)\b|'
+    r'\b(?:no\s+need\s+(?:for|to\s+(?:speak|know))\s+|'
+    r'(?:не\s+(?:требуется|обязател\w*|необходим\w*|нужно)|необязател\w*)\s+'
+    r'(?:(?:знание|владение|уровень)\s+(?:\w+\s+)?)?)'
+    rf'{_ANY_LANGUAGE}(?:\s+язык\w*)?)', re.I,
 )
 _EXPLICIT_REQUIREMENT = re.compile(
     r'\b(?:required|must|need\w*|essential|mandatory|обязател\w*|требуется)\b', re.I,
@@ -110,8 +114,9 @@ def required_languages(text):
         text = protected
     for clause in split_clauses(text):
         clause = clause.replace('\ue001', '/').replace('\ue002', 'and')
-        if _OPTIONAL.search(clause) or _NEGATED.search(clause):
+        if _OPTIONAL.search(clause):
             continue
+        clause = _NEGATED.sub(' ', clause)
         for code, patterns in _REQUIRED_PATTERNS.items():
             if _BEGINNER_LANGUAGE[code].search(clause):
                 continue

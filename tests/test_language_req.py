@@ -106,6 +106,25 @@ def test_negated_language_requirements(text):
     assert required_languages(text) == set()
 
 
+@pytest.mark.parametrize('negated', [
+    'English is not required', 'English not necessary', 'English not needed',
+    'English not essential', 'English not mandatory', 'English not a must',
+    'no need for English', 'no need to speak English', 'no need to know English',
+    'English optional', 'английский не требуется', 'английский не обязателен',
+    'не обязательно знание английского', 'не требуется знание английского',
+    'не обязателен английский', 'не необходимо знание английского',
+    'не нужно знание английского', 'необязательно знание английского',
+])
+def test_negation_applies_only_to_attached_language(negated):
+    assert required_languages(negated) == set()
+    assert required_languages(f'Fluent Spanish required while {negated}') == {'es'}
+    assert required_languages(f'{negated} while fluent Spanish required') == {'es'}
+
+
+def test_negated_mention_does_not_cancel_separate_positive_mention():
+    assert required_languages('English is not required while fluent English is required') == {'en'}
+
+
 @pytest.mark.parametrize('text', [
     'Fluent in English and Spanish and French',
     'English, Spanish and French bilingual',

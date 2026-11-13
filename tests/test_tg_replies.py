@@ -99,7 +99,9 @@ class Client:
     def get_entity(self, *_): raise AssertionError('resolve forbidden')
     async def get_messages(self, entity, ids=None):
         self.get_messages_calls.append((entity.id, ids))
-        return next((msg for msg in self.messages if msg.id == ids), None)
+        def find(msg_id):
+            return next((msg for msg in self.messages if msg.id == msg_id), None)
+        return [find(msg_id) for msg_id in ids] if isinstance(ids, list) else find(ids)
     async def iter_dialogs(self, **kwargs):
         for name, peer in [('othername', 1), ('recruiter', 2)]:
             yield SimpleNamespace(is_user=True, entity=SimpleNamespace(id=peer, username=name, usernames=[], bot=False))
@@ -235,6 +237,62 @@ def test_notice_outcome_change_and_first_scan_baseline(tmp_path):
     assert ctx.db.get_meta('tg_replies_notified:2:1') == '2'
 
 
+def test_notice_outcome_change_is_scoped_to_vacancy(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.update_tg_vacancy(1, outcome='reply')
+    ctx.db.update_tg_vacancy(2, outcome='interview')
+    ctx.db.set_meta('tg_replies_cursor:2', '2')
+    ctx.db.set_meta('tg_replies_current:2', '1')
+    ctx.db.set_meta('tg_replies_notified:2:1', '2')
+    ctx.db.set_meta('tg_replies_notified:2:2', '2')
+    client.messages = [_msg(3, 1, False, 'meet.google.com/a'),
+                       _msg(4, 2, True, 'another role'),
+                       _msg(5, 2, False, 'meet.google.com/b')]
+
+    result = asyncio.run(scan_replies(ctx))
+    notices = [call.args[0] for call in ctx.notifier.send.await_args_list]
+    assert result['outcomes'] == 1 and result['notices'] == 1
+    assert sum(notice.startswith('💬') for notice in notices) == 1
+    assert any(notice.startswith('💬') and 'meet.google.com/b' in notice for notice in notices)
+    assert any('📞 собес' in notice and 'вакансия #1' in notice for notice in notices)
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+
+
+def test_two_pending_retries_use_one_fetch(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.set_meta('tg_replies_cursor:2', '5')
+    for vac_id, last_id in [(1, 3), (2, 5)]:
+        ctx.db.set_meta(f'tg_replies_pending:2:{vac_id}', '2')
+        ctx.db.tg_thread_upsert(2, 'recruiter', vac_id, last_in_msg_id=last_id)
+    client.messages = [_msg(3, 1, False, 'first'), _msg(5, 2, False, 'second')]
+
+    assert asyncio.run(scan_replies(ctx))['notices'] == 2
+    assert len(client.get_messages_calls) == 1
+    assert client.get_messages_calls[0][0] == 2
+    assert set(client.get_messages_calls[0][1]) == {3, 5}
+    assert ctx.notifier.send.await_count == 2
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+    assert not ctx.db.get_meta('tg_replies_pending:2:1')
+    assert not ctx.db.get_meta('tg_replies_pending:2:2')
+
+
+def test_retry_missing_message_keeps_pending(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.set_meta('tg_replies_cursor:2', '5')
+    for vac_id, last_id in [(1, 3), (2, 5)]:
+        ctx.db.set_meta(f'tg_replies_pending:2:{vac_id}', '2')
+        ctx.db.tg_thread_upsert(2, 'recruiter', vac_id, last_in_msg_id=last_id)
+    client.messages = [_msg(5, 2, False, 'second')]
+
+    assert asyncio.run(scan_replies(ctx))['notices'] == 1
+    assert ctx.db.get_meta('tg_replies_pending:2:1') == '2'
+    assert not ctx.db.get_meta('tg_replies_notified:2:1')
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+    assert sum('message retry missing' in call.args[0] for call in ctx.log.warning.call_args_list) == 1
+
+
 def test_notice_never_scanned_baseline(tmp_path):
     ctx, client = _scan_fixture(tmp_path)
     ctx.db.update_tg_vacancy(1, outcome='interview')
@@ -255,7 +313,7 @@ def test_notice_send_failure_retries(tmp_path):
     assert warning.args[-1] == 'RuntimeError' and not warning.kwargs.get('exc_info')
     ctx.notifier.send.side_effect = None
     assert asyncio.run(scan_replies(ctx))['notices'] == 1
-    assert client.get_messages_calls == [(2, 3)]
+    assert client.get_messages_calls == [(2, [3])]
     assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
 
 
@@ -275,7 +333,7 @@ def test_notice_retries_when_send_did_not_persist_pending(tmp_path, monkeypatch)
 
     monkeypatch.setattr(replies_io, '_send_notice', real_send_notice)
     assert asyncio.run(scan_replies(ctx))['notices'] == 1
-    assert client.get_messages_calls == [(2, 3)]
+    assert client.get_messages_calls == [(2, [3])]
     assert sum(call.args[0].startswith('💬') for call in ctx.notifier.send.await_args_list) == 1
     assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
     assert not ctx.db.get_meta('tg_replies_pending:2:1')

@@ -27,15 +27,21 @@ def replies_config(cfg):
     return getattr(cfg.tg_outreach, "replies", None) or TgRepliesCfg()
 
 
-async def _send_notice(ctx, peer_id, vac_id, username, text, last_id, baseline):
-    key = f'tg_replies_notified:{peer_id}:{vac_id}'
-    pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+def _notified_key(peer_id, vac_id):
+    return f'tg_replies_notified:{peer_id}:{vac_id}'
+
+
+def _pending_key(peer_id, vac_id):
+    return f'tg_replies_pending:{peer_id}:{vac_id}'
+
+
+async def _send_notice(ctx, peer_id, vac_id, username, text, last_id):
+    key = _notified_key(peer_id, vac_id)
+    pending_key = _pending_key(peer_id, vac_id)
     row = ctx.db.get_tg_vacancy(vac_id)
     title = vacancy_title(row['text'] if row else None, vac_id)
     notice = new_message_notice(username, title, text)
     url = dialog_url(username)
-    if not ctx.db.get_meta(key):
-        ctx.db.set_meta(pending_key, str(baseline))
     try:
         if url:
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -171,8 +177,8 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                     result['outcomes'] += 1
                                     changes.append((new, username, vac_id))
                                     changed_vacancies.add(vac_id)
-                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
-                            pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+                            key = _notified_key(peer_id, vac_id)
+                            pending_key = _pending_key(peer_id, vac_id)
                             if not ctx.db.get_meta(key) and not ctx.db.get_meta(pending_key):
                                 baseline = cursor if cursor else incoming.last_id
                                 ctx.db.set_meta(pending_key, str(baseline))
@@ -187,18 +193,20 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                             ctx.db.tg_replies_save_cursor(peer_id, plan.max_id, plan.last_vacancy)
                         for vac_id in persisted:
                             incoming = plan.incoming[vac_id]
-                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
-                            pending_key = f'tg_replies_pending:{peer_id}:{vac_id}'
+                            key = _notified_key(peer_id, vac_id)
+                            pending_key = _pending_key(peer_id, vac_id)
                             stored = ctx.db.get_meta(key)
                             pending = ctx.db.get_meta(pending_key)
                             notified = int(stored or pending)
-                            if vac_id in changed_vacancies:
+                            changed = vac_id in changed_vacancies
+                            notify = should_notify(incoming.last_id, notified, changed)
+                            if changed:
                                 ctx.db.set_meta(key, str(max(int(stored or 0), incoming.last_id)))
                                 if pending:
                                     ctx.db.set_meta(pending_key, '')
-                            elif should_notify(incoming.last_id, notified, False):
+                            elif notify:
                                 if await _send_notice(ctx, peer_id, vac_id, username,
-                                                      messages_by_id[incoming.last_id].text, incoming.last_id, notified):
+                                                      messages_by_id[incoming.last_id].text, incoming.last_id):
                                     result['notices'] += 1
                             else:
                                 if not stored:
@@ -206,29 +214,36 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                 if pending:
                                     ctx.db.set_meta(pending_key, '')
                         last_in_ids = ctx.db.tg_thread_last_in_ids(peer_id)
+                        retries = []
                         for vac_id in matched.keys() - plan.incoming.keys() - changed_vacancies:
-                            key = f'tg_replies_notified:{peer_id}:{vac_id}'
+                            key = _notified_key(peer_id, vac_id)
                             stored = ctx.db.get_meta(key)
-                            pending = ctx.db.get_meta(f'tg_replies_pending:{peer_id}:{vac_id}')
+                            pending = ctx.db.get_meta(_pending_key(peer_id, vac_id))
                             if not stored and not pending:
                                 continue
                             notified = int(stored or pending)
                             last_id = last_in_ids.get(vac_id, 0)
                             if not should_notify(last_id, notified, False):
                                 continue
+                            retries.append((vac_id, last_id, notified))
+                        if retries:
+                            ids = list(dict.fromkeys(last_id for _, last_id, _ in retries))
                             try:
-                                msg = await client.get_messages(entity, ids=last_id)
+                                fetched = await client.get_messages(entity, ids=ids)
                             except Exception as exc:
                                 if flood_seconds(exc) is not None:
                                     raise
-                                ctx.log.warning('[tg_replies] message retry failed peer=%s vacancy=%s error=%s',
-                                                peer_id, vac_id, type(exc).__name__)
-                                continue
-                            if msg is None:
-                                ctx.log.warning('[tg_replies] message retry missing peer=%s vacancy=%s', peer_id, vac_id)
-                                continue
-                            if await _send_notice(ctx, peer_id, vac_id, username, msg.message or '', last_id, notified):
-                                result['notices'] += 1
+                                ctx.log.warning('[tg_replies] message retry failed peer=%s error=%s',
+                                                peer_id, type(exc).__name__)
+                            else:
+                                messages_by_retry_id = {m.id: m for m in fetched or [] if m is not None}
+                                for vac_id, last_id, _ in retries:
+                                    msg = messages_by_retry_id.get(last_id)
+                                    if msg is None:
+                                        ctx.log.warning('[tg_replies] message retry missing peer=%s vacancy=%s', peer_id, vac_id)
+                                        continue
+                                    if await _send_notice(ctx, peer_id, vac_id, username, msg.message or '', last_id):
+                                        result['notices'] += 1
                     except Exception as exc:
                         secs = flood_seconds(exc)
                         if secs is not None:

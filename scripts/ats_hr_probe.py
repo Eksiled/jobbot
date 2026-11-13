@@ -69,9 +69,14 @@ def detect_remote(location='', *explicit):
                 return True
             if value in ('on-site', 'onsite', 'office', 'hybrid', 'false'):
                 return False
-    if re.search(r'\b(?:hybrid|on-site|onsite|in-office|office-based|office|гибрид\w*|офис\w*)\b', location or '', re.I):
+    location, negated_office = re.subn(
+        r'\b(?:(?:no|without)\s+(?:an?\s+)?office\b|без\s+офис\w*|'
+        r'не\s+нуж\w*\s+офис\w*|офис\w*\s+не\s+нуж\w*)',
+        ' ', location or '', flags=re.I,
+    )
+    if re.search(r'\b(?:hybrid|on-site|onsite|in-office|office-based|office|гибрид\w*|офис\w*)\b', location, re.I):
         return False
-    return True if REMOTE.search(location or '') else None
+    return True if negated_office or REMOTE.search(location) else None
 
 
 def is_target_company(company):

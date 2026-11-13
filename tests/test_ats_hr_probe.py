@@ -97,6 +97,12 @@ def test_non_hr_titles(title):
     ('Hybrid / Remote', (), False), ('Remote or Hybrid', (), False),
     ('London (On-site)', (), False), ('Гибрид, Москва', (), False),
     ('Office', (), False),
+    ('Remote (no office required)', (), True), ('No office', (), True),
+    ('Remote, without office', (), True), ('Remote, не нужен офис', (), True),
+    ('Удалённо, без офиса', (), True), ('Офис не нужен', (), True),
+    ('Hybrid, no office on Fridays', (), False),
+    ('WITHOUT AN OFFICE needed', (), True), ('без офиса, on-site', (), False),
+    ('No office', (False,), False), ('Hybrid, no office', (True,), True),
 ])
 def test_detect_remote(location, explicit, expected):
     assert detect_remote(location, *explicit) is expected

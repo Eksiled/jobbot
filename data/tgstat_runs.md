@@ -437,3 +437,19 @@ recruiter_crypto, hr_удаленка, blockchain_jobs; crypto_jobs (9 пост�
 (напр. «#вакансия #DevOps #remote #crypto #blockchain» — @relocaty_jobs, @helloworldagencyfaq). Следующий шаг (не запускался) —
 одиночные `crypto`/`web3`/`igaming`/`blockchain`/`fintech`/`gambling` (риск спам-захвата, как у слитных англ. IT-тегов 09.11).
 - 12.11 ~22:20 — одиночные `crypto`/`web3`/`igaming`/`blockchain`/`fintech`/`gambling` (12 вызовов, 0 FloodWait, 1 RpcCallFail «internal issues» — повтор прошёл): ВСЕ 6 — spam (100 постов за минуты, 96–100% без просмотров, 0 реальных). Вывод: хэштег-поиск по крипто/iGaming-нише для HR — тупик; каналы этой ниши искать другим путём (similar/snowball от уже читаемых @relocaty_jobs, @helloworldagencyfaq; каталог TGStat по категории).
+
+## 13.11 ~03:27–04:30 — ревизия тегов «все направления» (2-й акк, `catalog_collector validate --pages 2`, апрув владельца «А, потом Б»)
+77 кандидатов с "_" по всем направлениям (`data/tg_hashtag_pool/tags_cand_13nov.yaml`). 0 FloodWait, в каталог НЕ писалось (validate).
+Ход: прогон оборван экстренной перезагрузкой ПК на 46/77 (лог `collector_validate_20261113_0327.log`, JSON не записан) → дозапуск остатка
+(`tags_cand_13nov_rest.yaml`, 21 вызов) упал на 16-м теге: **`KeyError: 'mixed'`** в `core/direction._direction_hit_body` (у `mixed` нет маркеров в
+`POST_MARKERS` → validate для `mixed`-тегов невозможен; код не правили) → оставшиеся 11 тегов — третьим заходом (`tags_cand_13nov_rest2.yaml`, 18 вызовов).
+**Итог по 72 проверенным: keep 29 / dead 38 / spam 5, ~73 новых канала** (сырые, часть — спам-сети «работа_подработка» и даже знакомства:
+poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн каталога). 5 тегов `mixed` (удаленная_работа, работа_удаленно, remote_job, вакансия_удаленно, вакансии_удаленно) — НЕ проверены.
+- keep (новых каналов): hr — hr_менеджер 5, hr_generalist 3, менеджер_по_персоналу 1 · product — scrum_master 1 · engineering — android_developer 4,
+  php_developer 4, ios_developer 3, frontend_разработчик 3, mobile_developer 2, python_разработчик 1, java_разработчик 1, backend_разработчик 1 ·
+  data — аналитик_данных 2, ml_engineer 2 · design — веб_дизайнер 7, моушн_дизайнер 3, графический_дизайнер 2 · marketing — бренд_менеджер 4,
+  интернет_маркетолог 3, контекстная_реклама 1 · sales — руководитель_отдела_продаж 4, менеджер_по_работе_с_клиентами 3, аккаунт_менеджер 3 ·
+  ops — личный_ассистент 4, операционный_менеджер 2, ассистент_руководителя 2 · customer_success — customer_success 1 · legal — корпоративный_юрист 1 · security — pentester 1.
+- spam: product_manager, продуктовый_аналитик, smm_специалист, seo_специалист, видеомонтажер. dead — список в `config/catalog_collector_tags.yaml` («Отключено 13.11»).
+- Слабые направления (0 keep): finance, education, content, support_ops.
+- `config/catalog_collector_tags.yaml`: 43 → **72 тега / 14 направлений** (+customer_success). Дальше — Б: `collect` по обновлённому файлу.

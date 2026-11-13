@@ -9,20 +9,24 @@
 # Ревизия 10.11 (идея юзера: теги с "_"): кандидаты data/tg_hashtag_pool/candidates_20261110.yaml, `validate --pages 2`
 # (87 вызовов, 0 FloodWait, лог collector_validate_20261110.log): 56 тегов → keep 24 / dead 29 / spam 3, 100 новых каналов.
 # Слитные англ. IT-теги были спам-захвачены (09.11), а с "_" — живые (#devops_engineer 8, #backend_developer 7 новых).
+# Ревизия 13.11 (77 кандидатов с "_" по всем направлениям, data/tg_hashtag_pool/tags_cand_13nov.yaml, `validate --pages 2`,
+# 0 FloodWait; прогон оборван перезагрузкой ПК на 46/77 и доведён двумя дозапусками; логи collector_validate_20261113_0327.log,
+# _0414_rest.log, _*_rest2.log): 72 проверено → keep 29 / dead 38 / spam 5, ~73 новых канала. 5 тегов mixed не проверены (скрипт падает: KeyError 'mixed').
 directions:
-  hr: [hr_manager, hr_jobs, it_recruiter, it_рекрутер]
-  product: [product_owner, продакт_менеджер]
-  engineering: [devops_engineer, backend_developer, it_вакансии, frontend_developer, вакансии_it, qa_engineer]
-  data: [аналитик, dataanalyst, data_analyst, data_scientist, бизнес_аналитик]
-  design: [дизайнер, ui_ux, product_designer]
-  marketing: [маркетолог, таргетолог, контент_менеджер]
-  sales: [sales, менеджерпопродажам, business_development, account_manager, sales_manager, менеджер_по_продажам]
+  hr: [hr_manager, hr_jobs, it_recruiter, it_рекрутер, hr_менеджер, hr_generalist, менеджер_по_персоналу]
+  product: [product_owner, продакт_менеджер, scrum_master]
+  engineering: [devops_engineer, backend_developer, it_вакансии, frontend_developer, вакансии_it, qa_engineer, mobile_developer, ios_developer, android_developer, python_разработчик, java_разработчик, frontend_разработчик, backend_разработчик, php_developer]
+  data: [аналитик, dataanalyst, data_analyst, data_scientist, бизнес_аналитик, аналитик_данных, ml_engineer]
+  design: [дизайнер, ui_ux, product_designer, графический_дизайнер, веб_дизайнер, моушн_дизайнер]
+  marketing: [маркетолог, таргетолог, контент_менеджер, интернет_маркетолог, контекстная_реклама, бренд_менеджер]
+  sales: [sales, менеджерпопродажам, business_development, account_manager, sales_manager, менеджер_по_продажам, менеджер_по_работе_с_клиентами, аккаунт_менеджер, руководитель_отдела_продаж]
   finance: [бухгалтер, главный_бухгалтер, финансовый_аналитик]
-  legal: [юрист, юрисконсульт]
+  legal: [юрист, юрисконсульт, корпоративный_юрист]
   content: [редактор, монтажер, сценарист]
-  security: [appsec, информационная_безопасность]
-  ops: [офисменеджер, ассистентруководителя]
+  security: [appsec, информационная_безопасность, pentester]
+  ops: [офисменеджер, ассистентруководителя, операционный_менеджер, ассистент_руководителя, личный_ассистент]
   education: [преподаватель, репетитор]
+  customer_success: [customer_success]
 
 # Отключено 09.11 (validate):
 #   engineering: spam — python, frontend, backend, devops, qa, golang, java, php, javascript, android, ios, developer; dead — разработчик
@@ -46,3 +50,18 @@ directions:
 #   marketing: spam — smm_manager, digital_marketing; dead — performance_marketing, media_buyer
 #   support_ops: spam — customer_support; dead — tech_support, support_manager · customer_success: dead — customer_success_manager
 #   security: dead — security_engineer · finance: dead — financial_analyst
+# Отключено 13.11 (validate, ревизия 13.11):
+#   hr: dead — специалист_по_подбору, talent_acquisition_partner, people_partner, hrd_вакансия
+#   product: spam — product_manager; dead — project_manager, менеджер_проектов, руководитель_проектов, product_analyst
+#   engineering: dead — fullstack_developer, devops_вакансии, qa_тестировщик, 1с_разработчик
+#   data: spam — продуктовый_аналитик; dead — data_engineer, sql_аналитик
+#   design: dead — ux_ui_дизайнер, дизайнер_интерфейсов
+#   marketing: spam — smm_специалист, seo_специалист; dead — performance_маркетолог, marketing_manager
+#   sales: dead — bizdev_manager, sales_вакансии
+#   content: spam — видеомонтажер; dead — копирайтер_вакансии, контент_мейкер, автор_статей
+#   customer_success: dead — менеджер_по_успеху_клиентов · legal: dead — юрист_вакансии
+#   education: dead — онлайн_преподаватель, методист_вакансии, куратор_онлайн_школы
+#   finance: dead — финансовый_менеджер, финансовый_директор, экономист_вакансии, бухгалтер_удаленно
+#   ops: dead — офис_менеджер · security: dead — специалист_по_иб
+#   support_ops: dead — оператор_поддержки, специалист_поддержки, support_specialist, оператор_колл_центра
+#   mixed: НЕ ПРОВЕРЕНЫ (KeyError 'mixed' в direction_hit) — удаленная_работа, работа_удаленно, remote_job, вакансия_удаленно, вакансии_удаленно

@@ -126,6 +126,15 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `RELOC_ABROAD` (по тексту описания; локацию со страницы HH не читаем) и кладёт в `info` `raw_score` (сырой скор победителя) +
   `relocation_flag`; порог `threshold_for_key` и skip_reason — по `raw_score`; плашка `RELOCATION_BADGE` в `_format_card`,
   `_deferred_card` (из `recommendation_data`) и карточке `apply_single`.
+  **Отсев офиса/гибрида (#142, 13.11):** `run_hh_cycle` сразу после keyword-гейта, ДО LLM — `core.relocation.office_cut(текст описания)` →
+  `skipped`, `skip_reason=OFFICE_CUT_REASON`; regex-отсев только если `parser.fetch_vacancy_text` нашёл блок описания (атрибут
+  `description_found` у возвращённой строки; фолбэк `main, body` — без regex-отсева: шум страницы); повторно перед карточкой (интерактив)
+  и в `_send_screen_results` (фон) — только LLM-ветка при наличии v2 `work_format` → `skipped`. Восстановленные из БД `matched`/`drafted`
+  (текста в строке нет) не перепроверяются. **Правило 9а:** режем, только если формат не принимает ни один профиль
+  (`core.scoring_v2.format_accepting_profiles`); `_analyze_profiles` оценивает только принявшие профили, никого → `HHOfficeCut`
+  (в цикле → `skipped`; в отклике по кнопке из TG — `skipped` + сообщение «Отклик не запускаю: формат вакансии — офис/гибрид…»);
+  поздние LLM-проверки режут, если не принимает победитель. Независимо от `hh.search.schedule`; исключение —
+  визовая поддержка/релокационный пакет. Штраф/плашка релокации на новых вакансиях после этого практически не срабатывают.
   **Потолок агентства (09.11):** `_analyze_profiles` — `agency_verdict(text, analysis.domain, analysis.company)` по каждому
   анализу; AGENCY только если хоть один AGENCY и ни одного CLIENT (противоречие → без потолка); `apply_agency_cap` ДО штрафа
   релокации; `info['agency_flag']` → `recommendation_data`; плашка `AGENCY_BADGE` в `_format_card`, `_deferred_card`, карточке

@@ -139,12 +139,6 @@ def work_format_of(vac, detail_text):
         return 'onsite'
     return 'unclear'
 
-def eligible_profiles(profiles, work_format):
-    if work_format not in ('hybrid', 'onsite') or not profiles:
-        return dict(profiles)
-    base = next(iter(profiles.values()))
-    return {k: p for k, p in profiles.items() if effective_scoring(p, base=base).format_preference != 'remote_only'}
-
 def parse_posted_within(value):
     if not isinstance(value, str) or not re.fullmatch(r'r[0-9]+', value):
         return None

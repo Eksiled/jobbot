@@ -35,7 +35,7 @@ def _funnel(applied, replied, interview=0):
 
 
 def test_fmt_funnel_response_rate():
-    txt = metrics._fmt_funnel(_funnel(4, 1, interview=1))
+    txt = metrics._fmt_funnel(_funnel(4, 1, interview=1), show_rate=True)
     assert "25% response" in txt       # 1 из 4
     assert "увидено 100" in txt
     assert "собес 1" in txt
@@ -72,7 +72,7 @@ def test_metrics_since_normalized_to_utc(value):
 
 
 def test_fmt_funnel_zero_applied_no_div_error():
-    txt = metrics._fmt_funnel(_funnel(0, 0))
+    txt = metrics._fmt_funnel(_funnel(0, 0), show_rate=True)
     assert "0% response" in txt         # не падаем на делении на ноль
 
 
@@ -81,7 +81,7 @@ def test_headline_uses_legacy_outcomes_when_interviews_missing():
     assert "всего 3 · за 7 дней 4 · офферы 1" in metrics._fmt_headline(total, {"interviews": 4})
     total["interviews"] = 0
     assert "всего 0" in metrics._fmt_headline(total, {})
-    assert metrics.APP_VERSION == '0.2 (собесы)'
+    assert metrics.APP_VERSION == '0.3 (метрики по времени события)'
     funnel = _funnel(1, 0)
     funnel['outcomes'].update(interview=2, offer=1)
     assert 'собес 3' in metrics._fmt_funnel(funnel)
@@ -94,7 +94,8 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
         def letter_variant_stats(self):
             return []
 
-        def funnel(self, since, until):
+        def funnel(self, since, until, *, all_time=False):
+            assert all_time == (since == "0000" and until == "9999")
             return _funnel(0, 0)
 
         def interviews_since(self, since, until):
@@ -113,7 +114,13 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
     ctx = types.SimpleNamespace(db=FakeDB(), app=types.SimpleNamespace(
         cfg=types.SimpleNamespace(metrics=types.SimpleNamespace(
             no_reaction_days=3, no_reaction_since="2026-11-01T00:00:00+00:00"))))
-    assert "за 7 дней 3" in metrics.render_metrics(ctx)
+    text = metrics.render_metrics(ctx)
+    assert "за 7 дней 3" in text
+    today = text.split("Сегодня (", 1)[1].split("По дням:", 1)[0]
+    total = text.split("Всего за всё время:", 1)[1]
+    assert "ответили 0 → собес" in today
+    assert "% response" not in today
+    assert "ответили 0 (0% response)" in total
 
 
 def test_local_day_bounds_utc():

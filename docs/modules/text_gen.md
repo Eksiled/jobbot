@@ -173,7 +173,29 @@
   (remote/unclear, релокация есть, офис в стране кандидата) · `RELOC_ABROAD` (office/hybrid в другой стране, без релокации) ·
   `RELOC_UNKNOWN` (office/hybrid, страну не определить — НЕ вердикт: без штрафа/плашки, только автопилот → needs_manual);
   `apply_relocation_penalty(scores, verdicts, penalty)` (новый dict, clamp 0, «; штраф −N: …» в reason); `RELOCATION_BADGE`;
-  `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH). Штраф —
+  `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH).
+  **#142 (13.11) — отсев офиса/гибрида:** `office_cut(text, llm_format=None, fmt=None) -> bool` + `OFFICE_CUT_REASON`
+  («формат: офис/гибрид без релокации»). Режет при формате hybrid/onsite (`fmt` — формат, посчитанный вызывающим, иначе
+  `work_format(text)`) или при unclear + LLM-формат office/onsite/hybrid, если в тексте нет ни одного remote-сигнала
+  (`work_format_signals`). НЕ режет: `has_relocation(text)` (визовая поддержка / релокационный пакет) · remote (в т.ч. «remote or
+  hybrid») · unclear без данных LLM (класс B).
+  **Правило 9а (решение владельца 13.11): отсев зависит от профилей.** Формат офиса/гибрида (`office_format(text, llm_format, fmt) ->
+  'hybrid'|'onsite'|None`, та же логика, что у `office_cut` = `office_format(...) is not None`) режется, только если его НЕ принимает ни один
+  профиль: `core.scoring_v2.format_accepting_profiles(profiles, cut_format)` (эффективный `format_preference` с наследованием от первого
+  профиля: remote_only / нет поля → ничего; hybrid → гибрид; office / any → гибрид и офис; `cut_format=None` → все профили). Если хоть
+  один принимает — оценка и доставка только по принявшим; LLM-проверка после v2 режет, если победитель формат не принимает. Профилей
+  нет / поле не задано → remote_only. У владельца (база `lead` = remote_only, остальные наследуют) поведение = жёсткий отсев.
+  Зовут ВСЕ источники независимо от `require_remote`: TG `_classify` +
+  `_deliver_row` (после v2), HH `run_hh_cycle` (после keyword-гейта и перед карточкой) + `_send_screen_results`, Хабр
+  `run_habr_pass` (до LLM и после v2), LinkedIn `run_linkedin_pass` (до LLM и ветка «1б»). Поздние проверки (после v2) — только
+  LLM-ветка (`llm_format` есть, `fmt='unclear'`), regex-часть уже отработала на входе. С #142 `_HYBRID` не ловит
+  «hybrid cloud/infrastructure/…» (и через дефис: hybrid-cloud); `has_relocation` не считает предложением требования, в т.ч. русские
+  («relocation required / at your own expense», «релокация обязательна», «требуется релокация», «переезд обязателен / за свой счёт»,
+  «valid / must have work permit», «work permit required»; фраза сравнивается с нормализованными пробелами), «relocation package/support/
+  assistance», «релокационный пакет» — предложение; хвост-отрицания + «не можем/не делаем/не оформляем/не помогаем/не спонсируем»,
+  «cannot/can't/won't/will not (be) offer/provide/sponsor». Отрицания — по-прежнему по всему хвосту/началу текста (`_NEG_BEFORE`/`_NEG_AFTER`).
+  Штраф/плашка релокации (`relocation_verdict`→`RELOC_ABROAD`, `apply_relocation_penalty`, `RELOCATION_BADGE`) с правилом 9а снова
+  работают для профилей office/any/hybrid, принявших офис/гибрид за рубежом; у remote_only-владельца на новых вакансиях не срабатывают. Штраф —
   `cfg.general.relocation_penalty` (15). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles`, `part_tg_outreach`
   (`tg_deferred_card`, `autopilot_tick`), `TextGen.cover_letter/outreach` (`RELOCATION_ASK_RULE`).
 - **`core/agency.py` (09.11, потолок для роли внутри агентства)** — ЧИСТЫЙ: `agency_verdict(text, domain='', company='')` →

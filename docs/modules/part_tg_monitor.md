@@ -86,10 +86,15 @@
   (`apply_method` site/linkedin/hh с валидным http(s) URL: «🌐 Открыть»/«💼 Открыть LinkedIn»/«🟥 Открыть на HH») И нет
   `hh_apply_route` (решает чистый `routing.manual_applied_allowed(route, hh_route)`); для telegram/email/none — нет.
 - `_classify` → `(relevance, matched, reason)`: `keyword_match` (стоп-слово = финальный отказ) →
-  фильтр формата (режем только явный офис без релокации) → LLM `relevance` (1 ретрай; устойчивый
-  сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). Фильтр формата включён при
-  `cfg.tg_monitor.filter.require_remote` (читается из живого cfg на каждом вызове; тот же флаг в discovery-скрининге).
-  С 07.11 его переключает ЕДИНЫЙ тумблер «🖥 Формат» в ⚙️ Настройках вместе с `hh.search.schedule` (см. settings_menu).
+  фильтр формата → LLM `relevance` (1 ретрай; устойчивый
+  сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). **Фильтр формата (#142, 13.11):** `core.relocation.office_cut(text)` —
+  офис/гибрид режутся (`rejected`, причина `OFFICE_CUT_REASON`), если формат не принимает НИ ОДИН профиль (правило 9а, `core.scoring_v2.format_accepting_profiles`;
+  см. text_gen.md «core/relocation»), независимо от `require_remote`; в `_deliver_row` оценка только по принявшим профилям; пост-v2 — режем, если не принимает победитель; исключение —
+  визовая поддержка/релокационный пакет. Второй рубеж — `_deliver_row` после v2: `office_cut(apply_text, llm_format=v2.work_format, fmt='unclear')` (только при
+  наличии LLM-формата) → `relevance='rejected'`, `matched_keywords=OFFICE_CUT_REASON`, `status='new'` (как у отказа фильтра; `match_score`/
+  `match_reason` сохраняются, в «низкий мэтч» не считается), карточки нет. Ретрай (`_deliver_row(retry=True)`, старые строки из БД, в т.ч.
+  оценённые до #142) — полный `office_cut(text)` в начале → тот же `rejected`. `require_remote` по-прежнему действует в discovery-скрининге;
+  тумблер «🖥 Формат» в ⚙️ Настройках (вместе с `hh.search.schedule`) на этот фильтр больше не влияет.
 - **Гео и язык в `_deliver_row` (12.11):** до LLM и до `_sender_username` — `core.remote_geo.geo_eligible_profiles` (все исключены →
   `low_match`, «удалёнка только …») и языковой гейт `core.language_req` (срезанное ниже порога не резолвит username). См. `scoring.md`.
 - **`core/relocation.work_format_signals(text)` (12.11):** множество ВСЕХ найденных форматов (remote/hybrid/onsite) с теми же исключениями
@@ -323,6 +328,21 @@
   каждой страницы — падение относительно предыдущего значения → стоп; FloodWait → стоп + `flood_until` (оба режима); иная RPC-ошибка →
   WARN, тег пропущен; БД недоступна → стоп до вызовов; locked после ретраев → стоп без сдвига ротации.
 - Дальше штатно: `fetch_channel_preview.py --source tg_hashtag2 [--since]` → `catalog_build` → `catalog_label_directions`.
+- **`similar` (13.11) — похожие каналы со 2-го акка:** `similar --seeds a,b [--seed-file] [--max-seeds 8] [--daily-cap 20] [--delay 20,40]
+  [--dry-run]`. На seed — РОВНО один `get_entity` + один `GetChannelRecommendationsRequest`; результаты НЕ резолвятся (берём `chats` ответа).
+  Отдельный state `data/tg_hashtag_pool/similar_state.json` (date/resolves/flood_until/done): дневной кап резолвов (резолв резервируется
+  в state ДО вызова — крэш не обходит кап), seed из `done` за 7 дней пропускается, FloodWait → `flood_until` + стоп всего прогона,
+  будущий `flood_until` → 0 вызовов; иная RPC/ValueError → WARN, следующий seed; сеть/`locked` после ретраев → стоп (не вердикт).
+  В каталог — только broadcast-каналы с публичным username, нет в каталоге, не сам seed: `source='tg_similar2'`, `direction` NULL.
+  Отчёт `similar_<ts>.jsonl` (строка на seed до печати). `--dry-run` — план без подключения и записей.
+  Межпроцессный лок `similar.lock` (`<pid> <iso>`): занят → STOP; старше 6 ч (по времени в файле, у битого — по mtime) →
+  WARN и снимается (после жёсткого выключения ПК); снятие — `unlink(missing_ok=True)`. Seed — не канал (user/bot) → `error: not a channel`,
+  WARN, следующий seed (резолв засчитан). Сеть при прогоне → `STOP: network`, exit 1 (не ошибка аргументов). Хелперы `stale_lock_reason`, `run_similar_cli`.
+  Чистое: `parse_seeds(seeds, file_text)` · `rollover_similar_state(state, today)` · `select_similar_seeds(seeds, state, now, max_seeds,
+  daily_cap)` → `[(seed, run|done|cap, detail)]` · `similar_candidates(chats, seed, existing)` (duck-typing, без импорта Telethon). I/O: `load_similar_state`, `run_similar`;
+  `insert_candidate(db, candidate, direction=None, source=None)` — с `source` пишет title/subscribers/channel_id + source, direction NULL.
+- `scripts/catalog_build.py --new-source NAME` (13.11; slug, по умолчанию `tgstat`) — источник ТОЛЬКО для новых каналов из пулов
+  (веб-поиск → `web_search`); существующие строки и проход discovery-кандидатов не меняются.
 
 ### `smoke.py` + `smoke_io.py` — 🧪 смоук-режим `/smoke` (09.11)
 Зачем: в межсезонье вакансии редки → фичи пайплайна проверяются синтетикой без ожидания (ROADMAP «Очередь» п.2, первый шаг
@@ -331,9 +351,10 @@
 - **Чистое (`smoke.py`):** `Fixture` (key/title/text) и `FIXTURES` — 7 штук (7-я `low_info` с 10.11 — хвост /code-review B87: с 11.11 «Нужен Senior IT-рекрутер на удалёнку, пишите в личку @smoke_recruiter_7» (прежний «Нужен рекрутер…» получал сырой мэтч 35 < порога 40 → `low_match`, карточка не доходила; новый — low_info_post=True, сырой 85×3), ориентир @job_in_hr/320778; проверки — плашка «⚠️ мало данных» по `info['low_info']` и мэтч ≤ `info['low_info_cap']` у ВСЕХ профилей из `match_scores` + у победителя, без капа/скоров → ❌; черновик не генерится; позиционный доступ к `FIXTURES` в тестах — только по `key`. 6-я `agency` с 09.11 по решению юзера: «Мы — кадровое
   агентство…», удалёнка, @smoke_recruiter_6; проверки — плашка 🏢 и мэтч ≤ `agency_cap` победителя, без поля → ❌; черновик не генерится): `code_phrase` («Бирюза», @smoke_recruiter_1) ·
   `hh_link` (hh.ru/vacancy/100000001) · `phone` (+7 999 000-00-00) · `relocation` (Limassol office/hybrid без релокации) ·
-  `plain_remote` (линейный рекрутер web3); `CheckResult`/`FixtureResult`; `check_pipeline(fixture, row, info, penalty)` (фильтр,
-  `digested`, мэтч, `apply_method`, кнопки по `info['buttons']` — реально построенный ряд карточки, плашка + штраф релокации через
-  `apply_relocation_penalty`, грейд ic) · `check_draft(fixture, draft, contacts, cv_exists)` (🔑 через `code_phrase.confirm_lines`;
+  `plain_remote` (линейный рекрутер web3); `CheckResult`/`FixtureResult`; `check_pipeline(fixture, row, info, delivered)` (фильтр,
+  `digested`, мэтч, `apply_method`, кнопки по `info['buttons']` — реально построенный ряд карточки, грейд ic; **#142:** фикстура
+  `relocation` теперь ОЖИДАЕМО отсекается — проверки `rejected` + причина `OFFICE_CUT_REASON` + не доставлена; черновик и v2 для неё
+  не считаются; в шапке отчёта «N/6 дошли · 1/1 отсечена как ожидалось», строка фикстуры «✅ отсечена (офис/гибрид)») · `check_draft(fixture, draft, contacts, cv_exists)` (🔑 через `code_phrase.confirm_lines`;
   вопрос о релокации = последнее предложение с «?» во всём письме (с 11.11; раньше — в двух последних абзацах, давало ложный ❌, когда з/п и закрытие идут отдельными абзацами), словарь relocat/релокац/переезд/переех/переезж; нет «возглавил/руководил/led/headed»; нет контактов
   профиля; CV) · `render_report(results)` (≤4000, сноска про кэш релевантности).
 - **Проверки скоринга v2 (11.11, решение владельца; шкалы/веса/промпты v2 не менялись):** `check_v2(fixture, v2, *, card_line=False,

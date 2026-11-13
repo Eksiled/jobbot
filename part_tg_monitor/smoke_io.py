@@ -59,9 +59,8 @@ async def run_smoke(ctx):
                                              'duplicate' if status == 'duplicate' else 'ошибка отправки')
                     else:
                         result.detail = 'запись не создана'
-                    penalty = getattr(ctx.app.cfg.general, 'relocation_penalty', 15)
-                    result.checks.extend(check_pipeline(fixture, row, info=info, penalty=penalty))
-                    if result.delivered:
+                    result.checks.extend(check_pipeline(fixture, row, info=info, delivered=result.delivered))
+                    if result.delivered and fixture.key != 'relocation':
                         # v2 — отдельный блок отчёта: сбой проверки не трогает старые проверки и другие фикстуры.
                         try:
                             v2 = info.get('v2')
@@ -73,7 +72,7 @@ async def run_smoke(ctx):
                         except Exception:
                             ctx.log.warning('[smoke] v2 check failed for %s', fixture.key, exc_info=True)
                             result.v2_checks = [CheckResult('v2: ошибка проверки', False)]
-                    if fixture.key in ('code_phrase', 'relocation', 'plain_remote'):
+                    if fixture.key in ('code_phrase', 'plain_remote'):
                         cv_exists = False
                         try:
                             if row is None or ctx.textgen is None:

@@ -10,15 +10,15 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_for
+from core.relocation import office_format
 from core.remote_geo import country_resolver, expand_countries, geo_eligible_profiles
 from core.scoring import score_profiles
-from core.scoring_v2 import effective_scoring
+from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour, tz_of
 from part_linkedin.logic import (
     default_queries,
-    eligible_profiles,
     format_card,
     is_fresh,
     is_transient_analysis,
@@ -300,8 +300,10 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     continue
                 fmt = work_format_of(vac, detail.description)
                 counts['unclear'] += int(fmt == 'unclear')
-                eligible = eligible_profiles(profiles, fmt)
-                if not eligible:
+                format_text = f'{vac.title}\n{vac.location}\n{detail.description}'
+                cut_format = office_format(format_text, fmt=fmt)
+                eligible = format_accepting_profiles(profiles, cut_format) if cut_format else dict(profiles)
+                if cut_format and not eligible:
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt)
                     counts['remote_cut'] += 1
                     counts['filtered'] += 1
@@ -309,7 +311,15 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 text = scoring_text(vac, detail)
                 geo_text = f'{vac.title}\n{detail.description}'
                 geo_eligible, lock = geo_eligible_profiles(profiles, geo_text, ctx.app.cfg, vac.location)
-                eligible = {key: profile for key, profile in eligible.items() if key in geo_eligible}
+                if cut_format and geo_eligible:
+                    eligible = {key: profile for key, profile in geo_eligible.items() if key in eligible}
+                    if not eligible:
+                        ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt)
+                        counts['remote_cut'] += 1
+                        counts['filtered'] += 1
+                        continue
+                else:
+                    eligible = {key: profile for key, profile in eligible.items() if key in geo_eligible}
                 if not eligible:
                     ctx.db.linkedin_save_score(ident, 'filtered', None, None, None, work_format=fmt)
                     counts['geo_cut'] += 1
@@ -352,8 +362,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     saved = await with_v2(ctx, text, saved, scores.best_key, required=required)
                 entry = v2_of(saved)
                 llm_format = entry.get('work_format') if entry else None
-                if (status == 'matched' and fmt == 'unclear' and llm_format in {'office', 'hybrid'}
-                        and effective_scoring(profiles[scores.best_key], base=base).format_preference == 'remote_only'):
+                llm_cut = office_format(format_text, llm_format=llm_format, fmt=fmt) if llm_format and fmt == 'unclear' else None
+                if status == 'matched' and llm_cut and scores.best_key not in format_accepting_profiles(profiles, llm_cut):
                     status = 'filtered'
                     counts['remote_cut_llm'] += 1
                     counts['filtered'] += 1

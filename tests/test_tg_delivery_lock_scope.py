@@ -11,6 +11,7 @@ from telethon.tl.types import PeerUser, User
 import part_tg_monitor as monitor
 from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
+from core.relocation import OFFICE_CUT_REASON
 from core.timeutils import local_day_start_utc
 
 
@@ -41,6 +42,55 @@ def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=Non
         ctx, vac_id, text=text, apply_text=text, source="@jobs", mid=mid, matched="",
         reason="", contact="", apply_method="none", apply_url=None, sender_id=sender_id,
         sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
+
+
+def test_v2_office_is_not_delivered(env, monkeypatch):
+    ctx = env
+    ctx.app.profile = Profile()
+    ctx.textgen = NS(match_score=lambda *args: (90, 'match'))
+    async def office(_ctx, _text, scores, key, **kwargs):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+    monkeypatch.setattr(monitor, 'with_v2', office)
+    vac_id = insert(ctx, 99, 'Recruiter position')
+    assert asyncio.run(deliver(ctx, vac_id, 99, 'Recruiter position')) == 'terminal'
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row['status'] == 'new' and row['relevance'] == 'rejected'
+    assert row['matched_keywords'] == OFFICE_CUT_REASON
+    assert isinstance(row['match_score'], int) and row['match_score'] > 0
+    assert row['match_reason'] != OFFICE_CUT_REASON
+    ctx.notifier.send.assert_not_awaited()
+
+
+def test_old_retry_office_row_is_rejected_before_scoring(env):
+    ctx = env
+    text = 'Recruiter, hybrid in Limassol'
+    vac_id = insert(ctx, 98, text)
+    ctx.db.update_tg_vacancy(vac_id, match_score=81, match_reason='previous score')
+    result = asyncio.run(monitor._deliver_row(
+        ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=98, matched='',
+        reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+        sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None, retry=True))
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert result == 'terminal' and row['status'] == 'new' and row['relevance'] == 'rejected'
+    assert row['matched_keywords'] == OFFICE_CUT_REASON
+    assert row['match_score'] == 81 and row['match_reason'] == 'previous score'
+    ctx.notifier.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('preference', 'text', 'expected'), [
+    ('hybrid', 'Recruiter hybrid role', True), ('hybrid', 'Recruiter on-site role', False),
+    ('any', 'Recruiter on-site role', True),
+])
+def test_format_filters_profiles_before_scoring(env, preference, text, expected):
+    ctx = env
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    seen = []
+    ctx.textgen = NS(match_score=lambda text, profile: (seen.append(profile) or (90, 'match')))
+    vac_id = insert(ctx, 101, text)
+    asyncio.run(deliver(ctx, vac_id, 101, text))
+    assert seen == ([b] if expected else [])
 
 
 def test_geo_locked_excluded_without_llm(env, monkeypatch):

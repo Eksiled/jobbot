@@ -432,13 +432,13 @@ def test_tg_deferred_task_and_notice_failure_continues(tmp_path, monkeypatch, ch
         db.close()
 
 
-def test_deferred_funnel_is_separate_from_matched(tmp_path):
+def test_deferred_funnel_also_counts_as_matched(tmp_path):
     db = DB(tmp_path / 'db.sqlite')
     try:
         db.add_hh('1', status='deferred')
         hh = db.funnel('2000-01-01', '2100-01-01')['hh']
         assert hh['deferred'] == 1
-        assert hh['matched'] == 0
+        assert hh['matched'] == 1
         assert hh['declined'] == 0
     finally:
         db.close()

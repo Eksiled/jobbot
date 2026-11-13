@@ -4,10 +4,11 @@ import re
 RELOC_OK = "ok"
 RELOC_ABROAD = "abroad"
 RELOC_UNKNOWN = "unknown"
+OFFICE_CUT_REASON = "формат: офис/гибрид без релокации"
 RELOCATION_BADGE = "⚠️ Офис/гибрид за рубежом, релокация не упомянута"
 
 _REMOTE = re.compile(r"\b(?:удал[её]н\w*|дистанционн\w*|remote|work from home|wfh|из любой точки|remote[\s-]?first|fully remote|можно из дома|work from anywhere)\b", re.I)
-_HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid)\b", re.I)
+_HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid\b(?![\s-]+(?:cloud|infrastructure|infra|model|apps?|approach|environment)\b))\b", re.I)
 _ONSITE = re.compile(
     r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b"
     r"|(?<!\w)#(?:office|офис)(?![\w-])"
@@ -20,9 +21,9 @@ _ONSITE = re.compile(
 _OFFICE_QUALIFIER = re.compile(r'(?<!\w)(?:ms|microsoft|scad|libre|open|google|back|middle|front)[\s-]*$', re.I)
 _OPTIONAL_OFFICE = re.compile(r'\b(?:при\s+необходимости|по\s+желанию|опционально|не\s+обязател\w*|необязател\w*|if\s+needed|if\s+you\s+want|not\s+required|not\s+mandatory|optional)\b', re.I)
 _CLAUSE_BREAK = re.compile(r'[,;!?\r\n]|(?<!\bг)\.', re.I)
-_RELOC = re.compile(r"\b(?:релокац\w*|relocation|релокейт\w*|(?:оплат\w*|оплачива\w*|компенсац\w*)\s+переезд\w*|помощ\w*\s+с\s+переезд\w*|(?:помога\w*|помож\w*)\s+с\s+переезд\w*|предоставля\w*\s+релокац\w*|оформ\w*\s+виз\w*|визов\w*\s+поддержк\w*|visa\s+(?:sponsorship|sponsor|support)|sponsor\s+visas?|help\s+(?:you\s+)?(?:to\s+)?relocate|work\s+permit|вид на жительство|переезд за сч[её]т)\b", re.I)
+_RELOC = re.compile(r"\b(?:релокац\w*|relocation|релокейт\w*|(?:оплат\w*|оплачива\w*|компенсац\w*)\s+переезд\w*|помощ\w*\s+с\s+переезд\w*|(?:помога\w*|помож\w*)\s+с\s+переезд\w*|предоставля\w*\s+релокац\w*|оформ\w*\s+виз\w*|визов\w*\s+поддержк\w*|visa\s+(?:sponsorship|sponsor|support)|sponsor\s+visas?|help\s+(?:you\s+)?(?:to\s+)?relocate|work\s+permit|вид на жительство|переезд за сч[её]т|переезд(?=\s+(?:обязател\w*|за\s+свой\s+сч[её]т)))\b", re.I)
 _NEG_BEFORE = re.compile(r"\b(?:не|нет|no|not|without|без|do not offer|don't offer|cannot offer|can't offer|do not provide|do not|don't)\s+$", re.I)
-_NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*)|not\s+(?:provided|offered|available|supported))\b", re.I)
+_NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*|можем|делаем|оформляем|помогаем|спонсируем)|not\s+(?:provided|offered|available|supported)|(?:cannot|can't|won't|will\s+not)\s+(?:be\s+(?:offered|provided|sponsored)\b|(?:offer|provide|sponsor)\b(?=\s*(?:[,;.!?\r\n]|$)|\s+(?:it|this|that|them)\b)))\b", re.I)
 _LINKS = re.compile(r"(?:https?://|www\.|(?:t|telegram)\.me/)\S+|@\w+", re.I)
 
 COUNTRY_ALIASES = {
@@ -88,7 +89,42 @@ def work_format(text: str) -> str:
     return 'unclear'
 
 def has_relocation(text: str) -> bool:
-    return any(not _NEG_BEFORE.search(text[:m.start()]) and not _NEG_AFTER.search(text[m.end():]) for m in _RELOC.finditer(text))
+    for m in _RELOC.finditer(text):
+        before = _CLAUSE_BREAK.split(text[:m.start()])[-1]
+        after = _CLAUSE_BREAK.split(text[m.end():], maxsplit=1)[0]
+        if _NEG_BEFORE.search(text[:m.start()]) or _NEG_AFTER.search(text[m.end():]):
+            continue
+        phrase = re.sub(r'\s+', ' ', m.group()).lower()
+        russian_noun = bool(re.fullmatch(r'(?:релокаци(?:я|ю|и|е|ей)|релокейт\w*|переезд\w*)', phrase))
+        russian_requirement = (russian_noun
+            and not re.match(r'\s+(?:пакет\w*|поддержк\w*|помощ\w*|компенсац\w*)\b', after, re.I)
+            and not re.search(r'\b(?:помощ\w*|оплат\w*|компенсац\w*|предоставля\w*)(?:\s+с)?\s*$', before, re.I))
+        if ((phrase == 'relocation' or russian_requirement)
+            and not re.match(r'\s+(?:package|support|assistance)\b', after, re.I) and re.search(
+            r'\b(?:required|is\s+required|needed|at\s+(?:your\s+)?own\s+expense|обязател\w*|за\s+свой\s+сч[её]т)\b', after[:30], re.I
+        )):
+            continue
+        if russian_requirement and re.search(r'\b(?:требу\w*|обязател\w*)\s*$', before, re.I):
+            continue
+        if phrase == 'work permit' and (re.search(
+            r'\b(?:valid|must\s+have|must\s+hold|own|existing|require\w*|наличие|действующ\w*)\b', before, re.I
+        ) or re.search(r'\b(?:required|is\s+required|is\s+a\s+must|обязательн\w*)\b', after[:30], re.I)):
+            continue
+        return True
+    return False
+
+def office_format(text: str, llm_format: str | None = None, fmt: str | None = None) -> str | None:
+    if has_relocation(text):
+        return None
+    f = fmt or work_format(text)
+    if f in ('hybrid', 'onsite'):
+        return f
+    if f == 'unclear' and 'remote' not in work_format_signals(text):
+        return {'office': 'onsite', 'onsite': 'onsite', 'hybrid': 'hybrid'}.get(llm_format)
+    return None
+
+def office_cut(text: str, llm_format: str | None = None, fmt: str | None = None) -> bool:
+    return office_format(text, llm_format, fmt) is not None
 
 def vacancy_countries(text: str) -> set[str]:
     text = _LINKS.sub(' ', text)

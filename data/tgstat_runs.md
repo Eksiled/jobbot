@@ -507,3 +507,18 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - 13.11 18:56 (а) из одобренной цепочки «а → б → в» (владелец через мейн): 15 крипто/web3 shortlist-каналов поставлены в штатную очередь онборда
   `DB.onboard_enqueue(mode=push)` (бэкап `data/backups/db.sqlite.20261113-185627`). До этого push-строк 0 из `push_count=30`; бот вступает сам
   (`onboard_loop`: 1 канал за тик ~40±10 мин, кап 30 попыток/сутки, FloodWait → бэкофф). Ручных join/резолвов не было. Итог вступлений — ниже.
+
+## 13.11 ~19:18–19:23 — правка источника + первый живой прогон `similar` (апрув владельца «1 да, 2 да» через мейн; код в dev 4bea1bd)
+- (2) бэкап `data/backups/db.sqlite.20261113-191829` → `UPDATE channel_catalog SET source='web_search'` ровно для 20 каналов веб-поиска 13.11 (по списку имён):
+  до — tgstat 20 / web_search 0, после — tgstat 0 / web_search 20.
+- (1) `catalog_collector.py similar --seed-file data/tg_hashtag_pool/similar_seeds_crypto_20261113.txt` (15 крипто/web3 shortlist по quality; дефолты 8 seeds / 20 резолвов в сутки / пауза 20–40 с),
+  сначала `--dry-run` (8 run / 7 cap), затем ОДИН живой прогон: **8 резолвов, 0 FloodWait, 0 ошибок; новых каналов 4, вставлено 4** (`source='tg_similar2'`):
+  devs_it (IT Jobs, 19.5k; от job_web3), itjobs_nocode (No Code, 9.4k; от job_web3), **stablegram (Stablegram — Web3 Jobs, 90k; от cryptojobslist)**, remoteit (Remote IT, 52k; от workingincrypto).
+  5 из 8 seed дали 0 новых. Отчёт `data/tg_hashtag_pool/similar_20261113_151853_830566.jsonl`, лог `similar_run_20261113_*.log`, state `similar_state.json` (8/20, done — 8 seed).
+- Сомнение: отчёт пишет только НОВЫЕ рекомендации (уже известные каталогу отфильтрованы до записи) → сколько всего вернул Telegram (без Premium список короче), не видно.
+- Осталось 7 seed (opento_crypto, cryptomjob, holder_job_devs, laborxweb3jobs, jobstash, it_rab, hirockits) — второй прогон только по ОК мейна. Разметка новых (preview → build → label) — не запускалась.
+- 13.11 ~19:30 второй прогон `similar` по остальным 7 seed (апрув владельца «1 да, потом 2» в этой сессии): **7 резолвов (день 15/20), 0 FloodWait, 0 ошибок, новых 0** —
+  все 15 крипто-seed отработаны (done). Итого по крипто-seed: 15 резолвов → +4 канала.
+- Пайплайн по 4 новым (апрув «потом 2»): preview `--source tg_similar2` (80 постов, `data/tgstat_pool/similar_preview_20261113.jsonl`); бэкап `db.sqlite.20261113-193743` →
+  `catalog_build --new-source tg_similar2` (новых 0 — уже в каталоге, обновлено 3578); бэкап `db.sqlite.20261113-193952` → label `--llm` (805 попыток, почти всё кеш, 0 ошибок).
+  Итог: shortlist 3 — devs_it (engineering, 85.8), itjobs_nocode (engineering, 77.8), stablegram (engineering/crypto, 62.0); drop 1 — remoteit (0 вакансий из 18 постов). Каталог 3638.

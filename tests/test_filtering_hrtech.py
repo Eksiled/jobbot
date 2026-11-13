@@ -143,3 +143,17 @@ def test_tg_classify_rejects_role_before_llm(tg_filter):
     result = asyncio.run(_classify(ctx, "Рекрутер на массовый подбор"))
     assert result[0] == "rejected"
     assert result[2].startswith("стоп-слово:")
+
+
+def test_tg_classify_cuts_hybrid_without_remote_requirement(tg_filter):
+    import asyncio
+    from types import SimpleNamespace
+
+    from core.config import TgFilterCfg
+    from core.relocation import OFFICE_CUT_REASON
+    from part_tg_monitor import _classify
+
+    f = TgFilterCfg(**{**tg_filter, 'require_remote': False})
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f))))
+    result = asyncio.run(_classify(ctx, 'Рекрутер, гибридный формат'))
+    assert result[0] == 'rejected' and result[2] == OFFICE_CUT_REASON

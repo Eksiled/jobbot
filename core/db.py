@@ -1569,6 +1569,7 @@ class DB:
     def reject_catalog_channels(
         self, select: Callable[[list[dict]], dict[str, str]], *,
         before: Callable[[], object] | None = None,
+        set_kind: Callable[[str, str], str | None] | None = None,
     ) -> tuple[dict[str, str], int, object]:
         """Classify and reject eligible catalog rows in one write transaction."""
         self.conn.execute("BEGIN IMMEDIATE")
@@ -1580,8 +1581,9 @@ class DB:
             count = 0
             for username, reason in marks.items():
                 cursor = self.conn.execute(
-                    "UPDATE channel_catalog SET status='rejected', reject_reason=?, updated_at=? "
-                    "WHERE username=? AND status='candidate'", (reason, now, username))
+                    "UPDATE channel_catalog SET status='rejected', reject_reason=?, updated_at=?, "
+                    "kind=COALESCE(kind, ?) WHERE username=? AND status='candidate'",
+                    (reason, now, set_kind(username, reason) if set_kind else None, username))
                 count += cursor.rowcount
             self.conn.commit()
         except BaseException:

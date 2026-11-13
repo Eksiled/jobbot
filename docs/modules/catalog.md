@@ -135,6 +135,16 @@
   отдельная причина: строка могла быть просто НЕ просмотрена, считается и показывается в отчёте, но в отбор по умолчанию НЕ входит — `DEFAULT_REASONS`, решение владельца 13.11 «1б»; включать только явно `--reasons dead_nodata,…`), `spam` (spam_share ≥ spam_min И posts_seen ≥ `SPAM_MIN_POSTS`=5 — решение владельца 13.11 «2б»: вердикт по 1–4 постам не выносим; `--spam-min-posts`),
   `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `aggregator` (13.11: серия по превью-постам из пулов `--pools` > `onboard.aggregator_streak`, кроме `aggregator_allow_channels`; чтение пулов — до транзакции записи), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
   Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
+  **Причины по меткам #152 (14.11, `LABEL_REASONS`, только явно через `--reasons`, в `DEFAULT_REASONS` не входят):** только для строк с `labeled_at`
+  (неразмеченные — без вердикта) и кроме защищённых (`purpose=vacancies` + `liveness` active_30d/active_90d + `kind` channel/chat/personal — personal с 14.11, решение владельца 3а).
+  Цифры против метки (решение 1а, 14.11): при posts_seen ≥ `JOB_SHARE_MIN_POSTS`=5 и job_posts/posts_seen ≥ `JOB_SHARE_GUARD`=0.3 причины из `JOB_SHARE_GUARDED`
+  (news_content/ads_spam/other/personal) не ставятся (`--job-share-guard`, `--job-share-min-posts`); dead/unavailable/bot/aggregator_label не затрагиваются. Причины:
+  `unavailable` (kind пуст И канала нет в `with_posts` — каналы, у которых `core.catalog_labels.select_samples` по пулам непуст; kind NULL пишется
+  и при сбое/невалидном ответе LLM, поэтому без доказательства «постов нет» — не вердикт; нет файлов пулов → `with_posts=None` → не срабатывает),
+  `ads_spam`/`news_content`/`other` (purpose), `personal`/`bot` (kind), `aggregator_label` (purpose=aggregator, кроме `aggregator_allow_channels`,
+  kw `aggregator_allow`); `dead` дополнительно при `liveness=dead`. На `--apply` строкам с `unavailable` ставится `kind='unavailable'` в той же
+  транзакции (`reject_catalog_channels(..., set_kind=)`, `COALESCE` — существующий kind не перезаписывается). `--shortlist-report` — все tier=shortlist
+  строки с выбранными причинами.
 - `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
 - `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;
   только `status='candidate'` (остальные — `skipped_non_candidate`).

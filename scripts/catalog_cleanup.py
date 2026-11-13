@@ -124,7 +124,7 @@ def main(argv=None) -> int:
                                 spam_min_posts=args.spam_min_posts,
                                 no_jobs_min_posts=args.no_jobs_min_posts, examples=args.examples)
             _report(summary, selected)
-    except Exception as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         print(f"Cleanup failed: {exc}", file=sys.stderr)
         return 2
     return 0

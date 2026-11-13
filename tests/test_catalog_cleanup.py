@@ -307,7 +307,7 @@ def test_apply_backup_failure_returns_error_without_updates(tmp_path, monkeypatc
     db.close()
 
     def fail(_path):
-        raise RuntimeError("backup failed")
+        raise sqlite3.OperationalError("backup failed")
 
     monkeypatch.setattr("scripts.catalog_cleanup._backup", fail)
     assert main(["--db", str(path), "--apply"]) == 2
@@ -316,3 +316,16 @@ def test_apply_backup_failure_returns_error_without_updates(tmp_path, monkeypatc
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT status, reject_reason FROM channel_catalog").fetchone() == (
             "candidate", None)
+
+
+def test_dry_run_propagates_unexpected_exception(tmp_path, monkeypatch):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.close()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("unexpected failure")
+
+    monkeypatch.setattr("scripts.catalog_cleanup.summarize", fail)
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        main(["--db", str(path)])

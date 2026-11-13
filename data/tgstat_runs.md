@@ -473,3 +473,12 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
   sales 41, design 35, content 34, finance 19, data 18, product 18, support_ops 14, ops 11, education 7, mixed 179, other 329.
   Новые tg_hashtag2 (79): mixed 12, engineering 11, other 9, sales 9, design 8, **hr 8**, marketing 8, support_ops 4, data 3, ops 3, по 1 — content/legal/product/security.
   Лог `data/tgstat_pool/label_llm_20261113.log`.
+
+## 13.11 ~12:19–13:00 — новые теги для слабых направлений (2-й акк, `validate --pages 2`, решение владельца через мейн)
+40 кандидатов (по 10 на finance/education/content/support_ops; `data/tg_hashtag_pool/tags_cand_13nov_weak.yaml`), 67 вызовов, 0 FloodWait, в каталог не писалось.
+Отчёт `collector_validate_20261113_081934_370436.json`, лог `collector_validate_20261113_1219_weak.log`. **keep 10 / dead 17 / spam 13, ~27 новых каналов.**
+- keep: finance — помощник_бухгалтера 17 (почти все — спам-сеть `rabota*_podrabotka*_dengiq`), налоговый_консультант 2, бухгалтер_вакансия 1, вакансия_бухгалтер 1
+  (ivankinarecruitment), финансовый_контролер 1 · education — учитель_английского 1 (languagejob), english_teacher 1, вакансия_преподаватель 1 · content — видеограф 1, монтаж_видео 1.
+- **support_ops — 0 keep** (2-я ревизия подряд): в RU-сегменте хэштегами поддержку не размечают; искать другим путём (каналы-доноры, похожие каналы).
+- Одиночные общие слова (учитель, наставник, куратор, тренер, журналист, корректор, переводчик, рерайтер, техподдержка) — спам-захват, как англ. теги 09.11.
+- `config/catalog_collector_tags.yaml`: 72 → **82 тега** (finance 8, education 5, content 5). Collect по ним — не запускался.

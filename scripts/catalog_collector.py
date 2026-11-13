@@ -109,8 +109,7 @@ async def insert_candidate(db, candidate, direction=None, source=None):
             if 'locked' not in str(exc).lower():
                 raise
             db.conn.rollback()
-            if source is None:
-                print(f'WARN: database locked for @{candidate["username"]}: {exc}')
+            print(f'WARN: database locked for @{candidate["username"]}: {exc}')
             if attempt == 3:
                 return 'locked'
             await asyncio.sleep(random.uniform(2, 5))
@@ -322,6 +321,10 @@ async def run_similar(args, client, plan, state, state_path, report):
             save_state(state_path, state)
             try:
                 entity = await client.get_entity(seed)
+                if not (getattr(entity, 'broadcast', False) or getattr(entity, 'megagroup', False)):
+                    record(seed, 'error', 'not a channel')
+                    print(f'WARN: @{seed}: not a channel')
+                    continue
                 response = await client(GetChannelRecommendationsRequest(channel=entity))
                 candidates = similar_candidates(response.chats, seed, names)
                 channels = []
@@ -346,7 +349,7 @@ async def run_similar(args, client, plan, state, state_path, report):
                 record(seed, 'flood', str(exc))
                 print(f'STOP: FloodWait {exc.seconds}s at @{seed}')
                 stopped = True
-            except (RPCError, ValueError, ConnectionError, OSError) as exc:
+            except (RPCError, ValueError, TypeError, ConnectionError, OSError) as exc:
                 record(seed, 'error', f'{type(exc).__name__}: {exc}')
                 print(f'WARN: @{seed}: {type(exc).__name__}: {exc}')
                 if isinstance(exc, (ConnectionError, OSError)):
@@ -374,6 +377,58 @@ async def main_async(args, plan, similar_state=None, state_path=None, report=Non
             await run(args, client, plan)
     finally:
         await client.disconnect()
+
+
+def stale_lock_reason(path):
+    """Use lock timestamp, or mtime for malformed locks, without platform PID probes."""
+    try:
+        parts = path.read_text(encoding='utf-8').split()
+        if len(parts) != 2 or int(parts[0]) <= 0:
+            raise ValueError('invalid lock')
+        created = datetime.fromisoformat(parts[1])
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        reason = 'timestamp older than 6 hours'
+    except (ValueError, UnicodeError):
+        created = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        reason = 'unparseable lock older than 6 hours'
+    return reason if datetime.now(UTC) - created > timedelta(hours=6) else None
+
+
+def run_similar_cli(args, seeds, out, state_path):
+    out.mkdir(parents=True, exist_ok=True)
+    lock_path = out / 'similar.lock'
+    for attempt in range(2):
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                reason = stale_lock_reason(lock_path) if attempt == 0 else None
+                if reason:
+                    print(f'WARN: removing stale lock {lock_path} ({reason})')
+                    lock_path.unlink()
+                    continue
+            except FileNotFoundError:
+                if attempt == 0:
+                    continue
+            print(f'STOP: another similar run holds {lock_path} (remove it if stale)')
+            return
+    try:
+        with os.fdopen(lock_fd, 'w', encoding='utf-8') as lock:
+            lock.write(f'{os.getpid()} {datetime.now(UTC).isoformat()}\n')
+        now = datetime.now(UTC)
+        state = rollover_similar_state(load_similar_state(state_path), now.date())
+        plan = select_similar_seeds(seeds, state, now, args.max_seeds, args.daily_cap)
+        blocked = flood_blocked(state, now)
+        stamp = now.strftime('%Y%m%d_%H%M%S_%f')
+        with (out / f'similar_{stamp}.jsonl').open('w', encoding='utf-8') as report:
+            if blocked or not any(action == 'run' for _, action, _ in plan):
+                asyncio.run(run_similar(args, None, plan, state, state_path, report))
+            else:
+                asyncio.run(main_async(args, plan, state, state_path, report))
+    finally:
+        lock_path.unlink(missing_ok=True)
 
 
 def main():
@@ -422,37 +477,22 @@ def main():
                 for seed, action, detail in plan:
                     print(f'@{seed}: {"skip flood" if blocked else action} {detail or ""}'.rstrip())
                 return
-            out.mkdir(parents=True, exist_ok=True)
-            lock_path = out / 'similar.lock'
-            try:
-                lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                print(f'STOP: another similar run holds {lock_path} (remove it if stale)')
-                return
-            try:
-                with os.fdopen(lock_fd, 'w', encoding='utf-8') as lock:
-                    lock.write(f'{os.getpid()} {datetime.now(UTC).isoformat()}\n')
-                now = datetime.now(UTC)
-                state = rollover_similar_state(load_similar_state(state_path), now.date())
-                plan = select_similar_seeds(seeds, state, now, args.max_seeds, args.daily_cap)
-                blocked = flood_blocked(state, now)
-                stamp = now.strftime('%Y%m%d_%H%M%S_%f')
-                with (out / f'similar_{stamp}.jsonl').open('w', encoding='utf-8') as report:
-                    if blocked or not any(action == 'run' for _, action, _ in plan):
-                        asyncio.run(run_similar(args, None, plan, state, state_path, report))
-                    else:
-                        asyncio.run(main_async(args, plan, state, state_path, report))
-            finally:
-                lock_path.unlink()
-            return
-        with args.tags.open(encoding='utf-8') as source:
-            tags = load_tag_map(yaml.safe_load(source))
-        plan = tag_plan(tags, args.directions.split(',') if args.directions else None)
-        if args.pages < 1 or (args.cmd == 'collect' and (args.max_calls < 1 or args.daily_cap < 1)) or (args.cmd == 'validate' and args.min_new < 1):
-            raise ValueError('limits must be positive')
+        else:
+            with args.tags.open(encoding='utf-8') as source:
+                tags = load_tag_map(yaml.safe_load(source))
+            plan = tag_plan(tags, args.directions.split(',') if args.directions else None)
+            if args.pages < 1 or (args.cmd == 'collect' and (args.max_calls < 1 or args.daily_cap < 1)) or (args.cmd == 'validate' and args.min_new < 1):
+                raise ValueError('limits must be positive')
     except (ValueError, OSError, yaml.YAMLError) as exc:
         parser.error(str(exc))
-    asyncio.run(main_async(args, plan))
+    if args.cmd == 'similar':
+        try:
+            run_similar_cli(args, seeds, out, state_path)
+        except OSError as exc:
+            print(f'STOP: network: {exc}')
+            raise SystemExit(1) from exc
+    else:
+        asyncio.run(main_async(args, plan))
 
 
 if __name__ == '__main__':

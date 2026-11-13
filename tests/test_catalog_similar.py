@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import os
+import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -226,3 +228,108 @@ def test_report_is_flushed_before_seed_output(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, 'print', check_print)
     asyncio.run(cli.run_similar(args, FakeClient([channel('seed')]), [('a', 'run', None)], state, path, report))
     assert observed
+
+
+def test_user_seed_is_skipped_and_next_seed_processed(tmp_path, monkeypatch, capsys):
+    args, state, path = prepare(tmp_path)
+    async def no_sleep(_):
+        pass
+    monkeypatch.setattr(cli.asyncio, 'sleep', no_sleep)
+    class Client(FakeClient):
+        requests = 0
+        async def __call__(self, request):
+            self.requests += 1
+            return SimpleNamespace(chats=[])
+    client = Client([SimpleNamespace(id=1, bot=True), channel('second')])
+    report = io.StringIO()
+    asyncio.run(cli.run_similar(args, client, [('a', 'run', None), ('b', 'run', None)], state, path, report))
+    rows = [json.loads(line) for line in report.getvalue().splitlines()]
+    saved = json.loads(path.read_text())
+    assert 'WARN: @a: not a channel' in capsys.readouterr().out
+    assert client.calls == ['a', 'b'] and client.requests == 1
+    assert rows[0]['error'] == 'not a channel' and rows[1]['status'] == 'ok'
+    assert saved['resolves'] == 2 and 'a' not in saved['done'] and 'b' in saved['done']
+
+
+def test_recommendations_type_error_continues(tmp_path, monkeypatch, capsys):
+    args, state, path = prepare(tmp_path)
+    async def no_sleep(_):
+        pass
+    monkeypatch.setattr(cli.asyncio, 'sleep', no_sleep)
+    class Client(FakeClient):
+        async def __call__(self, request):
+            raise TypeError('bad channel')
+    report = io.StringIO()
+    client = Client([channel('one'), channel('two')])
+    asyncio.run(cli.run_similar(args, client, [('a', 'run', None), ('b', 'run', None)], state, path, report))
+    assert client.calls == ['a', 'b'] and 'WARN: @a: TypeError' in capsys.readouterr().out
+
+
+def test_similar_network_error_exits_without_usage_and_releases_lock(tmp_path, monkeypatch, capsys):
+    async def fail(*args):
+        raise ConnectionError('offline')
+    monkeypatch.setattr(cli, 'main_async', fail)
+    monkeypatch.setattr(sys, 'argv', ['collector', '--root', str(tmp_path), '--session', 'second',
+                                     'similar', '--seeds', 'a'])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    output = capsys.readouterr()
+    assert exc.value.code == 1 and 'STOP: network: offline' in output.out
+    assert 'usage:' not in output.out + output.err
+    assert not (tmp_path / 'data' / 'tg_hashtag_pool' / 'similar.lock').exists()
+
+
+def test_similar_insert_warns_on_locked_retry(monkeypatch, capsys):
+    class DBStub:
+        conn = SimpleNamespace(rollback=lambda: None)
+        attempts = 0
+        def insert_hashtag_catalog_channel(self, *args, **kwargs):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise sqlite3.OperationalError('database is locked')
+            return True
+    async def no_sleep(_):
+        pass
+    monkeypatch.setattr(cli.asyncio, 'sleep', no_sleep)
+    db = DBStub()
+    candidate = {'username': 'x', 'title': 'X', 'subscribers': 1, 'channel_id': 1}
+    assert asyncio.run(cli.insert_candidate(db, candidate, source='tg_similar2')) == 'inserted'
+    assert db.attempts == 2 and 'WARN: database locked for @x:' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('contents', ['old timestamp', 'malformed'])
+def test_stale_lock_removed_and_run_proceeds(tmp_path, monkeypatch, capsys, contents):
+    out = tmp_path / 'data' / 'tg_hashtag_pool'
+    out.mkdir(parents=True)
+    lock = out / 'similar.lock'
+    old = datetime.now(UTC) - timedelta(hours=7)
+    lock.write_text(f'123 {old.isoformat()}' if contents == 'old timestamp' else contents)
+    os.utime(lock, (old.timestamp(), old.timestamp()))
+    calls = []
+    async def run(*args):
+        calls.append(True)
+    monkeypatch.setattr(cli, 'main_async', run)
+    monkeypatch.setattr(sys, 'argv', ['collector', '--root', str(tmp_path), '--session', 'second',
+                                     'similar', '--seeds', 'a'])
+    cli.main()
+    assert f'WARN: removing stale lock {lock}' in capsys.readouterr().out
+    assert calls == [True] and not lock.exists()
+
+
+def test_similar_candidates_accepts_plain_objects():
+    chats = [SimpleNamespace(broadcast=True, username='NEW', title='New', id=42, participants_count=123),
+             SimpleNamespace(broadcast=True, megagroup=True, username='group'),
+             SimpleNamespace(username='user'), SimpleNamespace(broadcast=False, username='other')]
+    assert pure.similar_candidates(chats, 'seed', set()) == [
+        {'username': 'new', 'title': 'New', 'subscribers': 123, 'channel_id': 42, 'seed': 'seed'}]
+
+
+def test_lock_removed_during_run_is_allowed(tmp_path, monkeypatch):
+    lock = tmp_path / 'data' / 'tg_hashtag_pool' / 'similar.lock'
+    async def run(*args):
+        lock.unlink()
+    monkeypatch.setattr(cli, 'main_async', run)
+    monkeypatch.setattr(sys, 'argv', ['collector', '--root', str(tmp_path), '--session', 'second',
+                                     'similar', '--seeds', 'a'])
+    cli.main()
+    assert not lock.exists()

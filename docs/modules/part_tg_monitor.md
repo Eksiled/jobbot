@@ -330,8 +330,11 @@
   будущий `flood_until` → 0 вызовов; иная RPC/ValueError → WARN, следующий seed; сеть/`locked` после ретраев → стоп (не вердикт).
   В каталог — только broadcast-каналы с публичным username, нет в каталоге, не сам seed: `source='tg_similar2'`, `direction` NULL.
   Отчёт `similar_<ts>.jsonl` (строка на seed до печати). `--dry-run` — план без подключения и записей.
+  Межпроцессный лок `similar.lock` (`<pid> <iso>`): занят → STOP; старше 6 ч (по времени в файле, у битого — по mtime) →
+  WARN и снимается (после жёсткого выключения ПК); снятие — `unlink(missing_ok=True)`. Seed — не канал (user/bot) → `error: not a channel`,
+  WARN, следующий seed (резолв засчитан). Сеть при прогоне → `STOP: network`, exit 1 (не ошибка аргументов). Хелперы `stale_lock_reason`, `run_similar_cli`.
   Чистое: `parse_seeds(seeds, file_text)` · `rollover_similar_state(state, today)` · `select_similar_seeds(seeds, state, now, max_seeds,
-  daily_cap)` → `[(seed, run|done|cap, detail)]` · `similar_candidates(chats, seed, existing)`. I/O: `load_similar_state`, `run_similar`;
+  daily_cap)` → `[(seed, run|done|cap, detail)]` · `similar_candidates(chats, seed, existing)` (duck-typing, без импорта Telethon). I/O: `load_similar_state`, `run_similar`;
   `insert_candidate(db, candidate, direction=None, source=None)` — с `source` пишет title/subscribers/channel_id + source, direction NULL.
 - `scripts/catalog_build.py --new-source NAME` (13.11; slug, по умолчанию `tgstat`) — источник ТОЛЬКО для новых каналов из пулов
   (веб-поиск → `web_search`); существующие строки и проход discovery-кандидатов не меняются.

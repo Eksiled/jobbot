@@ -142,17 +142,15 @@ def select_similar_seeds(seeds, state, now, max_seeds, daily_cap):
 
 
 def similar_candidates(chats, seed, existing):
-    from telethon.tl.types import Channel
-
     seen = {name.lower() for name in existing} | {seed.lower()}
     result = []
     for chat in chats:
         name = (getattr(chat, 'username', None) or '').strip().lstrip('@').lower()
-        if (not isinstance(chat, Channel) or not chat.broadcast or chat.megagroup
+        if (not getattr(chat, 'broadcast', False) or getattr(chat, 'megagroup', False)
                 or not name or name in seen):
             continue
         seen.add(name)
-        result.append({'username': name, 'title': chat.title,
+        result.append({'username': name, 'title': getattr(chat, 'title', None),
                        'subscribers': getattr(chat, 'participants_count', None),
-                       'channel_id': chat.id, 'seed': seed})
+                       'channel_id': getattr(chat, 'id', None), 'seed': seed})
     return result

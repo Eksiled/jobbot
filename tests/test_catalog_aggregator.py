@@ -28,6 +28,8 @@ HOSTS = DEFAULT_EMPLOYER_HOSTS
     ('https://job-boards.eu.greenhouse.io/company', 'employer'),
     ('https://notgreenhouse.io/openings', 'external'),
     ('careers.acme.com/apply', 'employer'), ('jobs.acme.io', 'employer'),
+    ('web3.career/jobs/123', 'external'), ('cryptojobslist.com/jobs/x', 'external'),
+    ('acme.com/careers/1', 'employer'), ('jobs.acme.com/1', 'employer'),
     ('web3.jobs', 'external'), ('shorturl.at/abc', 'external'), ('bit.ly/abc', 'external'),
     ('mailto:hr@mail.ru', 'contact'), ('hr@mail.ru', 'contact'),
     ('tel:+1234567890', 'contact'), ('+1234567890', 'contact'),
@@ -63,6 +65,46 @@ def test_tail(post, expected):
     assert post_tail_kind(post, employer_hosts=HOSTS) == expected
 
 
+@pytest.mark.parametrize('value', ['100 000 - 150 000', '2024-2025', '150000-200000 руб'])
+def test_salary_and_year_ranges_are_not_contacts(value):
+    assert post_tail_kind({'text': value}, employer_hosts=HOSTS) == 'none'
+
+
+@pytest.mark.parametrize('value', ['+1 (234) 567-8901', 'тел. 123 456 7890',
+                                   'TEL: 123 456 7890', 'phone 123-456-7890',
+                                   'ТЕЛЕФОН: 123 456 7890', 'tel:1234567890',
+                                   '1234567890', '@username'])
+def test_phone_and_mention_contacts(value):
+    assert post_tail_kind({'text': value}, employer_hosts=HOSTS) == 'contact'
+
+
+@pytest.mark.parametrize('url', [
+    'https://example.com/jobs/1234567890',
+    'https://example.com/+1234567890',
+    'https://example.com/phone1234567890',
+    '1234567890.example.com/path',
+])
+def test_phone_like_url_parts_are_not_contacts(url):
+    assert link_kind(url, employer_hosts=HOSTS) == 'external'
+    assert post_tail_kind({'text': url}, employer_hosts=HOSTS) == 'external'
+    assert post_tail_kind({'text': f'{url} hr@example.com'}, employer_hosts=HOSTS) == 'contact'
+
+
+def test_streak_resets_at_large_id_gap():
+    def posts(ids):
+        return [{'id': f'channel/{i}', 'date': i, 'text': 'example.com'} for i in ids]
+    assert aggregator_streak(posts([1, 2, 3, 500, 501, 502]), employer_hosts=HOSTS) == 3
+    assert aggregator_streak(posts(range(1, 7)), employer_hosts=HOSTS) == 6
+
+
+@pytest.mark.parametrize('first_id', ['channel/1', 1])
+def test_streak_keeps_last_numeric_id_across_idless_post(first_id):
+    posts = [{'id': first_id, 'date': 1, 'text': 'example.com'},
+             {'date': 2, 'text': 'example.com'},
+             {'id': 'channel/500', 'date': 3, 'text': 'example.com'}]
+    assert aggregator_streak(posts, employer_hosts=HOSTS) == 2
+
+
 def test_streak_order_empty_and_threshold():
     posts = [{'id': f'channel/{i}', 'date': 10, 'text': 'example.com'} for i in range(1, 7)]
     posts.insert(2, {'id': 'channel/3', 'date': 9, 'text': ''})
@@ -87,6 +129,47 @@ def test_preview_parser_links_and_buttons():
     assert post['buttons'] == [{'url': 'https://button.example', 'text': 'Apply now'},
                                {'url': 'https://other.example', 'text': 'Other'}]
     assert parse_preview_html('<div data-post="a/1">empty</div>')[0]['links'] == []
+
+
+def test_preview_parser_ignores_reply_text_and_links():
+    html = '''<div data-post="example/1">
+      <div class="tgme_widget_message_reply"><div class="tgme_widget_message_text">
+        Quoted <a href="https://quoted.example">link</a></div></div>
+      <div class="tgme_widget_message_text">Own <a href="https://own.example">link</a></div>
+    </div>'''
+    post = parse_preview_html(html)[0]
+    assert post['text'] == 'Own link'
+    assert post['links'] == [{'url': 'https://own.example', 'text': 'link'}]
+
+
+@pytest.mark.parametrize('tag', ['<img class="tgme_widget_message_reply">',
+                                 '<br class="tgme_widget_message_reply" />'])
+def test_void_reply_tag_does_not_hide_post(tag):
+    html = f'''<div data-post="example/1">{tag}
+      <div class="tgme_widget_message_text">Own <a href="https://own.example">link</a></div>
+    </div>'''
+    post = parse_preview_html(html)[0]
+    assert post['text'] == 'Own link'
+    assert post['links'] == [{'url': 'https://own.example', 'text': 'link'}]
+
+
+def test_pool_deduplicates_idless_preview_across_files(tmp_path):
+    post = {'link': 't.me/channel/1', 'date': 1, 'text': 'example.com', 'links': []}
+    for name in ('one.jsonl', 'two.jsonl'):
+        (tmp_path / name).write_text(json.dumps(post), encoding='utf-8')
+    assert len(catalog_build.collect_from_pools(str(tmp_path / '*.jsonl'))['channel']['posts']) == 1
+
+
+def test_pool_keeps_idless_previews_with_distinct_links(tmp_path):
+    base = {'link': 't.me/channel/1', 'date': 1, 'text': 'Apply',
+            'links': [{'url': 'https://one.example', 'text': 'Apply'}],
+            'buttons': [{'url': 'https://button.example'}]}
+    rows = [base, {**base, 'link': 't.me/channel/2'},
+            {**base, 'links': [{'url': 'https://two.example', 'text': 'Apply'}]},
+            {**base, 'buttons': [{'url': 'https://other.example'}]}, base]
+    path = tmp_path / 'pool.jsonl'
+    path.write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+    assert len(catalog_build.collect_from_pools(str(path))['channel']['posts']) == 4
 
 
 def pool_file(tmp_path):
@@ -124,7 +207,7 @@ def test_config_defaults_and_validation():
         OnboardCfg(aggregator_streak=0)
 
 
-@pytest.mark.parametrize('segment', ['careers', 'career', 'jobs', 'job', 'vacancies',
+@pytest.mark.parametrize('segment', ['careers', 'career', 'vacancies',
                                      'vacancy', 'вакансии', 'karriere', 'join-us', 'joinus'])
 def test_employer_path_segments(segment):
     assert link_kind(f'https://company.com/{segment.upper()}/123', employer_hosts=HOSTS) == 'employer'

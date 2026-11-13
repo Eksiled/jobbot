@@ -86,6 +86,7 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
     """jsonl-пулы → агрегаты по каналу. Дедуп постов по id (пулы пересекаются)."""
     seen_posts: set[str] = set()
     seen_preview: set[str] = set()
+    seen_idless_preview: set[tuple] = set()
     agg: dict[str, dict] = defaultdict(
         lambda: {"texts": [], "views": [], "dates": [], "posts": [], "channel_id": None})
     for path in glob.glob(pattern):
@@ -118,11 +119,18 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
                 if duplicate and ('links' not in it or (pid and pid in seen_preview)):
                     continue
                 rec = agg[uname]
-                if 'links' in it and (not pid or pid not in seen_preview):
+                preview_key = None
+                if 'links' in it and not pid:
+                    preview_key = (uname, date, text, link,
+                                   tuple(item.get('url') for item in it.get('links') or []),
+                                   tuple(item.get('url') for item in it.get('buttons') or []))
+                if 'links' in it and (pid not in seen_preview if pid else preview_key not in seen_idless_preview):
                     rec["posts"].append({"id": it.get("id"), "date": date, "text": text,
                                          "links": it.get("links") or [], "buttons": it.get("buttons") or []})
                     if pid:
                         seen_preview.add(pid)
+                    else:
+                        seen_idless_preview.add(preview_key)
                 if duplicate:
                     continue
                 if pid:

@@ -38,14 +38,21 @@ DEFAULT_EMPLOYER_HOSTS = (
 )
 
 _TAIL_URL = re.compile(r'(?<![\w@.-])(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s<>]*)?', re.I)
-_TAIL_CONTACT = re.compile(r'(?<![\w@])(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|@[a-z0-9_]+|(?:mailto:|tel:|tg://)\S+|\+?\d[\d ()-]{5,}\d)', re.I)
+_TAIL_CONTACT = re.compile(r'(?<![\w@])(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:mailto:|tel:|tg://)\S+|\+\d[\d ()-]{5,}\d|(?:телефон|тел|tel|phone)[.:]?\s*\+?\d[\d ()-]{5,}\d|\d{10,15}(?!\d))', re.I)
+_MENTION = re.compile(r'(?<![\w@])@[a-z0-9_]+', re.I)
 _EMAIL = re.compile(r'(?<![\w@])[\w.+-]+@[\w.-]+\.[a-z]{2,}', re.I)
+AGGREGATOR_MAX_ID_GAP = 20
+
+
+def _mention_is_contact(line: str, match: re.Match) -> bool:
+    # The owner has not decided whether a channel's own @channel promotion is a recruiter contact.
+    return True
 
 
 def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
     """Classify a link or contact as contact, employer, external, or unknown."""
     value = (url_or_text or '').strip().strip('<>"\'()[]{}.,;!')
-    if _TAIL_CONTACT.fullmatch(value):
+    if _TAIL_CONTACT.fullmatch(value) or any(_mention_is_contact(value, m) for m in _MENTION.finditer(value) if m.span() == (0, len(value))):
         return 'contact'
     if not _TAIL_URL.fullmatch(value):
         return None
@@ -59,7 +66,7 @@ def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
     if any(host == h or host.endswith('.' + h) for h in ('t.me', 'telegram.me', 'telegram.dog')):
         return 'contact'
     if unquote(parsed.path).strip('/').split('/')[0].lower() in (
-        'careers', 'career', 'jobs', 'job', 'vacancies', 'vacancy', 'вакансии',
+        'careers', 'career', 'vacancies', 'vacancy', 'вакансии',
         'karriere', 'join-us', 'joinus',
     ) or host.split('.')[0] in ('careers', 'jobs') or any(
         host == h or host.endswith('.' + h) for h in
@@ -79,11 +86,19 @@ def post_tail_kind(post: Mapping, *, employer_hosts) -> str:
     lines = [line for line in text.splitlines() if line.strip()]
     for line in reversed(lines[-3:]):
         masked = list(line)
+        has_email = False
         for match in _EMAIL.finditer(line):
+            has_email = True
             masked[match.start():match.end()] = ' ' * (match.end() - match.start())
-        kinds = {'contact'} if _TAIL_CONTACT.search(line) else set()
+        urls = list(_TAIL_URL.finditer(''.join(masked)))
+        for match in urls:
+            masked[match.start():match.end()] = ' ' * (match.end() - match.start())
+        contact_text = ''.join(masked)
+        kinds = {'contact'} if (has_email or _TAIL_CONTACT.search(contact_text) or any(
+            _mention_is_contact(contact_text, m) for m in _MENTION.finditer(contact_text)
+        )) else set()
         kinds.update(link_kind(m.group(), employer_hosts=employer_hosts)
-                     for m in _TAIL_URL.finditer(''.join(masked)))
+                     for m in urls)
         for link in post.get('links') or []:
             label = link.get('text') or ''
             if label and re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', line):
@@ -107,9 +122,16 @@ def aggregator_streak(posts: Iterable[Mapping], *, employer_hosts) -> int:
         return (date if isinstance(date, int) and not isinstance(date, bool) else 0,
                 int(match.group(1)) if match else 0)
     longest = current = 0
+    previous_id = None
     for post in sorted(posts, key=order):
         if not (str(post.get('text') or '').strip() or post.get('links') or post.get('buttons')):
             continue
+        match = re.search(r'(?:^|/)(\d+)$', str(post.get('id') or ''))
+        message_id = int(match.group(1)) if match else None
+        if previous_id is not None and message_id is not None and abs(message_id - previous_id) > AGGREGATOR_MAX_ID_GAP:
+            current = 0
+        if message_id is not None:
+            previous_id = message_id
         current = current + 1 if post_tail_kind(post, employer_hosts=employer_hosts) == 'external' else 0
         longest = max(longest, current)
     return longest

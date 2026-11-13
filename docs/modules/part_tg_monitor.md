@@ -70,7 +70,7 @@
   остаётся); очередь кап 10 записей / 3500 симв. (старые выпадают в шапку «…и ещё K более ранних уведомлений»,
   K копится), легаси-текст >4000 шлётся хвостом. `stats['card_already_sent']` — отдельный флаг: при частичной
   остановке (`network`/`error`) в итоге и алерте видны и причина, и «карточка уже была сегодня».
-- `parse_preview_html(html)` разбирает публичные посты (13.11: + `links` — скрытые ссылки `{url,text}` из текста поста, `buttons` — URL-кнопки под постом; `text` прежний); `fetch_preview(username, ...)` загружает страницу;
+- `parse_preview_html(html)` разбирает публичные посты (13.11: + `links` — скрытые ссылки `{url,text}` из текста поста, `buttons` — URL-кнопки под постом; блок цитаты ответа `tgme_widget_message_reply` в `text`/`links` НЕ попадает); `fetch_preview(username, ...)` загружает страницу;
   их также использует совместимый CLI `scripts/fetch_channel_preview.py`.
 - `DB.post_search_action_count_since(action, since)` считает дневные запросы по action_log.
 

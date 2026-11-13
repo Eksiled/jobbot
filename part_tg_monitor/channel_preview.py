@@ -32,6 +32,7 @@ class _PreviewParser(HTMLParser):
         self.post: dict | None = None
         self.depth = 0
         self.text_depth = 0
+        self.reply_depth = 0
         self.views_depth = 0
         self.text_parts: list[str] = []
         self.views_parts: list[str] = []
@@ -54,6 +55,10 @@ class _PreviewParser(HTMLParser):
         if tag not in _VOID:
             self.depth += 1
         classes = (attr.get("class") or "").split()
+        if tag not in _VOID and "tgme_widget_message_reply" in classes and not self.reply_depth:
+            self.reply_depth = self.depth
+        if self.reply_depth:
+            return
         if "tgme_widget_message_inline_keyboard" in classes:
             self.keyboard_depth = self.depth
         if tag == "div" and "tgme_widget_message_text" in classes:
@@ -84,6 +89,8 @@ class _PreviewParser(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_data(self, data: str) -> None:
+        if self.reply_depth:
+            return
         if self.anchor is not None:
             self.anchor["text"] += data
         if self.text_depth:
@@ -93,6 +100,11 @@ class _PreviewParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if self.post is None or tag in _VOID:
+            return
+        if self.reply_depth:
+            if self.depth == self.reply_depth:
+                self.reply_depth = 0
+            self.depth -= 1
             return
         if self.depth == self.anchor_depth:
             self.anchor = None

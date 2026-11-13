@@ -73,10 +73,11 @@
 
 - **Правило «агрегатор» (владелец 13.11):** канал, у которого БОЛЬШЕ `onboard.aggregator_streak` (=5) постов ПОДРЯД заканчиваются ссылкой на сторонний сайт вместо контакта рекрутёра, — агрегатор.
   - `link_kind(url, *, employer_hosts) -> 'contact'|'employer'|'external'|None` — по ХОСТУ (равен или поддомен, не подстрока): t.me/telegram, mailto/tel/tg, e-mail, телефон → contact;
-    `employer_hosts` (ATS greenhouse/lever/ashby/recruitee/…, HH, Хабр Карьера, LinkedIn), поддомен `careers.`/`jobs.`, путь `/careers`, `/jobs`, `/vacancies`… → employer; остальное (в т.ч. сокращатели) → external.
+    `employer_hosts` (ATS greenhouse/lever/ashby/recruitee/…, HH, Хабр Карьера, LinkedIn), поддомен `careers.`/`jobs.`, путь `/careers`, `/career`, `/vacancies`, `/vacancy`, `/вакансии`, `/karriere`, `/join-us` → employer (путь `/jobs` НЕ исключение — он у досок-агрегаторов; списка «известных досок» в коде нет); остальное (в т.ч. сокращатели) → external.
+    Телефон — только с `+`, «тел/tel/phone/телефон», `tel:` или 10–15 цифр подряд; зарплаты/годы («100 000 - 150 000», «2024-2025») и цифры внутри URL — не контакт. Любой `@username` = контакт через `_mention_is_contact` (одна точка переключения: владелец ещё не решил, считать ли «@свой_канал» контактом).
   - `post_tail_kind(post, *, employer_hosts)` — с конца текста до 3 непустых строк, пропуская строки без ссылок/контактов; решающая строка: контакт > external > employer
     (есть ЛС рекрутёра — не агрегатор); скрытая ссылка относится к строке, только если её текст стоит там целым токеном; кнопки решают, только если решающей строки нет.
-  - `aggregator_streak(posts, *, employer_hosts) -> int` — самая длинная серия `external` по хронологии (пустые посты пропускаются); `is_aggregator(streak, *, min_streak_exclusive)`.
+  - `aggregator_streak(posts, *, employer_hosts) -> int` — самая длинная серия `external` по хронологии (пустые посты пропускаются); серия рвётся при разрыве id сообщений > `AGGREGATOR_MAX_ID_GAP`=20 (превью разных дат — не «подряд»); `is_aggregator(streak, *, min_streak_exclusive)`.
   - Серия считается ТОЛЬКО по постам из превью t.me/s (в записи пула есть ключ `links`): посты TGStat-поиска — выборка, не «подряд». Нет таких постов → вердикта нет.
   - Где применяется: `catalog_build.py` → `tier='drop'`; `catalog_cleanup.py` → причина `aggregator`; `run_post_search` → кандидат не берётся. Исключения — `onboard.aggregator_allow_channels`.
 

@@ -120,7 +120,7 @@
 **Чистка мусора — `core/catalog_cleanup.py` (чистое) + `scripts/catalog_cleanup.py` (I/O), #149, 13.11:**
 - `classify_junk(row, *, now, network=frozenset(), dead_days=90, spam_min=0.5, no_jobs_min_posts=30) -> list[str]` — причины
   в порядке `REASONS`: `dead` (posts_seen=0 и last_post_ts старше dead_days), `dead_nodata` (posts_seen=0 и last_post_ts пуст —
-  отдельная причина: строка могла быть просто НЕ просмотрена, оператор исключает её через `--reasons`), `spam` (spam_share ≥ spam_min),
+  отдельная причина: строка могла быть просто НЕ просмотрена, считается и показывается в отчёте, но в отбор по умолчанию НЕ входит — `DEFAULT_REASONS`, решение владельца 13.11 «1б»; включать только явно `--reasons dead_nodata,…`), `spam` (spam_share ≥ spam_min И posts_seen ≥ `SPAM_MIN_POSTS`=5 — решение владельца 13.11 «2б»: вердикт по 1–4 постам не выносим; `--spam-min-posts`),
   `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
   Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
 - `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).

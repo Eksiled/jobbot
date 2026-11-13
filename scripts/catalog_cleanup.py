@@ -11,7 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.catalog_cleanup import REASONS, parse_network_list, summarize  # noqa: E402
+from core.catalog_cleanup import (  # noqa: E402
+    DEFAULT_REASONS,
+    REASONS,
+    SPAM_MIN_POSTS,
+    parse_network_list,
+    summarize,
+)
 from core.config import DB_PATH  # noqa: E402
 from core.db import DB, connect_readonly  # noqa: E402
 
@@ -41,8 +47,10 @@ def _report(summary: dict, selected: set[str]) -> dict[str, str]:
     print(f"Scanned: {summary['total']}; skipped non-candidate: "
           f"{summary['skipped_non_candidate']}")
     print(f"Unparsed timestamps: {summary['unparsed_ts']}")
+    print(f"Selected reasons: {', '.join(reason for reason in REASONS if reason in selected)}")
     for reason in REASONS:
-        print(f"{reason}: {summary['counts'][reason]}")
+        selection = "selected" if reason in selected else "not selected"
+        print(f"{reason}: {summary['counts'][reason]} ({selection})")
         for row in summary["examples"][reason]:
             values = [str(row.get(key) if row.get(key) is not None else "-") for key in
                       ("username", "title", "posts_seen", "job_posts", "spam_share",
@@ -67,9 +75,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DB_PATH)
     parser.add_argument("--network-file", type=Path)
-    parser.add_argument("--reasons", default=",".join(REASONS))
+    parser.add_argument("--reasons", default=",".join(DEFAULT_REASONS))
     parser.add_argument("--dead-days", type=int, default=90)
     parser.add_argument("--spam-min", type=float, default=0.5)
+    parser.add_argument("--spam-min-posts", type=int, default=SPAM_MIN_POSTS)
     parser.add_argument("--no-jobs-min-posts", type=int, default=30)
     parser.add_argument("--examples", type=int, default=10)
     parser.add_argument("--apply", action="store_true")
@@ -93,6 +102,7 @@ def main(argv=None) -> int:
                     nonlocal summary
                     summary = summarize(rows, now=datetime.now(UTC), network=network,
                                         dead_days=args.dead_days, spam_min=args.spam_min,
+                                        spam_min_posts=args.spam_min_posts,
                                         no_jobs_min_posts=args.no_jobs_min_posts,
                                         examples=args.examples, warn_unparsed=False)
                     return _marks(summary, selected)
@@ -111,6 +121,7 @@ def main(argv=None) -> int:
                 rows = [dict(row) for row in conn.execute("SELECT * FROM channel_catalog")]
             summary = summarize(rows, now=datetime.now(UTC), network=network,
                                 dead_days=args.dead_days, spam_min=args.spam_min,
+                                spam_min_posts=args.spam_min_posts,
                                 no_jobs_min_posts=args.no_jobs_min_posts, examples=args.examples)
             _report(summary, selected)
     except Exception as exc:

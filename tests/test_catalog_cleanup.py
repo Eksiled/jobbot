@@ -23,9 +23,12 @@ def row(**values):
     ({"posts_seen": 0, "last_post_ts": None}, ["dead_nodata"]),
     ({"posts_seen": 0, "last_post_ts": ""}, ["dead_nodata"]),
     ({"posts_seen": None, "last_post_ts": None}, []),
-    ({"spam_share": 0.5}, ["spam"]),
-    ({"spam_share": 0.49}, []),
-    ({"spam_share": None}, []),
+    ({"posts_seen": 4, "spam_share": 0.5}, []),
+    ({"posts_seen": 5, "spam_share": 0.5}, ["spam"]),
+    ({"posts_seen": None, "spam_share": 0.5}, []),
+    ({"posts_seen": True, "spam_share": 0.5}, []),
+    ({"posts_seen": 5, "spam_share": 0.49}, []),
+    ({"posts_seen": 5, "spam_share": None}, []),
     ({"posts_seen": 30, "job_posts": 0}, ["no_jobs"]),
     ({"posts_seen": 29, "job_posts": 0}, []),
     ({"posts_seen": 30, "job_posts": None}, []),
@@ -70,6 +73,44 @@ def test_summary_overlap_and_skip():
     assert result["overlaps"] == {("no_jobs", "spam"): 2}
     assert result["examples"]["spam"][0]["username"] == "a"
     assert result["matches"]["a"] == ["spam", "no_jobs"]
+
+
+def test_summary_respects_custom_spam_sample_minimum():
+    rows = [row(posts_seen=4, spam_share=0.8)]
+    assert summarize(rows, now=NOW)["counts"]["spam"] == 0
+    assert summarize(rows, now=NOW, spam_min_posts=4)["counts"]["spam"] == 1
+
+
+def test_default_and_explicit_reasons_and_spam_threshold(tmp_path, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("no_data", posts_seen=0)
+    db.upsert_catalog_channel("small_sample", posts_seen=4, job_posts=1, spam_share=0.8)
+    db.close()
+
+    assert main(["--db", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert "Selected reasons: dead, spam, no_jobs, network" in output
+    assert "dead_nodata: 1 (not selected)" in output
+    assert "no_data" in output
+    assert "spam: 0 (selected)" in output
+    assert "would mark: 0" in output
+
+    assert main(["--db", str(path), "--spam-min-posts", "4", "--apply"]) == 0
+    output = capsys.readouterr().out
+    assert "spam: 1 (selected)" in output and "Updated: 1" in output
+    with sqlite3.connect(path) as conn:
+        rows = dict((name, (status, reason)) for name, status, reason in conn.execute(
+            "SELECT username, status, reject_reason FROM channel_catalog"))
+    assert rows == {"no_data": ("candidate", None), "small_sample": ("rejected", "spam")}
+
+    assert main(["--db", str(path), "--reasons", "dead_nodata", "--apply"]) == 0
+    output = capsys.readouterr().out
+    assert "Selected reasons: dead_nodata" in output
+    assert "dead_nodata: 1 (selected)" in output and "Updated: 1" in output
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT status, reject_reason FROM channel_catalog "
+                            "WHERE username='no_data'").fetchone() == ("rejected", "dead_nodata")
 
 
 def test_dry_run_old_schema_is_unchanged(tmp_path):
@@ -230,7 +271,7 @@ def test_apply_backup_matches_preupdate_and_reports_after_commit(tmp_path, monke
 
     path = tmp_path / "catalog.sqlite"
     db = DB(path)
-    db.upsert_catalog_channel("bad", posts_seen=0, last_post_ts="invalid", spam_share=0.8)
+    db.upsert_catalog_channel("bad", posts_seen=5, last_post_ts="invalid", spam_share=0.8)
     db.upsert_catalog_channel("other", posts_seen=1)
     expected = [tuple(r) for r in db.conn.execute("SELECT * FROM channel_catalog ORDER BY username")]
     db.close()

@@ -25,6 +25,7 @@ from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
+from core.language_req import LANGUAGES
 from core.letter_flags import detect_flags, flags_instruction
 from core.privacy import mask_private
 from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
@@ -412,7 +413,13 @@ JSON-объект — без пояснений, без markdown, без ```.
   снижай score; если совпадает или выше — не снижай; если в вакансии зарплата
   не указана — НЕ штрафуй за это.
 
-Верни JSON строго с такими полями (значения — на русском):
+Укажи required_languages: только языки, которыми кандидат явно обязан владеть
+(required, must, fluent, bilingual, native-level и т.п.), кодами ISO 639-1 из
+списка en, de, ru, es, fr, it, pt, pl, tr, ar, zh, uk, nl, he, ja, ko.
+Не включай необязательные языки (plus, nice to have), язык самого объявления
+или языки продукта/рынка. Если требований нет, верни пустой список.
+
+Верни JSON строго с такими полями (текстовые значения — на русском):
 {{
   "score": <целое 0-100, насколько это ЕГО вакансия>,
   "reason": "<до 15 слов: почему такой score>",
@@ -421,7 +428,8 @@ JSON-объект — без пояснений, без markdown, без ```.
   "domain": "<отрасль или домен компании, кратко>",
   "company": "<короткое описание компании, или 'не указана'>",
   "salary": "<зарплата из вакансии как в тексте, или 'не указана'>",
-  "salary_fit": "<соответствие ожиданиям кандидата: выше / в рамках / ниже / не указана>"
+  "salary_fit": "<соответствие ожиданиям кандидата: выше / в рамках / ниже / не указана>",
+  "required_languages": ["<код языка>"]
 }}"""
 
 
@@ -1294,6 +1302,12 @@ class TextGen:
             v = data.get(key, default)
             return str(v).strip() if v is not None else default
 
+        languages = data.get("required_languages")
+        if not isinstance(languages, list) or not all(isinstance(code, str) for code in languages):
+            logging.getLogger("jobbot").warning("[textgen] invalid or missing required_languages")
+            languages = []
+        languages = list(dict.fromkeys(code.lower() for code in languages if code.lower() in LANGUAGES))
+
         return {
             "score": score,
             "reason": _s("reason"),
@@ -1303,6 +1317,7 @@ class TextGen:
             "company": _s("company", "не указана"),
             "salary": _s("salary", "не указана"),
             "salary_fit": _s("salary_fit", "не указана"),
+            "required_languages": languages,
         }
 
     @staticmethod

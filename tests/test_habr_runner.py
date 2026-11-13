@@ -69,6 +69,39 @@ def test_required_language_below_threshold(setup):
     assert ctx.db.habr_get('1')['best_score'] == 30
 
 
+def test_llm_required_language_below_threshold(setup):
+    ctx, _, detail = setup
+    profile = Profile(languages=['Russian native', 'English C1'])
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Spanish speaking clients"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: {
+        'score': 90, 'reason': 'yes', 'required_languages': ['es'],
+    }
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    row = ctx.db.habr_get('1')
+    assert counts['sent'] == 0 and row['status'] == 'below'
+    assert row['best_score'] == 30
+    assert json.loads(row['match_scores'])['default']['raw_score'] == 90
+
+
+def test_llm_required_language_without_text_evidence_not_capped(setup):
+    ctx, _, detail = setup
+    profile = Profile(languages=['Russian native', 'English C1'])
+    ctx.app.profile = profile
+    ctx.app.profiles = {'default': profile}
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Working with clients"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: {
+        'score': 90, 'reason': 'yes', 'required_languages': ['es'],
+    }
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    row = ctx.db.habr_get('1')
+    assert counts['sent'] == 1 and row['status'] == 'matched'
+    assert row['best_score'] == 90
+
+
 def test_language_cap_uses_new_winner_analysis(setup):
     ctx, _, detail = setup
     first = Profile(languages=['English C1'])

@@ -33,6 +33,7 @@ from core.language_req import (
     cap_profiles,
     language_gate_score,
     language_settings,
+    merge_required,
     required_languages,
 )
 from core.letter_flags import detect_flags, display_warnings, flag_lines
@@ -125,7 +126,7 @@ async def _analyze_profiles(ctx, text):
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-    required = required_languages(text)
+    required = merge_required(required_languages(text), analyses, text)
     language_scores = cap_profiles(result.scores, required, profiles, base, cap)
     scores = apply_agency_cap(language_scores, agency, caps)
     general = getattr(cfg, 'general', None)

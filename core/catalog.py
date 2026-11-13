@@ -44,9 +44,27 @@ _EMAIL = re.compile(r'(?<![\w@])[\w.+-]+@[\w.-]+\.[a-z]{2,}', re.I)
 AGGREGATOR_MAX_ID_GAP = 20
 
 
-def _mention_is_contact(line: str, match: re.Match) -> bool:
-    # The owner has not decided whether a channel's own @channel promotion is a recruiter contact.
-    return True
+def _mention_is_contact(line: str, match: re.Match, channel: str | None = None) -> bool:
+    # Owner decision 13.11: the channel's own promotion is not a recruiter contact.
+    return not channel or match.group().lstrip('@').casefold() != channel.lstrip('@').casefold()
+
+
+def _self_telegram_link(value: str, channel: str | None) -> bool:
+    if not channel:
+        return False
+    value = value.strip().strip('<>"\'()[]{}.,;!')
+    try:
+        parsed = urlsplit(value if '://' in value else '//' + value)
+        host = (parsed.hostname or '').lower().rstrip('.').removeprefix('www.')
+    except ValueError:
+        return False
+    if host not in ('t.me', 'telegram.me', 'telegram.dog'):
+        return False
+    parts = unquote(parsed.path).strip('/').split('/')
+    if parts[0].lower() == 's':
+        parts = parts[1:]
+    return bool(parts and parts[0].casefold() == channel.lstrip('@').casefold()
+                and (len(parts) == 1 or (len(parts) == 2 and parts[1].isdigit())))
 
 
 def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
@@ -76,12 +94,20 @@ def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
     return 'external'
 
 
-def post_tail_kind(post: Mapping, *, employer_hosts) -> str:
+def post_tail_kind(post: Mapping, *, employer_hosts, channel: str | None = None) -> str:
     """Use the last link/contact line among three: contact, external, then employer.
 
     Buttons decide only when no such line exists, with external, employer, contact
     precedence. Hidden links count only where their whole anchor text occurs.
     """
+    if channel is None:
+        match = re.fullmatch(r'@?([a-z0-9_]+)/\d+', str(post.get('id') or ''), re.I)
+        if match:
+            channel = match.group(1)
+        else:
+            link = str(post.get('link') or '')
+            match = re.search(r'(?:^|//)(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?([a-z0-9_]+)/\d+(?:[/?#]|$)', link, re.I)
+            channel = match.group(1) if match else None
     text = post.get('text') or ''
     lines = [line for line in text.splitlines() if line.strip()]
     for line in reversed(lines[-3:]):
@@ -95,13 +121,14 @@ def post_tail_kind(post: Mapping, *, employer_hosts) -> str:
             masked[match.start():match.end()] = ' ' * (match.end() - match.start())
         contact_text = ''.join(masked)
         kinds = {'contact'} if (has_email or _TAIL_CONTACT.search(contact_text) or any(
-            _mention_is_contact(contact_text, m) for m in _MENTION.finditer(contact_text)
+            _mention_is_contact(contact_text, m, channel) for m in _MENTION.finditer(contact_text)
         )) else set()
         kinds.update(link_kind(m.group(), employer_hosts=employer_hosts)
-                     for m in urls)
+                     for m in urls if not _self_telegram_link(m.group(), channel))
         for link in post.get('links') or []:
             label = link.get('text') or ''
-            if label and re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', line):
+            if (label and not _self_telegram_link(link.get('url') or '', channel)
+                    and re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', line)):
                 kinds.add(link_kind(link.get('url') or '', employer_hosts=employer_hosts))
         for kind in ('contact', 'external', 'employer'):
             if kind in kinds:
@@ -110,7 +137,8 @@ def post_tail_kind(post: Mapping, *, employer_hosts) -> str:
             return 'none'
     kinds = set()
     for button in post.get('buttons') or []:
-        kinds.add(link_kind(button.get('url') or '', employer_hosts=employer_hosts))
+        if not _self_telegram_link(button.get('url') or '', channel):
+            kinds.add(link_kind(button.get('url') or '', employer_hosts=employer_hosts))
     return next((kind for kind in ('external', 'employer', 'contact') if kind in kinds), 'none')
 
 

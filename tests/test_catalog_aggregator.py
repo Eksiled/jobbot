@@ -65,6 +65,38 @@ def test_tail(post, expected):
     assert post_tail_kind(post, employer_hosts=HOSTS) == expected
 
 
+@pytest.mark.parametrize(('post', 'expected'), [
+    ({'id': 'Our_Jobs/123', 'text': 'site.com/vac | @our_jobs'}, 'external'),
+    ({'id': 'our_jobs/123', 'text': 'site.com/vac | @other'}, 'contact'),
+    ({'link': 'https://t.me/Our_Jobs/123', 'text': '@our_jobs'}, 'none'),
+    ({'id': 'our_jobs/123', 'text': 'site.com/vac\n@OUR_JOBS'}, 'external'),
+    ({'id': 'our_jobs/123', 'text': 'Apply',
+      'links': [{'text': 'Apply', 'url': 'https://t.me/our_jobs/123'}]}, 'none'),
+    ({'id': 'our_jobs/123', 'text': 'Job',
+      'buttons': [{'url': 'https://telegram.me/s/OUR_JOBS'}]}, 'none'),
+])
+def test_self_channel_references(post, expected):
+    assert post_tail_kind(post, employer_hosts=HOSTS) == expected
+
+
+@pytest.mark.parametrize('url', ['t.me/our_jobs', 't.me/our_jobs/123',
+                                 't.me/s/our_jobs', 'telegram.me/our_jobs/123'])
+def test_self_channel_visible_link(url):
+    post = {'id': 'our_jobs/123', 'text': url}
+    assert post_tail_kind(post, employer_hosts=HOSTS) == 'none'
+    post['text'] = f'site.com/vac | {url}'
+    assert post_tail_kind(post, employer_hosts=HOSTS) == 'external'
+
+
+def test_channel_override_and_streak():
+    post = {'id': 'other/1', 'text': 'site.com/vac | @SELF'}
+    assert post_tail_kind(post, employer_hosts=HOSTS, channel='@self') == 'external'
+    assert post_tail_kind(post, employer_hosts=HOSTS) == 'contact'
+    posts = [{'id': f'self/{i}', 'date': i, 'text': 'site.com/vac | @self'}
+             for i in range(1, 7)]
+    assert aggregator_streak(posts, employer_hosts=HOSTS) == 6
+
+
 @pytest.mark.parametrize('value', ['100 000 - 150 000', '2024-2025', '150000-200000 руб'])
 def test_salary_and_year_ranges_are_not_contacts(value):
     assert post_tail_kind({'text': value}, employer_hosts=HOSTS) == 'none'

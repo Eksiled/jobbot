@@ -10,6 +10,7 @@ from core.language_req import (
     language_gate_score,
     merge_required,
     missing_languages,
+    required_for,
     required_languages,
 )
 from core.scoring import ProfileScores
@@ -22,6 +23,12 @@ def test_merge_required_ignores_invalid_analyses():
                 {'required_languages': ['ES', 'en', 'unknown', 'es']}]
     assert merge_required(text_required, analyses, 'Spanish and English') == {'de', 'es', 'en'}
     assert text_required == {'de'}
+
+
+def test_required_for_combines_text_and_supported_analyses():
+    text = 'German required. Spanish is a plus.'
+    analyses = iter([{'required_languages': ['es', 'fr']}, None])
+    assert required_for(text, analyses) == {'de', 'es'}
 
 
 def test_llm_english_requirement_does_not_cap_english_speaker():

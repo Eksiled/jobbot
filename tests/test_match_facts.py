@@ -738,6 +738,7 @@ def _sha(text: str) -> str:
 def test_v1_prompts_and_methods_unchanged():
     assert _sha(text_gen.MATCH_PROMPT) == "44da2581c4aa69255087dfbb8d7ae79164308f20d44ac3a7ddaf1d9a72dc930b"
     assert _sha(text_gen.RELEVANCE_PROMPT) == "00c8e6d836e71efb1db9e6fd364cc087a78e0012ca53e0efa94878b679da146a"
+    assert _sha(text_gen.ANALYZE_PROMPT) == "ce7eb1a1d3eccc6214388bec823d6452dde4d413e64f56c7d6ee33ff1dc9e724"
     expected = {
         "match_score": "4394941ff68a22800cb8e37856a923acf7c08e1812e7f2b1fb7429a47300805a",
         "analyze_vacancy": "9436bb09e58eb88cd9c8b857245ffa7997b2b6a5afb623baa5b4969ef7b33c0f",
@@ -745,3 +746,12 @@ def test_v1_prompts_and_methods_unchanged():
     }
     for name, digest in expected.items():
         assert _sha(inspect.getsource(getattr(TextGen, name))) == digest, name
+
+
+def test_analyze_prompt_formats_language_codes_and_json():
+    prompt = text_gen.ANALYZE_PROMPT.format(
+        profile='', vacancy_text='', target_sphere='', seniority='', target_domains='',
+    )
+    assert 'списка ' + ', '.join(text_gen.LANGUAGES) + '.' in prompt
+    assert '"required_languages": ["<код языка>"]' in prompt
+    assert '{\n  "score":' in prompt

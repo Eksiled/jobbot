@@ -149,6 +149,10 @@ def merge_required(text_required, analyses, text):
     return result
 
 
+def required_for(text, analyses):
+    return merge_required(required_languages(text), analyses, text)
+
+
 def candidate_languages(profile, base=None):
     entries = getattr(profile, 'languages', None) or getattr(base, 'languages', None) or []
     if not entries:

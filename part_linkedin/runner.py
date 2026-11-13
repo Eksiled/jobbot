@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
-from core.language_req import capped_analysis, language_settings, merge_required, required_languages
+from core.language_req import capped_analysis, language_settings, required_for
 from core.remote_geo import country_resolver, geo_eligible_profiles
 from core.scoring import score_profiles, threshold_for_key
 from core.scoring_v2 import effective_scoring
@@ -333,7 +333,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     break
                 counts['scored'] += 1
                 cap, base = language_settings(ctx.app.cfg, profiles)
-                required = merge_required(required_languages(text), info.values(), text)
+                required = required_for(text, info.values())
                 scores, info = capped_analysis(scores, required, eligible, base, cap, info)
                 status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
                 saved = scores.scores

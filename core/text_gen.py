@@ -415,7 +415,7 @@ JSON-объект — без пояснений, без markdown, без ```.
 
 Укажи required_languages: только языки, которыми кандидат явно обязан владеть
 (required, must, fluent, bilingual, native-level и т.п.), кодами ISO 639-1 из
-списка en, de, ru, es, fr, it, pt, pl, tr, ar, zh, uk, nl, he, ja, ko.
+списка """ + ", ".join(LANGUAGES) + """.
 Не включай необязательные языки (plus, nice to have), язык самого объявления
 или языки продукта/рынка. Если требований нет, верни пустой список.
 
@@ -1302,9 +1302,9 @@ class TextGen:
             v = data.get(key, default)
             return str(v).strip() if v is not None else default
 
-        languages = data.get("required_languages")
+        languages = data.get("required_languages", [])
         if not isinstance(languages, list) or not all(isinstance(code, str) for code in languages):
-            logging.getLogger("jobbot").warning("[textgen] invalid or missing required_languages")
+            logging.getLogger("jobbot").warning("[textgen] invalid required_languages")
             languages = []
         languages = list(dict.fromkeys(code.lower() for code in languages if code.lower() in LANGUAGES))
 

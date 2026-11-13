@@ -16,11 +16,11 @@ def test_analysis_required_languages_validation(caplog):
     assert len([record for record in caplog.records if 'required_languages' in record.message]) == 3
 
 
-def test_analysis_missing_required_languages_warns(caplog):
+def test_analysis_missing_required_languages_is_silent(caplog):
     with caplog.at_level(logging.WARNING, logger='jobbot'):
         result = TextGen._parse_analysis('{"score": 80}')
     assert result['score'] == 80 and result['required_languages'] == []
-    assert len(caplog.records) == 1
+    assert not caplog.records
 
 
 def test_parse_score_basic():

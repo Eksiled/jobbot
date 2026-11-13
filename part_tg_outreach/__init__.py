@@ -48,7 +48,14 @@ from core.scoring import (
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
-from core.text_gen import LETTER_VARIANT, cover_gap_warning, pick_variant, render_profile
+from core.text_gen import (
+    LETTER_VARIANT,
+    company_leak_warning,
+    cover_gap_warning,
+    letter_company_leaks,
+    pick_variant,
+    render_profile,
+)
 from core.timeutils import local_day_bounds_utc, tz_of
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
@@ -304,7 +311,8 @@ async def outreach_task(ctx, vac_id):
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                              with_signature=False, variant=variant, has_cv=bool(cv_path))
             draft = result.text
-            draft_header = (_guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
+            draft_header = (company_leak_warning(result.company_leak)
+                            + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
                             + phrase_keys(draft, vacancy["text"]) + _doubts_warning(result.doubts) + header)
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
@@ -457,6 +465,9 @@ _shadow_attempts = {}
 
 
 def _autopilot_draft_block(ctx, profile, draft, vacancy_text, username=None):
+    companies = letter_company_leaks(draft, profile)
+    if companies:
+        return 'company', companies
     flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text), profile_text=render_profile(profile))
     if username is not None:
         ctx.log.info("[tg_outreach] нейро-флаги %s: %s", username, flags)
@@ -618,7 +629,10 @@ async def autopilot_tick(ctx):
                 if current is None or current["outreach_status"] not in (None, "pending"):
                     return
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
-            if kind == 'leak':
+            if kind == 'company':
+                ctx.log.info("[tg_outreach] автопилот пропустил %s: название компании: %s", username, ', '.join(detail))
+                await ctx.notifier.send(f"Автопилот не отправил черновик {username}: осталось название компании ({', '.join(detail)}). Проверь вручную.")
+            elif kind == 'leak':
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: в письме деталь из образца голоса («{detail}»). Проверь вручную.")
             elif kind == 'phrase':
                 phrase_warns = detail
@@ -651,7 +665,7 @@ async def mail_task(ctx, vac_id):
     draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])
-    await ctx.notifier.send(f"{warning}{keys}{_doubts_warning(result.doubts)}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
+    await ctx.notifier.send(f"{company_leak_warning(result.company_leak)}{warning}{keys}{_doubts_warning(result.doubts)}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 
 
 async def deferred_mail(ctx, vac_id):

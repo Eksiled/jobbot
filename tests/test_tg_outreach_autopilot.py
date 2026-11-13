@@ -86,6 +86,23 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     assert ctx.db.get_meta('tg_outreach_auto_attempts:1') == '0'
 
 
+def test_company_leak_blocks_autopilot(monkeypatch, caplog):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'Acme'}]))
+    ctx.textgen.outreach.return_value = 'Worked at Acme.'
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    with caplog.at_level('INFO'):
+        asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
+    assert 'название компании: Acme' in caplog.text
+
+
 def test_daily_limit_stops_autopilot():
     import part_tg_outreach as outreach
 

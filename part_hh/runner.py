@@ -60,7 +60,14 @@ from core.scoring import (
 )
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
-from core.text_gen import DEFAULT_COVER_CLOSING, cover_gap_warning, pick_variant, render_profile
+from core.text_gen import (
+    DEFAULT_COVER_CLOSING,
+    company_leak_warning,
+    cover_gap_warning,
+    letter_company_leaks,
+    pick_variant,
+    render_profile,
+)
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -248,6 +255,7 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:
                     header = f'{warning}\n\n{header}'
+                header = company_leak_warning(letter_company_leaks(cover, profile)) + header
                 decision = await nf.confirm(
                     cover, header=header,
                     allow_edit=True, allow_back=True,

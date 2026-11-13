@@ -316,6 +316,24 @@ def test_manual_doubts_are_owner_only(monkeypatch, doubts):
     assert deliver.await_args.kwargs['bot_draft'] == 'draft'
 
 
+@pytest.mark.parametrize('email', [False, True])
+def test_company_leak_warning_in_manual_draft(monkeypatch, email):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft('Worked at Acme', [], ['Acme']))
+    if email:
+        ctx.db.row['apply_method'] = 'email'
+        asyncio.run(outreach.mail_task(ctx, 1))
+        preview = ctx.notifier.send.await_args.args[0]
+    else:
+        monkeypatch.setattr(outreach, '_prepare', AsyncMock(return_value=('entity', '@recruiter')))
+        monkeypatch.setattr(outreach, '_deliver', AsyncMock())
+        run(ctx)
+        preview = ctx.notifier.confirm.await_args.kwargs['header']
+    assert preview.startswith('⚠️ В письме осталось название компании: Acme — поправь перед отправкой\n')
+
+
 @pytest.mark.parametrize('handler_name,payload,field,value', [
     ('on_skip_cb', 'tgskip:1', 'user_feedback', 'disliked'),
     ('on_defer_cb', 'tgdefer:1', 'outreach_status', 'deferred'),

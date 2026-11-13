@@ -289,21 +289,31 @@ def test_fallback_result_is_normalized_without_finalizing_again(method):
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 def test_fallback_company_cleanup_preserves_contact_lines(method):
+    from core.text_gen import letter_company_leaks
+
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'test'
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
     gen.recruiter_doubts = Mock(return_value=[])
-    getattr(gen.fallback, method).return_value = (
+    fallback_text = (
         'Experience at Acme.\n\nTelegram: @acme\nEmail: me@acme.com\n'
         'Телефон: Acme phone\nContact: @acme')
+    gen.fallback.cover_letter.return_value = fallback_text
+    gen.fallback.outreach_draft.return_value = OutreachDraft(fallback_text, [])
     profile = Profile(experience=[{'company': 'Acme'}],
                       contacts={'telegram': '@acme', 'email': 'me@acme.com'})
 
-    result = getattr(gen, method)('vacancy', profile)
+    if method == 'outreach':
+        draft = gen.outreach_draft('vacancy', profile)
+        result, leaks = draft.text, draft.company_leak
+    else:
+        result = gen.cover_letter('vacancy', profile)
+        leaks = letter_company_leaks(result, profile)
 
-    assert result == ('Experience at previous company.\n\nTelegram: @acme\n'
+    assert result == ('Experience at Acme.\n\nTelegram: @acme\n'
                       'Email: me@acme.com\nТелефон: Acme phone\nContact: @acme')
+    assert leaks == ['Acme']
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])

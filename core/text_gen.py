@@ -17,7 +17,7 @@ import random
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
@@ -299,7 +299,7 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 Верни только JSON-массив до 3 объектов с полями "doubt" и "answer". Сомнения: соответствие роли,
 опыт и грейд, локация, часовой пояс и формат, дата выхода, зарплата, язык. Ответ — конкретный факт
 ТОЛЬКО из профиля, который снимает сомнение, или пустая строка, если факта нет. Ничего не выдумывай.
-Пиши на языке вакансии.
+Поле "doubt" всегда пиши на русском языке. Поле "answer" пиши на языке вакансии.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}"""
 
@@ -308,6 +308,18 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 class OutreachDraft:
     text: str
     doubts: list[tuple[str, str]]
+    company_leak: list[str] = field(default_factory=list)
+
+
+def letter_company_leaks(text: str, profile: Profile) -> list[str]:
+    """Return profile company names still present in the final letter."""
+    return [name for name in profile_company_names(profile) if _company_pattern(name).search(text)]
+
+
+def company_leak_warning(names: list[str]) -> str:
+    if not names:
+        return ""
+    return "⚠️ В письме осталось название компании: " + ", ".join(names) + " — поправь перед отправкой\n"
 
 
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
@@ -998,7 +1010,7 @@ class TextGen:
         result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
                              allowed_phrases=allowed_phrases, profile_text=profile_text)
         names = profile_company_names(profile)
-        if any(_company_pattern(name).search(result) for name in names):
+        if letter_company_leaks(result, profile):
             retry = prompt + "\n\nNever include these forbidden names: " + ", ".join(names) + ". Rewrite the letter without them."
             try:
                 result = self._draft(retry, max_tokens=max_tokens, vacancy_text=vacancy_text,
@@ -1006,24 +1018,6 @@ class TextGen:
             except RuntimeError:
                 logging.getLogger("jobbot").warning("[textgen] company-name retry failed", exc_info=True)
         return result
-
-    @staticmethod
-    def _clean_letter_companies(text: str, profile: Profile, russian: bool, *, preserve_contacts: bool = False) -> str:
-        generic = "предыдущей компании" if russian else "previous company"
-        if preserve_contacts:
-            values = [value.casefold() for value in (getattr(profile, "contacts", None) or {}).values()
-                      if isinstance(value, str) and value.strip()]
-            cleaned = "".join(
-                line if re.match(r"\s*(?:telegram|телеграм|тг|e-?mail|почта|мейл|телефон|phone)\s*:", line, re.I)
-                or any(value in line.casefold() for value in values)
-                else _replace_company_names(line, profile, generic=generic)
-                for line in text.splitlines(keepends=True)
-            )
-        else:
-            cleaned = _replace_company_names(text, profile, generic=generic)
-        if cleaned != text:
-            logging.getLogger("jobbot").warning("[textgen] forbidden company names replaced in letter")
-        return cleaned
 
     def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT,
                      title: str = "", salary: str = "") -> str:
@@ -1053,9 +1047,7 @@ class TextGen:
             if self.fallback is None:
                 raise
             result = normalize_typography(self.fallback.cover_letter(vacancy_text, profile, variant=variant, title=title, salary=salary))
-            result = self._clean_letter_companies(result, profile, russian, preserve_contacts=True)
             return _ensure_code_phrases(result, phrases)
-        result = self._clean_letter_companies(result, profile, russian)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
     def recruiter_doubts(self, vacancy_text: str, profile: Profile) -> list[tuple[str, str]]:
@@ -1143,7 +1135,7 @@ class TextGen:
                     logging.getLogger("jobbot").warning("[textgen] recruiter doubt remains in regenerated draft")
             else:
                 text = cleaned
-        return OutreachDraft(text=text, doubts=doubts)
+        return OutreachDraft(text=text, doubts=doubts, company_leak=letter_company_leaks(text, profile))
 
     def _outreach_with_doubts(self, vacancy_text: str, profile: Profile, with_signature: bool,
                               variant: str, title: str, has_cv: bool,
@@ -1181,9 +1173,7 @@ class TextGen:
                 fallback_text = self.fallback.outreach(vacancy_text, profile, with_signature,
                                                        variant=variant, title=title, has_cv=has_cv)
             result = normalize_typography(fallback_text)
-            result = self._clean_letter_companies(result, profile, russian, preserve_contacts=True)
             return _ensure_code_phrases(result, phrases)
-        result = self._clean_letter_companies(result, profile, russian)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

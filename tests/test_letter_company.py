@@ -6,10 +6,12 @@ import pytest
 from core.config import Profile
 from core.letter_guard import LetterGuard, extract_numbers
 from core.text_gen import (
+    OUTREACH_DOUBTS_PROMPT,
     TextGen,
     _company_pattern,
     _replace_company_names,
     company_product_type,
+    letter_company_leaks,
     profile_company_names,
     render_profile,
     render_profile_for_letter,
@@ -106,9 +108,9 @@ def test_profile_like_with_experience_is_sanitized():
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
 @pytest.mark.parametrize("second,expected", [
     ("Опыт найма DevOps в Web3-продукте.", "Web3-продукте"),
-    ("Опыт в Soft Construct и Fastex.", "предыдущей компании"),
+    ("Опыт в Soft Construct и Fastex.", "Soft Construct"),
 ])
-def test_letter_retries_and_sanitizes(monkeypatch, caplog, profile, method, second, expected):
+def test_letter_retries_and_reports_residual_names(monkeypatch, profile, method, second, expected):
     calls = []
     responses = iter(["Работал в Soft-Construct.", second])
     gen = object.__new__(TextGen)
@@ -122,18 +124,17 @@ def test_letter_retries_and_sanitizes(monkeypatch, caplog, profile, method, seco
     monkeypatch.setattr(gen, "_call", fake_call)
     monkeypatch.setattr("core.text_gen.detect_flags", lambda *a, **kw: [])
     monkeypatch.setattr("core.text_gen.cover_gap_warning", lambda text: False)
-    with caplog.at_level(logging.WARNING):
-        if method == "cover_letter":
-            text = gen.cover_letter("Требуется нанимать DevOps", profile)
-        else:
-            text = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[]).text
+    if method == "cover_letter":
+        text = gen.cover_letter("Требуется нанимать DevOps", profile)
+        leaks = letter_company_leaks(text, profile)
+    else:
+        result = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[])
+        text, leaks = result.text, result.company_leak
     assert len(calls) == 2
     assert "SoftConstruct" not in calls[0] and "Fastex" not in calls[0]
     assert "SoftConstruct" in calls[1] and "Fastex" in calls[1]
     assert expected in text
-    assert "Soft" not in text and "Fastex" not in text
-    if "Soft" in second:
-        assert "forbidden company names replaced" in caplog.text
+    assert leaks == (["SoftConstruct", "Fastex"] if "Soft" in second else [])
 
 
 @pytest.mark.parametrize("form", ["ООО", "ОАО", "ЗАО", "АО", "ПАО", "ИП", "LLC", "Inc", "Inc.",
@@ -168,7 +169,7 @@ def test_ambiguous_company_names_are_skipped(name, caplog):
 
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
 @pytest.mark.parametrize("fallback", [False, True])
-def test_cleanup_precedes_code_phrase_and_contacts(monkeypatch, method, fallback):
+def test_final_letter_reports_names_including_fallback(monkeypatch, method, fallback):
     profile = Profile(experience=[{"company": "Acme"}], contacts={"telegram": "@Acme", "email": "acme@example.com"})
     gen = object.__new__(TextGen)
     gen.fallback = SimpleNamespace(
@@ -183,7 +184,8 @@ def test_cleanup_precedes_code_phrase_and_contacts(monkeypatch, method, fallback
     monkeypatch.setattr("core.text_gen.safe_phrases", lambda _: ["Acme code phrase"])
     text = (gen.cover_letter("Recruiter", profile) if method == "cover_letter" else
             gen.outreach_draft("Recruiter", profile, doubts=[]).text)
-    assert "Worked at previous company" in text
+    assert "Worked at Acme" in text
+    assert letter_company_leaks(text, profile) == ["Acme"]
     if fallback:
         signature = "Telegram: @Acme"
         if method == "outreach_draft":
@@ -194,6 +196,11 @@ def test_cleanup_precedes_code_phrase_and_contacts(monkeypatch, method, fallback
         assert "@Acme" in text
         if method == "outreach_draft":
             assert "acme@example.com" in text
+
+
+def test_doubts_prompt_specifies_languages():
+    assert '"doubt" всегда пиши на русском языке' in OUTREACH_DOUBTS_PROMPT
+    assert '"answer" пиши на языке вакансии' in OUTREACH_DOUBTS_PROMPT
 
 
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])

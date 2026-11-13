@@ -79,7 +79,8 @@ def test_local_profiles_validate_scoring():
             )
         except Exception:
             pytest.fail(f"Invalid profile: {path.name}", pytrace=False)
-    if validate_scoring_v2(config.Config(), profiles):
+    errors = validate_scoring_v2(config.Config(), profiles)
+    if any(not error.startswith("неполный профиль, не заполнено:") for error in errors):
         pytest.fail(f"Invalid scoring in profiles: {', '.join(profiles)}", pytrace=False)
 
 

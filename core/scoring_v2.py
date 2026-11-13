@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -45,6 +46,15 @@ EMPLOYMENT_PREFERENCES = EMPLOYMENTS + ("any",)
 DETAIL_LEVELS = ("empty", "medium", "full")
 LOCATION_REGIONS = ("abroad", "ru")
 FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
+
+# The single place to change required fields and their conditional requirements.
+REQUIRED_SCORING_FIELDS = ("preset", "grade", "format_preference", "location_region", "location_country",
+                           "employment_preference", "salary_expectations", "relocation_ready", "adjacent_roles",
+                           "languages", "citizenship")
+CONDITIONAL_SCORING_FIELDS = {"location_country": ("format_preference", "remote_only")}
+# Own presets for other directions come later (#148 п.7).
+DIRECTION_PRESETS = {"hr": "hr"}
+FALLBACK_PRESET = "neutral"
 
 _MONTHS_PER_YEAR = 12
 _BONUS_FACTS = {"relocation": "relocation_offered", "benefits": "benefits"}
@@ -159,18 +169,61 @@ def _raw_scoring(profile: Profile | None) -> dict:
     return _as_dict(getattr(profile, "scoring", None)) if profile is not None else {}
 
 
-def _merged_raw(profile: Profile, base: Profile | None) -> dict:
-    """Сырой блок scoring с наследованием: base → profile (None/отсутствие = наследовать)."""
-    parent = _raw_scoring(base) if base is not None and base is not profile else {}
-    merged = dict(parent)
-    for key, value in _raw_scoring(profile).items():
-        if value is None:
-            continue
-        if key == "weight_overrides" and isinstance(value, dict) and isinstance(parent.get(key), dict):
-            merged[key] = {**parent[key], **value}
-        else:
-            merged[key] = value
-    return merged
+_GRADE_PATTERNS = {
+    "intern": r"\b(?:intern|internship|trainee|стаж[её]р|стажировка)\b",
+    "junior": r"\b(?:junior|jr|джун|джуниор|младший|младшая)\b",
+    "middle": r"\b(?:middle|mid|мидл|миддл)\b",
+    "senior": r"\b(?:senior|sr|сеньор|синьор|старший|старшая)\b",
+    "lead": r"\b(?:lead|team\s+lead|teamlead|tech\s+lead|тимлид|лид|ведущий|ведущая)\b",
+    "head": r"\b(?:head|director|руководитель|хед|директор)\b",
+    "c_level": r"\b(?:c[-_ ]level|chief|cto|ceo|cpo|coo|cfo|chro|cmo|vp|vice\s+president)\b",
+}
+DOMAIN_PATTERNS = {
+    "crypto": r"\b(?:crypto|крипт\w*|blockchain|блокчейн\w*)\b",
+    "fintech": r"\b(?:fintech|финтех\w*|банк\w*|bank\w*)\b",
+    "hft": r"\b(?:hft|high-frequency|высокочастот\w*|prop\s+trading)\b",
+    "web3": r"\b(?:web3|web\s+3|defi|nft)\b",
+    "it": r"\b(?:it|айти|software|saas)\b",
+    "igaming": r"\b(?:igaming|гемблинг\w*|gambling|casino|казино|беттинг\w*|betting)\b",
+    "affiliate": r"\b(?:affiliate|арбитраж\w*|партнерк\w*|партнёрк\w*)\b",
+}
+
+
+def _parse_grade(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    pattern = "|".join(f"(?P<{grade}>{_GRADE_PATTERNS[grade]})" for grade in reversed(GRADES))
+    matches = list(re.finditer(pattern, value, re.IGNORECASE))
+    if not matches:
+        return None
+    separator = r"(?:\s|[/,;|+\-]|\b(?:or|или)\b)*"
+    position = 0
+    for match in matches:
+        if not re.fullmatch(separator, value[position:match.start()], re.IGNORECASE):
+            return None
+        position = match.end()
+    if not re.fullmatch(separator, value[position:], re.IGNORECASE):
+        return None
+    return next(grade for grade in reversed(GRADES) if any(m.lastgroup == grade for m in matches))
+
+
+def derived_scoring_raw(profile: Profile) -> dict:
+    """Combine this profile's explicit scoring values with derivable defaults."""
+    raw = dict(_raw_scoring(profile))
+    if raw.get("preset") is None:
+        direction = _text(getattr(profile, "direction", None))
+        if direction:
+            raw["preset"] = DIRECTION_PRESETS.get(direction.lower(), FALLBACK_PRESET)
+    if raw.get("grade") is not None:
+        raw["grade"] = _parse_grade(raw["grade"]) or raw["grade"]
+    if raw.get("domain_tiers") is None and raw.get("preset") == FALLBACK_PRESET:
+        domains = getattr(profile, "target_domains", None)
+        text = " ".join(item for item in domains if isinstance(item, str)) if isinstance(domains, list) else ""
+        tiers = {name: 1.0 for name, pattern in DOMAIN_PATTERNS.items()
+                 if re.search(pattern, text, re.IGNORECASE)}
+        if tiers:
+            raw["domain_tiers"] = tiers
+    return raw
 
 
 def _valid_plank(item: Any) -> tuple[float, str, str] | None:
@@ -182,6 +235,34 @@ def _valid_plank(item: Any) -> tuple[float, str, str] | None:
     if amount is None or currency is None or period is None:
         return None
     return amount, currency, period
+
+
+def missing_scoring_fields(profile: Profile) -> list[str]:
+    """Fields needed by v2, used by the onboarding questionnaire (#150)."""
+    return _missing_from_raw(profile, derived_scoring_raw(profile))
+
+
+def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
+    from core.language_req import candidate_languages
+
+    valid = {
+        "preset": _text(raw.get("preset")),
+        "grade": _parse_grade(raw.get("grade")),
+        "format_preference": _enum(raw.get("format_preference"), FORMAT_PREFERENCES),
+        "location_region": _enum(raw.get("location_region"), LOCATION_REGIONS),
+        "employment_preference": _enum(raw.get("employment_preference"), EMPLOYMENT_PREFERENCES),
+        "salary_expectations": isinstance(raw.get("salary_expectations"), list) and any(_valid_plank(x) for x in raw["salary_expectations"]),
+        "location_country": _text(raw.get("location_country")),
+        "relocation_ready": raw.get("relocation_ready") is False or (
+            isinstance(raw.get("relocation_ready"), list) and all(_text(x) for x in raw["relocation_ready"])),
+        "adjacent_roles": isinstance(raw.get("adjacent_roles"), list) and all(
+            _valid_adjacent(x) for x in raw["adjacent_roles"]),
+        "languages": candidate_languages(profile) is not None,
+        "citizenship": any(_text(item) for item in (getattr(profile, "citizenship", None) or [])),
+    }
+    return [key for key in REQUIRED_SCORING_FIELDS if not valid[key] and not (
+        key in CONDITIONAL_SCORING_FIELDS and
+        valid[CONDITIONAL_SCORING_FIELDS[key][0]] == CONDITIONAL_SCORING_FIELDS[key][1])]
 
 
 def _valid_adjacent(item: Any) -> tuple[str, float] | None:
@@ -204,19 +285,18 @@ def _skills_of(profile: Profile | None) -> tuple[str, ...]:
 def format_accepting_profiles(profiles: dict, cut_format: str | None) -> dict:
     if cut_format is None:
         return dict(profiles)
-    base = next(iter(profiles.values()), None)
     accepted = {'hybrid': {'hybrid', 'office', 'any'}, 'onsite': {'office', 'any'}}
     return {key: profile for key, profile in profiles.items()
-            if profile is not None and effective_scoring(profile, base=base).format_preference in accepted.get(cut_format, set())}
+            if profile is not None and effective_scoring(profile).format_preference in accepted.get(cut_format, set())}
 
 
-def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringProfile:
-    """Эффективные настройки скоринга профиля с наследованием от базового.
+def effective_scoring(profile: Profile) -> ScoringProfile:
+    """Эффективные настройки скоринга профиля.
 
     Мягко: некорректные значения отбрасываются (→ None/пусто) с WARN, исключений нет.
     Те же ошибки в явном виде перечисляет `validate_scoring_v2`.
     """
-    raw = _merged_raw(profile, base)
+    raw = derived_scoring_raw(profile)
 
     def drop(key: str, value: Any) -> None:
         log.warning("scoring_v2: invalid profile scoring.%s %r; ignored", key, value)
@@ -241,6 +321,8 @@ def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringP
 
     def list_field(key: str, parse) -> tuple:
         value = raw.get(key)
+        if key == "relocation_ready" and value is False:
+            return ()
         if value is None:
             return ()
         if not isinstance(value, list):
@@ -284,7 +366,7 @@ def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringP
         adjacent_roles=list_field("adjacent_roles", _valid_adjacent),
         weight_overrides=unit_map("weight_overrides", CRITERIA + BONUSES) or {},
         domain_tiers=unit_map("domain_tiers", DOMAINS),
-        skills=own_skills or _skills_of(base),
+        skills=own_skills,
     )
 
 
@@ -774,9 +856,7 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
             errors.append(f"{where}: неизвестное поле {key!r}")
 
     preset = raw.get("preset")
-    if preset is None:
-        errors.append(f"{where}: не задан preset")
-    elif not isinstance(preset, str) or not isinstance(presets.get(preset), dict):
+    if preset is not None and (not isinstance(preset, str) or not isinstance(presets.get(preset), dict)):
         errors.append(f"{where}: неизвестный preset {preset!r}")
 
     for key, allowed in (
@@ -793,6 +873,8 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
 
     def check_list(key: str, parse, expected: str) -> None:
         value = raw.get(key)
+        if key == "relocation_ready" and value is False:
+            return
         if value is None:
             return
         if not isinstance(value, list):
@@ -815,13 +897,19 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
         _check_unit_table(errors, f"{where}.domain_tiers", raw["domain_tiers"], DOMAINS)
 
 
-def validate_scoring_v2(
-    cfg: Config, profiles: Mapping[str, Profile], base: Profile | None = None,
-) -> list[str]:
-    """Проверка конфигурации скоринга v2: список понятных ошибок (пусто = всё в порядке).
+@dataclass(frozen=True)
+class ProfileCheck:
+    missing: tuple[str, ...] = ()
+    invalid: tuple[str, ...] = ()
 
-    Проверяются СЫРЫЕ словари — в том числе то, что `effective_scoring` молча отбрасывает.
-    `base` по умолчанию — первый профиль из `profiles`.
+
+def validate_scoring_v2_split(
+    cfg: Config, profiles: Mapping[str, Profile],
+) -> tuple[list[str], dict[str, ProfileCheck]]:
+    """Return global errors and profile checks keyed by profile.
+
+    Each ProfileCheck contains missing fields and invalid values; valid profiles are omitted.
+    Raw dictionaries are checked, including values discarded by `effective_scoring`.
     """
     errors: list[str] = []
     section = cfg.scoring_v2
@@ -869,8 +957,27 @@ def validate_scoring_v2(
     if not isinstance(known, list) or any(_text(c) is None for c in known):
         errors.append("scoring_v2.known_countries: ожидается список непустых названий стран")
 
-    if base is None and profiles:
-        base = next(iter(profiles.values()))
+    profile_errors = {}
     for key, profile in profiles.items():
-        _check_profile(errors, f"profile {key!r} scoring", _merged_raw(profile, base), presets)
-    return errors
+        try:
+            raw = derived_scoring_raw(profile)
+            found = []
+            _check_profile(found, f"profile {key!r} scoring", raw, presets)
+            missing = _missing_from_raw(profile, raw)
+            check = ProfileCheck(tuple(missing), tuple(found))
+        except Exception as exc:
+            check = ProfileCheck(invalid=(f"profile {key!r}: проверка упала: {type(exc).__name__}: {exc}",))
+        if check.missing or check.invalid:
+            profile_errors[key] = check
+    return errors, profile_errors
+
+
+def validate_scoring_v2(cfg: Config, profiles: Mapping[str, Profile]) -> list[str]:
+    """Return global and per-profile validation errors in one list."""
+    global_errors, profile_errors = validate_scoring_v2_split(cfg, profiles)
+    result = list(global_errors)
+    for check in profile_errors.values():
+        result.extend(check.invalid)
+        if check.missing:
+            result.append("неполный профиль, не заполнено: " + ", ".join(check.missing))
+    return result

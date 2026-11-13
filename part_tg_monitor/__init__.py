@@ -58,7 +58,12 @@ from core.scoring import (
 )
 from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
-from core.scoring_v2_shadow_io import scoring_v2_enabled, v2_button_row, with_v2
+from core.scoring_v2_shadow_io import (
+    scoring_v2_enabled,
+    scoring_v2_enabled_for,
+    v2_button_row,
+    with_v2,
+)
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -732,7 +737,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     cut_format = office_format(text)
     format_profiles = format_accepting_profiles(all_profiles, cut_format) if cut_format else None
     profiles = all_profiles
-    cap, base = language_settings(ctx.app.cfg, profiles)
+    cap = language_settings(ctx.app.cfg, profiles)
     profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
     if cut_format and profiles:
         profiles = {key: profile for key, profile in profiles.items() if key in format_profiles}
@@ -749,6 +754,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     match_reason=f"удалёнка только {', '.join(sorted(geo_lock))}",
                 )
         return "terminal"
+    best_key = None
     if ctx.textgen is not None:
         try:
             # Bound burst LLM calls to avoid 429s and unscored cards.
@@ -758,7 +764,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
             required = required_languages(apply_text)
-            language_scores = cap_profiles(result.scores, required, profiles, base, cap)
+            language_scores = cap_profiles(result.scores, required, profiles, cap)
             scores = apply_agency_cap(language_scores, agency, caps)
             scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
             scores = apply_low_info_cap(scores, low_info, low_info_cap)
@@ -891,7 +897,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     v2=v2,
                     v2_reason='' if v2 is not None else
                     'не удалось сохранить v2' if v2_save_failed else
-                    'v2 выключен' if not scoring_v2_enabled(ctx) else
+                    'v2 выключен' if not (scoring_v2_enabled(ctx) if best_key is None else scoring_v2_enabled_for(ctx, best_key)) else
                     'нет LLM' if ctx.textgen is None else 'v2 не посчитан (сбой/таймаут — см. лог)',
                     v2_line=any(part.startswith('🧪 v2') for part in parts),
                     v2_buttons=[button.callback_data for button in v2_row])

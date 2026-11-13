@@ -210,9 +210,9 @@ async def run_habr_pass(ctx):
                     break
                 counts['scored'] += 1
                 profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
-                cap, base = language_settings(ctx.app.cfg, profiles)
+                cap = language_settings(ctx.app.cfg, profiles)
                 required = required_for(text, info.values())
-                scores, info = capped_analysis(scores, required, eligible, base, cap, info)
+                scores, info = capped_analysis(scores, required, eligible, cap, info)
                 threshold = threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key)
                 status = 'matched' if scores.best_score >= threshold else 'below'
                 saved_scores = scores.scores

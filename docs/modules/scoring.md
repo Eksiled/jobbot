@@ -59,15 +59,15 @@
   с «не » перед маркером — НЕ требование. Пробелы (NBSP, табы, двойные) перед разбором схлопываются в один. Фраза (до . ; ! ? или новой строки) с «plus / nice to have / advantage / preferred / bonus / желательно / будет плюсом /
   приветствуется / как преимущество» пропускается ЦЕЛИКОМ (осторожно: лишнего не режем, но обязательный язык в той же фразе тоже не увидим).
   Голое «fluent German» без маркера обязательности — НЕ требование. Язык, на котором написана вакансия, — не требование.
-- `candidate_languages(profile, base=None) -> set|None` — коды из `Profile.languages` («Английский — C1», «Russian (native)»); уровни A1/A2/basic/
-  начальный не считаются; пустой список → наследуется у базового (первого) профиля; всё пусто ИЛИ ни одна запись не распознана как язык («B2», «родной») → None = неизвестно.
-- `missing_languages(text, profile, base)` — требуемые минус известные; неизвестно → пусто (класс B: «не знаем» ≠ «не говорит»).
+- `candidate_languages(profile) -> set|None` — коды из `Profile.languages` («Английский — C1», «Russian (native)»); уровни A1/A2/basic/
+  начальный не считаются; **без наследования** (#148 п.1, 13.11: пустой список НЕ берётся у первого профиля); пусто ИЛИ ни одна запись не распознана как язык («B2», «родной») → None = неизвестно.
+- `missing_languages(text, profile)` — требуемые минус известные; неизвестно → пусто (класс B: «не знаем» ≠ «не говорит»).
 - `apply_language_cap(scores, missing_by_profile, cap)` — контракт `apply_agency_cap` (копия, `raw_score`, причина «⚠️ нужен немецкий»);
-  `cap_profiles(scores, required, profiles, base, cap)` — то же по всем профилям (требования считаются ОДИН раз на вакансию и передаются
+  `cap_profiles(scores, required, profiles, cap)` — то же по всем профилям (требования считаются ОДИН раз на вакансию и передаются
   дальше, в т.ч. в v2); `language_warning(missing)` — текст пометки. Регулярки собраны при импорте.
 - Разбор по КЛАУЗАМ (точка, `;`, `,`, and/but/и/но/а): маркер «plus / nice to have / preferred / желательно…» гасит только свою клаузу;
   «advantage» необязательно только в «is/would be/as an advantage», не в «take advantage of» («German required, Spanish is a plus» → {de}).
-- Общие хелперы: `language_settings(cfg, profiles) -> (cap, base)`; `capped_analysis(result, text, profiles, base, cap, analyses)` — потолок +
+- Общие хелперы: `language_settings(cfg, profiles) -> cap` (13.11: базовый профиль больше не возвращает); `capped_analysis(result, text, profiles, cap, analyses)` — потолок +
   пересчёт победителя + разбор LLM НОВОГО победителя (Хабр/LinkedIn; нет разбора для нового победителя → WARN и фолбэк на прежний / пустой,
   НЕ сбой LLM — класс B); `language_gate_score(raw, capped, best_score)` — языковой гейт.
 - Встраивание: TG (`_deliver_row`) и HH (`_analyze_profiles`) — рядом с `apply_agency_cap`; у них порог считается по `raw_score`, поэтому для
@@ -112,7 +112,7 @@
   Шаблоны — пары `(вид, шаблон)` в `_TEMPLATES`. Название «Middle East and North Africa» защищено от разреза клауз по «and» (ограничение: прочие названия с «and» — «Bosnia and
   Herzegovina only» — режутся `split_clauses` и привязкой не ловятся). Пробелы (NBSP, двойные) перед разбором схлопываются.
   «Remote (<C>)» — для ЛЮБОЙ страны, не только регионов (ждёт решения владельца, находка /code-review №6).
-- `candidate_citizenship(profile, base, cfg) -> set|None` — `Profile.citizenship` (пусто → у базового профиля), имена через `country_resolver`
+- `candidate_citizenship(profile, cfg) -> set|None` — `Profile.citizenship` (пусто → неизвестно; без наследования от первого профиля, #148 п.1), имена через `country_resolver`
   («Россия»/«РФ»/«Russia» → russia), группы раскрываются; «Российская Федерация» — общий алиас RU в `core.relocation.COUNTRY_ALIASES`, «Russian»/«RF» — алиасы ТОЛЬКО для
   гражданства (`_CITIZENSHIP_ALIASES`, в словари вакансий не идут: иначе «Russian language» стал бы упоминанием страны); casefold-резолвер
   кэшируется (`_casefold_resolver`). Хоть одна запись не распознана → None (неизвестно) + WARN один раз на значение.
@@ -124,9 +124,9 @@
 - Группы регионов (`core/config.py` `ScoringV2Cfg.country_groups`): EU, LATAM, APAC, MENA (+ алиасы «Latin America»/«LatAm», «Asia-Pacific»/
   «Asia Pacific», «Middle East and North Africa»): «LATAM only», «Remote (LATAM)», «Latin America only» → привязка {latam}.
 - `expand_countries(countries, cfg)` (13.11, #140) — публичная обёртка `_expand_lock`: раскрыть группы стран (EU → страны ЕС); зовёт `part_linkedin` для стран из ручного `linkedin.locations`.
-- `allowed_countries(profile, base, cfg)` — допустимые страны кандидата: эффективные `location_country` + `relocation_ready` с группами через
+- `allowed_countries(profile, cfg)` — допустимые страны кандидата: СВОИ (без наследования) `location_country` + `relocation_ready` с группами через
   общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
-- `geo_locked_out(text, profile, base, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается
+- `geo_locked_out(text, profile, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается
   с допустимыми), иначе None. `geo_eligible_profiles(profiles, text, cfg, location=None) -> (profiles, lock)` — оставшиеся профили + привязка.
 - Встраивание (одна реализация на все источники): TG `_deliver_row` — ДО LLM и ДО `_sender_username`/ResolveUsername (анти-бан), всех исключило →
   `status='low_match'`, `match_reason` «удалёнка только …», без карточки. HH `_analyze_profiles` — исключение `HHGeoLocked(countries)` → пропуск
@@ -170,20 +170,38 @@
   в `raw`, сумма = `raw`) · `reason` (русские пометки через «; ») · `warnings: tuple[str]` (12.11 — строки-предупреждения для карточки, пока только «з/п обсуждается»). `CriterionScore` — `name/weight/value/contribution/note`.
 - `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); `Preset` — веса/бонусы/шкалы
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
-- `employment_preference` — необязательное наследуемое поле профиля: `full_time`, `part_time`, `contract`,
+- `employment_preference` — обязательное поле профиля (#148, см. `REQUIRED_SCORING_FIELDS`): `full_time`, `part_time`, `contract`,
   `project` или `any`; используется для формата письма, на расчёт `score_v2` не влияет.
-- `format_accepting_profiles(profiles, cut_format) -> dict` (#142, правило 9а) — профили, чей эффективный `format_preference` (база —
-  первый профиль) принимает формат офиса/гибрида: hybrid ← hybrid/office/any, onsite ← office/any; `None` → все; пусто → источник режет.
-- `effective_scoring(profile, base=None) -> ScoringProfile` — **наследование мультипрофиля:** `base.scoring` ←
-  `profile.scoring` (None/нет ключа = наследовать; `weight_overrides` мёржится по ключу; пустой список у ребёнка
-  ПЕРЕКРЫВАЕТ); `skills` — свои или базы. Мягко: кривое значение → отброшено + WARN. Без `base` — без наследования.
+- `format_accepting_profiles(profiles, cut_format) -> dict` (#142, правило 9а) — профили, чей СОБСТВЕННЫЙ `format_preference` (без
+  наследования с #148; нет поля → профиль не принимает офис/гибрид) принимает формат офиса/гибрида: hybrid ← hybrid/office/any, onsite ← office/any; `None` → все; пусто → источник режет.
+- `effective_scoring(profile) -> ScoringProfile` — настройки ТОЛЬКО этого профиля (#148 п.1, 13.11: наследования от
+  первого профиля нет — ни `scoring`, ни `skills`), поверх `derived_scoring_raw`. Мягко: кривое значение → отброшено + WARN.
+  `relocation_ready: false` = пустой список («не готов к переезду»).
+- `derived_scoring_raw(profile) -> dict` — сырой блок `scoring` профиля + то, что выводится структурно (НЕ из свободного
+  текста): `preset` — явный, иначе по ЗАПОЛНЕННОМУ `Profile.direction` через `DIRECTION_PRESETS` (`{"hr": "hr"}`), прочие
+  направления → `FALLBACK_PRESET` = `neutral` (свои пресеты — #148 п.7); нет direction и пресета → нет пресета. `grade` —
+  нормализация явного `scoring.grade` синонимами (`_GRADE_PATTERNS`: `mid`→middle, `jr`→junior, «тимлид»→lead, `vp`/`cto`→c_level…;
+  значение — только синонимы через разделители `/ , ; | + -`, «or»/«или»; посторонние слова («not senior», «Executive Search») →
+  ошибка; несколько → ВЫСШИЙ). `seniority` НЕ разбирается. Для пресета `neutral` без явных `domain_tiers` — домены из
+  `Profile.target_domains` по `DOMAIN_PATTERNS` (граница слова; распознанные → 1.0, иначе плоская шкала 0.5).
+- **`REQUIRED_SCORING_FIELDS`** (единственное место списка, решение владельца 13.11 «анкета должна добивать все не закрытые поля»):
+  preset, grade, format_preference, location_region, location_country, employment_preference, salary_expectations (≥1 планка),
+  relocation_ready, adjacent_roles, languages (распознан ≥1 язык), citizenship (непусто). `CONDITIONAL_SCORING_FIELDS`:
+  `location_country` не нужен при `format_preference: remote_only`. Необязательны: `weight_overrides`, `domain_tiers` (из пресета).
+  Явный `[]` у `relocation_ready`/`adjacent_roles` (и `false` у relocation) = ответ «нет»; нет ключа/`None` = не заполнено.
+- `missing_scoring_fields(profile) -> list[str]` — незаполненные обязательные поля в порядке константы (чистая; её возьмёт анкета
+  онборда #150). Неполный профиль в v2/тени не участвует (выключается только он).
+- `ProfileCheck(missing: tuple, invalid: tuple)` — результат проверки одного профиля.
 - `resolve_preset(cfg, sp) -> Preset|None` — пресет по имени + `weight_overrides` поверх (на критерии и бонусы);
   нет/неизвестный пресет → `None`; битый вес → 0 + WARN.
-- `validate_scoring_v2(cfg, profiles, base=None) -> list[str]` — ошибки конфигурации (пусто = ОК): веса/бонусы
+- `validate_scoring_v2_split(cfg, profiles) -> (global_errors, {key: ProfileCheck})` (#148 п.1б) — глобальные ошибки (пресеты,
+  курсы, страны) отдельно от профильных: неполнота (`missing`) и кривые явные значения (`invalid`); исключение при разборе ОДНОГО
+  профиля → его `invalid`, не глобальная ошибка.
+- `validate_scoring_v2(cfg, profiles) -> list[str]` — то же плоским списком (совместимость): веса/бонусы
   вне [0,1] или `bool`, неизвестные критерии/поля, структура и диапазоны `scales`, курсы всех валют, `country_groups`,
-  у каждого профиля (с наследованием от `base` = первый профиль) — заданный существующий `preset`, enum-поля,
+  у каждого профиля (только его собственный блок) — существующий `preset`, enum-поля,
   планки з/п, `adjacent_roles` (pct 0..100), `weight_overrides`/`domain_tiers`. Проверяет СЫРЫЕ словари (то, что
-  `effective_scoring` молча отбрасывает, тоже видно). Ошибки → вызывающий (кусок В) пишет WARN и держит v2 ВЫКЛЮЧЕННЫМ.
+  `effective_scoring` молча отбрасывает, тоже видно). Глобальные ошибки → v2 выключен для всех; профильные → только для этого профиля.
   Single-mode (`app.profiles` пуст) — передавать `{"default": app.profile}`.
 
 **Шкалы (числа — в `Config.scoring_v2.presets.<имя>.scales`, не в коде; ТЕСТОВЫЕ помечены в `core/config.py`):**
@@ -231,6 +249,8 @@ breakdown:[{name, weight, value, contribution}], reason, preset}` (`salary_bonus
 Чистое (`core/scoring_v2_shadow.py`):
 - `check_scoring_v2(cfg, profiles, default_profile) -> list[str]` — обёртка над `validate_scoring_v2` для старта: пустые
   `profiles` (single-режим) → `{"default": default_profile}`; исключение проверки превращается в ошибку из списка.
+- `check_scoring_v2_split(cfg, profiles, default_profile) -> (global_errors, {key: ProfileCheck})` (#148) — то же раздельно;
+  исключение → глобальная ошибка.
 - `v2_warnings(entry) -> list[str]` (12.11) — строки-предупреждения сохранённой v2-записи (только `str` из списка `warnings`, иначе `[]`); общий фильтр для `match_lines`, `format_breakdown` и Хабр-карточки.
 - `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись (с 12.11 + `warnings: list[str]`); `score` не `int` → `None`.
 - `attach_v2(scores, best_key, entry) -> dict` — копия `scores` с `v2` у победителя (вход не мутирует); нет записи
@@ -249,12 +269,15 @@ I/O (`core/scoring_v2_shadow_io.py`):
   из БД>))`, без пересчёта); нет строки/v2 → `None`, ошибка чтения БД летит наружу. Общий рендер для обработчика кнопки
   `v2b:` и для проверок `/smoke` (`smoke_io.run_smoke`) — чтобы смоук проверял ровно то, что увидит владелец.
 - `revalidate_scoring_v2(ctx) -> bool` — перепроверка после перечитывания профилей на лету (зовёт `part_onboard`):
-  ставит `ctx.scoring_v2_enabled` в обе стороны. Сломали → выкл + WARN + ОДНО уведомление владельцу (только при переходе
-  вкл→выкл; уже выключен и всё ещё сломан → только лог, уведомление уходит отдельной задачей); починили → вкл + строка в
-  лог. Синхронная, не бросает; контекст без атрибута `scoring_v2_enabled` (тесты) не трогает.
+  ставит `ctx.scoring_v2_enabled` (глобально) и `ctx.scoring_v2_disabled_profiles` (по профилю, #148). Глобально сломали → выкл +
+  WARN + ОДНО уведомление (только при переходе вкл→выкл); профиль стал кривым ИЛИ его ошибки изменились (`ctx.scoring_v2_invalid_profiles`)
+  → уведомление «v2 выключен для профиля <key>»; неполный профиль — одна WARN-строка «профиль 'x' неполный — v2 для него выключен;
+  не заполнено: …» БЕЗ уведомления (анкета #150); починили → строка в лог. `init_scoring_v2` — то же на старте, возвращает
+  «v2 включён глобально». Синхронная, не бросает; контекст без атрибута `scoring_v2_enabled` (тесты) не трогает.
 - `scoring_v2_enabled(ctx) -> bool` — `getattr(ctx, "scoring_v2_enabled", False) is True`; контекст без атрибута = выключено.
-- `compute_v2(ctx, vacancy_text, winner_profile, timeout=None) -> dict|None` — (`timeout` — потолок ожидания LLM, `None` → `V2_LLM_TIMEOUT`; TG передаёт 15 с)  v2 выключен или `ctx.textgen is None` → `None` БЕЗ вызова
-  LLM. Иначе `asyncio.to_thread(ctx.textgen.extract_match_facts, …)` → `effective_scoring(profile, base=первый профиль)` →
+- `scoring_v2_enabled_for(ctx, key) -> bool` (#148) — глобально включён И профиль `key` не в `scoring_v2_disabled_profiles`.
+- `compute_v2(ctx, vacancy_text, winner_profile, timeout=None, *, required=None, profile_key=None) -> dict|None` — (`timeout` — потолок ожидания LLM, `None` → `V2_LLM_TIMEOUT`; TG передаёт 15 с)  v2 выключен или `ctx.textgen is None` → `None` БЕЗ вызова
+  LLM. Иначе `asyncio.to_thread(ctx.textgen.extract_match_facts, …)` → перепроверка ТЕКУЩЕЙ конфигурации по профилю `profile_key` (`with_v2` передаёт `best_key`; глобальная ошибка или ошибка/неполнота этого профиля → `None` без LLM; кривой профиль — WARN, неполный — DEBUG, чтобы не засорять лог на каждой вакансии) → `effective_scoring(profile)` →
   `resolve_preset` → `score_v2` → `v2_entry`. Любой сбой (исключение, факты не распознаны, нет пресета, нет балла) →
   `None` + WARN; никогда 0. **Таймаут:** LLM-вызов обёрнут в `asyncio.wait_for(..., V2_LLM_TIMEOUT)` (20 с, константа
   модуля) — зависший провайдер не держит доставку TG (`_delivery_lock`), HH и Хабра; таймаут → `None` + WARN.

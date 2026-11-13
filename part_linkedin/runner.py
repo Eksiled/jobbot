@@ -353,9 +353,9 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     counts['errors'] += 1
                     break
                 counts['scored'] += 1
-                cap, base = language_settings(ctx.app.cfg, profiles)
+                cap = language_settings(ctx.app.cfg, profiles)
                 required = required_for(text, info.values())
-                scores, info = capped_analysis(scores, required, eligible, base, cap, info)
+                scores, info = capped_analysis(scores, required, eligible, cap, info)
                 status = 'matched' if scores.best_score >= cfg.min_match_score else 'below'
                 saved = scores.scores
                 if status == 'matched':

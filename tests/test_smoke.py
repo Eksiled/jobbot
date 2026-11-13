@@ -330,7 +330,7 @@ def test_render_report_cap_holds_with_v2_block():
 
 _V2_SCORING = {
     'preset': 'hr', 'grade': 'lead', 'location_region': 'abroad', 'location_country': 'Serbia',
-    'format_preference': 'remote_only', 'relocation_ready': ['Georgia'],
+    'format_preference': 'remote_only', 'employment_preference': 'full_time', 'relocation_ready': ['Georgia'],
     'salary_expectations': [{'amount': 1500, 'currency': 'USD', 'period': 'month'}],
     'adjacent_roles': [{'name': 'Talent Sourcer', 'pct': 40}], 'weight_overrides': {},
 }
@@ -366,7 +366,8 @@ def test_v2_fixture_rules_match_real_engine(key, facts):
 
 def _v2_smoke_ctx(tmp_path, monkeypatch, extract):
     db = DB(tmp_path / 'smoke-v2.sqlite')
-    profile = Profile(location='Belgrade, Serbia', scoring=dict(_V2_SCORING))
+    profile = Profile(location='Belgrade, Serbia', scoring=dict(_V2_SCORING),
+                      languages=['English'], citizenship=['Serbia'])
     app = NS(profile=profile, profiles={}, root=tmp_path,
              cfg=NS(general=NS(timezone='UTC', relocation_penalty=15), scoring_v2=Config().scoring_v2,
                     tg_monitor=TgMonitorCfg(min_match_score=0), resumes=[], cv_path=''))
@@ -446,6 +447,18 @@ def test_smoke_v2_check_crash_does_not_break_fixture(tmp_path, monkeypatch, capl
         assert '[smoke] v2 check failed for hh_link' in caplog.text
         assert '❌ обработка вакансии' not in report and f'{len(FIXTURES)-1}/{len(FIXTURES)-1} дошли' in report
         assert '✅ кнопка «🟦 Откликнуться через HH»' in report   # старые проверки этой фикстуры на месте
+    finally:
+        ctx.db.close()
+
+
+def test_smoke_without_llm_delivers_when_v2_enabled(tmp_path, monkeypatch):
+    ctx = _v2_smoke_ctx(tmp_path, monkeypatch, lambda _text, _profile: _V2_FACTS)
+    ctx.textgen = None
+    try:
+        asyncio.run(smoke_io.run_smoke(ctx))
+        sent = [call.args[0] for call in ctx.notifier.send.await_args_list]
+        assert any('🧪 СМОУК — тестовая вакансия' in text for text in sent)
+        assert any('нет LLM' in text for text in sent)
     finally:
         ctx.db.close()
 

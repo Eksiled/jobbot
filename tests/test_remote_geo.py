@@ -67,23 +67,23 @@ def test_location_is_only_a_hint():
 
 
 def test_no_lock_does_not_require_profile_geography():
-    assert geo_locked_out('Remote recruiter vacancy: +79990000000', None, None, Config()) is None
+    assert geo_locked_out('Remote recruiter vacancy: +79990000000', None, Config()) is None
 
 
-def test_profile_geography_and_inheritance():
+def test_profile_geography_without_inheritance():
     cfg = Config()
     base = Profile(scoring={
         'location_country': 'Armenia',
         'relocation_ready': ['Georgia', 'Cyprus', 'UAE', 'EU', 'Vietnam'],
     })
     child = Profile()
-    assert geo_locked_out('Remote (EU only)', base, base, cfg) is None
-    assert geo_locked_out('remote within Armenia', base, base, cfg) is None
-    assert geo_locked_out('Remote within the UK', child, base, cfg) == {'united kingdom'}
+    assert geo_locked_out('Remote (EU only)', base, cfg) is None
+    assert geo_locked_out('remote within Armenia', base, cfg) is None
+    assert geo_locked_out('Remote within the UK', child, cfg) is None
     empty = Profile()
-    assert geo_locked_out('Remote within the UK', empty, empty, cfg) is None
+    assert geo_locked_out('Remote within the UK', empty, cfg) is None
     eligible, lock = geo_eligible_profiles({'base': base, 'child': child}, 'Remote within the UK', cfg)
-    assert eligible == {}
+    assert eligible == {'child': child}
     assert lock == {'united kingdom'}
 
 
@@ -261,28 +261,28 @@ def test_citizenship_and_residence_are_distinct():
     citizen = Profile(scoring=scoring, citizenship=['Россия'])
     unknown = Profile(scoring=scoring)
     text = 'Удалённо, только для граждан РФ'
-    assert geo_locked_out(text, citizen, citizen, cfg) is None
-    assert geo_locked_out(text, unknown, unknown, cfg) == {'russia'}
-    assert geo_locked_out(text, unknown, citizen, cfg) is None
+    assert geo_locked_out(text, citizen, cfg) is None
+    assert geo_locked_out(text, unknown, cfg) == {'russia'}
+    assert geo_locked_out(text, unknown, cfg) == {'russia'}
     for text in ('Удалённо только из РФ', 'удалённо по России', 'проживать в России'):
-        assert geo_locked_out(text, citizen, citizen, cfg) == {'russia'}
-    assert geo_locked_out('EU citizens only', citizen, citizen, cfg) == {'eu'}
-    assert geo_locked_out('Remote (EU only)', citizen, citizen, cfg) is None
+        assert geo_locked_out(text, citizen, cfg) == {'russia'}
+    assert geo_locked_out('EU citizens only', citizen, cfg) == {'eu'}
+    assert geo_locked_out('Remote (EU only)', citizen, cfg) is None
 
 
 def test_work_authorization_and_missing_geography():
     cfg = Config()
     us = Profile(citizenship=['United States'], scoring={'location_country': 'Armenia'})
     ru = Profile(citizenship=['Russia'], scoring={'location_country': 'Armenia'})
-    assert geo_locked_out('Authorized to work in the US', us, us, cfg) is None
-    assert geo_locked_out('Authorized to work in the US', ru, ru, cfg) == {'united states'}
+    assert geo_locked_out('Authorized to work in the US', us, cfg) is None
+    assert geo_locked_out('Authorized to work in the US', ru, cfg) == {'united states'}
     no_location = Profile(citizenship=['Russia'])
-    assert geo_locked_out('Authorized to work in the US', no_location, no_location, cfg) is None
+    assert geo_locked_out('Authorized to work in the US', no_location, cfg) is None
     unknown_citizenship = Profile(scoring={'location_country': 'Armenia'})
-    assert geo_locked_out('Authorized to work in the US', unknown_citizenship, unknown_citizenship, cfg) == {
+    assert geo_locked_out('Authorized to work in the US', unknown_citizenship, cfg) == {
         'united states',
     }
-    assert geo_locked_out('Remote within the US', no_location, no_location, cfg) is None
+    assert geo_locked_out('Remote within the US', no_location, cfg) is None
 
 
 def test_requirement_kinds_and_citizenship_resolution():
@@ -294,8 +294,8 @@ def test_requirement_kinds_and_citizenship_resolution():
     ) == {'united states': {'citizenship', 'residence', 'either'}}
     assert geo.remote_geo_requirements('гражданство РФ не требуется', countries=countries) is None
     for name in ('Россия', 'РФ', 'Russia', 'Russian Federation'):
-        assert geo.candidate_citizenship(Profile(citizenship=[name]), None, cfg) == {'russia'}
-    assert 'germany' in geo.candidate_citizenship(Profile(citizenship=['EU']), None, cfg)
+        assert geo.candidate_citizenship(Profile(citizenship=[name]), cfg) == {'russia'}
+    assert 'germany' in geo.candidate_citizenship(Profile(citizenship=['EU']), cfg)
     assert Profile(citizenship=['Russia', 1]).citizenship == ['Russia']
     assert Profile(citizenship='Russia').citizenship == []
 
@@ -311,7 +311,7 @@ def test_russian_kind_pairing_and_residence_participle():
         'russia': {'citizenship', 'residence'},
     }
     profile = Profile(citizenship=['Russia'], scoring={'location_country': 'Armenia'})
-    assert geo_locked_out(text, profile, profile, cfg) == {'russia'}
+    assert geo_locked_out(text, profile, cfg) == {'russia'}
 
 
 @pytest.mark.parametrize('text', ['Recruiter, Remote (Russia)', 'Remote (Russia only)'])
@@ -319,18 +319,18 @@ def test_parenthesized_remote_accepts_citizenship_or_residence(text):
     cfg = Config()
     citizen = Profile(citizenship=['Россия'], scoring={'location_country': 'Armenia'})
     noncitizen = Profile(scoring={'location_country': 'Armenia'})
-    assert geo_locked_out(text, citizen, citizen, cfg) is None
-    assert geo_locked_out(text, noncitizen, noncitizen, cfg) == {'russia'}
-    assert geo_locked_out('Remote (USA)', citizen, citizen, cfg) == {'united states'}
-    assert geo_locked_out('удалённо из РФ', citizen, citizen, cfg) == {'russia'}
+    assert geo_locked_out(text, citizen, cfg) is None
+    assert geo_locked_out(text, noncitizen, cfg) == {'russia'}
+    assert geo_locked_out('Remote (USA)', citizen, cfg) == {'united states'}
+    assert geo_locked_out('удалённо из РФ', citizen, cfg) == {'russia'}
     relocating = Profile(scoring={'location_country': 'Armenia', 'relocation_ready': ['Cyprus']})
-    assert geo_locked_out('Remote (Cyprus)', relocating, relocating, cfg) is None
+    assert geo_locked_out('Remote (Cyprus)', relocating, cfg) is None
 
 
 def test_parenthesized_remote_group_accepts_citizenship():
     cfg = Config()
     profile = Profile(citizenship=['Germany'], scoring={'location_country': 'Armenia'})
-    assert geo_locked_out('Remote (EU)', profile, profile, cfg) is None
+    assert geo_locked_out('Remote (EU)', profile, cfg) is None
 
 
 @pytest.mark.parametrize(('text', 'expected'), [
@@ -358,8 +358,8 @@ def test_residence_requirement_context_and_whitespace(text, expected):
 def test_citizenship_aliases(citizenship):
     cfg = Config()
     profile = Profile(citizenship=[citizenship], scoring={'location_country': 'Armenia'})
-    assert geo.candidate_citizenship(profile, profile, cfg) == {'russia'}
-    assert geo_locked_out('только для граждан РФ', profile, profile, cfg) is None
+    assert geo.candidate_citizenship(profile, cfg) == {'russia'}
+    assert geo_locked_out('только для граждан РФ', profile, cfg) is None
     assert 'RU' not in vacancy_countries('Russian speaking')
 
 
@@ -387,7 +387,7 @@ def test_unresolved_citizenship_falls_back_and_warns_once(caplog, monkeypatch):
     profile = Profile(citizenship=['Russia', 'Deutschland'],
                       scoring={'location_country': 'Armenia', 'relocation_ready': ['EU']})
     for _ in range(2):
-        assert geo_locked_out('EU citizens only', profile, profile, cfg) is None
+        assert geo_locked_out('EU citizens only', profile, cfg) is None
     assert sum('Deutschland' in record.message for record in caplog.records) == 1
 
 
@@ -409,7 +409,7 @@ def test_multiple_kinds_must_all_match():
     cfg = Config()
     profile = Profile(citizenship=['Russia'], scoring={'location_country': 'Germany'})
     text = 'EU citizens only; Remote (EU)'
-    assert geo_locked_out(text, profile, profile, cfg) == {'eu'}
+    assert geo_locked_out(text, profile, cfg) == {'eu'}
 
 
 def test_default_region_groups_validate():
@@ -425,8 +425,8 @@ def test_latam_group(text):
     assert remote_geo_lock(text, countries=country_resolver(cfg)) == {'latam'}
     armenia = Profile(scoring={'location_country': 'Armenia', 'relocation_ready': ['EU']})
     brazil = Profile(scoring={'location_country': 'Brazil'})
-    assert geo_locked_out(text, armenia, armenia, cfg) == {'latam'}
-    assert geo_locked_out(text, brazil, brazil, cfg) is None
+    assert geo_locked_out(text, armenia, cfg) == {'latam'}
+    assert geo_locked_out(text, brazil, cfg) is None
 
 
 @pytest.mark.parametrize(('text', 'country', 'group'), [
@@ -437,4 +437,4 @@ def test_other_region_groups(text, country, group):
     cfg = Config()
     profile = Profile(scoring={'location_country': country})
     assert remote_geo_lock(text, countries=country_resolver(cfg)) == {group}
-    assert geo_locked_out(text, profile, profile, cfg) is None
+    assert geo_locked_out(text, profile, cfg) is None

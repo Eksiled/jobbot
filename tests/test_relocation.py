@@ -64,18 +64,18 @@ def test_office_format(text, llm, expected):
     assert office_format(text, llm_format=llm) == expected
 
 
-def test_format_acceptance_and_inheritance():
+def test_format_acceptance_without_inheritance():
     from core.scoring_v2 import format_accepting_profiles
     a = Profile(scoring={'format_preference': 'remote_only'})
     b = Profile(scoring={'format_preference': 'hybrid'})
     c = Profile(scoring={'format_preference': 'any'})
     d = Profile(scoring={'format_preference': 'office'})
-    inherited = Profile()
-    assert format_accepting_profiles({'a': a, 'inherited': inherited}, 'hybrid') == {}
+    unspecified = Profile()
+    assert format_accepting_profiles({'a': a, 'unspecified': unspecified}, 'hybrid') == {}
     assert format_accepting_profiles({'a': a}, 'onsite') == {}
     assert format_accepting_profiles({'a': a, 'b': b}, 'hybrid') == {'b': b}
     assert format_accepting_profiles({'a': a, 'b': b}, 'onsite') == {}
-    assert format_accepting_profiles({'c': c, 'd': d, 'inherited': inherited}, 'onsite') == {'c': c, 'd': d, 'inherited': inherited}
+    assert format_accepting_profiles({'c': c, 'd': d, 'unspecified': unspecified}, 'onsite') == {'c': c, 'd': d}
     assert format_accepting_profiles({'c': c, 'd': d}, 'hybrid') == {'c': c, 'd': d}
     assert format_accepting_profiles({'a': a, 'b': b}, None) == {'a': a, 'b': b}
 

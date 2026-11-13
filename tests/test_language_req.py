@@ -35,7 +35,7 @@ def test_llm_english_requirement_does_not_cap_english_speaker():
     required = merge_required(set(), [{'required_languages': ['en']}], 'English required')
     profile = SimpleNamespace(languages=['English C1', 'Russian native'])
     scores = {'a': {'score': 90, 'reason': 'ok'}}
-    assert cap_profiles(scores, required, {'a': profile}, profile, 30) == scores
+    assert cap_profiles(scores, required, {'a': profile}, 30) == scores
 
 
 @pytest.mark.parametrize(('text', 'expected'), [
@@ -184,7 +184,7 @@ def test_cap_profiles_for_fluent_english_and_spanish():
     profile = SimpleNamespace(languages=['English C1', 'Russian native'])
     scores = {'a': {'score': 62, 'reason': 'match'}}
     capped = cap_profiles(scores, 'Fluent in English and Spanish, 8+ years of executive search',
-                          {'a': profile}, profile, 30)
+                          {'a': profile}, 30)
     assert capped['a']['score'] == 30
     assert capped['a']['raw_score'] == 62
 
@@ -205,14 +205,15 @@ def test_russian_requirement_context_and_whitespace(text, expected):
     assert required_languages(text) == expected
 
 
-def test_candidate_inheritance_and_unknown():
+def test_candidate_languages_unknown():
     base = SimpleNamespace(languages=['English — C1', 'Russian (native)', 'German A2'])
     empty = SimpleNamespace(languages=[])
-    assert candidate_languages(empty, base) == {'en', 'ru'}
-    assert missing_languages('English required', empty, base) == set()
-    assert missing_languages('German required', empty, base) == {'de'}
-    assert candidate_languages(empty, empty) is None
-    assert missing_languages('German required', empty, empty) == set()
+    assert candidate_languages(base) == {'en', 'ru'}
+    assert candidate_languages(empty) is None
+    assert missing_languages('English required', empty) == set()
+    assert missing_languages('German required', empty) == set()
+    assert candidate_languages(empty) is None
+    assert missing_languages('German required', empty) == set()
 
 
 def test_unrecognised_entries_are_unknown_but_beginner_languages_are_known():
@@ -243,7 +244,7 @@ def test_cap_selects_new_winner_and_its_analysis():
     scores = {'a': {'score': 90, 'reason': 'A'}, 'b': {'score': 40, 'reason': 'B'}}
     result = ProfileScores(scores, 'a', 90, 'A')
     result, info = capped_analysis(
-        result, 'German required', profiles, profiles['a'], 30,
+        result, 'German required', profiles, 30,
         {'a': {'summary': 'A'}, 'b': {'summary': 'B'}},
     )
     assert result.best_key == 'b'
@@ -274,7 +275,7 @@ def test_missing_new_winner_analysis_falls_back_with_warning(analyses, expected,
     scores = {'a': {'score': 90, 'reason': 'A'}, 'b': {'score': 40, 'reason': 'B'}}
     result, info = capped_analysis(
         ProfileScores(scores, 'a', 90, 'A'), 'German required', profiles,
-        profiles['a'], 30, analyses,
+        30, analyses,
     )
     assert result.best_key == 'b'
     assert info.get('summary') == expected

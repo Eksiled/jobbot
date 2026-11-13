@@ -54,6 +54,7 @@ SCORING = {
     "location_region": "abroad",
     "location_country": "Serbia",
     "format_preference": "remote_only",
+    "employment_preference": "full_time",
     "relocation_ready": ["Georgia"],
     "salary_expectations": [{"amount": 1500, "currency": "USD", "period": "month"}],
     "adjacent_roles": [{"name": "Talent Sourcer", "pct": 40}],
@@ -104,7 +105,7 @@ class _Gate:
 
 
 def _profile(**over) -> Profile:
-    return Profile(scoring={**copy.deepcopy(SCORING), **over})
+    return Profile(scoring={**copy.deepcopy(SCORING), **over}, languages=["English"], citizenship=["Russia"])
 
 
 def _entry(facts=None) -> dict:
@@ -299,11 +300,13 @@ def test_compute_v2_success():
     textgen.extract_match_facts.assert_called_once_with("вакансия", profile)
 
 
-def test_compute_v2_inherits_scoring_from_first_profile():
-    base, child = _profile(), Profile(scoring={"grade": "senior"})
+def test_compute_v2_uses_own_scoring():
+    base, child = _profile(), _profile(grade="senior")
+    child.direction = "engineering"
+    del child.scoring["preset"]
     ctx = _ctx(_textgen(), profiles={"base": base, "child": child})
     entry = asyncio.run(compute_v2(ctx, "вакансия", child))
-    assert entry is not None and entry["preset"] == "hr"
+    assert entry is not None and entry["preset"] == "neutral"
 
 
 def test_compute_v2_llm_raises_is_none(caplog):
@@ -330,7 +333,7 @@ def test_compute_v2_no_data_is_none_not_zero(caplog):
 def test_compute_v2_unknown_preset_is_none(caplog):
     with caplog.at_level(logging.WARNING):
         assert asyncio.run(compute_v2(_ctx(_textgen()), "вакансия", _profile(preset="nope"))) is None
-    assert "пресет 'nope' не найден" in caplog.text
+    assert "неизвестный preset" in caplog.text
 
 
 @pytest.mark.parametrize("enabled", [False, None, 1, "yes"])
@@ -421,7 +424,7 @@ def test_compute_v2_rechecks_config_after_hot_reload(caplog):
         scores = {"one": {"score": 80}}
         assert asyncio.run(with_v2(ctx, "вакансия", scores, "one")) is scores
     textgen.extract_match_facts.assert_not_called()
-    assert ctx.scoring_v2_enabled is True and "конфигурация сломана" in caplog.text
+    assert ctx.scoring_v2_enabled is True and "неизвестный preset" in caplog.text
     ctx.app.profiles = {"one": good}   # починили — v2 снова считается без рестарта
     assert asyncio.run(compute_v2(ctx, "вакансия", good)) is not None
 
@@ -482,7 +485,7 @@ def test_check_scoring_v2_ok_and_single_mode():
 def test_check_scoring_v2_reports_errors_without_raising():
     errors = check_scoring_v2(Config(), {"one": _profile(preset="nope")}, None)
     assert errors and "неизвестный preset" in errors[0]
-    assert check_scoring_v2(Config(), {}, Profile())   # single-режим без preset
+    assert any("неполный профиль" in e for e in check_scoring_v2(Config(), {}, Profile()))
     crashed = check_scoring_v2(None, {"one": _profile()}, None)
     assert len(crashed) == 1 and "проверка конфигурации упала" in crashed[0]
 
@@ -508,7 +511,7 @@ def test_init_broken_preset_disables_with_one_alert(caplog):
     assert ctx.scoring_v2_enabled is False
     ctx.notifier.send.assert_awaited_once()
     message = ctx.notifier.send.await_args.args[0]
-    assert "Скоринг v2 выключен" in message and "неизвестное имя 'salary'" in message
+    assert "v2 выключен" in message and "неизвестное имя 'salary'" in message
     assert caplog.text.count("ошибка конфигурации") == 2
 
 
@@ -516,8 +519,8 @@ def test_init_survives_failed_alert(caplog):
     ctx = _ctx(enabled=None, profiles={"one": _profile(preset="nope")},
                notifier=NS(send=AsyncMock(side_effect=RuntimeError("offline"))))
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(init_scoring_v2(ctx)) is False
-    assert ctx.scoring_v2_enabled is False and "уведомление об ошибках не отправлено" in caplog.text
+        assert asyncio.run(init_scoring_v2(ctx)) is True
+    assert ctx.scoring_v2_enabled is True and "уведомление об ошибках не отправлено" in caplog.text
 
 
 def test_revalidate_after_profile_reload_switches_flag_both_ways(caplog):
@@ -526,21 +529,22 @@ def test_revalidate_after_profile_reload_switches_flag_both_ways(caplog):
 
     async def run():
         ctx.app.profiles = {"one": _profile(preset="nope")}
-        assert revalidate_scoring_v2(ctx) is False and ctx.scoring_v2_enabled is False
+        assert revalidate_scoring_v2(ctx) is True and ctx.scoring_v2_enabled is True
+        assert ctx.scoring_v2_disabled_profiles == frozenset({'one'})
         await asyncio.sleep(0)
         ctx.notifier.send.assert_awaited_once()
-        assert "Скоринг v2 выключен" in ctx.notifier.send.await_args.args[0]
-        assert revalidate_scoring_v2(ctx) is False   # всё ещё сломано — второго уведомления нет
+        assert "v2 выключен для профиля one" in ctx.notifier.send.await_args.args[0]
+        assert revalidate_scoring_v2(ctx) is True   # всё ещё сломано — второго уведомления нет
         await asyncio.sleep(0)
         ctx.notifier.send.assert_awaited_once()
-        assert await compute_v2(ctx, "вакансия", _profile()) is None
+        assert await compute_v2(ctx, "вакансия", ctx.app.profiles['one']) is None
         ctx.app.profiles = good
         with caplog.at_level(logging.INFO):
             assert revalidate_scoring_v2(ctx) is True and ctx.scoring_v2_enabled is True
         assert await compute_v2(ctx, "вакансия", good["one"]) == _entry()
 
     asyncio.run(run())
-    assert "конфигурация исправлена" in caplog.text
+    assert "профиль one исправлен" in caplog.text
     ctx.notifier.send.assert_awaited_once()
 
 
@@ -566,7 +570,8 @@ def test_onboard_profile_reload_revalidates_v2(monkeypatch):
         await asyncio.sleep(0)
 
     asyncio.run(run())
-    assert ctx.scoring_v2_enabled is False
+    assert ctx.scoring_v2_enabled is True
+    assert ctx.scoring_v2_disabled_profiles == frozenset({'one'})
     ctx.notifier.send.assert_awaited_once()
     monkeypatch.setattr(part_onboard, "reload_profiles", lambda app, textgen=None: setattr(app, "profiles", {"one": _profile()}) or True)
     assert part_onboard._reload_note(ctx) == "" and ctx.scoring_v2_enabled is True

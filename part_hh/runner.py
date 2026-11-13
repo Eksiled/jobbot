@@ -114,7 +114,7 @@ class HHOfficeCut(Exception):
 async def _analyze_profiles(ctx, text):
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     cfg = getattr(ctx.app, 'cfg', None)
-    cap, base = language_settings(cfg, profiles)
+    cap = language_settings(cfg, profiles)
     cut_format = office_format(text) if getattr(text, 'description_found', True) else None
     format_profiles = format_accepting_profiles(profiles, cut_format) if cut_format else None
     profiles, lock = geo_eligible_profiles(profiles, text, cfg)
@@ -139,7 +139,7 @@ async def _analyze_profiles(ctx, text):
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
     required = required_for(text, analyses)
-    language_scores = cap_profiles(result.scores, required, profiles, base, cap)
+    language_scores = cap_profiles(result.scores, required, profiles, cap)
     scores = apply_agency_cap(language_scores, agency, caps)
     general = getattr(cfg, 'general', None)
     scores = apply_relocation_penalty(scores, verdicts, getattr(general, 'relocation_penalty', 15))

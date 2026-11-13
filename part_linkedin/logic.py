@@ -152,10 +152,9 @@ def profile_locations(profiles, location_names):
     if not profiles:
         return []
     names = {k.casefold(): v for k, v in location_names.items()}
-    base = next(iter(profiles.values()))
     result, seen = [], set()
     for profile in profiles.values():
-        scoring = effective_scoring(profile, base=base)
+        scoring = effective_scoring(profile)
         for country in (*scoring.relocation_ready, scoring.location_country):
             if not country or not country.strip():
                 continue
@@ -179,8 +178,7 @@ def remote_anywhere(*texts):
 def profile_country_set(profiles, cfg):
     if not profiles:
         return frozenset()
-    base = next(iter(profiles.values()))
-    return frozenset().union(*(allowed_countries(p, base, cfg) for p in profiles.values()))
+    return frozenset().union(*(allowed_countries(p, cfg) for p in profiles.values()))
 
 
 def location_country(location, resolver):

@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import threading
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
 from aiogram import F
@@ -21,7 +22,7 @@ from core.scoring_v2_shadow import (
     SEND_FAILED_TEXT,
     V2_BUTTON_TEXT,
     attach_v2,
-    check_scoring_v2,
+    check_scoring_v2_split,
     format_breakdown,
     parse_v2_callback,
     v2_callback_data,
@@ -38,11 +39,16 @@ V2_MAX_WORKERS = 2
 _V2_EXECUTOR = ThreadPoolExecutor(max_workers=V2_MAX_WORKERS, thread_name_prefix="scoring-v2")
 _V2_SLOTS = threading.BoundedSemaphore(V2_MAX_WORKERS)
 _ALERT_TASKS: set = set()
+_VALIDATION_CACHE = None
 
 
 def scoring_v2_enabled(ctx) -> bool:
     """Флаг `AppContext.scoring_v2_enabled`; контекст без атрибута (тесты/урезанный) = выключено."""
     return getattr(ctx, "scoring_v2_enabled", False) is True
+
+
+def scoring_v2_enabled_for(ctx, key) -> bool:
+    return scoring_v2_enabled(ctx) and key not in getattr(ctx, "scoring_v2_disabled_profiles", frozenset())
 
 
 async def _extract_facts(ctx, vacancy_text, profile, timeout):
@@ -69,7 +75,7 @@ def _profiles(ctx) -> dict:
 
 
 async def compute_v2(
-    ctx, vacancy_text, winner_profile, timeout: float | None = None, *, required=None,
+    ctx, vacancy_text, winner_profile, timeout: float | None = None, *, required=None, profile_key=None,
 ) -> dict | None:
     """Запись v2 для профиля-победителя или None. Выключено / нет LLM → None БЕЗ вызова LLM.
 
@@ -87,9 +93,24 @@ async def compute_v2(
         # Профили меняются на лету (/onboard), а флаг ставится только на старте: перепроверяем
         # ТЕКУЩУЮ конфигурацию до LLM-вызова — сломанная не должна тратить вызовы.
         app = ctx.app
-        errors = check_scoring_v2(app.cfg, getattr(app, "profiles", None), getattr(app, "profile", None))
-        if errors:
-            ctx.log.warning("[scoring_v2] конфигурация сломана (ошибок: %d), v2 пропущен: %s", len(errors), errors[0])
+        profiles = _profiles(ctx)
+        if profile_key is None:
+            profile_key = next((key for key, value in profiles.items() if value is winner_profile), None)
+        global_errors, profile_errors = _current_errors(ctx)
+        if profile_key is None or profiles.get(profile_key) is not winner_profile:
+            _, winner_errors = check_scoring_v2_split(app.cfg, {"winner": winner_profile}, None)
+            selected = winner_errors.get("winner")
+        else:
+            selected = profile_errors.get(profile_key)
+        if global_errors or selected:
+            if global_errors:
+                ctx.log.warning("[scoring_v2] глобальная конфигурация сломана: %s", global_errors[0])
+            if selected and selected.invalid:
+                ctx.log.warning("[scoring_v2] профиль %r: ошибка конфигурации, v2 пропущен: %s",
+                                profile_key, selected.invalid[0])
+            elif selected and selected.missing:
+                ctx.log.debug("[scoring_v2] профиль %r неполный, v2 пропущен: %s",
+                              profile_key, ", ".join(selected.missing))
             return None
         try:
             limit = V2_LLM_TIMEOUT if timeout is None else timeout
@@ -103,15 +124,15 @@ async def compute_v2(
         if not isinstance(facts, dict):
             ctx.log.warning("[scoring_v2] факты вакансии не извлечены; v2 пропущен")
             return None
-        cap, base = language_settings(ctx.app.cfg, _profiles(ctx))
-        scoring = effective_scoring(winner_profile, base)
+        cap = language_settings(ctx.app.cfg, profiles)
+        scoring = effective_scoring(winner_profile)
         preset = resolve_preset(ctx.app.cfg, scoring)
         if preset is None:
             ctx.log.warning("[scoring_v2] пресет %r не найден; v2 пропущен", scoring.preset)
             return None
         entry = v2_entry(score_v2(facts, scoring, preset), preset.name, facts.get('work_format'))
         missing = missing_languages(
-            vacancy_text if required is None else required, winner_profile, base,
+            vacancy_text if required is None else required, winner_profile,
         )
         if entry is not None and missing and entry['score'] > cap:
             entry['raw_language'] = entry['score']
@@ -136,7 +157,7 @@ async def with_v2(
         if not scoring_v2_enabled(ctx) or not isinstance(scores, dict) or best_key not in scores:
             return scores
         entry = await compute_v2(
-            ctx, vacancy_text, _profiles(ctx).get(best_key), timeout, required=required,
+            ctx, vacancy_text, _profiles(ctx).get(best_key), timeout, required=required, profile_key=best_key,
         )
         return attach_v2(scores, best_key, entry) if entry is not None else scores
     except Exception as exc:
@@ -166,15 +187,29 @@ def v2_button_row(src: str, ident, scores) -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text=V2_BUTTON_TEXT, callback_data=data)]
 
 
-def _current_errors(ctx) -> list[str]:
+def _current_errors(ctx, *, refresh=False):
+    global _VALIDATION_CACHE
     app = ctx.app
-    return check_scoring_v2(app.cfg, getattr(app, "profiles", None), getattr(app, "profile", None))
+    profiles = getattr(app, "profiles", None)
+    default_profile = getattr(app, "profile", None)
+    snapshot = dict(profiles) if isinstance(profiles, Mapping) and profiles else {"default": default_profile}
+    if not refresh and _VALIDATION_CACHE is not None:
+        cached_cfg, cached_profiles, result = _VALIDATION_CACHE
+        if (cached_cfg is app.cfg and cached_profiles.keys() == snapshot.keys()
+                and all(cached_profiles[key] is profile for key, profile in snapshot.items())):
+            return result
+    result = check_scoring_v2_split(app.cfg, profiles, default_profile)
+    _VALIDATION_CACHE = (app.cfg, snapshot, result)
+    return result
 
 
-async def _alert_errors(ctx, errors: list[str]) -> None:
-    shown = errors[:_MAX_ERRORS_SHOWN]
-    more = len(errors) - len(shown)
-    message = ("⚠️ Скоринг v2 выключен: ошибки в настройках. Основная оценка работает как раньше.\n"
+async def _alert_errors(ctx, errors: list[str], profiles: dict[str, tuple[str, ...]] | None = None) -> None:
+    lines = (["v2 выключен для всех профилей", *errors] if errors else [])
+    for key, details in (profiles or {}).items():
+        lines.extend([f"v2 выключен для профиля {key}", *details])
+    shown = lines[:_MAX_ERRORS_SHOWN]
+    more = len(lines) - len(shown)
+    message = ("⚠️ Ошибки настроек скоринга v2. Основная оценка работает как раньше.\n"
                + "\n".join(f"• {error}" for error in shown)
                + (f"\n…и ещё {more} (см. лог)" if more > 0 else ""))
     try:
@@ -183,20 +218,38 @@ async def _alert_errors(ctx, errors: list[str]) -> None:
         ctx.log.warning("[scoring_v2] уведомление об ошибках не отправлено: %s", type(exc).__name__)
 
 
+def _alertable_profiles(profiles):
+    return {key: check.invalid for key, check in profiles.items() if check.invalid}
+
+
+def _log_profile_errors(log, profiles):
+    for key, check in profiles.items():
+        if check.missing:
+            log.warning("[scoring_v2] профиль %r неполный — v2 для него выключен; не заполнено: %s",
+                        key, ", ".join(check.missing))
+        for error in check.invalid:
+            log.warning("[scoring_v2] ошибка конфигурации: %s", error)
+
+
 async def init_scoring_v2(ctx) -> bool:
     """Проверка конфигурации v2 на старте → `ctx.scoring_v2_enabled`. Старт не блокирует.
 
     Ошибки → WARN в лог + ОДНО уведомление владельцу, v2 выключен; v1 работает как раньше.
     """
-    errors = _current_errors(ctx)
+    errors, profiles = _current_errors(ctx, refresh=True)
     ctx.scoring_v2_enabled = not errors
-    if not errors:
+    ctx.scoring_v2_disabled_profiles = frozenset(profiles)
+    invalid = _alertable_profiles(profiles)
+    ctx.scoring_v2_invalid_profiles = invalid
+    if not errors and not profiles:
         ctx.log.info("[scoring_v2] конфигурация в порядке — v2 считается в тени")
         return True
     for error in errors:
         ctx.log.warning("[scoring_v2] ошибка конфигурации: %s", error)
-    await _alert_errors(ctx, errors)
-    return False
+    _log_profile_errors(ctx.log, profiles)
+    if errors or invalid:
+        await _alert_errors(ctx, errors, invalid)
+    return not errors
 
 
 def revalidate_scoring_v2(ctx) -> bool:
@@ -211,19 +264,27 @@ def revalidate_scoring_v2(ctx) -> bool:
     log = getattr(ctx, "log", None) or logging.getLogger("jobbot")
     try:
         was_enabled = scoring_v2_enabled(ctx)
-        errors = _current_errors(ctx)
+        old_disabled = getattr(ctx, 'scoring_v2_disabled_profiles', frozenset())
+        old_invalid = getattr(ctx, 'scoring_v2_invalid_profiles', {})
+        errors, profiles = _current_errors(ctx, refresh=True)
+        invalid = _alertable_profiles(profiles)
+        ctx.scoring_v2_invalid_profiles = invalid
         ctx.scoring_v2_enabled = not errors
-        if not errors:
-            if not was_enabled:
-                log.info("[scoring_v2] конфигурация исправлена — v2 снова считается в тени")
-            return True
+        ctx.scoring_v2_disabled_profiles = frozenset(profiles)
+        if not errors and not was_enabled:
+            log.info("[scoring_v2] глобальная конфигурация исправлена")
+        for key in (old_disabled - ctx.scoring_v2_disabled_profiles) & _profiles(ctx).keys():
+            log.info("[scoring_v2] профиль %s исправлен", key)
         for error in errors:
             log.warning("[scoring_v2] ошибка конфигурации после правки профилей: %s", error)
-        if was_enabled:
-            task = asyncio.get_running_loop().create_task(_alert_errors(ctx, errors))
+        _log_profile_errors(log, profiles)
+        new_profiles = {key: details for key, details in invalid.items() if old_invalid.get(key) != details}
+        new_errors = errors if was_enabled else []
+        if new_errors or new_profiles:
+            task = asyncio.get_running_loop().create_task(_alert_errors(ctx, new_errors, new_profiles))
             _ALERT_TASKS.add(task)
             task.add_done_callback(_ALERT_TASKS.discard)
-        return False
+        return not errors
     except Exception as exc:
         log.warning("[scoring_v2] перепроверка конфигурации не удалась: %s", type(exc).__name__, exc_info=True)
         return scoring_v2_enabled(ctx)

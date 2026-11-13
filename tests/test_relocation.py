@@ -11,6 +11,7 @@ from core.db import DB
 from core.letter_flags import detect_flags
 from core.letter_guard import from_profile
 from core.relocation import (
+    OFFICE_CUT_REASON,
     RELOC_ABROAD,
     RELOC_OK,
     RELOC_UNKNOWN,
@@ -20,16 +21,116 @@ from core.relocation import (
     candidate_city,
     candidate_country,
     has_relocation,
+    office_cut,
+    office_format,
     relocation_verdict,
     vacancy_countries,
     work_format,
 )
 from core.text_gen import TextGen, cover_gap_warning, cover_style_warning
-from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
+from part_hh.runner import HHOfficeCut, _analyze_profiles, _deferred_card, _format_card
 from part_tg_outreach import tg_deferred_card
 
 LOCATION = 'Белград; готов к переезду: Кипр, ЕС'
 POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа в офисе, возможен гибрид. Контакт: @cyprusithr_hr'
+
+
+@pytest.mark.parametrize(('text', 'llm_format', 'fmt', 'expected'), [
+    ('работа в офисе', None, None, True), ('on-site', None, None, True),
+    ('hybrid', None, None, True), ('on-site; visa sponsorship available', None, None, False),
+    ('hybrid; relocation package', None, None, False), ('hybrid; no relocation', None, None, True),
+    ('on-site; without visa sponsorship', None, None, True),
+    ('hybrid; relocation is not provided', None, None, True),
+    ('remote', None, None, False), ('remote or hybrid', None, None, False),
+    ('Recruiter', None, None, False), ('Recruiter', 'office', None, True),
+    ('Recruiter', 'hybrid', None, True), ('Recruiter', 'remote', None, False),
+    ('Recruiter', None, 'hybrid', True),
+    ('Remote or hybrid role', 'hybrid', 'unclear', False),
+    ('Hybrid, Berlin. Valid work permit required', None, None, True),
+    ('Hybrid cloud platform, fully remote team', None, None, False),
+])
+def test_office_cut(text, llm_format, fmt, expected):
+    assert office_cut(text, llm_format=llm_format, fmt=fmt) is expected
+    assert (office_format(text, llm_format=llm_format, fmt=fmt) is not None) is expected
+
+
+@pytest.mark.parametrize(('text', 'llm', 'expected'), [
+    ('hybrid', None, 'hybrid'), ('on-site', None, 'onsite'),
+    ('role', 'office', 'onsite'), ('role', 'onsite', 'onsite'),
+    ('role', 'hybrid', 'hybrid'), ('remote hybrid', 'office', None),
+    ('hybrid with visa sponsorship', None, None),
+])
+def test_office_format(text, llm, expected):
+    assert office_format(text, llm_format=llm) == expected
+
+
+def test_format_acceptance_and_inheritance():
+    from core.scoring_v2 import format_accepting_profiles
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': 'hybrid'})
+    c = Profile(scoring={'format_preference': 'any'})
+    d = Profile(scoring={'format_preference': 'office'})
+    inherited = Profile()
+    assert format_accepting_profiles({'a': a, 'inherited': inherited}, 'hybrid') == {}
+    assert format_accepting_profiles({'a': a}, 'onsite') == {}
+    assert format_accepting_profiles({'a': a, 'b': b}, 'hybrid') == {'b': b}
+    assert format_accepting_profiles({'a': a, 'b': b}, 'onsite') == {}
+    assert format_accepting_profiles({'c': c, 'd': d, 'inherited': inherited}, 'onsite') == {'c': c, 'd': d, 'inherited': inherited}
+    assert format_accepting_profiles({'c': c, 'd': d}, 'hybrid') == {'c': c, 'd': d}
+    assert format_accepting_profiles({'a': a, 'b': b}, None) == {'a': a, 'b': b}
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('visa sponsorship available', True), ('relocation package provided', True),
+    ('we help you relocate', True), ('релокационный пакет', True), ('оплата переезда', True),
+    ('no relocation', False), ('relocation is not provided', False),
+    ("we don't sponsor visas", False), ('visa sponsorship is not available', False),
+    ('without relocation support', False), ('релокация не предусмотрена', False),
+    ('без релокации', False), ('relocation required', False),
+    ('relocation at your own expense', False), ('valid work permit required', False),
+    ('must have a work permit', False),
+])
+def test_relocation_offers_not_requirements(text, expected):
+    assert has_relocation(text) is expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Visa sponsorship, we cannot offer remote work', True),
+    ('Visa sponsorship we will not provide flexible hours', True),
+    ('Visa sponsorship we cannot offer.', False),
+    ("Relocation support we can't provide it", False),
+    ('Visa sponsorship cannot be offered', False),
+    ('Visa sponsorship will not be provided', False),
+    ("Visa sponsorship won't be sponsored", False),
+    ('Visa sponsorship we cannot offer them', False),
+])
+def test_relocation_negation_refers_to_offer(text, expected):
+    assert has_relocation(text) is expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Релокационный пакет обязателен к предоставлению', True),
+    ('помощь с релокацией обязательна', True),
+    ('релокационная поддержка обязательна', True),
+    ('релокация пакет обязателен', True),
+    ('релокация поддержка обязательна', True),
+    ('релокация помощь обязательна', True),
+    ('релокация компенсация обязательна', True),
+    ('оплата релокации обязательна', True),
+    ('компенсация релокации обязательна', True),
+    ('предоставляем релокацию обязательно', True),
+    ('Релокация обязательна', False),
+    ('требуется релокация', False),
+    ('переезд обязателен', False),
+    ('релокация за свой счёт', False),
+])
+def test_russian_relocation_requirement_is_bare_noun(text, expected):
+    assert has_relocation(text) is expected
+
+
+@pytest.mark.parametrize('term', ['cloud', 'infrastructure', 'infra', 'model', 'app', 'apps', 'approach', 'environment'])
+def test_hybrid_technical_terms_are_not_work_format(term):
+    assert work_format(f'We build hybrid {term}') == 'unclear'
 
 
 @pytest.mark.parametrize(('text', 'location', 'expected'), [
@@ -95,10 +196,10 @@ def test_relocation_question_has_no_letter_warnings(letter):
     assert not from_profile(Profile(location='Белград')).check(letter)
 
 
-@pytest.mark.parametrize(('text', 'raw_score', 'expected_score', 'badge'), [
-    (POST, 92, 77, True), (POST, 50, 35, True), ('Remote, Cyprus', 92, 92, False),
+@pytest.mark.parametrize(('text', 'raw_score', 'cut'), [
+    (POST, 92, True), (POST, 50, True), ('Remote, Cyprus', 92, False),
 ])
-def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, expected_score, badge):
+def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
     profile = Profile(location='Белград; готов к переезду: Кипр')
@@ -113,13 +214,18 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, exp
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
         asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
             matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
-            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None, retry=cut))
         row = db.get_tg_vacancy(vac_id)
-        assert row['status'] == 'digested' and row['match_score'] == expected_score
-        assert ('штраф −15' in row['match_reason']) is badge
-        card = sent.await_args.args[0]
-        assert f'🎯 Мэтч: {expected_score}%' in card
-        assert (RELOCATION_BADGE in card) is badge
+        if cut:
+            assert row['status'] == 'new' and row['relevance'] == 'rejected'
+            assert row['matched_keywords'] == OFFICE_CUT_REASON
+            sent.assert_not_awaited()
+        else:
+            assert row['status'] == 'digested' and row['match_score'] == raw_score
+            assert 'штраф −15' not in row['match_reason']
+            card = sent.await_args.args[0]
+            assert f'🎯 Мэтч: {raw_score}%' in card
+            assert RELOCATION_BADGE not in card
     finally:
         db.close()
 
@@ -198,8 +304,8 @@ def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch)
 
 
 def test_hh_analysis_preserves_raw_best_and_reselects_winner():
-    profiles = {'abroad': SimpleNamespace(location=LOCATION),
-                'local': SimpleNamespace(location='Кипр')}
+    profiles = {'abroad': SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'}),
+                'local': SimpleNamespace(location='Кипр', scoring={'format_preference': 'office'})}
     ctx = SimpleNamespace(app=SimpleNamespace(profiles=profiles, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50 if profile is profiles['abroad'] else 40, 'reason': 'match'}))
@@ -211,13 +317,21 @@ def test_hh_analysis_preserves_raw_best_and_reselects_winner():
 
 
 def test_hh_analysis_exposes_raw_score_for_threshold():
-    profile = SimpleNamespace(location=LOCATION)
+    profile = SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'})
     ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50, 'reason': 'match'}))
     result, info = asyncio.run(_analyze_profiles(ctx, POST))
     assert info['raw_score'] == 50 and info['score'] == result.best_score == 35
     assert info['relocation_flag'] is True
+
+
+def test_hh_analysis_rejects_office_for_remote_only_profile():
+    profile = Profile(scoring={'format_preference': 'remote_only'})
+    ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
+        general=GeneralCfg())))
+    with pytest.raises(HHOfficeCut):
+        asyncio.run(_analyze_profiles(ctx, POST))
 
 
 @pytest.mark.parametrize('text,reason', [(POST, 'релокация не упомянута'),
@@ -282,3 +396,35 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     prepare.assert_not_awaited()
     db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
     ctx.notifier.send.assert_awaited_once()
+
+
+def test_russian_relocation_requirements_are_not_offers():
+    from core.relocation import has_relocation
+    for text in ('Гибрид, Лимассол. Релокация обязательна', 'требуется релокация',
+                 'релокация за свой счёт', 'переезд обязателен', 'релокейт обязателен'):
+        assert not has_relocation(text), text
+    for text in ('релокационный пакет', 'помощь с релокацией', 'оплата переезда',
+                 'предоставляем релокацию', 'relocation package', 'relocation support', 'relocation assistance'):
+        assert has_relocation(text), text
+
+
+def test_work_permit_whitespace_normalization():
+    from core.relocation import has_relocation
+    for text in ('Work  permit required', 'work\npermit required'):
+        assert not has_relocation(text)
+
+
+def test_hyphenated_technical_hybrid_is_not_office():
+    from core.relocation import office_cut
+    for text in ('Hybrid-cloud team, fully distributed', 'hybrid-app development'):
+        assert not office_cut(text)
+
+
+def test_trailing_relocation_negations():
+    from core.relocation import has_relocation
+    for text in ('Офис. Оформим визу не можем', 'Визовая поддержка не делаем',
+                 'Визовая поддержка не оформляем', 'Визовая поддержка не помогаем',
+                 'Визовая поддержка не спонсируем', 'Visa sponsorship we cannot offer',
+                 "Visa sponsorship we can't provide", "Visa sponsorship we won't sponsor",
+                 'Visa sponsorship will not be provided', 'Visa sponsorship not offered'):
+        assert not has_relocation(text), text

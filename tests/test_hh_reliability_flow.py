@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
@@ -9,6 +10,7 @@ import pytest
 from core.config import PROFILE_MISSING_NOTICE, Config, Profile
 from core.db import DB
 from core.notify import Decision
+from core.relocation import OFFICE_CUT_REASON
 from part_hh import runner
 
 
@@ -91,6 +93,70 @@ def test_geo_locked_vacancy_is_skipped_without_llm(tmp_path, monkeypatch):
     assert row['status'] == 'skipped'
     assert row['skip_reason'] == 'удалёнка только united kingdom'
     ctx.textgen.analyze_vacancy.assert_not_called()
+    ctx.db.close()
+
+
+def test_hybrid_vacancy_is_skipped_before_analysis(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    fetch.return_value = 'Hybrid role'
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    row = ctx.db.hh_get('1')
+    assert row['status'] == 'skipped' and row['skip_reason'] == OFFICE_CUT_REASON
+    runner._analyze_profiles.assert_not_awaited()
+    ctx.db.close()
+
+
+@pytest.mark.parametrize(('preference', 'text', 'expected'), [
+    ('hybrid', 'Hybrid role', True), ('hybrid', 'on-site role', False),
+    ('any', 'on-site role', True),
+])
+def test_format_filters_profiles_before_analysis(tmp_path, monkeypatch, preference, text, expected):
+    analyze = runner._analyze_profiles
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    seen = []
+    ctx.textgen = NS(analyze_vacancy=lambda text, profile: (seen.append(profile) or {'score': 90, 'reason': 'yes'}))
+    monkeypatch.setattr(runner, '_analyze_profiles', analyze)
+    fetch.return_value = text
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert seen == ([b] if expected else [])
+    ctx.db.close()
+
+
+def test_fallback_page_boilerplate_does_not_trigger_regex_cut(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    fetch.return_value = runner.parser._VacancyText('работа в офисе', False)
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    runner._analyze_profiles.assert_awaited_once()
+    assert ctx.db.hh_get('1')['status'] != 'skipped'
+    ctx.db.close()
+
+
+def test_no_second_office_check_without_v2_format(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    office = Mock(wraps=runner.office_format)
+    monkeypatch.setattr(runner, 'office_format', office)
+    monkeypatch.setattr(runner, '_ensure_v2', AsyncMock())
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert office.call_count == 1
+    ctx.db.close()
+
+
+def test_screen_v2_office_is_not_delivered(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    ctx.notifier.bot = NS(send_message=AsyncMock())
+    ctx.notifier.owner_id = 1
+    ctx.db.add_hh('1', 'Recruiter', 'Company 1', 'https://hh.ru/vacancy/1')
+    ctx.db.hh_update_pre_send('1', status='matched', match_scores=json.dumps(
+        {'default': {'score': 90, 'v2': {'score': 80, 'work_format': 'office'}}}))
+    monkeypatch.setattr(runner, '_ensure_v2', AsyncMock())
+    cards = [(1, False, vacancies(1)[0], {}, None, 'Recruiter position')]
+    assert asyncio.run(runner._send_screen_results(ctx, cards, ctx.app.cfg.hh)) == 0
+    row = ctx.db.hh_get('1')
+    assert row['status'] == 'skipped' and row['skip_reason'] == OFFICE_CUT_REASON
+    ctx.notifier.bot.send_message.assert_not_awaited()
     ctx.db.close()
 
 

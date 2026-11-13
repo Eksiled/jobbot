@@ -43,6 +43,56 @@ def test_matched_and_already_seen(setup):
     assert detail.await_count == 1
 
 
+def test_remote_hybrid_description_passes_to_analysis(setup):
+    ctx, _, detail = setup
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Hybrid role"}</script>')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'matched'
+
+
+def test_non_remote_pending_hybrid_is_cut(setup):
+    ctx, listing, detail = setup
+    listing.return_value['list'] = []
+    ctx.db.habr_insert({'habr_id': '1', 'title': 'Recruiter', 'url': 'https://example.com', 'remote': False}, 'pending')
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Hybrid role"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == 1
+    assert ctx.db.habr_get('1')['status'] == 'filtered'
+
+
+@pytest.mark.parametrize(('preference', 'description', 'expected'), [
+    ('hybrid', 'Hybrid role', True), ('hybrid', 'on-site role', False),
+    ('any', 'on-site role', True),
+])
+def test_format_filters_profiles_before_analysis(setup, preference, description, expected):
+    ctx, listing, detail = setup
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    listing.return_value['list'] = []
+    ctx.db.habr_insert({'habr_id': '1', 'title': 'Recruiter', 'url': 'https://example.com', 'remote': False}, 'pending')
+    detail.return_value = ('<script type="application/ld+json">'
+                           + json.dumps({'@type': 'JobPosting', 'description': description}) + '</script>')
+    seen = []
+    ctx.textgen.analyze_vacancy = lambda text, profile: (seen.append(profile) or {'score': 90, 'reason': 'yes'})
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert seen == ([b] if expected else [])
+
+
+def test_remote_v2_office_does_not_cut(setup, monkeypatch):
+    ctx, _, _ = setup
+    async def office(_ctx, _text, scores, key, **kwargs):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+    monkeypatch.setattr(runner, 'with_v2', office)
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == 0
+    assert ctx.db.habr_get('1')['status'] == 'matched'
+
+
 def test_geo_locked_excluded_without_llm(setup):
     ctx, _, detail = setup
     profile = Profile(scoring={'location_country': 'Armenia'})

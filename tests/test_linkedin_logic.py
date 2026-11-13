@@ -4,7 +4,6 @@ from core.config import Profile
 from core.relocation import work_format, work_format_signals
 from part_linkedin.logic import (
     default_queries,
-    eligible_profiles,
     format_card,
     is_challenge_page,
     parse_detail,
@@ -138,10 +137,6 @@ def test_profile_inheritance_and_queries():
     base = Profile(target_roles=['Recruiter'], scoring={'format_preference': 'remote_only'})
     child = Profile(target_roles=['recruiter', 'HR'])
     profiles = {'base': base, 'child': child}
-    assert not eligible_profiles(profiles, 'onsite')
-    assert not eligible_profiles(profiles, 'hybrid')
-    assert eligible_profiles(profiles, 'unclear') == profiles
-    assert eligible_profiles(profiles, 'remote') == profiles
     assert default_queries(profiles) == ['Recruiter', 'HR']
     assert query_plan(['a', 'b'], ['x', 'y']) == [('a', 'x'), ('a', 'y'), ('b', 'x'), ('b', 'y')]
 
@@ -156,21 +151,6 @@ def test_work_format_prioritizes_card_and_handles_conflicting_description():
     vac.title = 'Recruiter'
     vac.location = 'On-site'
     assert work_format_of(vac, 'Remote team') == 'onsite'
-
-
-def test_description_hybrid_and_onsite_excludes_remote_only_profile():
-    vac = parse_search(
-        '<li data-entity-urn="urn:li:jobPosting:1">'
-        '<h3 class="base-search-card__title">Recruiter</h3></li>'
-    )[0]
-    profiles = {
-        'remote': Profile(scoring={'format_preference': 'remote_only'}),
-    }
-
-    work_format = work_format_of(vac, 'Hybrid role with on-site work')
-
-    assert work_format == 'hybrid'
-    assert eligible_profiles(profiles, work_format) == {}
 
 
 def test_description_remote_and_onsite_is_unclear():

@@ -234,7 +234,7 @@ def test_profile_caps():
 
 
 def test_hh_analysis_and_cards():
-    profile = Profile(location='Белград', agency_cap=75)
+    profile = Profile(location='Белград', agency_cap=75, scoring={'format_preference': 'office'})
     ctx = NS(app=NS(profiles={'one': profile}, cfg=NS(general=GeneralCfg())),
              textgen=NS(analyze_vacancy=lambda text, profile: {'score': 92, 'reason': 'ok', 'domain': 'executive search'}))
     text = POST + '. Кипр, работа в офисе'

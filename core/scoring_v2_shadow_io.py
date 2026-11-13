@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import threading
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
 from aiogram import F
@@ -38,6 +39,7 @@ V2_MAX_WORKERS = 2
 _V2_EXECUTOR = ThreadPoolExecutor(max_workers=V2_MAX_WORKERS, thread_name_prefix="scoring-v2")
 _V2_SLOTS = threading.BoundedSemaphore(V2_MAX_WORKERS)
 _ALERT_TASKS: set = set()
+_VALIDATION_CACHE = None
 
 
 def scoring_v2_enabled(ctx) -> bool:
@@ -185,9 +187,20 @@ def v2_button_row(src: str, ident, scores) -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text=V2_BUTTON_TEXT, callback_data=data)]
 
 
-def _current_errors(ctx):
+def _current_errors(ctx, *, refresh=False):
+    global _VALIDATION_CACHE
     app = ctx.app
-    return check_scoring_v2_split(app.cfg, getattr(app, "profiles", None), getattr(app, "profile", None))
+    profiles = getattr(app, "profiles", None)
+    default_profile = getattr(app, "profile", None)
+    snapshot = dict(profiles) if isinstance(profiles, Mapping) and profiles else {"default": default_profile}
+    if not refresh and _VALIDATION_CACHE is not None:
+        cached_cfg, cached_profiles, result = _VALIDATION_CACHE
+        if (cached_cfg is app.cfg and cached_profiles.keys() == snapshot.keys()
+                and all(cached_profiles[key] is profile for key, profile in snapshot.items())):
+            return result
+    result = check_scoring_v2_split(app.cfg, profiles, default_profile)
+    _VALIDATION_CACHE = (app.cfg, snapshot, result)
+    return result
 
 
 async def _alert_errors(ctx, errors: list[str], profiles: dict[str, tuple[str, ...]] | None = None) -> None:
@@ -223,7 +236,7 @@ async def init_scoring_v2(ctx) -> bool:
 
     Ошибки → WARN в лог + ОДНО уведомление владельцу, v2 выключен; v1 работает как раньше.
     """
-    errors, profiles = _current_errors(ctx)
+    errors, profiles = _current_errors(ctx, refresh=True)
     ctx.scoring_v2_enabled = not errors
     ctx.scoring_v2_disabled_profiles = frozenset(profiles)
     invalid = _alertable_profiles(profiles)
@@ -253,14 +266,14 @@ def revalidate_scoring_v2(ctx) -> bool:
         was_enabled = scoring_v2_enabled(ctx)
         old_disabled = getattr(ctx, 'scoring_v2_disabled_profiles', frozenset())
         old_invalid = getattr(ctx, 'scoring_v2_invalid_profiles', {})
-        errors, profiles = _current_errors(ctx)
+        errors, profiles = _current_errors(ctx, refresh=True)
         invalid = _alertable_profiles(profiles)
         ctx.scoring_v2_invalid_profiles = invalid
         ctx.scoring_v2_enabled = not errors
         ctx.scoring_v2_disabled_profiles = frozenset(profiles)
         if not errors and not was_enabled:
             log.info("[scoring_v2] глобальная конфигурация исправлена")
-        for key in old_disabled - ctx.scoring_v2_disabled_profiles:
+        for key in (old_disabled - ctx.scoring_v2_disabled_profiles) & _profiles(ctx).keys():
             log.info("[scoring_v2] профиль %s исправлен", key)
         for error in errors:
             log.warning("[scoring_v2] ошибка конфигурации после правки профилей: %s", error)

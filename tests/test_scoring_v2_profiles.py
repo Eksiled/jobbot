@@ -7,14 +7,16 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import core.scoring_v2 as scoring_v2
+import core.scoring_v2_shadow as shadow
 from core.config import Config, Profile
 from core.context import AppContext
 from core.language_req import candidate_languages
 from core.remote_geo import allowed_countries, candidate_citizenship
 from core.scoring_v2 import (
+    FALLBACK_PRESET,
     effective_scoring,
     format_accepting_profiles,
-    missing_profile_fields,
     missing_scoring_fields,
     validate_scoring_v2,
     validate_scoring_v2_split,
@@ -72,16 +74,70 @@ def test_explicit_grade_only(value, expected):
 def test_required_and_questionnaire_fields():
     owner, partner = profiles()
     assert missing_scoring_fields(partner) == []
-    assert missing_profile_fields(partner) == []
     partner.scoring['format_preference'] = 'hybrid'
     assert missing_scoring_fields(partner) == ['location_country']
     empty = Profile(direction='engineering')
     assert missing_scoring_fields(empty) == ['grade', 'format_preference', 'location_region', 'location_country',
         'employment_preference', 'salary_expectations', 'relocation_ready', 'adjacent_roles', 'languages', 'citizenship']
-    assert missing_profile_fields(empty) == missing_scoring_fields(empty)
     assert missing_scoring_fields(Profile())[0] == 'preset'
     assert effective_scoring(Profile(direction='engineering')).domain_tiers is None
-    assert missing_profile_fields(owner) == []
+    assert missing_scoring_fields(owner) == []
+
+
+def test_fallback_preset_is_configured():
+    assert FALLBACK_PRESET in Config().scoring_v2.presets
+
+
+def test_split_derives_raw_once_per_profile(monkeypatch):
+    owner, partner = profiles()
+    derive = Mock(wraps=scoring_v2.derived_scoring_raw)
+    monkeypatch.setattr(scoring_v2, 'derived_scoring_raw', derive)
+    assert validate_scoring_v2_split(Config(), {'owner': owner, 'partner': partner}) == ([], {})
+    assert derive.call_count == 2
+
+
+def test_compute_caches_validation_and_refreshes_on_profile_replacement(monkeypatch):
+    owner, partner = profiles()
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=Config(), profiles={'owner': owner}, profile=owner),
+        textgen=SimpleNamespace(extract_match_facts=Mock(return_value={'tasks_fit': 1.0})),
+        log=logging.getLogger(__name__), scoring_v2_enabled=True,
+    )
+    validate = Mock(wraps=shadow.validate_scoring_v2_split)
+    monkeypatch.setattr(shadow, 'validate_scoring_v2_split', validate)
+
+    async def run():
+        assert await compute_v2(ctx, 'vacancy', owner, profile_key='owner') is not None
+        assert await compute_v2(ctx, 'vacancy', owner, profile_key='owner') is not None
+        assert validate.call_count == 1
+        ctx.app.profiles['owner'] = partner
+        assert await compute_v2(ctx, 'vacancy', partner, profile_key='owner') is not None
+        assert validate.call_count == 2
+        assert revalidate_scoring_v2(ctx)
+        assert validate.call_count == 3
+        assert await compute_v2(ctx, 'vacancy', partner, profile_key='owner') is not None
+        assert validate.call_count == 3
+        assert await init_scoring_v2(ctx)
+        assert validate.call_count == 4
+
+    asyncio.run(run())
+
+
+def test_deleted_profile_is_not_logged_as_fixed(caplog):
+    good, bad = profiles()
+    bad.citizenship = []
+    fixed = bad.model_copy(deep=True)
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=Config(), profiles={'good': good, 'bad': bad, 'fixed': fixed}, profile=good),
+        notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger(__name__),
+    )
+    assert asyncio.run(init_scoring_v2(ctx))
+    del ctx.app.profiles['bad']
+    fixed.citizenship = ['Germany']
+    with caplog.at_level(logging.INFO, logger=ctx.log.name):
+        assert revalidate_scoring_v2(ctx)
+    assert not any('профиль bad исправлен' in record.message for record in caplog.records)
+    assert any('профиль fixed исправлен' in record.message for record in caplog.records)
 
 
 def test_incomplete_is_isolated_and_invalid_preset_alerts():

@@ -190,7 +190,7 @@
   `location_country` не нужен при `format_preference: remote_only`. Необязательны: `weight_overrides`, `domain_tiers` (из пресета).
   Явный `[]` у `relocation_ready`/`adjacent_roles` (и `false` у relocation) = ответ «нет»; нет ключа/`None` = не заполнено.
 - `missing_scoring_fields(profile) -> list[str]` — незаполненные обязательные поля в порядке константы (чистая; её возьмёт анкета
-  онборда #150); `missing_profile_fields` — алиас. Неполный профиль в v2/тени не участвует (выключается только он).
+  онборда #150). Неполный профиль в v2/тени не участвует (выключается только он).
 - `ProfileCheck(missing: tuple, invalid: tuple)` — результат проверки одного профиля.
 - `resolve_preset(cfg, sp) -> Preset|None` — пресет по имени + `weight_overrides` поверх (на критерии и бонусы);
   нет/неизвестный пресет → `None`; битый вес → 0 + WARN.

@@ -58,7 +58,12 @@ from core.scoring import (
 )
 from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
-from core.scoring_v2_shadow_io import scoring_v2_enabled, v2_button_row, with_v2
+from core.scoring_v2_shadow_io import (
+    scoring_v2_enabled,
+    scoring_v2_enabled_for,
+    v2_button_row,
+    with_v2,
+)
 from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
@@ -892,7 +897,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     v2=v2,
                     v2_reason='' if v2 is not None else
                     'не удалось сохранить v2' if v2_save_failed else
-                    'v2 выключен' if not scoring_v2_enabled(ctx) or (best_key is not None and best_key in getattr(ctx, 'scoring_v2_disabled_profiles', ())) else
+                    'v2 выключен' if not (scoring_v2_enabled(ctx) if best_key is None else scoring_v2_enabled_for(ctx, best_key)) else
                     'нет LLM' if ctx.textgen is None else 'v2 не посчитан (сбой/таймаут — см. лог)',
                     v2_line=any(part.startswith('🧪 v2') for part in parts),
                     v2_buttons=[button.callback_data for button in v2_row])

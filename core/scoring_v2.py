@@ -216,7 +216,7 @@ def derived_scoring_raw(profile: Profile) -> dict:
             raw["preset"] = DIRECTION_PRESETS.get(direction.lower(), FALLBACK_PRESET)
     if raw.get("grade") is not None:
         raw["grade"] = _parse_grade(raw["grade"]) or raw["grade"]
-    if raw.get("domain_tiers") is None and raw.get("preset") == "neutral":
+    if raw.get("domain_tiers") is None and raw.get("preset") == FALLBACK_PRESET:
         domains = getattr(profile, "target_domains", None)
         text = " ".join(item for item in domains if isinstance(item, str)) if isinstance(domains, list) else ""
         tiers = {name: 1.0 for name, pattern in DOMAIN_PATTERNS.items()
@@ -239,9 +239,12 @@ def _valid_plank(item: Any) -> tuple[float, str, str] | None:
 
 def missing_scoring_fields(profile: Profile) -> list[str]:
     """Fields needed by v2, used by the onboarding questionnaire (#150)."""
+    return _missing_from_raw(profile, derived_scoring_raw(profile))
+
+
+def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
     from core.language_req import candidate_languages
 
-    raw = derived_scoring_raw(profile)
     valid = {
         "preset": _text(raw.get("preset")),
         "grade": _parse_grade(raw.get("grade")),
@@ -260,11 +263,6 @@ def missing_scoring_fields(profile: Profile) -> list[str]:
     return [key for key in REQUIRED_SCORING_FIELDS if not valid[key] and not (
         key in CONDITIONAL_SCORING_FIELDS and
         valid[CONDITIONAL_SCORING_FIELDS[key][0]] == CONDITIONAL_SCORING_FIELDS[key][1])]
-
-
-def missing_profile_fields(profile: Profile) -> list[str]:
-    """Compatibility alias for the onboarding questionnaire."""
-    return missing_scoring_fields(profile)
 
 
 def _valid_adjacent(item: Any) -> tuple[str, float] | None:
@@ -908,9 +906,10 @@ class ProfileCheck:
 def validate_scoring_v2_split(
     cfg: Config, profiles: Mapping[str, Profile],
 ) -> tuple[list[str], dict[str, ProfileCheck]]:
-    """Проверка конфигурации скоринга v2: список понятных ошибок (пусто = всё в порядке).
+    """Return global errors and profile checks keyed by profile.
 
-    Проверяются СЫРЫЕ словари — в том числе то, что `effective_scoring` молча отбрасывает.
+    Each ProfileCheck contains missing fields and invalid values; valid profiles are omitted.
+    Raw dictionaries are checked, including values discarded by `effective_scoring`.
     """
     errors: list[str] = []
     section = cfg.scoring_v2
@@ -964,7 +963,7 @@ def validate_scoring_v2_split(
             raw = derived_scoring_raw(profile)
             found = []
             _check_profile(found, f"profile {key!r} scoring", raw, presets)
-            missing = missing_scoring_fields(profile)
+            missing = _missing_from_raw(profile, raw)
             check = ProfileCheck(tuple(missing), tuple(found))
         except Exception as exc:
             check = ProfileCheck(invalid=(f"profile {key!r}: проверка упала: {type(exc).__name__}: {exc}",))

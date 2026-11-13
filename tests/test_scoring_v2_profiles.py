@@ -15,6 +15,7 @@ from core.language_req import candidate_languages
 from core.remote_geo import allowed_countries, candidate_citizenship
 from core.scoring_v2 import (
     FALLBACK_PRESET,
+    all_remote_only,
     effective_scoring,
     format_accepting_profiles,
     missing_scoring_fields,
@@ -58,6 +59,16 @@ def test_profiles_are_independent_and_valid():
     assert format_accepting_profiles({'owner': owner, 'partner': partner}, 'hybrid') == {}
     partner.scoring['format_preference'] = 'hybrid'
     assert list(format_accepting_profiles({'owner': owner, 'partner': partner}, 'hybrid')) == ['partner']
+
+
+def test_all_remote_only_ignores_incomplete_profiles():
+    owner, _ = profiles()
+    assert not missing_scoring_fields(owner)
+    assert all_remote_only({'owner': owner, 'incomplete': Profile()})
+    assert not all_remote_only({'incomplete': Profile()})
+    office = owner.model_copy(deep=True)
+    office.scoring['format_preference'] = 'office'
+    assert not all_remote_only({'owner': owner, 'office': office})
 
 
 @pytest.mark.parametrize(('value', 'expected'), [('mid', 'middle'), ('jr', 'junior'), ('тимлид', 'lead'),

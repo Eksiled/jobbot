@@ -37,10 +37,8 @@
 - **`core/catalogs.py` (хелпер меню «👔 Роли»/регионов):** `added_roles()` — роли, добавленные `/addrole` (`data/catalogs.json`; зашитых ролей владельца НЕТ с 13.11, #126); `areas()` — дефолты регионов + добавленное;
   `add_role`/`add_area` — дописать; `all_hh_roles`/`all_hh_areas` — справочники `api.hh.ru/professional_roles` и `/areas`
   (сеть; сбой → «Не удалось получить справочник… Позже»); `search_roles`/`search_areas(query, limit=8)` — поиск для `/addrole` (выбор кнопкой, без знания ID).
-- **«🖥 Формат» — ЕДИНЫЙ тумблер HH+TG (07.11):** `fmt` пишет РАЗОМ `hh.search.schedule` ("remote"/None) и
-  `tg_monitor.filter.require_remote` (True/False), оба в overrides + живой cfg. Подпись: «только remote» (оба вкл) /
-  «любой» (оба выкл) / «⚠️ разный (HH/TG)» (расходятся; нажатие → оба remote). Пер-профильный `work_format`
-  (`core/scoring`) не трогает. `area` — ПРОИЗВОДНАЯ от формата профиля (шаг 8), стран в меню нет.
+- **«🖥 Формат» удалён (#148 п.5, 13.11):** формат работы — только `scoring.format_preference` профиля; `hh.search.schedule` и
+  `tg_monitor.filter.require_remote` остались в конфиге для совместимости старого yaml, но формат не решают.
 - **«👔 Роли» — ПЕР-ПРОФИЛЬНОЕ** (по сути роли поиска HH `professional_role`; подпись без «HH» — решение юзера 07.11) (гейт по непустому `c.resumes`, НЕ по `ctx.app.profiles` — чтобы
   онборженный `profile.local`-биндинг тоже правился из меню и совпадал с `build_hh_search`): пикер
   профиля → роли (`roleb:`) + порог биндинга (`thrp:`/`thrpset:`), персист всего `resumes` в overrides

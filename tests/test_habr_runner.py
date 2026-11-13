@@ -352,9 +352,10 @@ def test_incomplete_divisions_reconsidered_and_explicit_filters(setup):
         dict(base, id=6, remoteWork=None),
     ]
     result = asyncio.run(runner.run_habr_pass(ctx))
-    assert result['incomplete'] == 1 and result['filtered'] == 4
+    assert result['incomplete'] == 1 and result['filtered'] == 3
     assert ctx.db.habr_get('1') is None
-    assert all(ctx.db.habr_get(str(i))['status'] == 'filtered' for i in (2, 3, 4, 5))
+    assert ctx.db.habr_get('2')['status'] == 'matched'
+    assert all(ctx.db.habr_get(str(i))['status'] == 'filtered' for i in (3, 4, 5))
     assert ctx.db.habr_get('6')['status'] == 'matched'
     listing.return_value['list'][0]['divisions'] = [{'title': 'Рекрутер'}]
     result = asyncio.run(runner.run_habr_pass(ctx))

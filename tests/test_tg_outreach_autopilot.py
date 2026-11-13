@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.types import User
+from test_scoring_v2_profiles import profiles
 from test_tg_outreach import context
 
-from core.config import Profile
 from core.db import DB
 from part_tg_outreach import autopilot_tick
 
@@ -66,7 +66,7 @@ def test_autopilot_sends_without_confirmation(monkeypatch):
     ctx = context()
     monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    chosen_profile = Profile()
+    chosen_profile, _ = profiles()
     ctx.db.row['match_scores'] = '{"other":{"score":40},"winner":{"score":90}}'
     select = AsyncMock()
     ctx.notifier.choose = select
@@ -91,7 +91,9 @@ def test_company_leak_blocks_autopilot(monkeypatch, caplog):
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
-    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'Acme'}]))
+    profile, _ = profiles()
+    profile.experience = [{'company': 'Acme'}]
+    ctx.app.profile_for = Mock(return_value=profile)
     ctx.textgen.outreach.return_value = 'Worked at Acme.'
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
@@ -246,6 +248,28 @@ def shadow_context(monkeypatch):
     return ctx
 
 
+@pytest.mark.parametrize('scores', ['{}', '{"removed":{"score":90}}'])
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+def test_missing_winner_blocks_live_and_shadow(monkeypatch, scores, mode):
+    ctx = shadow_context(monkeypatch)
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+    ctx.app.profiles = {'active': ctx.app.profile}
+    ctx.app.profile_for = Mock(wraps=ctx.app.profile_for)
+    ctx.db.row['match_scores'] = scores
+    ctx.db.tg_autopilot_shadow_candidates.return_value[0]['match_scores'] = scores
+    ctx.db.tg_outreach_autopilot_candidates = Mock(return_value=[ctx.db.row.copy()])
+    asyncio.run(autopilot_tick(ctx))
+    if mode == 'shadow':
+        assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == (
+            'block', 'профиль-победитель не найден')
+    else:
+        assert ctx.db.row['outreach_status'] == 'needs_manual'
+        assert 'профиль-победитель не найден' in ctx.notifier.send.await_args.args[0]
+    ctx.app.profile_for.assert_not_called()
+    ctx.textgen.outreach.assert_not_called()
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
 def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
     import part_tg_outreach as outreach
 
@@ -264,7 +288,9 @@ def test_shadow_send_has_no_external_or_outreach_effects(monkeypatch):
 
 def test_shadow_company_leak_records_block(monkeypatch):
     ctx = shadow_context(monkeypatch)
-    ctx.app.profile_for = Mock(return_value=Profile(experience=[{'company': 'X5 Group'}]))
+    profile, _ = profiles()
+    profile.experience = [{'company': 'X5 Group'}]
+    ctx.app.profile_for = Mock(return_value=profile)
     ctx.textgen.outreach.return_value = 'Worked at X5 Group.'
     before = ctx.db.row.copy()
     asyncio.run(autopilot_tick(ctx))

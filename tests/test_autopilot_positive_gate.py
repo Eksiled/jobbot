@@ -1,14 +1,19 @@
-﻿import json
+import json
 from datetime import UTC, datetime
 
 import pytest
+from test_scoring_v2_profiles import profiles
 
 from core.autopilot import autopilot_checks, extract_salary, first_failure, shadow_threshold_table
-from core.config import TgOutreachCfg
+from core.config import Config, TgOutreachCfg
 
 
 def checks(text, score=80, username='recruiter', cfg=None):
-    return {c.name: c for c in autopilot_checks(text, '', cfg or TgOutreachCfg(), score=score, username=username)}
+    profile, _ = profiles()
+    profile.direction = 'hr'
+    config = Config(tg_outreach=cfg or TgOutreachCfg())
+    return {c.name: c for c in autopilot_checks(text, profile, config, profiles={'p': profile},
+                                                 score=score, username=username)}
 
 
 @pytest.mark.parametrize(('name', 'bad', 'good'), [

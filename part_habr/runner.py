@@ -12,7 +12,7 @@ from core.language_req import capped_analysis, language_settings, required_for
 from core.relocation import office_format
 from core.remote_geo import geo_eligible_profiles
 from core.scoring import score_profiles, threshold_for_key
-from core.scoring_v2 import format_accepting_profiles
+from core.scoring_v2 import all_remote_only, format_accepting_profiles
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
@@ -116,6 +116,7 @@ def _bump(ctx, ident, cfg, counters):
 async def run_habr_pass(ctx):
     async with _LOCK:
         cfg = ctx.app.cfg.habr
+        remote_only = all_remote_only(ctx.app.profiles)
         counts = dict.fromkeys(('pages', 'new', 'filtered', 'incomplete', 'scored', 'sent', 'pending', 'errors', 'geo_cut', 'office_cut'), 0)
         unmatched = set()
         wanted = {normalize_division(title) for title in cfg.divisions}
@@ -129,20 +130,20 @@ async def run_habr_pass(ctx):
             return await fn(*args)
         try:
             for page in range(1, cfg.max_pages + 1):
-                payload = await request(client.fetch_list_page, cfg.base_url, page, cfg.per_page)
+                payload = await request(client.fetch_list_page, cfg.base_url, page, cfg.per_page, remote_only)
                 counts['pages'] += 1
                 vacancies = parse_list(payload, cfg.base_url)
                 seen = ctx.db.habr_seen_ids([v.habr_id for v in vacancies])
                 unseen = [v for v in vacancies if v.habr_id not in seen]
                 for vac in vacancies:
                     for division in vac.divisions:
-                        if normalize_division(division) not in wanted:
+                        if wanted and normalize_division(division) not in wanted:
                             unmatched.add(division)
                 for vac in unseen:
-                    if not vac.divisions:
+                    if cfg.divisions and not vac.divisions:
                         counts['incomplete'] += 1
                         continue
-                    filtered = (not vac.remote or vac.archived or
+                    filtered = ((remote_only and not vac.remote) or vac.archived or
                         not is_fresh(vac.published_at, datetime.now(UTC), cfg.max_age_days) or
                         not division_matches(vac, cfg.divisions))
                     fields = asdict(vac)

@@ -81,7 +81,7 @@ def normalize_division(value):
 
 
 def division_matches(vac, wanted):
-    return bool({normalize_division(x) for x in vac.divisions if normalize_division(x)} &
+    return not wanted or bool({normalize_division(x) for x in vac.divisions if normalize_division(x)} &
                 {normalize_division(x) for x in wanted if normalize_division(x)})
 
 

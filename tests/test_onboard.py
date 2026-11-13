@@ -370,7 +370,7 @@ def test_build_and_onboard(tmp_path, monkeypatch):
     assert result["profile"]["domains"] == ["crypto"]
     assert result["config"] == build_config_suggestions(data)
     assert result["config"]["resumes"][0]["professional_role"] == []
-    assert result["config"]["hh"]["search"] == {"professional_role": [], "schedule": "remote"}
+    assert result["config"]["hh"]["search"] == {"professional_role": []}
     assert yaml.safe_load(result["proposed_paths"][0].read_text(encoding="utf-8")) == result["profile"]
     assert real_profile.read_text() == real_config.read_text() == "original"
 
@@ -407,7 +407,7 @@ def test_onboard_roles_and_work_format(tmp_path, monkeypatch):
     assert result["config"]["resumes"][0]["professional_role"] == [12, 13]
     assert result["profile"]["work_format"] == "office"
     assert result["profile"]["location"].startswith("TODO:")
-    assert build_profile_yaml({})["work_format"] == "remote"
+    assert build_profile_yaml({})["work_format"] == ""
 
 
 def test_profile_inherits_base_contacts_only_when_empty():

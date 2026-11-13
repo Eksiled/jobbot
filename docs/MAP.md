@@ -29,7 +29,7 @@
 - `filtering` — двухгейт (должность И сфера HR), `classify_apply`
 - `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки)
 - `discovery` · `hashtag` · `post_search` — поиск новых каналов → каталог → pull (авто); `screen_profile` — скрининг по направлению профиля
-- `retry` · `smoke` — повтор при сбое; `/smoke` — синтетика через реальный пайплайн
+- `retry` — повтор при сбое (`/smoke` удалён из бота 13.11, #148 п.8)
 - ещё: `channel_value` · `tg_cancel` · `catalog_collector`
 
 ### `part_tg_outreach` — аутрич рекрутёрам
@@ -92,7 +92,7 @@
 | `scripts/catalog_collector` → Telegram (2-й аккаунт) | похожие каналы (similar), лимит резолвов в сутки |
 
 ## Свёрнуто (мелкие модули, описание — в доке родителя)
-`smoke_io` · `channel_preview` · `vacancy_key` · `text_match` · `hh_delivery` · `text_norm` · `contacts` · `catalog_collector` ·
+`channel_preview` · `vacancy_key` · `text_match` · `hh_delivery` · `text_norm` · `contacts` · `catalog_collector` ·
 `probe_hr_chats` · `cv_read` · `anomalies` · `fetch_channel_preview` · `tg_hashtag` · `agency` ·
 `autopilot` · `retry` · `tg_cancel` · `scoring_v2_shadow` · `card_state` (Хабр) · `dreamoffer_seed` · `rescore_tg_legacy` ·
 `__init__` (точка входа каждой части: `setup`).

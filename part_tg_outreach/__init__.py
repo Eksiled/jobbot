@@ -496,11 +496,18 @@ async def _shadow_tick(ctx):
     for vacancy in rows:
         scores = _scores_of(ctx, vacancy, "[tg_outreach]")
         best_key = best_key_from_scores(scores)
-        profile = ctx.app.profile_for(best_key)
         score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
+        profiles = getattr(ctx.app, 'profiles', None)
+        if profiles and (best_key is None or best_key not in profiles):
+            ctx.db.add_tg_autopilot_shadow(vacancy['id'], 'block', 'профиль-победитель не найден',
+                                           score, best_key, None, [])
+            _shadow_attempts.pop(vacancy['id'], None)
+            return
+        profile = ctx.app.profile_for(best_key)
         text = vacancy['text'] or ''
         username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
-        checks = autopilot_checks(text, getattr(profile, 'location', ''), cfg, score=score, username=username)
+        checks = autopilot_checks(text, profile, ctx.app.cfg, profiles=getattr(ctx.app, 'profiles', None) or {'default': profile},
+                                  score=score, username=username)
         reason = None
         if not username:
             reason = 'нет юзернейма рекрутёра'
@@ -576,12 +583,17 @@ async def autopilot_tick(ctx):
             return
         scores = _scores_of(ctx, vacancy, "[tg_outreach]")
         best_key = best_key_from_scores(scores)
-        profile = ctx.app.profile_for(best_key)
         score = scores.get(best_key, {}).get('score', vacancy['match_score']) if best_key else vacancy['match_score']
-        username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
-        failure = first_failure(autopilot_checks(vacancy['text'] or '', getattr(profile, 'location', ''),
-                                                  cfg, score=score, username=username))
-        block_reason = f'{failure.name}: {failure.detail}' if failure else None
+        profiles = getattr(ctx.app, 'profiles', None)
+        block_reason = ('профиль-победитель не найден'
+                        if profiles and (best_key is None or best_key not in profiles) else None)
+        if not block_reason:
+            profile = ctx.app.profile_for(best_key)
+            username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+            failure = first_failure(autopilot_checks(vacancy['text'] or '', profile, ctx.app.cfg,
+                                                      profiles=profiles or {'default': profile},
+                                                      score=score, username=username))
+            block_reason = f'{failure.name}: {failure.detail}' if failure else None
         if block_reason:
             async with _send_lock:
                 current = ctx.db.get_tg_vacancy(vacancy["id"])

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from test_scoring_v2_profiles import profiles
 
 import part_tg_monitor as monitor
 import part_tg_outreach as outreach
@@ -343,7 +344,9 @@ def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
     db.get_meta.return_value = None
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
     db.get_tg_vacancy.return_value = vacancy
-    profile = SimpleNamespace(location=LOCATION, headline='Recruiter')
+    profile, _ = profiles()
+    profile.location = LOCATION
+    profile.headline = 'Recruiter'
     cfg = Config()
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
@@ -368,8 +371,12 @@ def test_autopilot_remote_reaches_prepare(monkeypatch):
     cfg = Config()
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
+    profile, _ = profiles()
+    profile.headline = 'Recruiter'
+    profile.target_roles = ['Recruiter']
+    profile.location = LOCATION
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
-        profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: SimpleNamespace(location=LOCATION), cfg=cfg))
+        profile=profile, profile_for=lambda key: profile, cfg=cfg))
     prepare = AsyncMock(return_value=None)
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -387,8 +394,11 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     cfg = Config()
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
+    profile, _ = profiles()
+    profile.headline = 'Recruiter'
+    profile.target_roles = ['Recruiter']
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: SimpleNamespace(), cfg=cfg))
+        app=SimpleNamespace(profile=profile, profile_for=lambda key: profile, cfg=cfg))
     prepare = AsyncMock()
     monkeypatch.setattr(outreach, '_prepare', prepare)
     monkeypatch.setattr(outreach, '_can_send', lambda ctx: True)
@@ -396,6 +406,7 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     prepare.assert_not_awaited()
     db.update_tg_vacancy.assert_called_once_with(7, outreach_status='needs_manual')
     ctx.notifier.send.assert_awaited_once()
+    assert 'страна вакансии не определена' in ctx.notifier.send.await_args.args[0]
 
 
 def test_russian_relocation_requirements_are_not_offers():

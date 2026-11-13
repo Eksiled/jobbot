@@ -242,6 +242,12 @@ def missing_scoring_fields(profile: Profile) -> list[str]:
     return _missing_from_raw(profile, derived_scoring_raw(profile))
 
 
+def all_remote_only(profiles: dict) -> bool:
+    """Whether every complete profile requires remote work."""
+    complete = [p for p in profiles.values() if p is not None and not missing_scoring_fields(p)]
+    return bool(complete) and all(effective_scoring(p).format_preference == 'remote_only' for p in complete)
+
+
 def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
     from core.language_req import candidate_languages
 

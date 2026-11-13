@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from test_scoring_v2_profiles import profiles
 
 from core.autopilot import (
     effective_mode,
@@ -13,6 +14,13 @@ from core.autopilot import (
     shadow_ready,
     shadow_stats,
 )
+from core.config import Config
+
+
+def format_block(text, location):
+    profile, _ = profiles()
+    profile.location = location
+    return pre_score_block(text, profile, Config())
 
 
 @pytest.mark.parametrize('text', ['массовый подбор', 'массовый найм', 'подбор линейного персонала',
@@ -30,11 +38,11 @@ def test_negated_mass_hiring(text):
 
 
 def test_format_gate():
-    assert pre_score_block('remote HR', 'Belgrade') is None
-    assert pre_score_block('работа в офисе Лимассол, помощь с переездом', 'Belgrade') is None
-    assert pre_score_block('Офис в Лимассоле, HR Manager', 'Belgrade') is not None
-    assert pre_score_block('HR Manager', 'Belgrade') == 'формат работы не указан (нужна удалёнка или релокация)'
-    assert pre_score_block('работа в офисе Белград', 'Belgrade') == 'офис/гибрид без явной релокации'
+    assert format_block('remote HR', 'Belgrade') is None
+    assert format_block('работа в офисе Лимассол, помощь с переездом', 'Belgrade') is None
+    assert format_block('Офис в Лимассоле, HR Manager', 'Belgrade') is not None
+    assert format_block('HR Manager', 'Belgrade') == 'формат работы не указан (нужна удалёнка или релокация)'
+    assert format_block('работа в офисе Белград', 'Belgrade') == 'офис/гибрид без явной релокации'
 
 
 @pytest.mark.parametrize('text', ['not remote', 'no remote', 'non-remote', 'remote не рассматривается',
@@ -43,12 +51,12 @@ def test_format_gate():
                                   'not a remote', 'remote is not possible', 'remote is not available'])
 def test_remote_negation(text):
     assert remote_negated(text)
-    assert pre_score_block(text, '') == 'удалёнки нет (в тексте отрицание)'
+    assert format_block(text, '') == 'удалёнки нет (в тексте отрицание)'
 
 
 def test_remote_negation_boundaries_and_relocation():
     assert not remote_negated('notification remotecontrol')
-    assert pre_score_block('not remote, помощь с переездом', '') is None
+    assert format_block('not remote, помощь с переездом', '') is None
 
 
 def test_quiet_hours():

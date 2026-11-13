@@ -46,18 +46,9 @@ async def _edit_or_send(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup) 
 
 def _main_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
-    hh_remote = c.hh.search.schedule == "remote"
-    tg_remote = c.tg_monitor.filter.require_remote
-    if hh_remote and tg_remote:
-        fmt = "только remote"
-    elif not hh_remote and not tg_remote:
-        fmt = "любой"
-    else:
-        fmt = "⚠️ разный (HH/TG)"
     rows = [
         [_btn("👥 Профили", "prof")],
         [_btn("👔 Роли", "roles")],
-        [_btn(f"🖥 Формат: {fmt}", "fmt")],
         [_btn("📄 Настройка по CV", "do_onboard")],
         [_btn("📌 Отложенные", "do_deferred")],
         [_btn("⏳ Пропущенное", "do_noreact")],
@@ -613,14 +604,6 @@ async def setup(ctx: AppContext) -> None:
             await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
             await cb.answer(toast)
             return
-        elif data == "fmt":
-            remote = c.hh.search.schedule == "remote" and c.tg_monitor.filter.require_remote is True
-            c.hh.search.schedule = None if remote else "remote"
-            c.tg_monitor.filter.require_remote = not remote
-            set_override(["hh", "search", "schedule"], c.hh.search.schedule)
-            set_override(["tg_monitor", "filter", "require_remote"], c.tg_monitor.filter.require_remote)
-            toast = "Формат: любой" if remote else "Формат: только remote"
-            kb = _main_kb(ctx)
         elif data == "lim_menu":
             kb = _lim_kb(ctx)
         elif data in ("lim:inc", "lim:dec"):

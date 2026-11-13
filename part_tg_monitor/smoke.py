@@ -100,19 +100,28 @@ def check_pipeline(fixture, row, *, info=None, delivered=None):
 
 
 _V2_TOL = 1e-6
-# Короткие русские имена пунктов v2 для подписей проверок (ключи — из core.scoring_v2.CRITERIA).
-_V2_NAMES = {'format': 'формат', 'domain': 'домен', 'company_model': 'модель компании', 'salary': 'зарплата'}
-# Пороговые правила по фикстурам: (пункт, вид, границы). LLM недетерминирован — проверяем коридоры, не точный балл.
+# Русские имена проверяемых пунктов разбивки v2 (ключи — из core.scoring_v2.CRITERIA).
+_V2_NAMES = {'format': 'формат', 'domain': 'домен', 'company_model': 'модель компании'}
+# Правила по фикстурам: (пункт, вид, границы); salary_bonus проверяется отдельно от разбивки.
 _V2_RULES = {
     'relocation': (('format', 'le', 0.2),),
     'plain_remote': (('format', 'eq', 1.0), ('domain', 'eq', 1.0)),
-    'agency': (('company_model', 'eq', 0.3),),
-    'code_phrase': (('salary', 'eq', 1.0),),
+    'agency': (('company_model', 'eq', 0.5),),
+    'code_phrase': (('salary_bonus', 'bonus', 10),),
 }
 
 
 def _v2_num(value):
     return f'{value:g}'
+
+
+def _v2_salary_bonus_check(v2, expected):
+    title = f'v2 бонус зарплаты = {expected:+g}'
+    bonus = v2.get('salary_bonus')
+    points = bonus.get('points') if isinstance(bonus, dict) else None
+    if type(points) not in (int, float) or not math.isfinite(points):
+        return CheckResult(f'{title} (нет данных)', False)
+    return CheckResult(f'{title} (факт {points:+g})', points == expected)
 
 
 def _v2_item_check(v2, name, kind, bound):
@@ -148,7 +157,9 @@ def check_v2(fixture, v2, *, card_line=False, buttons=(), breakdown=None, reason
     if fixture.key == 'low_info':
         checks.append(CheckResult(f'v2 итог ≤ 30 (факт {score})', score <= 30) if is_int
                       else CheckResult('v2 итог ≤ 30 (нет данных)', False))
-    checks.extend(_v2_item_check(v2, *rule) for rule in _V2_RULES.get(fixture.key, ()))
+    checks.extend(_v2_salary_bonus_check(v2, bound) if kind == 'bonus'
+                  else _v2_item_check(v2, name, kind, bound)
+                  for name, kind, bound in _V2_RULES.get(fixture.key, ()))
     return checks
 
 

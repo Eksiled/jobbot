@@ -493,7 +493,7 @@ def _default_scoring_presets() -> dict[str, Any]:
     return {
         "hr": {
             "weights": {
-                "salary": 0.22, "role_grade": 0.20, "tasks": 0.16, "format": 0.14, "domain": 0.10,
+                "role_grade": 0.20, "tasks": 0.16, "format": 0.14, "domain": 0.10,
                 "company_tier": 0.06, "company_model": 0.04, "employment": 0.04, "currency": 0.02,
                 "stack": 0.02,
             },
@@ -504,15 +504,14 @@ def _default_scoring_presets() -> dict[str, Any]:
                 # ТЕСТОВЫЕ: все значения, кроме same/other.
                 "role_grade": {
                     "same": 1.0, "above_1": 0.7, "below_1": 0.6, "above_2plus": 0.4, "below_2plus": 0.3,
-                    "grade_unknown": 0.8, "other": 0.0,
+                    "grade_unknown": 0.5, "other": 0.0,
                 },
                 # ТЕСТОВОЕ: роль (target/adjacent) = max(оценка по названию, tasks_fit × role_tasks_cap).
                 "role_tasks_cap": 0.8,
-                # Зарплата выше high_ratio повышает оценку; от low_ratio до high_ratio нейтральна,
-                # ниже low_ratio снижает оценку, если не указано, что она обсуждается.
+                # Зарплата от low_ratio добавляет баллы; ниже — снижает, если не обсуждается.
                 "salary": {
                     "hours_per_month": 160, "period_guess_low": 0.2, "period_guess_high": 5,
-                    "high_ratio": 1.20, "high": 1.0, "low_ratio": 0.80, "below": 0.0,
+                    "low_ratio": 0.80, "bonus_match": 10, "bonus_below": -10,
                 },
                 "format": {
                     "remote_only": {"remote": 1.0, "hybrid": 0.2, "office": 0.1},
@@ -533,11 +532,11 @@ def _default_scoring_presets() -> dict[str, Any]:
                 },
                 "startup_risk_domains": ["crypto", "web3", "igaming"],
                 "startup_risk_penalty": 0.15,
-                # ТЕСТОВЫЕ: outsource/outstaff/agency.
-                "company_model": {"product": 1.0, "outsource": 0.3, "outstaff": 0.3, "agency": 0.3},
-                # ТЕСТОВОЕ: contract_unknown.
+                # ТЕСТОВЫЕ: outsource/outstaff.
+                "company_model": {"product": 1.0, "outsource": 0.3, "outstaff": 0.3, "agency": 0.5},
+                # Неизвестный срок контракта не приносит баллов.
                 "employment": {
-                    "full_time": 1.0, "contract_long": 0.8, "contract_short": 0.4, "contract_unknown": 0.6,
+                    "full_time": 1.0, "contract_long": 0.8, "contract_short": 0.4, "contract_unknown": 0.0,
                     "project": 0.4, "part_time": 0.2, "contract_long_months": 3,
                 },
                 # ТЕСТОВЫЕ.

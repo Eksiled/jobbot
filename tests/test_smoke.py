@@ -11,6 +11,8 @@ from core.catalog import low_info_post
 from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
 from core.relocation import OFFICE_CUT_REASON
+from core.scoring_v2 import effective_scoring, resolve_preset, score_v2
+from core.scoring_v2_shadow import v2_entry
 from part_tg_monitor import smoke_io
 from part_tg_monitor.smoke import (
     FIXTURES,
@@ -261,12 +263,16 @@ def test_check_v2_common_checks_only(key):
     ('plain_remote', _v2(format=1.0, domain=1.0), [('v2 формат = 1 (факт 1)', True), ('v2 домен = 1 (факт 1)', True)]),
     ('plain_remote', _v2(format=1.0, domain=0.7), [('v2 формат = 1 (факт 1)', True), ('v2 домен = 1 (факт 0.7)', False)]),
     ('plain_remote', _v2(format=0.6), [('v2 формат = 1 (факт 0.6)', False), ('v2 домен = 1 (нет данных)', False)]),
-    ('agency', _v2(company_model=0.1 + 0.2), [('v2 модель компании = 0.3 (факт 0.3)', True)]),
-    ('agency', _v2(company_model=1.0), [('v2 модель компании = 0.3 (факт 1)', False)]),
-    ('agency', _v2(company_model=None), [('v2 модель компании = 0.3 (нет данных)', False)]),
-    ('code_phrase', _v2(salary=1.0), [('v2 зарплата = 1 (факт 1)', True)]),
-    ('code_phrase', _v2(salary=0.0), [('v2 зарплата = 1 (факт 0)', False)]),
-    ('code_phrase', _v2(salary=True), [('v2 зарплата = 1 (нет данных)', False)]),
+    ('agency', _v2(company_model=0.5), [('v2 модель компании = 0.5 (факт 0.5)', True)]),
+    ('agency', _v2(company_model=1.0), [('v2 модель компании = 0.5 (факт 1)', False)]),
+    ('agency', _v2(company_model=None), [('v2 модель компании = 0.5 (нет данных)', False)]),
+    ('code_phrase', dict(_v2(), salary_bonus={'points': 10}), [('v2 бонус зарплаты = +10 (факт +10)', True)]),
+    ('code_phrase', dict(_v2(), salary_bonus={'points': -10}), [('v2 бонус зарплаты = +10 (факт -10)', False)]),
+    ('code_phrase', dict(_v2(), salary_bonus={'points': 0}), [('v2 бонус зарплаты = +10 (факт +0)', False)]),
+    ('code_phrase', _v2(), [('v2 бонус зарплаты = +10 (нет данных)', False)]),
+    ('code_phrase', dict(_v2(), salary_bonus={}), [('v2 бонус зарплаты = +10 (нет данных)', False)]),
+    ('code_phrase', dict(_v2(), salary_bonus={'points': True}), [('v2 бонус зарплаты = +10 (нет данных)', False)]),
+    ('code_phrase', dict(_v2(), salary_bonus='invalid'), [('v2 бонус зарплаты = +10 (нет данных)', False)]),
 ])
 def test_check_v2_fixture_rules(key, v2, labels):
     checks = check_v2(_fx(key), v2, **_V2_OK)
@@ -281,7 +287,7 @@ def test_check_v2_broken_breakdown_is_no_data():
 
 def test_render_report_v2_block_lists_only_failures():
     ok = FixtureResult(_fx('code_phrase'), True, score=80, checks=[CheckResult('a', True)],
-                       v2_checks=check_v2(_fx('code_phrase'), _v2(salary=1.0), **_V2_OK))
+                       v2_checks=check_v2(_fx('code_phrase'), dict(_v2(), salary_bonus={'points': 10}), **_V2_OK))
     bad = FixtureResult(_fx('relocation'), True, score=70, checks=[CheckResult('b', True)],
                         v2_checks=check_v2(_fx('relocation'), _v2(format=0.6), **_V2_OK))
     none = FixtureResult(_fx('agency'), True, score=60, checks=[CheckResult('c', False)],
@@ -335,6 +341,27 @@ _V2_FACTS = {
     'salary_currency': 'USD', 'salary_period': 'month', 'pay_currency_kind': 'crypto',
     'employment': 'full_time', 'contract_months': None, 'stack_vacancy': [], 'detail_level': 'medium',
 }
+
+
+@pytest.mark.parametrize('key,facts', [
+    ('relocation', {'role_kind': 'target', 'vacancy_grade': 'senior', 'tasks_fit': 0.8,
+                    'work_format': 'office', 'office_country': 'Cyprus', 'domain': 'fintech'}),
+    ('plain_remote', {'role_kind': 'target', 'work_format': 'remote', 'domain': 'crypto',
+                      'company_model': 'product', 'tasks_fit': 0.8}),
+    ('agency', {'role_kind': 'target', 'vacancy_grade': 'senior', 'work_format': 'remote',
+                'company_model': 'agency', 'tasks_fit': 0.8}),
+    ('code_phrase', {'role_kind': 'target', 'work_format': 'remote', 'domain': 'fintech',
+                     'company_tier': 'startup', 'company_model': 'product', 'tasks_fit': 0.8,
+                     'salary_min': 250000, 'salary_currency': 'RUB', 'salary_period': 'month'}),
+])
+def test_v2_fixture_rules_match_real_engine(key, facts):
+    scoring = {**_V2_SCORING, 'salary_expectations': [
+        {'amount': 250000, 'currency': 'RUB', 'period': 'month'}]}
+    sp = effective_scoring(Profile(scoring=scoring))
+    preset = resolve_preset(Config(), sp)
+    entry = v2_entry(score_v2(facts, sp, preset), 'hr')
+    checks = check_v2(_fx(key), entry, card_line=True, buttons=('v2b:tg:1',), breakdown='x')
+    assert all(check.passed for check in checks), [(check.label, check.passed) for check in checks]
 
 
 def _v2_smoke_ctx(tmp_path, monkeypatch, extract):

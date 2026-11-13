@@ -547,3 +547,15 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - 13.11 ~22:25 статус очереди онборда (push, 18 крипто/web3 + devs_it/itjobs_nocode/stablegram): {'active': 5, 'queued': 13} ['job_web3', 'yourweb3jobs', 'cryptojobslist', 'devs_it', 'itjobs_nocode'] 0 (статусы / вступили / строк с ошибкой). Бот идёт сам, ~1 канал за 40 мин; итог вступлений — проверить утром (`channel_onboard` mode=push).
 - Хвосты сессии 2-го акка 13.11: similar_state — день 56/60, `done` 64 seed (повтор не раньше 7 дней); worktree `.claude/worktrees/similar-collector` (ветка сведена в dev 4bea1bd) — можно удалить при сворачивании;
   ждут решения владельца: подписка на 3 HR (hr_vacancies_kz, hrjobskazakhstan, techmaaai); варианты следующих задач — similar для 31 HR-shortlist, similar для 24 новых shortlist, проверка 4 HR-чатов (hr_recrute, job_in_hr, hr_only, hr_logovo).
+
+## 13.11 ~23:50 — перечитка превью t.me/s для правила «агрегатор» (сигнал мейна; 0 вызовов Telegram API, без резолвов)
+- Перед прогоном: бэкофф на 429 включён во всех режимах `fetch_channel_preview.py` (ветка claude/preview-backoff, 86cd547; раньше при `--usernames` 429 молча = «без превью»).
+- Выборка: candidate shortlist+keep без чатов — 1121 канал (весь каталог ~4,4 ч — отложен). Пауза 2–5 с, бэкофф 60/120/240 с.
+- Вывод: `data/tgstat_pool/recheck_preview_20261113.jsonl`, лог `recheck_preview_20261113.log`. Итог — ниже.
+
+### 14.11 — перечитка превью t.me/s (shortlist+keep, без чатов) — ИТОГ
+- каналов 1121; с постами 1112; без превью 9; постов 21063; 429 — 0; ошибок 0.
+- файл: data/tgstat_pool/recheck_preview_20261113.jsonl (links/buttons есть) · лог recheck_preview_20261113.log.
+- 14.11 dry-run aggregator (порог >5): 180 к отклонению (shortlist 151 / keep 29); главный источник серий — max.ru (34 канала, ссылки «мы в MAX»); без max.ru → 152, без соцсетей/мессенджеров → 127, + без форм → 120. Не применено (ждём решение владельца). Полный список — заметка aggregator-dryrun-14nov.md в общей папке сессий.
+- 14.11 повтор dry-run aggregator (ветка claude/aggregator-neutral-hosts: мессенджеры/соцсети/формы не сторонние + allowlist 10 крипто-досок в data/overrides.yaml): 160 к отклонению (shortlist 141 / keep 19; ≥50% вакансий — 103). Промежуточно 119→118 (фикс «слово.Слово» не ссылка) →160 (фикс: хэштег-анкоры в последней строке больше не маскируют ссылку на сайт выше). Спорные: ya_jobs/ya_jobs_pm (yandex.ru/jobs — сайт самого работодателя), tj_collega (t-j.ru, Т-Банк). Не применено.
+- 14.11 01:19 --apply aggregator: помечено 157 (rejected, reject_reason=aggregator); allowlist +ya_jobs/ya_jobs_pm/tj_collega (бэкап overrides: data/backups/overrides.yaml.20261114.pre_allow_employers). Бэкап БД: data/backups/db.sqlite.20261114-011946.pre_catalog_cleanup. Итог каталога: candidate 3362, rejected 363.

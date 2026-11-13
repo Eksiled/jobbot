@@ -482,3 +482,13 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - **support_ops — 0 keep** (2-я ревизия подряд): в RU-сегменте хэштегами поддержку не размечают; искать другим путём (каналы-доноры, похожие каналы).
 - Одиночные общие слова (учитель, наставник, куратор, тренер, журналист, корректор, переводчик, рерайтер, техподдержка) — спам-захват, как англ. теги 09.11.
 - `config/catalog_collector_tags.yaml`: 72 → **82 тега** (finance 8, education 5, content 5). Collect по ним — не запускался.
+
+## 13.11 ~15:39–16:50 — collect по 10 новым тегам слабых направлений + пайплайн (апрув владельца «4а» через мейн)
+- `collect --pages 2 --max-calls 20 --tags data/tg_hashtag_pool/tags_weak_keep_13nov.yaml`: **14 вызовов, 0 FloodWait, +26 кандидатов** (finance 22, education 3, content 1).
+  `collector_state.json` общий для всех списков тегов: сохранён в `collector_state.before_weak_20261113.json`, на время прогона `next_index=0`, после — возвращён 21 (позиция основного списка). Счётчик дня 158/300.
+  Из 22 finance — 18 спам-сеть `rabota*_podrabotka*_dengiq`/`vakansii*_podrabotka*` (#помощник_бухгалтера); реальные: ivankinarecruitment, biznesinalogi_vacancy, ezbuh, vasbuhgalterkms, workingdubai.
+- preview `--usernames <26>` → `data/tgstat_pool/collector_preview_tg_hashtag2_20261113_weak.jsonl` (490 постов); бэкап `data/backups/db.sqlite.20261113-164118` → catalog_build:
+  новых 3 + обновлено 3544, каталог **3607** (shortlist 798 / keep 390 / drop 2029 / NULL 330). Новые 26: shortlist 7 / keep 17 / drop 2.
+- бэкап `db.sqlite.20261113-164345` → label без LLM (размечено 992); бэкап `db.sqlite.20261113-164621` → label `--llm`: 787 попыток (почти всё — кеш), 0 ошибок, 1 WARN (@kasbim_uz).
+  Итог по 992: hr 26, finance 20, education 9, content 35, support_ops 14. Новые 26: finance keep 16 (спам-сеть осела в keep, не в shortlist — на подписку не попадёт), education shortlist 2 / drop 1,
+  finance shortlist 1 / drop 1, content shortlist 1, hr shortlist 1, mixed 1, other 2. Логи `data/tgstat_pool/*_20261113_weak.log`.

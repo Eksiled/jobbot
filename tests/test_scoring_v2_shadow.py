@@ -151,6 +151,7 @@ def test_v2_entry_shape_is_serializable():
     assert entry["cap"] == 70 and entry["bonuses"] == {"relocation": 7.0}
     assert [item["name"] for item in entry["breakdown"]] == list(CRITERIA)
     assert all(set(item) == {"name", "weight", "value", "contribution"} for item in entry["breakdown"])
+    assert entry["salary_bonus"] == {"points": 10.0, "note": "зарплата соответствует ожиданиям или выше"}
     assert json.loads(json.dumps(entry, ensure_ascii=False)) == entry
 
 
@@ -234,11 +235,11 @@ def test_format_breakdown_text():
     assert lines[0] == f"🧪 Разбивка v2: {entry['score']}% (пресет hr)"
     assert "• Задачи — 16% × 80%" in lines
     assert "• Стек — 2% (нет данных)" in lines
-    assert all(any(line.startswith(f"• {label} — ") for line in lines) for label in CRITERION_LABELS.values())
+    assert all(any(line.startswith(f"• {label} — ") for line in lines) for name, label in CRITERION_LABELS.items() if name in CRITERIA)
     assert "Бонусы: релокация +7" in lines
     assert "Потолок детальности: 70" in lines
     assert any(line.startswith("Пометки: ") and "потолок 70" in line for line in lines)
-    assert set(CRITERION_LABELS) == set(CRITERIA)
+    assert set(CRITERION_LABELS) == set(CRITERIA) | {"salary"}
 
 
 def test_format_breakdown_without_bonuses_and_cap():
@@ -507,7 +508,7 @@ def test_init_broken_preset_disables_with_one_alert(caplog):
     assert ctx.scoring_v2_enabled is False
     ctx.notifier.send.assert_awaited_once()
     message = ctx.notifier.send.await_args.args[0]
-    assert "Скоринг v2 выключен" in message and "weights.salary" in message
+    assert "Скоринг v2 выключен" in message and "неизвестное имя 'salary'" in message
     assert caplog.text.count("ошибка конфигурации") == 2
 
 
@@ -1306,3 +1307,19 @@ def test_salary_warning_serialization_and_cards():
     lines = format_card(vac, {"score": 90}, None, 55, [warning, 42]).splitlines()
     assert lines[1:3] == ["🧪 v2: 55%", warning]
     assert warning not in format_card(vac, {"score": 90}, None, None, [warning])
+
+
+@pytest.mark.parametrize("points,display", [(10, "+10"), (-10, "−10"), (0, "0")])
+def test_salary_bonus_rendering(points, display):
+    entry = {"score": 50, "bonuses": {}, "salary_bonus": {"points": points, "note": "пример"}}
+    lines = format_breakdown(entry).splitlines()
+    assert lines[lines.index("Бонусы: нет") + 1] == f"Зарплата (бонус): {display} — пример"
+    entry["salary_bonus"]["note"] = None
+    assert f"Зарплата (бонус): {display}" in format_breakdown(entry).splitlines()
+
+
+def test_old_salary_breakdown_renders_unchanged():
+    entry = {"score": 50, "breakdown": [{"name": "salary", "weight": 0.22, "value": 1}], "bonuses": {}}
+    text = format_breakdown(entry)
+    assert "• Зарплата — 22% × 100%" in text
+    assert "Зарплата (бонус)" not in text

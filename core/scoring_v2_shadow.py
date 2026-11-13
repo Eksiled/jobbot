@@ -66,6 +66,7 @@ def v2_entry(result: V2Result, preset_name: str | None, work_format=None) -> dic
         "raw": round(result.raw, 2) if _is_num(result.raw) else None,
         "cap": result.cap,
         "bonuses": {name: round(points, 2) for name, points in result.bonuses.items()},
+        "salary_bonus": {"points": round(result.salary_bonus, 2), "note": result.salary_note},
         "breakdown": [
             {
                 "name": item.name,
@@ -159,6 +160,15 @@ def format_breakdown(entry) -> str | None:
         if isinstance(name, str) and _is_num(points)
     ]
     lines.append("Бонусы: " + (", ".join(parts) if parts else "нет"))
+    salary = entry.get("salary_bonus")
+    if isinstance(salary, dict) and _is_num(salary.get("points")):
+        points = salary["points"]
+        sign = "+" if points > 0 else "−" if points < 0 else ""
+        line = f"Зарплата (бонус): {sign}{_points(abs(points))}"
+        note = salary.get("note")
+        if isinstance(note, str) and note:
+            line += f" — {note}"
+        lines.append(line)
     if _is_num(entry.get("raw")):
         lines.append(f"Балл до бонусов и потолка: {_points(entry['raw'])}")
     if _is_num(entry.get("cap")):

@@ -5,8 +5,8 @@ LLM достаёт из вакансии структурные факты (`fac
 настройки кандидата — в `Profile.scoring`.
 
 Инварианты:
-- «нет данных» (None) — НЕ отрицательный вердикт: критерий выпадает из нормировки, его вес
-  перераспределяется; если данных нет ни по одному критерию — `score=None`, а не 0;
+- «нет данных» (None) — не отрицательный вердикт, но даёт 0 баллов при полной сумме весов;
+  если данных нет ни по одному взвешенному критерию — `score=None`, а не 0;
 - `bool` никогда не число; значения вне перечислений и чужие типы трактуются как None;
 - ничего не бросает на кривых входных данных: проблемы конфигурации сообщает
   `validate_scoring_v2`, движок деградирует до None по затронутому критерию и пишет WARN.
@@ -24,7 +24,7 @@ from core.config import Config, Profile
 log = logging.getLogger(__name__)
 
 CRITERIA: tuple[str, ...] = (
-    "salary", "role_grade", "tasks", "format", "domain", "company_tier", "company_model",
+    "role_grade", "tasks", "format", "domain", "company_tier", "company_model",
     "employment", "currency", "stack",
 )
 BONUSES: tuple[str, ...] = ("relocation", "benefits")
@@ -74,6 +74,8 @@ class V2Result:
     breakdown: list[CriterionScore]
     reason: str
     warnings: tuple[str, ...] = ()
+    salary_bonus: float = 0.0
+    salary_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -414,16 +416,16 @@ _SALARY_PERIOD_NOTE = "период з/п неясен"
 _SALARY_NEGOTIABLE_NOTE = "з/п ниже ожиданий, но обсуждается"
 
 
-def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
+def _salary_bonus(facts: dict, sp: ScoringProfile, preset: Preset) -> tuple[float, str]:
     scale = _scale(preset, "salary")
     amount = _pos(facts.get("salary_max")) or _pos(facts.get("salary_min"))
     if amount is None:
-        return None, _SALARY_MISSING_NOTE
+        return 0.0, _SALARY_MISSING_NOTE
     currency = _enum(facts.get("salary_currency"), VACANCY_CURRENCIES)
     if currency is None or currency == "other":
-        return None, "валюта зарплаты неизвестна"
+        return 0.0, "валюта зарплаты неизвестна"
     if not sp.salary_expectations:
-        return None, "ожидания по зарплате не заданы"
+        return 0.0, "ожидания по зарплате не заданы"
     hours = _pos(scale.get("hours_per_month"))
     period = _enum(facts.get("salary_period"), PERIODS)
     vacancy = _to_month(amount, period, hours)
@@ -437,33 +439,33 @@ def _salary_value(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
         rate_to = _pos(preset.fx_to_usd.get(currency))
         if rate_from is None or rate_to is None:
             log.warning("scoring_v2: no fx rate for %s -> %s", first_currency, currency)
-            return None, "нет курса валюты"
+            return 0.0, "нет курса валюты"
         expected = _to_month(first_amount, first_period, hours)
         if expected is not None:
             expected = expected * rate_from / rate_to
     if vacancy is None or expected is None or expected <= 0:
         log.warning("scoring_v2: preset %s scale salary.hours_per_month missing or invalid", preset.name)
-        return None, ""
+        return 0.0, ""
     if period is None:
         # Период не указан: сумма правдоподобна как месячная → месяц, иначе з/п «не указана».
         guess_low, guess_high = _pos(scale.get("period_guess_low")), _pos(scale.get("period_guess_high"))
         if guess_low is None or guess_high is None:
             log.warning("scoring_v2: preset %s scale salary.period_guess_* missing or invalid", preset.name)
-            return None, ""
+            return 0.0, ""
         if not guess_low <= amount / expected <= guess_high:
-            return None, _SALARY_PERIOD_NOTE
-    high, low = _pos(scale.get("high_ratio")), _pos(scale.get("low_ratio"))
-    if high is None or low is None or low >= high:
+            return 0.0, _SALARY_PERIOD_NOTE
+    low = _pos(scale.get("low_ratio"))
+    match, below = scale.get("bonus_match"), scale.get("bonus_below")
+    if (low is None or not _is_num(match) or not 0 <= match <= 100
+            or not _is_num(below) or not -100 <= below <= 0):
         log.warning("scoring_v2: preset %s scale salary thresholds missing or invalid", preset.name)
-        return None, ""
+        return 0.0, ""
     ratio = vacancy / expected
-    if ratio >= high:
-        return _scale_value(preset, scale, "salary", "high"), "зарплата заметно выше ожиданий"
     if ratio >= low:
-        return None, "зарплата около ожиданий"
+        return float(match), "зарплата соответствует ожиданиям или выше"
     if facts.get("salary_negotiable") is True:
-        return None, _SALARY_NEGOTIABLE_NOTE
-    return _scale_value(preset, scale, "salary", "below"), "зарплата сильно ниже ожиданий"
+        return 0.0, _SALARY_NEGOTIABLE_NOTE
+    return float(below), "зарплата ниже ожиданий"
 
 
 def country_key(name: str, preset: Preset) -> str:
@@ -619,23 +621,24 @@ def _salary_warning(facts: dict) -> str:
 
 # --------------------------- Итог ---------------------------
 def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2Result:
-    """Итоговый балл: raw = Σ(w·v)/Σ(w по критериям с данными)·100 → бонусы → ≤100 → потолок."""
+    """Итоговый балл: raw = Σ(w·v)/Σ(w всех критериев)·100 → бонусы → 0..100 → потолок."""
     if not isinstance(facts, dict):
         log.warning("scoring_v2: facts is %s, not dict; treated as empty", type(facts).__name__)
         facts = {}
 
     scored: list[tuple[str, float, float | None, str]] = []
     for name in CRITERIA:
-        value, note = (_salary_value if name == "salary" else _SCORERS[name])(facts, profile_scoring, preset)
+        value, note = _SCORERS[name](facts, profile_scoring, preset)
         weight = _unit(preset.weights.get(name)) or 0.0
         scored.append((name, weight, value, note))
 
     warnings: tuple[str, ...] = ()
-    if any(name == "salary" and note == _SALARY_NEGOTIABLE_NOTE for name, _, _, note in scored):
+    salary_bonus, salary_note = _salary_bonus(facts, profile_scoring, preset)
+    if salary_note == _SALARY_NEGOTIABLE_NOTE:
         warnings = (_salary_warning(facts),)
 
-    weight_sum = sum(weight for _, weight, value, _ in scored if value is not None)
-    has_data = weight_sum > 0
+    weight_sum = sum(weight for _, weight, _, _ in scored)
+    has_data = weight_sum > 0 and any(weight > 0 and value is not None for _, weight, value, _ in scored)
     breakdown = [
         CriterionScore(
             name=name,
@@ -647,11 +650,13 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
         for name, weight, value, note in scored
     ]
     notes = [note for _, _, _, note in scored if note]
+    if salary_note:
+        notes.append(salary_note)
     if not has_data:
         notes.append("нет данных для оценки")
         return V2Result(
             score=None, raw=None, cap=None, bonuses={}, breakdown=breakdown,
-            reason="; ".join(notes), warnings=warnings,
+            reason="; ".join(notes), warnings=warnings, salary_note=salary_note,
         )
 
     raw = sum(item.contribution for item in breakdown)
@@ -660,7 +665,7 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
         points = (_unit(preset.bonuses.get(name)) or 0.0) * 100
         if facts.get(_BONUS_FACTS[name]) is True and points > 0:
             bonuses[name] = points
-    final = min(raw + sum(bonuses.values()), 100.0)
+    final = max(0.0, min(raw + sum(bonuses.values()) + salary_bonus, 100.0))
 
     cap: int | None = None
     detail = _enum(facts.get("detail_level"), DETAIL_LEVELS)
@@ -676,6 +681,7 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
 
     return V2Result(
         score=math.floor(final + 0.5), raw=raw, cap=cap, bonuses=bonuses, breakdown=breakdown, reason="; ".join(notes), warnings=warnings,
+        salary_bonus=salary_bonus, salary_note=salary_note,
     )
 
 
@@ -686,7 +692,8 @@ def _check_unit_table(errors: list[str], where: str, table: Any, allowed: tuple[
         return
     for name, value in table.items():
         if allowed is not None and name not in allowed:
-            errors.append(f"{where}: неизвестное имя {name!r}")
+            hint = "; зарплата теперь бонус: scales.salary.bonus_match/bonus_below" if name == "salary" and where.endswith((".weights", ".weight_overrides")) else ""
+            errors.append(f"{where}: неизвестное имя {name!r}{hint}")
         elif _unit(value) is None:
             errors.append(f"{where}.{name}: ожидается число 0..1, получено {value!r}")
 
@@ -720,17 +727,14 @@ def _check_scales(errors: list[str], where: str, scales: Any) -> None:
     )
     if not unit_ok(scales.get("role_tasks_cap")):
         errors.append(f"{where}.role_tasks_cap: ожидается число 0..1, получено {scales.get('role_tasks_cap')!r}")
-    require("salary", ("high", "below"), unit_ok, "число 0..1")
+    require("salary", ("bonus_match",), lambda v: _is_num(v) and 0 <= v <= 100, "число 0..100")
+    require("salary", ("bonus_below",), lambda v: _is_num(v) and -100 <= v <= 0, "число -100..0")
     require(
         "salary",
-        ("hours_per_month", "high_ratio", "low_ratio", "period_guess_low",
+        ("hours_per_month", "low_ratio", "period_guess_low",
          "period_guess_high"),
         pos_ok, "число > 0",
     )
-    salary = _as_dict(scales.get("salary"))
-    low, high = _pos(salary.get("low_ratio")), _pos(salary.get("high_ratio"))
-    if low is not None and high is not None and low >= high:
-        errors.append(f"{where}.salary.low_ratio: должно быть меньше high_ratio")
     formats = _as_dict(scales.get("format"))
     for preference in FORMAT_PREFERENCES:
         require(f"format.{preference}", WORK_FORMATS, unit_ok, "число 0..1", source=formats.get(preference))

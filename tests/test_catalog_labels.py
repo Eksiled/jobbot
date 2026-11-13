@@ -84,7 +84,7 @@ def test_prompt_limits_posts():
     posts = [f'unique{i} ' + 'x' * 600 for i in range(8)]
     prompt = build_prompt('example', 'title', None, posts)
     assert 'unique5' in prompt and 'unique6' not in prompt
-    assert 'x' * 501 not in prompt
+    assert 'x' * 600 in prompt
     assert 'Peer type: unknown' in prompt
 
 
@@ -110,6 +110,37 @@ def test_select_samples_fallback_and_long_text_links():
     prompt = build_prompt('example', None, None, sample)
     assert 'x' * 501 not in prompt
     assert 'x' * 500 + '\nLinks: t.me/@recruiter' in prompt
+
+
+def test_select_samples_odd_shapes_and_fill_up():
+    pool = {'posts': [None, {'text': None}, {'text': 42},
+                      {'text': 'Preview', 'date': 2, 'links': None, 'buttons': None},
+                      {'text': 'Another', 'date': 1,
+                       'links': [None, 'bad', {'url': None}, {'url': 42},
+                                 {'url': 'https://example.com/job'}]}],
+            'texts': [None, 42, ' preview ', 'Fallback', ' fallback ', 'Last']}
+    assert select_samples(pool, limit=4) == [
+        'Preview', 'Another\nLinks: example.com', 'Fallback', 'Last']
+    assert select_samples({'texts': [None, 1, 'x' * 600]}) == ['x' * 500]
+
+
+def test_select_samples_stable_order_and_prompt():
+    posts = [{'id': 'b', 'date': 10, 'text': 'Beta'},
+             {'id': 'a', 'date': 10, 'text': 'Zeta'},
+             {'id': 'a', 'date': 10, 'text': 'Alpha'},
+             {'id': 'c', 'date': None, 'text': 'Undated'},
+             {'id': 'd', 'date': 11, 'text': 'Fresh'}]
+    samples = select_samples({'posts': posts})
+    assert samples == ['Fresh', 'Alpha', 'Zeta', 'Beta', 'Undated']
+    reverse_samples = select_samples({'posts': list(reversed(posts))})
+    assert reverse_samples == samples
+    assert build_prompt('x', None, None, reverse_samples) == build_prompt('x', None, None, samples)
+
+
+def test_prompt_hard_bound_even_with_links_marker_in_text():
+    post = 'start\nLinks: ' + 'x' * 1000
+    samples = build_prompt('x', None, None, [post]).split('Posts:\n', 1)[1]
+    assert samples == post[:800]
 
 
 def test_script_with_texts_only_pool(tmp_path, monkeypatch, capsys):

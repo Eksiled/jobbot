@@ -38,20 +38,33 @@ def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
     """Select the freshest distinct post texts and their linked hosts."""
     if limit <= 0:
         return []
-    posts = [post for post in pool.get('posts', []) if post.get('text', '').strip()]
-    if not posts:
-        return _distinct_posts([text for text in pool.get('texts', []) if text.strip()])[:limit]
+
+    def normalized(text):
+        return ' '.join(text.lower().split())
+
+    def tie_breaker(post):
+        urls = tuple(item['url'] for item in (post.get('links') or []) +
+                     (post.get('buttons') or []) if isinstance(item, dict)
+                     and isinstance(item.get('url'), str))
+        return str(post.get('id')), normalized(post['text']), post['text'], urls
+
+    posts = [post for post in pool.get('posts', []) if isinstance(post, dict)
+             and isinstance(post.get('text'), str) and post['text'].strip()]
+    # Stable secondary ordering also resolves otherwise identical normalized texts.
+    posts.sort(key=tie_breaker)
     posts.sort(key=lambda post: (post.get('date') is not None, post.get('date') or 0), reverse=True)
     samples = []
     seen = set()
     for post in posts:
         text = post['text']
-        key = ' '.join(text.lower().split())
+        key = normalized(text)
         if key in seen:
             continue
         seen.add(key)
         hosts = []
-        for item in post.get('links', []) + post.get('buttons', []):
+        for item in (post.get('links') or []) + (post.get('buttons') or []):
+            if not isinstance(item, dict) or not isinstance(item.get('url'), str):
+                continue
             try:
                 url = urlsplit(item.get('url', ''))
                 host = url.hostname
@@ -73,16 +86,19 @@ def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
         samples.append(sample)
         if len(samples) == limit:
             break
+    for text in pool.get('texts', []):
+        if len(samples) == limit:
+            break
+        if not isinstance(text, str) or not text.strip() or normalized(text) in seen:
+            continue
+        seen.add(normalized(text))
+        samples.append(text[:500])
     return samples
 
 
 def build_prompt(username: str, title: str | None, peer_type: str | None, posts: list[str]) -> str:
     """Build a classification prompt from source metadata and distinct posts."""
-    def truncate(post):
-        text, separator, links = post.rpartition('\nLinks: ')
-        return text[:500] + separator + links if separator else post[:500]
-
-    samples = "\n\n".join(truncate(post) for post in _distinct_posts(posts)[:6])
+    samples = "\n\n".join(post[:800] for post in _distinct_posts(posts)[:6])
     return (
         "Classify this Telegram source. Return JSON only: "
         '{"kind": ..., "purpose": ..., "direction": ...}.\n'

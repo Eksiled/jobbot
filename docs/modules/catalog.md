@@ -74,6 +74,8 @@
 - **Правило «агрегатор» (владелец 13.11):** канал, у которого БОЛЬШЕ `onboard.aggregator_streak` (=5) постов ПОДРЯД заканчиваются ссылкой на сторонний сайт вместо контакта рекрутёра, — агрегатор.
   - `link_kind(url, *, employer_hosts) -> 'contact'|'employer'|'external'|None` — по ХОСТУ (равен или поддомен, не подстрока): t.me/telegram, mailto/tel/tg, e-mail, телефон → contact;
     `employer_hosts` (ATS greenhouse/lever/ashby/recruitee/…, HH, Хабр Карьера, LinkedIn), поддомен `careers.`/`jobs.`, путь `/careers`, `/career`, `/vacancies`, `/vacancy`, `/вакансии`, `/karriere`, `/join-us` → employer (путь `/jobs` НЕ исключение — он у досок-агрегаторов; списка «известных досок» в коде нет); остальное (в т.ч. сокращатели) → external.
+    Запись списка вида `хост/путь` (напр. `docs.google.com/forms`) матчит хост (равен/поддомен) И префикс сегментов пути (`/document/...` — нет). Вызовы правила передают `OnboardCfg.aggregator_link_hosts` = employer + `aggregator_neutral_hosts` (мессенджеры/соцсети/формы из `config/config.yaml`, решение владельца 14.11: «мы в MAX» в хвосте — не сторонний сайт; классифицируются как employer, НЕ как контакт). Путь нормализуется (`.`/`..`, в т.ч. `%2e%2e`) до сравнения.
+    Голый домен без `http(s)://`/`www.` (класс A: «skills.Strong», «success.excellent» в тексте) — ссылка, только если хост известный (Telegram / из списков хостов) или зона в нижнем регистре и 2-буквенная либо из `_BARE_URL_TLDS` (com/net/org/io/ai/app/…).
     Телефон — только с `+`, «тел/tel/phone/телефон», `tel:` или 10–15 цифр подряд; зарплаты/годы («100 000 - 150 000», «2024-2025») и цифры внутри URL — не контакт. `@username` = контакт через `_mention_is_contact`, КРОМЕ упоминания самого канала (решение владельца 13.11: «Подписывайтесь @our_jobs» — не контакт рекрутёра); ссылки t.me на сам канал (`_self_telegram_link`, в тексте/скрытых ссылках/кнопках) тоже игнорируются. Канал берётся из `id`/`link` поста или `post_tail_kind(..., channel=)`.
   - `post_tail_kind(post, *, employer_hosts)` — с конца текста до 3 непустых строк, пропуская строки без ссылок/контактов; решающая строка: контакт > external > employer
     (есть ЛС рекрутёра — не агрегатор); скрытая ссылка относится к строке, только если её текст стоит там целым токеном; кнопки решают, только если решающей строки нет.
@@ -133,6 +135,16 @@
   отдельная причина: строка могла быть просто НЕ просмотрена, считается и показывается в отчёте, но в отбор по умолчанию НЕ входит — `DEFAULT_REASONS`, решение владельца 13.11 «1б»; включать только явно `--reasons dead_nodata,…`), `spam` (spam_share ≥ spam_min И posts_seen ≥ `SPAM_MIN_POSTS`=5 — решение владельца 13.11 «2б»: вердикт по 1–4 постам не выносим; `--spam-min-posts`),
   `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `aggregator` (13.11: серия по превью-постам из пулов `--pools` > `onboard.aggregator_streak`, кроме `aggregator_allow_channels`; чтение пулов — до транзакции записи), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
   Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
+  **Причины по меткам #152 (14.11, `LABEL_REASONS`, только явно через `--reasons`, в `DEFAULT_REASONS` не входят):** только для строк с `labeled_at`
+  (неразмеченные — без вердикта) и кроме защищённых (`purpose=vacancies` + `liveness` active_30d/active_90d + `kind` channel/chat/personal — personal с 14.11, решение владельца 3а).
+  Цифры против метки (решение 1а, 14.11): при posts_seen ≥ `JOB_SHARE_MIN_POSTS`=5 и job_posts/posts_seen ≥ `JOB_SHARE_GUARD`=0.3 причины из `JOB_SHARE_GUARDED`
+  (news_content/ads_spam/other/personal) не ставятся (`--job-share-guard`, `--job-share-min-posts`); dead/unavailable/bot/aggregator_label не затрагиваются. Причины:
+  `unavailable` (kind пуст И канала нет в `with_posts` — каналы, у которых `core.catalog_labels.select_samples` по пулам непуст; kind NULL пишется
+  и при сбое/невалидном ответе LLM, поэтому без доказательства «постов нет» — не вердикт; нет файлов пулов → `with_posts=None` → не срабатывает),
+  `ads_spam`/`news_content`/`other` (purpose), `personal`/`bot` (kind), `aggregator_label` (purpose=aggregator, кроме `aggregator_allow_channels`,
+  kw `aggregator_allow`); `dead` дополнительно при `liveness=dead`. На `--apply` строкам с `unavailable` ставится `kind='unavailable'` в той же
+  транзакции (`reject_catalog_channels(..., set_kind=)`, `COALESCE` — существующий kind не перезаписывается). `--shortlist-report` — все tier=shortlist
+  строки с выбранными причинами.
 - `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
 - `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;
   только `status='candidate'` (остальные — `skipped_non_candidate`).
@@ -145,6 +157,34 @@
   список сетки передаётся файлом `--network-file`. Непарсящийся `last_post_ts` → WARN в лог + счётчик `unparsed_ts` в отчёте.
 - Rejected-строки исключены из онборда (`DB.onboard_catalog_candidates`) и из отчётных списков `catalog_build.py`
   (`get_catalog(..., exclude_rejected=True)`); полный пересчёт метрик и разметка направлений их по-прежнему обновляют.
+
+**Метки «что это / для чего / живое ли» — `core/catalog_labels.py` (чистое) + `scripts/catalog_labels.py` (I/O), #152, 13.11:**
+Зачем: владелец хочет видеть по КАЖДОМУ кандидату каталога, что это за источник, для чего он и жив ли — и долю мусора.
+- Константы `KINDS` (channel/chat/personal/bot/unavailable), `PURPOSES` (vacancies/aggregator/news_content/ads_spam/other),
+  `LIVENESS` (active_30d/active_90d/dead/no_data).
+- `liveness(post_dates, last_post_ts, *, now, active_days=30, recent_days=90) -> str` — по самой свежей дате из пулов и
+  `last_post_ts`; без LLM. Класс B: нет дат / непарсящаяся дата → `no_data`, НЕ `dead`; дата в будущем — активен.
+- `build_prompt(username, title, peer_type, posts) -> str` — до 6 разных постов по 500 симв.; метки определены в промпте
+  общо (без ролей/доменов/каналов владельца); `unavailable` модели не предлагается (только для нечитаемых каналов).
+- `select_samples(pool, *, limit=6) -> list[str]` — образцы для промпта: есть `posts` нового парсера превью (дата, ссылки, кнопки;
+  в т.ч. перечитка `recheck_preview_*.jsonl` — берётся общей маской пулов) → 6 САМЫХ СВЕЖИХ разных постов + строка `Links:` с хостами
+  ссылок/кнопок (`t.me/<имя>` отдельно — контакт ≠ сторонний сайт; до 5 хостов); меньше 6 — добор из `texts`; порядок детерминирован (дата, затем id/текст — ключ кэша не зависит от порядка файлов); битые поля пропускаются. Пусто → канал `no_posts`.
+- `parse_labels(answer) -> dict|None` — первый JSON-объект; неизвестный kind/purpose → `None` (не пишется, не кэшируется);
+  `direction` (из `core.direction.DIRECTIONS`) только для vacancies/aggregator, иначе `None`.
+- `resolve_kind(llm_kind, peer_type, username)` — поправка только `peer_type='chat'` → chat (имя на `bot` НЕ доказательство бота — канал «jobsrobot»; регресс-тест).
+- `summarize(labels) -> dict` — счёт по kind/purpose/liveness/purpose_direction + `junk_criteria`: ОТДЕЛЬНЫЕ числа по
+  критериям мусора (ads_spam, news_content, other, personal, dead, no_data, unclassified) — без одного общего процента (решение мейна 13.11).
+- Скрипт: только `status='candidate'`; посты — `collect_from_pools` (`--pools`); без постов в пулах → LLM не зовётся, пишется
+  только liveness (обычно `no_data`; дочитка превью — отдельный шаг). DeepSeek `deepseek-chat`, `--workers` (1..8, деф. 4,
+  только HTTP в потоках, БД — главный поток), 3 попытки с бэкоффом 2/4 с (внутренние ретраи OpenAI SDK выключены `max_retries=0` — иначе кап обходится), невалидный JSON — 1 повтор; `--llm-cap` (деф. 4000)
+  считает реальные вызовы API, не попадания кэша (кэш `llm_cache`, ключ `catalog_labels_v1`). Сбой/невалид/кап → kind/purpose
+  НЕ перезаписываются (класс B), пишется только liveness; `no_data` не затирает уже известную живость. Исключение в главном цикле
+  (напр. БД занята) → флаг stop + `cancel_futures`, платные вызовы из очереди не идут. По умолчанию dry-run: каталог читается через `connect_readonly` (без миграций),
+  но LLM зовётся — поэтому без `--limit`/`--usernames` отказ; кэш `llm_cache` и в dry-run читается/пишется отдельным соединением
+  (оплаченный пробный прогон не платится повторно); сбой кэша — WARN, не вердикт; `--limit 20` печатает строку на канал; `--apply` — сначала бэкап `data/backups/db.sqlite.<ts>.pre_catalog_labels`
+  (sqlite backup API; сбой → exit 2, ничего не записано), затем `DB.set_catalog_labels` пачками по 50 (остаток дописывается в `finally` — и при падении посреди прогона). `--usernames`, `--report-json`.
+  `status`/`tier`/`direction` не трогаются; направление вакансий от LLM — в отдельной колонке `purpose_direction`
+  (`direction` ведёт `catalog_label_directions.py` для онборда). Колонки меток в экспорт каталога (`EXPORT_COLUMNS`) НЕ входят.
 
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).

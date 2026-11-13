@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Report or soft-reject candidates; apply backups are taken after DB migration."""
 import argparse
+import glob
 import logging
 import sqlite3
 import sys
@@ -17,11 +18,14 @@ sys.path.insert(0, str(ROOT))
 from core.catalog import aggregator_streak, is_aggregator  # noqa: E402
 from core.catalog_cleanup import (  # noqa: E402
     DEFAULT_REASONS,
+    JOB_SHARE_GUARD,
+    JOB_SHARE_MIN_POSTS,
     REASONS,
     SPAM_MIN_POSTS,
     parse_network_list,
     summarize,
 )
+from core.catalog_labels import select_samples  # noqa: E402
 from core.config import DB_PATH  # noqa: E402
 from core.db import DB, connect_readonly  # noqa: E402
 from scripts.catalog_build import POOL_GLOB, collect_from_pools, load_onboard_config  # noqa: E402
@@ -59,9 +63,10 @@ def _report(summary: dict, selected: set[str], streaks: dict[str, int] | None = 
         for row in summary["examples"][reason]:
             values = [str(row.get(key) if row.get(key) is not None else "-") for key in
                       ("username", "title", "posts_seen", "job_posts", "spam_share",
-                       "last_post_ts")]
+                       "last_post_ts", "kind", "purpose", "liveness")]
             print(f"  {values[0]:20.20} {values[1]:40.40} {values[2]:>6} "
-                  f"{values[3]:>6} {values[4]:>8} {values[5]}"
+                  f"{values[3]:>6} {values[4]:>8} {values[5]} "
+                  f"kind={values[6]} purpose={values[7]} liveness={values[8]}"
                   + (f" streak={streaks.get(values[0].strip().lstrip('@').lower(), 0)}"
                      if reason == 'aggregator' and streaks is not None else ''))
     print("Overlaps:")
@@ -70,6 +75,17 @@ def _report(summary: dict, selected: set[str], streaks: dict[str, int] | None = 
     marks = _marks(summary, selected)
     print(f"Union: {summary['union']}; would mark: {len(marks)}")
     return marks
+
+
+def _shortlist_report(summary: dict, selected: set[str]) -> None:
+    print("Shortlist matches:")
+    for row, reasons in summary["shortlist"]:
+        reasons = [reason for reason in reasons if reason in selected]
+        if not reasons:
+            continue
+        print(f"  {row['username']} | {row['title']} | {','.join(reasons)} | "
+              f"kind={row['kind']} purpose={row['purpose']} liveness={row['liveness']} | "
+              f"{row['job_posts']}/{row['posts_seen']}")
 
 
 def _marks(summary: dict, selected: set[str]) -> dict[str, str]:
@@ -89,8 +105,11 @@ def main(argv=None) -> int:
     parser.add_argument("--spam-min", type=float, default=0.5)
     parser.add_argument("--spam-min-posts", type=int, default=SPAM_MIN_POSTS)
     parser.add_argument("--no-jobs-min-posts", type=int, default=30)
+    parser.add_argument("--job-share-guard", type=float, default=JOB_SHARE_GUARD)
+    parser.add_argument("--job-share-min-posts", type=int, default=JOB_SHARE_MIN_POSTS)
     parser.add_argument("--examples", type=int, default=10)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--shortlist-report", action="store_true")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -106,8 +125,13 @@ def main(argv=None) -> int:
         threshold = args.aggregator_streak if args.aggregator_streak is not None else onboard.aggregator_streak
         if threshold < 1:
             raise ValueError("aggregator streak must be at least 1")
-        streaks = {name: aggregator_streak(rec['posts'], employer_hosts=onboard.employer_link_hosts)
-                   for name, rec in collect_from_pools(args.pools).items()}
+        pools = collect_from_pools(args.pools)
+        streaks = {name: aggregator_streak(rec['posts'], employer_hosts=onboard.aggregator_link_hosts)
+                   for name, rec in pools.items()}
+        # No pool files = unknown preview state: 'unavailable' must not fire (class B).
+        with_posts = (frozenset(name.strip().lstrip("@").lower() for name, rec in pools.items()
+                                if select_samples(rec))
+                      if glob.glob(args.pools) else None)
         aggregators = frozenset(name for name, streak in streaks.items()
                                 if name not in onboard.aggregator_allow_channels
                                 and is_aggregator(streak, min_streak_exclusive=threshold))
@@ -119,18 +143,27 @@ def main(argv=None) -> int:
                 def select(rows):
                     nonlocal summary
                     summary = summarize(rows, now=datetime.now(UTC), network=network, aggregator=aggregators,
+                                        aggregator_allow=frozenset(onboard.aggregator_allow_channels),
                                         dead_days=args.dead_days, spam_min=args.spam_min,
                                         spam_min_posts=args.spam_min_posts,
                                         no_jobs_min_posts=args.no_jobs_min_posts,
+                                        with_posts=with_posts,
+                                        job_share_guard=args.job_share_guard,
+                                        job_share_min_posts=args.job_share_min_posts,
                                         examples=args.examples, warn_unparsed=False)
                     return _marks(summary, selected)
 
-                _, count, backup = db.reject_catalog_channels(select, before=lambda: _backup(args.db))
+                _, count, backup = db.reject_catalog_channels(
+                    select, before=lambda: _backup(args.db),
+                    set_kind=lambda _username, reasons: (
+                        "unavailable" if "unavailable" in reasons.split(",") else None))
                 for username, value in summary["unparsed_values"]:
                     logging.getLogger("core.catalog_cleanup").warning(
                         "Unparseable last_post_ts for %s: %r", username, value)
                 print(f"Backup: {backup}")
                 _report(summary, selected, streaks)
+                if args.shortlist_report:
+                    _shortlist_report(summary, selected)
                 print(f"Updated: {count}")
             finally:
                 db.close()
@@ -138,10 +171,16 @@ def main(argv=None) -> int:
             with closing(connect_readonly(args.db)) as conn:
                 rows = [dict(row) for row in conn.execute("SELECT * FROM channel_catalog")]
             summary = summarize(rows, now=datetime.now(UTC), network=network, aggregator=aggregators,
+                                aggregator_allow=frozenset(onboard.aggregator_allow_channels),
                                 dead_days=args.dead_days, spam_min=args.spam_min,
                                 spam_min_posts=args.spam_min_posts,
-                                no_jobs_min_posts=args.no_jobs_min_posts, examples=args.examples)
+                                no_jobs_min_posts=args.no_jobs_min_posts, with_posts=with_posts,
+                                job_share_guard=args.job_share_guard,
+                                job_share_min_posts=args.job_share_min_posts,
+                                examples=args.examples)
             _report(summary, selected, streaks)
+            if args.shortlist_report:
+                _shortlist_report(summary, selected)
     except (sqlite3.Error, OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
         print(f"Cleanup failed: {exc}", file=sys.stderr)
         return 2

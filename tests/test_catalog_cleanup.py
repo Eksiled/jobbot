@@ -278,12 +278,12 @@ def test_apply_backup_matches_preupdate_and_reports_after_commit(tmp_path, monke
     original_reject = DB.reject_catalog_channels
     original_report = cleanup._report
 
-    def reject(self, select, *, before):
+    def reject(self, select, *, before, set_kind=None):
         def checked_select(rows):
             marks = select(rows)
             assert capsys.readouterr().out == ""
             return marks
-        return original_reject(self, checked_select, before=before)
+        return original_reject(self, checked_select, before=before, set_kind=set_kind)
 
     def report(summary, selected, streaks):
         with sqlite3.connect(path) as conn:
@@ -329,3 +329,207 @@ def test_dry_run_propagates_unexpected_exception(tmp_path, monkeypatch):
     monkeypatch.setattr("scripts.catalog_cleanup.summarize", fail)
     with pytest.raises(RuntimeError, match="unexpected failure"):
         main(["--db", str(path)])
+
+
+@pytest.mark.parametrize(("labels", "reason"), [
+    ({"kind": None}, "unavailable"),
+    ({"kind": "channel", "purpose": "ads_spam"}, "ads_spam"),
+    ({"kind": "channel", "purpose": "news_content"}, "news_content"),
+    ({"kind": "channel", "purpose": "other"}, "other"),
+    ({"kind": "personal"}, "personal"),
+    ({"kind": "bot"}, "bot"),
+    ({"kind": "channel", "purpose": "aggregator"}, "aggregator_label"),
+])
+def test_label_reasons(labels, reason):
+    assert reason in classify_junk(row(labeled_at="2026-11-13", **labels), now=NOW,
+                                   with_posts=frozenset())
+
+
+def test_unavailable_requires_known_missing_posts():
+    item = row(username="@Readable", kind=None, labeled_at="2026-11-13")
+    assert "unavailable" not in classify_junk(item, now=NOW, with_posts=frozenset({"readable"}))
+    assert "unavailable" not in classify_junk(item, now=NOW)
+    assert "unavailable" not in classify_junk(item, now=NOW, with_posts=None)
+    assert "unavailable" in classify_junk(item, now=NOW, with_posts=frozenset({"other"}))
+    assert summarize([item], now=NOW)["counts"]["unavailable"] == 0
+    assert summarize([item], now=NOW, with_posts=frozenset())["counts"]["unavailable"] == 1
+
+
+def test_default_reasons_exclude_label_reasons():
+    from core.catalog_cleanup import DEFAULT_REASONS, LABEL_REASONS
+    assert DEFAULT_REASONS == ("dead", "spam", "no_jobs", "network", "aggregator")
+    assert not set(DEFAULT_REASONS) & set(LABEL_REASONS)
+
+
+def test_label_protection_and_dead():
+    assert classify_junk(row(kind=None, labeled_at=None), now=NOW) == []
+    protected = row(kind="channel", purpose="vacancies", liveness="active_30d",
+                    labeled_at="2026-11-13", posts_seen=30, job_posts=0, spam_share=0.9)
+    assert classify_junk(protected, now=NOW) == ["spam", "no_jobs"]
+    assert classify_junk(row(kind="chat", purpose="vacancies", liveness="dead",
+                             labeled_at="2026-11-13"), now=NOW) == ["dead"]
+    assert classify_junk(row(kind="personal", purpose="vacancies", liveness="active_90d",
+                             labeled_at="2026-11-13"), now=NOW) == []
+    assert classify_junk(row(kind="channel", liveness="dead", labeled_at="2026-11-13",
+                             posts_seen=0, last_post_ts="2026-01-01"), now=NOW) == ["dead"]
+
+
+def test_label_aggregator_allowlist_passes_through_summary():
+    item = row(username="  @Example  ", kind="channel", purpose="aggregator",
+               labeled_at="2026-11-13")
+    assert classify_junk(item, now=NOW) == ["aggregator_label"]
+    result = summarize([item], now=NOW, aggregator_allow=frozenset({"example"}))
+    assert result["counts"]["aggregator_label"] == 0
+
+
+def _pool(tmp_path, *names):
+    import json
+    pool = tmp_path / "pool.jsonl"
+    pool.write_text("".join(json.dumps({"id": f"{name}-1", "link": f"t.me/{name}/1",
+                                        "text": "Hiring recruiter", "date": 1, "links": []}) + "\n"
+                            for name in names), encoding="utf-8")
+    return pool
+
+
+LABEL_SELECTED = "unavailable,ads_spam,news_content,other,personal,bot,aggregator_label"
+
+
+def test_label_cleanup_apply_dry_run_and_shortlist(tmp_path, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    for name in ("unreadable", "readable", "spam", "kept", "unlabeled"):
+        db.upsert_catalog_channel(name, tier="shortlist" if name == "unreadable" else "keep",
+                                  posts_seen=10, job_posts=2, title=name)
+    db.conn.execute("UPDATE channel_catalog SET labeled_at='2026-11-13' "
+                    "WHERE username IN ('unreadable', 'readable')")
+    db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='ads_spam', "
+                    "labeled_at='2026-11-13' WHERE username='spam'")
+    db.conn.execute("UPDATE channel_catalog SET status='shortlisted', labeled_at='2026-11-13' "
+                    "WHERE username='kept'")
+    db.conn.commit()
+    db.close()
+    pool = _pool(tmp_path, "readable")
+    before = path.read_bytes()
+    args = ["--db", str(path), "--pools", str(pool)]
+    assert main([*args, "--reasons", LABEL_SELECTED, "--shortlist-report", "--examples", "0"]) == 0
+    output = capsys.readouterr().out
+    assert "Shortlist matches:" in output and "unreadable | unreadable | unavailable" in output
+    assert "2/10" in output and "unavailable: 1 (selected)" in output
+    assert path.read_bytes() == before
+    assert main([*args, "--apply"]) == 0
+    assert "would mark: 0" in capsys.readouterr().out
+    assert main([*args, "--reasons", LABEL_SELECTED, "--apply"]) == 0
+    with sqlite3.connect(path) as conn:
+        rows = {name: (status, reason, kind) for name, status, reason, kind in conn.execute(
+            "SELECT username, status, reject_reason, kind FROM channel_catalog")}
+    assert rows == {"unreadable": ("rejected", "unavailable", "unavailable"),
+                    "readable": ("candidate", None, None),
+                    "spam": ("rejected", "ads_spam", "channel"),
+                    "kept": ("shortlisted", None, None),
+                    "unlabeled": ("candidate", None, None)}
+
+
+def test_unavailable_never_fires_without_pool_files(tmp_path, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("unreadable", posts_seen=10, job_posts=2)
+    db.conn.execute("UPDATE channel_catalog SET labeled_at='2026-11-13'")
+    db.conn.commit()
+    db.close()
+    assert main(["--db", str(path), "--pools", str(tmp_path / "missing" / "*.jsonl"),
+                 "--reasons", "unavailable"]) == 0
+    assert "unavailable: 0 (selected)" in capsys.readouterr().out
+
+
+def test_shortlist_report_shows_only_selected_reasons(tmp_path, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("adsonly", tier="shortlist", posts_seen=10, job_posts=2, title="a")
+    db.upsert_catalog_channel("both", tier="shortlist", posts_seen=10, job_posts=2, title="b")
+    db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='ads_spam', "
+                    "labeled_at='2026-11-13' WHERE username='adsonly'")
+    db.conn.execute("UPDATE channel_catalog SET kind='bot', purpose='ads_spam', "
+                    "labeled_at='2026-11-13' WHERE username='both'")
+    db.conn.commit()
+    db.close()
+    assert main(["--db", str(path), "--pools", str(_pool(tmp_path)), "--reasons", "bot",
+                 "--shortlist-report", "--examples", "0"]) == 0
+    report = capsys.readouterr().out.split("Shortlist matches:")[1]
+    assert "adsonly" not in report
+    assert "both | b | bot | kind=bot" in report and "bot,ads_spam" not in report
+
+
+def test_personal_vacancies_protection():
+    assert classify_junk(row(kind="personal", purpose="vacancies", liveness="active_30d",
+                             labeled_at="2026-11-13"), now=NOW) == []
+    assert classify_junk(row(kind="personal", purpose="vacancies", liveness="dead",
+                             labeled_at="2026-11-13"), now=NOW) == ["dead", "personal"]
+
+
+@pytest.mark.parametrize("labels", [
+    {"kind": "channel", "purpose": "news_content"},
+    {"kind": "channel", "purpose": "ads_spam"},
+    {"kind": "channel", "purpose": "other"},
+    {"kind": "personal", "purpose": "news_content"},
+])
+def test_job_share_guard_suppresses_content_labels(labels):
+    guarded = row(labeled_at="2026-11-13", posts_seen=10, job_posts=3, **labels)
+    assert classify_junk(guarded, now=NOW) == []
+    low_share = row(labeled_at="2026-11-13", posts_seen=100, job_posts=29, **labels)
+    assert classify_junk(low_share, now=NOW) != []
+    few_posts = row(labeled_at="2026-11-13", posts_seen=4, job_posts=4, **labels)
+    assert classify_junk(few_posts, now=NOW) != []
+    at_min = row(labeled_at="2026-11-13", posts_seen=5, job_posts=5, **labels)
+    assert classify_junk(at_min, now=NOW) == []
+
+
+def test_job_share_guard_keeps_other_reasons():
+    labeled = {"labeled_at": "2026-11-13", "posts_seen": 10, "job_posts": 5}
+    assert classify_junk(row(kind="channel", purpose="news_content", liveness="dead",
+                             **labeled), now=NOW) == ["dead"]
+    assert classify_junk(row(kind=None, **labeled), now=NOW,
+                         with_posts=frozenset()) == ["unavailable"]
+    assert classify_junk(row(kind="channel", purpose="aggregator", **labeled),
+                         now=NOW) == ["aggregator_label"]
+    assert classify_junk(row(kind="bot", purpose="ads_spam", **labeled), now=NOW) == ["bot"]
+
+
+@pytest.mark.parametrize(("posts", "jobs"), [
+    (None, None), (10, None), (None, 5), (10, "5"), (10.0, 5.0), (True, True), (0, 0)])
+def test_job_share_guard_ignores_unusable_counts(posts, jobs):
+    item = row(kind="channel", purpose="news_content", labeled_at="2026-11-13",
+               posts_seen=posts, job_posts=jobs)
+    assert "news_content" in classify_junk(item, now=NOW)
+
+
+def test_job_share_guard_keyword_args_and_summary():
+    item = row(kind="channel", purpose="ads_spam", labeled_at="2026-11-13",
+               posts_seen=10, job_posts=3)
+    assert classify_junk(item, now=NOW, job_share_guard=0.31) == ["ads_spam"]
+    assert classify_junk(item, now=NOW, job_share_min_posts=11) == ["ads_spam"]
+    assert summarize([item], now=NOW)["counts"]["ads_spam"] == 0
+    assert summarize([item], now=NOW, job_share_guard=0.5)["counts"]["ads_spam"] == 1
+
+
+def test_job_share_guard_cli_options(tmp_path, capsys):
+    path = tmp_path / "catalog.sqlite"
+    db = DB(path)
+    db.upsert_catalog_channel("newsy", posts_seen=10, job_posts=3, title="n")
+    db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='news_content', "
+                    "labeled_at='2026-11-13'")
+    db.conn.commit()
+    db.close()
+    args = ["--db", str(path), "--pools", str(_pool(tmp_path)), "--reasons", "news_content"]
+    assert main(args) == 0
+    assert "news_content: 0 (selected)" in capsys.readouterr().out
+    assert main([*args, "--job-share-guard", "0.5"]) == 0
+    assert "news_content: 1 (selected)" in capsys.readouterr().out
+    assert main([*args, "--job-share-min-posts", "11"]) == 0
+    assert "news_content: 1 (selected)" in capsys.readouterr().out
+    assert main([*args, "--apply"]) == 0
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT status FROM channel_catalog").fetchone() == ("candidate",)
+    assert main([*args, "--job-share-guard", "0.5", "--apply"]) == 0
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT status, reject_reason FROM channel_catalog").fetchone() == (
+            "rejected", "news_content")

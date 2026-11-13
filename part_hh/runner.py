@@ -38,9 +38,11 @@ from core.language_req import (
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
 from core.relocation import (
+    OFFICE_CUT_REASON,
     RELOC_ABROAD,
     RELOCATION_BADGE,
     apply_relocation_penalty,
+    office_cut,
     relocation_verdict,
 )
 from core.remote_geo import geo_eligible_profiles
@@ -944,6 +946,11 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             row = ctx.db.hh_get(v["id"])
             if not row or row["status"] != "matched" or row["recommendation_delivered_at"]:
                 continue
+            entry = v2_of(scores_from_json(row['match_scores'])) or {}
+            if text and office_cut(f"{v.get('title', '')}\n{text}", llm_format=entry.get('work_format')):
+                ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
+                ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
+                continue
             if ctx.db.hh_delivered(v["id"]):
                 ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
                 continue
@@ -1127,6 +1134,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             continue
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
+                    if office_cut(f"{v.get('title', '')}\n{text}"):
+                        if not ctx.db.hh_update_pre_send(
+                            v["id"], status="skipped", skip_reason=OFFICE_CUT_REASON
+                        ):
+                            continue
+                        ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], OFFICE_CUT_REASON)
+                        continue
                 # Короткая пауза на чтение (не антибан-задержка): длинная пауза нужна
                 # только после реального отклика, не между простым скорингом.
                 if info is None:
@@ -1224,7 +1238,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             await _ensure_v2(
                 ctx, v['id'], text, required=set(required) if required is not None else None,
             )
-            card = _format_card(v, info, published_at, ctx.db.hh_get(v['id']), ctx_profiles(ctx))
+            row = ctx.db.hh_get(v['id'])
+            entry = v2_of(scores_from_json(row['match_scores'])) if row else None
+            if office_cut(f"{v.get('title', '')}\n{text}", llm_format=(entry or {}).get('work_format')):
+                ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
+                ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
+                continue
+            card = _format_card(v, info, published_at, row, ctx_profiles(ctx))
             outcome = await _dialog_guarded(
                 ctx, vac_id=v['id'], url=v['url'], title=v['title'],
                 decide_card=card, triage_card=card,

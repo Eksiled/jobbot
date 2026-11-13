@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from core.code_phrase import confirm_lines
-from core.relocation import RELOC_ABROAD, apply_relocation_penalty
+from core.relocation import OFFICE_CUT_REASON
 from core.scoring_v2_shadow import V2_CALLBACK_PREFIX
 from core.vacancy_grade import grade_source, vacancy_grade
 
@@ -49,10 +49,14 @@ class FixtureResult:
     v2_checks: list[CheckResult] = field(default_factory=list)
 
 
-def check_pipeline(fixture, row, *, info=None, penalty=15):
+def check_pipeline(fixture, row, *, info=None, delivered=None):
     info = info or {}
     row = dict(row) if row is not None else {}
     relevance = row.get('relevance', info.get('relevance'))
+    if fixture.key == 'relocation':
+        return [CheckResult('фильтр: rejected', relevance == 'rejected'),
+                CheckResult('причина отказа', info.get('reason') == OFFICE_CUT_REASON),
+                CheckResult('не доставлена', not delivered and row.get('status') != 'digested')]
     checks = [CheckResult('фильтр: ' + str(relevance or 'нет результата'), relevance in ('relevant', 'maybe')),
               CheckResult('доставлена в дайджест', row.get('status') == 'digested')]
     checks.append(CheckResult('оценка мэтча', type(row.get('match_score')) is int))
@@ -66,11 +70,6 @@ def check_pipeline(fixture, row, *, info=None, penalty=15):
         checks.append(CheckResult('нет кнопки «Написать»', not any(b.startswith('tgout:') for b in buttons)))
     else:
         checks.append(CheckResult('кнопка «Написать»', any(b.startswith('tgout:') for b in buttons)))
-    if fixture.key == 'relocation':
-        raw = info.get('raw_score')
-        expected = apply_relocation_penalty({'winner': {'score': raw}}, {'winner': info.get('verdict')}, penalty)['winner']['score']
-        checks.extend([CheckResult('плашка релокации', info.get('verdict') == RELOC_ABROAD and bool(info.get('badge'))),
-                       CheckResult('штраф релокации', type(raw) is int and row.get('match_score') == expected)])
     if fixture.key == 'plain_remote':
         checks.append(CheckResult('уровень IC', vacancy_grade(grade_source(None, fixture.text)) == 'ic'))
     if fixture.key == 'agency':
@@ -182,10 +181,17 @@ def render_report(results):
     checks = [c for result in results for c in result.checks]
     v2_checks = [c for result in results for c in result.v2_checks]
     v2_total = f'{sum(c.passed for c in v2_checks)}/{len(v2_checks)}' if v2_checks else ''
-    lines = [f'🧪 Смоук: {sum(r.delivered for r in results)}/{len(results)} дошли, проверок {sum(c.passed for c in checks)}/{len(checks)} ✅'
+    expected_cut = [r for r in results if r.fixture.key == 'relocation']
+    regular = [r for r in results if r.fixture.key != 'relocation']
+    cut_ok = sum(not r.delivered and bool(r.checks) and all(c.passed for c in r.checks) for r in expected_cut)
+    cut_text = f' · {cut_ok}/{len(expected_cut)} отсечена как ожидалось' if expected_cut else ''
+    lines = [f'🧪 Смоук: {sum(r.delivered for r in regular)}/{len(regular)} дошли{cut_text}, проверок {sum(c.passed for c in checks)}/{len(checks)} ✅'
              + (' · v2 ' + v2_total if v2_total else '')]
     for n, result in enumerate(results, 1):
-        state = '✅ дошла' if result.delivered else '❌ ' + (result.detail or 'не дошла')[:180]
+        if result.fixture.key == 'relocation' and not result.delivered and result.checks and all(c.passed for c in result.checks):
+            state = '✅ отсечена (офис/гибрид)'
+        else:
+            state = '✅ дошла' if result.delivered and result.fixture.key != 'relocation' else '❌ ' + (result.detail or 'не дошла')[:180]
         score = f' · мэтч {result.score}%' if result.score is not None else ''
         if result.raw_score is not None and result.raw_score != result.score:
             difference = result.raw_score - result.score if result.score is not None else None

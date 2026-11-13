@@ -43,6 +43,27 @@ def test_matched_and_already_seen(setup):
     assert detail.await_count == 1
 
 
+def test_hybrid_description_filtered_before_analysis(setup):
+    ctx, _, detail = setup
+    detail.return_value = ('<script type="application/ld+json">'
+                           '{"@type":"JobPosting","description":"Hybrid role"}</script>')
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == counts['filtered'] == 1
+    assert ctx.db.habr_get('1')['status'] == 'filtered'
+
+
+def test_v2_office_filtered_before_delivery(setup, monkeypatch):
+    ctx, _, _ = setup
+    async def office(_ctx, _text, scores, key, **kwargs):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+    monkeypatch.setattr(runner, 'with_v2', office)
+    counts = asyncio.run(runner.run_habr_pass(ctx))
+    assert counts['office_cut'] == counts['filtered'] == 1
+    assert ctx.db.habr_get('1')['status'] == 'filtered'
+    ctx.notifier.send.assert_not_awaited()
+
+
 def test_geo_locked_excluded_without_llm(setup):
     ctx, _, detail = setup
     profile = Profile(scoring={'location_country': 'Armenia'})

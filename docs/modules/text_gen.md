@@ -167,7 +167,19 @@
   (remote/unclear, релокация есть, офис в стране кандидата) · `RELOC_ABROAD` (office/hybrid в другой стране, без релокации) ·
   `RELOC_UNKNOWN` (office/hybrid, страну не определить — НЕ вердикт: без штрафа/плашки, только автопилот → needs_manual);
   `apply_relocation_penalty(scores, verdicts, penalty)` (новый dict, clamp 0, «; штраф −N: …» в reason); `RELOCATION_BADGE`;
-  `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH). Штраф —
+  `autopilot_relocation_block(verdict)` → причина или None (общий предикат TG-автопилота и будущего HH).
+  **#142 (13.11) — жёсткий отсев офиса/гибрида:** `office_cut(text, llm_format=None, fmt=None) -> bool` + `OFFICE_CUT_REASON`
+  («формат: офис/гибрид без релокации»). Режет при формате hybrid/onsite (`fmt` — формат, посчитанный вызывающим, иначе
+  `work_format(text)`) или при unclear + LLM-формат office/onsite/hybrid, если в тексте нет ни одного remote-сигнала
+  (`work_format_signals`). НЕ режет: `has_relocation(text)` (визовая поддержка / релокационный пакет) · remote (в т.ч. «remote or
+  hybrid») · unclear без данных LLM (класс B). Зовут ВСЕ источники независимо от `require_remote` и профиля: TG `_classify` +
+  `_deliver_row` (после v2), HH `run_hh_cycle` (после keyword-гейта и перед карточкой) + `_send_screen_results`, Хабр
+  `run_habr_pass` (до LLM и после v2), LinkedIn `run_linkedin_pass` (до LLM и ветка «1б»). С #142 `_HYBRID` не ловит
+  «hybrid cloud/infrastructure/infra/model/app(s)/approach/environment»; `has_relocation` не считает предложением требования
+  («relocation required / at your own expense / обязательна / за свой счёт», «valid / must have work permit», «work permit required»),
+  «relocation package/support/assistance» — предложение. Отрицания — по-прежнему по всему хвосту/началу текста (`_NEG_BEFORE`/`_NEG_AFTER`).
+  После #142 штраф/плашка релокации (`relocation_verdict`→`RELOC_ABROAD`, `apply_relocation_penalty`, `RELOCATION_BADGE`) на НОВЫХ
+  вакансиях TG/HH практически недостижимы (те же условия режутся раньше); код оставлен — старые записи, `tg_deferred_card`, автопилот, письма. Штраф —
   `cfg.general.relocation_penalty` (15). Зовут: `part_tg_monitor._deliver_row`, `part_hh._analyze_profiles`, `part_tg_outreach`
   (`tg_deferred_card`, `autopilot_tick`), `TextGen.cover_letter/outreach` (`RELOCATION_ASK_RULE`).
 - **`core/agency.py` (09.11, потолок для роли внутри агентства)** — ЧИСТЫЙ: `agency_verdict(text, domain='', company='')` →

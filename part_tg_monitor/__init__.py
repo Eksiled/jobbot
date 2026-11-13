@@ -40,9 +40,11 @@ from core.language_req import (
     required_languages,
 )
 from core.relocation import (
+    OFFICE_CUT_REASON,
     RELOC_ABROAD,
     RELOCATION_BADGE,
     apply_relocation_penalty,
+    office_cut,
     relocation_verdict,
 )
 from core.remote_geo import geo_eligible_profiles
@@ -60,9 +62,7 @@ from part_tg_monitor.filtering import (
     classify_apply,
     extract_contact,
     first_telegram_contact,
-    has_relocation,
     keyword_match,
-    work_format,
 )
 from part_tg_monitor.retry import retry_decision
 from part_tg_outreach.routing import (
@@ -792,6 +792,11 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 except Exception:
                     v2_save_failed = True
                     ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
+            entry = v2_of(shadow) or {}
+            if office_cut(apply_text, llm_format=entry.get('work_format')):
+                ctx.db.update_tg_vacancy(vac_id, status='low_match', match_reason=OFFICE_CUT_REASON)
+                ctx.log.info('[part_tg_monitor] пропуск %s (%s)', vac_id, OFFICE_CUT_REASON)
+                return 'terminal'
         if resolved_username and resolved_username != sender_username:
             sender_username = resolved_username
             origin_label = sender_username
@@ -1178,11 +1183,8 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
 
     keyword_passed = decision == "pass"
 
-    # Фильтр формата (дёшево, до LLM): режем ТОЛЬКО явный офис без релокации.
-    # Remote / Hybrid / «не указано» / с релокацией — оставляем.
-    if keyword_passed and f.require_remote:
-        if work_format(text) == "onsite" and not has_relocation(text):
-            return "rejected", matched_str, "формат: офис без релокации"
+    if office_cut(text):
+        return "rejected", matched_str, OFFICE_CUT_REASON
 
     run_llm = f.use_llm and (keyword_passed or not f.llm_on_keyword_match_only)
 

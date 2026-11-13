@@ -4,10 +4,11 @@ import re
 RELOC_OK = "ok"
 RELOC_ABROAD = "abroad"
 RELOC_UNKNOWN = "unknown"
+OFFICE_CUT_REASON = "формат: офис/гибрид без релокации"
 RELOCATION_BADGE = "⚠️ Офис/гибрид за рубежом, релокация не упомянута"
 
 _REMOTE = re.compile(r"\b(?:удал[её]н\w*|дистанционн\w*|remote|work from home|wfh|из любой точки|remote[\s-]?first|fully remote|можно из дома|work from anywhere)\b", re.I)
-_HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid)\b", re.I)
+_HYBRID = re.compile(r"\b(?:гибрид\w*|hybrid\b(?!\s+(?:cloud|infrastructure|infra|model|apps?|approach|environment)\b))\b", re.I)
 _ONSITE = re.compile(
     r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b"
     r"|(?<!\w)#(?:office|офис)(?![\w-])"
@@ -88,7 +89,29 @@ def work_format(text: str) -> str:
     return 'unclear'
 
 def has_relocation(text: str) -> bool:
-    return any(not _NEG_BEFORE.search(text[:m.start()]) and not _NEG_AFTER.search(text[m.end():]) for m in _RELOC.finditer(text))
+    for m in _RELOC.finditer(text):
+        before = _CLAUSE_BREAK.split(text[:m.start()])[-1]
+        after = _CLAUSE_BREAK.split(text[m.end():], maxsplit=1)[0]
+        if _NEG_BEFORE.search(text[:m.start()]) or _NEG_AFTER.search(text[m.end():]):
+            continue
+        if (m.group().lower() == 'relocation'
+            and not re.match(r'\s+(?:package|support|assistance)\b', after, re.I) and re.search(
+            r'\b(?:required|is\s+required|needed|at\s+(?:your\s+)?own\s+expense|обязательн\w*|за\s+свой\s+сч[её]т)\b', after[:30], re.I
+        )):
+            continue
+        if m.group().lower() == 'work permit' and (re.search(
+            r'\b(?:valid|must\s+have|must\s+hold|own|existing|require\w*|наличие|действующ\w*)\b', before, re.I
+        ) or re.search(r'\b(?:required|is\s+required|is\s+a\s+must|обязательн\w*)\b', after[:30], re.I)):
+            continue
+        return True
+    return False
+
+def office_cut(text: str, llm_format: str | None = None, fmt: str | None = None) -> bool:
+    if has_relocation(text):
+        return False
+    f = fmt or work_format(text)
+    return f in ('hybrid', 'onsite') or (f == 'unclear' and 'remote' not in work_format_signals(text)
+                                           and llm_format in ('office', 'onsite', 'hybrid'))
 
 def vacancy_countries(text: str) -> set[str]:
     text = _LINKS.sub(' ', text)

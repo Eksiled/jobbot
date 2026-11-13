@@ -11,6 +11,7 @@ from telethon.tl.types import PeerUser, User
 import part_tg_monitor as monitor
 from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
+from core.relocation import OFFICE_CUT_REASON
 from core.timeutils import local_day_start_utc
 
 
@@ -41,6 +42,20 @@ def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=Non
         ctx, vac_id, text=text, apply_text=text, source="@jobs", mid=mid, matched="",
         reason="", contact="", apply_method="none", apply_url=None, sender_id=sender_id,
         sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
+
+
+def test_v2_office_is_not_delivered(env, monkeypatch):
+    ctx = env
+    ctx.app.profile = Profile()
+    ctx.textgen = NS(match_score=lambda *args: (90, 'match'))
+    async def office(_ctx, _text, scores, key, **kwargs):
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
+    monkeypatch.setattr(monitor, 'with_v2', office)
+    vac_id = insert(ctx, 99, 'Recruiter position')
+    assert asyncio.run(deliver(ctx, vac_id, 99, 'Recruiter position')) == 'terminal'
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row['status'] == 'low_match' and row['match_reason'] == OFFICE_CUT_REASON
+    ctx.notifier.send.assert_not_awaited()
 
 
 def test_geo_locked_excluded_without_llm(env, monkeypatch):

@@ -74,9 +74,9 @@ def test_language_cap_uses_new_winner_analysis(setup):
     assert 'Summary B' in ctx.notifier.send.await_args.args[0]
 
 
-def test_llm_office_filters_unclear_remote_only(setup, monkeypatch):
+def test_llm_office_filters_unclear_for_any_profile(setup, monkeypatch):
     ctx, source, _ = setup
-    ctx.app.profile.scoring = {'format_preference': 'remote_only'}
+    ctx.app.profile.scoring = {'format_preference': 'any'}
 
     async def with_office(_ctx, _text, scores, key, *, required=None):
         return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
@@ -114,6 +114,25 @@ def test_onsite_excluded_without_llm(setup):
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['remote_cut'] == 1 and ctx.db.linkedin_get('1')['status'] == 'filtered'
     assert result['found'] == 1 and result['matched'] == 0
+
+
+def test_hybrid_filtered_for_any_profile(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'format_preference': 'any'}
+    source.fetch_detail.return_value.description = 'Hybrid role'
+    ctx.textgen.analyze_vacancy = lambda *args: pytest.fail('must not call LLM')
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['remote_cut'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
+def test_hybrid_visa_sponsorship_reaches_analysis_for_remote_profile(setup):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'format_preference': 'remote_only'}
+    source.fetch_detail.return_value.description = 'Hybrid role; visa sponsorship available'
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['remote_cut'] == 0 and result['scored'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'matched'
 
 
 def test_geo_locked_excluded_without_llm(setup):

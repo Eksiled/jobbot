@@ -11,6 +11,7 @@ from core.db import DB
 from core.letter_flags import detect_flags
 from core.letter_guard import from_profile
 from core.relocation import (
+    OFFICE_CUT_REASON,
     RELOC_ABROAD,
     RELOC_OK,
     RELOC_UNKNOWN,
@@ -20,6 +21,7 @@ from core.relocation import (
     candidate_city,
     candidate_country,
     has_relocation,
+    office_cut,
     relocation_verdict,
     vacancy_countries,
     work_format,
@@ -30,6 +32,43 @@ from part_tg_outreach import tg_deferred_card
 
 LOCATION = 'Белград; готов к переезду: Кипр, ЕС'
 POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа в офисе, возможен гибрид. Контакт: @cyprusithr_hr'
+
+
+@pytest.mark.parametrize(('text', 'llm_format', 'fmt', 'expected'), [
+    ('работа в офисе', None, None, True), ('on-site', None, None, True),
+    ('hybrid', None, None, True), ('on-site; visa sponsorship available', None, None, False),
+    ('hybrid; relocation package', None, None, False), ('hybrid; no relocation', None, None, True),
+    ('on-site; without visa sponsorship', None, None, True),
+    ('hybrid; relocation is not provided', None, None, True),
+    ('remote', None, None, False), ('remote or hybrid', None, None, False),
+    ('Recruiter', None, None, False), ('Recruiter', 'office', None, True),
+    ('Recruiter', 'hybrid', None, True), ('Recruiter', 'remote', None, False),
+    ('Recruiter', None, 'hybrid', True),
+    ('Remote or hybrid role', 'hybrid', 'unclear', False),
+    ('Hybrid, Berlin. Valid work permit required', None, None, True),
+    ('Hybrid cloud platform, fully remote team', None, None, False),
+])
+def test_office_cut(text, llm_format, fmt, expected):
+    assert office_cut(text, llm_format=llm_format, fmt=fmt) is expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('visa sponsorship available', True), ('relocation package provided', True),
+    ('we help you relocate', True), ('релокационный пакет', True), ('оплата переезда', True),
+    ('no relocation', False), ('relocation is not provided', False),
+    ("we don't sponsor visas", False), ('visa sponsorship is not available', False),
+    ('without relocation support', False), ('релокация не предусмотрена', False),
+    ('без релокации', False), ('relocation required', False),
+    ('relocation at your own expense', False), ('valid work permit required', False),
+    ('must have a work permit', False),
+])
+def test_relocation_offers_not_requirements(text, expected):
+    assert has_relocation(text) is expected
+
+
+@pytest.mark.parametrize('term', ['cloud', 'infrastructure', 'infra', 'model', 'app', 'apps', 'approach', 'environment'])
+def test_hybrid_technical_terms_are_not_work_format(term):
+    assert work_format(f'We build hybrid {term}') == 'unclear'
 
 
 @pytest.mark.parametrize(('text', 'location', 'expected'), [
@@ -95,10 +134,10 @@ def test_relocation_question_has_no_letter_warnings(letter):
     assert not from_profile(Profile(location='Белград')).check(letter)
 
 
-@pytest.mark.parametrize(('text', 'raw_score', 'expected_score', 'badge'), [
-    (POST, 92, 77, True), (POST, 50, 35, True), ('Remote, Cyprus', 92, 92, False),
+@pytest.mark.parametrize(('text', 'raw_score', 'cut'), [
+    (POST, 92, True), (POST, 50, True), ('Remote, Cyprus', 92, False),
 ])
-def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, expected_score, badge):
+def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
     profile = Profile(location='Белград; готов к переезду: Кипр')
@@ -115,11 +154,16 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, exp
             matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
             sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None))
         row = db.get_tg_vacancy(vac_id)
-        assert row['status'] == 'digested' and row['match_score'] == expected_score
-        assert ('штраф −15' in row['match_reason']) is badge
-        card = sent.await_args.args[0]
-        assert f'🎯 Мэтч: {expected_score}%' in card
-        assert (RELOCATION_BADGE in card) is badge
+        if cut:
+            assert row['status'] == 'low_match'
+            assert row['match_reason'] == OFFICE_CUT_REASON
+            sent.assert_not_awaited()
+        else:
+            assert row['status'] == 'digested' and row['match_score'] == raw_score
+            assert 'штраф −15' not in row['match_reason']
+            card = sent.await_args.args[0]
+            assert f'🎯 Мэтч: {raw_score}%' in card
+            assert RELOCATION_BADGE not in card
     finally:
         db.close()
 

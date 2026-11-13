@@ -10,6 +10,7 @@ import part_tg_monitor as monitor
 from core.catalog import low_info_post
 from core.config import Config, Profile, TgMonitorCfg
 from core.db import DB
+from core.relocation import OFFICE_CUT_REASON
 from part_tg_monitor import smoke_io
 from part_tg_monitor.smoke import (
     FIXTURES,
@@ -61,11 +62,11 @@ def test_fixture_specific_pipeline_checks():
     phone = dict(base, apply_method='phone')
     assert all(c.passed for c in check_pipeline(FIXTURES[2], phone))
     assert not all(c.passed for c in check_pipeline(FIXTURES[2], dict(phone, apply_method='telegram')))
-    relocation = dict(base, apply_method='telegram', match_score=75)
+    relocation = dict(base, relevance='rejected', status='new')
     info = dict(verdict='abroad', badge=True, raw_score=90, buttons=['tgout:1'])
-    assert all(c.passed for c in check_pipeline(FIXTURES[3], relocation, info=info))
-    assert not all(c.passed for c in check_pipeline(FIXTURES[3], relocation, info=dict(info, badge=False)))
-    assert not all(c.passed for c in check_pipeline(FIXTURES[3], dict(relocation, match_score=90), info=info))
+    assert all(c.passed for c in check_pipeline(FIXTURES[3], relocation, info={'reason': OFFICE_CUT_REASON}))
+    assert not all(c.passed for c in check_pipeline(FIXTURES[3], relocation, info={'reason': 'other'}))
+    assert not all(c.passed for c in check_pipeline(FIXTURES[3], relocation, info={'reason': OFFICE_CUT_REASON}, delivered=True))
     assert all(c.passed for c in check_pipeline(FIXTURES[4], dict(base, apply_method='telegram'), info=info))
     assert all(c.passed for c in check_pipeline(FIXTURES[0], dict(base, apply_method='telegram'), info=info))
     assert not check_pipeline(FIXTURES[0], dict(base, apply_method='telegram'), info={'buttons': []})[-1].passed
@@ -111,6 +112,8 @@ def test_smoke_runs_pipeline_twice_without_dedup_or_hh_mark(tmp_path, monkeypatc
         notifier = NS(send=AsyncMock())
         ctx = NS(app=app, db=db, textgen=textgen, notifier=notifier, log=logging.getLogger('smoke-test'))
         async def classify(*args):
+            if args[-1] == FIXTURES[3].text:
+                return 'rejected', 'hr', OFFICE_CUT_REASON
             return 'relevant', 'hr', 'ok'
         monkeypatch.setattr(monitor, '_classify', classify)
         monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
@@ -121,9 +124,9 @@ def test_smoke_runs_pipeline_twice_without_dedup_or_hh_mark(tmp_path, monkeypatc
         textgen.outreach.side_effect = [RuntimeError('unavailable'), 'Is relocation supported?', 'draft']
         await smoke_io.run_smoke(ctx)
         cards = [c for c in notifier.send.await_args_list if '🧪 СМОУК — тестовая вакансия' in c.args[0]]
-        assert len(cards) == 2 * len(FIXTURES)
+        assert len(cards) == 2 * (len(FIXTURES) - 1)
         assert db.conn.execute('SELECT COUNT(*) FROM tg_vacancies WHERE is_test=1').fetchone()[0] == len(FIXTURES)
-        assert textgen.outreach.call_count == 6
+        assert textgen.outreach.call_count == 4
         db.mark_hh_delivered.assert_not_called()
         assert sum('проверок' in c.args[0] for c in notifier.send.await_args_list) == 2
         assert any('❌ генерация письма' in c.args[0] for c in notifier.send.await_args_list)
@@ -284,7 +287,7 @@ def test_render_report_v2_block_lists_only_failures():
     none = FixtureResult(_fx('agency'), True, score=60, checks=[CheckResult('c', False)],
                          v2_checks=check_v2(_fx('agency'), None, reason='v2 выключен'))
     lines = render_report([ok, bad, none]).splitlines()
-    assert lines[0] == '🧪 Смоук: 3/3 дошли, проверок 2/3 ✅ · v2 9/11'
+    assert lines[0] == '🧪 Смоук: 2/2 дошли · 0/1 отсечена как ожидалось, проверок 2/3 ✅ · v2 9/11'
     start = lines.index('🧪 v2: 9/11')
     assert start == 7   # блок v2 — после строк по фикстурам
     assert lines[start + 1:start + 3] == [
@@ -347,6 +350,8 @@ def _v2_smoke_ctx(tmp_path, monkeypatch, extract):
              log=logging.getLogger('smoke-v2-test'), scoring_v2_enabled=True)
 
     async def classify(*args):
+        if args[-1] == FIXTURES[3].text:
+            return 'rejected', 'hr', OFFICE_CUT_REASON
         return 'relevant', 'hr', 'ok'
 
     monkeypatch.setattr(monitor, '_classify', classify)
@@ -368,13 +373,14 @@ def test_smoke_run_reports_v2_block_and_isolates_v2_failure(tmp_path, monkeypatc
         asyncio.run(smoke_io.run_smoke(ctx))
         sent = [c.args[0] for c in ctx.notifier.send.await_args_list]
         cards = [text for text in sent if '🧪 СМОУК — тестовая вакансия' in text]
-        assert len(cards) == len(FIXTURES)
-        assert ctx.textgen.extract_match_facts.call_count == len(FIXTURES)
+        assert len(cards) == len(FIXTURES) - 1
+        assert ctx.textgen.extract_match_facts.call_count == len(FIXTURES) - 1
         with_line = [any(line.startswith('🧪 v2: ') for line in card.splitlines()) for card in cards]
-        assert with_line == [f.key != 'agency' for f in FIXTURES]
-        report = next(text for text in sent if 'дошли, проверок' in text)
+        assert with_line == [f.key != 'agency' for f in FIXTURES if f.key != 'relocation']
+        report = next(text for text in sent if 'отсечена как ожидалось, проверок' in text)
         lines = report.splitlines()
-        assert lines[0].startswith(f'🧪 Смоук: {len(FIXTURES)}/{len(FIXTURES)} дошли, проверок ') and ' ✅ · v2 ' in lines[0]
+        assert lines[0].startswith(f'🧪 Смоук: {len(FIXTURES)-1}/{len(FIXTURES)-1} дошли · 1/1 отсечена как ожидалось, проверок ') and ' ✅ · v2 ' in lines[0]
+        assert f'4. {FIXTURES[3].title} — ✅ отсечена (офис/гибрид)' in lines
         header = next(line for line in lines if line.startswith('🧪 v2: '))
         assert lines[0].endswith('· v2 ' + header.removeprefix('🧪 v2: '))
         number = FIXTURES.index(agency) + 1
@@ -385,8 +391,9 @@ def test_smoke_run_reports_v2_block_and_isolates_v2_failure(tmp_path, monkeypatc
                        for fragment in ('v2 посчитан', 'балл', 'строка', 'кнопка', 'разбивка')
                        if agency.title not in line)
         rows = ctx.db.conn.execute('SELECT text, match_scores, status FROM tg_vacancies WHERE is_test=1').fetchall()
-        assert len(rows) == len(FIXTURES) and all(row['status'] == 'digested' for row in rows)
-        assert [('"v2"' in row['match_scores']) for row in rows] == [row['text'] != agency.text for row in rows]
+        assert len(rows) == len(FIXTURES)
+        assert all(row['status'] == ('new' if row['text'] == FIXTURES[3].text else 'digested') for row in rows)
+        assert [('"v2"' in (row['match_scores'] or '')) for row in rows] == [row['text'] not in (agency.text, FIXTURES[3].text) for row in rows]
     finally:
         ctx.db.close()
 
@@ -405,12 +412,12 @@ def test_smoke_v2_check_crash_does_not_break_fixture(tmp_path, monkeypatch, capl
     try:
         with caplog.at_level(logging.WARNING):
             asyncio.run(smoke_io.run_smoke(ctx))
-        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'дошли, проверок' in c.args[0])
-        assert len(calls) == len(FIXTURES) and all(src == 'tg' for src, _ in calls)
+        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'отсечена как ожидалось, проверок' in c.args[0])
+        assert len(calls) == len(FIXTURES) - 1 and all(src == 'tg' for src, _ in calls)
         assert report.count('❌ v2: ошибка проверки') == 1
         assert f'   2. {FIXTURES[1].title} — ❌ v2: ошибка проверки' in report
         assert '[smoke] v2 check failed for hh_link' in caplog.text
-        assert '❌ обработка вакансии' not in report and f'{len(FIXTURES)}/{len(FIXTURES)} дошли' in report
+        assert '❌ обработка вакансии' not in report and f'{len(FIXTURES)-1}/{len(FIXTURES)-1} дошли' in report
         assert '✅ кнопка «🟦 Откликнуться через HH»' in report   # старые проверки этой фикстуры на месте
     finally:
         ctx.db.close()
@@ -421,8 +428,8 @@ def test_smoke_not_delivered_fixture_has_no_v2_checks(tmp_path, monkeypatch):
     ctx.app.cfg.tg_monitor = TgMonitorCfg(min_match_score=95)   # сырой 90 < порога → low_match, карточек нет
     try:
         asyncio.run(smoke_io.run_smoke(ctx))
-        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'дошли, проверок' in c.args[0])
-        assert report.splitlines()[0].startswith(f'🧪 Смоук: 0/{len(FIXTURES)} дошли') and ' · v2 ' not in report
+        report = next(c.args[0] for c in ctx.notifier.send.await_args_list if 'отсечена как ожидалось, проверок' in c.args[0])
+        assert report.splitlines()[0].startswith(f'🧪 Смоук: 0/{len(FIXTURES)-1} дошли') and ' · v2 ' not in report
         assert '🧪 v2: проверок нет (нет карточек)' in report
         ctx.textgen.extract_match_facts.assert_not_called()
     finally:

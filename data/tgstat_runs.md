@@ -517,3 +517,8 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
   5 из 8 seed дали 0 новых. Отчёт `data/tg_hashtag_pool/similar_20261113_151853_830566.jsonl`, лог `similar_run_20261113_*.log`, state `similar_state.json` (8/20, done — 8 seed).
 - Сомнение: отчёт пишет только НОВЫЕ рекомендации (уже известные каталогу отфильтрованы до записи) → сколько всего вернул Telegram (без Premium список короче), не видно.
 - Осталось 7 seed (opento_crypto, cryptomjob, holder_job_devs, laborxweb3jobs, jobstash, it_rab, hirockits) — второй прогон только по ОК мейна. Разметка новых (preview → build → label) — не запускалась.
+- 13.11 ~19:30 второй прогон `similar` по остальным 7 seed (апрув владельца «1 да, потом 2» в этой сессии): **7 резолвов (день 15/20), 0 FloodWait, 0 ошибок, новых 0** —
+  все 15 крипто-seed отработаны (done). Итого по крипто-seed: 15 резолвов → +4 канала.
+- Пайплайн по 4 новым (апрув «потом 2»): preview `--source tg_similar2` (80 постов, `data/tgstat_pool/similar_preview_20261113.jsonl`); бэкап `db.sqlite.20261113-193743` →
+  `catalog_build --new-source tg_similar2` (новых 0 — уже в каталоге, обновлено 3578); бэкап `db.sqlite.20261113-193952` → label `--llm` (805 попыток, почти всё кеш, 0 ошибок).
+  Итог: shortlist 3 — devs_it (engineering, 85.8), itjobs_nocode (engineering, 77.8), stablegram (engineering/crypto, 62.0); drop 1 — remoteit (0 вакансий из 18 постов). Каталог 3638.

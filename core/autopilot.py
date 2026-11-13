@@ -9,6 +9,7 @@ from typing import NamedTuple
 from core.language_req import LANGUAGE_NAMES, LANGUAGES, missing_languages
 from core.relocation import (
     _HYBRID,
+    _OFFICE_QUALIFIER,
     _ONSITE,
     COUNTRY_ALIASES,
     alias_pattern,
@@ -64,15 +65,70 @@ def _office_countries(text: str) -> set[str]:
     return countries
 
 
+_FORMAT_CLAUSE = re.compile(
+    r'[,;!?\n]|\b(?:но|but)\b|'
+    r'(?<!\bг)(?<!\bул)(?<!\bпр)(?<!\bд)(?<!\bst)'
+    r'(?<!\be\.g)(?<!\bi\.e)(?!(?<=\be)\.g\.)(?!(?<=\bi)\.e\.)\.',
+    re.I,
+)
+_FORMAT_NEGATION = re.compile(
+    r'\b(?:не\s+обязательн\w*(?:\s+присутстви\w*)?|не|без|no|not|нет)\s+(?:a\s+)?$|\bnon-$',
+    re.I,
+)
+_FORMAT_OPTIONAL_BEFORE = re.compile(
+    r'\b(?:optional(?:ly)?|опциональн\w*|по\s+желанию|при\s+желании|'
+    r'возможен|возможна|возможно|можно(?:\s+работать)?|possible)\s+$', re.I,
+)
+_FORMAT_OPTIONAL_AFTER = re.compile(
+    r'^\s+(?:(?:is\s+)?not\s+(?:required|mandatory)|не\s+обязател\w*|необязател\w*|'
+    r'optional(?:ly)?|опционально|по\s+желанию|для\s+желающих|при\s+желании|'
+    r'if\s+you\s+want|if\s+desired|at\s+will)\b', re.I,
+)
+_OFFICE_OPTIONAL_WINDOW = re.compile(
+    r'^(?:\s+(?!(?:required|mandatory|обязател\w*)\b)\w+){0,4}'
+    r'\s+(?:optional(?:ly)?|опционально|по\s+желанию|для\s+желающих|'
+    r'при\s+желании|if\s+you\s+want|if\s+desired|at\s+will)\b', re.I,
+)
+_REQUIRED_OFFICE = re.compile(
+    r'\b(?:офис(?=(?:\s+(?!(?:не|необязател\w*)\b)\w+\.?){0,5}\s+обязател\w*\b)|'
+    r'обязательн\w*\s+(?:присутстви\w*\s+)?в\s+офисе|'
+    r'office(?=(?:\s+(?!(?:not|no)\b)\w+\.?){0,5}\s+(?:required|mandatory)\b)|'
+    r'must\s+(?:work|be)\s+(?:in|from)\s+(?:the\s+)?office)\b', re.I,
+)
+_OPTIONAL_OFFICE_BEFORE = re.compile(
+    r'\b(?:есть\s+коворкинг\s*/\s*|для\s+желающих\s+)$', re.I,
+)
+
+
+def _required_format_signals(text: str) -> set[str]:
+    signals = set()
+    for clause in _FORMAT_CLAUSE.split(text or ''):
+        for pattern, name in ((_HYBRID, 'hybrid'), (_ONSITE, 'onsite'),
+                              (_REQUIRED_OFFICE, 'onsite')):
+            for match in pattern.finditer(clause):
+                before = clause[:match.start()]
+                after = clause[match.end():]
+                if (_FORMAT_NEGATION.search(before) or _FORMAT_OPTIONAL_BEFORE.search(before) or
+                        _FORMAT_OPTIONAL_AFTER.match(after) or
+                        (name == 'onsite' and
+                         (_OFFICE_QUALIFIER.search(before) or _OPTIONAL_OFFICE_BEFORE.search(before) or
+                          _OFFICE_OPTIONAL_WINDOW.match(after)))):
+                    continue
+                signals.add(name)
+    return signals
+
+
 def _format_block(text: str, profile, cfg) -> str | None:
     fmt = work_format(text)
     negated = remote_negated(text)
     preference = effective_scoring(profile).format_preference
-    signals = work_format_signals(text)
+    signals = _required_format_signals(text)
     if 'hybrid' in signals:
         fmt = 'hybrid'
     elif 'onsite' in signals:
         fmt = 'onsite'
+    elif fmt in ('hybrid', 'onsite'):
+        fmt = 'remote' if 'remote' in work_format_signals(text) else 'unclear'
     if fmt == 'remote' and not negated:
         return None
     if preference != 'remote_only' and fmt in ('onsite', 'hybrid'):

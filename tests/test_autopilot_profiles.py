@@ -100,6 +100,75 @@ def test_remote_only_rejects_mixed_remote_and_office_formats(text):
     assert checks(text + '; relocation package and visa', profile)['format'].ok
 
 
+@pytest.mark.parametrize(('text', 'ok'), [
+    ('Удалённо. Не гибрид, не офис', True),
+    ('Remote-first, офис в Москве для желающих', True),
+    ('Удалённо, офис в Москве опционально', True),
+    ('Удалённо, офис в Москве доступен по желанию', True),
+    ('Remote, working in the office is optionally available', True),
+    ('Удалённо, офис в Москве доступен для всех сотрудников по желанию', True),
+    ('Удалённо, офис в Москве доступен для всех сотрудников компании по желанию', False),
+    ('Работа удалённая, есть коворкинг/офис в Белграде', True),
+    ('Hybrid in Berlin; remote work one day a week', False),
+    ('Удалённо, но 2 дня в неделю в офисе обязательно', False),
+    ('Remote; not a hybrid position', True),
+    ('Remote; hybrid in Berlin', False),
+    ('Remote, hybrid required, office optional', False),
+    ('Remote, optional hybrid work', True),
+    ('Remote, optionally hybrid work', True),
+    ('Remote, optional office in Berlin', True),
+    ('Удалённо, возможен гибрид', True),
+    ('Удалённо, возможна работа в офисе', True),
+    ('Удалённо, возможно в офисе', True),
+    ('Удалённо, можно работать из офиса', True),
+    ('Удалённо, опциональный гибрид', True),
+    ('Удалённо, по желанию гибрид', True),
+    ('Удалённо, при желании гибрид', True),
+    ('Remote, possible hybrid', True),
+    ('Remote, optional hybrid, work in office', False),
+    ('Remote, optional work in office, hybrid required', False),
+    ('Remote, no experience required for hybrid', False),
+    ('Remote, no experience required for working in the office', False),
+    ('Remote; hybrid is not required', True),
+    ('Remote; hybrid not mandatory', True),
+    ('Remote; hybrid is not mandatory', True),
+    ('Удалённо; гибрид не обязательно', True),
+    ('не только удалённо, офис обязателен', False),
+    ('Remote, office required', False),
+    ('Remote, office is mandatory', False),
+    ('Удалённо, офис в г. Москва обязателен', False),
+    ('Удалённо, офис в Москве обязателен', False),
+    ('Remote, office in Berlin is mandatory', False),
+    ('Remote, office in Berlin is required', False),
+    ('Удалённо, офис в Москве не обязателен', True),
+    ('Remote, office in Berlin is not mandatory', True),
+    ('Удалённо, обязательно присутствие в офисе', False),
+    ('Удалённо, обязательно в офисе', False),
+    ('Удалённо, не обязательно в офисе', True),
+    ('Удалённо, не обязательно присутствие в офисе', True),
+    ('Удалённо, в офисе обязательно', False),
+    ('Remote, must be in the office', False),
+    ('Remote, must work from office', False),
+    ('Remote, office is not mandatory', True),
+    ('Remote; hybrid optional', True),
+    ('Удалённо, офис не обязателен', True),
+    ('Remote; working in the office optional', True),
+    ('Remote, для желающих офис в Москве', True),
+])
+def test_remote_only_counts_only_required_office_signals(text, ok):
+    profile, _ = profiles()
+    profile.scoring['format_preference'] = 'remote_only'
+    assert checks(text, profile)['format'].ok is ok
+
+
+@pytest.mark.parametrize('abbreviation', ['г.', 'ул.', 'пр.', 'д.', 'e.g.', 'i.e.', 'St.'])
+def test_format_clause_keeps_abbreviations(abbreviation):
+    text = f'Remote, office in {abbreviation} Berlin is mandatory. Next sentence'
+    assert autopilot._FORMAT_CLAUSE.split(text) == [
+        'Remote', f' office in {abbreviation} Berlin is mandatory', ' Next sentence',
+    ]
+
+
 @pytest.mark.parametrize('preference', ['office', 'any', 'remote_only'])
 def test_relocation_offer_bypasses_office_country(preference):
     profile, _ = profiles()

@@ -23,7 +23,7 @@ _OPTIONAL_OFFICE = re.compile(r'\b(?:при\s+необходимости|по\s+
 _CLAUSE_BREAK = re.compile(r'[,;!?\r\n]|(?<!\bг)\.', re.I)
 _RELOC = re.compile(r"\b(?:релокац\w*|relocation|релокейт\w*|(?:оплат\w*|оплачива\w*|компенсац\w*)\s+переезд\w*|помощ\w*\s+с\s+переезд\w*|(?:помога\w*|помож\w*)\s+с\s+переезд\w*|предоставля\w*\s+релокац\w*|оформ\w*\s+виз\w*|визов\w*\s+поддержк\w*|visa\s+(?:sponsorship|sponsor|support)|sponsor\s+visas?|help\s+(?:you\s+)?(?:to\s+)?relocate|work\s+permit|вид на жительство|переезд за сч[её]т|переезд(?=\s+(?:обязател\w*|за\s+свой\s+сч[её]т)))\b", re.I)
 _NEG_BEFORE = re.compile(r"\b(?:не|нет|no|not|without|без|do not offer|don't offer|cannot offer|can't offer|do not provide|do not|don't)\s+$", re.I)
-_NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*|можем|делаем|оформляем|помогаем|спонсируем)|not\s+(?:provided|offered|available|supported)|(?:cannot|can't|won't|will\s+not)\s+(?:be\s+)?(?:offer\w*|provid\w*|sponsor\w*))\b", re.I)
+_NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмотрен\w*|предоставля\w*|оплачива\w*|компенсиру\w*|можем|делаем|оформляем|помогаем|спонсируем)|not\s+(?:provided|offered|available|supported)|(?:cannot|can't|won't|will\s+not)\s+(?:be\s+(?:offered|provided|sponsored)\b|(?:offer|provide|sponsor)\b(?=\s*(?:[,;.!?\r\n]|$)|\s+(?:it|this|that|them)\b)))\b", re.I)
 _LINKS = re.compile(r"(?:https?://|www\.|(?:t|telegram)\.me/)\S+|@\w+", re.I)
 
 COUNTRY_ALIASES = {
@@ -95,12 +95,16 @@ def has_relocation(text: str) -> bool:
         if _NEG_BEFORE.search(text[:m.start()]) or _NEG_AFTER.search(text[m.end():]):
             continue
         phrase = re.sub(r'\s+', ' ', m.group()).lower()
-        if ((phrase == 'relocation' or re.match(r'^(?:релокац|релокейт|переезд)', phrase))
+        russian_noun = bool(re.fullmatch(r'(?:релокаци(?:я|ю|и|е|ей)|релокейт\w*|переезд\w*)', phrase))
+        russian_requirement = (russian_noun
+            and not re.match(r'\s+(?:пакет\w*|поддержк\w*|помощ\w*|компенсац\w*)\b', after, re.I)
+            and not re.search(r'\b(?:помощ\w*|оплат\w*|компенсац\w*|предоставля\w*)(?:\s+с)?\s*$', before, re.I))
+        if ((phrase == 'relocation' or russian_requirement)
             and not re.match(r'\s+(?:package|support|assistance)\b', after, re.I) and re.search(
             r'\b(?:required|is\s+required|needed|at\s+(?:your\s+)?own\s+expense|обязател\w*|за\s+свой\s+сч[её]т)\b', after[:30], re.I
         )):
             continue
-        if re.match(r'^(?:релокац|релокейт|переезд)', phrase) and re.search(r'\b(?:требу\w*|обязател\w*)\s*$', before, re.I):
+        if russian_requirement and re.search(r'\b(?:требу\w*|обязател\w*)\s*$', before, re.I):
             continue
         if phrase == 'work permit' and (re.search(
             r'\b(?:valid|must\s+have|must\s+hold|own|existing|require\w*|наличие|действующ\w*)\b', before, re.I

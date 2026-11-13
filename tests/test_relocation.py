@@ -66,6 +66,40 @@ def test_relocation_offers_not_requirements(text, expected):
     assert has_relocation(text) is expected
 
 
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Visa sponsorship, we cannot offer remote work', True),
+    ('Visa sponsorship we will not provide flexible hours', True),
+    ('Visa sponsorship we cannot offer.', False),
+    ("Relocation support we can't provide it", False),
+    ('Visa sponsorship cannot be offered', False),
+    ('Visa sponsorship will not be provided', False),
+    ("Visa sponsorship won't be sponsored", False),
+    ('Visa sponsorship we cannot offer them', False),
+])
+def test_relocation_negation_refers_to_offer(text, expected):
+    assert has_relocation(text) is expected
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Релокационный пакет обязателен к предоставлению', True),
+    ('помощь с релокацией обязательна', True),
+    ('релокационная поддержка обязательна', True),
+    ('релокация пакет обязателен', True),
+    ('релокация поддержка обязательна', True),
+    ('релокация помощь обязательна', True),
+    ('релокация компенсация обязательна', True),
+    ('оплата релокации обязательна', True),
+    ('компенсация релокации обязательна', True),
+    ('предоставляем релокацию обязательно', True),
+    ('Релокация обязательна', False),
+    ('требуется релокация', False),
+    ('переезд обязателен', False),
+    ('релокация за свой счёт', False),
+])
+def test_russian_relocation_requirement_is_bare_noun(text, expected):
+    assert has_relocation(text) is expected
+
+
 @pytest.mark.parametrize('term', ['cloud', 'infrastructure', 'infra', 'model', 'app', 'apps', 'approach', 'environment'])
 def test_hybrid_technical_terms_are_not_work_format(term):
     assert work_format(f'We build hybrid {term}') == 'unclear'

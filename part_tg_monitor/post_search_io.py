@@ -337,8 +337,12 @@ async def run_post_search(ctx, client):
                         continue
                     posts = parse_preview_html(html)
                     stats['previewed'] += 1
-                    info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter)
-                    if preview_eligible(info, cfg):
+                    onboard = ctx.app.cfg.onboard
+                    info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter,
+                                         employer_hosts=onboard.employer_link_hosts)
+                    limit = (None if normalize(candidate['username']) in onboard.aggregator_allow_channels
+                             else onboard.aggregator_streak)
+                    if preview_eligible(info, cfg, aggregator_streak_max=limit):
                         selected.append({**candidate, **info, 'subscribers': _subscribers(html),
                                          'tier': ctx.db.catalog_tier(candidate['username'])})
                 except Exception:

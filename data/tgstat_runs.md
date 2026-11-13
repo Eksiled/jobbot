@@ -492,3 +492,15 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - бэкап `db.sqlite.20261113-164345` → label без LLM (размечено 992); бэкап `db.sqlite.20261113-164621` → label `--llm`: 787 попыток (почти всё — кеш), 0 ошибок, 1 WARN (@kasbim_uz).
   Итог по 992: hr 26, finance 20, education 9, content 35, support_ops 14. Новые 26: finance keep 16 (спам-сеть осела в keep, не в shortlist — на подписку не попадёт), education shortlist 2 / drop 1,
   finance shortlist 1 / drop 1, content shortlist 1, hr shortlist 1, mixed 1, other 2. Логи `data/tgstat_pool/*_20261113_weak.log`.
+
+## 13.11 ~17:30–18:50 — HR-каналы крипта/финтех/web3 в общий каталог (апрув владельца «4б» через мейн). 0 вызовов Telegram API
+Хэштеги по нише — тупик (12.11), скрипта похожих каналов нет (код не писали) → путь без аккаунта:
+1. Упоминания (@/t.me) в постах 122 каталожных каналов с domain crypto/fintech/web3/hft (304 поста в пулах) → 50 кандидатов, почти все — личные контакты рекрутёров, не каналы.
+2. Веб-поиск (WebSearch ×4) + подборка vc.ru «300+ каналов» (раздел Blockchain и Web3, частично HR/Финансы) → 47 хэндлов, **33 новых** для каталога.
+3. preview t.me/s/ (HTTP, без аккаунта, пауза 2–5 с): 18/33 с постами (320 постов, `data/tgstat_pool/web_crypto_fintech_preview_20261113.jsonl`); 2-й круг упоминаний → 8 похожих на каналы, 2 с постами (`…preview2_…jsonl`).
+4. бэкап `data/backups/db.sqlite.20261113-184639` → catalog_build: новых 27 (20 наших + 7 discovery-кандидатов бота), каталог **3634**; бэкап `db.sqlite.20261113-184828` → label `--llm` (802 попытки, почти всё кеш, 0 ошибок).
+- **Наши 20 в каталоге: shortlist 16 / keep 1 / drop 4.** shortlist по домену: crypto 11 (job_web3, blockhire, holder_job_devs, ethereum_hh, jobstash, workingincrypto,
+  cryptomjob, cryptoheadhunter, lobsters_hr, cryptojobslist + opento_crypto→fintech), web3 1 (yourweb3jobs), без домена 3 (it_rab, laborxweb3jobs, hirockits). drop: laborx (новости, не вакансии), flesspro, financeazt, best_itjob; keep: jobsscrypto.
+- Чисто HR-каналов (direction=hr) среди них **0**: HR-вакансии крипты публикуют мульти-ролевые каналы (cryptomjob «Executive jobs» вкл. HR, cryptoheadhunter, lobsters_hr) → размечены `mixed`.
+- Сомнения: (1) source у 20 записан `tgstat` (catalog_build ставит так всем новым из пулов) — фактически веб-поиск; (2) 15 из 33 без постов (приватные/мёртвые/не каналы) — в каталог не попали;
+  (3) HR-разделы vc.ru получены пересказом страницы, не дословно — проверены через preview. Похожие каналы через 2-й акк (GetChannelRecommendations) дадут больше, но нужен скрипт (код → Codex).

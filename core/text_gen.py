@@ -16,8 +16,10 @@ import math
 import random
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from itertools import groupby
 from types import SimpleNamespace
 from typing import Any
 
@@ -303,6 +305,29 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 Поле "doubt" всегда пиши на русском языке. Поле "answer" пиши на языке вакансии.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}"""
+
+
+def _is_russian(text: str) -> bool:
+    words = [list(group) for is_word, group in groupby(text, str.isalpha) if is_word]
+    cyrillic = [word for word in words
+                if all("CYRILLIC" in unicodedata.name(char, "") for char in word)]
+    return any(len(word) >= 2 for word in cyrillic) and len(cyrillic) * 3 >= len(words)
+
+
+def _parse_recruiter_doubts(raw: str) -> list[tuple[str, str]]:
+    start = raw.find("[")
+    if start < 0:
+        raise ValueError("missing JSON array")
+    items, _ = json.JSONDecoder().raw_decode(raw[start:])
+    if not isinstance(items, list):
+        raise ValueError("expected JSON array")
+    result = []
+    for item in items[:3]:
+        if (not isinstance(item, dict) or not isinstance(item.get("doubt"), str)
+                or not item["doubt"].strip() or not isinstance(item.get("answer"), str)):
+            raise ValueError("invalid doubt item")
+        result.append((item["doubt"].strip(), item["answer"].strip()))
+    return result
 
 
 @dataclass
@@ -1088,18 +1113,23 @@ class TextGen:
             prompt = OUTREACH_DOUBTS_PROMPT.format(profile=profile_text, vacancy_text=vacancy_text)
             raw = call(model, prompt, max_tokens=500, temperature=0.0)
             stage = "JSON"
-            start = raw.find("[")
-            if start < 0:
-                raise ValueError("missing JSON array")
-            items, _ = json.JSONDecoder().raw_decode(raw[start:])
-            if not isinstance(items, list):
-                raise ValueError("expected JSON array")
-            result = []
-            for item in items[:3]:
-                if (not isinstance(item, dict) or not isinstance(item.get("doubt"), str)
-                        or not item["doubt"].strip() or not isinstance(item.get("answer"), str)):
-                    raise ValueError("invalid doubt item")
-                result.append((item["doubt"].strip(), item["answer"].strip()))
+            result = _parse_recruiter_doubts(raw)
+            if any(not _is_russian(doubt) for doubt, _ in result):
+                first_russian = [item for item in result if _is_russian(item[0])]
+                try:
+                    retry_prompt = prompt + '\nВсе поля "doubt" обязательно пиши на русском языке.'
+                    raw = call(model, retry_prompt, max_tokens=500, temperature=0.0)
+                    retried = _parse_recruiter_doubts(raw)
+                except Exception as exc:
+                    logging.getLogger("jobbot").warning(
+                        "[textgen] recruiter doubts retry failed: %s", type(exc).__name__)
+                    return first_russian
+                else:
+                    result = [item for item in retried if _is_russian(item[0])]
+                    dropped = len(retried) - len(result)
+                    if dropped:
+                        logging.getLogger("jobbot").warning(
+                            "[textgen] recruiter doubts not in Russian; dropped %d", dropped)
             stage = "cache"
             with lock:
                 cache[key] = tuple(result)

@@ -7,6 +7,8 @@ import pytest
 
 import scripts.catalog_labels as catalog_script
 from core.catalog_labels import (
+    KINDS,
+    PURPOSES,
     build_prompt,
     liveness,
     parse_labels,
@@ -15,6 +17,7 @@ from core.catalog_labels import (
     summarize,
 )
 from core.db import DB
+from core.direction import DIRECTIONS
 from scripts.catalog_labels import main
 
 
@@ -86,6 +89,26 @@ def test_prompt_limits_posts():
     assert 'unique5' in prompt and 'unique6' not in prompt
     assert 'x' * 600 in prompt
     assert 'Peer type: unknown' in prompt
+
+
+def test_prompt_separates_field_vocabularies():
+    prompt = build_prompt('example', None, None, [])
+    assert f'"kind" must be exactly one of: {", ".join(KINDS[:-1])}.' in prompt
+    assert f'"purpose" must be exactly one of: {", ".join(PURPOSES)}.' in prompt
+    assert f'"direction" must be exactly one of: {", ".join(DIRECTIONS)}, or null.' in prompt
+    assert 'unavailable' not in prompt
+    direction_only = [d for d in DIRECTIONS if d not in PURPOSES]
+    assert 'other' not in direction_only
+    assert (f'These values are valid ONLY for "direction", never for "purpose": '
+            f'{", ".join(direction_only)}.') in prompt
+    if 'mixed' in DIRECTIONS:
+        assert 'purpose=vacancies (or aggregator) and direction=mixed' in prompt
+
+
+def test_parse_rejects_direction_value_as_purpose():
+    assert parse_labels('{"kind": "channel", "purpose": "mixed", "direction": "mixed"}') is None
+    assert parse_labels('{"kind":"chat","purpose":"vacancies","direction":"mixed"}') == {
+        'kind': 'chat', 'purpose': 'vacancies', 'direction': 'mixed'}
 
 
 def test_select_samples_freshest_distinct_and_hosts():

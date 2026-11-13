@@ -136,6 +136,30 @@
 - Rejected-строки исключены из онборда (`DB.onboard_catalog_candidates`) и из отчётных списков `catalog_build.py`
   (`get_catalog(..., exclude_rejected=True)`); полный пересчёт метрик и разметка направлений их по-прежнему обновляют.
 
+**Метки «что это / для чего / живое ли» — `core/catalog_labels.py` (чистое) + `scripts/catalog_labels.py` (I/O), #152, 13.11:**
+Зачем: владелец хочет видеть по КАЖДОМУ кандидату каталога, что это за источник, для чего он и жив ли — и долю мусора.
+- Константы `KINDS` (channel/chat/personal/bot/unavailable), `PURPOSES` (vacancies/aggregator/news_content/ads_spam/other),
+  `LIVENESS` (active_30d/active_90d/dead/no_data), `JUNK_PURPOSES` (ads_spam/other/news_content — что считается мусором в сводке).
+- `liveness(post_dates, last_post_ts, *, now, active_days=30, recent_days=90) -> str` — по самой свежей дате из пулов и
+  `last_post_ts`; без LLM. Класс B: нет дат / непарсящаяся дата → `no_data`, НЕ `dead`; дата в будущем — активен.
+- `build_prompt(username, title, peer_type, posts) -> str` — до 6 разных постов по 500 симв.; метки определены в промпте
+  общо (без ролей/доменов/каналов владельца); `unavailable` модели не предлагается (только для нечитаемых каналов).
+- `parse_labels(answer) -> dict|None` — первый JSON-объект; неизвестный kind/purpose → `None` (не пишется, не кэшируется);
+  `direction` (из `core.direction.DIRECTIONS`) только для vacancies/aggregator, иначе `None`.
+- `resolve_kind(llm_kind, peer_type, username)` — поправка только `peer_type='chat'` → chat (имя на `bot` НЕ доказательство бота — канал «jobsrobot»; регресс-тест).
+- `summarize(labels) -> dict` — счёт по kind/purpose/liveness/purpose_direction + `junk`/`junk_share`
+  (мусор = purpose из `JUNK_PURPOSES` ИЛИ dead ИЛИ personal); `unclassified` — без вердикта LLM (нет постов/сбой/кап), `junk_share_classified` — доля мусора среди классифицированных.
+- Скрипт: только `status='candidate'`; посты — `collect_from_pools` (`--pools`); без постов в пулах → LLM не зовётся, пишется
+  только liveness (обычно `no_data`; дочитка превью — отдельный шаг). DeepSeek `deepseek-chat`, `--workers` (1..8, деф. 4,
+  только HTTP в потоках, БД — главный поток), 3 попытки с бэкоффом 2/4 с (внутренние ретраи OpenAI SDK выключены `max_retries=0` — иначе кап обходится), невалидный JSON — 1 повтор; `--llm-cap` (деф. 4000)
+  считает реальные вызовы API, не попадания кэша (кэш `llm_cache`, ключ `catalog_labels_v1`). Сбой/невалид/кап → kind/purpose
+  НЕ перезаписываются (класс B), пишется только liveness; `no_data` не затирает уже известную живость. Исключение в главном цикле
+  (напр. БД занята) → флаг stop + `cancel_futures`, платные вызовы из очереди не идут. По умолчанию dry-run через `connect_readonly` (но LLM зовётся —
+  пробный прогон `--limit 20` печатает строку на канал); `--apply` — сначала бэкап `data/backups/db.sqlite.<ts>.pre_catalog_labels`
+  (sqlite backup API; сбой → exit 2, ничего не записано), затем `DB.set_catalog_labels` пачками по 50. `--usernames`, `--report-json`.
+  `status`/`tier`/`direction` не трогаются; направление вакансий от LLM — в отдельной колонке `purpose_direction`
+  (`direction` ведёт `catalog_label_directions.py` для онборда). Колонки меток в экспорт каталога (`EXPORT_COLUMNS`) НЕ входят.
+
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`

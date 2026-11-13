@@ -237,7 +237,8 @@ _MIGRATIONS = {
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
                         "category": "TEXT", "language": "TEXT", "country": "TEXT",
                         "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT",
-                        "reject_reason": "TEXT"},
+                        "reject_reason": "TEXT", "kind": "TEXT", "purpose": "TEXT",
+                        "purpose_direction": "TEXT", "liveness": "TEXT", "labeled_at": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -1587,6 +1588,35 @@ class DB:
             self.conn.rollback()
             raise
         return marks, count, before_result
+
+    @_db_locked
+    def set_catalog_labels(self, labels: list[dict]) -> int:
+        """Update candidate labels atomically without changing catalog metadata."""
+        count = 0
+        try:
+            now = utcnow_iso()
+            for label in labels:
+                if label['kind'] is None:
+                    cursor = self.conn.execute(
+                        "UPDATE channel_catalog SET liveness=CASE WHEN ?='no_data' "
+                        "THEN COALESCE(liveness, 'no_data') ELSE ? END, labeled_at=? "
+                        "WHERE username=? AND status='candidate'",
+                        (label['liveness'], label['liveness'], now, label['username']),
+                    )
+                else:
+                    cursor = self.conn.execute(
+                        "UPDATE channel_catalog SET kind=?, purpose=?, purpose_direction=?, "
+                        "liveness=CASE WHEN ?='no_data' THEN COALESCE(liveness, 'no_data') "
+                        "ELSE ? END, labeled_at=? WHERE username=? AND status='candidate'",
+                        (label['kind'], label['purpose'], label['purpose_direction'],
+                         label['liveness'], label['liveness'], now, label['username']),
+                    )
+                count += cursor.rowcount
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return count
 
     @_db_locked
     def upsert_catalog_channel(self, username: str, **fields: Any) -> bool:

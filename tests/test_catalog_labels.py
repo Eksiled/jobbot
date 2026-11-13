@@ -1,0 +1,260 @@
+import json
+import sqlite3
+import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+import scripts.catalog_labels as catalog_script
+from core.catalog_labels import build_prompt, liveness, parse_labels, resolve_kind, summarize
+from core.db import DB
+from scripts.catalog_labels import main
+
+
+def test_liveness_boundaries_and_missing_data():
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    ts = lambda days: int((now - timedelta(days=days)).timestamp())  # noqa: E731
+    assert liveness([ts(30)], None, now=now) == 'active_30d'
+    assert liveness([ts(90)], None, now=now) == 'active_90d'
+    assert liveness([ts(91)], None, now=now) == 'dead'
+    assert liveness([ts(-1)], None, now=now) == 'active_30d'
+    assert liveness([], None, now=now) == 'no_data'
+    assert liveness([], 'invalid', now=now) == 'no_data'
+    assert liveness([ts(1)], '2020-01-01 00:00:00', now=now) == 'active_30d'
+
+
+def test_parse_resolve_and_summary():
+    assert parse_labels('text {"kind":" CHANNEL ","purpose":"vacancies",'
+                        '"direction":" HR "}') == {
+                            'kind': 'channel', 'purpose': 'vacancies', 'direction': 'hr'}
+    assert parse_labels('garbage') is None
+    assert parse_labels('{"kind":"unavailable","purpose":"other"}') is None
+    assert parse_labels('{"kind":"unknown","purpose":"other"}') is None
+    assert parse_labels('{"kind":"chat","purpose":"unknown"}') is None
+    assert parse_labels('{"kind":"chat","purpose":"news_content",'
+                        '"direction":"invalid"}')['direction'] is None
+    assert resolve_kind('channel', 'chat', 'examplebot') == 'chat'
+    assert resolve_kind('channel', None, 'jobsrobot') == 'channel'
+    assert resolve_kind('personal', 'channel', 'example') == 'personal'
+    rows = [{'kind': 'personal', 'purpose': 'vacancies', 'purpose_direction': 'hr',
+             'liveness': 'dead'},
+            {'kind': 'channel', 'purpose': 'vacancies', 'purpose_direction': 'hr',
+             'liveness': 'active_30d'}]
+    assert summarize(rows)['junk_share'] == 0.5
+    assert summarize(rows)['purpose_direction'] == {'hr': 2}
+    assert summarize([])['junk_share'] == 0
+    rows.append({'kind': None, 'purpose': None, 'liveness': 'dead'})
+    summary = summarize(rows)
+    assert summary['unclassified'] == 1
+    assert summary['junk'] == 2
+    assert summary['junk_share'] == 2 / 3
+    assert summary['junk_share_classified'] == 0.5
+    assert summarize([rows[-1]])['junk_share_classified'] == 0
+    assert summarize([])['unclassified'] == 0
+
+
+def test_make_llm_disables_sdk_retries(monkeypatch):
+    class Client:
+        def with_options(self, **kwargs):
+            assert kwargs == {'max_retries': 0}
+            return 'configured client'
+
+    class LLM:
+        def __init__(self, **kwargs):
+            self.client = Client()
+
+        def set_private_values(self, values):
+            pass
+
+    monkeypatch.setattr(catalog_script, 'Settings', lambda: type('Settings', (), {'deepseek_api_key': 'key'})())
+    monkeypatch.setattr(catalog_script, 'load_app', lambda: type('App', (), {'profile': None, 'profiles': {}})())
+    monkeypatch.setattr(catalog_script, 'private_values', lambda profiles: [])
+    monkeypatch.setattr(catalog_script, 'TextGen', LLM)
+    assert catalog_script.make_llm().client == 'configured client'
+
+
+def test_prompt_limits_posts():
+    posts = [f'unique{i} ' + 'x' * 600 for i in range(8)]
+    prompt = build_prompt('example', 'title', None, posts)
+    assert 'unique5' in prompt and 'unique6' not in prompt
+    assert 'x' * 501 not in prompt
+    assert 'Peer type: unknown' in prompt
+
+
+class FakeLLM:
+    def __init__(self, fail=False):
+        self.calls = 0
+        self.fail = fail
+
+    def _call(self, model, prompt, **kwargs):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError('failure')
+        return '{"kind":"channel","purpose":"vacancies","direction":"hr"}'
+
+
+def make_data(tmp_path):
+    path = tmp_path / 'db.sqlite'
+    db = DB(path)
+    for name, status in [('first', 'candidate'), ('second', 'candidate'), ('reject', 'rejected')]:
+        db.upsert_catalog_channel(name, title=name, status=status, tier='keep', direction='other')
+    db.close()
+    pool = tmp_path / 'pool.jsonl'
+    pool.write_text('\n'.join(json.dumps({'id': name, 'link': f't.me/{name}/1',
+                                         'text': 'A job opening',
+                                         'date': int(datetime.now(UTC).timestamp())})
+                              for name in ('first', 'second', 'reject')), encoding='utf-8')
+    return path, pool
+
+
+def test_script_dry_run_apply_backup_and_cache(tmp_path):
+    path, pool = make_data(tmp_path)
+    llm = FakeLLM()
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1']
+    assert main(args, llm_factory=lambda: llm) == 0
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('SELECT count(*) FROM channel_catalog WHERE labeled_at IS NOT NULL').fetchone()[0] == 0
+    assert main(args + ['--apply'], llm_factory=lambda: llm) == 0
+    assert list((tmp_path / 'backups').glob('*.pre_catalog_labels'))
+    with sqlite3.connect(path) as conn:
+        rows = conn.execute('SELECT username, status, tier, direction, kind, purpose FROM channel_catalog').fetchall()
+    assert all(row[1:4] == (('rejected' if row[0] == 'reject' else 'candidate'), 'keep', 'other') for row in rows)
+    assert all(row[4:] == ((None, None) if row[0] == 'reject' else ('channel', 'vacancies')) for row in rows)
+    # A fresh backup name is needed for a second apply in the same second.
+    for backup in (tmp_path / 'backups').iterdir():
+        backup.unlink()
+    cached = FakeLLM()
+    assert main(args + ['--apply', '--llm-cap', '0'], llm_factory=lambda: cached) == 0
+    assert cached.calls == 0
+
+
+def test_script_failure_and_cap(tmp_path, monkeypatch):
+    path, pool = make_data(tmp_path)
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply']
+    fake = FakeLLM(fail=True)
+    assert main(args + ['--usernames', 'first'], llm_factory=lambda: fake) == 0
+    with sqlite3.connect(path) as conn:
+        row = conn.execute("SELECT kind, purpose, liveness FROM channel_catalog WHERE username='first'").fetchone()
+    assert row == (None, None, 'active_30d')
+    for backup in (tmp_path / 'backups').iterdir():
+        backup.unlink()
+    fake = FakeLLM()
+    assert main(args + ['--llm-cap', '1'], llm_factory=lambda: fake) == 0
+    assert fake.calls == 1
+
+
+def test_set_catalog_labels_without_verdict_preserves_existing_labels(tmp_path):
+    path, _ = make_data(tmp_path)
+    db = DB(path)
+    db.set_catalog_labels([dict(username='first', kind='channel', purpose='vacancies',
+                                purpose_direction='hr', liveness='dead')])
+    assert db.set_catalog_labels([dict(username='first', kind=None, purpose=None,
+                                       purpose_direction=None, liveness='active_30d')]) == 1
+    row = db.conn.execute(
+        "SELECT kind, purpose, purpose_direction, liveness, labeled_at "
+        "FROM channel_catalog WHERE username='first'"
+    ).fetchone()
+    assert tuple(row[:4]) == ('channel', 'vacancies', 'hr', 'active_30d')
+    assert row['labeled_at'] is not None
+    db.close()
+
+
+def test_failed_llm_preserves_existing_labels(tmp_path, monkeypatch):
+    path, pool = make_data(tmp_path)
+    db = DB(path)
+    db.set_catalog_labels([dict(username='first', kind='channel', purpose='vacancies',
+                                purpose_direction='hr', liveness='dead')])
+    db.close()
+    fake = FakeLLM(fail=True)
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply',
+            '--usernames', 'first']
+    assert main(args, llm_factory=lambda: fake) == 0
+    assert fake.calls == 3
+    with sqlite3.connect(path) as conn:
+        row = conn.execute("SELECT kind, purpose, purpose_direction, liveness "
+                           "FROM channel_catalog WHERE username='first'").fetchone()
+    assert row == ('channel', 'vacancies', 'hr', 'active_30d')
+
+
+def test_cap_skips_are_counted_and_preserve_labels(tmp_path, capsys):
+    path, pool = make_data(tmp_path)
+    db = DB(path)
+    db.set_catalog_labels([dict(username=name, kind='channel', purpose='vacancies',
+                                purpose_direction='hr', liveness='dead')
+                           for name in ('first', 'second')])
+    db.close()
+    fake = FakeLLM()
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply',
+            '--llm-cap', '0']
+    assert main(args, llm_factory=lambda: fake) == 0
+    totals = json.loads(capsys.readouterr().out)['totals']
+    assert totals['llm_skipped_cap'] == 2
+    assert totals['cap_reached'] is True
+    assert fake.calls == 0
+    with sqlite3.connect(path) as conn:
+        rows = conn.execute("SELECT kind, purpose, purpose_direction, liveness "
+                            "FROM channel_catalog WHERE status='candidate'").fetchall()
+    assert rows == [('channel', 'vacancies', 'hr', 'active_30d')] * 2
+
+
+def test_migration_adds_columns_to_old_catalog(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    db = DB(path)
+    db.close()
+    with sqlite3.connect(path) as conn:
+        for column in ('kind', 'purpose', 'purpose_direction', 'liveness', 'labeled_at'):
+            conn.execute(f'ALTER TABLE channel_catalog DROP COLUMN {column}')
+    db = DB(path)
+    columns = {row['name'] for row in db.conn.execute('PRAGMA table_info(channel_catalog)')}
+    assert {'kind', 'purpose', 'purpose_direction', 'liveness', 'labeled_at'} <= columns
+    db.close()
+
+
+@pytest.mark.parametrize('kind', [None, 'channel'])
+def test_no_data_preserves_known_liveness(tmp_path, kind):
+    path, _ = make_data(tmp_path)
+    db = DB(path)
+    db.set_catalog_labels([dict(username='first', kind='channel', purpose='vacancies',
+                                purpose_direction='hr', liveness='dead')])
+    db.set_catalog_labels([dict(username=name, kind=kind, purpose='vacancies',
+                                purpose_direction='hr', liveness='no_data')
+                           for name in ('first', 'second')])
+    rows = db.conn.execute("SELECT username, liveness FROM channel_catalog "
+                           "WHERE username IN ('first', 'second') ORDER BY username").fetchall()
+    assert [tuple(row) for row in rows] == [('first', 'dead'), ('second', 'no_data')]
+    db.close()
+
+
+def test_write_failure_stops_queued_calls_and_retries(tmp_path, monkeypatch):
+    path, pool = make_data(tmp_path)
+    db = DB(path)
+    for i in range(60):
+        db.upsert_catalog_channel(f'z{i:03}', status='candidate')
+    db.close()
+    started = threading.Event()
+    real_calls = catalog_script._Calls
+    state = {}
+
+    class Calls(real_calls):
+        def __init__(self, *args):
+            super().__init__(*args)
+            state['calls'] = self
+
+    class BlockingLLM(FakeLLM):
+        def _call(self, *args, **kwargs):
+            self.calls += 1
+            started.set()
+            assert state['calls'].stop.wait(5)
+            raise RuntimeError('request failed')
+
+    def fail_write(self, labels):
+        assert started.wait(5)
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(catalog_script, '_Calls', Calls)
+    monkeypatch.setattr(DB, 'set_catalog_labels', fail_write)
+    fake = BlockingLLM()
+    args = ['--db', str(path), '--pools', str(pool), '--workers', '1', '--apply']
+    with pytest.raises(sqlite3.OperationalError, match='database is locked'):
+        main(args, llm_factory=lambda: fake)
+    assert fake.calls == 1

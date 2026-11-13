@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from functools import wraps
@@ -236,7 +236,8 @@ _MIGRATIONS = {
     # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
                         "category": "TEXT", "language": "TEXT", "country": "TEXT",
-                        "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT"},
+                        "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT",
+                        "reject_reason": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -247,7 +248,7 @@ _CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts"
                       "job_rate", "avg_views", "posts_per_day", "first_post_ts",
                       "last_post_ts", "direction", "quality_score", "tier", "status",
                       "subscribers", "peer_type", "category", "language", "country", "spam_share",
-                      "domain", "direction_hits"}
+                      "domain", "direction_hits", "reject_reason"}
 
 
 def utcnow_iso() -> str:
@@ -1564,6 +1565,30 @@ class DB:
     # ---------------- Каталог каналов (channel_catalog) ----------------
 
     @_db_locked
+    def reject_catalog_channels(
+        self, select: Callable[[list[dict]], dict[str, str]], *,
+        before: Callable[[], object] | None = None,
+    ) -> tuple[dict[str, str], int, object]:
+        """Classify and reject eligible catalog rows in one write transaction."""
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            before_result = before() if before is not None else None
+            rows = [dict(row) for row in self.conn.execute("SELECT * FROM channel_catalog")]
+            marks = select(rows)
+            now = utcnow_iso()
+            count = 0
+            for username, reason in marks.items():
+                cursor = self.conn.execute(
+                    "UPDATE channel_catalog SET status='rejected', reject_reason=?, updated_at=? "
+                    "WHERE username=? AND status='candidate'", (reason, now, username))
+                count += cursor.rowcount
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        return marks, count, before_result
+
+    @_db_locked
     def upsert_catalog_channel(self, username: str, **fields: Any) -> bool:
         """Вставить/обновить запись каталога. True — если запись НОВАЯ.
 
@@ -1603,7 +1628,8 @@ class DB:
     @_db_locked
     def get_catalog(self, tier: str | None = None, direction: str | None = None,
                     status: str | None = None, limit: int = 500,
-                    exclude_chats: bool = False, known_type_only: bool = False) -> list:
+                    exclude_chats: bool = False, known_type_only: bool = False, *,
+                    exclude_rejected: bool = False) -> list:
         """Выборка из каталога, отсортированная по качеству (лучшие первыми).
 
         `exclude_chats` убирает группы (`peer_type='chat'`): в чате постит кто угодно,
@@ -1620,6 +1646,8 @@ class DB:
         отсутствие данных как вердикт (класс B из CLAUDE.md).
         """
         where, params = [], []
+        if exclude_rejected:
+            where.append("status <> 'rejected'")
         if exclude_chats:
             where.append("(peer_type IS NULL OR peer_type <> 'chat')")
         if known_type_only:
@@ -1829,6 +1857,7 @@ class DB:
     def onboard_catalog_candidates(self, spam_cutoff):
         return self.conn.execute(
             "SELECT * FROM channel_catalog WHERE tier IN ('shortlist','keep') "
+            "AND status <> 'rejected' "
             "AND (spam_share IS NULL OR spam_share < ?) ORDER BY quality_score DESC, username",
             (spam_cutoff,)).fetchall()
 

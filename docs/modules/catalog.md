@@ -117,6 +117,25 @@
   `candidate`. Итог: добавлено / пропущено как существующие / отклонено (+ до 10 причин). `--dry-run` БД не создаёт и не пишет.
 - Файл каталога передаётся **вне git** (личный канал владельца → партнёр).
 
+**Чистка мусора — `core/catalog_cleanup.py` (чистое) + `scripts/catalog_cleanup.py` (I/O), #149, 13.11:**
+- `classify_junk(row, *, now, network=frozenset(), dead_days=90, spam_min=0.5, no_jobs_min_posts=30) -> list[str]` — причины
+  в порядке `REASONS`: `dead` (posts_seen=0 и last_post_ts старше dead_days), `dead_nodata` (posts_seen=0 и last_post_ts пуст —
+  отдельная причина: строка могла быть просто НЕ просмотрена, считается и показывается в отчёте, но в отбор по умолчанию НЕ входит — `DEFAULT_REASONS`, решение владельца 13.11 «1б»; включать только явно `--reasons dead_nodata,…`), `spam` (spam_share ≥ spam_min И posts_seen ≥ `SPAM_MIN_POSTS`=5 — решение владельца 13.11 «2б»: вердикт по 1–4 постам не выносим; `--spam-min-posts`),
+  `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
+  Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
+- `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
+- `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;
+  только `status='candidate'` (остальные — `skipped_non_candidate`).
+- Скрипт: по умолчанию **dry-run** через `connect_readonly` (без миграций и записи); `--apply` — `DB(path)` (миграция `reject_reason`),
+  затем `DB.reject_catalog_channels(select, before=backup)`: внутри `BEGIN IMMEDIATE` сначала бэкап
+  `data/backups/db.sqlite.<ts>.pre_catalog_cleanup` (отдельное read-only соединение + sqlite backup API; под нашей блокировкой записи
+  другие писатели ждут → бэкап = ровно состояние до пометки, без окна потери чужих вставок; сбой → ROLLBACK, exit 2, частичный файл
+  удаляется), потом отбор и UPDATE (только `candidate` → `status='rejected'`, `reject_reason` = причины через запятую), COMMIT;
+  отчёт печатается ПОСЛЕ коммита (бот не ждёт вывод в консоль). Повтор = 0. Без DELETE, без Telegram. Имён каналов в коде нет —
+  список сетки передаётся файлом `--network-file`. Непарсящийся `last_post_ts` → WARN в лог + счётчик `unparsed_ts` в отчёте.
+- Rejected-строки исключены из онборда (`DB.onboard_catalog_candidates`) и из отчётных списков `catalog_build.py`
+  (`get_catalog(..., exclude_rejected=True)`); полный пересчёт метрик и разметка направлений их по-прежнему обновляют.
+
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`

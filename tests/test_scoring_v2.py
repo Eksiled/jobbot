@@ -90,7 +90,7 @@ def test_result_shape_and_order():
 # --------------------------- Шкалы ---------------------------
 @pytest.mark.parametrize("vacancy_grade,expected", [
     ("lead", 1.0), ("head", 0.7), ("senior", 0.6), ("c_level", 0.4), ("middle", 0.3), ("intern", 0.3),
-    (None, 0.8), ("principal", 0.8), (5, 0.8),
+    (None, 0.5), ("principal", 0.5), (5, 0.5),
 ])
 def test_role_grade_target(vacancy_grade, expected):
     assert _value("role_grade", {"role_kind": "target", "vacancy_grade": vacancy_grade}) == expected
@@ -103,7 +103,7 @@ def test_role_grade_target_two_steps_above():
 
 def test_role_grade_unknown_grade_note():
     assert _note("role_grade", {"role_kind": "target"}) == "грейд не указан"
-    assert _value("role_grade", {"role_kind": "target", "vacancy_grade": "lead"}, grade=None) == 0.8
+    assert _value("role_grade", {"role_kind": "target", "vacancy_grade": "lead"}, grade=None) == 0.5
     assert _note("role_grade", {"role_kind": "target", "vacancy_grade": "lead"}, grade=None) == "грейд не указан"
 
 
@@ -162,7 +162,7 @@ def test_salary_no_expectations_or_fx():
 
 def test_salary_max_preferred_and_min_only():
     sp, preset = _setup()
-    facts = {"salary_min": 1000, "salary_max": 1500, "salary_currency": "USD", "salary_period": "month"}
+    facts = {"tasks_fit": 0.5, "salary_min": 1000, "salary_max": 1500, "salary_currency": "USD", "salary_period": "month"}
     assert score_v2(facts, sp, preset).salary_bonus == 10
     assert score_v2({k: v for k, v in facts.items() if k != "salary_max"}, sp, preset).salary_bonus == -10
 
@@ -171,13 +171,13 @@ def test_salary_max_preferred_and_min_only():
 @pytest.mark.parametrize("field", ["salary_min", "salary_max"])
 def test_salary_invalid_amount_is_missing(field, amount):
     sp, preset = _setup()
-    result = score_v2({field: amount, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, field: amount, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
     assert (result.salary_bonus, result.salary_note) == (0, "зарплата не указана")
 
 
 def test_salary_usdt_matches_usd_plank():
     sp, preset = _setup(salary_expectations=[{"amount": 1500, "currency": "USD", "period": "month"}])
-    result = score_v2({"salary_max": 1200, "salary_currency": "USDT", "salary_period": "month"}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, "salary_max": 1200, "salary_currency": "USDT", "salary_period": "month"}, sp, preset)
     assert result.salary_bonus == 10
 
 
@@ -185,7 +185,7 @@ def test_salary_rub_plank_does_not_need_fx():
     cfg = Config()
     cfg.scoring_v2.fx_to_usd = {}
     sp, preset = _setup(cfg)
-    result = score_v2({"salary_max": 96000, "salary_currency": "RUB", "salary_period": "month"}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, "salary_max": 96000, "salary_currency": "RUB", "salary_period": "month"}, sp, preset)
     assert result.salary_bonus == 10
 
 
@@ -194,7 +194,7 @@ def test_salary_eur_converts_against_usd_plank(amount, bonus):
     cfg = Config()
     cfg.scoring_v2.fx_to_usd = {"USD": 1.0, "EUR": 2.0}
     sp, preset = _setup(cfg, salary_expectations=[{"amount": 1500, "currency": "USD", "period": "month"}])
-    result = score_v2({"salary_max": amount, "salary_currency": "EUR", "salary_period": "month"}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, "salary_max": amount, "salary_currency": "EUR", "salary_period": "month"}, sp, preset)
     assert result.salary_bonus == bonus
 
 
@@ -206,7 +206,7 @@ def test_salary_plank_period_normalisation(plank):
     sp, preset = _setup(salary_expectations=[plank])
     monthly = 1500 if plank["period"] == "year" else 1600
     for amount, bonus in [(monthly * 0.8, 10), (monthly * 0.8 - 1, -10)]:
-        result = score_v2({"salary_max": amount, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
+        result = score_v2({"tasks_fit": 0.5, "salary_max": amount, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
         assert result.salary_bonus == bonus
 
 
@@ -216,7 +216,7 @@ def test_salary_plank_period_normalisation(plank):
 ])
 def test_salary_vacancy_period_conversion(period, amount, bonus):
     sp, preset = _setup()
-    result = score_v2({"salary_max": amount, "salary_currency": "USD", "salary_period": period}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, "salary_max": amount, "salary_currency": "USD", "salary_period": period}, sp, preset)
     assert result.salary_bonus == bonus
 
 
@@ -225,7 +225,7 @@ def test_salary_missing_vacancy_fx_warns(caplog):
     cfg.scoring_v2.fx_to_usd = {"USD": 1.0}
     sp, preset = _setup(cfg, salary_expectations=[{"amount": 1500, "currency": "USD", "period": "month"}])
     with caplog.at_level(logging.WARNING):
-        result = score_v2({"salary_max": 1500, "salary_currency": "EUR", "salary_period": "month"}, sp, preset)
+        result = score_v2({"tasks_fit": 0.5, "salary_max": 1500, "salary_currency": "EUR", "salary_period": "month"}, sp, preset)
     assert (result.salary_bonus, result.salary_note) == (0, "нет курса валюты")
     assert any(record.levelno == logging.WARNING and "USD -> EUR" in record.message for record in caplog.records)
 
@@ -236,7 +236,7 @@ def test_salary_missing_vacancy_fx_warns(caplog):
 ])
 def test_salary_period_guess_bounds(amount, bonus, note):
     sp, preset = _setup()
-    result = score_v2({"salary_max": amount, "salary_currency": "USD"}, sp, preset)
+    result = score_v2({"tasks_fit": 0.5, "salary_max": amount, "salary_currency": "USD"}, sp, preset)
     assert (result.salary_bonus, result.salary_note) == (bonus, note)
 
 
@@ -245,7 +245,7 @@ def test_salary_period_guess_uses_preset_bounds():
     changed = copy.deepcopy(preset)
     changed.scales["salary"].update(period_guess_low=0.5, period_guess_high=2)
     for amount in (300, 7500):
-        facts = {"salary_max": amount, "salary_currency": "USD"}
+        facts = {"tasks_fit": 0.5, "salary_max": amount, "salary_currency": "USD"}
         assert score_v2(facts, sp, preset).salary_note != "период з/п неясен"
         result = score_v2(facts, sp, changed)
         assert (result.salary_bonus, result.salary_note) == (0, "период з/п неясен")
@@ -255,7 +255,7 @@ def test_salary_low_ratio_and_bonus_values_use_preset():
     sp, preset = _setup()
     changed = copy.deepcopy(preset)
     changed.scales["salary"].update(low_ratio=0.9, bonus_match=7, bonus_below=-3)
-    facts = {"salary_max": 1200, "salary_currency": "USD", "salary_period": "month"}
+    facts = {"tasks_fit": 0.5, "salary_max": 1200, "salary_currency": "USD", "salary_period": "month"}
     assert score_v2(facts, sp, preset).salary_bonus == 10
     assert score_v2({**facts, "salary_max": 1199}, sp, preset).salary_bonus == -10
     assert score_v2(facts, sp, changed).salary_bonus == -3
@@ -273,20 +273,18 @@ def test_format_matrix(preference, expected):
 
 
 def test_format_none_cases():
-    assert _value("format", {}) == 0.5
+    assert _value("format", {}) is None
     assert _value("format", {}, format_preference="hybrid") is None
     assert _value("format", {"work_format": "onsite"}) is None
     assert _value("format", {"work_format": "remote"}, format_preference=None) is None
+    assert _note("format", {"work_format": "remote"}, format_preference=None) == ""
 
 
-def test_missing_format_depends_on_preference():
-    for preference, expected, note in [
-        ("remote_only", 0.5, "формат не указан"),
-        ("any", None, ""),
-        (None, None, ""),
-    ]:
-        assert _value("format", {}, format_preference=preference) == expected
-        assert _note("format", {}, format_preference=preference) == note
+@pytest.mark.parametrize("preference", ["remote_only", "hybrid", "office", "any", None])
+@pytest.mark.parametrize("facts", [{}, {"work_format": None}, {"work_format": "invalid"}])
+def test_unknown_format(preference, facts):
+    assert _value("format", facts, format_preference=preference) is None
+    assert _note("format", facts, format_preference=preference) == "формат не указан"
 
 
 @pytest.mark.parametrize("country,blocked", [
@@ -368,11 +366,11 @@ def test_company_model(model, expected):
     ({"employment": "contract", "contract_months": 0}, 0.4),
     ({"employment": "project"}, 0.4),
     ({"employment": "part_time"}, 0.2),
-    ({"employment": "contract"}, 0.6),
-    ({"employment": "contract", "contract_months": None}, 0.6),
-    ({"employment": "contract", "contract_months": True}, 0.6),
-    ({"employment": "contract", "contract_months": "6"}, 0.6),
-    ({"employment": "contract", "contract_months": -1}, 0.6),
+    ({"employment": "contract"}, 0.0),
+    ({"employment": "contract", "contract_months": None}, 0.0),
+    ({"employment": "contract", "contract_months": True}, 0.0),
+    ({"employment": "contract", "contract_months": "6"}, 0.0),
+    ({"employment": "contract", "contract_months": -1}, 0.0),
     ({}, None),
     ({"employment": "freelance"}, None),
 ])
@@ -564,7 +562,7 @@ HUGE = 10 ** 400
 def test_huge_int_is_not_a_number_and_never_raises():
     sp, preset = _setup()
     assert _value("tasks", {"tasks_fit": HUGE}) is None
-    assert _value("employment", {"employment": "contract", "contract_months": HUGE}) == 0.6
+    assert _value("employment", {"employment": "contract", "contract_months": HUGE}) == 0.0
     assert score_v2({key: HUGE for key in FACT_KEYS}, sp, preset).score is None
 
 
@@ -603,8 +601,9 @@ def _role(facts, cfg=None, **over):
      "грейд вакансии ниже; роль оценена по задачам"),
     ({"role_kind": "target", "vacancy_grade": "middle", "tasks_fit": 0.5}, 0.4,
      "грейд вакансии ниже; роль оценена по задачам"),
-    # Ровно столько же — выигрывает название (нужно строго больше).
-    ({"role_kind": "target", "tasks_fit": 1.0}, 0.8, "грейд не указан"),
+    # Неизвестный грейд: задачи могут поднять оценку выше значения названия.
+    ({"role_kind": "target", "tasks_fit": 1.0}, 0.8, "грейд не указан; роль оценена по задачам"),
+    ({"role_kind": "target", "tasks_fit": 0.5}, 0.5, "грейд не указан"),
     ({"role_kind": "target", "vacancy_grade": "head", "tasks_fit": 0.85}, 0.7, "грейд вакансии выше"),
     # target без задач / с мусором в задачах — только название.
     ({"role_kind": "target", "vacancy_grade": "middle"}, 0.3, "грейд вакансии ниже"),
@@ -1279,5 +1278,10 @@ def test_empty_post_with_non_remote_only_profile():
 def test_empty_post_with_remote_only_profile():
     sp, preset = _setup()
     result = score_v2({}, sp, preset)
-    assert result.raw == pytest.approx(0.14 * 0.5 / sum(preset.weights.values()) * 100)
-    assert result.score is not None
+    assert result.score is None and result.raw is None
+
+
+def test_salary_only_post_has_no_score():
+    sp, preset = _setup()
+    result = score_v2({"salary_max": 3000, "salary_currency": "USD", "salary_period": "month"}, sp, preset)
+    assert result.score is None and result.raw is None

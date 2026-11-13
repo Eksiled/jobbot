@@ -504,7 +504,7 @@ def _default_scoring_presets() -> dict[str, Any]:
                 # ТЕСТОВЫЕ: все значения, кроме same/other.
                 "role_grade": {
                     "same": 1.0, "above_1": 0.7, "below_1": 0.6, "above_2plus": 0.4, "below_2plus": 0.3,
-                    "grade_unknown": 0.8, "other": 0.0,
+                    "grade_unknown": 0.5, "other": 0.0,
                 },
                 # ТЕСТОВОЕ: роль (target/adjacent) = max(оценка по названию, tasks_fit × role_tasks_cap).
                 "role_tasks_cap": 0.8,
@@ -534,9 +534,9 @@ def _default_scoring_presets() -> dict[str, Any]:
                 "startup_risk_penalty": 0.15,
                 # ТЕСТОВЫЕ: outsource/outstaff.
                 "company_model": {"product": 1.0, "outsource": 0.3, "outstaff": 0.3, "agency": 0.5},
-                # ТЕСТОВОЕ: contract_unknown.
+                # Неизвестный срок контракта не приносит баллов.
                 "employment": {
-                    "full_time": 1.0, "contract_long": 0.8, "contract_short": 0.4, "contract_unknown": 0.6,
+                    "full_time": 1.0, "contract_long": 0.8, "contract_short": 0.4, "contract_unknown": 0.0,
                     "project": 0.4, "part_time": 0.2, "contract_long_months": 3,
                 },
                 # ТЕСТОВЫЕ.

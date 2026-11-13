@@ -106,6 +106,25 @@ def test_hybrid_vacancy_is_skipped_before_analysis(tmp_path, monkeypatch):
     ctx.db.close()
 
 
+@pytest.mark.parametrize(('preference', 'text', 'expected'), [
+    ('hybrid', 'Hybrid role', True), ('hybrid', 'on-site role', False),
+    ('any', 'on-site role', True),
+])
+def test_format_filters_profiles_before_analysis(tmp_path, monkeypatch, preference, text, expected):
+    analyze = runner._analyze_profiles
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    seen = []
+    ctx.textgen = NS(analyze_vacancy=lambda text, profile: (seen.append(profile) or {'score': 90, 'reason': 'yes'}))
+    monkeypatch.setattr(runner, '_analyze_profiles', analyze)
+    fetch.return_value = text
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert seen == ([b] if expected else [])
+    ctx.db.close()
+
+
 def test_fallback_page_boilerplate_does_not_trigger_regex_cut(tmp_path, monkeypatch):
     ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(1))
     fetch.return_value = runner.parser._VacancyText('работа в офисе', False)
@@ -117,8 +136,8 @@ def test_fallback_page_boilerplate_does_not_trigger_regex_cut(tmp_path, monkeypa
 
 def test_no_second_office_check_without_v2_format(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
-    office = Mock(wraps=runner.office_cut)
-    monkeypatch.setattr(runner, 'office_cut', office)
+    office = Mock(wraps=runner.office_format)
+    monkeypatch.setattr(runner, 'office_format', office)
     monkeypatch.setattr(runner, '_ensure_v2', AsyncMock())
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
     assert office.call_count == 1

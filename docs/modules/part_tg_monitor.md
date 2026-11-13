@@ -88,7 +88,8 @@
 - `_classify` → `(relevance, matched, reason)`: `keyword_match` (стоп-слово = финальный отказ) →
   фильтр формата → LLM `relevance` (1 ретрай; устойчивый
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). **Фильтр формата (#142, 13.11):** `core.relocation.office_cut(text)` —
-  офис И гибрид режутся ВСЕГДА (`rejected`, причина `OFFICE_CUT_REASON`), независимо от `require_remote` и прохождения ключей; исключение —
+  офис/гибрид режутся (`rejected`, причина `OFFICE_CUT_REASON`), если формат не принимает НИ ОДИН профиль (правило 9а, `core.scoring_v2.format_accepting_profiles`;
+  см. text_gen.md «core/relocation»), независимо от `require_remote`; в `_deliver_row` оценка только по принявшим профилям; пост-v2 — режем, если не принимает победитель; исключение —
   визовая поддержка/релокационный пакет. Второй рубеж — `_deliver_row` после v2: `office_cut(apply_text, llm_format=v2.work_format, fmt='unclear')` (только при
   наличии LLM-формата) → `relevance='rejected'`, `matched_keywords=OFFICE_CUT_REASON`, `status='new'` (как у отказа фильтра; `match_score`/
   `match_reason` сохраняются, в «низкий мэтч» не считается), карточки нет. Ретрай (`_deliver_row(retry=True)`, старые строки из БД, в т.ч.

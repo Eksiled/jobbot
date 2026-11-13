@@ -42,7 +42,7 @@ from core.relocation import (
     RELOC_ABROAD,
     RELOCATION_BADGE,
     apply_relocation_penalty,
-    office_cut,
+    office_format,
     relocation_verdict,
 )
 from core.remote_geo import geo_eligible_profiles
@@ -60,6 +60,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
+from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import (
@@ -106,13 +107,23 @@ class HHGeoLocked(Exception):
         self.countries = countries
 
 
+class HHOfficeCut(Exception):
+    pass
+
+
 async def _analyze_profiles(ctx, text):
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     cfg = getattr(ctx.app, 'cfg', None)
     cap, base = language_settings(cfg, profiles)
+    cut_format = office_format(text) if getattr(text, 'description_found', True) else None
+    format_profiles = format_accepting_profiles(profiles, cut_format) if cut_format else None
     profiles, lock = geo_eligible_profiles(profiles, text, cfg)
     if not profiles:
         raise HHGeoLocked(lock)
+    if cut_format:
+        profiles = {key: profile for key, profile in profiles.items() if key in format_profiles}
+        if not profiles:
+            raise HHOfficeCut()
     analyses = []
 
     def analyze_profile(vacancy_text, profile):
@@ -948,10 +959,14 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
                 continue
             entry = v2_of(scores_from_json(row['match_scores'])) or {}
             llm_format = entry.get('work_format')
-            if text and llm_format and office_cut(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear'):
-                ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
-                ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
-                continue
+            llm_cut = office_format(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear') if text and llm_format else None
+            if llm_cut:
+                winner = best_key_from_scores(scores_from_json(row['match_scores']))
+                profiles = ctx_profiles(ctx) or {'default': getattr(ctx.app, 'profile', None)}
+                if winner not in format_accepting_profiles(profiles, llm_cut):
+                    ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
+                    ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
+                    continue
             if ctx.db.hh_delivered(v["id"]):
                 ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
                 continue
@@ -1136,7 +1151,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             continue
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
-                    if description_found and office_cut(text):
+                    cut_format = office_format(text) if description_found else None
+                    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+                    if cut_format and not format_accepting_profiles(profiles, cut_format):
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=OFFICE_CUT_REASON
                         ):
@@ -1157,6 +1174,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if info is None:
                     try:
                         result, info = await _analyze_profiles(ctx, text)
+                    except HHOfficeCut:
+                        ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
+                        continue
                     except HHGeoLocked as exc:
                         ctx.db.hh_update_pre_send(
                             v['id'], status='skipped',
@@ -1243,7 +1263,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             row = ctx.db.hh_get(v['id'])
             entry = v2_of(scores_from_json(row['match_scores'])) if row else None
             llm_format = (entry or {}).get('work_format')
-            if text and llm_format and office_cut(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear'):
+            llm_cut = office_format(f"{v.get('title', '')}\n{text}", llm_format=llm_format, fmt='unclear') if text and llm_format else None
+            profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+            winner = best_key_from_scores(scores_from_json(row['match_scores'])) if row else None
+            if llm_cut and winner not in format_accepting_profiles(profiles, llm_cut):
                 ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
                 ctx.log.info('[part_hh] пропуск «%s» (%s)', v['title'], OFFICE_CUT_REASON)
                 continue
@@ -1649,6 +1672,10 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             ):
                 await nf.send('Статус вакансии уже изменился; отклик не запускаю.')
                 return
+        except HHOfficeCut:
+            ctx.db.hh_update_pre_send(hh_id, status='skipped', skip_reason=OFFICE_CUT_REASON)
+            await nf.send('Отклик не запускаю: формат вакансии — офис/гибрид, ни один профиль его не принимает.')
+            return
         except HHGeoLocked as exc:
             ctx.db.hh_update_pre_send(
                 hh_id, status='skipped',

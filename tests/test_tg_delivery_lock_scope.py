@@ -77,6 +77,22 @@ def test_old_retry_office_row_is_rejected_before_scoring(env):
     ctx.notifier.send.assert_not_awaited()
 
 
+@pytest.mark.parametrize(('preference', 'text', 'expected'), [
+    ('hybrid', 'Recruiter hybrid role', True), ('hybrid', 'Recruiter on-site role', False),
+    ('any', 'Recruiter on-site role', True),
+])
+def test_format_filters_profiles_before_scoring(env, preference, text, expected):
+    ctx = env
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    seen = []
+    ctx.textgen = NS(match_score=lambda text, profile: (seen.append(profile) or (90, 'match')))
+    vac_id = insert(ctx, 101, text)
+    asyncio.run(deliver(ctx, vac_id, 101, text))
+    assert seen == ([b] if expected else [])
+
+
 def test_geo_locked_excluded_without_llm(env, monkeypatch):
     ctx = env
     ctx.app.cfg.scoring_v2 = Config().scoring_v2

@@ -199,6 +199,15 @@ def _skills_of(profile: Profile | None) -> tuple[str, ...]:
     return tuple(s for s in (_text(item) for item in skills) if s is not None)
 
 
+def format_accepting_profiles(profiles: dict, cut_format: str | None) -> dict:
+    if cut_format is None:
+        return dict(profiles)
+    base = next(iter(profiles.values()), None)
+    accepted = {'hybrid': {'hybrid', 'office', 'any'}, 'onsite': {'office', 'any'}}
+    return {key: profile for key, profile in profiles.items()
+            if profile is not None and effective_scoring(profile, base=base).format_preference in accepted.get(cut_format, set())}
+
+
 def effective_scoring(profile: Profile, base: Profile | None = None) -> ScoringProfile:
     """Эффективные настройки скоринга профиля с наследованием от базового.
 

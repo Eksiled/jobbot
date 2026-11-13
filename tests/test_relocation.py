@@ -22,12 +22,13 @@ from core.relocation import (
     candidate_country,
     has_relocation,
     office_cut,
+    office_format,
     relocation_verdict,
     vacancy_countries,
     work_format,
 )
 from core.text_gen import TextGen, cover_gap_warning, cover_style_warning
-from part_hh.runner import _analyze_profiles, _deferred_card, _format_card
+from part_hh.runner import HHOfficeCut, _analyze_profiles, _deferred_card, _format_card
 from part_tg_outreach import tg_deferred_card
 
 LOCATION = 'Белград; готов к переезду: Кипр, ЕС'
@@ -50,6 +51,33 @@ POST = 'Recruiter / Talent Acquisition. Лимассол, Кипр. Работа
 ])
 def test_office_cut(text, llm_format, fmt, expected):
     assert office_cut(text, llm_format=llm_format, fmt=fmt) is expected
+    assert (office_format(text, llm_format=llm_format, fmt=fmt) is not None) is expected
+
+
+@pytest.mark.parametrize(('text', 'llm', 'expected'), [
+    ('hybrid', None, 'hybrid'), ('on-site', None, 'onsite'),
+    ('role', 'office', 'onsite'), ('role', 'onsite', 'onsite'),
+    ('role', 'hybrid', 'hybrid'), ('remote hybrid', 'office', None),
+    ('hybrid with visa sponsorship', None, None),
+])
+def test_office_format(text, llm, expected):
+    assert office_format(text, llm_format=llm) == expected
+
+
+def test_format_acceptance_and_inheritance():
+    from core.scoring_v2 import format_accepting_profiles
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': 'hybrid'})
+    c = Profile(scoring={'format_preference': 'any'})
+    d = Profile(scoring={'format_preference': 'office'})
+    inherited = Profile()
+    assert format_accepting_profiles({'a': a, 'inherited': inherited}, 'hybrid') == {}
+    assert format_accepting_profiles({'a': a}, 'onsite') == {}
+    assert format_accepting_profiles({'a': a, 'b': b}, 'hybrid') == {'b': b}
+    assert format_accepting_profiles({'a': a, 'b': b}, 'onsite') == {}
+    assert format_accepting_profiles({'c': c, 'd': d, 'inherited': inherited}, 'onsite') == {'c': c, 'd': d, 'inherited': inherited}
+    assert format_accepting_profiles({'c': c, 'd': d}, 'hybrid') == {'c': c, 'd': d}
+    assert format_accepting_profiles({'a': a, 'b': b}, None) == {'a': a, 'b': b}
 
 
 @pytest.mark.parametrize(('text', 'expected'), [
@@ -276,8 +304,8 @@ def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch)
 
 
 def test_hh_analysis_preserves_raw_best_and_reselects_winner():
-    profiles = {'abroad': SimpleNamespace(location=LOCATION),
-                'local': SimpleNamespace(location='Кипр')}
+    profiles = {'abroad': SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'}),
+                'local': SimpleNamespace(location='Кипр', scoring={'format_preference': 'office'})}
     ctx = SimpleNamespace(app=SimpleNamespace(profiles=profiles, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50 if profile is profiles['abroad'] else 40, 'reason': 'match'}))
@@ -289,13 +317,21 @@ def test_hh_analysis_preserves_raw_best_and_reselects_winner():
 
 
 def test_hh_analysis_exposes_raw_score_for_threshold():
-    profile = SimpleNamespace(location=LOCATION)
+    profile = SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'})
     ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50, 'reason': 'match'}))
     result, info = asyncio.run(_analyze_profiles(ctx, POST))
     assert info['raw_score'] == 50 and info['score'] == result.best_score == 35
     assert info['relocation_flag'] is True
+
+
+def test_hh_analysis_rejects_office_for_remote_only_profile():
+    profile = Profile(scoring={'format_preference': 'remote_only'})
+    ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
+        general=GeneralCfg())))
+    with pytest.raises(HHOfficeCut):
+        asyncio.run(_analyze_profiles(ctx, POST))
 
 
 @pytest.mark.parametrize('text,reason', [(POST, 'релокация не упомянута'),

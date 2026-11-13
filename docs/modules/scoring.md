@@ -168,6 +168,8 @@
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
 - `employment_preference` — необязательное наследуемое поле профиля: `full_time`, `part_time`, `contract`,
   `project` или `any`; используется для формата письма, на расчёт `score_v2` не влияет.
+- `format_accepting_profiles(profiles, cut_format) -> dict` (#142, правило 9а) — профили, чей эффективный `format_preference` (база —
+  первый профиль) принимает формат офиса/гибрида: hybrid ← hybrid/office/any, onsite ← office/any; `None` → все; пусто → источник режет.
 - `effective_scoring(profile, base=None) -> ScoringProfile` — **наследование мультипрофиля:** `base.scoring` ←
   `profile.scoring` (None/нет ключа = наследовать; `weight_overrides` мёржится по ключу; пустой список у ребёнка
   ПЕРЕКРЫВАЕТ); `skills` — свои или базы. Мягко: кривое значение → отброшено + WARN. Без `base` — без наследования.

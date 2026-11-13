@@ -64,6 +64,25 @@ def test_non_remote_pending_hybrid_is_cut(setup):
     assert ctx.db.habr_get('1')['status'] == 'filtered'
 
 
+@pytest.mark.parametrize(('preference', 'description', 'expected'), [
+    ('hybrid', 'Hybrid role', True), ('hybrid', 'on-site role', False),
+    ('any', 'on-site role', True),
+])
+def test_format_filters_profiles_before_analysis(setup, preference, description, expected):
+    ctx, listing, detail = setup
+    a = Profile(scoring={'format_preference': 'remote_only'})
+    b = Profile(scoring={'format_preference': preference})
+    ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
+    listing.return_value['list'] = []
+    ctx.db.habr_insert({'habr_id': '1', 'title': 'Recruiter', 'url': 'https://example.com', 'remote': False}, 'pending')
+    detail.return_value = ('<script type="application/ld+json">'
+                           + json.dumps({'@type': 'JobPosting', 'description': description}) + '</script>')
+    seen = []
+    ctx.textgen.analyze_vacancy = lambda text, profile: (seen.append(profile) or {'score': 90, 'reason': 'yes'})
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert seen == ([b] if expected else [])
+
+
 def test_remote_v2_office_does_not_cut(setup, monkeypatch):
     ctx, _, _ = setup
     async def office(_ctx, _text, scores, key, **kwargs):

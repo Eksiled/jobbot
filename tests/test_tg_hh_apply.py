@@ -9,6 +9,7 @@ import pytest
 from core.config import Config
 from core.db import DB
 from core.notify import Decision
+from core.relocation import OFFICE_CUT_REASON
 from part_hh import parse_tg_hh_callback, runner
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
 from part_tg_monitor import _hh_apply_ids, _vacancy_button_row
@@ -100,7 +101,7 @@ def test_callback_parse(data, expected):
     assert parse_tg_hh_callback(data) == expected
 
 
-@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'relocation', 'different', 'error', 'empty', 'cancel', 'check_unknown', 'unparsed'])
+@pytest.mark.parametrize('scenario', ['sent', 'drafted', 'new', 'relocation', 'different', 'error', 'empty', 'cancel', 'check_unknown', 'unparsed', 'office_cut'])
 def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     db = DB(tmp_path / 'db.sqlite')
     if scenario == 'sent':
@@ -135,6 +136,8 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
         claims.append((db.hh_get('42')['status'], db.hh_defer_if_matched('42')))
         if scenario == 'unparsed':
             raise runner.HHAnalysisUnparsed()
+        if scenario == 'office_cut':
+            raise runner.HHOfficeCut()
         return (SimpleNamespace(best_score=90, best_reason='ok', scores={'a': {'score': 90}}),
                 {'score': 90, 'salary': '', 'relocation_flag': scenario == 'relocation'})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=analyze))
@@ -175,6 +178,10 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
             assert db.hh_get('42')['status'] == 'drafted'
         elif scenario == 'empty':
             assert db.hh_get('42') is None
+        elif scenario == 'office_cut':
+            row = db.hh_get('42')
+            assert row['status'] == 'skipped' and row['skip_reason'] == OFFICE_CUT_REASON
+            nf.send.assert_any_await('Отклик не запускаю: формат вакансии — офис/гибрид, ни один профиль его не принимает.')
         elif scenario == 'cancel':
             assert claims == [('drafted', False)]
             assert db.hh_get('42')['status'] == 'deferred'
@@ -194,7 +201,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
                 assert header.startswith('⚠️ Не удалось сверить')
             else:
                 assert header == runner._cover_header('Сопроводительное — отправляем отклик?', [])
-        if scenario in ('sent', 'drafted', 'empty', 'cancel'):
+        if scenario in ('sent', 'drafted', 'empty', 'cancel', 'office_cut'):
             apply.assert_not_awaited()
     finally:
         db.close()

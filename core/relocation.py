@@ -113,12 +113,18 @@ def has_relocation(text: str) -> bool:
         return True
     return False
 
-def office_cut(text: str, llm_format: str | None = None, fmt: str | None = None) -> bool:
+def office_format(text: str, llm_format: str | None = None, fmt: str | None = None) -> str | None:
     if has_relocation(text):
-        return False
+        return None
     f = fmt or work_format(text)
-    return f in ('hybrid', 'onsite') or (f == 'unclear' and 'remote' not in work_format_signals(text)
-                                           and llm_format in ('office', 'onsite', 'hybrid'))
+    if f in ('hybrid', 'onsite'):
+        return f
+    if f == 'unclear' and 'remote' not in work_format_signals(text):
+        return {'office': 'onsite', 'onsite': 'onsite', 'hybrid': 'hybrid'}.get(llm_format)
+    return None
+
+def office_cut(text: str, llm_format: str | None = None, fmt: str | None = None) -> bool:
+    return office_format(text, llm_format, fmt) is not None
 
 def vacancy_countries(text: str) -> set[str]:
     text = _LINKS.sub(' ', text)

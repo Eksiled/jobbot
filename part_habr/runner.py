@@ -9,9 +9,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_for
-from core.relocation import office_cut
+from core.relocation import office_format
 from core.remote_geo import geo_eligible_profiles
 from core.scoring import score_profiles, threshold_for_key
+from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
@@ -169,16 +170,25 @@ async def run_habr_pass(ctx):
                     ctx.log.warning('[habr] vacancy %s has no JobPosting description', row['habr_id'])
                     _bump(ctx, row['habr_id'], cfg, counts)
                     continue
-                if not row['remote'] and office_cut(f"{row['title']}\n{description}"):
+                profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
+                cut_format = None if row['remote'] else office_format(f"{row['title']}\n{description}")
+                format_profiles = format_accepting_profiles(profiles, cut_format) if cut_format else None
+                if cut_format and not format_profiles:
                     ctx.db.habr_set_status(row['habr_id'], ('pending',), 'filtered')
                     counts['filtered'] += 1
                     counts['office_cut'] += 1
                     ctx.log.info('[habr] %s filtered: office/hybrid', row['habr_id'])
                     continue
                 text = scoring_text(_vacancy(row), description)
-                profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
                 geo_text = f"{row['title']}\n{description}"
                 eligible, lock = geo_eligible_profiles(profiles, geo_text, ctx.app.cfg)
+                if cut_format and eligible:
+                    eligible = {key: profile for key, profile in eligible.items() if key in format_profiles}
+                    if not eligible:
+                        ctx.db.habr_set_status(row['habr_id'], ('pending',), 'filtered')
+                        counts['filtered'] += 1
+                        counts['office_cut'] += 1
+                        continue
                 if not eligible:
                     ctx.db.habr_set_status(row['habr_id'], ('pending',), 'filtered')
                     counts['filtered'] += 1
@@ -213,7 +223,8 @@ async def run_habr_pass(ctx):
                     )
                     entry = v2_of(saved_scores) or {}
                     llm_format = entry.get('work_format')
-                    if not row['remote'] and llm_format and office_cut(f"{row['title']}\n{description}", llm_format=llm_format, fmt='unclear'):
+                    llm_cut = office_format(f"{row['title']}\n{description}", llm_format=llm_format, fmt='unclear') if not row['remote'] and llm_format else None
+                    if llm_cut and scores.best_key not in format_accepting_profiles(profiles, llm_cut):
                         status = 'filtered'
                         counts['filtered'] += 1
                         counts['office_cut'] += 1

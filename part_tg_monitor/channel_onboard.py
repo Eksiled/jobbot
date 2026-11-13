@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from part_tg_monitor.filtering import generic_vacancy
+from part_tg_monitor.filtering import generic_vacancy, union_keywords
 
 
 class JoinOutcome(Enum):
@@ -185,8 +185,9 @@ def pull_pause(delay_range, requests_per_min, rng):
     return max(rng.uniform(*delay_range), 60 / requests_per_min)
 
 
-def has_recent_generic_vacancy(posts, cutoff, filter_cfg):
-    """Check dated posts against the generic channel liveness signal."""
+def has_recent_generic_vacancy(posts, cutoff, filter_cfg, profiles):
+    """Check dated posts against the generic channel liveness signal
+    (keywords = union of all profiles' filter_keywords)."""
     from datetime import UTC, datetime
 
     cutoff = cutoff.replace(tzinfo=UTC) if cutoff.tzinfo is None else cutoff.astimezone(UTC)
@@ -197,13 +198,19 @@ def has_recent_generic_vacancy(posts, cutoff, filter_cfg):
         except (TypeError, ValueError):
             continue
         published = published.replace(tzinfo=UTC) if published.tzinfo is None else published.astimezone(UTC)
-        if published >= cutoff and generic_vacancy(text or '', filter_cfg):
+        if published >= cutoff and generic_vacancy(text or '', filter_cfg, profiles):
             return True
     return False
 
 
-def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None, *, recent_posts=None, filter_cfg=None):
+def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None, *, recent_posts=None, filter_cfg=None,
+                     profiles=None):
     from datetime import datetime
+
+    if recent_posts is not None and not union_keywords(profiles):
+        # Нет ни одного ключа профиля: живость канала оценить нечем -> ничего не
+        # снимаем (класс B: отсутствие данных не вердикт «канал молчит»).
+        return []
 
     def old(value):
         try:
@@ -219,7 +226,7 @@ def silent_pull_rows(rows, last_relevant, cutoff, read_ok=None, *, recent_posts=
             continue
         latest = last_relevant.get(normalize(row['username']))
         if recent_posts is not None and has_recent_generic_vacancy(
-                recent_posts.get(normalize(row['username']), ()), cutoff, filter_cfg):
+                recent_posts.get(normalize(row['username']), ()), cutoff, filter_cfg, profiles):
             continue
         if latest is None or old(latest):
             result.append(row)

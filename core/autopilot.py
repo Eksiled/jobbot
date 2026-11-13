@@ -20,9 +20,13 @@ from core.relocation import (
     work_format,
     work_format_signals,
 )
-from core.remote_geo import allowed_countries, country_resolver, expand_countries
+from core.remote_geo import (
+    allowed_countries,
+    country_resolver,
+    expand_countries,
+    geo_confirmed_eligible,
+)
 from core.scoring_v2 import effective_scoring, format_accepting_profiles, missing_scoring_fields
-from core.remote_geo import geo_confirmed_eligible
 
 _MASS = re.compile(
     r"\b(?:массов\w*\s+(?:\w+\s+)?(?:подбор|найм|наём|рекрутинг|набор)\w*|"

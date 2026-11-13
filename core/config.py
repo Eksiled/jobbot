@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.catalog import DEFAULT_EMPLOYER_HOSTS
@@ -87,13 +87,30 @@ class ModelsCfg(BaseModel):
     ollama_host: str = "http://localhost:11434"
 
 
+_GLOBAL_KEYWORDS_WARNED = False
+
+
 class TgFilterCfg(BaseModel):
+    # Deprecated 14.11 (#148 п.2): ключи keyword-гейта — только Profile.filter_keywords;
+    # поле оставлено, чтобы грузился старый YAML (непустое — WARNING один раз); ignored.
     keywords: list[str] = Field(default_factory=list)
     stop_words: list[str] = Field(default_factory=list)
+    # Deprecated 14.11 (#148 п.2): нецелевые роли — только Profile.role_exclude; поле
+    # оставлено для старого YAML (непустое — WARNING один раз); ignored.
     role_exclude: list[str] = Field(default_factory=list)
     use_llm: bool = True
     llm_on_keyword_match_only: bool = True
     require_remote: bool = False       # Deprecated (#148 п.5); retained for old YAML.
+
+    @model_validator(mode='after')
+    def _warn_deprecated_keywords(self):
+        global _GLOBAL_KEYWORDS_WARNED
+        if (self.keywords or self.role_exclude) and not _GLOBAL_KEYWORDS_WARNED:
+            _GLOBAL_KEYWORDS_WARNED = True
+            logging.getLogger(__name__).warning(
+                'tg_monitor.filter.keywords / role_exclude are deprecated and ignored; '
+                'move them to the profile fields filter_keywords / role_exclude')
+        return self
 
 
 class TgMonitorCfg(BaseModel):
@@ -264,7 +281,7 @@ class DiscoveryCfg(BaseModel):
     # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
     similar_source_cap: int = Field(default=5, ge=1)
     similar_every_hours: int = 6          # как часто обновлять «похожие каналы»
-    # Авто-пруннинг: убирать из пула каналы без HR-постов дольше prune_days (продан/затих).
+    # Авто-пруннинг: убирать из пула каналы без вакансий по профилям дольше prune_days (продан/затих).
     prune_enabled: bool = True
     prune_days: float = 17.5              # 2.5 недели без релевантных постов -> удалить
     prune_every_hours: int = 24           # как часто проверять пул на пруннинг
@@ -273,8 +290,8 @@ class DiscoveryCfg(BaseModel):
     startup_resolve_cap: int = 10         # старт: предел точечных резолвов каналов НЕ из диалогов (анти-флуд)
     screen_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
     # --- Discovery v2: ценность-за-хит + два тира (auto / review / skip) ---
-    value_relevant_min: int = 1           # МИНИМУМ HR-постов, чтобы канал вообще имел ценность (нет хитов → нет ценности, домен/размер не спасают)
-    value_relevant_full: int = 5          # столько HR-постов в выборке → полный балл релевантности (0..60)
+    value_relevant_min: int = 1           # МИНИМУМ вакансий по профилям, чтобы канал вообще имел ценность (нет хитов → нет ценности, домен/размер не спасают)
+    value_relevant_full: int = 5          # столько вакансий по профилям в выборке → полный балл релевантности (0..60)
     value_domain_full: int = 3            # informational only since B85 — not used in score
     value_size_full: int = 50000          # подписчиков на «полный» размер-балл (лог-шкала, 0..10)
     auto_add_min_score: float = 55.0      # скор ≥ этого → тир 'auto' (авто-добавление)

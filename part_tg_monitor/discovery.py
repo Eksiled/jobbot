@@ -22,12 +22,12 @@ from core.background import background_sleep, mark_progress
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.scoring import gate_profiles
 from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
-from part_tg_monitor.filtering import generic_vacancy
-from part_tg_monitor.screen_profile import NEUTRAL_HR_PROFILE as NEUTRAL_HR_PROFILE  # re-export
+from part_tg_monitor.filtering import generic_vacancy, union_keywords
 from part_tg_monitor.screen_profile import discovery_directions, neutral_screen_profile
 
 # Один доступ к резолвам discovery за раз (анти-флуд): фон-цикл и ручные триггеры
@@ -118,6 +118,12 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     """Просветить канал: резолв -> посты -> фильтр -> relevance_rate. Пишет в БД."""
     f = ctx.app.cfg.tg_monitor.filter
     dcfg = ctx.app.cfg.discovery
+    kw_profiles = gate_profiles(ctx)
+    if not union_keywords(kw_profiles):
+        # Нет ключей ни в одном профиле: судить канал нечем -> отложить ДО резолва
+        # (класс B: не выносить «нерелевантен» по отсутствию данных; резолв не тратим).
+        ctx.log.warning('[discovery] %s screening deferred: no profile filter_keywords', username)
+        return {"username": username, "status": "candidate", "retry": True}
     client = ctx.tg_client
     cached = peer_row is not None
     try:
@@ -192,7 +198,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
         ctx.log.warning('[discovery] %s screening deferred: no profile direction', username)
         return {"username": username, "status": "candidate", "retry": True}
     for text in posts:
-        if not generic_vacancy(text, f):
+        if not generic_vacancy(text, f, kw_profiles):
             continue
         if ctx.textgen is None:
             is_relevant = True
@@ -344,6 +350,10 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
     if in_flood_backoff(ctx):
         return []
+    if not union_keywords(gate_profiles(ctx)):
+        # без ключей профилей скрининг отложен целиком: не резервируем резолвы впустую
+        ctx.log.warning('[discovery] screening skipped: no profile filter_keywords')
+        return []
     resolve_limit = dcfg.max_candidates if limit is None else max(0, limit)
     hash_limit = max(0, dcfg.screen_hashed_per_tick)
     rows = ctx.db.get_screen_candidates(hash_limit, resolve_limit)
@@ -446,17 +456,22 @@ async def add_auto_tier(ctx: AppContext, limit: int = 1) -> int:
         score = int(r["value_score"] or 0)
         await ctx.notifier.send(
             f"➕ Авто-добавил @{r['username']} в пул (ценность {score}/100, "
-            f"релевантность {rate}%, {r['relevant_posts']} HR-постов). /autodiscover — выкл.")
+            f"релевантность {rate}%, {r['relevant_posts']} вакансий по профилю). /autodiscover — выкл.")
         await harvest_similar_from(ctx, r["username"])   # растущая сеть: похожие от нового канала
     return added
 
 
 async def prune_stale_channels(ctx: AppContext) -> dict:
-    """Убрать из пула каналы без HR-постов дольше prune_days (продан/сменил тему/затих).
+    """Убрать из пула каналы без вакансий по профилю дольше prune_days (продан/сменил тему/затих).
     Защита от ложного удаления: канал должен наблюдаться дольше порога (есть посты
     старше cutoff). Удаляет через ctx.tg_remove_channel (отписка + removed_channels.txt)."""
     dcfg = ctx.app.cfg.discovery
     if not dcfg.prune_enabled or ctx.tg_remove_channel is None:
+        return {"pruned": 0}
+    kw_profiles = gate_profiles(ctx)
+    if not union_keywords(kw_profiles):
+        # Без ключей профилей «нет вакансий» не отличить от «нечем проверить» -> не прунить.
+        ctx.log.warning('[discovery] prune skipped: no profile filter_keywords')
         return {"pruned": 0}
     cutoff = (datetime.now(UTC) - timedelta(days=dcfg.prune_days)).isoformat()
     recent = {}
@@ -471,7 +486,8 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
             continue   # нет данных или наблюдаем меньше порога — рано судить
         ref = last_rel or first
         if (ref < cutoff and not has_recent_generic_vacancy(
-                recent.get(normalize(src), ()), cutoff_dt, ctx.app.cfg.tg_monitor.filter)):   # последний релевантный (или вообще первый пост) старше порога
+                recent.get(normalize(src), ()), cutoff_dt, ctx.app.cfg.tg_monitor.filter,
+                kw_profiles)):   # последний релевантный (или вообще первый пост) старше порога
             to_prune.append(ch.lstrip("@"))
     pruned = 0
     for i, u in enumerate(to_prune):
@@ -483,7 +499,7 @@ async def prune_stale_channels(ctx: AppContext) -> dict:
             ctx.db.log("discovery", "prune", target="@" + u, result="ok")
             weeks = dcfg.prune_days / 7
             await ctx.notifier.send(
-                f"➖ Убрал @{u} из пула — нет HR-постов ≥{weeks:.1f} нед "
+                f"➖ Убрал @{u} из пула — нет вакансий по профилю ≥{weeks:.1f} нед "
                 f"(вероятно продан/сменил тему или затих). Вернуть — убери из "
                 f"data/removed_channels.txt.")
         except Exception:

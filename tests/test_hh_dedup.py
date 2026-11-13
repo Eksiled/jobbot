@@ -1,7 +1,13 @@
 from datetime import UTC, datetime, timedelta
 
+from core.config import Profile
 from core.db import DB
-from core.hh_dedup import hh_canonical_key
+from core.hh_dedup import dedup_roles, hh_canonical_key
+
+# Роли профилей кандидата (target_roles / adjacent_roles): IT-квалификатор снимается
+# только у тайтлов с этими ролями (#148 п.4, без хардкода HR-ролей).
+ROLES = ("Рекрутер", "Recruiter", "HR BP", "HR менеджер", "People Partner", "HRBP", "HRD", "HRM",
+         "HRG", "Персонал")
 
 
 def test_canonical_key_normalizes_whitespace_case_and_legal_form():
@@ -33,7 +39,7 @@ def test_canonical_delivery_window_and_replace(tmp_path):
 
 def test_title_variants_match():
     def key(title):
-        return hh_canonical_key("Доксинбокс", title)
+        return hh_canonical_key("Доксинбокс", title, ROLES)
 
     assert len({key(title) for title in (
         "IT-рекрутер", "Рекрутер", "Рекрутер полного цикла", "ИТ-рекрутер",
@@ -70,9 +76,9 @@ def test_title_boundaries_and_fallback():
         assert key == "x|" + title.lower()
 
 
-def test_it_markers_are_removed_only_for_hr_roles():
+def test_it_markers_are_removed_only_for_profile_roles():
     def key(title):
-        return hh_canonical_key("X", title)
+        return hh_canonical_key("X", title, ROLES)
 
     for marker in ("IT", "ИТ", "айти"):
         for title in (f"{marker}-рекрутер", f"{marker} рекрутер",
@@ -90,15 +96,16 @@ def test_it_markers_are_removed_only_for_hr_roles():
     assert key("IT peoplecounter engineer") != key("peoplecounter engineer")
     assert key("IT HR BP") == key("HR BP")
     assert key("IT-рекрутер") == key("Рекрутер")
-    for form in ("персонал", "персонала", "персоналу", "персоналом", "персонале"):
-        assert key(f"IT {form}") == key(form)
+    assert key("IT персонал") == key("персонал")
+    # роль матчится по границе слова целиком: склонение/другое слово — не роль
+    assert key("IT персонала") != key("персонала")
     for role in ("people partner", "hrbp", "hrd", "hrm", "hrg"):
         assert key(f"IT {role}") == key(role)
 
 
 def test_it_markers_inside_hr_titles_preserve_grade_and_word_boundaries():
     def key(title):
-        return hh_canonical_key("X", title)
+        return hh_canonical_key("X", title, ROLES)
 
     for marker in ("IT", "ИТ", "айти"):
         assert key(f"Ведущий {marker}-рекрутер") == key("Ведущий рекрутер")
@@ -127,3 +134,34 @@ def test_remote_is_removed_only_as_a_qualifier():
     assert key("Remote – Recruiter") == key("Recruiter")
     assert key("Recruiter (– remote –)") == key("Recruiter")
     assert key("Recruiter (remote sensing)") != key("Recruiter (sensing)")
+
+
+def test_it_markers_without_profile_roles_are_kept():
+    # без ролей профилей IT-квалификатор не снимается ни у кого (никакого HR-фолбэка)
+    for title in ("IT Recruiter", "Recruiter (IT)", "IT-Recruiter", "Recruiter в IT"):
+        assert hh_canonical_key("X", title) != hh_canonical_key("X", "Recruiter")
+
+
+def test_it_markers_follow_any_profile_role():
+    roles = ("Recruiter",)
+    variants = {hh_canonical_key("X", t, roles)
+                for t in ("IT Recruiter", "Recruiter (IT)", "IT-Recruiter", "Recruiter в IT", "Recruiter")}
+    assert len(variants) == 1
+    assert hh_canonical_key("X", "IT-директор", roles) != hh_canonical_key("X", "Директор", roles)
+    # «Директор» — роль профиля: схлопывается
+    assert hh_canonical_key("X", "IT-директор", ("Директор",)) == hh_canonical_key("X", "Директор", ("Директор",))
+    # роль с IT-квалификатором в профиле тоже работает
+    assert hh_canonical_key("X", "Recruiter (IT)", ("IT Recruiter",)) == hh_canonical_key("X", "Recruiter")
+    # не-HR профиль: Product Manager
+    pm = ("Product Manager",)
+    assert hh_canonical_key("X", "IT Product Manager", pm) == hh_canonical_key("X", "Product Manager", pm)
+    assert hh_canonical_key("X", "IT Recruiter", pm) != hh_canonical_key("X", "Recruiter", pm)
+
+
+def test_dedup_roles_collects_target_and_adjacent_roles():
+    a = Profile(target_roles=["Recruiter", "Talent Acquisition Lead"],
+                scoring={"adjacent_roles": [{"name": "HRBP", "pct": 50}]})
+    b = Profile(target_roles=["recruiter", "Product Manager"])
+    assert dedup_roles({"a": a, "b": b, "none": None}) == (
+        "Recruiter", "Talent Acquisition Lead", "HRBP", "Product Manager")
+    assert dedup_roles({}) == ()

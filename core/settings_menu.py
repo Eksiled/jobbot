@@ -111,7 +111,7 @@ def _role_name(rid: int) -> str:
 
 
 def _binding_roles_kb(binding, cfg):
-    selected = effective_roles(binding, cfg.hh)
+    selected = effective_roles(binding)
     kb = _checkbox_kb(_role_items(selected), selected,
                       f"roleb:{binding.key}", f"addbp:{binding.key}")
     kb.inline_keyboard[-1:] = [
@@ -122,16 +122,16 @@ def _binding_roles_kb(binding, cfg):
 
 
 def _binding_picker_kb(cfg):
-    rows = [[_btn(f"{b.title} ({len(effective_roles(b, cfg.hh))})", f"rolesp:{b.key}")]
+    rows = [[_btn(f"{b.title} ({len(effective_roles(b))})", f"rolesp:{b.key}")]
             for b in cfg.resumes]
     return InlineKeyboardMarkup(inline_keyboard=[*rows, [_btn("⬅ Назад", "menu")]])
 
 
-def _add_binding_role(resumes, key, rid, hh_cfg):
+def _add_binding_role(resumes, key, rid):
     binding = next((b for b in resumes if b.key == key), None)
     if binding is None:
         return None
-    roles = effective_roles(binding, hh_cfg)
+    roles = effective_roles(binding)
     if rid not in roles:
         roles.append(rid)
     return set_binding_field(resumes, key, "professional_role", roles)
@@ -238,7 +238,7 @@ _TG_HELP = (
     "• Снежный ком: из постов, что и так читаем, собираем упомянутые/форварднутые каналы "
     "и «похожие» (рекомендации Telegram) — в кандидаты.\n"
     "• Скрининг кандидата: тянем последние посты, считаем ценность-за-хит = релевантные "
-    "HR-вакансии + домен-фит (крипто/финтех/HFT = плюс) + размер.\n"
+    "вакансии по профилю + домен-фит (ключи discovery.value_domain_keywords, информативно) + размер.\n"
     "• Два тира: «точно годный» бот добавляет сам (по одному, с паузами — анти-флуд); "
     "«на грани» → в /review (добавляешь кнопкой); слабые — мимо.\n"
     "• Добавил канал → собираем похожие уже от него (сеть растёт).\n\n"
@@ -521,7 +521,7 @@ async def setup(ctx: AppContext) -> None:
                 await cb.answer("Некорректная роль")
                 return
             _, key, _ = parts
-            updated = _add_binding_role(c.resumes, key, rid, c.hh) if c.resumes else None
+            updated = _add_binding_role(c.resumes, key, rid) if c.resumes else None
             if updated is None:
                 await cb.answer("Профиль не найден")
                 return
@@ -648,7 +648,7 @@ async def setup(ctx: AppContext) -> None:
                 return
             if action in ("roleb", "thrpset"):
                 if action == "roleb":
-                    roles = effective_roles(binding, c.hh)
+                    roles = effective_roles(binding)
                     roles.remove(value) if value in roles else roles.append(value)
                     field, value = "professional_role", roles
                 else:
@@ -712,9 +712,8 @@ async def setup(ctx: AppContext) -> None:
         if not hits:
             await msg.answer(
                 "Ничего не нашёл. Справочник ролей HH — на РУССКОМ, ищи русским словом (по части слова): "
-                "/addrole персонал · /addrole подбор · /addrole аналитик · /addrole продаж.\n"
-                "Talent Acquisition / HRBP / Sourcer в HH отдельной роли НЕ имеют — это "
-                "«Рекрутер/подбор» и «Менеджер по персоналу», они у тебя уже включены.")
+                "/addrole аналитик · /addrole продаж · /addrole персонал.\n"
+                "Английских названий ролей в справочнике HH нет — ищи русский аналог.")
             return
         target = _role_add_target
         kb = InlineKeyboardMarkup(inline_keyboard=[

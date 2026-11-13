@@ -36,9 +36,10 @@ def profiles():
               'salary_expectations': [{'amount': 200000, 'currency': 'RUB', 'period': 'month'}]}
     owner = Profile(scoring={**common, 'preset': 'hr', 'grade': 'lead', 'location_country': 'Serbia',
                              'relocation_ready': ['Serbia'], 'adjacent_roles': [{'name': 'HR', 'pct': 50}]},
-                    languages=['English C1'], citizenship=['Russia'], skills=['Python'])
+                    languages=['English C1'], citizenship=['Russia'], skills=['Python'],
+                    filter_keywords=['recruit'])
     partner = Profile(direction='engineering', scoring={**common, 'grade': 'mid', 'relocation_ready': [],
-                      'adjacent_roles': []}, languages=['German B2'], citizenship=['Germany'],
+                      'adjacent_roles': []}, languages=['German B2'], citizenship=['Germany'], filter_keywords=['developer'],
                       target_domains=['финтех', 'крипта', 'IT'])
     return owner, partner
 
@@ -89,7 +90,8 @@ def test_required_and_questionnaire_fields():
     assert missing_scoring_fields(partner) == ['location_country']
     empty = Profile(direction='engineering')
     assert missing_scoring_fields(empty) == ['grade', 'format_preference', 'location_region', 'location_country',
-        'employment_preference', 'salary_expectations', 'relocation_ready', 'adjacent_roles', 'languages', 'citizenship']
+        'employment_preference', 'salary_expectations', 'relocation_ready', 'adjacent_roles', 'languages', 'citizenship',
+        'filter_keywords']
     assert missing_scoring_fields(Profile())[0] == 'preset'
     assert effective_scoring(Profile(direction='engineering')).domain_tiers is None
     assert missing_scoring_fields(owner) == []

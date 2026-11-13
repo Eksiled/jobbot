@@ -63,10 +63,13 @@ from core.scoring_v2_shadow_io import (
     with_v2,
 )
 from part_tg_monitor.filtering import (
+    NO_PROFILE_KEYWORDS_REASON,
+    TG_NO_KEYWORDS_REASON,
     classify_apply,
     extract_contact,
     first_telegram_contact,
-    keyword_match,
+    profile_keyword_gate,
+    profiles_with_keywords,
 )
 from part_tg_monitor.retry import retry_decision
 from part_tg_outreach.routing import (
@@ -1160,17 +1163,20 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
 async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     """-> (relevance, matched_str, reason). relevance: relevant/rejected/maybe."""
     f = ctx.app.cfg.tg_monitor.filter
-    decision, matched, reason = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
-    matched_str = ", ".join(matched)
+    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
+    gate = profile_keyword_gate(text, profiles, f.stop_words)
+    matched_str = ", ".join(gate.matched)
 
     # стоп-слово — всегда финальный отказ
-    if decision == "reject" and reason.startswith("стоп-слово"):
-        return "rejected", matched_str, reason
+    if gate.stop_word:
+        return "rejected", matched_str, gate.reason
 
-    keyword_passed = decision == "pass"
+    keyword_passed = gate.passed
+    reason = gate.reason
+    if reason == NO_PROFILE_KEYWORDS_REASON:
+        reason = TG_NO_KEYWORDS_REASON
 
     cut_format = office_format(text)
-    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
     if cut_format and not format_accepting_profiles(profiles, cut_format):
         return "rejected", matched_str, OFFICE_CUT_REASON
 
@@ -1179,6 +1185,17 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     if not run_llm:
         return ("relevant" if keyword_passed else "rejected"), matched_str, reason
 
+    if keyword_passed:
+        # LLM спрашиваем только по профилям, прошедшим keyword-гейт
+        candidate_profiles = {key: profiles[key] for key in gate.profiles}
+    else:
+        # llm_on_keyword_match_only=False: только профили с ключами и без сработавшего
+        # role_exclude (профиль без filter_keywords неполный — его не спрашиваем)
+        candidate_profiles = {key: p for key, p in profiles_with_keywords(profiles).items()
+                              if key not in gate.excluded}
+    if not candidate_profiles:
+        return "rejected", matched_str, reason
+
     if ctx.textgen is None:
         # LLM хотели, но ключа нет: прошедшие по ключам помечаем maybe (не теряем)
         return ("maybe" if keyword_passed else "rejected"), matched_str, "LLM недоступен (нет ключа)"
@@ -1186,8 +1203,7 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     # LLM с одной повторной попыткой. При устойчивом сбое — status 'error'
     # (НЕ пересылаем, чтобы не мусорить в дайджест непрофильтрованным).
     failed = False
-    llm_reason = ''
-    candidate_profiles = profiles
+    llm_reason = reason
     for profile in candidate_profiles.values():
         for attempt in (1, 2):
             try:

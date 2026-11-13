@@ -35,7 +35,7 @@ def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dic
     return result
 
 
-def effective_roles(binding, hh_cfg) -> list[int]:
+def effective_roles(binding) -> list[int]:
     roles = list(dict.fromkeys(binding.professional_role))
     if not roles and binding.key not in _warned_empty_roles:
         _warned_empty_roles.add(binding.key)
@@ -44,7 +44,7 @@ def effective_roles(binding, hh_cfg) -> list[int]:
 
 
 def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
-    roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b, hh_cfg)))
+    roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b)))
              if resumes else list(hh_cfg.search.professional_role))
     active = list(profiles.values()) or [None]
     remote = all_remote_only(profiles)
@@ -104,6 +104,12 @@ def best_key_from_scores(scores: dict | None) -> str | None:
 
 def ctx_profiles(ctx):
     return getattr(getattr(ctx, 'app', None), 'profiles', None)
+
+
+def gate_profiles(ctx) -> dict:
+    """Профили для keyword-гейтов: мульти-профиль или {'default': профиль} в single-режиме."""
+    app = getattr(ctx, 'app', None)
+    return ctx_profiles(ctx) or {'default': getattr(app, 'profile', None)}
 
 
 def reason_line(reason) -> str:

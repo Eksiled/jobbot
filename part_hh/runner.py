@@ -27,7 +27,7 @@ from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, LettersCfg, profile_is_empty
 from core.context import AppContext
 from core.db import utcnow_iso
-from core.hh_dedup import hh_canonical_key
+from core.hh_dedup import dedup_roles, hh_canonical_key
 from core.hh_delivery import tg_hh_block_reason
 from core.language_req import (
     cap_profiles,
@@ -51,6 +51,7 @@ from core.scoring import (
     best_key_from_scores,
     build_hh_search,
     ctx_profiles,
+    gate_profiles,
     match_lines,
     profile_choices_for_vacancy,
     profile_for_vacancy,
@@ -77,7 +78,7 @@ from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
-from part_tg_monitor.filtering import keyword_match
+from part_tg_monitor.filtering import profile_keyword_gate
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
@@ -327,18 +328,19 @@ async def _human_delay(pair) -> None:
     await asyncio.sleep(random.uniform(lo, hi))
 
 
-def gate_skip_reason(kw_reason: str) -> str:
-    """Человекочитаемая причина среза HH-гейта из reason от keyword_match.
+HH_NO_KEYWORDS_REASON = "в вакансии нет ключевых слов профиля"
 
-    В HH-контексте role_exclude передаётся в слот stop_words, поэтому вердикт
-    'стоп-слово: X' здесь — это всегда role_exclude (нецелевая роль, напр.
-    массовый подбор). Разделяем два разных исхода, чтобы перескрин был
-    самодиагностируемым и 'правильно выкинули массовку' не путалось с
-    'потеряли HR-роль' (класс B: не схлопывать разные вердикты в один)."""
-    if kw_reason.startswith("стоп-слово"):
+
+def gate_skip_reason(kw_reason: str) -> str:
+    """Человекочитаемая причина среза HH-гейта из reason keyword-гейта по профилям.
+
+    'role_exclude: X' (у профиля был ключ, но роль нецелевая) отделяем от «нет ключей
+    профиля», чтобы перескрин был самодиагностируемым (класс B: не схлопывать разные
+    вердикты в один). HH-гейт глобальные стоп-слова не применяет."""
+    if kw_reason.startswith("role_exclude"):
         token = kw_reason.split(":", 1)[1].strip() if ":" in kw_reason else ""
         return f"role_exclude: {token}".strip().rstrip(":")
-    return "не HR-роль (нет ключа)"
+    return HH_NO_KEYWORDS_REASON
 
 
 def _fmt_pub(published_iso: str | None) -> str | None:
@@ -915,7 +917,12 @@ async def _ensure_v2(ctx, vac_id, text, required=None) -> bool:
         return False
 
 
-def _screen_card_pending(ctx, v, cfg) -> bool:
+def _dedup_roles(ctx) -> tuple[str, ...]:
+    """Роли всех профилей (target_roles + adjacent_roles) для hh_canonical_key."""
+    return dedup_roles(gate_profiles(ctx))
+
+
+def _screen_card_pending(ctx, v, cfg, roles=()) -> bool:
     """Пойдёт ли карточка скрининга владельцу — те же условия, что под локом, но без записей в БД."""
     try:
         row = ctx.db.hh_get(v["id"])
@@ -923,17 +930,20 @@ def _screen_card_pending(ctx, v, cfg) -> bool:
             return False
         if ctx.db.hh_delivered(v["id"]):
             return False
-        return not ctx.db.hh_canonical_seen(hh_canonical_key(v["company"], v["title"]), cfg.dedup_region_days)
+        return not ctx.db.hh_canonical_seen(hh_canonical_key(v["company"], v["title"], roles),
+                                            cfg.dedup_region_days)
     except Exception as exc:
         ctx.log.warning('[part_hh] проверка карточки перед v2 не удалась: %s', type(exc).__name__)
         return False
 
 
-async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
+async def _send_screen_results(ctx: AppContext, cards: list, cfg, roles=None) -> int:
     """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
     мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
     как блокатор показа — только для пометки «сверх лимита» у горящих."""
     nf = ctx.notifier
+    if roles is None:
+        roles = _dedup_roles(ctx)
     hot, rest = ranking.split_and_sort(cards)
 
     over_quota = False
@@ -947,7 +957,7 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
         text = tail[0] if tail else ''
         # Скоринг v2 в тени — ДО лока доставки: LLM-вызов не держит другие карточки (TG/HH).
         # Сначала дешёвая проверка «карточка ещё пойдёт» (без записей), полные проверки — ниже под локом.
-        if text and _screen_card_pending(ctx, v, cfg):
+        if text and _screen_card_pending(ctx, v, cfg, roles):
             required = info.get('_required_languages') if info else None
             await _ensure_v2(
                 ctx, v["id"], text, required=set(required) if required is not None else None,
@@ -969,7 +979,7 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             if ctx.db.hh_delivered(v["id"]):
                 ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
                 continue
-            key = hh_canonical_key(v["company"], v["title"])
+            key = hh_canonical_key(v["company"], v["title"], roles)
             if ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
                 ctx.db.hh_update_pre_send(v["id"], status="skipped",
                                           skip_reason="дубль вакансии (другой регион)")
@@ -1032,6 +1042,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     interactive_cards: list = []
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
     batch_keys: set = set()         # канон-ключи уже накопленных карточек (дедуп регион-дублей в батче)
+    dedup_role_names = _dedup_roles(ctx)   # роли всех профилей для регион-дедупа (раз на цикл)
     delivery_started = False
     consecutive_analysis_failures = 0
     try:
@@ -1101,7 +1112,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # Пред-скоринг дедуп регион-дублей (до LLM): batch_keys ловит дубль внутри текущего
                 # батча (ещё не доставленного), hh_canonical_seen — доставленный в прошлом батче/скане.
                 # Не дробим глобальную сортировку свежесть×мэтч (в отличие от раннего флуша).
-                key = hh_canonical_key(v["company"], v["title"])
+                key = hh_canonical_key(v["company"], v["title"], dedup_role_names)
                 if key in batch_keys or ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
                     ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
                     ctx.db.hh_update_pre_send(v["id"], status="skipped",
@@ -1130,13 +1141,14 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     description_found = getattr(text, 'description_found', True)
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
                 if info is None and text:
-                    kw = ctx.app.cfg.tg_monitor.filter
-                    # HR-ключ в заголовке или описании и отсев нецелевых ролей.
-                    decision, _, kw_reason = keyword_match(
-                        f"{v.get('title', '')}\n{text}", kw.keywords, kw.role_exclude
-                    )
-                    if decision != "pass":
-                        skip = gate_skip_reason(kw_reason)
+                    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+                    # Ключ профиля в заголовке или описании и отсев нецелевых ролей
+                    # этого профиля. HH-поиск общий на все резюме -> вакансия проходит,
+                    # если проходит хотя бы для одного профиля (глобальные стоп-слова
+                    # TG здесь не применяются, как и раньше).
+                    gate = profile_keyword_gate(f"{v.get('title', '')}\n{text}", profiles, ())
+                    if not gate.passed:
+                        skip = gate_skip_reason(gate.reason)
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=skip
                         ):
@@ -1144,7 +1156,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
                     cut_format = office_format(text) if description_found else None
-                    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
                     if cut_format and not format_accepting_profiles(profiles, cut_format):
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=OFFICE_CUT_REASON
@@ -1356,7 +1367,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         # Браузер и лок уже освобождены — теперь шлём отсортированные карточки скрининга.
         if screen_only and matched_cards:
             delivery_started = True
-            delivered = await _send_screen_results(ctx, matched_cards, cfg)
+            delivered = await _send_screen_results(ctx, matched_cards, cfg, dedup_role_names)
             await nf.send(f"🔎 Скрининг HH: показал {delivered} подходящих "
                           f"(просмотрено {scanned}).")
     except HHPaused:

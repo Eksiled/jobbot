@@ -118,74 +118,9 @@ tg_monitor:
   #   123456789       -> числовой id чата
   digest_chat: "me"
   filter:
-    # Быстрый этап: ключевые слова. Матч по префиксу слова (\bКЛЮЧ\w*):
-    # "recruit" ловит recruiter/recruitment/recruiting; "рекрут" — рекрутер/рекрутинг.
-    # Ключевые слова следует настроить под целевые роли пользователя.
-    keywords:
-      # рекрутинг / подбор
-      - "recruit"              # recruiter, recruitment, recruiting, recruitment lead, head of recruitment
-      - "рекрут"               # рекрутер, рекрутинг, рекрутмент, рекрутёр
-      - "talent acquisition"
-      - "hr менеджер"
-      - "hr специалист"
-      - "hr-специалист"
-      - "менеджер по персоналу"
-      - "менеджер по подбору"
-      - "специалист по подбору"
-      - "специалист по персоналу"
-      - "подбор сотрудник"
-      - "поиск персонала"
-      - "поиск кандидатов"
-      - "хайринг"
-      - "наём"
-      - "ресёчер"
-      - "hiring"
-      - "staffing"
-      - "ta manager"
-      - "ta lead"
-      - "ta specialist"
-      - "talent partner"
-      - "talent sourcer"
-      - "sourcer"
-      # падежно-устойчивые основы (02.11): найм/найма/найме; sourcing
-      - "найм"       # рус-основа: ловит найм/найма/найме/найму/наймом (падежи)
-      - "sourcing"   # англ: sourcing / sourcing automation (sourcer уже есть)
-      - "headhunt"             # headhunter, headhunting
-      - "хедхантер"
-      - "ресечер"
-      - "подбор персонала"
-      - "подбор кадров"
-      # HR-роли (конкретные, не голое 'hr' — иначе ловит любое упоминание HR)
-      - "hrbp"
-      - "hr manager"
-      - "hr generalist"
-      - "hr business partner"
-      - "hr lead"
-      - "head of hr"
-      - "hr-менеджер"
-      - "эйчар"
-      - "people partner"
-      # HR Tech / автоматизация рекрутмента
-      - "recruitment automation"
-      - "recruiting automation"
-      - "sourcing automation"
-      - "hr automation"
-      - "hr tech"
-      - "hrtech"
-      - "hr-tech"
-      - "ta operations"
-      - "talent acquisition operations"
-      - "recruiting operations"
-      - "recruitment operations"
-      - "автоматизация подбора"
-      - "автоматизация рекрут"
-      - "hr-технологии"
-    # Нецелевые роли: массовый и объёмный подбор.
-    role_exclude:
-      - "массов"
-      - "mass hiring"
-      - "volume hiring"
-      - "mass recruit"
+    # Ключевые слова и нецелевые роли keyword-гейта — ТОЛЬКО в профилях
+    # (filter_keywords / role_exclude, см. config/profile.example.yaml). Глобальные
+    # keywords / role_exclude здесь устарели и игнорируются (WARNING при загрузке).
     # Стоп-слова: моментально отсекают.
     stop_words:
       - "unpaid"

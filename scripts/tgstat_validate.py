@@ -32,7 +32,7 @@ for _stream in (sys.stdout, sys.stderr):
 from core.config import load_app  # noqa: E402
 from core.db import content_hash  # noqa: E402
 from core.text_gen import build_textgen  # noqa: E402
-from part_tg_monitor.filtering import has_relocation, keyword_match, work_format  # noqa: E402
+from part_tg_monitor.filtering import has_relocation, profile_keyword_gate, work_format  # noqa: E402
 
 _TAGS = re.compile(r"<[^>]+>")
 
@@ -41,13 +41,15 @@ def _clean(text: str) -> str:
     return _TAGS.sub(" ", text or "")
 
 
-def _gate_keyword(text: str, f) -> tuple[str, list[str], str]:
-    """Дешёвая часть _classify до LLM: -> (stage, matched, reason)."""
-    decision, matched, reason = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
-    if decision == "reject" and reason.startswith("стоп-слово"):
-        return "stop", matched, reason
-    if decision != "pass":
-        return "no_kw", matched, reason
+def _gate_keyword(text: str, f, profiles) -> tuple[str, list[str], str]:
+    """Дешёвая часть _classify до LLM: -> (stage, matched, reason).
+    Ключи и role_exclude — из профилей (filter_keywords/role_exclude), стоп-слова — глобальные."""
+    gate = profile_keyword_gate(text, profiles, f.stop_words)
+    matched = list(gate.matched)
+    if gate.stop_word:
+        return "stop", matched, gate.reason
+    if not gate.passed:
+        return "no_kw", matched, gate.reason
     if f.require_remote and work_format(text) == "onsite" and not has_relocation(text):
         return "onsite", matched, "офис без релокации"
     return "kw_pass", matched, ""
@@ -68,6 +70,7 @@ def main() -> None:
 
     app = load_app()
     f = app.cfg.tg_monitor.filter
+    kw_profiles = app.profiles or {"default": app.profile}
     textgen = build_textgen(app.cfg.models, app.settings, profiles=[app.profile, *app.profiles.values()])
     if textgen is None:
         print("⚠️ LLM недоступен (нет ключа) — будет только keyword-воронка, без доли relevant.")
@@ -96,7 +99,7 @@ def main() -> None:
     kw_pass: list[tuple[str, str]] = []
     cnt = {"stop": 0, "no_kw": 0, "onsite": 0, "kw_pass": 0}
     for txt, ch in posts:
-        stage, _, _ = _gate_keyword(txt, f)
+        stage, _, _ = _gate_keyword(txt, f, kw_profiles)
         cnt[stage] += 1
         if stage == "kw_pass":
             kw_pass.append((txt, ch))

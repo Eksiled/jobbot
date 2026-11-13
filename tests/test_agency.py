@@ -273,8 +273,8 @@ def test_hh_language_cap_changed_winner_uses_winner_gate(
         ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50, professional_role=[118]),
     ]
     profiles = {
-        'a': Profile(languages=['English C1']),
-        'b': Profile(languages=['German C1'], agency_cap=agency_cap),
+        'a': Profile(languages=['English C1'], filter_keywords=['recruit']),
+        'b': Profile(languages=['German C1'], agency_cap=agency_cap, filter_keywords=['recruit']),
     }
     vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
 
@@ -466,7 +466,8 @@ def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch, caps, raw_s
     cfg.hh.search.professional_role = [118]
     cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=threshold, professional_role=[118]),
                    ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=threshold, professional_role=[118])]
-    profiles = {'low': Profile(agency_cap=caps[0]), 'high': Profile(agency_cap=caps[1])}
+    profiles = {'low': Profile(agency_cap=caps[0], filter_keywords=['recruit']),
+                'high': Profile(agency_cap=caps[1], filter_keywords=['recruit'])}
     vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
 
     @asynccontextmanager

@@ -12,8 +12,17 @@ import part_tg_monitor.discovery as discovery
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
+# Ключи generic-гейта — из профилей (#148 п.2). Тестовые контексты здесь без профилей,
+# поэтому по умолчанию подставляем профиль с ключом "recruiter".
+_KW_PROFILES = {'p': SimpleNamespace(filter_keywords=['recruiter'], role_exclude=[])}
 
-def test_discovery_directions_primary_and_fallback(caplog):
+
+@pytest.fixture(autouse=True)
+def _profile_keywords(monkeypatch):
+    monkeypatch.setattr(discovery, 'gate_profiles', lambda _ctx: _KW_PROFILES)
+
+
+def test_discovery_directions_all_profiles_without_fallback(caplog):
     from part_tg_monitor.screen_profile import _WARNED, discovery_directions, neutral_screen_profile
 
     hr = SimpleNamespace(direction='hr')
@@ -73,7 +82,7 @@ def test_all_directions_have_screening_roles():
     assert set(MARKERS) <= set(_ROLES)
 
 
-def test_direction_without_screening_roles_falls_back(monkeypatch, caplog):
+def test_direction_without_screening_roles_is_not_screened(monkeypatch, caplog):
     from part_tg_monitor import screen_profile
 
     monkeypatch.setitem(screen_profile.MARKERS, 'new_direction', [])
@@ -348,7 +357,7 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
         tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
         db=db, log=SimpleNamespace(warning=lambda *args: None),
     )
-    monkeypatch.setattr(discovery, "generic_vacancy", lambda text, _: text.startswith("vacancy"))
+    monkeypatch.setattr(discovery, "generic_vacancy", lambda text, *_: text.startswith("vacancy"))
     profile_calls = []
     original_profile = discovery.neutral_screen_profile
 
@@ -720,3 +729,35 @@ def test_recommendations_cache_only_broadcast_channels(tmp_path):
             assert rows[name]["channel_id"] is None and rows[name]["access_hash"] is None
     finally:
         db.close()
+
+
+def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
+    """Нет filter_keywords ни у одного профиля: скрининг откладывается до резолва
+    (класс B, анти-бан: не тратим get_entity и не пишем «нерелевантен»)."""
+    from core.scoring import gate_profiles
+    monkeypatch.setattr(discovery, 'gate_profiles', gate_profiles)   # реальные профили контекста
+
+    class Client:
+        async def get_entity(self, _):
+            raise AssertionError("must not resolve")
+
+    updates = []
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            discovery=SimpleNamespace(screen_posts=10)), profiles={},
+            profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
+        tg_client=Client(),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert updates == []
+
+    batch = _ctx(3)
+    batch.app.profile = SimpleNamespace(filter_keywords=[])
+    batch.app.profiles = {}
+    batch.log = SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)
+    assert asyncio.run(screen_candidates(batch)) == []
+    assert batch.db.resolves_used == 0

@@ -105,7 +105,8 @@ class _Gate:
 
 
 def _profile(**over) -> Profile:
-    return Profile(scoring={**copy.deepcopy(SCORING), **over}, languages=["English"], citizenship=["Russia"])
+    return Profile(scoring={**copy.deepcopy(SCORING), **over}, languages=["English"], citizenship=["Russia"],
+                   filter_keywords=["recruit"])
 
 
 def _entry(facts=None) -> dict:

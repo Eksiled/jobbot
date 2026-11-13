@@ -15,8 +15,11 @@
 
 ### `post_search.py` — чистые правила поиска каналов по постам
 - `phrase_matches(text, query)` требует все слова фразы по границе слова с нормализацией ё/е.
-- `generic_vacancy(text, filter_cfg)` применяет только общие ключи, стоп-слова и жанровый сигнал вакансии;
-  личные настройки формата и исключений не участвуют.
+- `generic_vacancy(text, filter_cfg, profiles)` (живёт в `filtering.py`) применяет объединение `filter_keywords` ВСЕХ
+  профилей, глобальные стоп-слова и жанровый сигнал вакансии; `role_exclude`, формат не участвуют. Ни у одного профиля нет
+  ключей → `False` (#148 п.2, 14.11).
+- Запросы post_search (#148 п.2, 14.11): `post_search.queries` по умолчанию пуст → `target_roles` всех профилей
+  (`part_linkedin.logic.default_queries`, общий хелпер); явный список в конфиге перекрывает; пусто → поиск не идёт + WARN.
 - `aggregate_hits(rows, filter_cfg, ...)` исключает известные каналы и межканальные повторы, собирает
   статистику уникальных постов и запросов с сохранением peer_id/access_hash.
 - `preview_stats(posts, filter_cfg, *, employer_hosts)` считает доли HR-вакансий, удалёнки и рекламы (+ `aggregator_streak`, 13.11); `preview_eligible(stats, cfg, now, *, aggregator_streak_max=None)` (серия > max → не берём; `run_post_search` передаёт `onboard.aggregator_streak`, кроме каналов из `aggregator_allow_channels`)
@@ -94,8 +97,11 @@
   **«✅ Откликнулся вручную» (`tgapplied:<id>`, 11.11)** — в первом ряду, ТОЛЬКО если `button_route` дал url-кнопку
   (`apply_method` site/linkedin/hh с валидным http(s) URL: «🌐 Открыть»/«💼 Открыть LinkedIn»/«🟥 Открыть на HH») И нет
   `hh_apply_route` (решает чистый `routing.manual_applied_allowed(route, hh_route)`); для telegram/email/none — нет.
-- `_classify` → `(relevance, matched, reason)`: `keyword_match` (стоп-слово = финальный отказ) →
-  фильтр формата → LLM `relevance` (1 ретрай; устойчивый
+- `_classify` → `(relevance, matched, reason)`: `profile_keyword_gate` по профилям (стоп-слово = финальный отказ; #148 п.2, 14.11 —
+  ключи ТОЛЬКО из профилей, причина отказа «в посте нет ключевых слов профиля») →
+  фильтр формата → LLM `relevance` ПО ПРОФИЛЯМ, прошедшим keyword-гейт (по порядку, до первого «да»; при
+  `llm_on_keyword_match_only=False` и без прохода — профили с ключами без сработавшего `role_exclude`; сбой любого и нет «да» → `error`)
+  (1 ретрай на профиль; устойчивый
   сбой = `error`, НЕ пересылаем — класс B, не мусорим в дайджест). **Фильтр формата (#142, 13.11):** `core.relocation.office_cut(text)` —
   офис/гибрид режутся (`rejected`, причина `OFFICE_CUT_REASON`), если формат не принимает НИ ОДИН профиль (правило 9а, `core.scoring_v2.format_accepting_profiles`;
   см. text_gen.md «core/relocation»), (`require_remote` в боте формат больше не решает, #148 п.5); в `_deliver_row` оценка только по принявшим профилям; пост-v2 — режем, если не принимает победитель; исключение —
@@ -156,6 +162,16 @@
 - `keyword_match(text, keywords, stop_words)` → `(decision, matched, reason)`. Стоп-слова = подстрока;
   ключи = по границе слова. **@упоминания вырезаются перед матчем ключей** (контакт `@recruiterX` не
   должен ловиться на `recruit`).
+- **Keyword-гейт по профилям (#148 п.2, 14.11, решение владельца «1б/2б»):** `profile_keyword_gate(text, profiles, stop_words) ->
+  ProfileGateResult` (`profiles` прошедших по порядку, `matched` — объединение, `stop_word`, `excluded` профиль→слово, `reason`, `.passed`).
+  Текст проходит, если для ХОТЯ БЫ ОДНОГО профиля есть его ключ (`Profile.filter_keywords`) и нет его `role_exclude`; профиль без
+  `filter_keywords` ничего не пропускает (он неполный, `filter_keywords` — в `REQUIRED_SCORING_FIELDS`). Глобальные `stop_words` —
+  подстрока, для всех; ключи и `role_exclude` — по границе слова (`role_exclude` раньше был подстрокой). Причины: «стоп-слово: X»,
+  «role_exclude: X», `NO_PROFILE_KEYWORDS_REASON`; TG показывает `TG_NO_KEYWORDS_REASON` «в посте нет ключевых слов профиля».
+  Хелперы: `profile_filter_keywords`, `profile_role_exclude`, `profiles_with_keywords`, `union_keywords`; профили для гейта —
+  `core.scoring.gate_profiles(ctx)`. Глобальные `tg_monitor.filter.keywords`/`role_exclude` выведены из употребления: старый yaml
+  грузится, списки игнорируются, при непустых — однократный WARN «перенесите в профиль». Нет ключей ни у одного профиля → discovery
+  откладывает скрининг (до резолва и бюджета), пруннинг мониторинга и pull ничего не удаляют (WARN) — «нет вердикта» ≠ «нерелевантен».
 - `work_format` (remote приоритетен) · `has_relocation` (оба — ре-экспорт из `core/relocation.py`, 09.11) · `extract_contact`/`extract_emails`/
   `extract_urls` · `classify_apply` → канал отклика (telegram→hh→linkedin→email→site→**phone**→none; telegram — только при валидном @username в контакте, телефон = `phone` (только показ «📞», без кнопки и авто-ЛС; скрытая t.me и автор-юзер с username поднимают phone до telegram; `apply_url` для phone = вся строка контакта — ключ дедупа не меняется, 07.11), под job-seeker:
   прямой контакт > формы) · `first_telegram_contact` (контакт из скрытой гиперссылки).
@@ -391,7 +407,7 @@
 
 
 ### Сигнал пула каналов (B85)
-Discovery проверяет посты через `generic_vacancy` (ключи, общие стоп-слова и `job_signal`), затем через LLM с нейтральным профилем НАПРАВЛЕНИЯ ОСНОВНОГО профиля без персональных ограничений (11.11, `part_tg_monitor/screen_profile.py`, чистый): `discovery_directions(app) -> list[str]` — направление `resumes[0]` (первый в `app.profiles`) либо single-профиля (`profile_direction`), фолбэк `hashtag.target_direction`, иначе `[]`; `neutral_screen_profile(directions) -> Profile` — «любая вакансия направления, любой грейд/формат», примеры ролей из `_ROLES`, reject = по 2 роли других направлений + не-вакансии. Для `['hr']` — РОВНО прежний `NEUTRAL_HR_PROFILE` (регресс-тест; у владельца с профилями hr+product discovery = только hr — решение владельца 11.11, объединение направлений НЕ используется). Неизвестные коды выкидываются, пусто → `NEUTRAL_HR_PROFILE` + однократный WARN (не fail-open). `NEUTRAL_HR_PROFILE` ре-экспортируется из `discovery`. Профиль считается ОДИН раз на канал (до цикла постов); направления проверяются по `_ROLES` (направление из `MARKERS` без примеров ролей = неизвестное, тест `set(MARKERS) <= set(_ROLES)`). Служебные пути t.me `_SKIP` = `core.text_match.TG_SERVICE_PATHS` (общий с `core/onboard`). **Известное ограничение (решение владельца 11.11):** `SCREEN_RULES_VERSION` не зависит от направления — при смене направления основного профиля прежние вердикты скрининга НЕ пересчитываются (пересчёт = массовые резолвы → риск FloodWait); без textgen совпадения считаются релевантными без LLM. Проверка останавливается на `value_relevant_full` релевантных постах, а доля считается по всей выборке непустых постов. Ошибка LLM оставляет кандидата без сохранения результата для повторного скрининга. Перед авто-добавлением `SCREEN_RULES_VERSION = 2` проверяется по `screened_at` и постоянной границе `kv.discovery_screen_rules_v2_since`; старые и недатированные auto-строки возвращаются в очередь скрининга. `value_score` не учитывает домен; `domain_posts` остаётся информационным. `has_recent_generic_vacancy(posts, cutoff, filter_cfg)` определяет активность по времени публикации (если оно отсутствует — сохранения); наивное время трактуется как UTC, некорректное — как не свежее. Pruning мониторинга и pull сохраняет канал при свежей общей HR-вакансии или прежнем релевантном сигнале; ограничения срока наблюдения, read_ok и FloodWait сохраняются.
+Discovery проверяет посты через `generic_vacancy` (ключи, общие стоп-слова и `job_signal`), затем через LLM с нейтральным профилем НАПРАВЛЕНИЯ ОСНОВНОГО профиля без персональных ограничений (11.11, `part_tg_monitor/screen_profile.py`, чистый): `discovery_directions(app) -> list[str]` — направления ВСЕХ профилей (`profile_direction`, без дублей; #148 п.2, 14.11 — отменяет решение 11.11 «только основной»), профиль без направления пропускается с однократным WARN, фолбэка на `hashtag.target_direction` нет; `neutral_screen_profile(directions) -> Profile | None` — «любая вакансия направления, любой грейд/формат», примеры ролей из `_ROLES`, reject = по 2 роли других направлений + не-вакансии. Для `['hr']` — РОВНО прежний `NEUTRAL_HR_PROFILE` (регресс-тест). Неизвестные коды выкидываются; не осталось ни одного → `None` + однократный WARN, без HR-фолбэка: канал НЕ судится (остаётся кандидатом на повтор). Профиль считается ОДИН раз на канал (до цикла постов); направления проверяются по `_ROLES` (направление из `MARKERS` без примеров ролей = неизвестное, тест `set(MARKERS) <= set(_ROLES)`). Служебные пути t.me `_SKIP` = `core.text_match.TG_SERVICE_PATHS` (общий с `core/onboard`). **Известное ограничение (решение владельца 11.11):** `SCREEN_RULES_VERSION` не зависит от направления — при смене направления основного профиля прежние вердикты скрининга НЕ пересчитываются (пересчёт = массовые резолвы → риск FloodWait); без textgen совпадения считаются релевантными без LLM. Проверка останавливается на `value_relevant_full` релевантных постах, а доля считается по всей выборке непустых постов. Ошибка LLM оставляет кандидата без сохранения результата для повторного скрининга. Перед авто-добавлением `SCREEN_RULES_VERSION = 2` проверяется по `screened_at` и постоянной границе `kv.discovery_screen_rules_v2_since`; старые и недатированные auto-строки возвращаются в очередь скрининга. `value_score` не учитывает домен; `domain_posts` остаётся информационным. `has_recent_generic_vacancy(posts, cutoff, filter_cfg)` определяет активность по времени публикации (если оно отсутствует — сохранения); наивное время трактуется как UTC, некорректное — как не свежее. Pruning мониторинга и pull сохраняет канал при свежей общей HR-вакансии или прежнем релевантном сигнале; ограничения срока наблюдения, read_ok и FloodWait сохраняются.
 
 ## Скоринг v2 в тени (11.11, кусок В)
 - `_deliver_row`: после оценки v1 и проверки порога (`low_match` → терминал, v2 НЕ считается) зовёт

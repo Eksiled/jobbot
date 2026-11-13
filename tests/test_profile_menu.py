@@ -35,7 +35,7 @@ def _old():
     return ResumeBinding(key="hr", title="HR", profile="config/profile.hr.yaml", professional_role=[1])
 
 
-def test_profile_review_explains_inherited_roles(monkeypatch):
+def test_profile_review_explains_missing_roles(monkeypatch):
     from part_onboard import _profile_review
 
     ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=123))
@@ -44,7 +44,7 @@ def test_profile_review_explains_inherited_roles(monkeypatch):
                                             "cv_name": "cv.txt"})
     message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=5)))
     asyncio.run(_profile_review(ctx, message, ""))
-    assert ("⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"
+    assert ("⚠️ Не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли или /addrole"
             in message.answer.await_args.args[0])
 
 

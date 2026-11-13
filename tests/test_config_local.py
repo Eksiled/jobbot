@@ -47,15 +47,15 @@ def test_local_config_merge_and_override_priority(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "REMOVED_CHANNELS_PATH", tmp_path / "removed.txt")
     base = tmp_path / "config.yaml"
     local = tmp_path / "config.local.yaml"
-    write_yaml(base, {"tg_monitor": {"channels": ["base", "other"], "filter": {"keywords": ["base"], "require_remote": True}}, "hh": {"daily_limit": 10}})
-    write_yaml(local, {"tg_monitor": {"channels": ["local"], "filter": {"keywords": ["local"]}}, "hh": {"daily_limit": 20}})
+    write_yaml(base, {"tg_monitor": {"channels": ["base", "other"], "filter": {"stop_words": ["base"], "use_llm": False}}, "hh": {"daily_limit": 10}})
+    write_yaml(local, {"tg_monitor": {"channels": ["local"], "filter": {"stop_words": ["local"]}}, "hh": {"daily_limit": 20}})
     write_yaml(config.OVERRIDES_PATH, {"hh": {"daily_limit": 30}})
 
     app = config.load_app(base, tmp_path / "profile.yaml", local, tmp_path / "profile.local.yaml")
 
     assert app.cfg.tg_monitor.channels == ["local"]
-    assert app.cfg.tg_monitor.filter.keywords == ["local"]
-    assert app.cfg.tg_monitor.filter.require_remote is True
+    assert app.cfg.tg_monitor.filter.stop_words == ["local"]
+    assert app.cfg.tg_monitor.filter.use_llm is False
     assert app.cfg.hh.daily_limit == 30
 
 

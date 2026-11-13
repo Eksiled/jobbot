@@ -23,7 +23,8 @@ class MetaDB:
 
 def context():
     return SimpleNamespace(db=MetaDB(), log=logging.getLogger(__name__),
-                           notifier=SimpleNamespace(send=AsyncMock()))
+                           notifier=SimpleNamespace(send=AsyncMock()),
+                           app=SimpleNamespace(cfg=SimpleNamespace(hh=None)))
 
 
 @pytest.mark.parametrize("url,body", [

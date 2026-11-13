@@ -276,11 +276,11 @@ async def _fetch_hh_resumes(ctx, message, flow):
             _profile_flow.pop(owner, None)
 
 
-def _profiles_text(resumes, hh):
+def _profiles_text(resumes):
     lines = [f"👥 Профили ({len(resumes)})"]
     for binding in resumes:
         title = binding.hh_title or "⚠️ резюме не привязано"
-        lines.append(f"\n{binding.title}\n   HH: {title} · ролей {len(effective_roles(binding, hh))}")
+        lines.append(f"\n{binding.title}\n   HH: {title} · ролей {len(effective_roles(binding))}")
     return "\n".join(lines)
 
 
@@ -306,7 +306,7 @@ async def profile_menu(ctx, cb, action):
         return
     if action == "prof":
         _profile_flow.pop(ctx.notifier.owner_id, None)
-        await cb.message.edit_text(_profiles_text(cfg.resumes, cfg.hh), reply_markup=_kb([
+        await cb.message.edit_text(_profiles_text(cfg.resumes), reply_markup=_kb([
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
@@ -542,7 +542,7 @@ async def _profile_review(ctx, message, hh_title, edit=False):
     b = _binding(flow["key"], flow["data"], flow["roles"], hh_title)
     roles = [f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in flow["roles"]]
     if not b.professional_role:
-        roles = ["⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"]
+        roles = ["⚠️ Не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли или /addrole"]
     warning = _roles_warning(flow.get("roles_source"))
     rows = [[("✅ Добавить", "profile:apply"), ("✖ Отмена", "profile:cancel")]]
     if warning:
@@ -725,7 +725,7 @@ def apply_onboard(result: dict, out_dir=CONFIG_DIR, cv_path: str = "") -> list[P
 def summary_text(result: dict) -> str:
     profile = result.get("profile") or {}
     config = result.get("config") or {}
-    keywords = ((config.get("tg_monitor") or {}).get("filter") or {}).get("keywords") or []
+    keywords = profile.get("filter_keywords") or []
     def items(values):
         return ", ".join(str(value) for value in (values or [])) or "—"
     lines = ["📋 Предложенные настройки", f"Целевая сфера: {profile.get('target_sphere') or '—'}",

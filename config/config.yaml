@@ -292,7 +292,8 @@ linkedin:
   source: guest               # открытый гостевой поиск
   queries: []                 # пусто: роли из профиля
   append_remote: true         # добавить remote к запросам
-  locations: [Worldwide, European Union]
+  locations: []               # пусто: страны из профилей + Worldwide только для remote anywhere
+  location_names: {EU: European Union, UAE: United Arab Emirates, Georgia: 'Tbilisi, Georgia'}
   posted_within: r604800       # период публикации LinkedIn
   interval_hours: 8
   hours: [9, 23]              # часы поиска

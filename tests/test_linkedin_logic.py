@@ -1,3 +1,5 @@
+import pytest
+
 from core.config import Profile
 from core.relocation import work_format, work_format_signals
 from part_linkedin.logic import (
@@ -11,6 +13,64 @@ from part_linkedin.logic import (
     rotation_cycle_hours,
     work_format_of,
 )
+
+
+def test_profile_locations_inherit_map_and_deduplicate():
+    from core.config import LinkedInCfg
+    from part_linkedin.logic import profile_locations
+    profiles = {
+        'base': Profile(scoring={'relocation_ready': ['EU', 'UAE'], 'location_country': 'Georgia'}),
+        'child': Profile(scoring={'relocation_ready': ['eu', 'Serbia'], 'location_country': 'georgia'}),
+    }
+    assert profile_locations(profiles, LinkedInCfg().location_names) == [
+        'European Union', 'United Arab Emirates', 'Tbilisi, Georgia', 'Serbia',
+    ]
+
+
+def test_remote_anywhere_signals():
+    from part_linkedin.logic import remote_anywhere
+    for text in ('remote anywhere', 'work from anywhere', 'fully remote worldwide',
+                 'anywhere in the world', 'location: worldwide', 'global remote'):
+        assert remote_anywhere(text)
+    for text in ('remote within Colombia', 'anywhere in Spain', 'remote (US only)'):
+        assert not remote_anywhere(text)
+
+
+def test_country_matching_uses_boundaries_and_groups():
+    from core.config import Config
+    from part_linkedin.logic import location_in_profile_countries
+    profiles = {'base': Profile(scoring={'relocation_ready': ['EU']})}
+    assert location_in_profile_countries('Paris, France', profiles, Config())
+    assert not location_in_profile_countries('Bogota, Colombia', profiles, Config())
+    assert not location_in_profile_countries('Francestown', profiles, Config())
+
+
+def test_country_matching_uses_country_segment_and_us_override():
+    from core.config import Config
+    from part_linkedin.logic import location_in_profile_countries
+    georgia = {'base': Profile(scoring={'location_country': 'Georgia'})}
+    eu = {'base': Profile(scoring={'relocation_ready': ['EU']})}
+    assert not location_in_profile_countries('Atlanta, Georgia, United States', georgia, Config())
+    assert not location_in_profile_countries('United States, Georgia', georgia, Config())
+    assert location_in_profile_countries('Tbilisi, Georgia', georgia, Config())
+    assert location_in_profile_countries('Paris, Île-de-France, France', eu, Config())
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('remote anywhere in Spain', False),
+    ('work from anywhere in the US', False),
+    ('work from anywhere in the EU', False),
+    ('work from anywhere in LATAM', False),
+    ('remote anywhere within Europe', False),
+    ('work from anywhere across Europe', False),
+    ('anywhere in the world', True),
+    ('work from anywhere.', True),
+    ('work from anywhere', True),
+    ('work from anywhere (worldwide)', True),
+])
+def test_remote_anywhere_qualified(text, expected):
+    from part_linkedin.logic import remote_anywhere
+    assert bool(remote_anywhere(text)) is expected
 
 
 def test_rotation_cycle_counts_whole_pairs_per_pass():

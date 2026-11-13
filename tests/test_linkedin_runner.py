@@ -18,7 +18,7 @@ from part_linkedin.source import LinkedInDetail, LinkedInUnavailable, LinkedInVa
 def setup(tmp_path, monkeypatch):
     cfg = Config()
     cfg.linkedin.queries = ['recruiter', 'hr']
-    cfg.linkedin.locations = ['Worldwide']
+    cfg.linkedin.locations = ['Armenia']
     cfg.linkedin.max_pages = 1
     cfg.linkedin.request_pause = [0, 0]
     cfg.hh.min_match_score = 50
@@ -124,6 +124,103 @@ def test_geo_locked_excluded_without_llm(setup):
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['geo_cut'] == 1
     assert ctx.db.linkedin_get('1')['status'] == 'filtered'
+
+
+@pytest.mark.parametrize(('origin', 'location', 'description', 'cut'), [
+    ('Worldwide', 'Bogota, Colombia', 'Remote role', 1),
+    ('Worldwide', 'Paris, France', 'Remote role', 0),
+    ('Worldwide', '', 'Work from anywhere', 0),
+    ('France', 'Bogota, Colombia', 'Remote role', 0),
+])
+def test_search_origin_geo_scope(setup, origin, location, description, cut):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'relocation_ready': ['EU']}
+    ctx.app.cfg.linkedin.locations = [origin]
+    source.search.return_value[0].location = location
+    source.fetch_detail.return_value.description = description
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['geo_scope_cut'] == cut
+    assert ctx.db.linkedin_get('1')['status'] == ('filtered' if cut else 'matched')
+
+
+def test_country_sighting_wins_and_origin_survives_passes(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.locations = ['Worldwide', 'France']
+    ctx.app.cfg.linkedin.queries = ['recruiter']
+    ctx.app.cfg.linkedin.max_pages = 2
+    source.search.return_value[0].location = 'Bogota, Colombia'
+    ctx.textgen = None
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.linkedin_get('1')['search_origin'] == 'country'
+    ctx.textgen = SimpleNamespace(analyze_vacancy=lambda *args: {'score': 90, 'reason': 'yes'})
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert ctx.db.linkedin_get('1')['status'] == 'matched'
+
+
+@pytest.mark.parametrize('old_pending', [False, True])
+def test_late_country_sighting_requeues_scope_cut(setup, old_pending):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.queries = ['recruiter']
+    ctx.app.cfg.linkedin.locations = ['Worldwide']
+    source.search.return_value[0].location = 'Bogota, Colombia'
+    if old_pending:
+        fields = asdict(source.search.return_value[0])
+        ctx.db.linkedin_insert(fields, 'pending')
+    first = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    row = ctx.db.linkedin_get('1')
+    assert first['geo_scope_cut'] == 1
+    assert (row['status'], row['search_origin']) == ('filtered', 'scope_cut')
+    ctx.app.cfg.linkedin.locations = ['France']
+    second = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    row = ctx.db.linkedin_get('1')
+    assert row['search_origin'] == 'country'
+    assert row['status'] == 'matched' and second['scored'] == 1
+
+
+def test_country_sighting_does_not_requeue_other_filtered_rows(setup):
+    ctx, source, _ = setup
+    fields = asdict(source.search.return_value[0])
+    fields['search_origin'] = 'worldwide'
+    ctx.db.linkedin_insert(fields, 'filtered')
+    ctx.db.linkedin_country_origin('1')
+    row = ctx.db.linkedin_get('1')
+    assert (row['status'], row['search_origin']) == ('filtered', 'worldwide')
+
+
+@pytest.mark.parametrize(('card_location', 'detail_location'), [
+    ('', 'Paris, France'),
+    ('Bogota, Colombia', 'Paris, France'),
+    ('Paris, France', 'Bogota, Colombia'),
+])
+def test_scope_accepts_card_or_detail_location(setup, card_location, detail_location):
+    ctx, source, _ = setup
+    ctx.app.profile.scoring = {'relocation_ready': ['EU']}
+    ctx.app.cfg.linkedin.locations = ['Worldwide']
+    source.search.return_value[0].location = card_location
+    source.fetch_detail.return_value.location = detail_location
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['geo_scope_cut'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'matched'
+
+
+def test_explicit_locations_deduplicate_before_query_plan(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.queries = ['recruiter']
+    ctx.app.cfg.linkedin.locations = ['France', 'FRANCE', 'Worldwide', 'worldwide', 'Spain']
+    ctx.app.cfg.linkedin.max_pages = 3
+    source.search.return_value[0].location = 'Bogota, Colombia'
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert [call.args[1] for call in source.search.await_args_list] == ['France', 'Worldwide', 'Spain']
+    assert ctx.db.linkedin_get('1')['search_origin'] == 'country'
+
+
+def test_empty_profile_countries_warn_and_search_worldwide(setup, caplog):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.locations = []
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.search.await_args.args[1] == 'Worldwide'
+    assert caplog.text.count('no profile countries') == 1
 
 
 def test_llm_failure_and_unavailable(setup):
@@ -332,11 +429,14 @@ def test_rotation_retries_pair_interrupted_by_page_cap(setup):
     assert ctx.db.get_meta('linkedin_query_cursor') == '0'
 
 
-def test_empty_pairs_skip_search_but_process_pending(setup, caplog):
+def test_empty_pairs_skip_search_but_process_pending(setup, caplog, monkeypatch):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.locations = []
+    ctx.app.cfg.linkedin.queries = []
+    monkeypatch.setattr(runner, 'default_queries', lambda profiles: [])
     fields = asdict(source.search.return_value[0])
     fields['norm_key'] = 'acme recruiter'
+    fields['search_origin'] = 'country'
     ctx.db.linkedin_insert(fields, 'pending')
     with caplog.at_level(logging.WARNING):
         result = asyncio.run(runner.run_linkedin_pass(ctx, source))

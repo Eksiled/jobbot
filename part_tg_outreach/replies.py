@@ -10,6 +10,33 @@ INTERVIEW_HOSTS = ("zoom.us", "meet.google.com", "calendly.com", "telemost.yande
 _URL = re.compile(r"(?<![\w@./-])(?:https?://[^\s<>\"']+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?)", re.I)
 
 
+def snippet(text: str, limit: int = 150) -> str:
+    text = ' '.join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(' ', 0, limit + 1)
+    return text[:cut if cut > 0 else limit].rstrip(' ,.;:-—') + '…'
+
+
+def vacancy_title(text: str | None, vac_id: int, limit: int = 80) -> str:
+    line = next((line for line in (text or '').splitlines() if line.strip()), '')
+    return snippet(line, limit) if line else f'#{vac_id}'
+
+
+def new_message_notice(username: str, title: str, text: str) -> str:
+    body = snippet(text) or '📎 вложение без текста'
+    return f'💬 @{username.lstrip("@")} написал(а) по вакансии «{title}»: {body}'
+
+
+def dialog_url(username: str | None) -> str | None:
+    name = (username or '').lstrip('@')
+    return f'https://t.me/{name}' if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{3,31}', name) else None
+
+
+def should_notify(last_in_id: int, notified_id: int, outcome_changed: bool) -> bool:
+    return not outcome_changed and last_in_id > notified_id
+
+
 def has_interview_link(text: str) -> bool:
     for match in _URL.finditer(text or ""):
         url = match.group().rstrip(".,!?;:)]}")

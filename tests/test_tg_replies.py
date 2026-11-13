@@ -10,11 +10,16 @@ from core.text_gen import TextGen
 from part_tg_outreach.replies import (
     Msg,
     build_classify_prompt,
+    dialog_url,
     has_interview_link,
     merge_outcome,
+    new_message_notice,
     parse_classification,
     pick_vacancy,
     plan_dialog,
+    should_notify,
+    snippet,
+    vacancy_title,
 )
 from part_tg_outreach.replies_io import replies_config, scan_replies
 
@@ -89,8 +94,14 @@ class Client:
     def __init__(self):
         self.read = []
         self.messages = []
+        self.get_messages_calls = []
     def is_connected(self): return True
     def get_entity(self, *_): raise AssertionError('resolve forbidden')
+    async def get_messages(self, entity, ids=None):
+        self.get_messages_calls.append((entity.id, ids))
+        def find(msg_id):
+            return next((msg for msg in self.messages if msg.id == msg_id), None)
+        return [find(msg_id) for msg_id in ids] if isinstance(ids, list) else find(ids)
     async def iter_dialogs(self, **kwargs):
         for name, peer in [('othername', 1), ('recruiter', 2)]:
             yield SimpleNamespace(is_user=True, entity=SimpleNamespace(id=peer, username=name, usernames=[], bot=False))
@@ -169,6 +180,194 @@ def _scan_fixture(tmp_path):
 
 def _msg(id, month, out, text='', **kwargs):
     return SimpleNamespace(id=id, date=datetime(2026, month, 2, tzinfo=UTC), out=out, message=text, **kwargs)
+
+
+def test_notice_pure_helpers():
+    assert snippet('short text') == 'short text'
+    assert snippet('hello   world\n again', 11) == 'hello world…'
+    assert snippet('a' * 200) == 'a' * 150 + '…'
+    assert snippet('word, more words', 6) == 'word…'
+    assert len(snippet('word ' * 100)) <= 151
+    assert vacancy_title('\n  First   line  \nSecond', 1) == 'First line'
+    assert vacancy_title(None, 7) == vacancy_title('', 7) == '#7'
+    assert vacancy_title('one two three', 1, 7) == 'one two…'
+    assert new_message_notice('@recruiter', 'Role', ' hello  there ') == (
+        '💬 @recruiter написал(а) по вакансии «Role»: hello there')
+    assert new_message_notice('recruiter', '#1', '') == (
+        '💬 @recruiter написал(а) по вакансии «#1»: 📎 вложение без текста')
+    assert dialog_url('@recruiter') == 'https://t.me/recruiter'
+    for name in (None, '', 'abc', '1abcd', 'a-bcd', 'a' * 33):
+        assert dialog_url(name) is None
+    for last, notified, changed, expected in [(2, 1, False, True), (1, 1, False, False),
+                                               (0, 1, False, False), (2, 1, True, False)]:
+        assert should_notify(last, notified, changed) is expected
+
+
+def _existing_dialog(ctx):
+    ctx.db.update_tg_vacancy(1, outcome='interview', text='Recruiter role\nDetails')
+    ctx.db.tg_thread_upsert(2, 'recruiter', 1, last_in_msg_id=2)
+    ctx.db.set_meta('tg_replies_cursor:2', '2')
+    ctx.db.set_meta('tg_replies_current:2', '1')
+
+
+def test_new_message_notice_dedup_and_restart(tmp_path):
+    from core.db import DB
+    ctx, client = _scan_fixture(tmp_path)
+    _existing_dialog(ctx)
+    client.messages = [_msg(3, 1, False, 'meet.google.com/new')]
+    assert asyncio.run(scan_replies(ctx, announce=True))['notices'] == 1
+    call = ctx.notifier.send.await_args
+    assert call.args == ('💬 @recruiter написал(а) по вакансии «Recruiter role»: meet.google.com/new',)
+    assert call.kwargs['reply_markup'].inline_keyboard[0][0].url == 'https://t.me/recruiter'
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    ctx = SimpleNamespace(**{**vars(ctx), 'db': DB(tmp_path / 'db.sqlite')})
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    client.messages.append(_msg(4, 1, False, 'meet.google.com/next'))
+    assert asyncio.run(scan_replies(ctx))['notices'] == 1
+    assert ctx.notifier.send.await_count == 2
+
+
+def test_notice_outcome_change_and_first_scan_baseline(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/a')]
+    result = asyncio.run(scan_replies(ctx))
+    assert result['outcomes'] == 1 and result['notices'] == 0
+    assert ctx.notifier.send.await_count == 1
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '2'
+
+
+def test_notice_outcome_change_is_scoped_to_vacancy(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.update_tg_vacancy(1, outcome='reply')
+    ctx.db.update_tg_vacancy(2, outcome='interview')
+    ctx.db.set_meta('tg_replies_cursor:2', '2')
+    ctx.db.set_meta('tg_replies_current:2', '1')
+    ctx.db.set_meta('tg_replies_notified:2:1', '2')
+    ctx.db.set_meta('tg_replies_notified:2:2', '2')
+    client.messages = [_msg(3, 1, False, 'meet.google.com/a'),
+                       _msg(4, 2, True, 'another role'),
+                       _msg(5, 2, False, 'meet.google.com/b')]
+
+    result = asyncio.run(scan_replies(ctx))
+    notices = [call.args[0] for call in ctx.notifier.send.await_args_list]
+    assert result['outcomes'] == 1 and result['notices'] == 1
+    assert sum(notice.startswith('💬') for notice in notices) == 1
+    assert any(notice.startswith('💬') and 'meet.google.com/b' in notice for notice in notices)
+    assert any('📞 собес' in notice and 'вакансия #1' in notice for notice in notices)
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+
+
+def test_two_pending_retries_use_one_fetch(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.set_meta('tg_replies_cursor:2', '5')
+    for vac_id, last_id in [(1, 3), (2, 5)]:
+        ctx.db.set_meta(f'tg_replies_pending:2:{vac_id}', '2')
+        ctx.db.tg_thread_upsert(2, 'recruiter', vac_id, last_in_msg_id=last_id)
+    client.messages = [_msg(3, 1, False, 'first'), _msg(5, 2, False, 'second')]
+
+    assert asyncio.run(scan_replies(ctx))['notices'] == 2
+    assert len(client.get_messages_calls) == 1
+    assert client.get_messages_calls[0][0] == 2
+    assert set(client.get_messages_calls[0][1]) == {3, 5}
+    assert ctx.notifier.send.await_count == 2
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+    assert not ctx.db.get_meta('tg_replies_pending:2:1')
+    assert not ctx.db.get_meta('tg_replies_pending:2:2')
+
+
+def test_retry_missing_message_keeps_pending(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.set_meta('tg_replies_cursor:2', '5')
+    for vac_id, last_id in [(1, 3), (2, 5)]:
+        ctx.db.set_meta(f'tg_replies_pending:2:{vac_id}', '2')
+        ctx.db.tg_thread_upsert(2, 'recruiter', vac_id, last_in_msg_id=last_id)
+    client.messages = [_msg(5, 2, False, 'second')]
+
+    assert asyncio.run(scan_replies(ctx))['notices'] == 1
+    assert ctx.db.get_meta('tg_replies_pending:2:1') == '2'
+    assert not ctx.db.get_meta('tg_replies_notified:2:1')
+    assert ctx.db.get_meta('tg_replies_notified:2:2') == '5'
+    assert sum('message retry missing' in call.args[0] for call in ctx.log.warning.call_args_list) == 1
+
+
+def test_notice_never_scanned_baseline(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.db.update_tg_vacancy(1, outcome='interview')
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/a')]
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '2'
+    assert not any(call.args[0].startswith('💬') for call in ctx.notifier.send.await_args_list)
+
+
+def test_notice_send_failure_retries(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    _existing_dialog(ctx)
+    client.messages = [_msg(3, 1, False, 'meet.google.com/new')]
+    ctx.notifier.send.side_effect = RuntimeError('offline')
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    assert ctx.db.get_meta('tg_replies_notified:2:1') is None
+    warning = next(call for call in ctx.log.warning.call_args_list if 'new message notice failed' in call.args[0])
+    assert warning.args[-1] == 'RuntimeError' and not warning.kwargs.get('exc_info')
+    ctx.notifier.send.side_effect = None
+    assert asyncio.run(scan_replies(ctx))['notices'] == 1
+    assert client.get_messages_calls == [(2, [3])]
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+
+
+def test_notice_retries_when_send_did_not_persist_pending(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from part_tg_outreach import replies_io
+
+    ctx, client = _scan_fixture(tmp_path)
+    _existing_dialog(ctx)
+    client.messages = [_msg(3, 1, False, 'meet.google.com/new')]
+    real_send_notice = replies_io._send_notice
+    monkeypatch.setattr(replies_io, '_send_notice', AsyncMock(return_value=False))
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    assert ctx.db.get_meta('tg_replies_pending:2:1') == '2'
+    assert not ctx.db.get_meta('tg_replies_notified:2:1')
+
+    monkeypatch.setattr(replies_io, '_send_notice', real_send_notice)
+    assert asyncio.run(scan_replies(ctx))['notices'] == 1
+    assert client.get_messages_calls == [(2, [3])]
+    assert sum(call.args[0].startswith('💬') for call in ctx.notifier.send.await_args_list) == 1
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '3'
+    assert not ctx.db.get_meta('tg_replies_pending:2:1')
+
+
+def test_notice_retry_fetch_failure_logs_only_exception_type(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    _existing_dialog(ctx)
+    ctx.db.set_meta('tg_replies_notified:2:1', '2')
+    ctx.db.tg_thread_upsert(2, 'recruiter', 1, last_in_msg_id=3)
+
+    async def fetch(entity, ids=None):
+        raise RuntimeError('private message')
+
+    client.get_messages = fetch
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    warning = next(call for call in ctx.log.warning.call_args_list if 'message retry failed' in call.args[0])
+    assert warning.args[-1] == 'RuntimeError' and not warning.kwargs.get('exc_info')
+    assert 'private message' not in str(warning)
+
+
+def test_notice_retry_fetch_flood_stops_scan(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    _existing_dialog(ctx)
+    ctx.db.set_meta('tg_replies_notified:2:1', '2')
+    ctx.db.tg_thread_upsert(2, 'recruiter', 1, last_in_msg_id=3)
+    class FloodWaitError(Exception):
+        seconds = 30
+    async def fetch(entity, ids=None):
+        raise FloodWaitError()
+    client.get_messages = fetch
+    assert asyncio.run(scan_replies(ctx))['notices'] == 0
+    assert ctx.tg_flood_until > 0
+    assert ctx.db.get_meta('tg_replies_notified:2:1') == '2'
 
 
 def test_scan_interview_after_reject_is_persisted(tmp_path):

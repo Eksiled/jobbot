@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v50 · 13.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v51 · 13.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -53,16 +53,16 @@
 - `source` → фильтр «удалёнка по профилю» → оценка
 
 ### `part_onboard` — настройка по CV
-- `onboard.start_onboard` — CV → профиль (LLM, без контактов)
+- `onboard.start_onboard` — CV → профиль (LLM, без контактов) + роли HH (`select_hh_roles`)
 - профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
 
 ## Ядро `core/`
 | Блок | Модули и главные методы |
 |---|---|
 | Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health |
-| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts |
+| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) |
 | Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines (agency 75 · relocation −15 · low_info 30) · `autopilot` — autopilot_checks (10 условий) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · validate_scoring_v2 · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import |
-| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` |
+| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole |
 
 ## Хранилище — `core/db` (SQLite, `data/db.sqlite`)
 `tg_vacancies` · `hh_applications` · `habr_vacancies` · `linkedin_vacancies` · `channel_catalog` · `channel_onboard` ·
@@ -92,7 +92,7 @@
 
 ## Свёрнуто (мелкие модули, описание — в доке родителя)
 `smoke_io` · `channel_preview` · `vacancy_key` · `text_match` · `hh_delivery` · `text_norm` · `contacts` · `catalog_collector` ·
-`probe_hr_chats` · `cv_read` · `catalogs` · `anomalies` · `fetch_channel_preview` · `tg_hashtag` · `relocation` · `agency` ·
+`probe_hr_chats` · `cv_read` · `anomalies` · `fetch_channel_preview` · `tg_hashtag` · `relocation` · `agency` ·
 `autopilot` · `retry` · `tg_cancel` · `scoring_v2_shadow` · `card_state` (Хабр) · `dreamoffer_seed` · `rescore_tg_legacy` ·
 `__init__` (точка входа каждой части: `setup`).
 

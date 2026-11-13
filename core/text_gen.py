@@ -348,6 +348,40 @@ def company_leak_warning(names: list[str]) -> str:
     return "⚠️ В письме осталось название компании: " + ", ".join(names) + " — поправь перед отправкой\n"
 
 
+OUTREACH_CV_ATTACHED_RU = "скажи, что резюме во вложении (например, Резюме во вложении)."
+OUTREACH_CV_OFFER_RU = "скажи, что можешь прислать резюме (например, Могу прислать резюме)."
+OUTREACH_CV_ATTACHED_EN = "скажи, что CV во вложении (например, CV attached)."
+OUTREACH_CV_OFFER_EN = "скажи, что можешь прислать CV (например, happy to send my CV)."
+
+
+def outreach_cv_instruction(has_cv: bool, russian: bool) -> str:
+    if russian:
+        return OUTREACH_CV_ATTACHED_RU if has_cv else OUTREACH_CV_OFFER_RU
+    return OUTREACH_CV_ATTACHED_EN if has_cv else OUTREACH_CV_OFFER_EN
+
+
+def localize_cv_phrase(text: str, russian: bool) -> str:
+    if not russian:
+        return text
+    pattern = re.compile(r"\b(?:CV attached|happy to send my CV)\b", re.I)
+
+    def replace(match: re.Match) -> str:
+        phrase = ("Резюме во вложении" if match.group().lower() == "cv attached"
+                  else "Могу прислать резюме")
+        prefix = text[:match.start()]
+        sentence_start = not prefix.strip() or bool(re.search(r"(?:[.!?]\s*|\n\s*)$", prefix))
+        return phrase if sentence_start else phrase[0].lower() + phrase[1:]
+
+    return pattern.sub(replace, text)
+
+
+def _localize_cv_phrase_with_warning(text: str, russian: bool) -> str:
+    localized = localize_cv_phrase(text, russian)
+    if localized != text:
+        logging.getLogger("jobbot").warning("[textgen] english CV phrase localized")
+    return localized
+
+
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - Используй только факты из профиля, не выдумывай опыт, действия и детали.
 - Не упоминай отсутствующий опыт и пробелы. Запрещены ИИ-штампы и противопоставления «не X, а Y».
@@ -1196,8 +1230,7 @@ class TextGen:
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
             doubts=_replace_company_names("\n".join(f"• {answer.strip()}" for _, answer in doubts if answer.strip()), profile) or "(пусто)",
-            cv_instruction=("скажи, что CV во вложении (например, CV attached)." if has_cv else
-                            "скажи, что можешь прислать CV (например, happy to send my CV)."),
+            cv_instruction=outreach_cv_instruction(has_cv, russian),
         )
         prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
         try:
@@ -1216,7 +1249,9 @@ class TextGen:
                 fallback_text = self.fallback.outreach(vacancy_text, profile, with_signature,
                                                        variant=variant, title=title, has_cv=has_cv)
             result = normalize_typography(fallback_text)
+            result = _localize_cv_phrase_with_warning(result, russian)
             return _ensure_code_phrases(result, phrases)
+        result = _localize_cv_phrase_with_warning(result, russian)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     def classify_short(self, prompt: str, max_tokens: int = 20) -> str:

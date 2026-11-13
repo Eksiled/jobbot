@@ -112,6 +112,19 @@ def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGat
     return ProfileGateResult(excluded=excluded, reason=NO_PROFILE_KEYWORDS_REASON)
 
 
+def gate_eligible_profiles(text: str, profiles: Mapping, stop_words, *, llm_without_keywords: bool) -> dict:
+    """Profiles eligible for classification and scoring under the keyword gate."""
+    gate = profile_keyword_gate(text, profiles, stop_words)
+    if gate.stop_word:
+        return {}
+    if gate.passed:
+        return {key: profiles[key] for key in gate.profiles}
+    if llm_without_keywords:
+        return {key: p for key, p in profiles_with_keywords(profiles).items()
+                if key not in gate.excluded}
+    return {}
+
+
 def generic_vacancy(text, filter_cfg, profiles: Mapping) -> bool:
     """Generic-гейт (discovery/прунинг/pull/post_search): ключ ЛЮБОГО профиля
     (объединение filter_keywords), глобальные стоп-слова и job_signal >= 1.

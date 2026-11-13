@@ -140,7 +140,12 @@
   **#148 п.2/9 (14.11): наследования глобального `hh.search.professional_role` нет** — пустой биндинг не ищется на HH
   (однократный WARN на ключ). Глобальный список работает только в single-режиме (нет `resumes`). Итоговый список ролей пуст →
   цикл HH поиск не запускает (WARN в лог, без Telegram), чтобы не искать по всему HH без фильтра.
-- `gate_profiles(ctx) -> dict` — профили для keyword-гейтов (мульти-профиль или `{'default': профиль}`).
+- `gate_profiles(ctx) -> dict` / `app_gate_profiles(app) -> dict` — профили для keyword-гейтов (мульти-профиль или `{'default': профиль}`;
+  вторая — по `app`, её зовёт post_search).
+- `relocation_ready_codes(profile, cfg) -> frozenset[str]` (`core/remote_geo.py`, 14.11) — `scoring.relocation_ready` → v1-коды стран
+  (`core/relocation.py`) с раскрытием групп гео-пресета («EU» → страны ЕС) и алиасов; нераспознанное — WARN один раз на значение.
+  Передаётся в `relocation_verdict(text, location, relocation_ready=codes)` (HH `_analyze_profiles`, TG доставка, автопилот, rescore):
+  страна вакансии в наборе → `RELOC_OK` (без штрафа/блока).
 - `build_hh_search(hh_cfg, resumes, profiles, resolve_area=None) -> HhSearchCfg` — собирает
   ЭФФЕКТИВНЫЙ поиск: `professional_role` = объединение `effective_roles` по всем биндингам (пустой
   `resumes` → глобальный список). `area`/`schedule` **производны от формата работы** (#148 п.5, 13.11: только из

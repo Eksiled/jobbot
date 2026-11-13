@@ -16,8 +16,8 @@ from core.agency import agency_verdict, apply_agency_cap  # noqa: E402
 from core.catalog import low_info_post  # noqa: E402
 from core.config import DB_PATH, Settings, load_app  # noqa: E402
 from core.relocation import apply_relocation_penalty, relocation_verdict  # noqa: E402
+from core.remote_geo import relocation_ready_codes  # noqa: E402
 from core.scoring import apply_low_info_cap, best_key_from_scores, score_profiles  # noqa: E402
-from core.scoring_v2 import effective_scoring  # noqa: E402
 from core.text_gen import build_textgen  # noqa: E402
 
 FILTER = """is_test=0 AND status='digested' AND user_feedback IS NULL AND outcome IS NULL
@@ -47,10 +47,10 @@ def eligible(row):
             and row['match_scores'] in (None, ''))
 
 
-def score_row(text, profiles, score_fn, relocation_penalty, low_info_cap):
+def score_row(text, profiles, score_fn, relocation_penalty, low_info_cap, cfg=None):
     result = score_profiles(score_fn, text, profiles)
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), effective_scoring(profile).relocation_ready)
+    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), relocation_ready_codes(profile, cfg))
                 for key, profile in profiles.items()}
     scores = apply_agency_cap(result.scores, agency_verdict(text), caps)
     scores = apply_relocation_penalty(scores, verdicts, relocation_penalty)
@@ -62,7 +62,7 @@ def score_row(text, profiles, score_fn, relocation_penalty, low_info_cap):
 
 
 def process_rows(conn, rows, profiles, score_fn, relocation_penalty, low_info_cap,
-                 *, apply=False, log=None):
+                 *, apply=False, log=None, cfg=None):
     log = log or logging.getLogger(__name__)
     counts = {'selected': len(rows), 'scored': 0, 'failed': 0, 'written': 0}
     old_hist, new_hist = Counter(), Counter()
@@ -70,7 +70,7 @@ def process_rows(conn, rows, profiles, score_fn, relocation_penalty, low_info_ca
         try:
             text = '\n'.join(filter(None, (row['text'], row['apply_url'])))
             scores, key, score, reason = score_row(
-                text, profiles, score_fn, relocation_penalty, low_info_cap)
+                text, profiles, score_fn, relocation_penalty, low_info_cap, cfg)
             serialized = json.dumps(scores, ensure_ascii=False)
         except Exception:
             counts['failed'] += 1
@@ -145,7 +145,7 @@ def main(argv=None):
         rows = select_rows(conn, args.limit, args.ids)
         process_rows(conn, rows, app.profiles or {'default': app.profile}, textgen.match_score,
                      getattr(app.cfg.general, 'relocation_penalty', 15),
-                     app.cfg.tg_monitor.low_info_cap, apply=args.apply, log=log)
+                     app.cfg.tg_monitor.low_info_cap, apply=args.apply, log=log, cfg=app.cfg)
         return 0
     finally:
         conn.close()

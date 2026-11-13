@@ -108,8 +108,11 @@ def ctx_profiles(ctx):
 
 def gate_profiles(ctx) -> dict:
     """Профили для keyword-гейтов: мульти-профиль или {'default': профиль} в single-режиме."""
-    app = getattr(ctx, 'app', None)
-    return ctx_profiles(ctx) or {'default': getattr(app, 'profile', None)}
+    return app_gate_profiles(getattr(ctx, 'app', None))
+
+
+def app_gate_profiles(app) -> dict:
+    return getattr(app, 'profiles', None) or {'default': getattr(app, 'profile', None)}
 
 
 def reason_line(reason) -> str:

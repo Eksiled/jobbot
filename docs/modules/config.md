@@ -57,6 +57,9 @@
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
   `relevant_examples`/`reject_examples`/`salary_expectation`/`work_format`/`location`/`style`…), драйвит
   скоринг и генерацию; формат работы для поиска HH/Хабра/автопилота — только `scoring.format_preference` (#148 п.5; свободное `work_format` формат не решает), `location` → `area` в `build_hh_search`.
+  `filter_keywords`/`role_exclude` (#148 п.2, 14.11) — единственный источник ключей keyword-гейтов (`filter_keywords` обязателен).
+  **Роли и ключи — на языках вакансий, которые ищешь (рус + англ)**, напр. и «Рекрутер», и «Recruiter»: HH-дедуп и keyword-гейты
+  матчат их буквально (решение владельца «3а», 14.11).
 - `set_override(keys, value)` / `append_extra_channel` / `add_removed_channel` — запись в
   `data/*.yaml|txt` из меню бота (идемпотентно).
 

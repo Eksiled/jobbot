@@ -227,6 +227,7 @@ def test_cycle_send_guard():
 
 def test_screening_ignores_markup_pause():
     ctx = context()
+    ctx.app.cfg.hh.search = SimpleNamespace(professional_role=[1])
     ctx.db.set_meta('hh_markup_broken', 'now')
     ctx.textgen = None
     asyncio.run(runner.run_hh_cycle(ctx, dry_run=False, screen_only=True))

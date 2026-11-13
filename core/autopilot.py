@@ -25,6 +25,7 @@ from core.remote_geo import (
     country_resolver,
     expand_countries,
     geo_confirmed_eligible,
+    relocation_ready_codes,
 )
 from core.scoring_v2 import effective_scoring, format_accepting_profiles, missing_scoring_fields
 
@@ -152,7 +153,7 @@ def _format_block(text: str, profile, cfg) -> str | None:
     if preference == 'remote_only' and has_relocation(text):
         return None
     reason = autopilot_relocation_block(relocation_verdict(
-        text, getattr(profile, 'location', ''), effective_scoring(profile).relocation_ready))
+        text, getattr(profile, 'location', ''), relocation_ready_codes(profile, cfg)))
     if reason:
         return reason
     if negated:

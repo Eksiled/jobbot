@@ -45,7 +45,7 @@ from core.relocation import (
     office_format,
     relocation_verdict,
 )
-from core.remote_geo import geo_eligible_profiles
+from core.remote_geo import geo_eligible_profiles, relocation_ready_codes
 from core.scoring import (
     ProfileScores,
     best_key_from_scores,
@@ -61,7 +61,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.scoring_v2 import effective_scoring, format_accepting_profiles
+from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import (
@@ -78,7 +78,7 @@ from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
-from part_tg_monitor.filtering import profile_keyword_gate
+from part_tg_monitor.filtering import gate_eligible_profiles, profile_keyword_gate
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
@@ -91,6 +91,7 @@ _ANALYSIS_FAILS: dict[str, int] = {}
 _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
 _profile_missing_logged = False
+_missing_roles_alert_lock = asyncio.Lock()
 
 
 class HHAnalysisUnparsed(Exception):
@@ -111,8 +112,9 @@ class HHOfficeCut(Exception):
     pass
 
 
-async def _analyze_profiles(ctx, text):
-    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+async def _analyze_profiles(ctx, text, profiles=None):
+    if profiles is None:
+        profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     cfg = getattr(ctx.app, 'cfg', None)
     cap = language_settings(cfg, profiles)
     cut_format = office_format(text) if getattr(text, 'description_found', True) else None
@@ -134,7 +136,7 @@ async def _analyze_profiles(ctx, text):
         return analysis.get('score', 0), analysis.get('reason', '')
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), effective_scoring(profile).relocation_ready) for key, profile in profiles.items()}
+    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
@@ -1000,6 +1002,50 @@ def _hh_search_has_roles(search) -> bool:
     return bool(search.professional_role)
 
 
+def missing_roles_alert_decision(bindings, single_roles, alerted):
+    missing = ({b.key for b in bindings if not b.professional_role} if bindings
+               else ({'__single__'} if not single_roles else set()))
+    return missing - set(alerted), set(alerted) - missing
+
+
+async def _alert_missing_roles(ctx):
+    async with _missing_roles_alert_lock:
+        await _alert_missing_roles_locked(ctx)
+
+
+async def _alert_missing_roles_locked(ctx):
+    key = 'hh_roles_missing_alerted'
+    raw = ctx.db.get_meta(key)
+    try:
+        alerted = json.loads(raw) if raw else []
+        if not isinstance(alerted, list) or not all(isinstance(x, str) for x in alerted):
+            raise ValueError('expected list of keys')
+    except (ValueError, TypeError):
+        ctx.log.warning('[part_hh] invalid missing roles alert state', exc_info=True)
+        alerted = []
+    bindings = ctx.app.cfg.resumes
+    pending, cleared = missing_roles_alert_decision(bindings, ctx.app.cfg.hh.search.professional_role, alerted)
+    saved = set(alerted) - cleared
+    if cleared:
+        ctx.db.set_meta(key, json.dumps(sorted(saved), ensure_ascii=False))
+    labels = {b.key: b.title or b.key for b in bindings}
+    for binding_key in sorted(pending):
+        if binding_key == '__single__' and not bindings:
+            message = '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли'
+        else:
+            message = (f'⚠️ У профиля «{labels[binding_key]}» не заданы роли HH — на HH он не ищется. '
+                       'Задай в /panel → HH → 👔 Роли или /addrole')
+        try:
+            sent = await ctx.notifier.send(message)
+            if sent is None:
+                raise ValueError('notification was not sent')
+        except Exception:
+            ctx.log.warning('[part_hh] failed to send missing roles alert for %s', binding_key, exc_info=True)
+            continue
+        saved.add(binding_key)
+        ctx.db.set_meta(key, json.dumps(sorted(saved), ensure_ascii=False))
+
+
 async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        max_apply: int | None = None, preview: bool = False,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
@@ -1013,6 +1059,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         return
     cfg = ctx.app.cfg.hh
     nf = ctx.notifier
+    await _alert_missing_roles(ctx)
 
     if ctx.textgen is None:
         if not screen_only:
@@ -1140,8 +1187,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     text = await parser.fetch_vacancy_text(page, v["url"])
                     description_found = getattr(text, 'description_found', True)
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
-                if info is None and text:
-                    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+                profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+                if info is None:
                     # Ключ профиля в заголовке или описании и отсев нецелевых ролей
                     # этого профиля. HH-поиск общий на все резюме -> вакансия проходит,
                     # если проходит хотя бы для одного профиля (глобальные стоп-слова
@@ -1155,6 +1202,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             continue
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
+                    profiles = {key: profiles[key] for key in gate.profiles}
                     cut_format = office_format(text) if description_found else None
                     if cut_format and not format_accepting_profiles(profiles, cut_format):
                         if not ctx.db.hh_update_pre_send(
@@ -1176,7 +1224,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 best_key = _recovered_best_key(recovery, ctx.log) if info is not None else None
                 if info is None:
                     try:
-                        result, info = await _analyze_profiles(ctx, text)
+                        result, info = await _analyze_profiles(ctx, text, profiles)
                     except HHOfficeCut:
                         ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
                         continue
@@ -1598,6 +1646,14 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         await block.report_markup_broken(ctx, source='modal', text=canary.format_modal_alert(url, res.get('screenshot', '')))
 
 
+def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
+    """Prefer profiles matching HH text, then profiles matching the TG post."""
+    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False)
+    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False) if not hh_profiles else {}
+    # Profiles may have changed since the TG card was sent; allow all as a last resort.
+    return hh_profiles or tg_profiles or profiles
+
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
     if profile_is_empty(ctx.app.profile):
         await ctx.notifier.send(PROFILE_MISSING_NOTICE)
@@ -1665,7 +1721,8 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 ctx.db.update_hh(hh_id, **updates)
         info, score, scores = {}, None, None
         try:
-            result, info = await _analyze_profiles(ctx, text)
+            profiles = _manual_apply_profiles(ctx, text, title, tg['text'])
+            result, info = await _analyze_profiles(ctx, text, profiles)
             scores = result.scores
             score = result.best_score
             if not ctx.db.hh_update_pre_send(

@@ -39,9 +39,9 @@ def env(tmp_path, monkeypatch):
     async def send(text, **kwargs):
         sent.append(text)
     cfg = NS(min_match_score=0, low_info_cap=30, retry_interval_minutes=20, retry_max_attempts=2,
-             retry_max_age_hours=48)
+             retry_max_age_hours=48, filter=NS(stop_words=[], use_llm=False, llm_on_keyword_match_only=True))
     ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger("test"),
-             app=NS(cfg=NS(tg_monitor=cfg, discovery=NS(enabled=False),
+             app=NS(profile=NS(filter_keywords=['recruiter']), cfg=NS(tg_monitor=cfg, discovery=NS(enabled=False),
                            general=NS(timezone="UTC"))))
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
     monkeypatch.setattr(monitor, "_sent_ids", set())
@@ -324,7 +324,7 @@ def test_batch_limit(env):
     ids = []
     for i in range(1, 13):
         vac_id = insert(ctx, "relevant", i)
-        ctx.db.conn.execute("UPDATE tg_vacancies SET text=? WHERE id=?", (f"unique vacancy {i}", vac_id))
+        ctx.db.conn.execute("UPDATE tg_vacancies SET text=? WHERE id=?", (f"unique recruiter vacancy {i}", vac_id))
         ids.append(vac_id)
     ctx.db.conn.commit()
     async def run():

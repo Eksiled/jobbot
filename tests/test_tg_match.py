@@ -16,7 +16,7 @@ from core.db import DB, SCHEMA
 def test_match_card_persistence_and_threshold(tmp_path, monkeypatch, score, threshold, delivered):
     db = DB(tmp_path / "match.sqlite")
     sent = []
-    profile = object()
+    profile = NS(filter_keywords=['recruiter'])
     scorer = Mock(return_value=(score, "reason <fit> & more"))
 
     async def classify(*args):
@@ -66,7 +66,7 @@ def test_missing_or_failing_scorer_still_delivers(tmp_path, monkeypatch, caplog,
              tg_monitor=TgMonitorCfg(min_match_score=70))
     textgen = NS(match_score=Mock(side_effect=RuntimeError("unavailable"))) if failure else None
     ctx = NS(db=db, textgen=textgen, notifier=NS(send=send),
-             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=object()))
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=NS(filter_keywords=['recruiter'])))
     msg = NS(id=1, message="Recruiter remote", entities=[], date=None)
     try:
         with caplog.at_level(logging.WARNING):

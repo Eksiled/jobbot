@@ -141,6 +141,7 @@ async def setup(ctx: AppContext) -> None:
         if vacancy is None:
             await cb.answer('Вакансия не найдена', show_alert=True)
             return
+        # нужно local/smoke (вне git), не удалять
         if dict(vacancy).get('is_test', 0):
             await cb.answer('🧪 Смоук: маршрут «Откликнуться через HH» работает, отклик НЕ выполняется', show_alert=True)
             return

@@ -6,7 +6,7 @@ import pytest
 
 from core.config import Config, HhCfg, PostSearchDiscoveryCfg, Profile, ResumeBinding, TgFilterCfg
 from core.onboard import build_profile_yaml
-from core.relocation import RELOC_ABROAD, RELOC_OK, relocation_verdict
+from core.relocation import OFFICE_CUT_REASON, RELOC_ABROAD, RELOC_OK, relocation_verdict
 from core.scoring import build_hh_search, default_queries
 from part_hh.runner import _hh_search_has_roles
 from part_tg_monitor import _classify
@@ -21,6 +21,7 @@ def test_profile_roles_queries_and_yaml():
     assert _profile_queries(app, []) == ['Designer', 'Engineer', 'Writer']
     assert _profile_queries(app, [' custom ']) == ['custom']
     assert _profile_queries(SimpleNamespace(profiles={}), []) == []
+    assert _profile_queries(SimpleNamespace(profiles={}, profile=Profile(target_roles=['Analyst'])), []) == ['Analyst']
     assert PostSearchDiscoveryCfg().queries == []
     data = {'filter_keywords': ['Designer', 'дизайнер'], 'role_exclude': ['sales']}
     profile = Profile.model_validate(build_profile_yaml(data))
@@ -39,12 +40,126 @@ def test_hh_binding_empty_roles_does_not_inherit(caplog):
     assert _hh_search_has_roles(build_hh_search(cfg, [], {}))
 
 
-def test_relocation_ready_maps_country_names_and_codes(caplog):
+def test_missing_hh_roles_decision():
+    from part_hh.runner import missing_roles_alert_decision
+
+    empty = ResumeBinding(key='a', title='A', profile='a.yaml')
+    full = ResumeBinding(key='b', title='B', profile='b.yaml', professional_role=[1])
+    assert missing_roles_alert_decision([empty, full], [], {'b'}) == ({'a'}, {'b'})
+    assert missing_roles_alert_decision([empty], [], {'a'}) == (set(), set())
+    assert missing_roles_alert_decision([], [], set()) == ({'__single__'}, set())
+    assert missing_roles_alert_decision([], [1], {'__single__'}) == (set(), {'__single__'})
+
+
+def test_hh_alert_persists_and_retries_failure():
+    import json
+
+    from part_hh.runner import _alert_missing_roles
+
+    class DB:
+        data = {}
+        def get_meta(self, key):
+            return self.data.get(key)
+        def set_meta(self, key, value):
+            self.data[key] = value
+
+    class Notifier:
+        calls = 0
+        async def send(self, text):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError('send failed')
+            return 123
+
+    binding = ResumeBinding(key='a', title='A', profile='a.yaml')
+    cfg = Config(resumes=[binding])
+    db, notifier = DB(), Notifier()
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=cfg), db=db, notifier=notifier,
+                          log=logging.getLogger(__name__))
+    asyncio.run(_alert_missing_roles(ctx))
+    assert not db.data
+    asyncio.run(_alert_missing_roles(ctx))
+    asyncio.run(_alert_missing_roles(ctx))
+    assert notifier.calls == 2
+    assert json.loads(db.data['hh_roles_missing_alerted']) == ['a']
+    cfg.resumes[0].professional_role = [1]
+    asyncio.run(_alert_missing_roles(ctx))
+    assert json.loads(db.data['hh_roles_missing_alerted']) == []
+    cfg.resumes[0].professional_role = []
+    asyncio.run(_alert_missing_roles(ctx))
+    assert notifier.calls == 3
+
+
+def test_overlapping_missing_hh_roles_alerts_send_once(monkeypatch):
+    import json
+
+    import part_hh.runner as runner
+
+    class DB:
+        def __init__(self):
+            self.data = {}
+
+        def get_meta(self, key):
+            return self.data.get(key)
+
+        def set_meta(self, key, value):
+            self.data[key] = value
+
+    async def run():
+        monkeypatch.setattr(runner, '_missing_roles_alert_lock', asyncio.Lock())
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def send(message):
+            calls.append(message)
+            entered.set()
+            await release.wait()
+            return 123
+
+        db = DB()
+        cfg = Config(resumes=[ResumeBinding(key='a', title='A', profile='a.yaml')])
+        ctx = SimpleNamespace(app=SimpleNamespace(cfg=cfg), db=db,
+                              notifier=SimpleNamespace(send=send), log=logging.getLogger(__name__))
+        first = asyncio.create_task(runner._alert_missing_roles(ctx))
+        await entered.wait()
+        second = asyncio.create_task(runner._alert_missing_roles(ctx))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+        assert len(calls) == 1
+        assert json.loads(db.data['hh_roles_missing_alerted']) == ['a']
+
+    asyncio.run(run())
+
+
+def test_relocation_ready_maps_country_names_and_codes(caplog, monkeypatch):
+    from core import remote_geo
+
+    monkeypatch.setattr(remote_geo, '_warned_relocation', set())
+    cfg = Config()
+    cfg.scoring_v2.country_groups = {'EU': ['Germany', 'France']}
+    cfg.scoring_v2.country_aliases = {'Deutschland': 'Germany'}
     text = 'On-site in Berlin'
-    assert relocation_verdict(text, 'Yerevan', ['Germany']) == RELOC_OK
-    assert relocation_verdict(text, 'Yerevan', ['DE']) == RELOC_OK
-    assert relocation_verdict(text, 'Yerevan', ['unknown country']) == RELOC_ABROAD
-    assert 'Unknown relocation country' in caplog.text
+    for value in ('EU', 'Germany', 'DE', 'Deutschland'):
+        codes = remote_geo.relocation_ready_codes(Profile(scoring={'relocation_ready': [value]}), cfg)
+        assert relocation_verdict(text, 'Yerevan', codes) == RELOC_OK
+    codes = remote_geo.relocation_ready_codes(Profile(scoring={'relocation_ready': ['EU']}), cfg)
+    assert relocation_verdict('On-site in Dubai', 'Yerevan', codes) == RELOC_ABROAD
+    for _ in range(3):
+        codes = remote_geo.relocation_ready_codes(Profile(scoring={'relocation_ready': ['unknown country']}), cfg)
+        assert relocation_verdict(text, 'Yerevan', codes) == RELOC_ABROAD
+    assert caplog.text.count('Unknown relocation country') == 1
+
+
+def test_no_direction_warns_once_and_does_not_use_legacy_target(monkeypatch, caplog):
+    import core.direction as direction
+
+    monkeypatch.setattr(direction, '_warned_no_directions', False)
+    app = SimpleNamespace(profiles={}, profile=Profile(), cfg=Config())
+    with caplog.at_level(logging.WARNING, logger='core.direction'):
+        assert direction.active_directions(app) == []
+        assert direction.active_directions(app) == []
+    assert caplog.text.count('no profile direction configured') == 1
 
 
 def test_ats_probe_requires_input_path(monkeypatch):
@@ -153,6 +268,30 @@ def test_gate_excludes_without_keyword_hit_preserving_reason():
     gate = profile_keyword_gate('Junior backend developer', profiles, [])
     assert gate.excluded == {'design': 'junior', 'pm': 'backend'}
     assert gate.reason == 'role_exclude: backend'
+
+
+def test_gate_eligible_profiles_fallback_and_stop_words():
+    from part_tg_monitor.filtering import gate_eligible_profiles
+
+    profiles = {'a': Profile(filter_keywords=['designer'], role_exclude=['junior']),
+                'b': Profile(filter_keywords=['developer']), 'empty': Profile()}
+    def eligible(text, fallback):
+        return gate_eligible_profiles(text, profiles, ['spam'], llm_without_keywords=fallback)
+    assert list(eligible('designer developer junior', True)) == ['b']
+    assert list(eligible('junior vacancy', True)) == ['b']
+    assert eligible('vacancy', False) == {}
+    assert eligible('spam vacancy', True) == {}
+
+
+def test_classify_office_cut_ignores_ineligible_office_profile():
+    profiles = {'a': Profile(filter_keywords=['designer'], scoring={'format_preference': 'remote_only'}),
+                'b': Profile(filter_keywords=['developer'], scoring={'format_preference': 'office'})}
+    f = TgFilterCfg()
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f)),
+                                               profiles=profiles, profile=profiles['a']),
+                          textgen=None, log=logging.getLogger(__name__))
+    status, _, reason = asyncio.run(_classify(ctx, 'Designer, работа в офисе'))
+    assert status == 'rejected' and reason == OFFICE_CUT_REASON
 
 
 def test_classify_skips_excluded_profile_without_keyword_hit():

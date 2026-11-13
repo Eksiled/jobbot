@@ -285,6 +285,7 @@ async def outreach_task(ctx, vac_id):
     if vacancy is None:
         await ctx.notifier.send('Вакансия не найдена.')
         return
+    # нужно local/smoke (вне git), не удалять
     is_test = vacancy is not None and bool(dict(vacancy).get('is_test', 0))
     if is_test and (vacancy['apply_method'] != 'telegram' or vacancy['origin_kind'] == 'forward'
                     or vacancy['outreach_status'] in ('sent', 'needs_manual', 'declined')):
@@ -366,6 +367,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         current = ctx.db.get_tg_vacancy(vac_id)
+        # нужно local/smoke (вне git), не удалять
         is_test = current is not None and bool(dict(current).get('is_test', 0))
         if is_test and (ent != 'me' or auto):
             ctx.log.error('[tg_outreach] refused unsafe test vacancy target')
@@ -601,6 +603,7 @@ async def autopilot_tick(ctx):
         rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)
         warned = set()
         for vacancy in rows:
+            # нужно local/smoke (вне git), не удалять
             if dict(vacancy).get('is_test', 0):
                 ctx.log.error('[tg_outreach] test vacancy returned by autopilot query')
                 return
@@ -870,6 +873,7 @@ async def setup(ctx):
                 ctx.log.warning("[tg_outreach] не удалось сохранить отзыв", exc_info=True)
                 await cb.answer("Не удалось сохранить отметку, попробуйте ещё раз")
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "declined", target=str(vac_id), result="ok")
@@ -923,6 +927,7 @@ async def setup(ctx):
             if result == "changed":
                 await cb.answer("Статус уже изменился; не откладываю.", show_alert=True)
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "deferred", target=str(vac_id), result="ok")
@@ -982,6 +987,7 @@ async def setup(ctx):
             if result == "hh":
                 await cb.answer("На HH уже есть отклик — не дублирую")
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "applied_manual", target=str(vac_id), result="ok")

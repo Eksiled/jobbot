@@ -311,7 +311,7 @@ def test_addrole_consumes_binding_target(monkeypatch):
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
                          callback_query=SimpleNamespace(register=Mock()))
     ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=1),
-                          app=SimpleNamespace(cfg=SimpleNamespace(), profiles={}), log=Mock())
+                          app=SimpleNamespace(cfg=SimpleNamespace(resumes=[binding("a")]), profiles={}), log=Mock())
     asyncio.run(setup(ctx))
     handler = next(call.args[0] for call in dp.message.register.call_args_list
                    if call.args[0].__name__ == "on_addrole")
@@ -322,8 +322,7 @@ def test_addrole_consumes_binding_target(monkeypatch):
     assert menu._role_add_target is None
 
     asyncio.run(handler(msg))
-    kb = msg.answer.call_args.kwargs["reply_markup"]
-    assert kb.inline_keyboard[0][0].callback_data == "set:pickrole:7"
+    assert "/panel" in msg.answer.call_args.args[0]
 
 
 def test_role_callbacks_handle_catalog_failure_and_bad_ids(monkeypatch, caplog):
@@ -355,10 +354,15 @@ def test_role_callbacks_handle_catalog_failure_and_bad_ids(monkeypatch, caplog):
     assert "роль 7" in cb.message.answer.call_args.args[0]
     add_role.assert_called_with(7, "роль 7")
     cb = call("pickrole:8")
-    assert cfg.hh.search.professional_role == [1, 8]
-    assert "роль 8" in cb.message.edit_text.call_args.args[0]
+    assert cfg.hh.search.professional_role == [1]
+    assert "/panel" in cb.answer.call_args.args[0]
     assert "HH role catalog lookup failed" in caplog.text
-    for data in ("role:nope", "role:", "pickrole:nope", "pickrole:"):
+    for data in ("role:nope", "role:"):
+        call(data).answer.assert_awaited_once_with("Некорректно")
+    cfg.resumes = []
+    cb = call("pickrole:8")
+    assert cfg.hh.search.professional_role == [1, 8]
+    for data in ("pickrole:nope", "pickrole:"):
         call(data).answer.assert_awaited_once_with("Некорректно")
 
 

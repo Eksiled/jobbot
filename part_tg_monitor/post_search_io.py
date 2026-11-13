@@ -15,7 +15,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from core import config
 from core.background import mark_progress
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
-from core.scoring import default_queries, gate_profiles
+from core.scoring import app_gate_profiles, default_queries, gate_profiles
 from core.timeutils import local_day_start_utc, tz_of
 from part_tg_monitor.channel_onboard import normalize
 from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
@@ -39,18 +39,17 @@ _PARTIAL_STOPS = ('network', 'error')
 _ALERT_RETRY_SECONDS = 600
 
 
-def _profile_queries(app, configured):
-    if configured:
-        return [q.strip() for q in configured if q.strip()]
-    profiles = getattr(app, 'profiles', None) or {}
-    if not profiles and getattr(app, 'profile', None) is not None:
-        profiles = {'default': app.profile}
-    return default_queries(profiles)
 _ALERT_MAX_ENTRIES = 10
 _ALERT_MAX_CHARS = 3500
 _ALERT_HEADER = '…и ещё '
 _ALERT_HEADER_END = ' более ранних уведомлений'
 _RETRY_KEY = 'post_search_retry_at'
+
+
+def _profile_queries(app, configured):
+    if configured:
+        return [q.strip() for q in configured if q.strip()]
+    return default_queries({key: profile for key, profile in app_gate_profiles(app).items() if profile is not None})
 
 
 def _read_json(ctx, key, expected):

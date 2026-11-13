@@ -144,14 +144,19 @@ def profile_direction(profile) -> str | None:
     return winners[0] if best and len(winners) == 1 else None
 
 
+_warned_no_directions = False
+
+
 def active_directions(app) -> list[str]:
+    global _warned_no_directions
     directions = []
     for profile in app.profiles.values() if app.profiles else [app.profile]:
         direction = profile_direction(profile)
         if direction and direction not in directions:
             directions.append(direction)
-    if not directions and app.cfg.hashtag.target_direction is not None:
-        directions.append(app.cfg.hashtag.target_direction)
+    if not directions and not _warned_no_directions:
+        logging.getLogger(__name__).warning('[direction] no profile direction configured')
+        _warned_no_directions = True
     return directions
 
 

@@ -18,7 +18,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     db = DB(tmp_path / 'flow.db')
     cfg = Config()
     cfg.hh.search.professional_role = [1]
-    ctx = NS(db=db, app=NS(cfg=cfg, profile=Profile(headline='Recruiter')), notifier=NS(send=AsyncMock()),
+    ctx = NS(db=db, app=NS(cfg=cfg, profile=Profile(headline='Recruiter', filter_keywords=['recruiter'])), notifier=NS(send=AsyncMock()),
              textgen=object(), run_id='run', hh_running=False, hh_deferred_active=False,
              hh_stop_requested=False, hh_resume_ids_resolved=True, resume_ids={},
              log=logging.getLogger(__name__))
@@ -38,7 +38,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     fetch = AsyncMock(return_value='description')
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fetch)
     monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
-    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(return_value=NS(passed=True, reason='')))
+    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(side_effect=lambda text, profiles, stops: NS(passed=True, reason='', profiles=list(profiles))))
     result = NS(best_key=None, best_score=90, best_reason='ok', scores={})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90, 'salary': 'от 3000 USD'})))
     return ctx, fetch
@@ -53,12 +53,14 @@ def test_empty_roles_skip_search_and_notify_once(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []
     ctx.app.cfg.resumes = []
+    ctx.notifier.send.return_value = 123
     assert not runner._hh_search_has_roles(NS(professional_role=[]))
     assert runner._hh_search_has_roles(NS(professional_role=[1]))
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
     runner.parser.collect_vacancies.assert_not_awaited()
-    ctx.notifier.send.assert_not_awaited()
+    ctx.notifier.send.assert_awaited_once()
+    assert json.loads(ctx.db.get_meta('hh_roles_missing_alerted')) == ['__single__']
     assert not ctx.hh_running
     ctx.db.close()
 
@@ -67,10 +69,14 @@ def test_missing_roles_notification_retries_after_failure(tmp_path, monkeypatch,
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []
     ctx.app.cfg.resumes = []
+    ctx.notifier.send.side_effect = [RuntimeError('offline'), 123]
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
-    assert 'роли HH не заданы' in caplog.text
+    assert 'failed to send missing roles alert' in caplog.text
+    assert ctx.db.get_meta('hh_roles_missing_alerted') is None
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
-    ctx.notifier.send.assert_not_awaited()
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert ctx.notifier.send.await_count == 2
+    assert json.loads(ctx.db.get_meta('hh_roles_missing_alerted')) == ['__single__']
     runner.parser.collect_vacancies.assert_not_awaited()
     ctx.db.close()
 
@@ -305,3 +311,33 @@ def test_submit_releases_tg_claim_on_pause(tmp_path, monkeypatch, markup):
     assert db.failure_event_counts('0000', '9999') == {}
     assert ctx.notifier.send.await_count == int(markup)
     db.close()
+
+@pytest.mark.parametrize(('title', 'hh_text', 'tg_text', 'expected'), [
+    ('designer', 'unrelated', 'developer', {'a'}),
+    ('', 'designer', 'developer', {'a'}),
+    ('', 'unrelated', 'developer', {'b'}),
+    ('', 'unrelated', 'unrelated', {'a', 'b'}),
+])
+def test_manual_apply_profiles(title, hh_text, tg_text, expected):
+    profiles = {'a': Profile(filter_keywords=['designer']), 'b': Profile(filter_keywords=['developer'])}
+    ctx = NS(app=NS(profile=profiles['a'], profiles=profiles))
+    assert set(runner._manual_apply_profiles(ctx, hh_text, title, tg_text)) == expected
+
+
+def test_empty_description_uses_title_gate(tmp_path, monkeypatch):
+    from part_tg_monitor.filtering import profile_keyword_gate
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(2))
+    ctx.app.profile = Profile(headline='Recruiter', filter_keywords=['recruiter'])
+    runner.parser.collect_vacancies.return_value[1]['title'] = 'Designer'
+    monkeypatch.setattr(runner, 'profile_keyword_gate', profile_keyword_gate)
+    fetch.return_value = ''
+    update = Mock(wraps=ctx.db.hh_update_pre_send)
+    monkeypatch.setattr(ctx.db, 'hh_update_pre_send', update)
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    runner._analyze_profiles.assert_awaited_once()
+    assert set(runner._analyze_profiles.await_args.args[2]) == {'default'}
+    row = ctx.db.hh_get('2')
+    assert row['status'] == 'skipped' and row['skip_reason']
+    assert not any(call.kwargs.get('status') == 'found' and
+                   'last_attempt_run' in call.kwargs for call in update.call_args_list)
+    ctx.db.close()

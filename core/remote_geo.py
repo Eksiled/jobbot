@@ -4,7 +4,7 @@ import logging
 import re
 from functools import lru_cache
 
-from core.relocation import COUNTRY_ALIASES, alias_pattern
+from core.relocation import COUNTRY_ALIASES, alias_pattern, vacancy_countries
 from core.scoring_v2 import (
     Preset,
     allowed_scoring_countries,
@@ -15,6 +15,7 @@ from core.text_norm import split_clauses
 
 logger = logging.getLogger(__name__)
 _warned_citizenship = set()
+_warned_relocation = set()
 
 
 def _geo_preset(cfg):
@@ -276,6 +277,29 @@ def _expand_lock(lock, cfg):
 def expand_countries(countries, cfg):
     """Expand configured country groups into their member countries."""
     return _expand_lock(countries, cfg)
+
+
+def relocation_ready_codes(profile, cfg) -> frozenset[str]:
+    preset = _geo_preset(cfg)
+    resolver = {name.casefold(): key for name, key in country_resolver(cfg).items()}
+    result = set()
+    for entry in effective_scoring(profile).relocation_ready:
+        value = entry.strip()
+        key = resolver.get(value.casefold(), country_key(value, preset))
+        expanded = expand_countries({key}, cfg)
+        if len(expanded) > 1:
+            expanded.discard(key)
+        for country in expanded:
+            codes = set()
+            names = [country, *(name for name, target in resolver.items() if target == country)]
+            for name in names:
+                codes.update(code for code in COUNTRY_ALIASES if code.casefold() == name.casefold())
+                codes.update(vacancy_countries(name))
+            if not codes and country not in _warned_relocation:
+                logger.warning('Unknown relocation country %r', country)
+                _warned_relocation.add(country)
+            result.update(codes)
+    return frozenset(result)
 
 
 def candidate_citizenship(profile, cfg):

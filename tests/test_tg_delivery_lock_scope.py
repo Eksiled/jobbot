@@ -25,7 +25,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "_sent_ids", set())
     cfg = NS(general=NS(timezone="UTC"), tg_monitor=TgMonitorCfg(),
              discovery=NS(enabled=False))
-    ctx = NS(db=db, app=NS(cfg=cfg, profile=object()), textgen=None,
+    ctx = NS(db=db, app=NS(cfg=cfg, profile=NS(filter_keywords=['recruiter', 'remote', 'duplicate'])), textgen=None,
              notifier=NS(send=AsyncMock()), log=logging.getLogger("test.scope"),
              tg_client=NS(get_entity=AsyncMock()))
     yield ctx
@@ -44,9 +44,35 @@ def deliver(ctx, vac_id, mid, text, *, origin="channel", msg=None, sender_id=Non
         sender_username=None, origin_kind=origin, origin_label="jobs", published_dt=None, msg=msg)
 
 
+@pytest.mark.parametrize('scenario', ['no_keywords', 'office', 'delivery'])
+def test_stale_delivery_does_not_overwrite_delivered_row(env, scenario):
+    ctx = env
+    text = {'no_keywords': 'Designer role', 'office': 'Recruiter hybrid in Limassol',
+            'delivery': 'Recruiter remote role'}[scenario]
+    vac_id = insert(ctx, 199, text)
+
+    async def run():
+        async with monitor._delivery_lock:
+            task = asyncio.create_task(monitor._deliver_row(
+                ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=199,
+                matched='', reason='', contact='', apply_method='none', apply_url=None,
+                sender_id=None, sender_username=None, origin_kind='channel',
+                origin_label='jobs', published_dt=None, retry=True))
+            await asyncio.sleep(0)
+            assert not task.done()
+            ctx.db.update_tg_vacancy(vac_id, status='digested')
+        assert await task == 'terminal'
+
+    asyncio.run(run())
+    row = ctx.db.get_tg_vacancy(vac_id)
+    assert row['status'] == 'digested'
+    assert row['relevance'] == 'relevant'
+    ctx.notifier.send.assert_not_awaited()
+
+
 def test_v2_office_is_not_delivered(env, monkeypatch):
     ctx = env
-    ctx.app.profile = Profile()
+    ctx.app.profile = Profile(filter_keywords=['recruiter'])
     ctx.textgen = NS(match_score=lambda *args: (90, 'match'))
     async def office(_ctx, _text, scores, key, **kwargs):
         return {key: {**scores[key], 'v2': {'score': 80, 'work_format': 'office'}}}
@@ -83,8 +109,8 @@ def test_old_retry_office_row_is_rejected_before_scoring(env):
 ])
 def test_format_filters_profiles_before_scoring(env, preference, text, expected):
     ctx = env
-    a = Profile(scoring={'format_preference': 'remote_only'})
-    b = Profile(scoring={'format_preference': preference})
+    a = Profile(filter_keywords=['recruiter'], scoring={'format_preference': 'remote_only'})
+    b = Profile(filter_keywords=['recruiter'], scoring={'format_preference': preference})
     ctx.app.profile, ctx.app.profiles = a, {'a': a, 'b': b}
     seen = []
     ctx.textgen = NS(match_score=lambda text, profile: (seen.append(profile) or (90, 'match')))
@@ -96,7 +122,7 @@ def test_format_filters_profiles_before_scoring(env, preference, text, expected)
 def test_geo_locked_excluded_without_llm(env, monkeypatch):
     ctx = env
     ctx.app.cfg.scoring_v2 = Config().scoring_v2
-    ctx.app.profile = Profile(scoring={'location_country': 'Armenia'})
+    ctx.app.profile = Profile(filter_keywords=['remote'], scoring={'location_country': 'Armenia'})
     ctx.textgen = NS(match_score=lambda *args: pytest.fail('must not call LLM'))
     resolve = AsyncMock()
     monkeypatch.setattr(monitor, '_sender_username', resolve)
@@ -114,7 +140,7 @@ def test_geo_locked_excluded_without_llm(env, monkeypatch):
 
 def test_language_cut_does_not_resolve_sender(env, monkeypatch):
     ctx = env
-    ctx.app.profile = NS(languages=['English C1'])
+    ctx.app.profile = NS(languages=['English C1'], filter_keywords=['recruiter'])
     ctx.app.cfg.tg_monitor.min_match_score = 50
     ctx.textgen = NS(match_score=lambda *args: (90, 'match'))
     resolve = AsyncMock()
@@ -130,8 +156,8 @@ def test_language_cut_does_not_resolve_sender(env, monkeypatch):
 
 def test_agency_cap_keeps_original_raw_gate(env, monkeypatch):
     ctx = env
-    first = Profile(agency_cap=75)
-    second = Profile()
+    first = Profile(agency_cap=75, filter_keywords=['recruiter'])
+    second = Profile(filter_keywords=['recruiter'])
     ctx.app.profile = first
     ctx.app.profiles = {'a': first, 'b': second}
     ctx.app.cfg.tg_monitor.min_match_score = 78

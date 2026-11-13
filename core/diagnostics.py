@@ -686,6 +686,9 @@ def _onboard_candidates(ctx, *, with_breakdown=False):
                                  _channel_file_lines(REMOVED_CHANNELS_PATH),
                                  ctx.db.onboard_list())
     directions = active_directions(ctx.app)
+    if not directions:
+        ctx.log.warning('[onboard] skipping direction-based channel assignment: no profile directions')
+        return ([], None) if with_breakdown else []
     assigned, breakdown = assign_modes_with_breakdown(
         selected, directions, push_per_direction=cfg.push_per_direction,
         mixed_push=cfg.mixed_push, push_count=cfg.push_count,

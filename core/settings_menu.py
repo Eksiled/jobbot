@@ -534,6 +534,9 @@ async def setup(ctx: AppContext) -> None:
             await cb.answer("Добавлено")
             return
         if data.startswith("pickrole:"):
+            if c.resumes:
+                await cb.answer("Выберите профиль: /panel → HH → 👔 Роли → профиль", show_alert=True)
+                return
             try:
                 rid = int(data.split(":")[1])
             except (ValueError, IndexError):
@@ -700,6 +703,9 @@ async def setup(ctx: AppContext) -> None:
 
     async def on_addrole(msg: Message) -> None:
         global _role_add_target
+        if ctx.app.cfg.resumes and not _role_add_target:
+            await msg.answer("Выберите профиль: /panel → HH → 👔 Роли → профиль")
+            return
         q = (msg.text or "").split(maxsplit=1)
         if len(q) < 2:
             await msg.answer("Формат: /addrole <слово>, напр. /addrole обучение")

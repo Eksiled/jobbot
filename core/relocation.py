@@ -1,5 +1,4 @@
 """Pure work-format and relocation-risk heuristics."""
-import logging
 import re
 
 RELOC_OK = "ok"
@@ -147,8 +146,6 @@ def relocation_verdict(text: str, candidate_location: str, relocation_ready=()) 
         value = entry.strip()
         codes = {code for code in COUNTRY_ALIASES if code.casefold() == value.casefold()}
         codes |= vacancy_countries(value)
-        if not codes:
-            logging.getLogger(__name__).warning('Unknown relocation country %r', entry)
         ready.update(codes)
     if countries & ready:
         return RELOC_OK

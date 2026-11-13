@@ -70,10 +70,282 @@ def test_quota_zero_stops_before_search(monkeypatch):
     async def scenario():
         ctx = context()
         monkeypatch.setattr(io, '_check_remains_locked', AsyncMock(return_value=0))
+        monkeypatch.setattr(io, '_check_flood_locked', AsyncMock(return_value=(0, None)))
         client = AsyncMock()
         rows, stop = await io.search_query(ctx, client, 'рекрутер', stats())
         assert not rows and stop == 'quota'
         client.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_flood_check_parses_wait_till():
+    from part_tg_monitor import hashtag_discovery_io as flood_io
+
+    async def scenario():
+        stamp = datetime(2026, 11, 13, 18, 40, tzinfo=UTC)
+        client = AsyncMock(return_value=SimpleNamespace(remains=3, wait_till=int(stamp.timestamp())))
+        assert await flood_io._check_flood_locked(client) == (3, stamp)
+        assert await flood_io._check_remains_locked(client) == 3
+        for value in (0, None, 'bad'):
+            client.return_value.wait_till = value
+            assert await flood_io._check_flood_locked(client) == (3, None)
+        client.return_value.wait_till = stamp
+        assert await flood_io._check_flood_locked(client) == (3, stamp)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_quota_wait_check_is_failure_safe(monkeypatch, caplog, failure):
+    async def scenario():
+        ctx = context()
+        monkeypatch.setattr(io, '_check_remains_locked', AsyncMock(return_value=0))
+        check = AsyncMock(side_effect=ConnectionError('offline')) if failure else AsyncMock(return_value=(0, None))
+        monkeypatch.setattr(io, '_check_flood_locked', check)
+        counts = stats()
+        _, stop = await io.search_query(ctx, object(), 'query', counts)
+        assert stop == 'quota' and counts['quota_wait_till'] is None
+        if failure:
+            assert 'quota wait_till check failed' in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_retry_decisions():
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo('Asia/Dubai')
+    day = datetime(2026, 11, 13).date()
+    now = datetime(2026, 11, 13, 10, tzinfo=UTC)
+    daily = now + timedelta(hours=10)
+    wait = now + timedelta(hours=1)
+    at = io._retry_at(wait, day, tz, 120)
+    assert at == wait + timedelta(seconds=120)
+    assert io._retry_at(datetime(2026, 11, 14, 9, tzinfo=UTC), day, tz, 60) is None
+    entry = {'at': at.isoformat(), 'day': day.isoformat()}
+    assert io._next_wake(now, daily, entry, tz, 120) == (at, True, False, False)
+    assert io._next_wake(at + timedelta(seconds=1), daily, entry, tz, 120)[1:3] == (True, False)
+    assert io._next_wake(now, now + timedelta(minutes=1), entry, tz, 120)[1:3] == (False, True)
+    assert io._next_wake(datetime(2026, 11, 14, 9, tzinfo=UTC), daily, entry, tz, 120)[2:] == (True, True)
+    assert io._next_wake(now, daily, {'at': 'bad'}, tz, 120)[2:] == (True, True)
+
+
+def test_retry_bound_is_local_noon_after_dst_change():
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo('Europe/Berlin')
+    day = datetime(2026, 3, 28).date()
+    assert io._retry_bound(day, tz) == datetime(2026, 3, 29, 12, tzinfo=tz).astimezone(UTC)
+
+
+def test_retry_loop_consumes_retry_and_does_not_chain(monkeypatch):
+    async def scenario():
+        ctx = context()
+        base = datetime(2026, 11, 13, tzinfo=UTC)
+
+        class Clock(datetime):
+            current = base
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        async def sleep(seconds):
+            Clock.current += timedelta(seconds=seconds)
+
+        calls = []
+
+        async def run(ctx, client):
+            calls.append((Clock.current, ctx.db.get_meta(io._RETRY_KEY)))
+            if len(calls) == 3:
+                raise RuntimeError('done')
+            return {'stopped': 'quota', 'queries': 0,
+                    'quota_wait_till': (Clock.current + timedelta(hours=1)).isoformat()}
+
+        monkeypatch.setattr(io, 'datetime', Clock)
+        monkeypatch.setattr(io.random, 'uniform', lambda a, b: 60 if a == 60 else 0)
+        monkeypatch.setattr(io.asyncio, 'sleep', sleep)
+        monkeypatch.setattr(io, 'mark_progress', lambda *args, **kwargs: None)
+        monkeypatch.setattr(io, 'run_post_search', run)
+        with pytest.raises(RuntimeError, match='done'):
+            await io.post_search_loop(ctx, object())
+        assert calls[1][0] - calls[0][0] == timedelta(hours=1, minutes=1)
+        assert not calls[1][1] and not calls[2][1]
+        assert calls[2][0] - calls[1][0] > timedelta(hours=1)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('kind', ['future', 'past', 'expired', 'corrupt'])
+def test_retry_restart(monkeypatch, caplog, kind):
+    async def scenario():
+        ctx = context()
+        base = datetime(2026, 11, 13, 0, tzinfo=UTC)
+
+        class Clock(datetime):
+            current = base
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        if kind == 'corrupt':
+            ctx.db.set_meta(io._RETRY_KEY, '{bad')
+        else:
+            at = base + timedelta(minutes=10 if kind == 'future' else -10)
+            day = (base - timedelta(days=3) if kind == 'expired' else base).date()
+            io._save_json(ctx, io._RETRY_KEY, {'at': at.isoformat(), 'day': day.isoformat()})
+
+        async def sleep(seconds):
+            Clock.current += timedelta(seconds=seconds)
+
+        async def run(ctx, client):
+            assert not ctx.db.get_meta(io._RETRY_KEY)
+            raise RuntimeError('done')
+
+        monkeypatch.setattr(io, 'datetime', Clock)
+        monkeypatch.setattr(io.random, 'uniform', lambda a, b: 60 if a == 60 else 0)
+        monkeypatch.setattr(io.asyncio, 'sleep', sleep)
+        monkeypatch.setattr(io, 'mark_progress', lambda *args, **kwargs: None)
+        monkeypatch.setattr(io, 'run_post_search', run)
+        with pytest.raises(RuntimeError, match='done'):
+            await io.post_search_loop(ctx, object())
+        elapsed = Clock.current - base
+        if kind == 'future':
+            assert elapsed == timedelta(minutes=10)
+        elif kind == 'past':
+            assert elapsed == timedelta(minutes=1)
+        else:
+            assert elapsed > timedelta(minutes=10)
+            assert 'invalid' in caplog.text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('wait,expected', [
+    ('2026-11-13T18:40:00+00:00', '13.11 22:40'),
+    (None, 'Telegram не сообщил'),
+])
+def test_manual_quota_message(monkeypatch, wait, expected):
+    async def scenario():
+        ctx = context()
+        ctx.app.cfg.general.timezone = 'Asia/Dubai'
+        handlers = []
+
+        def register(*args):
+            def decorator(handler):
+                handlers.append(handler)
+                return handler
+            return decorator
+
+        ctx.notifier.dp = SimpleNamespace(callback_query=register, message=register)
+        ctx.notifier.owner_id = 1
+        ctx.tg_client = object()
+        result = dict(queries=0, pages=0, posts=0, hits=0, candidates=0,
+                      previewed=0, carded=0, stopped='quota', quota_wait_till=wait)
+        monkeypatch.setattr(io, 'run_post_search', AsyncMock(return_value=result))
+        io.register_post_search_handlers(ctx)
+        await handlers[1](SimpleNamespace(answer=AsyncMock()))
+        await next(iter(io._MANUAL_TASKS))
+        assert expected in ctx.notifier.send.await_args.args[0]
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+
+def test_quota_wait_is_recorded(monkeypatch):
+    async def scenario():
+        ctx = context()
+        wait = datetime(2026, 11, 13, 18, 40, tzinfo=UTC)
+        monkeypatch.setattr(io, '_check_remains_locked', AsyncMock(return_value=0))
+        check = AsyncMock(return_value=(0, wait))
+        monkeypatch.setattr(io, '_check_flood_locked', check)
+        counts = stats()
+        _, stop = await io.search_query(ctx, object(), 'query', counts)
+        assert stop == 'quota' and counts['quota_wait_till'] == wait.isoformat()
+        check.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('wait,warning', [
+    (None, 'quota 0 without wait_till'),
+    ('2026-11-16T00:00:00+00:00', 'quota retry exceeds bound'),
+])
+def test_daily_quota_without_usable_wait_does_not_schedule(monkeypatch, caplog, wait, warning):
+    async def scenario():
+        ctx = context()
+        base = datetime(2026, 11, 13, tzinfo=UTC)
+
+        class Clock(datetime):
+            current = base
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        async def sleep(seconds):
+            Clock.current += timedelta(seconds=seconds)
+
+        calls = 0
+
+        async def run(ctx, client):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                assert not ctx.db.get_meta(io._RETRY_KEY)
+                raise RuntimeError('done')
+            return {'stopped': 'quota', 'queries': 0, 'quota_wait_till': wait}
+
+        monkeypatch.setattr(io, 'datetime', Clock)
+        monkeypatch.setattr(io.random, 'uniform', lambda a, b: 60 if a == 60 else 0)
+        monkeypatch.setattr(io.asyncio, 'sleep', sleep)
+        monkeypatch.setattr(io, 'mark_progress', lambda *args, **kwargs: None)
+        monkeypatch.setattr(io, 'run_post_search', run)
+        with pytest.raises(RuntimeError, match='done'):
+            await io.post_search_loop(ctx, object())
+        assert warning in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_daily_quota_after_queries_does_not_schedule(monkeypatch, caplog):
+    async def scenario():
+        import logging
+
+        ctx = context()
+        base = datetime(2026, 11, 13, tzinfo=UTC)
+
+        class Clock(datetime):
+            current = base
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        async def sleep(seconds):
+            Clock.current += timedelta(seconds=seconds)
+
+        monkeypatch.setattr(io, 'datetime', Clock)
+        monkeypatch.setattr(io.random, 'uniform', lambda a, b: 60 if a == 60 else 0)
+        monkeypatch.setattr(io.asyncio, 'sleep', sleep)
+        monkeypatch.setattr(io, 'mark_progress', lambda *args, **kwargs: None)
+        calls = 0
+
+        async def run_once(ctx, client):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                assert not ctx.db.get_meta(io._RETRY_KEY)
+                raise RuntimeError('done')
+            return {'stopped': 'quota', 'queries': 2,
+                    'quota_wait_till': (Clock.current + timedelta(hours=1)).isoformat()}
+
+        monkeypatch.setattr(io, 'run_post_search', run_once)
+        with caplog.at_level(logging.INFO), pytest.raises(RuntimeError, match='done'):
+            await io.post_search_loop(ctx, object())
+        assert '[tg_post_search] quota exhausted after 2 queries; no retry' in caplog.text
 
     asyncio.run(scenario())
 

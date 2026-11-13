@@ -20,6 +20,8 @@ import yaml
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from core.catalog import DEFAULT_EMPLOYER_HOSTS
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = PROJECT_ROOT / "config"
 DB_PATH = PROJECT_ROOT / "data" / "db.sqlite"
@@ -283,6 +285,14 @@ class DiscoveryCfg(BaseModel):
 
 class OnboardCfg(BaseModel):
     enabled: bool = True
+    aggregator_streak: int = Field(default=5, ge=1)
+    aggregator_allow_channels: list[str] = Field(default_factory=list)
+    employer_link_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_EMPLOYER_HOSTS))
+
+    @field_validator('aggregator_allow_channels')
+    @classmethod
+    def normalize_aggregator_allow_channels(cls, value):
+        return [name.strip().lstrip('@').lower() for name in value]
     # Доля job-постов среди просмотренных, ниже — direction=other.
     direction_min_job_share: float = Field(default=0.3, ge=0, le=1)
     push_count: int = 30
@@ -799,6 +809,14 @@ def reload_profiles(app, textgen=None) -> bool:
         return False
 
 
+def load_cfg(config_path: Path = CONFIG_PATH, config_local_path: Path = CONFIG_LOCAL_PATH) -> Config:
+    raw = _read_yaml(config_path)
+    if config_local_path.is_file():
+        _deep_merge(raw, _read_yaml(config_local_path))
+    _deep_merge(raw, _read_yaml(OVERRIDES_PATH))
+    return Config.model_validate(raw)
+
+
 def load_app(
     config_path: Path = CONFIG_PATH,
     profile_path: Path | None = None,
@@ -808,11 +826,7 @@ def load_app(
     explicit = profile_path is not None
     profile_path = profile_path or PROFILE_PATH
     settings = Settings()
-    raw = _read_yaml(config_path)
-    if config_local_path.is_file():
-        _deep_merge(raw, _read_yaml(config_local_path))
-    _deep_merge(raw, _read_yaml(OVERRIDES_PATH))   # оверрайды из меню бота поверх yaml
-    cfg = Config.model_validate(raw)
+    cfg = load_cfg(config_path, config_local_path)
     profiles: dict[str, Profile] = {}
     if profile_local_path.is_file():
         # Локальный профиль оператора — АВТОРИТЕТНЫЙ single-profile режим: перекрывает

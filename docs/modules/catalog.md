@@ -71,6 +71,16 @@
   `shortlist`/`keep`/`drop`. `keep` намеренно: канал другого направления/со слабой выборкой держим,
   но на подписку не предлагаем. Спам-релеи (`spam_share ≥ cutoff`) капаются из shortlist в keep.
 
+- **Правило «агрегатор» (владелец 13.11):** канал, у которого БОЛЬШЕ `onboard.aggregator_streak` (=5) постов ПОДРЯД заканчиваются ссылкой на сторонний сайт вместо контакта рекрутёра, — агрегатор.
+  - `link_kind(url, *, employer_hosts) -> 'contact'|'employer'|'external'|None` — по ХОСТУ (равен или поддомен, не подстрока): t.me/telegram, mailto/tel/tg, e-mail, телефон → contact;
+    `employer_hosts` (ATS greenhouse/lever/ashby/recruitee/…, HH, Хабр Карьера, LinkedIn), поддомен `careers.`/`jobs.`, путь `/careers`, `/career`, `/vacancies`, `/vacancy`, `/вакансии`, `/karriere`, `/join-us` → employer (путь `/jobs` НЕ исключение — он у досок-агрегаторов; списка «известных досок» в коде нет); остальное (в т.ч. сокращатели) → external.
+    Телефон — только с `+`, «тел/tel/phone/телефон», `tel:` или 10–15 цифр подряд; зарплаты/годы («100 000 - 150 000», «2024-2025») и цифры внутри URL — не контакт. `@username` = контакт через `_mention_is_contact`, КРОМЕ упоминания самого канала (решение владельца 13.11: «Подписывайтесь @our_jobs» — не контакт рекрутёра); ссылки t.me на сам канал (`_self_telegram_link`, в тексте/скрытых ссылках/кнопках) тоже игнорируются. Канал берётся из `id`/`link` поста или `post_tail_kind(..., channel=)`.
+  - `post_tail_kind(post, *, employer_hosts)` — с конца текста до 3 непустых строк, пропуская строки без ссылок/контактов; решающая строка: контакт > external > employer
+    (есть ЛС рекрутёра — не агрегатор); скрытая ссылка относится к строке, только если её текст стоит там целым токеном; кнопки решают, только если решающей строки нет.
+  - `aggregator_streak(posts, *, employer_hosts) -> int` — самая длинная серия `external` по хронологии (пустые посты пропускаются); серия рвётся при разрыве id сообщений > `AGGREGATOR_MAX_ID_GAP`=20 (превью разных дат — не «подряд»); `is_aggregator(streak, *, min_streak_exclusive)`.
+  - Серия считается ТОЛЬКО по постам из превью t.me/s (в записи пула есть ключ `links`): посты TGStat-поиска — выборка, не «подряд». Нет таких постов → вердикта нет.
+  - Где применяется: `catalog_build.py` → `tier='drop'`; `catalog_cleanup.py` → причина `aggregator`; `run_post_search` → кандидат не берётся. Исключения — `onboard.aggregator_allow_channels`.
+
 ## Инварианты-грабли
 - **Класс A (матч по границе слова, не подстрокой):** все маркеры матчатся через `kw_pattern`/
   `_kw_hit` из `filtering.py`, а не `in`. `NOT_JOB_MARKERS` держать узким и точным.
@@ -121,7 +131,7 @@
 - `classify_junk(row, *, now, network=frozenset(), dead_days=90, spam_min=0.5, no_jobs_min_posts=30) -> list[str]` — причины
   в порядке `REASONS`: `dead` (posts_seen=0 и last_post_ts старше dead_days), `dead_nodata` (posts_seen=0 и last_post_ts пуст —
   отдельная причина: строка могла быть просто НЕ просмотрена, считается и показывается в отчёте, но в отбор по умолчанию НЕ входит — `DEFAULT_REASONS`, решение владельца 13.11 «1б»; включать только явно `--reasons dead_nodata,…`), `spam` (spam_share ≥ spam_min И posts_seen ≥ `SPAM_MIN_POSTS`=5 — решение владельца 13.11 «2б»: вердикт по 1–4 постам не выносим; `--spam-min-posts`),
-  `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
+  `no_jobs` (posts_seen ≥ 30 и job_posts = 0), `aggregator` (13.11: серия по превью-постам из пулов `--pools` > `onboard.aggregator_streak`, кроме `aggregator_allow_channels`; чтение пулов — до транзакции записи), `network` (имя из файла-списка оператора И posts_seen > 0 И job_posts = 0).
   Класс B: `None`/непарсящаяся дата — НЕ вердикт (причины нет); `network` не срабатывает на непросмотренных (0/0 — дефолт колонок).
 - `parse_network_list(text) -> frozenset[str]` — имена по строке (`@`, `t.me/…` срезаются, `#` — комментарий).
 - `summarize(rows, *, now, …, examples=10) -> dict` — счёт по причинам, примеры (по username), пересечения, union, `matches`;

@@ -24,8 +24,150 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable, Mapping
+from urllib.parse import unquote, urlsplit
 
 from core.text_match import _kw_hit, kw_pattern
+
+DEFAULT_EMPLOYER_HOSTS = (
+    'greenhouse.io', 'lever.co', 'ashbyhq.com', 'workable.com', 'recruitee.com',
+    'smartrecruiters.com', 'bamboohr.com', 'teamtailor.com', 'breezy.hr',
+    'personio.de', 'personio.com', 'jobvite.com', 'myworkdayjobs.com', 'icims.com',
+    'hh.ru', 'hh.kz', 'hh.uz', 'hh.by', 'headhunter.ge', 'career.habr.com',
+    'linkedin.com', 'lnkd.in',
+)
+
+_TAIL_URL = re.compile(r'(?<![\w@.-])(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s<>]*)?', re.I)
+_TAIL_CONTACT = re.compile(r'(?<![\w@])(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:mailto:|tel:|tg://)\S+|\+\d[\d ()-]{5,}\d|(?:телефон|тел|tel|phone)[.:]?\s*\+?\d[\d ()-]{5,}\d|\d{10,15}(?!\d))', re.I)
+_MENTION = re.compile(r'(?<![\w@])@[a-z0-9_]+', re.I)
+_EMAIL = re.compile(r'(?<![\w@])[\w.+-]+@[\w.-]+\.[a-z]{2,}', re.I)
+AGGREGATOR_MAX_ID_GAP = 20
+
+
+def _mention_is_contact(line: str, match: re.Match, channel: str | None = None) -> bool:
+    # Owner decision 13.11: the channel's own promotion is not a recruiter contact.
+    return not channel or match.group().lstrip('@').casefold() != channel.lstrip('@').casefold()
+
+
+def _self_telegram_link(value: str, channel: str | None) -> bool:
+    if not channel:
+        return False
+    value = value.strip().strip('<>"\'()[]{}.,;!')
+    try:
+        parsed = urlsplit(value if '://' in value else '//' + value)
+        host = (parsed.hostname or '').lower().rstrip('.').removeprefix('www.')
+    except ValueError:
+        return False
+    if host not in ('t.me', 'telegram.me', 'telegram.dog'):
+        return False
+    parts = unquote(parsed.path).strip('/').split('/')
+    if parts[0].lower() == 's':
+        parts = parts[1:]
+    return bool(parts and parts[0].casefold() == channel.lstrip('@').casefold()
+                and (len(parts) == 1 or (len(parts) == 2 and parts[1].isdigit())))
+
+
+def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
+    """Classify a link or contact as contact, employer, external, or unknown."""
+    value = (url_or_text or '').strip().strip('<>"\'()[]{}.,;!')
+    if _TAIL_CONTACT.fullmatch(value) or any(_mention_is_contact(value, m) for m in _MENTION.finditer(value) if m.span() == (0, len(value))):
+        return 'contact'
+    if not _TAIL_URL.fullmatch(value):
+        return None
+    try:
+        parsed = urlsplit(value if '://' in value else '//' + value)
+        host = (parsed.hostname or '').lower().rstrip('.')
+    except ValueError:
+        return None
+    if host.startswith('www.'):
+        host = host[4:]
+    if any(host == h or host.endswith('.' + h) for h in ('t.me', 'telegram.me', 'telegram.dog')):
+        return 'contact'
+    if unquote(parsed.path).strip('/').split('/')[0].lower() in (
+        'careers', 'career', 'vacancies', 'vacancy', 'вакансии',
+        'karriere', 'join-us', 'joinus',
+    ) or host.split('.')[0] in ('careers', 'jobs') or any(
+        host == h or host.endswith('.' + h) for h in
+        (str(item).lower().removeprefix('www.').rstrip('.') for item in employer_hosts)
+    ):
+        return 'employer'
+    return 'external'
+
+
+def post_tail_kind(post: Mapping, *, employer_hosts, channel: str | None = None) -> str:
+    """Use the last link/contact line among three: contact, external, then employer.
+
+    Buttons decide only when no such line exists, with external, employer, contact
+    precedence. Hidden links count only where their whole anchor text occurs.
+    """
+    if channel is None:
+        match = re.fullmatch(r'@?([a-z0-9_]+)/\d+', str(post.get('id') or ''), re.I)
+        if match:
+            channel = match.group(1)
+        else:
+            link = str(post.get('link') or '')
+            match = re.search(r'(?:^|//)(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?([a-z0-9_]+)/\d+(?:[/?#]|$)', link, re.I)
+            channel = match.group(1) if match else None
+    text = post.get('text') or ''
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in reversed(lines[-3:]):
+        masked = list(line)
+        has_email = False
+        for match in _EMAIL.finditer(line):
+            has_email = True
+            masked[match.start():match.end()] = ' ' * (match.end() - match.start())
+        urls = list(_TAIL_URL.finditer(''.join(masked)))
+        for match in urls:
+            masked[match.start():match.end()] = ' ' * (match.end() - match.start())
+        contact_text = ''.join(masked)
+        kinds = {'contact'} if (has_email or _TAIL_CONTACT.search(contact_text) or any(
+            _mention_is_contact(contact_text, m, channel) for m in _MENTION.finditer(contact_text)
+        )) else set()
+        kinds.update(link_kind(m.group(), employer_hosts=employer_hosts)
+                     for m in urls if not _self_telegram_link(m.group(), channel))
+        for link in post.get('links') or []:
+            label = link.get('text') or ''
+            if (label and not _self_telegram_link(link.get('url') or '', channel)
+                    and re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', line)):
+                kinds.add(link_kind(link.get('url') or '', employer_hosts=employer_hosts))
+        for kind in ('contact', 'external', 'employer'):
+            if kind in kinds:
+                return kind
+        if kinds:
+            return 'none'
+    kinds = set()
+    for button in post.get('buttons') or []:
+        if not _self_telegram_link(button.get('url') or '', channel):
+            kinds.add(link_kind(button.get('url') or '', employer_hosts=employer_hosts))
+    return next((kind for kind in ('external', 'employer', 'contact') if kind in kinds), 'none')
+
+
+def aggregator_streak(posts: Iterable[Mapping], *, employer_hosts) -> int:
+    """Return the longest chronological streak of posts with external tails."""
+    def order(post):
+        date = post.get('date')
+        match = re.search(r'(\d+)$', str(post.get('id') or ''))
+        return (date if isinstance(date, int) and not isinstance(date, bool) else 0,
+                int(match.group(1)) if match else 0)
+    longest = current = 0
+    previous_id = None
+    for post in sorted(posts, key=order):
+        if not (str(post.get('text') or '').strip() or post.get('links') or post.get('buttons')):
+            continue
+        match = re.search(r'(?:^|/)(\d+)$', str(post.get('id') or ''))
+        message_id = int(match.group(1)) if match else None
+        if previous_id is not None and message_id is not None and abs(message_id - previous_id) > AGGREGATOR_MAX_ID_GAP:
+            current = 0
+        if message_id is not None:
+            previous_id = message_id
+        current = current + 1 if post_tail_kind(post, employer_hosts=employer_hosts) == 'external' else 0
+        longest = max(longest, current)
+    return longest
+
+
+def is_aggregator(streak: int, *, min_streak_exclusive: int) -> bool:
+    """Return whether the streak exceeds the aggregator threshold."""
+    return streak > min_streak_exclusive
 
 # Структура отличает объявления от прозы, где те же слова встречаются в статьях.
 _LABELS = {

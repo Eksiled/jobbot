@@ -323,6 +323,18 @@
   каждой страницы — падение относительно предыдущего значения → стоп; FloodWait → стоп + `flood_until` (оба режима); иная RPC-ошибка →
   WARN, тег пропущен; БД недоступна → стоп до вызовов; locked после ретраев → стоп без сдвига ротации.
 - Дальше штатно: `fetch_channel_preview.py --source tg_hashtag2 [--since]` → `catalog_build` → `catalog_label_directions`.
+- **`similar` (13.11) — похожие каналы со 2-го акка:** `similar --seeds a,b [--seed-file] [--max-seeds 8] [--daily-cap 20] [--delay 20,40]
+  [--dry-run]`. На seed — РОВНО один `get_entity` + один `GetChannelRecommendationsRequest`; результаты НЕ резолвятся (берём `chats` ответа).
+  Отдельный state `data/tg_hashtag_pool/similar_state.json` (date/resolves/flood_until/done): дневной кап резолвов (резолв резервируется
+  в state ДО вызова — крэш не обходит кап), seed из `done` за 7 дней пропускается, FloodWait → `flood_until` + стоп всего прогона,
+  будущий `flood_until` → 0 вызовов; иная RPC/ValueError → WARN, следующий seed; сеть/`locked` после ретраев → стоп (не вердикт).
+  В каталог — только broadcast-каналы с публичным username, нет в каталоге, не сам seed: `source='tg_similar2'`, `direction` NULL.
+  Отчёт `similar_<ts>.jsonl` (строка на seed до печати). `--dry-run` — план без подключения и записей.
+  Чистое: `parse_seeds(seeds, file_text)` · `rollover_similar_state(state, today)` · `select_similar_seeds(seeds, state, now, max_seeds,
+  daily_cap)` → `[(seed, run|done|cap, detail)]` · `similar_candidates(chats, seed, existing)`. I/O: `load_similar_state`, `run_similar`;
+  `insert_candidate(db, candidate, direction=None, source=None)` — с `source` пишет title/subscribers/channel_id + source, direction NULL.
+- `scripts/catalog_build.py --new-source NAME` (13.11; slug, по умолчанию `tgstat`) — источник ТОЛЬКО для новых каналов из пулов
+  (веб-поиск → `web_search`); существующие строки и проход discovery-кандидатов не меняются.
 
 ### `smoke.py` + `smoke_io.py` — 🧪 смоук-режим `/smoke` (09.11)
 Зачем: в межсезонье вакансии редки → фичи пайплайна проверяются синтетикой без ожидания (ROADMAP «Очередь» п.2, первый шаг

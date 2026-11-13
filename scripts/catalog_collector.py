@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import random
 import sqlite3
@@ -33,6 +34,10 @@ from part_tg_monitor.catalog_collector import (  # noqa: E402
     daily_calls_left,
     flood_blocked,
     load_tag_map,
+    parse_seeds,
+    rollover_similar_state,
+    select_similar_seeds,
+    similar_candidates,
     tag_plan,
     tag_result,
     verdict,
@@ -91,16 +96,21 @@ def open_catalog(path):
     return db
 
 
-async def insert_candidate(db, candidate, direction):
+async def insert_candidate(db, candidate, direction=None, source=None):
     for attempt in range(4):
         try:
-            inserted = db.insert_hashtag_catalog_channel(candidate['username'], **catalog_fields(candidate, direction))
+            fields = (catalog_fields(candidate, direction) if source is None else
+                      {key: candidate[key] for key in ('title', 'subscribers', 'channel_id')})
+            if source is not None:
+                fields.update(source=source, direction=None)
+            inserted = db.insert_hashtag_catalog_channel(candidate['username'], **fields)
             return 'inserted' if inserted else 'exists'
         except sqlite3.OperationalError as exc:
             if 'locked' not in str(exc).lower():
                 raise
             db.conn.rollback()
-            print(f'WARN: database locked for @{candidate["username"]}: {exc}')
+            if source is None:
+                print(f'WARN: database locked for @{candidate["username"]}: {exc}')
             if attempt == 3:
                 return 'locked'
             await asyncio.sleep(random.uniform(2, 5))
@@ -262,7 +272,94 @@ async def run(args, client, plan):
         print(f'calls: {calls}; inserted: {dict(counts)}')
 
 
-async def main_async(args, plan):
+def load_similar_state(path):
+    if not path.exists():
+        return {'date': '', 'resolves': 0, 'flood_until': None, 'done': {}}
+    with path.open(encoding='utf-8') as source:
+        state = json.load(source)
+    if (not isinstance(state, dict) or not isinstance(state.get('resolves'), int)
+            or state['resolves'] < 0 or not isinstance(state.get('done'), dict)):
+        raise ValueError('invalid similar state')
+    return state
+
+
+async def run_similar(args, client, plan, state, state_path, report):
+    from telethon.errors import FloodWaitError, RPCError
+    from telethon.tl.functions.channels import GetChannelRecommendationsRequest
+
+    db = None
+    resolves = recommended = inserted = 0
+    stopped = False
+
+    def record(seed, status, error=None, channels=None):
+        channels = channels or []
+        report.write(json.dumps({'seed': seed, 'status': status, 'error': error,
+                                 'recommended': len(channels), 'channels': channels}, ensure_ascii=False) + '\n')
+        report.flush()
+
+    try:
+        names = catalog_names(args.root / 'data' / 'db.sqlite') if client else set()
+        if names is None:
+            print('STOP: catalog unavailable')
+            return
+        for seed, action, detail in plan:
+            if client is None or stopped or action != 'run':
+                reason = (detail if action == 'done' else 'stopped' if stopped else
+                          'flood' if client is None and flood_blocked(state, datetime.now(UTC)) else 'cap')
+                record(seed, 'skip', reason)
+                if action == 'done':
+                    print(f'skip @{seed}: done {detail}')
+                continue
+            if resolves:
+                await asyncio.sleep(random.uniform(*args.delay))
+            state = rollover_similar_state(state, datetime.now(UTC).date())
+            if state['resolves'] >= args.daily_cap:
+                record(seed, 'skip', 'cap')
+                continue
+            # Reserve the resolve before the network call so a crash cannot bypass the cap.
+            state['resolves'] += 1
+            resolves += 1
+            save_state(state_path, state)
+            try:
+                entity = await client.get_entity(seed)
+                response = await client(GetChannelRecommendationsRequest(channel=entity))
+                candidates = similar_candidates(response.chats, seed, names)
+                channels = []
+                for candidate in candidates:
+                    if db is None:
+                        db = open_catalog(args.root / 'data' / 'db.sqlite')
+                    outcome = await insert_candidate(db, candidate, source='tg_similar2')
+                    if outcome == 'locked':
+                        raise OSError('database lock retries exhausted')
+                    is_new = outcome == 'inserted'
+                    inserted += is_new
+                    names.add(candidate['username'])
+                    channels.append({key: candidate[key] for key in ('username', 'title', 'subscribers')} | {'new': is_new})
+                recommended += len(channels)
+                record(seed, 'ok', channels=channels)
+                state['done'][seed] = datetime.now(UTC).isoformat()
+                save_state(state_path, state)
+                print(f'@{seed}: recommended {len(channels)}')
+            except FloodWaitError as exc:
+                state['flood_until'] = (datetime.now(UTC) + timedelta(seconds=exc.seconds)).isoformat()
+                save_state(state_path, state)
+                record(seed, 'flood', str(exc))
+                print(f'STOP: FloodWait {exc.seconds}s at @{seed}')
+                stopped = True
+            except (RPCError, ValueError, ConnectionError, OSError) as exc:
+                record(seed, 'error', f'{type(exc).__name__}: {exc}')
+                print(f'WARN: @{seed}: {type(exc).__name__}: {exc}')
+                if isinstance(exc, (ConnectionError, OSError)):
+                    stopped = True
+    finally:
+        if db is not None:
+            db.conn.close()
+        if client is None and flood_blocked(state, datetime.now(UTC)):
+            print(f'STOP: FloodWait until {state["flood_until"]}')
+        print(f'similar: seeds {len(plan)}, resolves {resolves}, recommended {recommended}, inserted {inserted}')
+
+
+async def main_async(args, plan, similar_state=None, state_path=None, report=None):
     from telethon import TelegramClient
     settings = Settings(_env_file=args.root / '.env')
     client = TelegramClient(session_path(args.session, args.root), settings.tg_api_id, settings.tg_api_hash,
@@ -271,7 +368,10 @@ async def main_async(args, plan):
         await client.connect()
         if not await client.is_user_authorized():
             raise SystemExit('Session is not authorized')
-        await run(args, client, plan)
+        if args.cmd == 'similar':
+            await run_similar(args, client, plan, similar_state, state_path, report)
+        else:
+            await run(args, client, plan)
     finally:
         await client.disconnect()
 
@@ -291,10 +391,60 @@ def main():
     collect.add_argument('--max-calls', type=int, default=100)
     collect.add_argument('--daily-cap', type=int, default=300)
     collect.add_argument('--dry-run', action='store_true')
+    similar = sub.add_parser('similar')
+    similar.add_argument('--seeds', default='')
+    similar.add_argument('--seed-file', type=Path)
+    similar.add_argument('--max-seeds', type=int, default=8)
+    similar.add_argument('--daily-cap', type=int, default=20)
+    similar.add_argument('--delay', default='20,40')
+    similar.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     args.root = args.root.resolve()
     try:
         session_path(args.session, args.root)
+        if args.cmd == 'similar':
+            seeds = parse_seeds(args.seeds, args.seed_file.read_text(encoding='utf-8') if args.seed_file else '')
+            if not seeds:
+                raise ValueError('at least one seed is required')
+            args.delay = tuple(float(x) for x in args.delay.split(','))
+            if (len(args.delay) != 2 or not 1 <= args.delay[0] <= args.delay[1]
+                    or not all(math.isfinite(x) for x in args.delay)
+                    or args.max_seeds < 1 or args.daily_cap < 1):
+                raise ValueError('invalid similar limits or delay')
+            out = args.root / 'data' / 'tg_hashtag_pool'
+            state_path = out / 'similar_state.json'
+            if args.dry_run:
+                now = datetime.now(UTC)
+                state = rollover_similar_state(load_similar_state(state_path), now.date())
+                plan = select_similar_seeds(seeds, state, now, args.max_seeds, args.daily_cap)
+                blocked = flood_blocked(state, now)
+                print(f'caps: max seeds {args.max_seeds}, daily {state["resolves"]}/{args.daily_cap}; flood_until: {state["flood_until"]}')
+                for seed, action, detail in plan:
+                    print(f'@{seed}: {"skip flood" if blocked else action} {detail or ""}'.rstrip())
+                return
+            out.mkdir(parents=True, exist_ok=True)
+            lock_path = out / 'similar.lock'
+            try:
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                print(f'STOP: another similar run holds {lock_path} (remove it if stale)')
+                return
+            try:
+                with os.fdopen(lock_fd, 'w', encoding='utf-8') as lock:
+                    lock.write(f'{os.getpid()} {datetime.now(UTC).isoformat()}\n')
+                now = datetime.now(UTC)
+                state = rollover_similar_state(load_similar_state(state_path), now.date())
+                plan = select_similar_seeds(seeds, state, now, args.max_seeds, args.daily_cap)
+                blocked = flood_blocked(state, now)
+                stamp = now.strftime('%Y%m%d_%H%M%S_%f')
+                with (out / f'similar_{stamp}.jsonl').open('w', encoding='utf-8') as report:
+                    if blocked or not any(action == 'run' for _, action, _ in plan):
+                        asyncio.run(run_similar(args, None, plan, state, state_path, report))
+                    else:
+                        asyncio.run(main_async(args, plan, state, state_path, report))
+            finally:
+                lock_path.unlink()
+            return
         with args.tags.open(encoding='utf-8') as source:
             tags = load_tag_map(yaml.safe_load(source))
         plan = tag_plan(tags, args.directions.split(',') if args.directions else None)

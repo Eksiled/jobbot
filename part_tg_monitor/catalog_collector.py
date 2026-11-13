@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import warnings
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from core.direction import DIRECTIONS
 from part_tg_monitor.hashtag_discovery import (
@@ -102,3 +102,57 @@ def flood_blocked(state, now):
     if until.tzinfo is None:
         until = until.replace(tzinfo=UTC)
     return until > now
+
+
+def parse_seeds(seeds='', file_text=''):
+    values = seeds.split(',') + [line.split('#', 1)[0] for line in file_text.splitlines()]
+    return list(dict.fromkeys(name for value in values
+                              if (name := value.strip().lstrip('@').lower())))
+
+
+def rollover_similar_state(state, today):
+    state = dict(state)
+    today = today.isoformat() if isinstance(today, date) else today
+    if state.get('date') != today:
+        state['date'], state['resolves'] = today, 0
+    state.setdefault('done', {})
+    state.setdefault('flood_until', None)
+    return state
+
+
+def select_similar_seeds(seeds, state, now, max_seeds, daily_cap):
+    state = rollover_similar_state(state, now.date())
+    remaining = min(max_seeds, max(0, daily_cap - state['resolves']))
+    plan = []
+    for seed in seeds:
+        done = state['done'].get(seed)
+        if done:
+            when = datetime.fromisoformat(done)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            if when > now - timedelta(days=7):
+                plan.append((seed, 'done', done))
+                continue
+        if remaining:
+            plan.append((seed, 'run', None))
+            remaining -= 1
+        else:
+            plan.append((seed, 'cap', None))
+    return plan
+
+
+def similar_candidates(chats, seed, existing):
+    from telethon.tl.types import Channel
+
+    seen = {name.lower() for name in existing} | {seed.lower()}
+    result = []
+    for chat in chats:
+        name = (getattr(chat, 'username', None) or '').strip().lstrip('@').lower()
+        if (not isinstance(chat, Channel) or not chat.broadcast or chat.megagroup
+                or not name or name in seen):
+            continue
+        seen.add(name)
+        result.append({'username': name, 'title': chat.title,
+                       'subscribers': getattr(chat, 'participants_count', None),
+                       'channel_id': chat.id, 'seed': seed})
+    return result

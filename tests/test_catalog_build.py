@@ -89,7 +89,7 @@ def test_invalid_first_link_does_not_consume_post_id(tmp_path):
     assert catalog_build.collect_from_pools(str(pool))["good"]["texts"] == ["hello"]
 
 
-def _run_build(monkeypatch, tmp_path, posts, setup=None):
+def _run_build(monkeypatch, tmp_path, posts, setup=None, extra=()):
     path = tmp_path / "test.sqlite"
     pool = tmp_path / "pool.jsonl"
     pool.write_text("\n".join(json.dumps(post) for post in posts), encoding="utf-8")
@@ -98,12 +98,30 @@ def _run_build(monkeypatch, tmp_path, posts, setup=None):
         setup(db)
     db.close()
     monkeypatch.setattr(catalog_build, "DB_PATH", path)
-    monkeypatch.setattr(sys, "argv", ["catalog_build", "--pools", str(pool)])
+    monkeypatch.setattr(sys, "argv", ["catalog_build", "--pools", str(pool), *extra])
     catalog_build.main()
     db = DB(path)
     rows = [dict(row) for row in db.get_catalog(limit=100)]
     db.close()
     return {row["username"]: row for row in rows}
+
+
+@pytest.mark.parametrize('extra, expected', [((), 'tgstat'), (('--new-source', 'web_search'), 'web_search')])
+def test_new_pool_source_preserves_existing(monkeypatch, tmp_path, extra, expected):
+    posts = [{'id': 1, 'link': 't.me/newchannel/1', 'text': 'hello'},
+             {'id': 2, 'link': 't.me/oldchannel/2', 'text': 'hello'}]
+    def setup(db):
+        db.upsert_catalog_channel('oldchannel', source='old_source')
+    rows = _run_build(monkeypatch, tmp_path, posts, setup, extra)
+    assert rows['newchannel']['source'] == expected
+    assert rows['oldchannel']['source'] == 'old_source'
+
+
+def test_invalid_new_source_is_parser_error(monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['catalog_build', '--new-source', 'Bad-source'])
+    with pytest.raises(SystemExit) as exc:
+        catalog_build.main()
+    assert exc.value.code == 2
 
 
 def test_empty_texts_leave_channel_unrated(monkeypatch, tmp_path):

@@ -83,12 +83,20 @@ def link_kind(url_or_text: str, *, employer_hosts) -> str | None:
         host = host[4:]
     if any(host == h or host.endswith('.' + h) for h in ('t.me', 'telegram.me', 'telegram.dog')):
         return 'contact'
-    if unquote(parsed.path).strip('/').split('/')[0].lower() in (
+    path_segments = unquote(parsed.path).strip('/').lower().split('/')
+    def matches_host(item):
+        entry_host, _, entry_path = str(item).strip().lower().removeprefix('www.').rstrip('/').partition('/')
+        entry_host = entry_host.rstrip('.')
+        if not entry_host or not (host == entry_host or host.endswith('.' + entry_host)):
+            return False
+        segments = unquote(entry_path).lower().split('/') if entry_path else []
+        return path_segments[:len(segments)] == segments
+
+    if path_segments[0] in (
         'careers', 'career', 'vacancies', 'vacancy', 'вакансии',
         'karriere', 'join-us', 'joinus',
     ) or host.split('.')[0] in ('careers', 'jobs') or any(
-        host == h or host.endswith('.' + h) for h in
-        (str(item).lower().removeprefix('www.').rstrip('.') for item in employer_hosts)
+        matches_host(item) for item in employer_hosts
     ):
         return 'employer'
     return 'external'

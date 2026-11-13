@@ -106,7 +106,7 @@ def main(argv=None) -> int:
         threshold = args.aggregator_streak if args.aggregator_streak is not None else onboard.aggregator_streak
         if threshold < 1:
             raise ValueError("aggregator streak must be at least 1")
-        streaks = {name: aggregator_streak(rec['posts'], employer_hosts=onboard.employer_link_hosts)
+        streaks = {name: aggregator_streak(rec['posts'], employer_hosts=onboard.aggregator_link_hosts)
                    for name, rec in collect_from_pools(args.pools).items()}
         aggregators = frozenset(name for name, streak in streaks.items()
                                 if name not in onboard.aggregator_allow_channels

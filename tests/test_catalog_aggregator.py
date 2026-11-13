@@ -40,6 +40,36 @@ def test_link_kind(value, expected):
     assert link_kind(value, employer_hosts=HOSTS) == expected
 
 
+@pytest.mark.parametrize(('url', 'expected'), [
+    ('max.ru/id123_biz', 'employer'), ('vk.com/x', 'employer'),
+    ('instagram.com/x', 'employer'), ('wa.me/123', 'employer'),
+    ('forms.gle/x', 'employer'), ('docs.google.com/forms/d/e/1', 'employer'),
+    ('sub.docs.google.com/FORMS/d/e/1', 'employer'),
+    ('docs.google.com/formsxyz', 'external'), ('docs.google.com/document/d/1', 'external'),
+    ('notmax.ru/x', 'external'), ('notdocs.google.com/forms', 'external'),
+])
+def test_neutral_links_and_path_boundaries(url, expected):
+    cfg = OnboardCfg(aggregator_neutral_hosts=[
+        ' max.ru/ ', 'vk.com', 'instagram.com', 'wa.me', 'forms.gle', ' WWW.DOCS.GOOGLE.COM/FORMS/ ',
+    ])
+    assert link_kind(url, employer_hosts=cfg.aggregator_link_hosts) == expected
+
+
+def test_neutral_hidden_tail_breaks_streak():
+    hosts = OnboardCfg(aggregator_neutral_hosts=['max.ru']).aggregator_link_hosts
+    neutral = {'id': 'channel/3', 'date': 3, 'text': 'Job\nСледите за нами в MAX',
+               'links': [{'text': 'Следите за нами в MAX', 'url': 'https://max.ru/id123_biz'}]}
+    assert post_tail_kind(neutral, employer_hosts=hosts) == 'employer'
+    posts = [{'id': f'channel/{i}', 'date': i, 'text': 'example.com'} for i in (1, 2, 4, 5)]
+    assert aggregator_streak(posts + [neutral], employer_hosts=hosts) == 2
+
+
+def test_path_prefix_applies_to_employer_hosts():
+    hosts = OnboardCfg(employer_link_hosts=['example.com/apply/here']).aggregator_link_hosts
+    assert link_kind('https://sub.example.com/APPLY/HERE/1', employer_hosts=hosts) == 'employer'
+    assert link_kind('https://example.com/apply/hereafter', employer_hosts=hosts) == 'external'
+
+
 @pytest.mark.parametrize(('post', 'expected'), [
     ({'text': 'Job\nApply: example.com/path'}, 'external'),
     ({'text': 'example.com\nbody\nbody'}, 'external'),
@@ -235,6 +265,9 @@ def test_config_defaults_and_validation():
     assert cfg.aggregator_allow_channels == ['example']
     assert cfg.employer_link_hosts == list(HOSTS)
     assert OnboardCfg().aggregator_allow_channels == []
+    assert OnboardCfg().aggregator_neutral_hosts == []
+    assert OnboardCfg(aggregator_neutral_hosts=[' WWW.Example.COM/Path/ ']).aggregator_neutral_hosts == [
+        'example.com/path']
     with pytest.raises(ValueError):
         OnboardCfg(aggregator_streak=0)
 
@@ -257,6 +290,15 @@ def test_load_cfg_merges_without_settings_or_profiles(tmp_path, monkeypatch):
     cfg = config.load_cfg(base, local)
     assert cfg.onboard.aggregator_streak == 7
     assert cfg.onboard.aggregator_allow_channels == ['local']
+
+
+def test_shared_config_loads_neutral_hosts_and_other_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'OVERRIDES_PATH', tmp_path / 'missing-overrides.yaml')
+    cfg = config.load_cfg(config.CONFIG_PATH, tmp_path / 'missing-local.yaml')
+    assert 'max.ru' in cfg.onboard.aggregator_link_hosts
+    assert set(HOSTS).issubset(cfg.onboard.aggregator_link_hosts)
+    actual = cfg.onboard.model_dump(exclude={'aggregator_neutral_hosts'})
+    assert actual == OnboardCfg().model_dump(exclude={'aggregator_neutral_hosts'})
 
 
 @pytest.mark.parametrize('error', [yaml.YAMLError('bad yaml'), ValueError('bad config')])
@@ -309,6 +351,22 @@ def test_cleanup_dry_run_and_apply(tmp_path, monkeypatch, capsys):
     with sqlite3.connect(path) as conn:
         rows = dict(conn.execute('SELECT username, status FROM channel_catalog'))
     assert rows == {'aggregated': 'rejected', 'allowed': 'candidate', 'unknown': 'candidate'}
+
+
+def test_cleanup_neutral_tails_are_not_aggregators(tmp_path, monkeypatch, capsys):
+    pool = tmp_path / 'pool.jsonl'
+    rows = [{'id': f'channel/{i}', 'link': f't.me/channel/{i}', 'date': i,
+             'text': 'Job\nFollow', 'links': [{'text': 'Follow', 'url': 'https://max.ru/id123_biz'}]}
+            for i in range(1, 7)]
+    pool.write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+    path = tmp_path / 'db.sqlite'
+    db = DB(path)
+    db.upsert_catalog_channel('channel', posts_seen=6, job_posts=6)
+    db.close()
+    monkeypatch.setattr(catalog_cleanup, 'load_onboard_config',
+                        lambda: OnboardCfg(aggregator_neutral_hosts=['max.ru']))
+    assert catalog_cleanup.main(['--db', str(path), '--pools', str(pool), '--reasons', 'aggregator']) == 0
+    assert 'aggregator: 0' in capsys.readouterr().out
 
 
 def test_preview_eligible_optional_threshold():

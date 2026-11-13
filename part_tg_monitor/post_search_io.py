@@ -339,7 +339,7 @@ async def run_post_search(ctx, client):
                     stats['previewed'] += 1
                     onboard = ctx.app.cfg.onboard
                     info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter,
-                                         employer_hosts=onboard.employer_link_hosts)
+                                         employer_hosts=onboard.aggregator_link_hosts)
                     limit = (None if normalize(candidate['username']) in onboard.aggregator_allow_channels
                              else onboard.aggregator_streak)
                     if preview_eligible(info, cfg, aggregator_streak_max=limit):

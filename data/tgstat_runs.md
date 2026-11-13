@@ -499,8 +499,11 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 2. Веб-поиск (WebSearch ×4) + подборка vc.ru «300+ каналов» (раздел Blockchain и Web3, частично HR/Финансы) → 47 хэндлов, **33 новых** для каталога.
 3. preview t.me/s/ (HTTP, без аккаунта, пауза 2–5 с): 18/33 с постами (320 постов, `data/tgstat_pool/web_crypto_fintech_preview_20261113.jsonl`); 2-й круг упоминаний → 8 похожих на каналы, 2 с постами (`…preview2_…jsonl`).
 4. бэкап `data/backups/db.sqlite.20261113-184639` → catalog_build: новых 27 (20 наших + 7 discovery-кандидатов бота), каталог **3634**; бэкап `db.sqlite.20261113-184828` → label `--llm` (802 попытки, почти всё кеш, 0 ошибок).
-- **Наши 20 в каталоге: shortlist 16 / keep 1 / drop 4.** shortlist по домену: crypto 11 (job_web3, blockhire, holder_job_devs, ethereum_hh, jobstash, workingincrypto,
+- **Наши 20 в каталоге: shortlist 15 / keep 1 / drop 4** (в отчёте мейну ошибочно было 16). shortlist по домену: crypto 11 (job_web3, blockhire, holder_job_devs, ethereum_hh, jobstash, workingincrypto,
   cryptomjob, cryptoheadhunter, lobsters_hr, cryptojobslist + opento_crypto→fintech), web3 1 (yourweb3jobs), без домена 3 (it_rab, laborxweb3jobs, hirockits). drop: laborx (новости, не вакансии), flesspro, financeazt, best_itjob; keep: jobsscrypto.
 - Чисто HR-каналов (direction=hr) среди них **0**: HR-вакансии крипты публикуют мульти-ролевые каналы (cryptomjob «Executive jobs» вкл. HR, cryptoheadhunter, lobsters_hr) → размечены `mixed`.
 - Сомнения: (1) source у 20 записан `tgstat` (catalog_build ставит так всем новым из пулов) — фактически веб-поиск; (2) 15 из 33 без постов (приватные/мёртвые/не каналы) — в каталог не попали;
   (3) HR-разделы vc.ru получены пересказом страницы, не дословно — проверены через preview. Похожие каналы через 2-й акк (GetChannelRecommendations) дадут больше, но нужен скрипт (код → Codex).
+- 13.11 18:56 (а) из одобренной цепочки «а → б → в» (владелец через мейн): 15 крипто/web3 shortlist-каналов поставлены в штатную очередь онборда
+  `DB.onboard_enqueue(mode=push)` (бэкап `data/backups/db.sqlite.20261113-185627`). До этого push-строк 0 из `push_count=30`; бот вступает сам
+  (`onboard_loop`: 1 канал за тик ~40±10 мин, кап 30 попыток/сутки, FloodWait → бэкофф). Ручных join/резолвов не было. Итог вступлений — ниже.

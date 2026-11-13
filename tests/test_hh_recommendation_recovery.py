@@ -391,7 +391,7 @@ def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monk
         return {"score": 80}
 
     @asynccontextmanager
-    async def page_context():
+    async def page_context(cfg=None):
         yield object()
 
     async def no_sleep(_seconds):
@@ -438,7 +438,7 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     analyze = Mock(return_value={"score": 80})
 
     @asynccontextmanager
-    async def page_context():
+    async def page_context(cfg=None):
         yield object()
 
     monkeypatch.setattr(runner, "hh_page", page_context)

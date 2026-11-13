@@ -330,6 +330,29 @@ def geo_locked_out(text, profile, cfg, location=None):
     return _locked_out(requirements, expanded, profile, cfg)
 
 
+def geo_confirmed_eligible(text, profile, cfg):
+    """Return true only when a recognized restriction has a positive match."""
+    requirements = remote_geo_requirements(text, countries=country_resolver(cfg))
+    if not requirements:
+        return False
+    location = effective_scoring(profile).location_country
+    resolver = _casefold_resolver(cfg)
+    resolved_location = resolver.get(location.casefold()) if location else None
+    residence = _expand_lock({resolved_location}, cfg) if resolved_location else set()
+    citizenship = candidate_citizenship(profile, cfg)
+    for country, kinds in requirements.items():
+        countries = _expand_lock({country}, cfg)
+        checks = {
+            'residence': bool(residence and countries & residence),
+            'citizenship': bool(citizenship and countries & citizenship),
+            'either': bool((residence and countries & residence)
+                           or (citizenship and countries & citizenship)),
+        }
+        if all(checks[kind] for kind in kinds):
+            return True
+    return False
+
+
 def geo_eligible_profiles(profiles, text, cfg, location=None):
     if not profiles:
         return {}, None

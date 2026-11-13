@@ -61,7 +61,7 @@ def test_scoring_applies_caps_penalty_and_chooses_best(monkeypatch):
                 'b': SimpleNamespace(location='home', agency_cap=60)}
     monkeypatch.setattr(rescore, 'agency_verdict', lambda text: AGENCY)
     monkeypatch.setattr(rescore, 'relocation_verdict',
-                        lambda text, location: RELOC_ABROAD if location == 'abroad' else RELOC_OK)
+                        lambda text, location, ready: RELOC_ABROAD if location == 'abroad' else RELOC_OK)
     monkeypatch.setattr(rescore, 'low_info_post', lambda text: True)
     scores, key, score, reason = rescore.score_row(
         'text', profiles, lambda text, profile: (90, 'reason'), 15, 70)

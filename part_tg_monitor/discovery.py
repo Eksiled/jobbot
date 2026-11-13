@@ -188,6 +188,9 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
     profile = neutral_screen_profile(discovery_directions(ctx.app)) if ctx.textgen is not None else None
+    if ctx.textgen is not None and profile is None:
+        ctx.log.warning('[discovery] %s screening deferred: no profile direction', username)
+        return {"username": username, "status": "candidate", "retry": True}
     for text in posts:
         if not generic_vacancy(text, f):
             continue

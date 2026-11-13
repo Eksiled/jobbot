@@ -71,8 +71,8 @@ def test_direction_modes_and_fallback():
             row('@HR2', 0, 'hr')]
     result = assign_modes_by_direction(rows, ['hr', 'product'], push_per_direction=1,
                                        mixed_push=1, push_count=2)
-    assert result == [('hr2', 'push', 8), ('product', 'push', 9), ('mix', 'push', 7),
-                      ('hr1', 'pull', 10),
+    assert result == [('hr1', 'push', 10), ('product', 'push', 9), ('mix', 'push', 7),
+                      ('hr2', 'pull', 8),
                       ('foreign', 'pull', 4), ('none', 'pull', 2), ('other', 'pull', 1)]
     single = assign_modes_by_direction(rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=2)
     assert 'product' not in [name for name, _, _ in single]
@@ -92,8 +92,8 @@ def test_direction_domain_priorities_and_fallback():
                                            mixed_push=0, push_count=0, domain_priority=priority)
         return [name for name, mode, _ in result if mode == 'push']
     assert pushes({'product': ['hrtech', 'b2b_saas'], 'hr': ['fintech', 'crypto']}) == ['pm_hr', 'hr_fintech']
-    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_fintech']
-    assert pushes({}) == ['pm_sa', 'hr_fintech']
+    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_crypto']
+    assert pushes({}) == ['pm_sa', 'hr_crypto']
 
 
 def test_direction_fallback_deduplicates_normalized_usernames():

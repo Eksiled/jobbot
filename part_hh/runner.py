@@ -60,7 +60,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.scoring_v2 import format_accepting_profiles
+from core.scoring_v2 import effective_scoring, format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import (
@@ -90,7 +90,6 @@ _ANALYSIS_FAILS: dict[str, int] = {}
 _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
 _profile_missing_logged = False
-_roles_missing_notified = False
 
 
 class HHAnalysisUnparsed(Exception):
@@ -134,7 +133,7 @@ async def _analyze_profiles(ctx, text):
         return analysis.get('score', 0), analysis.get('reason', '')
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), effective_scoring(profile).relocation_ready) for key, profile in profiles.items()}
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
@@ -795,7 +794,7 @@ async def _guarded_page(ctx):
     async with _HH_LOCK:
         if paused(ctx):
             raise HHPaused
-        async with hh_page() as page:
+        async with hh_page(cfg=ctx.app.cfg.hh) as page:
             yield page
 
 
@@ -996,7 +995,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
-    global _profile_missing_logged, _roles_missing_notified
+    global _profile_missing_logged
     if not dry_run and not screen_only and block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
         return
@@ -1043,13 +1042,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
-                if not _roles_missing_notified:
-                    try:
-                        await nf.send("⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли")
-                    except Exception:
-                        ctx.log.warning("[part_hh] не удалось отправить уведомление об отсутствии ролей", exc_info=True)
-                    else:
-                        _roles_missing_notified = True
                 return
             vacs = await parser.collect_vacancies(page, cfg.base_url, search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))

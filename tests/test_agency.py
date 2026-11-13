@@ -269,8 +269,8 @@ def test_hh_language_cap_changed_winner_uses_winner_gate(
     cfg = Config()
     cfg.hh.search.professional_role = [118]
     cfg.resumes = [
-        ResumeBinding(key='a', title='A', profile='a.yaml', min_match_score=50),
-        ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50),
+        ResumeBinding(key='a', title='A', profile='a.yaml', min_match_score=50, professional_role=[118]),
+        ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50, professional_role=[118]),
     ]
     profiles = {
         'a': Profile(languages=['English C1']),
@@ -464,8 +464,8 @@ def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch, caps, raw_s
     db = DB(tmp_path / 'gate.sqlite')
     cfg = Config()
     cfg.hh.search.professional_role = [118]
-    cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=threshold),
-                   ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=threshold)]
+    cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=threshold, professional_role=[118]),
+                   ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=threshold, professional_role=[118])]
     profiles = {'low': Profile(agency_cap=caps[0]), 'high': Profile(agency_cap=caps[1])}
     vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
 

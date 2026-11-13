@@ -187,7 +187,7 @@ def test_guarded_page_propagates_block_without_reporting(monkeypatch):
     ctx = context()
 
     @asynccontextmanager
-    async def page():
+    async def page(cfg=None):
         yield object()
 
     monkeypatch.setattr(runner, "hh_page", page)

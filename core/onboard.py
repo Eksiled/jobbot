@@ -263,7 +263,7 @@ def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
         result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
                    ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills",
-                    "metrics", "experience")})
+                    "metrics", "experience", "filter_keywords", "role_exclude")})
     result["domains"] = data.get("experience_domains", [])
     result["contacts"] = dict(data.get("contacts") or (base_contacts if isinstance(base_contacts, dict) else {}))
     return result

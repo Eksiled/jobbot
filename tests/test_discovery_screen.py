@@ -21,17 +21,18 @@ def test_discovery_directions_primary_and_fallback(caplog):
     unknown = SimpleNamespace(direction='', headline='', target_roles=[])
     app = SimpleNamespace(profiles={'lead': hr, 'pm': product}, profile=product,
                           cfg=SimpleNamespace(hashtag=SimpleNamespace(target_direction=None)))
-    assert discovery_directions(app) == ['hr']
+    assert discovery_directions(app) == ['hr', 'product']
     app.profiles = {}
     assert discovery_directions(app) == ['product']
     app.profiles = {'lead': unknown, 'pm': product}
-    assert discovery_directions(app) == []
+    assert discovery_directions(app) == ['product']
+    app.profiles = {'lead': unknown}
     _WARNED.discard(())
     with caplog.at_level('WARNING'):
-        assert neutral_screen_profile(discovery_directions(app)) == discovery.NEUTRAL_HR_PROFILE
-    assert 'falling back to HR' in caplog.text
+        assert neutral_screen_profile(discovery_directions(app)) is None
+    assert 'No valid discovery screening directions' in caplog.text
     app.cfg.hashtag.target_direction = 'product'
-    assert discovery_directions(app) == ['product']
+    assert discovery_directions(app) == []
 
 
 def test_neutral_screen_profiles_and_warn_once(caplog):
@@ -60,9 +61,9 @@ def test_neutral_screen_profiles_and_warn_once(caplog):
     for invalid in ([], ['mixed'], ['other'], ['unknown']):
         _WARNED.discard(tuple(invalid))
         with caplog.at_level('WARNING'):
-            assert neutral_screen_profile(invalid) == original
-            assert neutral_screen_profile(invalid) == original
-    assert caplog.text.count('falling back to HR') == 4
+            assert neutral_screen_profile(invalid) is None
+            assert neutral_screen_profile(invalid) is None
+    assert caplog.text.count('No valid discovery screening directions') == 4
 
 
 def test_all_directions_have_screening_roles():
@@ -78,9 +79,9 @@ def test_direction_without_screening_roles_falls_back(monkeypatch, caplog):
     monkeypatch.setitem(screen_profile.MARKERS, 'new_direction', [])
     screen_profile._WARNED.discard(('new_direction',))
     with caplog.at_level('WARNING'):
-        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
-        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
-    assert caplog.text.count('falling back to HR') == 1
+        assert screen_profile.neutral_screen_profile(['new_direction']) is None
+        assert screen_profile.neutral_screen_profile(['new_direction']) is None
+    assert caplog.text.count('No valid discovery screening directions') == 1
 
 
 @pytest.mark.parametrize('unknown', ['mixed', 'bogus'])
@@ -307,10 +308,13 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer if cached else None))
 
-    expected = discovery.neutral_screen_profile([direction]) if direction != 'unknown' else discovery.NEUTRAL_HR_PROFILE
-    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", expected)]
     if direction == 'unknown':
-        assert 'falling back to HR' in caplog.text
+        assert llm.calls == []
+        assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+        assert not saved
+        return
+    expected = discovery.neutral_screen_profile(['hr', 'product'] if direction == 'hr' else [direction])
+    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", expected)]
     assert llm.calls[0][1] is not ctx.app.profile
     if verdict is None:
         assert result == {"username": "test_channel", "status": "candidate", "retry": True}

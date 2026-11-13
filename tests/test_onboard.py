@@ -205,7 +205,7 @@ def test_profiles_text_formats_bindings_and_fallback_roles():
     text = _profiles_text(profiles, hh)
     assert '👥 Профили (2)' in text
     assert 'Лид рекрутмента\n   HH: Recruitment Lead · ролей 2' in text
-    assert 'ПМ HR-tech\n   HH: ⚠️ резюме не привязано · ролей 3' in text
+    assert 'ПМ HR-tech\n   HH: ⚠️ резюме не привязано · ролей 0' in text
     assert 'technical_key' not in text and 'other_key' not in text
     assert '⭐' not in text
 

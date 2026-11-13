@@ -12,6 +12,10 @@ salary_expectation: "от 1000 USD/мес"
 target_roles:
   - "Recruitment Lead"
   - "Talent Acquisition Lead"
+# Ключи фильтра этого профиля: названия ролей на русском и английском.
+filter_keywords: []
+# Слова для жёсткого отклонения нецелевых ролей этого профиля.
+role_exclude: []
 # Целевая сфера, примеры подходящих и неподходящих вакансий.
 target_sphere: "HR, рекрутинг и автоматизация подбора"
 relevant_examples:
@@ -62,7 +66,7 @@ style:
   anglicism_max_ratio: 0.4
   extra_ban_phrases: []
   closing_cover: "Буду рад созвону, если мой профиль подойдёт."
-# Скоринг v2: персональные настройки; веса пресета находятся в config.yaml.
+# Скоринг v2: персональные настройки; веса пресета находятся в core/config.py.
 scoring:
   preset: hr
   grade: lead

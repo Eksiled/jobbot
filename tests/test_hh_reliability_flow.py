@@ -24,7 +24,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
              log=logging.getLogger(__name__))
 
     @asynccontextmanager
-    async def page():
+    async def page(cfg=None):
         yield object()
 
     monkeypatch.setattr(runner, 'hh_page', page)
@@ -53,14 +53,12 @@ def test_empty_roles_skip_search_and_notify_once(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []
     ctx.app.cfg.resumes = []
-    monkeypatch.setattr(runner, '_roles_missing_notified', False)
     assert not runner._hh_search_has_roles(NS(professional_role=[]))
     assert runner._hh_search_has_roles(NS(professional_role=[1]))
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
     runner.parser.collect_vacancies.assert_not_awaited()
-    ctx.notifier.send.assert_awaited_once_with(
-        '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли')
+    ctx.notifier.send.assert_not_awaited()
     assert not ctx.hh_running
     ctx.db.close()
 
@@ -69,14 +67,10 @@ def test_missing_roles_notification_retries_after_failure(tmp_path, monkeypatch,
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []
     ctx.app.cfg.resumes = []
-    ctx.notifier.send.side_effect = [RuntimeError('offline'), None]
-    monkeypatch.setattr(runner, '_roles_missing_notified', False)
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
-    assert not runner._roles_missing_notified
-    assert 'не удалось отправить уведомление' in caplog.text
+    assert 'роли HH не заданы' in caplog.text
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
-    assert runner._roles_missing_notified
-    assert ctx.notifier.send.await_count == 2
+    ctx.notifier.send.assert_not_awaited()
     runner.parser.collect_vacancies.assert_not_awaited()
     ctx.db.close()
 

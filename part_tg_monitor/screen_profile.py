@@ -6,6 +6,7 @@ from core.direction import DIRECTION_LABELS, MARKERS, profile_direction
 
 _LOG = logging.getLogger(__name__)
 _WARNED: set[tuple[str, ...]] = set()
+_WARNED_PROFILES: set[str] = set()
 _ROLES = {
     'hr': ['Recruiter', 'Talent Acquisition', 'Sourcer', 'HRBP', 'HR generalist', 'HR manager', 'HRD', 'Compensation and Benefits', 'Learning and Development', 'HR Operations', 'People Operations', 'HRIS'],
     'engineering': ['Software Engineer', 'Backend Developer', 'Frontend Developer', 'DevOps Engineer', 'QA Engineer', 'Mobile Developer'],
@@ -33,16 +34,22 @@ NEUTRAL_HR_PROFILE = Profile(
 
 
 def discovery_directions(app) -> list[str]:
-    """Select the primary profile's direction for discovery screening."""
-    primary = next(iter(app.profiles.values())) if app.profiles else app.profile
-    direction = profile_direction(primary)
-    if direction is None:
-        direction = app.cfg.hashtag.target_direction
-    return [direction] if direction is not None else []
+    """Select the distinct directions of all configured profiles."""
+    profiles = getattr(app, 'profiles', None) or {'default': app.profile}
+    directions = []
+    for key, profile in profiles.items():
+        direction = profile_direction(profile)
+        if direction is None:
+            if key not in _WARNED_PROFILES:
+                _WARNED_PROFILES.add(key)
+                _LOG.warning('No discovery direction for profile %s', key)
+        elif direction not in directions:
+            directions.append(direction)
+    return directions
 
 
-def neutral_screen_profile(directions: list[str]) -> Profile:
-    """Build a neutral screening profile, or explicitly fall back to HR."""
+def neutral_screen_profile(directions: list[str]) -> Profile | None:
+    """Build a neutral screening profile for known directions."""
     key = tuple(directions)
     selected = list(dict.fromkeys(direction for direction in key if direction in MARKERS and direction in _ROLES))
     if not selected or len(selected) != len(set(key)):
@@ -51,9 +58,9 @@ def neutral_screen_profile(directions: list[str]) -> Profile:
             if selected:
                 _LOG.warning('Unknown discovery screening directions %r; ignoring unknown codes', directions)
             else:
-                _LOG.warning('Unknown discovery screening directions %r; falling back to HR', directions)
+                _LOG.warning('No valid discovery screening directions %r', directions)
     if not selected:
-        return NEUTRAL_HR_PROFILE
+        return None
     if selected == ['hr']:
         return NEUTRAL_HR_PROFILE
     return Profile(

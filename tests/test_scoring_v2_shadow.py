@@ -961,8 +961,8 @@ def _hh_ctx(tmp_path, monkeypatch, textgen, enabled=True, threshold=50, vacancie
     db = DB(tmp_path / "hh.sqlite")
     cfg = Config()
     cfg.hh.search.professional_role = [118]
-    cfg.resumes = [ResumeBinding(key="low", title="Low", profile="low.yaml", min_match_score=threshold),
-                   ResumeBinding(key="high", title="High", profile="high.yaml", min_match_score=threshold)]
+    cfg.resumes = [ResumeBinding(key="low", title="Low", profile="low.yaml", min_match_score=threshold, professional_role=[118]),
+                   ResumeBinding(key="high", title="High", profile="high.yaml", min_match_score=threshold, professional_role=[118])]
     profiles = {"low": _profile(), "high": _profile()}
 
     @asynccontextmanager

@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from core.direction import TARGET_DOMAINS
 from part_tg_monitor.filtering import generic_vacancy
 
 
@@ -145,7 +144,7 @@ def assign_modes_with_breakdown(candidates, directions, *, push_per_direction, m
             pulls.append(row)
     pushes = []
     for bucket in [*directions, 'mixed']:
-        priorities = (domain_priority or {}).get(bucket) or TARGET_DOMAINS
+        priorities = (domain_priority or {}).get(bucket) or ()
         ranks = {domain: i for i, domain in reversed(list(enumerate(priorities)))}
         ordered = sorted(buckets[bucket], key=lambda row: (
             ranks.get(_optional(row, 'domain'), len(priorities)), -(row['quality_score'] or 0),

@@ -1,4 +1,5 @@
 """Pure work-format and relocation-risk heuristics."""
+import logging
 import re
 
 RELOC_OK = "ok"
@@ -137,10 +138,20 @@ def candidate_country(location: str) -> str | None:
     countries = vacancy_countries(candidate_city(location))
     return next(iter(countries)) if len(countries) == 1 else None
 
-def relocation_verdict(text: str, candidate_location: str) -> str:
+def relocation_verdict(text: str, candidate_location: str, relocation_ready=()) -> str:
     if work_format(text) in ('remote', 'unclear') or has_relocation(text):
         return RELOC_OK
     country, countries = candidate_country(candidate_location), vacancy_countries(text)
+    ready = set()
+    for entry in relocation_ready or ():
+        value = entry.strip()
+        codes = {code for code in COUNTRY_ALIASES if code.casefold() == value.casefold()}
+        codes |= vacancy_countries(value)
+        if not codes:
+            logging.getLogger(__name__).warning('Unknown relocation country %r', entry)
+        ready.update(codes)
+    if countries & ready:
+        return RELOC_OK
     if country and country in countries:
         return RELOC_OK
     return RELOC_ABROAD if country and countries else RELOC_UNKNOWN

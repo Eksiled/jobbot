@@ -56,7 +56,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.scoring_v2 import format_accepting_profiles
+from core.scoring_v2 import effective_scoring, format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import (
     v2_button_row,
@@ -717,7 +717,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     agency = agency_verdict(apply_text)
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
-    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
+    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''), effective_scoring(default_profile).relocation_ready)
     all_profiles = ctx_profiles(ctx) or {"default": default_profile}
     cut_format = office_format(text)
     format_profiles = format_accepting_profiles(all_profiles, cut_format) if cut_format else None
@@ -746,7 +746,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', ''), effective_scoring(profile).relocation_ready) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
             required = required_languages(apply_text)
             language_scores = cap_profiles(result.scores, required, profiles, cap)
@@ -1185,18 +1185,27 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
 
     # LLM с одной повторной попыткой. При устойчивом сбое — status 'error'
     # (НЕ пересылаем, чтобы не мусорить в дайджест непрофильтрованным).
-    for attempt in (1, 2):
-        try:
-            rel, llm_reason = await asyncio.to_thread(
-                ctx.textgen.relevance, text, ctx.app.profile
-            )
-            return ("relevant" if rel else "rejected"), matched_str, llm_reason
-        except Exception as e:
-            ctx.log.warning("[part_tg_monitor] LLM relevance сбой (попытка %d): %s",
-                            attempt, e)
-            if attempt == 1:
-                await asyncio.sleep(3)
-    return "error", matched_str, "LLM недоступен — вакансия не переслана"
+    failed = False
+    llm_reason = ''
+    candidate_profiles = profiles
+    for profile in candidate_profiles.values():
+        for attempt in (1, 2):
+            try:
+                rel, llm_reason = await asyncio.to_thread(ctx.textgen.relevance, text, profile)
+                if rel is None:
+                    raise ValueError('unknown relevance verdict')
+                if rel:
+                    return "relevant", matched_str, llm_reason
+                break
+            except Exception as e:
+                ctx.log.warning("[part_tg_monitor] LLM relevance сбой (попытка %d): %s", attempt, e)
+                if attempt == 1:
+                    await asyncio.sleep(3)
+                else:
+                    failed = True
+    if failed:
+        return "error", matched_str, "LLM недоступен — вакансия не переслана"
+    return "rejected", matched_str, llm_reason
 
 
 # --------------------------- вспомогательное ---------------------------

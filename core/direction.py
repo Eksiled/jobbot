@@ -206,7 +206,6 @@ def classify_direction(
 
 
 DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "edtech", "healthtech", "traveltech", "proptech", "foodtech", "hrtech", "legaltech", "adtech", "ecommerce", "gamedev", "ai_ml", "b2b_saas", "marketplace", "logistics", "telecom", "cybersecurity", "govtech", "media", "none")
-TARGET_DOMAINS = ("hft", "fintech", "crypto", "web3")
 # Bare "defi" also matches "definition" under prefix matching.
 DOMAIN_MARKERS = {
     "hft": ("hft", "high-frequency", "high frequency", "algorithmic trading", "алготрейдинг", "алгоритмическая торговля", "quantitative trading", "quantitative trader", "quant trader", "quant developer", "quant researcher", "market making", "market maker", "маркет-мейкер", "маркетмейкер", "prop trading", "проп-трейдинг"),

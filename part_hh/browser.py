@@ -25,13 +25,18 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _STEALTH = "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
 
 
-async def launch_hh(headless: bool = True, slow_mo: int = 0
+async def launch_hh(headless: bool = True, slow_mo: int = 0, cfg=None
                     ) -> tuple[Playwright, BrowserContext]:
     """Запустить персистентный контекст HH. headless=False — видимое окно (для логина)."""
     HH_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     pw = await async_playwright().start()
     # channel="chrome" — используем установленный системный Google Chrome
     # (надёжнее bundled-сборки и лучше для анти-бота: настоящий Chrome).
+    overrides = {}
+    if cfg and cfg.browser_locale:
+        overrides['locale'] = cfg.browser_locale
+    if cfg and cfg.browser_timezone:
+        overrides['timezone_id'] = cfg.browser_timezone
     ctx = await pw.chromium.launch_persistent_context(
         user_data_dir=str(HH_PROFILE_DIR),
         channel="chrome",
@@ -39,8 +44,7 @@ async def launch_hh(headless: bool = True, slow_mo: int = 0
         slow_mo=slow_mo,
         viewport={"width": 1366, "height": 768},
         user_agent=_UA,
-        locale="ru-RU",
-        timezone_id="Europe/Moscow",
+        **overrides,
         args=["--disable-blink-features=AutomationControlled", "--no-first-run"],
     )
     await ctx.add_init_script(_STEALTH)
@@ -48,7 +52,7 @@ async def launch_hh(headless: bool = True, slow_mo: int = 0
 
 
 @asynccontextmanager
-async def hh_page(headless: bool = True):
+async def hh_page(headless: bool = True, cfg=None):
     """Открыть HH-страницу под персистентным контекстом и ГАРАНТИРОВАННО закрыть
     браузер на выходе (в т.ч. при исключении/early-return внутри `async with`).
 
@@ -58,7 +62,7 @@ async def hh_page(headless: bool = True):
 
     Единый жизненный цикл launch -> выбор страницы -> teardown (был продублирован
     в run_hh_cycle/apply_single/run_nanny — источник риска «забыл закрыть»)."""
-    pw, bctx = await launch_hh(headless=headless)
+    pw, bctx = await launch_hh(headless=headless, cfg=cfg)
     try:
         page = bctx.pages[0] if bctx.pages else await bctx.new_page()
         yield page

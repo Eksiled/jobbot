@@ -8,6 +8,7 @@ import yaml
 
 from core.relocation import alias_pattern, work_format, work_format_signals
 from core.remote_geo import allowed_countries
+from core.scoring import default_queries as default_queries
 from core.scoring_v2 import effective_scoring
 from core.vacancy_key import norm_key as norm_key
 from part_habr.logic import is_fresh as is_fresh
@@ -198,15 +199,6 @@ def location_country(location, resolver):
 def location_in_profile_countries(location, allowed, resolver):
     country = location_country(location, resolver)
     return country in allowed if country is not None else None
-
-def default_queries(profiles):
-    result, seen = [], set()
-    for profile in profiles.values():
-        for role in profile.target_roles:
-            if role.casefold() not in seen:
-                seen.add(role.casefold())
-                result.append(role)
-    return result
 
 def scoring_text(vac, detail):
     return '\n'.join(filter(None, [vac.title, vac.company, vac.location, vac.salary, detail.location, detail.salary, *(f'{k}: {v}' for k, v in detail.criteria.items()), detail.description]))[:8000]

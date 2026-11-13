@@ -661,7 +661,7 @@ async def setup(ctx: AppContext) -> None:
                 binding = next(b for b in c.resumes if b.key == key)
                 if action == "roleb":
                     toast = (f"Ролей выбрано: {len(value)}" if value else
-                             f"Все сняты → профиль наследует базовые роли ({len(effective_roles(binding, c.hh))})")
+                             "Все сняты → профиль не ищется на HH")
             if action == "thrp":
                 kb = _preset_thr_kb(threshold_for_key(c.hh, c.resumes, key),
                                     f"thrpset:{key}", THRESHOLDS, f"rolesp:{key}")

@@ -11,6 +11,17 @@ from core.scoring_v2 import all_remote_only
 
 ProfileT = TypeVar("ProfileT")
 LOW_INFO_BADGE = '⚠️ мало данных'
+_warned_empty_roles = set()
+
+
+def default_queries(profiles):
+    result, seen = [], set()
+    for profile in profiles.values():
+        for role in profile.target_roles:
+            if role.casefold() not in seen:
+                seen.add(role.casefold())
+                result.append(role)
+    return result
 
 
 def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dict:
@@ -25,7 +36,11 @@ def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dic
 
 
 def effective_roles(binding, hh_cfg) -> list[int]:
-    return list(dict.fromkeys(binding.professional_role or hh_cfg.search.professional_role))
+    roles = list(dict.fromkeys(binding.professional_role))
+    if not roles and binding.key not in _warned_empty_roles:
+        _warned_empty_roles.add(binding.key)
+        logging.getLogger(__name__).warning("Profile %s has no HH professional roles; not searched on HH", binding.key)
+    return roles
 
 
 def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):

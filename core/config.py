@@ -15,6 +15,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import AfterValidator, BaseModel, Field, field_validator
@@ -170,6 +171,21 @@ class HabrCfg(BaseModel):
 
 
 class HhCfg(BaseModel):
+    browser_locale: str = ""
+    browser_timezone: str = ""
+
+    @field_validator('browser_timezone')
+    @classmethod
+    def validate_browser_timezone(cls, value):
+        value = value.strip()
+        if value:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError):
+                logging.getLogger(__name__).warning('Invalid HH browser timezone %r; using system timezone', value)
+                return ''
+        return value
+
     canary_enabled: bool = True
     canary_hours: IntPair = Field(default_factory=lambda: [10, 20])
     canary_keep_runs: int = Field(default=7, ge=1)
@@ -304,9 +320,7 @@ class OnboardCfg(BaseModel):
 
 class PostSearchDiscoveryCfg(BaseModel):
     enabled: bool = False
-    queries: list[str] = Field(default_factory=lambda: [
-        'рекрутер', 'рекрутинг', 'подбор персонала', 'hrbp', 'сорсер',
-        'recruiter', 'talent acquisition', 'sourcer', 'hr generalist', 'people partner'])
+    queries: list[str] = Field(default_factory=list)
     daily_queries: int = Field(default=10, ge=1, le=100)
     run_hour_local: int = Field(default=11, ge=0, le=23)
     jitter_minutes: int = Field(default=40, ge=0, le=180)
@@ -640,6 +654,8 @@ class Profile(BaseModel):
     model_config = {"extra": "allow"}
 
     name: str = ""
+    filter_keywords: list[str] = Field(default_factory=list)
+    role_exclude: list[str] = Field(default_factory=list)
     headline: str = ""
     direction: str = ""
     agency_cap: int | None = None

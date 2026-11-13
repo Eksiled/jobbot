@@ -87,7 +87,8 @@ def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch)
     monkeypatch.setattr("part_onboard.set_override", override)
     monkeypatch.setattr("part_onboard.reload_profiles", lambda app, textgen=None: True)
     _profile_flow[123] = {"step": "review", "review_id": 5, "key": "pm",
-                          "data": {"headline": "PM"}, "hh_title": "PM CV",
+                          "data": {"headline": "PM", "filter_keywords": ["project manager"],
+                                   "role_exclude": ["sales"]}, "hh_title": "PM CV",
                           "roles": [{"id": "2", "name": "PM"}],
                           "cv_name": "Резюме.docx", "cv_bytes": b"cv"}
     cb = SimpleNamespace(data="profile:apply", message=SimpleNamespace(message_id=5, edit_text=AsyncMock()),
@@ -96,6 +97,9 @@ def test_add_confirm_persists_full_list_and_searches_both(tmp_path, monkeypatch)
     assert [b.key for b in cfg.resumes] == ["hr", "pm"]
     override.assert_called_once_with(["resumes"], [b.model_dump() for b in cfg.resumes])
     assert (tmp_path / "config/profile.pm.local.yaml").is_file()
+    saved = yaml.safe_load((tmp_path / "config/profile.pm.local.yaml").read_text(encoding="utf-8"))
+    assert Profile.model_validate(saved).filter_keywords == ["project manager"]
+    assert saved['role_exclude'] == ['sales']
     assert (tmp_path / "data/cv/pm/Резюме.docx").read_bytes() == b"cv"
     assert cfg.resumes[1].cv_path == "data/cv/pm/Резюме.docx"
     assert not (tmp_path / "config/profile.local.yaml").exists()

@@ -1,6 +1,7 @@
 import pytest
 from test_scoring_v2_profiles import profiles
 
+import core.autopilot as autopilot
 from core.autopilot import _office_countries, autopilot_checks, pre_score_block
 from core.config import Config, Profile, TgOutreachCfg
 
@@ -37,6 +38,8 @@ def test_profile_format_and_office_country(preference, text, ok):
     ('junior', 'Intern', False), ('junior', 'Junior developer', True),
     ('junior', 'без опыта', False), ('middle', 'Junior developer', False),
     ('senior', 'Assistant designer', False), ('senior', 'Developer\nRemote\nSupport the assistant', True),
+    ('senior', 'Senior Executive Assistant', True), ('senior', 'Assistant Director', True),
+    ('senior', 'помощник руководителя', True), ('senior', 'Ассистент HR', False),
 ])
 def test_grade_by_candidate(grade, text, ok):
     profile, _ = profiles()
@@ -67,6 +70,8 @@ def test_roles_from_all_profiles_and_word_boundaries():
     ('Work in office; clients in Serbia', set()),
     ('Work in office; market in Serbia', set()),
     ('Office in Belgrade, Serbia', {'RS'}),
+    ('Локация: Белград, Сербия', {'RS'}),
+    ('Офисная работа, клиенты из Сербии и ЕС', set()),
     ('Локация: Белград, офис', {'RS'}),
     ('Hybrid in Belgrade; headquarters in Germany', {'RS'}),
     ('Hybrid in Belgrade; office in Berlin', {'RS', 'DE'}),
@@ -87,6 +92,40 @@ def test_office_country_unknown_and_mixed_remote_is_not_a_bypass():
 
 def test_role_bullets_require_word_boundaries_and_allow_russian_inflection():
     profile, _ = profiles()
+    profile.direction = 'engineering'
     profile.target_roles = ['рекрутер']
     assert checks('Jobs\n- HRBP processes\n- HRIS administration', profile)['single_vacancy'].ok
     assert not checks('Jobs\n- HR\n- рекрутера', profile)['single_vacancy'].ok
+
+
+def test_direction_markers_match_stems_at_word_start():
+    profile, _ = profiles()
+    profile.direction = 'hr'
+    profile.target_roles = []
+    assert not checks('Jobs\n— Рекрутер\n— Сорсер\n— HR-менеджер', profile)['single_vacancy'].ok
+    assert checks('Jobs\n— антирекрутер\n— суперсорсер', profile)['single_vacancy'].ok
+
+
+def test_role_cache_uses_profile_identity_and_validated_adjacent_roles(monkeypatch):
+    profile, _ = profiles()
+    profile.target_roles = ['Designer']
+    profile.scoring['adjacent_roles'] = [
+        {'name': 'Illustrator', 'pct': 50}, {'name': 'Invalid role', 'pct': 101},
+    ]
+    original = autopilot.effective_scoring
+    calls = []
+
+    def count(candidate):
+        calls.append(candidate)
+        return original(candidate)
+
+    monkeypatch.setattr(autopilot, 'effective_scoring', count)
+    monkeypatch.setattr(autopilot, '_ROLE_CACHE', None)
+    first = autopilot._profile_roles({'p': profile})
+    assert ('Illustrator', False) in first
+    assert ('Invalid role', False) not in first
+    assert autopilot._profile_roles({'p': profile}) is first
+    assert len(calls) == 1
+    replacement = profile.model_copy(deep=True)
+    autopilot._profile_roles({'p': replacement})
+    assert len(calls) == 2

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from test_scoring_v2_profiles import profiles
 
 from core.config import Config, Profile
 from core.db import DB
@@ -41,6 +42,15 @@ def test_matched_and_already_seen(setup):
     assert result['sent'] == 1 and ctx.db.habr_get('1')['delivered_at']
     asyncio.run(runner.run_habr_pass(ctx))
     assert detail.await_count == 1
+
+
+def test_single_profile_requests_remote_only(setup):
+    ctx, listing, _ = setup
+    ctx.app.profiles = {}
+    ctx.app.profile, _ = profiles()
+    listing.return_value['list'] = []
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert listing.await_args.args[3] is True
 
 
 def test_remote_hybrid_description_passes_to_analysis(setup):

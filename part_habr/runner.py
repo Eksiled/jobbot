@@ -116,7 +116,7 @@ def _bump(ctx, ident, cfg, counters):
 async def run_habr_pass(ctx):
     async with _LOCK:
         cfg = ctx.app.cfg.habr
-        remote_only = all_remote_only(ctx.app.profiles)
+        remote_only = all_remote_only(ctx.app.profiles or {'default': ctx.app.profile})
         counts = dict.fromkeys(('pages', 'new', 'filtered', 'incomplete', 'scored', 'sent', 'pending', 'errors', 'geo_cut', 'office_cut'), 0)
         unmatched = set()
         wanted = {normalize_division(title) for title in cfg.divisions}

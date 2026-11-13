@@ -11,6 +11,8 @@ from core.language_req import LANGUAGE_NAMES, LANGUAGES, missing_languages
 from core.relocation import (
     _HYBRID,
     _ONSITE,
+    COUNTRY_ALIASES,
+    alias_pattern,
     autopilot_relocation_block,
     has_relocation,
     relocation_verdict,
@@ -54,13 +56,22 @@ def pre_score_block(text: str, profile, cfg) -> str | None:
 
 
 _OFFICE_LOCATION = re.compile(r'(?<!\w)(?:location|локация|город|офис(?:е)?\s+в|office\s+in|based\s+in|located\s+in)(?!\w)', re.I)
+_LOCATION_ALIASES = tuple(alias_pattern(alias) for aliases in COUNTRY_ALIASES.values() for alias in aliases)
 
 
 def _office_countries(text: str) -> set[str]:
     clauses = re.split(r'[;!?\r\n]|(?<!\bг)\.', text or '', flags=re.I)
-    return {country for clause in clauses
-            if _ONSITE.search(clause) or _HYBRID.search(clause) or _OFFICE_LOCATION.search(clause)
-            for country in vacancy_countries(clause)}
+    countries = set()
+    for clause in clauses:
+        previous_location = False
+        for part in clause.split(','):
+            marked = bool(_ONSITE.search(part) or _HYBRID.search(part) or _OFFICE_LOCATION.search(part))
+            location_only = (len(part.split()) <= 3 and
+                             any(pattern.fullmatch(part.strip()) for pattern in _LOCATION_ALIASES))
+            if marked or (previous_location and location_only):
+                countries.update(vacancy_countries(part))
+            previous_location = marked
+    return countries
 
 
 def _format_block(text: str, profile, cfg) -> str | None:
@@ -168,6 +179,7 @@ _FULL = re.compile(r'\b(?:full[-_ ]?time|полн\w*\s+занятост\w*|по�
 _PART = re.compile(r'\b(?:фриланс\w*|freelance\w*|частичн\w*\s+занятост\w*|part[- ]?time|подработк\w*|проектн\w*\s+(?:работ\w*|занятост\w*)|на\s+проект|гпх|почасов\w*|hourly|per\s+hour)\b', re.I)
 _GRADE = re.compile(r'\b(?:стаж[её]р\w*|стажировк\w*|intern(?:ship)?s?|без\s+опыта|опыт\s+не\s+(?:требуется|обязателен|важен)|обуча(?:ем|им)\s+с\s+нуля|no\s+experience\s+(?:required|needed))\b', re.I)
 _ASSISTANT_GRADE = re.compile(r'\b(?:ассистент\w*|помощник\w*|assistant)\b', re.I)
+_SENIOR_TITLE = re.compile(r'\b(?:senior|lead|head|director|executive|chief|principal|старш\w*|ведущ\w*|руководител\w*|директор\w*)\b', re.I)
 _TITLE_GRADE = re.compile(r'\b(?:junior|джун\w*|младш\w*)\b', re.I)
 _MENTOR = re.compile(r'\b(?:mentor\w*|наставни\w*|обуча\w*|hire|hiring|найм\w*|нанима\w*|подбор\w*)\b', re.I)
 _LABEL_GRADE = re.compile(r'(?:#(?:junior|джун\w*)\b|\b(?:уровень|грейд|grade|level|seniority)\s*:\s*#?(?:junior|джун\w*|intern|стаж\w*)\b)', re.I)
@@ -187,32 +199,44 @@ _SALARY = re.compile(rf'(?<!\w)(?:(?P<before>[$€₽])[ \t\u00a0]*)?(?P<low>{_N
 
 
 @lru_cache(maxsize=256)
-def _role_patterns(roles: tuple[str, ...]):
+def _role_patterns(roles: tuple[tuple[str, bool], ...]):
     patterns = []
-    for role in roles:
+    for role, is_stem in roles:
         tokens = role.split()
         last = tokens[-1]
         suffix = (r'(?:а|у|ом|е|ы|и|ой|ей|ов|ам|ами|ах)?'
                   if re.search(r'[А-Яа-яЁё]$', last) and last[-1].lower() not in 'аяыеиь'
                   and len(last) > 3 else '')
         pattern = r'\s+'.join(re.escape(token) for token in tokens)
-        patterns.append(re.compile(r'(?<!\w)' + pattern + suffix + r'(?!\w)', re.I))
+        ending = r'\w*' if is_stem else suffix + r'(?!\w)'
+        patterns.append(re.compile(r'(?<!\w)' + pattern + ending, re.I))
     return tuple(patterns)
 
 
-def _profile_roles(profiles) -> tuple[str, ...]:
+_ROLE_CACHE = None
+
+
+def _profile_roles(profiles) -> tuple[tuple[str, bool], ...]:
+    global _ROLE_CACHE
+    snapshot = dict(profiles)
+    if _ROLE_CACHE is not None:
+        cached_profiles, result = _ROLE_CACHE
+        if (cached_profiles.keys() == snapshot.keys() and
+                all(cached_profiles[key] is profile for key, profile in snapshot.items())):
+            return result
     roles = set()
+    stems = set()
     for profile in profiles.values():
         roles.update(role.strip() for role in (getattr(profile, 'target_roles', None) or [])
                      if isinstance(role, str) and role.strip())
-        adjacent = getattr(profile, 'scoring', {}).get('adjacent_roles', []) or []
-        roles.update(item['name'].strip() for item in adjacent if isinstance(item, dict)
-                     and isinstance(item.get('name'), str) and item['name'].strip())
-        roles.update(POST_MARKERS.get(profile_direction(profile), ()))
-    return tuple(sorted(roles))
+        roles.update(name for name, _ in effective_scoring(profile).adjacent_roles)
+        stems.update(POST_MARKERS.get(profile_direction(profile), ()))
+    result = tuple(sorted((role, False) for role in roles) + sorted((stem, True) for stem in stems))
+    _ROLE_CACHE = (snapshot, result)
+    return result
 
 
-def _multiple_vacancies(text: str, lines: list[str], roles: tuple[str, ...]) -> bool:
+def _multiple_vacancies(text: str, lines: list[str], roles: tuple[tuple[str, bool], ...]) -> bool:
     for match in _MULTI.finditer(text):
         clause = re.split(r'[.;!?\n]', text[:match.start()])[-1]
         if not _WORKLOAD_ACTION.search(clause) and not _WORKLOAD_PERIOD.search(text[match.end():]):
@@ -253,8 +277,10 @@ def autopilot_checks(text: str, profile, cfg, *, profiles: dict, score: int | No
         if not (re.match(r'(?:intern|стаж)', match.group(), re.I) and _MENTOR.search(before)):
             intern = True
             break
+    assistant_junior = any(_ASSISTANT_GRADE.search(line) and not _SENIOR_TITLE.search(line)
+                           for line in titles.splitlines())
     junior = bool(intern or _LABEL_GRADE.search(text) or _TITLE_GRADE.search(titles)
-                  or _ASSISTANT_GRADE.search(titles))
+                  or assistant_junior)
     grade = effective_scoring(profile).grade
     grade_block = False if grade == 'intern' else intern if grade == 'junior' else junior
     salary = extract_salary(text)

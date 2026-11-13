@@ -46,7 +46,10 @@
   или концом фразы («excellent German cars» — НЕ требование); «native <Lang> speaker» — только с явным required/must/обязател/требуется;
   RU: «свободн\w* (владение) <яз>», «<яз> — свободно», «<яз> на уровне B2/C1/C2». Отрицание (`_NEGATED`: not required / no need for / не требуется /
   необязательно) и «speakers welcome» → не требование; начальный уровень (basic/A1/A2/начальн) гасит только СВОЙ язык (`_BEGINNER_LANGUAGE`), не всю фразу.
-  Ч.2 (обязательные языки из LLM-анализа) — после свода #129.
+  **Ч.2 (13.11):** `ANALYZE_PROMPT` возвращает `required_languages` (коды ISO 639-1 из `LANGUAGES`, только обязательные); `analyze_vacancy`
+  валидирует (не список/не строки → `[]` + WARN, неизвестные коды выкидываются, дедуп). `merge_required(text_required, analyses, text)` — объединение
+  регэкспа и LLM-наборов из доступных анализов; код от LLM принимается, только если язык НАЗВАН в тексте вакансии (`_LANGUAGE_PATTERNS`, защита от галлюцинации «язык объявления»); обёртка `required_for(text, analyses)` (= регэксп + `merge_required`) применяется в HH (`_analyze_profiles`), Хабре и LinkedIn (+ тень v2). Список кодов в промпте строится из `LANGUAGES`; отсутствие поля в ответе LLM — молча `[]`, WARN только на неверный тип. TG-мониторинг — только
+  регэксп (там скоринг без `analyze_vacancy`). Новых вызовов LLM нет.
 - `required_languages(text) -> set[str]` — только обязательные требования, явными шаблонами по границе слова (класс A): «<Lang> (is) required /
   a must / mandatory / essential / needed», «must speak / be fluent in <Lang>», «<Lang>-speaking role/position», «<Lang> speaker required»,
   «Deutschkenntnisse», «fließend Deutsch», «verhandlungssicher Deutsch», «немецк\w* (язык\w*) обязател/необходим/требуется», «требуется/обязательно

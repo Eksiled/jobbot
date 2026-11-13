@@ -1,6 +1,26 @@
 """Тесты парсеров ответов LLM и нормализации хэша (чистая логика, без сети)."""
+import json
+import logging
+
 from core.db import content_hash
 from core.text_gen import TextGen
+
+
+def test_analysis_required_languages_validation(caplog):
+    raw = json.dumps({'score': 80, 'required_languages': ['EN', 'es', 'en', 'xx']})
+    assert TextGen._parse_analysis(raw)['required_languages'] == ['en', 'es']
+    for value in ('es', ['es', 3], None):
+        with caplog.at_level(logging.WARNING, logger='jobbot'):
+            result = TextGen._parse_analysis(json.dumps({'score': 80, 'required_languages': value}))
+        assert result['score'] == 80 and result['required_languages'] == []
+    assert len([record for record in caplog.records if 'required_languages' in record.message]) == 3
+
+
+def test_analysis_missing_required_languages_is_silent(caplog):
+    with caplog.at_level(logging.WARNING, logger='jobbot'):
+        result = TextGen._parse_analysis('{"score": 80}')
+    assert result['score'] == 80 and result['required_languages'] == []
+    assert not caplog.records
 
 
 def test_parse_score_basic():

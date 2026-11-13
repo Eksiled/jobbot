@@ -132,6 +132,27 @@ def required_languages(text):
     return result
 
 
+def merge_required(text_required, analyses, text):
+    result = set(text_required)
+    if not isinstance(text, str):
+        return result
+    for analysis in analyses:
+        if not isinstance(analysis, dict):
+            continue
+        values = analysis.get('required_languages')
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            continue
+        result.update(
+            value.lower() for value in values
+            if value.lower() in _LANGUAGE_PATTERNS and _LANGUAGE_PATTERNS[value.lower()].search(text)
+        )
+    return result
+
+
+def required_for(text, analyses):
+    return merge_required(required_languages(text), analyses, text)
+
+
 def candidate_languages(profile, base=None):
     entries = getattr(profile, 'languages', None) or getattr(base, 'languages', None) or []
     if not entries:

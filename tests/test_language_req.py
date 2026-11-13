@@ -8,10 +8,44 @@ from core.language_req import (
     cap_profiles,
     capped_analysis,
     language_gate_score,
+    merge_required,
     missing_languages,
+    required_for,
     required_languages,
 )
 from core.scoring import ProfileScores
+
+
+def test_merge_required_ignores_invalid_analyses():
+    text_required = {'de'}
+    analyses = [None, {}, {'required_languages': 'es'},
+                {'required_languages': ['fr', 1]},
+                {'required_languages': ['ES', 'en', 'unknown', 'es']}]
+    assert merge_required(text_required, analyses, 'Spanish and English') == {'de', 'es', 'en'}
+    assert text_required == {'de'}
+
+
+def test_required_for_combines_text_and_supported_analyses():
+    text = 'German required. Spanish is a plus.'
+    analyses = iter([{'required_languages': ['es', 'fr']}, None])
+    assert required_for(text, analyses) == {'de', 'es'}
+
+
+def test_llm_english_requirement_does_not_cap_english_speaker():
+    required = merge_required(set(), [{'required_languages': ['en']}], 'English required')
+    profile = SimpleNamespace(languages=['English C1', 'Russian native'])
+    scores = {'a': {'score': 90, 'reason': 'ok'}}
+    assert cap_profiles(scores, required, {'a': profile}, profile, 30) == scores
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('A vacancy without that language', set()),
+    ('Spanish (nice to have)', {'es'}),
+    ('Hispanish is not an alias', set()),
+    (None, set()),
+])
+def test_merge_required_needs_language_evidence(text, expected):
+    assert merge_required(set(), [{'required_languages': ['es']}], text) == expected
 
 
 @pytest.mark.parametrize(('text', 'expected'), [

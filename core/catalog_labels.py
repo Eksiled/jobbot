@@ -99,9 +99,19 @@ def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
 def build_prompt(username: str, title: str | None, peer_type: str | None, posts: list[str]) -> str:
     """Build a classification prompt from source metadata and distinct posts."""
     samples = "\n\n".join(post[:800] for post in _distinct_posts(posts)[:6])
+    mixed_example = (
+        'A source posting jobs in many professions has purpose=vacancies '
+        '(or aggregator) and direction=mixed.\n' if 'mixed' in DIRECTIONS else ''
+    )
     return (
         "Classify this Telegram source. Return JSON only: "
         '{"kind": ..., "purpose": ..., "direction": ...}.\n'
+        f'"kind" must be exactly one of: {", ".join(KINDS[:-1])}.\n'
+        f'"purpose" must be exactly one of: {", ".join(PURPOSES)}.\n'
+        f'"direction" must be exactly one of: {", ".join(DIRECTIONS)}, or null.\n'
+        'These values are valid ONLY for "direction", never for "purpose": '
+        f'{", ".join(d for d in DIRECTIONS if d not in PURPOSES)}.\n'
+        f'{mixed_example}'
         "kind: channel = editorial/broadcast channel; chat = group where many members post; "
         "personal = a person's own blog/account about themselves, their services or life; "
         "bot = Telegram bot.\n"

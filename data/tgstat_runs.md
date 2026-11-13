@@ -468,3 +468,8 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
   Новые tg_hashtag2 (79): shortlist 50 / keep 17 / drop 12. Бэкап `db.sqlite.20261113-122857` → label БЕЗ `--llm`: размечено 984, понижено по доле вакансий 123.
   Новые 79 по направлениям: mixed 17, engineering 12, other 10, marketing 9, sales 8, design 7, **hr 6**, ops 3, data 2, по 1 — content/education/finance/legal/product.
   HR во всём каталоге: 43. `--llm` (уточнение shortlist через DeepSeek, ~800 вызовов, копейки) — ждёт отдельного апрува. Логи `data/tgstat_pool/{preview,catalog_build,label}_20261113.log`.
+- 13.11 ~12:35 label `--llm` (апрув владельца «4 да» через мейн; бэкап `data/backups/db.sqlite.20261113-123434`): размечено 984, LLM-попыток 780, ошибок 0,
+  1 WARN (@kasbim_uz: некорректный domain → keyword-метка), понижено по доле вакансий 170. Итог по 984: hr 25 (было 15 без LLM), engineering 151, marketing 94,
+  sales 41, design 35, content 34, finance 19, data 18, product 18, support_ops 14, ops 11, education 7, mixed 179, other 329.
+  Новые tg_hashtag2 (79): mixed 12, engineering 11, other 9, sales 9, design 8, **hr 8**, marketing 8, support_ops 4, data 3, ops 3, по 1 — content/legal/product/security.
+  Лог `data/tgstat_pool/label_llm_20261113.log`.

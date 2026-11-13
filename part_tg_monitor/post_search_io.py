@@ -5,7 +5,7 @@ import asyncio
 import json
 import random
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from html import unescape
 
 from aiogram import F
@@ -19,7 +19,7 @@ from core.timeutils import local_day_start_utc, tz_of
 from part_tg_monitor.channel_onboard import normalize
 from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
 from part_tg_monitor.hashtag_discovery import post_rows
-from part_tg_monitor.hashtag_discovery_io import _check_remains_locked
+from part_tg_monitor.hashtag_discovery_io import _check_flood_locked, _check_remains_locked
 from part_tg_monitor.post_search import (
     aggregate_hits,
     build_notice,
@@ -40,6 +40,7 @@ _ALERT_MAX_ENTRIES = 10
 _ALERT_MAX_CHARS = 3500
 _ALERT_HEADER = '…и ещё '
 _ALERT_HEADER_END = ' более ранних уведомлений'
+_RETRY_KEY = 'post_search_retry_at'
 
 
 def _read_json(ctx, key, expected):
@@ -61,6 +62,43 @@ def _read_json(ctx, key, expected):
 
 def _save_json(ctx, key, value):
     ctx.db.set_meta(key, json.dumps(value, ensure_ascii=False))
+
+
+def _parse_utc(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _retry_bound(day, tz):
+    return datetime.combine(day + timedelta(days=1), time(12), tzinfo=tz).astimezone(UTC)
+
+
+def _retry_at(wait_till, run_local_date, tz, jitter_seconds):
+    at = wait_till.astimezone(UTC) + timedelta(seconds=jitter_seconds)
+    return at if at <= _retry_bound(run_local_date, tz) else None
+
+
+def _next_wake(now, daily_target, entry, tz, jitter_seconds):
+    """Return the next target and its daily, retry, drop, or invalid mode."""
+    if entry is None:
+        return daily_target, 'daily'
+    try:
+        at = _parse_utc(entry['at'])
+        day = date.fromisoformat(entry['day'])
+        if at is None or at > _retry_bound(day, tz) or now.astimezone(UTC) > _retry_bound(day, tz):
+            raise ValueError('invalid or expired retry')
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return daily_target, 'invalid'
+    if at <= now.astimezone(UTC):
+        at = now.astimezone(UTC) + timedelta(seconds=jitter_seconds)
+        if at > _retry_bound(day, tz):
+            return daily_target, 'invalid'
+    if daily_target.astimezone(UTC) <= at:
+        return daily_target, 'drop'
+    return at, 'retry'
 
 
 async def _guard_alert(ctx):
@@ -164,11 +202,13 @@ async def search_query(ctx, client, query, stats):
                     if page == 0:
                         if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
                             return rows, 'cap'
-                        previous = await _check_remains_locked(client)
+                        previous, wait_till = await _check_flood_locked(client)
                         if stats['remains_before'] is None:
                             stats['remains_before'] = previous
                         stats['remains_after'] = previous
                         if previous is None or previous <= 0:
+                            if previous == 0:
+                                stats['quota_wait_till'] = wait_till.astimezone(UTC).isoformat() if wait_till else None
                             return rows, 'quota' if previous is not None else 'error'
                         ctx.db.log('tg_post_search', 'search_call', target=query)
                         stats['queries'] += 1
@@ -237,7 +277,7 @@ async def run_post_search(ctx, client):
     """Run discovery once, auto-add the selected channels and send one owner notice."""
     stats = dict(ts=datetime.now(UTC).isoformat(), queries=0, pages=0, posts=0, hits=0,
                  candidates=0, previewed=0, carded=0, added=0, remains_before=None, remains_after=None,
-                 stopped=None, card_already_sent=False)
+                 stopped=None, card_already_sent=False, quota_wait_till=None)
     if _RUN_LOCK.locked():
         stats['stopped'] = 'running'
         return stats
@@ -502,13 +542,18 @@ def register_post_search_handlers(ctx):
                 }.get(stats['stopped'], 'неизвестная причина')
                 if stats.get('card_already_sent') and stats['stopped'] != 'card_already_sent':
                     stop_reason += '; карточка уже была сегодня'
+                quota_line = ''
+                if stats['stopped'] == 'quota':
+                    wait = _parse_utc(stats.get('quota_wait_till'))
+                    quota_line = (f"\nКвота поиска вернётся ~{wait.astimezone(tz_of(ctx.app.cfg)):%d.%m %H:%M} (местное время)."
+                                  if wait else '\nКогда вернётся квота — Telegram не сообщил.')
                 await _queue_run_alert(ctx,
                     f"Поиск по постам завершён: запросов: {stats['queries']}, "
                     f"страниц: {stats['pages']}, постов: {stats['posts']}, "
                     f"совпадений: {stats['hits']}, кандидатов: {stats['candidates']}, "
                     f"превью: {stats['previewed']}, в карточке: {stats['carded']}, "
                     f"добавлено: {stats.get('added', 0)}, "
-                    f"остановка: {stop_reason}")
+                    f"остановка: {stop_reason}{quota_line}")
             except Exception:
                 ctx.log.warning('[tg_post_search] manual run failed', exc_info=True)
                 await _queue_run_alert(ctx, 'Ошибка поиска по постам')
@@ -530,14 +575,30 @@ async def post_search_loop(ctx, client):
         target += timedelta(minutes=random.uniform(0, cfg.jitter_minutes))
         if target <= now:
             target += timedelta(days=1)
-        remaining = (target - now).total_seconds()
+        raw = ctx.db.get_meta(_RETRY_KEY)
+        try:
+            entry = json.loads(raw) if raw else None
+            if raw and not isinstance(entry, dict):
+                raise ValueError('unexpected type')
+        except (ValueError, TypeError):
+            entry = {}
+        target, mode = _next_wake(
+            now, target, entry, tz_of(ctx.app.cfg), random.uniform(60, 300))
+        retry = mode == 'retry'
+        if mode in ('drop', 'invalid'):
+            if mode == 'invalid':
+                ctx.log.warning('[tg_post_search] invalid or expired retry')
+            ctx.db.set_meta(_RETRY_KEY, '')
+        remaining = (target.astimezone(UTC) - now.astimezone(UTC)).total_seconds()
         while remaining > 0:
             chunk = min(remaining, _ALERT_RETRY_SECONDS)
-            mark_progress(ctx, 'tg_post_search', 'ожидание', delay=remaining)
+            mark_progress(ctx, 'tg_post_search', 'ожидание повтора' if retry else 'ожидание', delay=remaining)
             await asyncio.sleep(chunk)
             remaining -= chunk
             await send_run_alert_pending(ctx)
-        mark_progress(ctx, 'tg_post_search', 'поиск')
+        if retry:
+            ctx.db.set_meta(_RETRY_KEY, '')
+        mark_progress(ctx, 'tg_post_search', 'поиск (повтор)' if retry else 'поиск')
         try:
             stats = await run_post_search(ctx, client)
         except Exception as exc:
@@ -548,3 +609,20 @@ async def post_search_loop(ctx, client):
                 f"постов {saved.get('posts', 0)}; карточка могла не уйти.")
             raise
         await _alert_partial_run(ctx, stats)
+        if stats['stopped'] == 'quota':
+            if stats['queries'] > 0:
+                ctx.log.info('[tg_post_search] quota exhausted after %s queries; no retry', stats['queries'])
+            elif retry:
+                ctx.log.warning('[tg_post_search] retry stopped: quota 0')
+            else:
+                wait = _parse_utc(stats.get('quota_wait_till'))
+                if wait is None:
+                    ctx.log.warning('[tg_post_search] quota 0 without wait_till; next daily run')
+                else:
+                    day = target.astimezone(tz_of(ctx.app.cfg)).date()
+                    at = _retry_at(wait, day, tz_of(ctx.app.cfg), random.uniform(60, 300))
+                    if at is None:
+                        ctx.log.warning('[tg_post_search] quota retry exceeds bound')
+                    else:
+                        _save_json(ctx, _RETRY_KEY, {'at': at.isoformat(), 'day': day.isoformat()})
+                        ctx.log.info('[tg_post_search] quota retry scheduled at %s', at.isoformat())

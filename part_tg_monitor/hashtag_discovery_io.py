@@ -35,11 +35,26 @@ log = logging.getLogger(__name__)
 _warned_missing_tags: set[str] = set()
 
 
-async def _check_remains_locked(client):
+async def _check_flood_locked(client):
     from telethon.tl.functions.channels import CheckSearchPostsFloodRequest
 
     result = await client(CheckSearchPostsFloodRequest(), flood_sleep_threshold=0)
-    return result.remains
+    value = getattr(result, 'wait_till', None)
+    try:
+        if isinstance(value, datetime):
+            wait = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            wait = datetime.fromtimestamp(value, UTC)
+        else:
+            wait = None
+    except (ValueError, OverflowError, OSError):
+        wait = None
+    return result.remains, wait
+
+
+async def _check_remains_locked(client):
+    remains, _ = await _check_flood_locked(client)
+    return remains
 
 
 async def check_remains(ctx, client):

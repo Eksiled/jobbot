@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import yaml
 from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.types import ForceReply, InlineKeyboardMarkup
 
 import part_onboard
 from core import config as app_config
@@ -103,16 +104,20 @@ def test_aiogram_fake_is_not_a_coroutine():
 class Chat:
     def __init__(self):
         self.sent = []
+        self.events = []
 
     async def _answer(self, text, reply_markup=None, **kwargs):
+        self.events.append((text, reply_markup))
+        if isinstance(reply_markup, ForceReply):
+            return NS(message_id=len(self.events))
         rows = ([[(b.text, b.callback_data) for b in row] for row in reply_markup.inline_keyboard]
                 if reply_markup else [])
         self.sent.append((text, rows))
         return NS(message_id=len(self.sent))
 
-    def message(self, text=None, document=None):
+    def message(self, text=None, document=None, reply_to_message=None):
         return NS(text=text, document=document, answer=AiogramMethod(self._answer),
-                  edit_reply_markup=AiogramMethod(), message_id=0)
+                  edit_reply_markup=AiogramMethod(), message_id=0, reply_to_message=reply_to_message)
 
     def callbacks(self):
         return [data for _, rows in self.sent for row in rows for _, data in row]
@@ -467,7 +472,8 @@ def test_llm_failures_never_reject_answers(tmp_path, failure):
         draft = env.draft()
         assert draft["answers"]["target_roles"] == ["Specialist", "Analyst"]
         assert draft["field"] == "adjacent_roles" and draft["suggested"]["adjacent_roles"]["items"] == []
-        assert env.chat.last_text() == FIELDS[INDEX["adjacent_roles"]].question_no_prefill
+        assert env.chat.last_text() == (FIELDS[INDEX["adjacent_roles"]].question_no_prefill
+                                        + f"\n{fs.TEXT_TYPE_HINT}.")
         assert await env.text("Consultant")
         await answer_current(env)
         draft = env.draft()
@@ -888,6 +894,93 @@ def _pure_draft(field, **extra):
     draft = fs.new_draft({}, [], "llm", [], "cv.txt")
     draft.update(field=field, **extra)
     return draft
+
+
+def test_question_views_distinguish_typed_and_button_questions():
+    typed = fs.field_view(_pure_draft("location_country"))
+    assert typed.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
+    assert typed.placeholder == FIELDS[INDEX["location_country"]].placeholder
+    button = fs.field_view(_pure_draft("direction"))
+    assert button.text == FIELDS[INDEX["direction"]].question
+    assert not button.placeholder
+    followup = fs.followup_view(_pure_draft("relocation_ready", followup={"step": "relocation_countries"}))
+    assert followup.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
+    assert followup.placeholder == "Например: Сербия, Германия"
+    draft = _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
+    rejected = fs._reject(draft, FIELDS[INDEX["relocation_ready"]], fs.Reject("Ошибка", "пример"))
+    assert rejected[0].placeholder == followup.placeholder
+    translation = fs.followup_view(_pure_draft(
+        "target_roles", followup={"step": "translation", "roles": ["Analyst"], "translations": ["Аналитик"]}))
+    assert not translation.placeholder
+    assert fs.TEXT_TYPE_HINT not in translation.text
+
+
+def test_handler_sends_reply_invitation_and_reopens_after_rejection(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        assert isinstance(env.chat.events[-1][1], InlineKeyboardMarkup)
+        while env.draft()["field"] != "location_country":
+            await answer_current(env)
+        question, invitation = env.chat.events[-2:]
+        assert isinstance(question[1], InlineKeyboardMarkup)
+        assert question[0].endswith(f"\n{fs.TEXT_TYPE_HINT}.")
+        assert invitation[0] == form_flow.TEXT_REPLY_INVITATION
+        assert isinstance(invitation[1], ForceReply)
+        assert invitation[1].input_field_placeholder == FIELDS[INDEX["location_country"]].placeholder
+        assert await env.text("Нарния")
+        assert isinstance(env.chat.events[-2][1], InlineKeyboardMarkup)
+        assert isinstance(env.chat.events[-1][1], ForceReply)
+        assert env.chat.events[-1][1].input_field_placeholder == invitation[1].input_field_placeholder
+
+    asyncio.run(scenario())
+
+
+def test_reply_invitation_truncation_and_failure_does_not_break_handler(tmp_path, caplog):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await form_flow._send(env.chat.message(), [fs.Msg("question", placeholder="x" * 100)])
+        assert env.chat.events[-1][1].input_field_placeholder == "x" * 64
+        await begin(env)
+        original = env.chat._answer
+
+        async def fail_invitation(text, reply_markup=None, **kwargs):
+            if isinstance(reply_markup, ForceReply):
+                raise RuntimeError("send failed")
+            return await original(text, reply_markup=reply_markup, **kwargs)
+
+        env.chat._answer = fail_invitation
+        await env.press(f"oform:o:{INDEX['direction']}:0")
+        assert env.draft()["field"] == "target_roles"
+        assert env.chat.events[-1][0].startswith("На какие должности")
+        assert "Could not send the questionnaire reply invitation" in caplog.text
+        assert await env.text("Specialist")
+
+    asyncio.run(scenario())
+
+
+def test_reply_text_and_registered_filter_match_plain_text(tmp_path):
+    env = Env(tmp_path)
+    registered = []
+    env.ctx.notifier.dp = NS(message=NS(register=lambda *args: registered.append(args)),
+                             callback_query=NS(register=lambda *args: None))
+    form_flow.register(env.ctx)
+    text_filter = registered[2][1]
+    plain = env.chat.message("Germany")
+    reply = env.chat.message("Germany", reply_to_message=NS(message_id=42))
+    assert text_filter.resolve(plain) and text_filter.resolve(reply)
+    assert not text_filter.resolve(env.chat.message("/onboard"))
+
+    async def scenario():
+        await begin(env)
+        while env.draft()["field"] != "location_country":
+            await answer_current(env)
+        await form_flow.on_text(env.ctx, reply)
+        assert env.draft()["answers"]["location_country"] == "Germany"
+
+    asyncio.run(scenario())
 
 
 class CountingAssist(NoAssist):
@@ -1378,7 +1471,8 @@ def test_check_draft_accepts_optional_keys():
 def test_field_view_uses_core_question_text():
     draft = _pure_draft("target_roles", profile={"target_roles": ["Analyst"]})
     item = FIELDS[INDEX["target_roles"]]
-    assert fs.field_view(draft).text == fs.question_text(item, fs.effective_profile(draft))
+    assert fs.field_view(draft).text == (fs.question_text(item, fs.effective_profile(draft))
+                                         + f"\n{fs.TEXT_TYPE_HINT}.")
     assert not hasattr(fs, "NoAssist") and not hasattr(fs, "all_callbacks")
     assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft)]))
 

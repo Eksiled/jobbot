@@ -51,6 +51,57 @@ def test_export_private_future_fields_readonly_and_no_overwrite(tmp_path):
     before_output = output.read_bytes()
     assert export_main(["--db", str(path), "--out", str(output)]) == 2
     assert output.read_bytes() == before_output
+    assert export_main(["--db", str(path), "--out", str(output), "--overwrite"]) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["rows"]
+
+
+def test_export_overwrite_replaces_existing_file(tmp_path):
+    path, output = tmp_path / "source.db", tmp_path / "catalog.json"
+    db = DB(path)
+    db.upsert_catalog_channel("newchannel")
+    db.close()
+    output.write_text("old content", encoding="utf-8")
+    assert export_main(["--db", str(path), "--out", str(output)]) == 2
+    assert output.read_text(encoding="utf-8") == "old content"
+    assert export_main(["--db", str(path), "--out", str(output), "--overwrite"]) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["rows"][0]["username"] == "newchannel"
+
+
+@pytest.mark.parametrize("include_rejected", [False, True])
+def test_export_filters_rejected_and_keeps_null_status(tmp_path, capsys, include_rejected):
+    path, output = tmp_path / "source.db", tmp_path / "catalog.json"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE channel_catalog (username TEXT, status TEXT)")
+        conn.executemany("INSERT INTO channel_catalog VALUES (?, ?)", [
+            ("candidate", "candidate"), ("rejected", "rejected"), ("nullstatus", None),
+        ])
+    args = ["--db", str(path), "--out", str(output)]
+    if include_rejected:
+        args.append("--include-rejected")
+    assert export_main(args) == 0
+    rows = json.loads(output.read_text(encoding="utf-8"))["rows"]
+    expected = {"candidate", "nullstatus"}
+    if include_rejected:
+        expected.add("rejected")
+    assert {row["username"] for row in rows} == expected
+    assert all("status" not in row for row in rows)
+    output_line = capsys.readouterr().out
+    if include_rejected:
+        assert "Exported 3 rows; columns:" in output_line
+    else:
+        assert "Exported 2 rows (rejected skipped: 1); columns:" in output_line
+
+
+def test_export_old_database_without_status(tmp_path, capsys):
+    path, output = tmp_path / "old.db", tmp_path / "catalog.json"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE channel_catalog (username TEXT)")
+        conn.execute("INSERT INTO channel_catalog VALUES ('oldchannel')")
+    assert export_main(["--db", str(path), "--out", str(output)]) == 0
+    rows = json.loads(output.read_text(encoding="utf-8"))["rows"]
+    assert [row["username"] for row in rows] == ["oldchannel"]
+    assert "status" not in rows[0]
+    assert "Exported 1 rows; columns:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("payload", [None, {}, {"format": "wrong", "version": 1, "rows": []},

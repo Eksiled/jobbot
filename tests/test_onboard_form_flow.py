@@ -14,7 +14,7 @@ import part_onboard
 from core import config as app_config
 from core.config import Config, Profile
 from core.cv_store import read_draft_cv
-from core.onboard_form import FIELDS, missing_fields
+from core.onboard_form import FIELDS, list_limit_reject, missing_fields
 from core.scoring_v2 import missing_scoring_fields
 from part_onboard import form_flow
 from part_onboard import form_state as fs
@@ -1075,31 +1075,178 @@ def test_empty_translation_list_is_not_none():
     assert fs.TEXT_NO_TRANSLATION in result.messages[0].text
 
 
-# (6) roles + translation over the limit
-def _translation_step():
+# (6) list_limit bounds the roles the user enters; the translation is added on top
+ROLES_FI = INDEX["target_roles"]
+
+
+def _roles(count, word="Role"):
+    return [f"{word} {n}" for n in range(1, count + 1)]
+
+
+def _roles_draft(**extra):
+    """target_roles asked, direction and grade answered: the next question is adjacent roles."""
+    answers = {"direction": FIELDS[INDEX["direction"]].options()[0].value,
+               "grade": FIELDS[INDEX["grade"]].options()[3].value}
+    return _pure_draft("target_roles", answers=answers, **extra)
+
+
+def test_six_roles_with_translation_confirmed_stores_twelve():
     refs = build_refs(Config())
-    roles = ", ".join(f"Role {n}" for n in range(1, 7))
-    assist = CountingAssist(translations=[f"Роль {n}" for n in range(1, 7)])
-    return refs, assist, fs.on_text(_pure_draft("target_roles"), roles, refs, assist).draft
-
-
-def test_translation_button_over_limit_repeats_step_without_attempt():
-    refs, assist, draft = _translation_step()
-    result = fs.on_button(draft, f"oform:f:{INDEX['target_roles']}:tr:0", refs, assist)
-    assert not result.changed and result.draft["attempts"] == {}
-    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
-    assert "Без перевода" in [label for row in result.messages[1].rows for label, _ in row]
+    assist = CountingAssist(translations=_roles(6, "Роль"))
+    result = fs.on_text(_roles_draft(), ", ".join(_roles(6)), refs, assist)
     assert result.draft["followup"]["step"] == "translation"
+    result = fs.on_button(result.draft, f"oform:f:{ROLES_FI}:tr:0", refs, assist)
+    assert result.draft["answers"]["target_roles"] == _roles(6) + _roles(6, "Роль")
+    assert result.draft["field"] == "adjacent_roles" and result.draft["followup"] is None
+    assert result.draft["attempts"] == {}
 
 
-def test_typed_translation_over_limit_repeats_step_without_attempt():
-    refs, assist, draft = _translation_step()
-    result = fs.on_text(draft, ", ".join(f"Роль {n}" for n in range(1, 7)), refs, assist)
-    assert not result.changed and result.draft["attempts"] == {}
-    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
-    assert result.draft["followup"]["step"] == "translation"
-    result = fs.on_text(draft, "Роль 1", refs, assist)
-    assert len(result.draft["answers"]["target_roles"]) == 7
+def test_eleven_typed_roles_rejected_at_input():
+    refs = build_refs(Config())
+    assist = CountingAssist(translations=_roles(11, "Роль"))
+    result = fs.on_text(_roles_draft(), ", ".join(_roles(11)), refs, assist)
+    assert result.messages[0].text.startswith(list_limit_reject(10).reason)
+    assert result.draft["followup"] is None and "target_roles" not in result.draft["answers"]
+    assert result.draft["attempts"] == {"target_roles": 1}
+
+
+def test_ten_roles_and_ten_translations_accepted():
+    refs = build_refs(Config())
+    assist = CountingAssist(translations=_roles(10, "Роль"))
+    result = fs.on_text(_roles_draft(), ", ".join(_roles(10)), refs, assist)
+    result = fs.on_button(result.draft, f"oform:f:{ROLES_FI}:tr:0", refs, assist)
+    assert len(result.draft["answers"]["target_roles"]) == 20
+    assert result.draft["field"] == "adjacent_roles"
+    profile = fs.final_profile(result.draft, refs)
+    assert len(profile["target_roles"]) == 20 and fs.key_base(profile) == "role_1"
+    assert "Роль 10" in fs.summary_view(result.draft, refs).text
+
+
+def test_typed_corrected_translation_is_limited_by_itself_and_merged():
+    refs = build_refs(Config())
+    assist = CountingAssist(translations=_roles(6, "Роль"))
+    draft = fs.on_text(_roles_draft(), ", ".join(_roles(6)), refs, assist).draft
+    too_long = fs.on_text(draft, ", ".join(_roles(11, "Перевод")), refs, assist)
+    assert too_long.messages[0].text.startswith(list_limit_reject(10).reason)
+    assert too_long.draft["followup"]["step"] == "translation"
+    result = fs.on_text(too_long.draft, ", ".join(_roles(10, "Перевод")), refs, assist)
+    assert result.draft["answers"]["target_roles"] == _roles(6) + _roles(10, "Перевод")
+    assert result.draft["field"] == "adjacent_roles"
+
+
+def test_confirmed_cv_list_over_limit_is_rejected_not_truncated():
+    refs = build_refs(Config())
+    assist = CountingAssist(translations=["Роль"])
+    draft = _roles_draft(profile={"target_roles": _roles(12)})
+    result = fs.on_button(draft, f"oform:x:{ROLES_FI}:c", refs, assist)
+    assert result.messages[0].text.startswith(list_limit_reject(10).reason)
+    assert "target_roles" not in result.draft["answers"] and result.draft["followup"] is None
+    result = fs.on_text(result.draft, ", ".join(_roles(10)), refs, assist)
+    assert result.draft["followup"]["roles"] == _roles(10)
+
+
+def test_fix_mode_confirm_keeps_stored_answer_with_translation():
+    refs = build_refs(Config())
+    stored = _roles(6) + _roles(6, "Роль")
+    assist = CountingAssist(translations=_roles(6, "Other"))
+    draft = _roles_draft(return_to_summary=True)
+    draft["answers"]["target_roles"] = list(stored)
+    result = fs.on_button(draft, f"oform:x:{ROLES_FI}:c", refs, assist)
+    assert result.draft["answers"]["target_roles"] == stored
+    assert result.draft["step"] == fs.STEP_SUMMARY and result.draft["attempts"] == {}
+    typed = fs.on_text(draft, ", ".join(_roles(11)), refs, assist)
+    assert typed.messages[0].text.startswith(list_limit_reject(10).reason)
+    assert typed.draft["answers"]["target_roles"] == stored
+
+
+def test_old_translation_draft_from_kv_continues(tmp_path):
+    """A draft saved before the fix (6 roles + 6 translations at the translation step) loads and goes on."""
+    env = Env(tmp_path)
+    draft = fs.new_draft(dict(CV_DATA), ROLES["roles"], "llm", ["Specialist"], "cv.txt")
+    draft.update(step="field", field="target_roles",
+                 followup={"step": "translation", "roles": _roles(6), "translations": _roles(6, "Роль")},
+                 answers={"direction": FIELDS[INDEX["direction"]].options()[0].value})
+    env.db.kv[form_flow.DRAFT_KEY] = json.dumps(draft, ensure_ascii=False)
+    assert fs.check_draft(json.loads(env.db.kv[form_flow.DRAFT_KEY])) is not None
+
+    async def scenario():
+        return await env.press(f"oform:f:{ROLES_FI}:tr:0")
+
+    cb = asyncio.run(scenario())
+    assert env.draft()["answers"]["target_roles"] == _roles(6) + _roles(6, "Роль")
+    assert env.draft()["field"] == "grade" and env.draft()["followup"] is None
+    assert env.chat.last_text() == "Твой уровень?"
+    assert all(fs.TEXT_STALE not in str(call) for call in cb.answer.mock.call_args_list)
+
+
+# No dead-end loops: every follow-up step leaves itself after repeated presses of any of its buttons.
+def _followup_states():
+    def at(field, followup):
+        return _pure_draft(field, followup=followup)
+    plank = {"amount": 10, "currency": "USD", "period": "month"}
+    return {
+        "translation": [
+            at("target_roles", {"step": "translation", "roles": _roles(6), "translations": _roles(6, "Роль")}),
+            at("target_roles", {"step": "translation", "roles": _roles(10), "translations": _roles(10, "Роль")})],
+        "adjacent_pct": [
+            at("adjacent_roles", {"step": "adjacent_pct", "roles": ["Consultant", "Advisor"], "pcts": []}),
+            at("adjacent_roles", {"step": "adjacent_pct", "roles": ["  "], "pcts": []})],
+        "relocation_countries": [at("relocation_ready", {"step": "relocation_countries"})],
+        "currency": [at("salary_expectations", {"step": "currency", "amount": 2500})],
+        "confirm_amount": [
+            at("salary_expectations", {"step": "confirm_amount", "plank": plank}),
+            at("salary_expectations", {"step": "confirm_amount", "plank": {"amount": -5, "currency": "USD"}})],
+        "language_level": [
+            at("languages", {"step": "language_level", "pairs": [["English", None], ["Serbian", None]]}),
+            at("languages", {"step": "language_level", "pairs": [["", None]]})],
+    }
+
+
+def _progress_key(draft, refs):
+    state = {key: draft[key] for key in ("step", "field", "followup", "answers", "skipped")}
+    return json.dumps(state, sort_keys=True, ensure_ascii=False), fs.current_view(draft, refs)[-1].text
+
+
+def _followup_buttons(draft):
+    return [cb for cb in all_callbacks([fs.followup_view(draft)]) if cb.startswith("oform:f:")]
+
+
+def test_followup_buttons_never_loop():
+    refs = build_refs(Config())
+    states = _followup_states()
+    assert set(states) == {spec.step for item in FIELDS for spec in item.followups}
+    for step, drafts in states.items():
+        for start in drafts:
+            assert fs.check_draft(start) is not None, (step, start["followup"])
+            buttons = _followup_buttons(start)
+            if not buttons:
+                assert step in fs._TEXT_FOLLOWUPS
+                assert fs.on_text(start, "Германия", refs, NoAssist()).draft["followup"] is None
+                continue
+            for position in range(len(buttons)):
+                draft = start
+                for _ in range(12):
+                    if not draft["followup"] or draft["followup"]["step"] != step:
+                        break
+                    before = _progress_key(draft, refs)
+                    result = fs.on_button(draft, _followup_buttons(draft)[position], refs, NoAssist())
+                    assert not result.stale, (step, position)
+                    assert _progress_key(result.draft, refs) != before, (step, start["followup"], position)
+                    draft = result.draft
+                else:
+                    pytest.fail(f"{step}: still at the step after 12 presses of button {position}")
+
+
+def test_rejected_button_followup_returns_to_main_question():
+    refs = build_refs(Config())
+    fi = INDEX["salary_expectations"]
+    draft = _pure_draft("salary_expectations",
+                        followup={"step": "confirm_amount", "plank": {"amount": -5, "currency": "USD"}})
+    result = fs.on_button(draft, f"oform:f:{fi}:ca:0", refs, NoAssist())
+    assert result.draft["followup"] is None and result.draft["attempts"] == {"salary_expectations": 1}
+    assert result.messages[-1].text.startswith("От какой суммы")
+    result = fs.on_text(result.draft, "2500 USD", refs, NoAssist())
+    assert result.draft["answers"]["salary_expectations"]["amount"] == 2500
 
 
 # (7) finishing twice never creates a second profile

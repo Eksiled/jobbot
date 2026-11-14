@@ -116,8 +116,16 @@ def _norm(value: str) -> str:
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
+LIST_EXAMPLE = "пункт один, пункт два"
+
+
+def list_limit_reject(limit: int, example: str = LIST_EXAMPLE) -> Reject:
+    """The rejection for a list longer than `limit` (typed or confirmed from the CV)."""
+    return Reject(f"Можно указать не больше {limit} пунктов.", example)
+
+
 def parse_list(
-    text: str, *, limit: int | None, min_len: int = 2, max_len: int = 60, example: str = "пункт один, пункт два"
+    text: str, *, limit: int | None, min_len: int = 2, max_len: int = 60, example: str = LIST_EXAMPLE
 ) -> list[str] | Reject:
     """Parse and validate a list of answers."""
     if not isinstance(text, str):
@@ -138,7 +146,7 @@ def parse_list(
     if not result:
         return Reject("Напиши хотя бы один пункт.", example)
     if limit is not None and len(result) > limit:
-        return Reject(f"Можно указать не больше {limit} пунктов.", example)
+        return list_limit_reject(limit, example)
     return result
 
 

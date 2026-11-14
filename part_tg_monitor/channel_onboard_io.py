@@ -421,14 +421,16 @@ async def dialogs_index(ctx, client, index_dialogs):
     try:
         fetch_sequence = ctx.db.next_onboard_observation()
         with reconnect_cancel_as_network():
-            result = index_dialogs(await client.get_dialogs())
+            raw_dialogs = await client.get_dialogs()
+            result = index_dialogs(raw_dialogs)
         if hasattr(result, 'observation_seq'):
             result.observation_seq = fetch_sequence
     except Exception as exc:
         _error(ctx, exc)
         raise
-    ctx.tg_dialogs_cache = result
-    ctx.tg_dialogs_cached_at = time.monotonic()
+    if len(raw_dialogs or ()):  # пустой снимок = сбой/обрыв связи, не вердикт: не кэшируем, следующий вызов повторит
+        ctx.tg_dialogs_cache = result
+        ctx.tg_dialogs_cached_at = time.monotonic()
     return result
 
 

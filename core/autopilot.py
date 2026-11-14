@@ -127,7 +127,7 @@ def _required_format_signals(text: str) -> set[str]:
 def _format_block(text: str, profile, cfg) -> str | None:
     fmt = work_format(text)
     negated = remote_negated(text)
-    preference = effective_scoring(profile).format_preference
+    preference = effective_scoring(profile).format_preferences
     signals = _required_format_signals(text)
     if 'hybrid' in signals:
         fmt = 'hybrid'
@@ -137,7 +137,7 @@ def _format_block(text: str, profile, cfg) -> str | None:
         fmt = 'remote' if 'remote' in work_format_signals(text) else 'unclear'
     if fmt == 'remote' and not negated:
         return None
-    if preference != 'remote_only' and fmt in ('onsite', 'hybrid'):
+    if preference != ('remote_only',) and fmt in ('onsite', 'hybrid'):
         if not format_accepting_profiles({'winner': profile}, fmt):
             return 'формат не подходит профилю'
         if has_relocation(text):
@@ -150,7 +150,7 @@ def _format_block(text: str, profile, cfg) -> str | None:
         if not expand_countries(countries, cfg) & expand_countries(allowed_countries(profile, cfg), cfg):
             return 'офис вне стран профиля'
         return None
-    if preference == 'remote_only' and has_relocation(text):
+    if preference == ('remote_only',) and has_relocation(text):
         return None
     reason = autopilot_relocation_block(relocation_verdict(
         text, getattr(profile, 'location', ''), relocation_ready_codes(profile, cfg)))
@@ -332,7 +332,8 @@ def autopilot_checks(text: str, profile, cfg, *, profiles: dict, score: int | No
                            for line in titles.splitlines())
     junior = bool(intern or _LABEL_GRADE.search(text) or _TITLE_GRADE.search(titles)
                   or assistant_junior)
-    grade = effective_scoring(profile).grade
+    grades = effective_scoring(profile).grades
+    grade = grades[0] if grades else None
     grade_block = False if grade == 'intern' else intern if grade == 'junior' else junior
     salary = extract_salary(text)
     limit = getattr(cfg.tg_outreach, 'autopilot_min_salary_' + salary[1].lower(), None) if salary and salary[1] != 'EUR' else None
@@ -351,7 +352,8 @@ def autopilot_checks(text: str, profile, cfg, *, profiles: dict, score: int | No
     )
     return [
         Check('profile_complete', not missing, 'профиль неполный: ' + ', '.join(missing) if missing else 'профиль заполнен'),
-        Check('full_time', effective_scoring(profile).employment_preference != 'full_time'
+        Check('full_time', not ('full_time' in effective_scoring(profile).employment_preferences
+                                and 'part_time' not in effective_scoring(profile).employment_preferences)
               or not _PART.search(text) or bool(_FULL.search(text)), 'неполная занятость'),
         Check('not_mass', not is_mass_hiring(text), 'массовый подбор'),
         Check('format', fmt_reason is None, fmt_reason or 'удалёнка или релокация'),

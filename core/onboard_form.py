@@ -18,10 +18,12 @@ from core.scoring_v2 import (
     DIRECTION_PRESETS,
     EMPLOYMENT_PREFERENCES,
     FALLBACK_PRESET,
+    FORMAT_CHOICES,
     FORMAT_PREFERENCES,
     GRADES,
     PERIODS,
     PLANK_CURRENCIES,
+    read_selection,
 )
 
 
@@ -47,6 +49,12 @@ class FollowUp:
     options: tuple[str, ...] = ()
 
 
+def _default_level_words() -> dict[str, str]:
+    from core.config import OnboardFormCfg
+
+    return OnboardFormCfg().language_level_words
+
+
 @dataclass(frozen=True)
 class Refs:
     """Hold reference data used to parse answers."""
@@ -62,6 +70,7 @@ class Refs:
     # Country (in the user's language) shown in "Например: …" of a country rejection; set per draft from the
     # profile's own country of residence. Empty → a suggestion, else a neutral word.
     country_example: str = ""
+    language_level_words: Mapping[str, str] = field(default_factory=_default_level_words)
 
 
 FOLLOWUP_CURRENCY = "currency"
@@ -83,6 +92,7 @@ KIND_CONTACTS = "contacts"
 BUTTON_CONFIRM = "confirm"
 BUTTON_NONE = "none"
 BUTTON_SKIP = "skip"
+FORMAT_ANY = "any"
 DIRECTION_OTHER = "other"
 NOT_FILLED = "не заполнено"
 REGION_BY_COUNTRY = {"Russia": "ru"}
@@ -90,9 +100,9 @@ GRADE_LABELS = {
     "intern": "Intern", "junior": "Junior", "middle": "Middle", "senior": "Senior",
     "lead": "Lead", "head": "Head", "c_level": "C-level",
 }
-FORMAT_LABELS = {"remote_only": "Только удалёнка", "hybrid": "Гибрид", "office": "Офис", "any": "Любой"}
+FORMAT_LABELS = {"remote_only": "Удалёнка", "hybrid": "Гибрид", "office": "Офис", FORMAT_ANY: "Любой"}
 EMPLOYMENT_LABELS = {
-    "full_time": "Полная", "part_time": "Частичная", "contract": "Контракт", "project": "Проект", "any": "Любая",
+    "full_time": "Полная", "part_time": "Частичная", "contract": "Контракт", "project": "Проект", FORMAT_ANY: "Любая",
 }
 LANGUAGE_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2", "родной")
 LEVEL_NATIVE = "родной"
@@ -388,24 +398,34 @@ def format_languages(pairs: Iterable[tuple[str, str]]) -> list[str] | Reject:
     return result
 
 
-def parse_languages(text: str, *, limit: int | None = None) -> list[str] | Reject | FollowUp:
+def parse_languages(text: str, *, limit: int | None = None,
+                    level_words: Mapping[str, str] | None = None) -> list[str] | Reject | FollowUp:
     """Parse languages and proficiency levels."""
     items = parse_list(text, limit=limit, example="русский родной, английский B2")
     if isinstance(items, Reject):
         return items
     pairs, seen = [], set()
+    if level_words is None:
+        level_words = _default_level_words()
     for item in items:
-        matches = list(re.finditer(r"(?<!\w)(?:[abcавс][12]|родной|родная|native)(?!\w)", item, re.I))
-        if len(matches) > 1:
+        normalized = item.lower().replace("ё", "е")
+        matches = [(m.start(), m.end(), m.group().upper().translate(str.maketrans("АВС", "ABC")))
+                   for m in re.finditer(r"(?<!\w)[abcавс][12](?!\w)", normalized)]
+        for word, level in sorted((level_words or {}).items(), key=lambda pair: len(pair[0]), reverse=True):
+            parts = re.split(r"[-\s]+", word.lower().replace("ё", "е"))
+            pattern = r"(?<!\w)" + r"[-\s]+".join(map(re.escape, parts)) + r"(?!\w)"
+            for match in re.finditer(pattern, normalized):
+                if not any(match.start() < end and match.end() > start for start, end, _ in matches):
+                    matches.append((match.start(), match.end(), level))
+        if len({level for _, _, level in matches}) > 1:
             return Reject("Укажи один уровень для каждого языка.", "английский B2")
-        match = matches[0] if matches else None
         level = None
         name = item
-        if match:
-            level = match.group().upper().translate(str.maketrans("АВС", "ABC"))
-            if level not in LANGUAGE_LEVELS:
-                level = LEVEL_NATIVE
-            name = (item[:match.start()] + " " + item[match.end():]).strip(" -—:()\t")
+        if matches:
+            level = matches[0][2]
+            for start, end, _ in sorted(matches, reverse=True):
+                name = name[:start] + " " + name[end:]
+            name = re.sub(r"\(\s*\)", " ", name).strip(" -—:()[]\t")
         if not name:
             return Reject("Укажи язык вместе с уровнем.", "английский B2")
         codes = _language_codes(name)
@@ -468,7 +488,9 @@ class Field:
     store: Callable[[dict, Any], None]
     render: Callable[[Any], str]
     question_no_prefill: str = ""
+    question_redo: str = ""
     options: Callable[[], tuple[Option, ...]] | None = None
+    multi: bool = False
     extra_buttons: tuple[Option, ...] = ()
     prefill: Callable[[Any], Any] | None = None
     parse: Callable[[str, Refs, int | None], Any] | None = None
@@ -545,6 +567,16 @@ def _store_direction(obj: dict, value: Any) -> None:
 def _read_enum(obj: Any, key: str, choices: tuple) -> Any:
     value = _scoring(obj).get(key)
     return value if isinstance(value, str) and value in choices else None
+
+
+def _read_selection(obj: Any, key: str, choices: tuple) -> list:
+    return list(read_selection(_scoring(obj).get(key), choices, grade=key == "grade"))
+
+
+def _store_selection(key: str, choices: tuple) -> Callable:
+    def store(obj: dict, value: Any) -> None:
+        _scoring_for_write(obj)[key] = list(read_selection(value, choices, grade=key == "grade"))
+    return store
 
 
 def _read_country(obj: Any) -> Any:
@@ -627,7 +659,17 @@ def _grade_options() -> tuple[Option, ...]:
 
 
 def _format_options() -> tuple[Option, ...]:
-    return _options(FORMAT_PREFERENCES, FORMAT_LABELS)
+    return _options(FORMAT_CHOICES + (FORMAT_ANY,), FORMAT_LABELS)
+
+
+def _validate_multi(options: Callable) -> Callable:
+    def validate(value: Any, refs: Refs) -> Any:
+        choices = [option.value for option in options() if option.value != FORMAT_ANY]
+        if (isinstance(value, list) and value and all(isinstance(x, str) and x in choices for x in value)
+                and len(value) == len(set(value))):
+            return value
+        return Reject("Выбери хотя бы один вариант.", "")
+    return validate
 
 
 def _employment_options() -> tuple[Option, ...]:
@@ -757,6 +799,8 @@ FIELDS = (
         store=_store_top("target_roles"),
         render=_render_list,
         question_no_prefill="На какие должности откликаемся? Перечисли через запятую",
+        question_redo=("На какие должности откликаемся? Сейчас: {prefill}. "
+                       "Перечисли через запятую или нажми „Оставить как есть“"),
         extra_buttons=(Option(BUTTON_CONFIRM, "Всё верно"),),
         parse=lambda t, r, limit: parse_list(t, limit=limit),
         followups=(FollowUpSpec(FOLLOWUP_TRANSLATION, "Добавил перевод на английский/русский: {value}. Верно?",
@@ -770,11 +814,12 @@ FIELDS = (
         question="Твой уровень?",
         kind=KIND_BUTTONS,
         covers=("grade",),
-        read=lambda p: _read_enum(p, "grade", GRADES),
-        store=_store_scoring("grade"),
-        render=lambda v: GRADE_LABELS.get(v, v),
+        read=lambda p: _read_selection(p, "grade", GRADES),
+        store=_store_selection("grade", GRADES),
+        render=lambda v: ", ".join(GRADE_LABELS.get(x, x) for x in read_selection(v, GRADES, grade=True)),
         options=_grade_options,
-        validate=_validate_options(_grade_options),
+        multi=True,
+        validate=_validate_multi(_grade_options),
     ),
     Field(
         key="adjacent_roles",
@@ -818,11 +863,12 @@ FIELDS = (
         question="Какой формат работы подходит?",
         kind=KIND_BUTTONS,
         covers=("format_preference",),
-        read=lambda p: _read_enum(p, "format_preference", FORMAT_PREFERENCES),
-        store=_store_scoring("format_preference"),
-        render=lambda v: FORMAT_LABELS.get(v, v),
+        read=lambda p: _read_selection(p, "format_preference", FORMAT_PREFERENCES),
+        store=_store_selection("format_preference", FORMAT_PREFERENCES),
+        render=lambda v: ", ".join(FORMAT_LABELS.get(x, x) for x in read_selection(v, FORMAT_PREFERENCES)),
         options=_format_options,
-        validate=_validate_options(_format_options),
+        multi=True,
+        validate=_validate_multi(_format_options),
     ),
     Field(
         key="location_country",
@@ -868,11 +914,12 @@ FIELDS = (
         question="Какая занятость подходит?",
         kind=KIND_BUTTONS,
         covers=("employment_preference",),
-        read=lambda p: _read_enum(p, "employment_preference", EMPLOYMENT_PREFERENCES),
-        store=_store_scoring("employment_preference"),
-        render=lambda v: EMPLOYMENT_LABELS.get(v, v),
+        read=lambda p: _read_selection(p, "employment_preference", EMPLOYMENT_PREFERENCES),
+        store=_store_selection("employment_preference", EMPLOYMENT_PREFERENCES),
+        render=lambda v: ", ".join(EMPLOYMENT_LABELS.get(x, x) for x in read_selection(v, EMPLOYMENT_PREFERENCES)),
         options=_employment_options,
-        validate=_validate_options(_employment_options),
+        multi=True,
+        validate=_validate_multi(_employment_options),
     ),
     Field(
         key="salary_expectations",
@@ -898,7 +945,7 @@ FIELDS = (
         read=lambda p: _read_list(p, "languages"),
         store=_store_top("languages"),
         render=_render_list,
-        parse=lambda t, r, limit: parse_languages(t, limit=limit),
+        parse=lambda t, r, limit: parse_languages(t, limit=limit, level_words=r.language_level_words),
         followups=(FollowUpSpec(FOLLOWUP_LANGUAGE_LEVEL, "Какой уровень — {value}?", _level_options),),
         list_limit=10,
     ),
@@ -972,16 +1019,18 @@ def prefill_text(field: Field, draft: Any, value: Any = _FROM_DRAFT) -> str | No
         value = (field.prefill or field.read)(draft)
     if value is None or value == []:
         return None
+    if field.multi:
+        return _rendered(field, value)
     if isinstance(value, list) and all(isinstance(x, str) for x in value):
         return ", ".join(value)
     return _rendered(field, value)
 
 
-def question_text(field: Field, draft: Any, value: Any = _FROM_DRAFT) -> str:
+def question_text(field: Field, draft: Any, value: Any = _FROM_DRAFT, *, redo: bool = False) -> str:
     """Render a question with the prefill substituted; no prefill → `question_no_prefill`."""
     text = prefill_text(field, draft, value)
     if text is not None:
-        return field.question.replace("{prefill}", text)
+        return (field.question_redo if redo and field.question_redo else field.question).replace("{prefill}", text)
     return (field.question_no_prefill or field.question).replace("{prefill}", "")
 
 
@@ -1002,7 +1051,7 @@ def is_filled(field: Field, value: Any, refs: Refs | None = None) -> bool:
         obj = {}
         field.store(obj, copy.deepcopy(value))
         read = field.read(obj)
-        if read is None or _rendered(field, read) is None:
+        if read is None or (field.multi and not read) or _rendered(field, read) is None:
             return False
         if refs is not None and field.key == "location_country":
             return not isinstance(resolve_country(read, refs), Reject)
@@ -1064,8 +1113,8 @@ def sync_free_fields(profile_dict: dict, country_names_ru: Mapping[str, str]) ->
     names); a country without one keeps its canonical name with a WARNING.
     """
     result = copy.deepcopy(profile_dict)
-    grade = _read_enum(result, "grade", GRADES)
-    result["seniority"] = GRADE_LABELS.get(grade, "") if grade else ""
+    grades = _read_selection(result, "grade", GRADES)
+    result["seniority"] = ", ".join(GRADE_LABELS[g] for g in grades)
     salary = _read_salary(result)
     result["salary_expectation"] = (f"от {_render_salary(salary)}/мес"
                                     if salary and salary.get("period") == "month" else "")

@@ -27,6 +27,7 @@ from core.onboard_form import (
     FOLLOWUP_LANGUAGE_LEVEL,
     FOLLOWUP_RELOCATION_COUNTRIES,
     FOLLOWUP_TRANSLATION,
+    FORMAT_ANY,
     LANGUAGE_LEVELS,
     TEXT_TYPE_HINT,
     Field,
@@ -119,6 +120,7 @@ class Result:
     messages: list[Msg]
     stale: bool = False
     changed: bool = True
+    edit: bool = False
 
 
 def utcnow() -> str:
@@ -182,6 +184,13 @@ def check_draft(draft: Any) -> dict | None:
         return None
     if draft["step"] == STEP_FIELD and draft.get("field") not in _FIELD_INDEX:
         return None
+    toggles = draft.get("toggles")
+    if toggles is not None:
+        if draft["step"] != STEP_FIELD or not _current_field(draft).multi or not _str_list(toggles):
+            return None
+        choices = [o.value for o in _current_field(draft).options() if o.value != FORMAT_ANY]
+        if len(toggles) != len(set(toggles)) or any(value not in choices for value in toggles):
+            return None
     followup = draft.get("followup")
     if followup is not None and (
             not isinstance(followup, dict) or draft["step"] != STEP_FIELD or _followup_code(followup) is None
@@ -193,9 +202,13 @@ def check_draft(draft: Any) -> dict | None:
             or any(not isinstance(role, dict) for role in draft["hh_roles"])):
         return None
     override = draft.get("title_override")
-    if (not _valid_hint_base(draft.get("hint_base"))
+    if (any(not _str_list(draft.get(key, [])) for key in
+            ("kept_current", "original_target_roles", "hh_roles_basis"))
+            or not _valid_hint_base(draft.get("hint_base"))
             or (override is not None and (not _str_list(override) or not override))
-            or not isinstance(draft.get("applied", ""), str)):
+            or not isinstance(draft.get("applied", ""), str)
+            or ("redo" in draft and (not isinstance(draft["redo"], str)
+                                    or not re.fullmatch(r"[A-Za-z0-9_-]+", draft["redo"])) )):
         return None
     return draft
 
@@ -224,7 +237,14 @@ def missing_titles(draft: dict, refs: Refs) -> list[str]:
 
 def final_profile(draft: dict, refs: Refs) -> dict:
     """The profile dict written at finish: CV draft + answers, free-text fields re-derived."""
-    return sync_free_fields(apply_answers(draft["profile"], draft["answers"]), refs.country_names_ru)
+    return final_profile_over(draft["profile"], draft, refs)
+
+
+def final_profile_over(base: dict, draft: dict, refs: Refs) -> dict:
+    """Apply entered answers over a profile, retaining current values for kept fields."""
+    kept = set(draft.get("kept_current", [])) if draft.get("redo") else set()
+    answers = {key: value for key, value in draft["answers"].items() if key not in kept}
+    return sync_free_fields(apply_answers(base, answers), refs.country_names_ru)
 
 
 def final_problems(profile: dict) -> list[str]:
@@ -243,6 +263,13 @@ def with_hh_roles(draft: dict, selection: Mapping) -> dict:
 def target_role_names(draft: dict) -> list[str]:
     value = FIELDS[_FIELD_INDEX["target_roles"]].read(effective_profile(draft))
     return list(value or [])
+
+
+def redo_roles_changed(draft: dict) -> bool:
+    def folded(values):
+        return {x.strip().casefold() for x in values if isinstance(x, str)}
+    return bool(draft.get("redo")) and folded(target_role_names(draft)) != folded(
+        draft.get("original_target_roles", FIELDS[_FIELD_INDEX["target_roles"]].read(draft["profile"]) or []))
 
 
 # --------------------------- profile key ---------------------------
@@ -303,7 +330,7 @@ def _tail_rows(draft: dict, item: Field) -> list[list[tuple[str, str]]]:
 
 def _prefill_value(draft: dict, item: Field) -> Any:
     """Value offered for confirmation: the answer, a stored suggestion, or what the CV gave."""
-    if item.key in SUGGESTED_FIELDS and item.key not in draft["answers"]:
+    if item.key in SUGGESTED_FIELDS and item.key not in draft["answers"] and not draft.get("redo"):
         entry = draft["suggested"].get(item.key)
         return list(entry["items"]) if entry and entry["items"] else None
     value = (item.prefill or item.read)(effective_profile(draft))
@@ -326,12 +353,14 @@ def _names(value: Any) -> list[str] | None:
 
 def _suggestion_choice(draft: dict, item: Field) -> tuple[list[str], Any] | None:
     """(new suggestion, current answer) when a refreshed suggestion differs from the answer already given."""
-    if item.key not in SUGGESTED_FIELDS or item.key not in draft["answers"]:
+    if item.key not in SUGGESTED_FIELDS or (item.key not in draft["answers"] and not draft.get("redo")):
         return None
     entry = draft["suggested"].get(item.key)
     if not entry or not entry["pending"] or not entry["items"]:
         return None
-    current = draft["answers"][item.key]
+    current = draft["answers"].get(item.key, item.read(draft["profile"]))
+    if not prefill_text(item, effective_profile(draft), current) or not is_filled(item, current):
+        return None
     names = _names(current)
     if names is not None and [x.casefold() for x in names] == [x.casefold() for x in entry["items"]]:
         return None
@@ -343,20 +372,35 @@ def field_view(draft: dict, refs: Refs) -> Msg:
     eff = effective_profile(draft)
     choice = _suggestion_choice(draft, item)
     value = choice[0] if choice else _prefill_value(draft, item)
+    if draft.get("redo") and not choice and not is_filled(item, value, refs):
+        value = None
     prefill = None if value is None else prefill_text(item, eff, value)
-    text = question_text(item, eff, value)
+    text = question_text(item, eff, value, redo=bool(draft.get("redo")))
     if choice:
         current = prefill_text(item, eff, choice[1]) or _render(item, choice[1]) or "—"
         text += f"\nСейчас: {current}."
     elif prefill and "{prefill}" not in item.question:
-        source = "Сейчас" if item.key in draft["answers"] else "Из резюме я понял"
+        source = "Сейчас" if item.key in draft["answers"] or draft.get("redo") else "Из резюме я понял"
         text += f"\n{source}: {prefill}."
     buttons = []
     if item.options is not None:
         for index, option in enumerate(item.options()):
-            chosen = value is not None and type(value) is type(option.value) and value == option.value
-            buttons.append((("✅ " if chosen else "") + option.label, f"{PREFIX}o:{_fi(item)}:{index}"))
+            if item.multi:
+                selected = _toggle_values(draft, item)
+                concrete = [o.value for o in item.options() if o.value != FORMAT_ANY]
+                chosen = all(x in selected for x in concrete) if option.value == FORMAT_ANY else option.value in selected
+                label = ("✅ " if chosen else "☐ ") + option.label
+            else:
+                chosen = value is not None and type(value) is type(option.value) and value == option.value
+                label = ("✅ " if chosen else "") + option.label
+            buttons.append((label, f"{PREFIX}o:{_fi(item)}:{index}"))
     rows = _chunk(buttons)
+    if item.multi:
+        rows += [[("Далее", f"{PREFIX}x:{_fi(item)}:next")]]
+        current = item.read(effective_profile(draft))
+        if draft.get("redo") and is_filled(item, current, refs):
+            rows += [[(LABEL_KEEP_CURRENT, f"{PREFIX}x:{_fi(item)}:{_KEEP_CURRENT}")]]
+        return Msg(text, rows + _tail_rows(draft, item))
     extras = []
     if choice:
         extras += [(LABEL_TAKE_SUGGESTION, f"{PREFIX}x:{_fi(item)}:{_TAKE_SUGGESTION}"),
@@ -365,9 +409,10 @@ def field_view(draft: dict, refs: Refs) -> Msg:
     for option in item.extra_buttons:
         if option.value == BUTTON_CONFIRM and (not prefill or choice):
             continue
-        extras.append((option.label, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[option.value]}"))
+        label = LABEL_KEEP_CURRENT if draft.get("redo") and option.value == BUTTON_CONFIRM else option.label
+        extras.append((label, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[option.value]}"))
     if prefill and not choice and BUTTON_CONFIRM not in extra_values:
-        extras.append((LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
+        extras.append((LABEL_KEEP_CURRENT if draft.get("redo") else LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
     rows += _chunk(extras)
     if asks_text(item):
         text += f"\n{TEXT_TYPE_HINT}."
@@ -444,8 +489,19 @@ def followup_view(draft: dict) -> Msg:
 def summary_view(draft: dict, refs: Refs) -> Msg:
     eff = effective_profile(draft)
     values = summary_values(draft)
-    lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles_line(draft["hh_roles"])]
-    warning = roles_warning(draft["hh_roles_source"]) if draft["hh_roles_source"] != "llm" else ""
+    changed = redo_roles_changed(draft)
+    attempted = ("hh_roles_basis" in draft and
+                 {x.strip().casefold() for x in target_role_names(draft)} ==
+                 {x.strip().casefold() for x in draft["hh_roles_basis"]})
+    if changed:
+        roles = ("Роли HH будут подобраны." if not attempted else
+                 roles_line(draft["hh_roles"]) if draft["hh_roles"] else
+                 "Не удалось подобрать роли HH; прежние роли сохранятся.")
+    else:
+        roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
+                 if draft.get("redo") else roles_line(draft["hh_roles"]))
+    lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles]
+    warning = roles_warning(draft["hh_roles_source"]) if (not draft.get("redo") or (changed and attempted and draft["hh_roles"])) and draft["hh_roles_source"] != "llm" else ""
     if warning:
         lines.append(warning)
     rows = []
@@ -456,8 +512,8 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
         lines.append("\nНе заполнено: " + ", ".join(missing_titles(draft, refs))
                      + ". Заполни через «Исправить поле» — без этого профиль не сохранить.")
     rows.append([(LABEL_FIX, CB_FIX)])
-    if warning:
-        rows.append([(LABEL_REROLES, CB_REROLES)])
+    if warning or changed:
+        rows.append([(LABEL_REROLES, f"{CB_REROLES}:{draft['id']}")])
     rows.append([(LABEL_CANCEL, CB_CANCEL)])
     return Msg("\n".join(lines), rows)
 
@@ -476,7 +532,9 @@ def current_view(draft: dict, refs: Refs) -> list[Msg]:
 
 
 def cancel_view(draft: dict) -> Msg:
-    return Msg("Удалить черновик анкеты? Ответы и загруженное CV пропадут.",
+    text = ("Удалить черновик анкеты? Ответы пропадут." if draft.get("redo")
+            else "Удалить черновик анкеты? Ответы и загруженное CV пропадут.")
+    return Msg(text,
                [[("Да, удалить черновик", f"{CB_CANCEL_YES}:{draft['id']}")], [("Назад", CB_BACK)]])
 
 
@@ -498,6 +556,17 @@ def _copy(draft: dict) -> dict:
 
 def _clear_hints(draft: dict) -> None:
     draft.update(hints=[], hint_base=None, title_override=None)
+    draft.pop("toggles", None)
+
+
+def _toggle_values(draft: dict, item: Field) -> list:
+    if draft.get("toggles") is not None:
+        return list(draft["toggles"])
+    value = draft["answers"].get(item.key, _prefill_value(draft, item))
+    if not isinstance(value, list):
+        value = item.read(effective_profile(draft))
+    choices = [o.value for o in item.options() if o.value != FORMAT_ANY]
+    return [choice for choice in choices if isinstance(value, list) and choice in value]
 
 
 def _suggestion_basis(draft: dict, key: str) -> list[str]:
@@ -526,7 +595,8 @@ def _prepare(draft: dict, key: str, refs: Refs, assist) -> None:
         suggestion = assist.suggest_adjacent(basis, draft["profile"]) or []
     else:
         suggestion = _keyword_suggestion(draft, basis, refs, assist)
-    draft["suggested"][key] = {"items": list(suggestion), "basis": basis, "pending": key in draft["answers"]}
+    draft["suggested"][key] = {"items": list(suggestion), "basis": basis,
+                               "pending": key in draft["answers"] or bool(draft.get("redo"))}
 
 
 def _keyword_suggestion(draft: dict, names: list[str], refs: Refs, assist) -> list[str]:
@@ -552,12 +622,17 @@ def _ask(draft: dict, key: str, refs: Refs, assist) -> list[Msg]:
     draft.update(step=STEP_FIELD, field=key, followup=None)
     _clear_hints(draft)
     _prepare(draft, key, refs, assist)
+    item = _current_field(draft)
+    if item.multi:
+        draft["toggles"] = _toggle_values(draft, item)
     return [field_view(draft, refs)]
 
 
 def next_field_key(draft: dict) -> str | None:
     done = set(draft["answers"]) | set(draft["skipped"])
-    return next((item.key for item in question_fields(effective_profile(draft)) if item.key not in done), None)
+    profile = effective_profile(draft)
+    fields = active_fields(profile) if draft.get("redo") else question_fields(profile)
+    return next((item.key for item in fields if item.key not in done), None)
 
 
 def _go_on(draft: dict, refs: Refs, assist) -> list[Msg]:
@@ -582,6 +657,7 @@ def start(draft: dict, refs: Refs, assist) -> Result:
 
 
 def _accept(draft: dict, item: Field, value: Any, refs: Refs, assist, notice: str = "") -> list[Msg]:
+    draft["kept_current"] = [key for key in draft.get("kept_current", []) if key != item.key]
     draft["answers"][item.key] = value
     draft["skipped"] = [key for key in draft["skipped"] if key != item.key]
     draft["attempts"].pop(item.key, None)
@@ -618,7 +694,7 @@ def _reject(draft: dict, item: Field, reject: Reject, refs: Refs,
     rows = _chunk(hints)
     if keep_titles:
         rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
-    if back:
+    if back or item.multi:
         return [Msg(text, rows), field_view(draft, refs)]
     return [Msg(text, rows + _tail_rows(draft, item))]
 
@@ -815,6 +891,22 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
             return Result(result, _go_on(result, refs, assist))
         if followup is not None:
             return _stale(draft, refs)
+        if code == "next":
+            if not item.multi:
+                return _stale(draft, refs)
+            value = _toggle_values(result, item)
+            return Result(result, _handle(result, item, item.validate(value, refs), refs, assist, False))
+        if code == _KEEP_CURRENT and draft.get("redo"):
+            value = item.read(effective_profile(draft))
+            if not prefill_text(item, effective_profile(draft), value) or not is_filled(item, value, refs):
+                return _stale(draft, refs)
+            keep_base = item.key not in draft["answers"] or item.key in draft.get("kept_current", [])
+            messages = _accept(result, item, copy.deepcopy(value), refs, assist)
+            if keep_base:
+                result["kept_current"].append(item.key)
+            return Result(result, messages)
+        if item.multi:
+            return _stale(draft, refs)
         if code == _KEEP_TITLES:
             override = draft.get("title_override")
             if not override:
@@ -837,6 +929,12 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
         if code == _EXTRA_CODES[BUTTON_CONFIRM]:
             if prefill is None:
                 return _stale(draft, refs)
+            if draft.get("redo") and is_filled(item, prefill, refs):
+                keep_base = item.key not in draft["answers"] or item.key in draft.get("kept_current", [])
+                messages = _accept(result, item, copy.deepcopy(prefill), refs, assist)
+                if keep_base:
+                    result["kept_current"].append(item.key)
+                return Result(result, messages)
             if prefill == draft["answers"].get(item.key) and is_filled(item, prefill, refs):
                 # Fix mode: the stored answer is kept as is; it is not new input (no limit, no new translation).
                 return Result(result, _accept(result, item, copy.deepcopy(prefill), refs, assist))
@@ -856,6 +954,18 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
         index = _index(parts[2], len(options))
         if index is None:
             return _stale(draft, refs)
+        if item.multi:
+            selected = _toggle_values(result, item)
+            choices = [o.value for o in options if o.value != FORMAT_ANY]
+            value = options[index].value
+            if value == FORMAT_ANY:
+                selected = [] if all(x in selected for x in choices) else choices
+            elif value in selected:
+                selected.remove(value)
+            else:
+                selected.append(value)
+            result["toggles"] = [x for x in choices if x in selected]
+            return Result(result, [field_view(result, refs)], edit=True)
         validate = item.validate or (lambda value, _refs: value)
         return Result(result, _handle(result, item, validate(options[index].value, refs), refs, assist, False))
     if kind == "f" and len(parts) == 4:

@@ -113,9 +113,14 @@ class Chat:
         self.sent.append((text, rows))
         return NS(message_id=len(self.sent))
 
+    async def _edit(self, text, reply_markup=None, **kwargs):
+        rows = [[(b.text, b.callback_data) for b in row] for row in reply_markup.inline_keyboard]
+        self.sent[-1] = (text, rows)
+
     def message(self, text=None, document=None, reply_to_message=None):
         return NS(text=text, document=document, answer=AiogramMethod(self._answer),
-                  edit_reply_markup=AiogramMethod(), message_id=0, reply_to_message=reply_to_message)
+                  edit_reply_markup=AiogramMethod(), edit_text=AiogramMethod(self._edit),
+                  message_id=0, reply_to_message=reply_to_message)
 
     def callbacks(self):
         return [data for _, rows in self.sent for row in rows for _, data in row]
@@ -203,6 +208,8 @@ async def answer_current(env, answers=None):
     kind, value = (answers or {}).get(key, ANSWERS[key])
     if kind == "press":
         await env.press(value.format(fi=fi))
+        if key in ("grade", "format_preference", "employment_preference"):
+            await env.press(f"oform:x:{fi}:next")
     else:
         assert await env.text(value)
     return True
@@ -442,7 +449,9 @@ def test_fix_answered_field_returns_to_summary(tmp_path):
         fi = INDEX["grade"]
         await env.press(f"oform:fp:{fi}")
         assert "✅ Senior" in env.chat.labels()
+        await env.press(f"oform:o:{fi}:3")
         await env.press(f"oform:o:{fi}:4")
+        await env.press(f"oform:x:{fi}:next")
         assert env.chat.last_text().startswith("Вот твой профиль")
         assert "Уровень: Lead" in env.chat.last_text()
         assert env.draft()["step"] == fs.STEP_SUMMARY
@@ -821,12 +830,13 @@ def test_reroles_updates_summary(tmp_path, monkeypatch):
     async def scenario():
         await begin(env)
         await run_to_summary(env)
-        assert fs.CB_REROLES in summary_buttons(env)
+        reroles = f"{fs.CB_REROLES}:{env.draft()['id']}"
+        assert reroles in summary_buttons(env)
         form_flow.select_hh_roles.return_value = ROLES
-        await env.press(fs.CB_REROLES)
+        await env.press(reroles)
         assert "Роли HH: Specialist" in env.chat.last_text()
         assert env.draft()["hh_roles_source"] == "llm"
-        assert fs.CB_REROLES not in [data for row in env.chat.sent[-1][1] for _, data in row]
+        assert not any(data.startswith(fs.CB_REROLES) for row in env.chat.sent[-1][1] for _, data in row)
 
     asyncio.run(scenario())
 
@@ -938,7 +948,7 @@ def test_build_refs_merges_aliases_and_handles_invalid_scoring(caplog):
         onboard_form=NS(
             country_aliases={"country": "new"}, city_hints={"city": "country"},
             generic_keywords=["generic"], salary_min_usd=100, salary_max_usd=10000,
-            country_names_ru={"Country": "Страна"},
+            country_names_ru={"Country": "Страна"}, language_level_words={"fluent": "C1"},
         ),
     )
     refs = build_refs(cfg)
@@ -1673,7 +1683,7 @@ def test_finished_office_profile_location_matches_hh_areas(tmp_path, monkeypatch
 
     asyncio.run(scenario())
     saved = yaml.safe_load((tmp_path / "config/profile.specialist.local.yaml").read_text(encoding="utf-8"))
-    assert saved["scoring"]["format_preference"] == "office"
+    assert saved["scoring"]["format_preference"] == ["office"]
     assert saved["location"] == "Германия"
     assert catalogs.search_areas(saved["location"]) == {27: "Германия"}
 

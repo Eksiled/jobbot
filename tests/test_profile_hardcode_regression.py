@@ -225,6 +225,10 @@ def test_autopilot_employment_and_geo():
     assert check('part-time role', 'full_time')
     profile.scoring['employment_preference'] = 'full_time'
     assert not check('part-time role', 'full_time')
+    profile.scoring['employment_preference'] = ['full_time', 'contract']
+    assert not check('part-time role', 'full_time')
+    profile.scoring['employment_preference'] = ['full_time', 'part_time']
+    assert check('part-time role', 'full_time')
     assert check('Must be based in Germany', 'no_location_restriction')
     assert not check('Must be based in a country', 'no_location_restriction')
 

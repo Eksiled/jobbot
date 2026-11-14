@@ -711,11 +711,11 @@ def test_repo_profile_yaml_scoring_is_read():
     profile = Profile(**data)
     names = [r["name"] for r in scoring["adjacent_roles"]]
     assert text_gen._adjacent_role_names(profile) == names
-    assert text_gen._candidate_grade(profile) == scoring["grade"]
+    assert text_gen._candidate_grade(profile) == ", ".join(scoring["grade"])
     tg = make_tg([raw_of(adjacent_role=names[0].upper())])
     assert tg.extract_match_facts("вакансия", profile)["adjacent_role"] == names[0]
     prompt = tg.calls[0]["prompt"]
-    assert _prompt_line(prompt, "ГРЕЙД КАНДИДАТА") == "ГРЕЙД КАНДИДАТА: " + scoring["grade"]
+    assert _prompt_line(prompt, "ГРЕЙД КАНДИДАТА") == "ГРЕЙД КАНДИДАТА: " + ", ".join(scoring["grade"])
     assert _prompt_line(prompt, "СМЕЖНЫЕ РОЛИ").endswith("): " + "; ".join(names))
     assert "pct" not in prompt
 

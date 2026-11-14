@@ -182,12 +182,21 @@
   начисленные баллы релока/бенефитов) · `salary_bonus: float` (баллы з/п: +10/−10/0) · `salary_note: str` (пометка з/п,
   она же в `reason`) · `breakdown: list[CriterionScore]` (все 9 пунктов в порядке `CRITERIA`; `contribution` — баллы
   в `raw`, сумма = `raw`) · `reason` (русские пометки через «; ») · `warnings: tuple[str]` (12.11 — строки-предупреждения для карточки, пока только «з/п обсуждается»). `CriterionScore` — `name/weight/value/contribution/note`.
-- `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); `Preset` — веса/бонусы/шкалы
+- `ScoringProfile` — настройки кандидата (из `Profile.scoring` + `Profile.skills`); с 14.11 (#163) грейды и форматы — НАБОРЫ:
+  `grades: tuple` (порядок `GRADES`) и `format_preferences: tuple` (порядок `FORMAT_CHOICES` = remote_only/hybrid/office).
+  В профиле `scoring.grade` / `scoring.format_preference` — строка (старая форма, читается как набор из одного) или непустой
+  список (анкета пишет список); `any` = все три формата (раскрывается при чтении, строка `format.any` в шкалах больше не нужна
+  и не читается; лишняя строка в конфиге — не ошибка).
+- `read_selection(value, choices, *, grade=False, drop=None) -> tuple` — разбор строки/списка в набор (`any` раскрывается у
+  форматов и занятости; грейд — строка И каждый пункт списка через синонимы/регистр `_parse_grade`; кривой пункт → `drop` + отброшен). Его же берут анкета и `text_gen`.
+-  `Preset` — веса/бонусы/шкалы
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
-- `employment_preference` — обязательное поле профиля (#148, см. `REQUIRED_SCORING_FIELDS`): `full_time`, `part_time`, `contract`,
-  `project` или `any`; используется для формата письма, на расчёт `score_v2` не влияет.
+- `employment_preference` — обязательное поле профиля (#148, см. `REQUIRED_SCORING_FIELDS`): строка или (с #163) непустой список из
+  `full_time`, `part_time`, `contract`, `project`; `any` = все четыре; в `ScoringProfile` — `employment_preferences: tuple`.
+  Используется для письма (фраза «полную занятость» — только при наборе ровно `{full_time}`) и автопилота (блок
+  частичной занятости — если в наборе есть `full_time` и нет `part_time`); на расчёт `score_v2` не влияет.
 - `format_accepting_profiles(profiles, cut_format) -> dict` (#142, правило 9а) — профили, чей СОБСТВЕННЫЙ `format_preference` (без
-  наследования с #148; нет поля → профиль не принимает офис/гибрид) принимает формат офиса/гибрида: hybrid ← hybrid/office/any, onsite ← office/any; `None` → все; пусто → источник режет.
+  наследования с #148; нет поля → профиль не принимает офис/гибрид) принимает формат офиса/гибрида (пересечение набора): hybrid ← hybrid/office, onsite ← office (`any` уже раскрыт); `None` → все; пусто → источник режет.
 - `effective_scoring(profile) -> ScoringProfile` — настройки ТОЛЬКО этого профиля (#148 п.1, 13.11: наследования от
   первого профиля нет — ни `scoring`, ни `skills`), поверх `derived_scoring_raw`. Мягко: кривое значение → отброшено + WARN.
   `relocation_ready: false` = пустой список («не готов к переезду»).
@@ -201,12 +210,12 @@
 - **`REQUIRED_SCORING_FIELDS`** (единственное место списка, решение владельца 13.11 «анкета должна добивать все не закрытые поля»):
   preset, grade, format_preference, location_region, location_country, employment_preference, salary_expectations (≥1 планка),
   relocation_ready, adjacent_roles, languages (распознан ≥1 язык), citizenship (непусто). `CONDITIONAL_SCORING_FIELDS`:
-  `location_country` не нужен при `format_preference: remote_only`. Необязательны: `weight_overrides`, `domain_tiers` (из пресета).
+  `location_country` не нужен, если набор форматов ровно `{remote_only}`. Необязательны: `weight_overrides`, `domain_tiers` (из пресета).
   Явный `[]` у `relocation_ready`/`adjacent_roles` (и `false` у relocation) = ответ «нет»; нет ключа/`None` = не заполнено.
 - `missing_scoring_fields(profile) -> list[str]` — незаполненные обязательные поля в порядке константы (чистая; её возьмёт анкета
   онборда #150). Неполный профиль в v2/тени не участвует (выключается только он).
 - `ProfileCheck(missing: tuple, invalid: tuple)` — результат проверки одного профиля.
-- `all_remote_only(profiles) -> bool` (#148 п.5) — все ПОЛНЫЕ профили `format_preference == remote_only` (неполные не участвуют;
+- `all_remote_only(profiles) -> bool` (#148 п.5) — у всех ПОЛНЫХ профилей набор форматов ровно `{remote_only}` (неполные не участвуют;
   полных нет → False). Одно решение для HH `schedule=remote` (`build_hh_search`) и Хабра `remote=true` (`run_habr_pass`).
 - `resolve_preset(cfg, sp) -> Preset|None` — пресет по имени + `weight_overrides` поверх (на критерии и бонусы);
   нет/неизвестный пресет → `None`; битый вес → 0 + WARN.
@@ -223,7 +232,7 @@
 **Шкалы (числа — в `Config.scoring_v2.presets.<имя>.scales`, не в коде; ТЕСТОВЫЕ помечены в `core/config.py`):**
 роль+грейд — **правило 11.11 «название вторично, если функционал совпадает»:** для target/adjacent
 `max(оценка по названию, tasks_fit × role_tasks_cap)` (0.8, ТЕСТОВОЕ; когда побеждают задачи — пометка «роль оценена по
-задачам»); по названию: target — свой грейд 1.0 / +1 0.7 / −1 0.6 / ≥+2 0.4 / ≤−2 0.3, грейд не указан (вакансии или
+задачам»); по названию: target — свой грейд 1.0 / +1 0.7 / −1 0.6 / ≥+2 0.4 / ≤−2 0.3 (#163: совпадение с ЛЮБЫМ выбранным грейдом = свой; иначе — расстояние до БЛИЖАЙШЕГО выбранного, при равенстве выше/ниже — большее значение), грейд не указан (вакансии или
 кандидата) 0.5 (#144, 13.11; было 0.8); adjacent — `pct/100` из `adjacent_roles` (имя без регистра), не из списка/None → 0 (только через задачи;
 без `tasks_fit` → None); **other — всегда 0.0, задачи НЕ поднимают** (медиабаинг в CV ≠ цель). Пункт «задачи» считается
 отдельно — двойной счёт осознанный (решение владельца) ·
@@ -237,7 +246,7 @@
 low_ratio/period_guess_*` > 0, `bonus_match` 0..100, `bonus_below` −100..0 (`bool` — не число); прочие ключи `scales.salary`
 (старые `high_ratio/high/below`) терпятся; `weights.salary` пресета и `weight_overrides.salary` профиля → ошибка «неизвестное
 имя 'salary'; зарплата теперь бонус: scales.salary.bonus_match/bonus_below» (v2 выключается — молча не игнорируем) · формат — матрица
-по `format_preference` (remote_only 1/0.2/0.1 · hybrid 0.6/1/0.85 · office 0.5/0.9/1 · any 1); офис/гибрид в
+по `format_preference` (remote_only 1/0.2/0.1 · hybrid 0.6/1/0.85 · office 0.5/0.9/1); при нескольких форматах — МАКСИМУМ по выбранным (#163); офис/гибрид в
 `office_country` вне `relocation_ready`+`location_country` (с группами `country_groups`, напр. EU) → 0.0 при ЛЮБОМ
 предпочтении (страны — через `country_aliases`; не из `known_countries` → «страна офиса не распознана», по матрице;
 география профиля пуста → правило не применяется) · домен — тиры пресета, `domain_tiers` профиля поверх по ключу · тип компании; стартап в
@@ -356,7 +365,7 @@ I/O (`core/scoring_v2_shadow_io.py`):
 релокация, вердикт релокации по `Profile.location`; `hybrid`/`office`/`any` — удалёнка и явное предложение релокации проходят, офис/гибрид без предложения — только если формат
 принимается (таблица `format_accepting_profiles`) И страна офиса распознана (ровно одна страна в клаузах с маркером офиса/гибрида/локации — «office in», «Локация:», «based in»…; упоминание клиентов/HQ в другой клаузе не считается) И входит
 в `core.remote_geo.allowed_countries(profile, cfg)` с раскрытием групп; иначе «страна офиса не распознана» / «офис вне стран
-профиля») · `grade` (по грейду кандидата `effective_scoring(profile).grade`: middle+ — блок junior/intern; junior — блок только
+профиля») · `grade` (по МЛАДШЕМУ из выбранных грейдов `effective_scoring(profile).grades` (#163): middle+ — блок junior/intern; junior — блок только
 стажёрских сигналов `_GRADE`; intern — без блока; «ассистент/помощник/assistant» в первых двух строках `_ASSISTANT_GRADE` = junior) ·
 `salary` (порог по умолчанию выключен) · `single_vacancy` (детектор мульти-вакансии: роли = `target_roles` + `adjacent_roles[].name`
 всех профилей, `_profile_roles(profiles)`, строгие границы слов и русские окончания последнего кириллического слова, с кэшем

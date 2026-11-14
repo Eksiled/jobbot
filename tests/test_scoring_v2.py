@@ -902,8 +902,8 @@ def test_resolve_preset_bad_weight_becomes_zero(caplog):
 # --------------------------- effective_scoring ---------------------------
 def test_effective_scoring_parses_profile():
     sp = effective_scoring(_profile())
-    assert sp.preset == "hr" and sp.grade == "lead" and sp.location_region == "abroad"
-    assert sp.location_country == "Serbia" and sp.format_preference == "remote_only"
+    assert sp.preset == "hr" and sp.grades == ("lead",) and sp.location_region == "abroad"
+    assert sp.location_country == "Serbia" and sp.format_preferences == ("remote_only",)
     assert sp.relocation_ready == ("Cyprus", "EU")
     assert sp.salary_expectations == ((1500.0, "USD", "month"), (120000.0, "RUB", "month"))
     assert sp.adjacent_roles == (("HRBP / People Partner", 60.0), ("Talent Sourcer", 40.0))
@@ -920,12 +920,12 @@ def test_effective_scoring_does_not_inherit_from_base():
     child = Profile(scoring={"grade": "senior", "format_preference": None, "relocation_ready": [],
                              "weight_overrides": {"tasks": 0.5, "benefits": 0.05}})
     sp = effective_scoring(child)
-    assert sp.employment_preference != effective_scoring(base).employment_preference
-    assert sp.grade == "senior"                       # профиль побеждает
+    assert sp.employment_preferences != effective_scoring(base).employment_preferences
+    assert sp.grades == ("senior",)                       # профиль побеждает
     assert sp.preset is None
-    assert sp.format_preference is None
-    assert sp.employment_preference is None
-    assert effective_scoring(Profile(scoring={"employment_preference": "contract"})).employment_preference == "contract"
+    assert sp.format_preferences == ()
+    assert sp.employment_preferences == ()
+    assert effective_scoring(Profile(scoring={"employment_preference": "contract"})).employment_preferences == ("contract",)
     assert sp.relocation_ready == ()                  # пустой список — осознанное значение
     assert sp.salary_expectations == ()
     assert sp.weight_overrides == {"tasks": 0.5, "benefits": 0.05}
@@ -954,8 +954,8 @@ def test_effective_scoring_drops_invalid_with_warn(caplog):
     }, skills=["ok"])
     with caplog.at_level(logging.WARNING):
         sp = effective_scoring(profile)
-    assert sp.preset is None and sp.grade is None and sp.location_region is None
-    assert sp.location_country is None and sp.format_preference is None and sp.relocation_ready == ()
+    assert sp.preset is None and sp.grades == () and sp.location_region is None
+    assert sp.location_country is None and sp.format_preferences == () and sp.relocation_ready == ()
     assert sp.salary_expectations == ((1500.0, "EUR", "year"),)
     assert sp.adjacent_roles == (("C", 0.0),)
     assert sp.weight_overrides == {"domain": 0.4}
@@ -1049,13 +1049,13 @@ def test_validate_scales():
     cfg = Config()
     scales = cfg.scoring_v2.presets["hr"]["scales"]
     scales["domain"]["crypto"] = 1.5
-    del scales["format"]["any"]
+    del scales["format"]["office"]
     scales["salary"]["bonus_match"] = True
     scales["grade_ladder"] = ["junior", "wizard"]
     scales["detail_caps"]["empty"] = 130
     errors = _errors(cfg)
     assert len(errors) == 5
-    for fragment in ("scales.domain.crypto", "scales.format.any", "scales.salary.bonus_match",
+    for fragment in ("scales.domain.crypto", "scales.format.office", "scales.salary.bonus_match",
                      "scales.grade_ladder", "scales.detail_caps.empty"):
         assert any(fragment in e for e in errors), fragment
 
@@ -1133,14 +1133,15 @@ def test_validate_enum_fields_optional():
 @pytest.mark.parametrize("value", ["full_time", "part_time", "contract", "project", "any"])
 def test_validate_employment_preference(value):
     assert _errors(employment_preference=value) == []
-    assert effective_scoring(_profile(employment_preference=value)).employment_preference == value
+    expected = ("full_time", "part_time", "contract", "project") if value == "any" else (value,)
+    assert effective_scoring(_profile(employment_preference=value)).employment_preferences == expected
 
 
-@pytest.mark.parametrize("value", ["freelance", "", True, ["full_time"]])
+@pytest.mark.parametrize("value", ["freelance", "", True, []])
 def test_validate_invalid_employment_preference(value):
     errors = _errors(employment_preference=value)
-    assert any(".employment_preference: ожидается одно из" in e for e in errors)
-    assert effective_scoring(_profile(employment_preference=value)).employment_preference is None
+    assert any(".employment_preference: ожидается значение" in e for e in errors)
+    assert effective_scoring(_profile(employment_preference=value)).employment_preferences == ()
 
 
 def test_validate_fx_table():
@@ -1177,7 +1178,7 @@ def test_validate_profiles_independently():
 def test_validate_reports_what_effective_scoring_drops():
     profile = _profile(grade="guru", weight_overrides={"salary": 7})
     sp = effective_scoring(profile)
-    assert sp.grade is None and sp.weight_overrides == {}
+    assert sp.grades == () and sp.weight_overrides == {}
     assert len(validate_scoring_v2(Config(), {"main": profile})) == 3
 
 
@@ -1190,9 +1191,9 @@ def test_real_profile_yaml_validates_clean():
     profile = _load("profile.example.yaml")
     assert validate_scoring_v2(Config(), {"main": profile}) == []
     sp = effective_scoring(profile)
-    assert sp.preset == "hr" and sp.grade == "lead" and sp.location_region == "abroad"
-    assert sp.location_country == "Serbia" and sp.format_preference == "remote_only"
-    assert sp.employment_preference == "full_time"
+    assert sp.preset == "hr" and sp.grades == ("lead",) and sp.location_region == "abroad"
+    assert sp.location_country == "Serbia" and sp.format_preferences == ("remote_only",)
+    assert sp.employment_preferences == ("full_time",)
     assert sp.relocation_ready == ("EU",)
     assert sp.salary_expectations == ((1000.0, "USD", "month"),)
     assert dict(sp.adjacent_roles) == {
@@ -1210,7 +1211,7 @@ def test_real_profiles_do_not_inherit_scoring_from_base():
     for name, profile in profiles.items():
         sp = effective_scoring(profile)
         assert sp.preset == ("hr" if name == "main" else None), name
-        assert sp.employment_preference == ("full_time" if name == "main" else None)
+        assert sp.employment_preferences == (("full_time",) if name == "main" else ())
 
 
 def test_real_profile_end_to_end_score():

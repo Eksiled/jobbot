@@ -301,7 +301,7 @@ async def profile_menu(ctx, cb, action):
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
-    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:")):
+    elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:", "profredo:")):
         if not _profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
             return
@@ -325,7 +325,12 @@ async def profile_menu(ctx, cb, action):
                      ("Роли", f"set:rolesp:{key}")],
                     [("🔗 HH-резюме", f"set:profedit_hh:{key}")],
                     [("🧭 Направление", f"set:profedit_dir:{key}")],
+                    [("🔁 Пройти анкету заново", f"set:profredo:{key}")],
                     [("✖ Отмена", "set:prof")]]))
+            elif field == "profredo":
+                _profile_flow.pop(ctx.notifier.owner_id, None)
+                await form_flow.start_redo(ctx, cb, key)
+                return
             elif field == 'profedit_dir':
                 await cb.message.edit_text('Выбери направление:', reply_markup=_kb(
                     [[(label, f'set:profdir:{key}:{direction}')] for direction, label in DIRECTION_LABELS.items()]

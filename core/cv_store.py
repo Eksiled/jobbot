@@ -96,6 +96,36 @@ def read_draft_cv(root: Path, filename: str) -> bytes | None:
         return None
 
 
+def archive_profile_version(root, key, profile_path, now=None):
+    """Copy a profile version into a uniquely named archive directory."""
+    root = Path(root).resolve()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError("Invalid profile key")
+    config = root / "config"
+    base = root / "data" / "archive"
+    if config.resolve() != config or base.resolve() != base:
+        raise ValueError("Profile or archive directory escapes its location")
+    source = Path(profile_path)
+    if not source.is_absolute():
+        source = root / source
+    source = source.resolve()
+    if not source.is_relative_to(config) or not source.is_file():
+        raise ValueError("Profile path is outside config or is not a file")
+    base.mkdir(parents=True, exist_ok=True)
+    stem = f"{key}_{(now or datetime.now()).strftime('%Y%m%d_%H%M%S')}"
+    archive = base / stem
+    suffix = 2
+    while True:
+        try:
+            archive.mkdir()
+            break
+        except FileExistsError:
+            archive = base / f"{stem}_{suffix}"
+            suffix += 1
+    shutil.copy2(source, archive / source.name)
+    return archive
+
+
 def plan_profile_archive(root, key, profile, remaining, now=None):
     """Choose an archive and its file moves without modifying the filesystem."""
     root = Path(root).resolve()

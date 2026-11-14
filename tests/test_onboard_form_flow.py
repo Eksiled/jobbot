@@ -270,7 +270,7 @@ def isolated(monkeypatch, tmp_path):
 def assert_callbacks(env):
     for data in env.chat.callbacks():
         assert len(data.encode("utf-8")) <= 64, data
-        assert data.startswith("oform:") or data.startswith("set:profedit_hh:"), data
+        assert data.startswith("oform:") or data.startswith("set:profedit_hh:") or data.startswith("ostyle:"), data
 
 
 # 1, 2, 11
@@ -314,9 +314,27 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     assert form_flow.DRAFT_KEY not in env.db.kv
     assert not (tmp_path / "data/cv/_draft").exists()
     assert env.ctx.app.profiles["specialist"].headline == "Specialist"
-    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
-    assert ("🔗 Привязать HH-резюме", "set:profedit_hh:specialist") in env.chat.sent[-1][1][0]
+    assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
+    assert any(("🔗 Привязать HH-резюме", "set:profedit_hh:specialist") in row for _, rows in env.chat.sent for row in rows)
+    assert "Хочешь настроить стиль" in env.chat.last_text()
     assert_callbacks(env)
+
+
+def test_style_offer_only_after_first_profile(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert 'Хочешь настроить стиль' in env.chat.last_text()
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert 'Профиль „Specialist“ добавлен' in env.chat.last_text()
+
+    asyncio.run(scenario())
+    assert len(env.ctx.app.cfg.resumes) == 2
 
 
 def test_single_mode_refuses_to_start(tmp_path):
@@ -678,7 +696,7 @@ def test_finish_starts_channels_after_saving_and_sends_report(tmp_path, monkeypa
 
     asyncio.run(scenario())
     starter.assert_called_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
-    success, report = env.chat.sent[-2:]
+    success, report = env.chat.sent[-3:-1]
     assert "Профиль „Specialist“ добавлен" in success[0]
     assert "Каналы подбери командой /channels." not in success[0]
     assert report == ("Starter channels report", [])
@@ -712,7 +730,7 @@ def test_finish_checks_subscriptions_after_starter_channels(tmp_path, monkeypatc
     starter.assert_called_once_with(env.ctx, key)
     subs.assert_awaited_once_with(env.ctx, key)
     assert order == ["starter", "subscriptions"]
-    assert env.chat.sent[-2:] == [("Starter report", []), ("Subscriptions report", [])]
+    assert env.chat.sent[-3:-1] == [("Starter report", []), ("Subscriptions report", [])]
 
 
 def test_finish_subscriptions_failure_keeps_profile(tmp_path, monkeypatch, caplog):
@@ -731,7 +749,7 @@ def test_finish_subscriptions_failure_keeps_profile(tmp_path, monkeypatch, caplo
     key = env.ctx.app.cfg.resumes[0].key
     assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
     subs.assert_awaited_once_with(env.ctx, key)
-    assert env.chat.sent[-2:] == [("Starter report", []), (form_flow.TEXT_SUBSCRIPTIONS_FAILED, [])]
+    assert env.chat.sent[-3:-1] == [("Starter report", []), (form_flow.TEXT_SUBSCRIPTIONS_FAILED, [])]
     assert "Could not queue the existing subscriptions check" in caplog.text
 
 
@@ -751,9 +769,9 @@ def test_finish_empty_subscriptions_report_sends_nothing(tmp_path, monkeypatch, 
     asyncio.run(scenario())
     subs.assert_awaited_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
     if starter_report:
-        assert env.chat.sent[-1] == (starter_report, [])
+        assert env.chat.sent[-2] == (starter_report, [])
     else:
-        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+        assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
 
 
 def test_finish_redo_does_not_start_channels_or_check_subscriptions(tmp_path):
@@ -816,7 +834,7 @@ def test_finish_starter_failure_keeps_profile(tmp_path, monkeypatch, caplog):
         asyncio.run(scenario())
     assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
     assert env.ctx.app.cfg.resumes[0].key == "specialist"
-    assert env.chat.sent[-1] == (form_flow.TEXT_STARTER_FAILED, [])
+    assert env.chat.sent[-2] == (form_flow.TEXT_STARTER_FAILED, [])
     assert "Could not start the starter channels" in caplog.text
 
 
@@ -833,7 +851,7 @@ def test_finish_empty_starter_report_sends_nothing(tmp_path, monkeypatch, report
 
     asyncio.run(scenario())
     starter.assert_called_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
-    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+    assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
 
 
 def test_finish_refuses_without_draft_cv(tmp_path):
@@ -1298,7 +1316,7 @@ def test_first_profile_reply_mentions_cleared_channels(tmp_path, isolated):
 
     asyncio.run(scenario())
     isolated.assert_any_call(["tg_monitor", "channels"], [])
-    assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.last_text()
+    assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.all_text()
 
 
 def test_first_profile_clears_before_deferred_registration(tmp_path, monkeypatch):
@@ -1363,7 +1381,7 @@ def test_first_profile_keeps_operator_channels(tmp_path, isolated, own_file):
     asyncio.run(scenario())
     assert env.ctx.app.cfg.resumes[0].key == "specialist"
     assert all(call.args[0] != ["tg_monitor", "channels"] for call in isolated.call_args_list)
-    assert "общего config/config.yaml" not in env.chat.last_text()
+    assert "общего config/config.yaml" not in env.chat.all_text()
 
 
 def test_operator_defines_channels_reads_raw_files(tmp_path):
@@ -1407,8 +1425,8 @@ def test_channels_override_failure_keeps_profile(tmp_path, isolated, caplog):
     assert env.ctx.app.cfg.resumes[0].key == "specialist"
     assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
     assert form_flow.DRAFT_KEY not in env.db.kv
-    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
-    assert form_flow.TEXT_CHANNELS_NOT_CLEARED in env.chat.last_text()
+    assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
+    assert form_flow.TEXT_CHANNELS_NOT_CLEARED in env.chat.all_text()
     assert "Could not clear the channels" in caplog.text
 
 
@@ -1702,7 +1720,7 @@ def test_applied_draft_is_settled_on_next_entry(tmp_path, entry):
         env.db.fail_delete = 1
         await env.press(f"oform:fin:{draft_id}")
         assert env.draft()["applied"] == "specialist"
-        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+        assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
         if entry == "onboard":
             await env.onboard()
         elif entry == "continue":
@@ -1741,7 +1759,7 @@ def test_applied_marker_cleared_after_rollback(tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist"]
     assert form_flow.DRAFT_KEY not in env.db.kv
-    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+    assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
 
 
 def test_check_draft_accepts_optional_keys():

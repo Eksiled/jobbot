@@ -300,6 +300,7 @@ async def profile_menu(ctx, cb, action):
         await cb.message.edit_text(_profiles_text(cfg.resumes), reply_markup=_kb([
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
+            [("✍️ Стиль писем", "ostyle:menu")],
             [("⬅ Назад", "set:menu")]]))
     elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:", "profredo:")):
         if not _profile_allowed(ctx.app.root, cfg.resumes):
@@ -510,3 +511,5 @@ async def setup(ctx) -> None:
                         profile_step("profedit_title", "profedit_headline", "profedit_hh"))
     dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
     form_flow.register(ctx)
+    from part_onboard import style_flow
+    style_flow.register(ctx)

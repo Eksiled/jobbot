@@ -23,6 +23,7 @@ from core.voice import (
     check_sample,
     describe_tone,
     is_complete,
+    mask_text,
     needs_english_sample,
     next_slot,
     parse_tone,
@@ -33,6 +34,10 @@ from core.voice import (
 )
 
 LIMITS = SampleLimits(max_chars=3000, min_letter_share=0.6, duplicate_ratio=0.85, min_chars=0, min_words=0)
+
+
+def test_mask_text_masks_contacts_and_phone():
+    assert mask_text('name@example.com 0501234567') == '[EMAIL] [PHONE]'
 
 
 @pytest.mark.parametrize(("text", "expected", "count"), [

@@ -152,6 +152,11 @@ def _mask(text: str) -> tuple[str, int]:
     return masked, count
 
 
+def mask_text(text: str) -> str:
+    """Mask contacts and phone numbers without truncating the text."""
+    return _mask(text)[0]
+
+
 def _truncate(text: str, max_chars: int) -> tuple[str, bool]:
     if len(text) <= max_chars:
         return text, False

@@ -830,6 +830,12 @@ async def _finish(ctx, cb, draft, refs) -> None:
         await cb.message.answer(text)
     if subs_text and subs_text.strip():
         await cb.message.answer(subs_text)
+    if first_profile:
+        from part_onboard import style_flow
+        try:
+            await style_flow.offer(ctx, cb.message)
+        except Exception as exc:
+            _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
 
 
 async def _finish_redo(ctx, cb, draft, refs) -> None:

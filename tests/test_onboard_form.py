@@ -40,6 +40,21 @@ def test_question_placeholders_cover_typed_kinds_and_followups():
             assert len(spec.placeholder) <= form.PLACEHOLDER_MAX
 
 
+def test_field_placeholder_uses_direction_and_falls_back():
+    item = next(item for item in form.FIELDS if item.key == "target_roles")
+    other_field = next(item for item in form.FIELDS if item.key == "target_domains")
+    reference = form.Refs(direction_examples={
+        "hr": {"target_roles": "Например: рекрутер", "target_domains": ""},
+        "other": {"target_roles": "ignored"},
+        "unknown": {"target_roles": "ignored"},
+    })
+    assert form.field_placeholder(item, "hr", reference) == "Например: рекрутер"
+    for direction in (form.DIRECTION_OTHER, None, "unknown"):
+        assert form.field_placeholder(item, direction, reference) == item.placeholder
+    assert form.field_placeholder(other_field, "hr", reference) == other_field.placeholder
+    assert form.field_placeholder(item, "engineering", reference) == item.placeholder
+
+
 def test_country_aliases_require_allowed_targets():
     reference = form.Refs(
         known_countries=(None, "France"),

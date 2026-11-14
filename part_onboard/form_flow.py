@@ -99,6 +99,7 @@ def build_refs(cfg) -> Refs:
         country_groups=tuple(x for x in mapping("country_groups") if isinstance(x, str)),
         city_hints=form.city_hints,
         generic_keywords=frozenset(form.generic_keywords),
+        direction_examples=form.direction_examples,
         fx_to_usd=mapping("fx_to_usd"),
         salary_min_usd=form.salary_min_usd,
         salary_max_usd=form.salary_max_usd,

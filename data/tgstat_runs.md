@@ -561,3 +561,59 @@ poshlyynbj_znakomstvanjx_intimhj — отсеет пайплайн катало�
 - 14.11 01:19 --apply aggregator: помечено 157 (rejected, reject_reason=aggregator); allowlist +ya_jobs/ya_jobs_pm/tj_collega (бэкап overrides: data/backups/overrides.yaml.20261114.pre_allow_employers). Бэкап БД: data/backups/db.sqlite.20261114-011946.pre_catalog_cleanup. Итог каталога: candidate 3362, rejected 363.
 - 14.11 dry-run причин по меткам #152 (ветка claude/cleanup-by-labels): будет помечено 2381 из 3362 candidate (останется ~981); unavailable 300 (было бы 318 — 18 с постами в пулах, но без метки LLM, не трогаем), ads_spam 754, news_content 1048, personal 403, dead 253, aggregator_label 127, other 70, bot 2; shortlist среди помеченных — 239. Не применено.
 - 14.11 02:40 --apply причин по меткам #152 (ветка claude/cleanup-by-labels d04233b; решения владельца 1а guard ≥5 постов и ≥30% вакансий, 3а защита personal-vacancies-active, 2 мёртвые с вакансиями помечаем): помечено 2353; kind='unavailable' проставлен 300; осталось candidate 1009 (rejected всего 2716). Бэкап БД: data/backups/db.sqlite.20261114-024054.pre_catalog_cleanup. 8 каналов «посты есть, метки нет» остались candidate.
+
+## 14.11 ~19:37–19:55 — `similar` по shortlist similar-42 от 13.11 + пайплайн (апрув владельца «2» через мейн)
+- Seed: из 24 shortlist similar-42 после чистки 14.11 живы (`candidate`) только **11**, 13 ушли в `rejected` (aggregator_label 10, из них 2 ещё и dead; aggregator 2; news_content 1); в `done` не было ни одного.
+  Файл `data/tg_hashtag_pool/similar_seeds_new24_20261114.txt`: datasciencejobs, datascienceml_jobs, dev_connectablejobs, foranalysts, forchiefs, legaljobsradar, not_boring_ds_jobs, phystechcareerchannel, remotejobs4u, techmaaai, vacancy_cs.
+- `similar --daily-cap 35 --max-seeds 8`, 2 пачки (8/3), пауза между пачками 2–3 мин, внутри 20–40 с: **11 резолвов (день 11/35), 0 FloodWait, 0 ошибок, новых 34, вставлено 34** (`tg_similar2`).
+  Урожай: techmaaai 8 (почти всё спам: ставки/трейдинг/аирдропы), remotejobs4u 6, dev_connectablejobs 4, phystechcareerchannel 4, datascienceml_jobs 3, vacancy_cs 3, foranalysts/not_boring_ds_jobs 2, datasciencejobs/forchiefs 1, legaljobsradar 0.
+  Лог `similar_run_20261114_new24.log`, отчёты `similar_20261114_153726_*.jsonl`, `similar_20261114_154351_*.jsonl`.
+- Пайплайн: preview `--usernames <34>` (551 пост, `data/tgstat_pool/similar_preview_new24_20261114.jsonl`; с постами 30, без превью 4 — internseeker, wfhjobopportunities24, jobbytesdaily, smtalks_byrj; 429 — 0);
+  бэкап `db.sqlite.20261114-194739` → `catalog_build --new-source tg_similar2`; бэкап `db.sqlite.20261114-195103` → label `--llm` (803 попытки, 0 ошибок). Каталог **3784** (candidate 1068, rejected 2716).
+- **Новые 34: shortlist 10 / keep 1 / drop 19 / без тира 4 (без превью).** shortlist: engineering 3 (jobofferinside 85.1, sns_jobs_feed, hiringdaily), other 3 (machinelearning_interview, cryptovalerii, miptjob),
+  data 1 (data_hr — вакансии аналитиков), marketing 1 (forallmarketing), mixed 1 (fpmi_career), sales 1 (pruhiring). **HR — 0.** keep: chad_protocol. drop — ML/DS-медиа, спам от techmaaai; remotejobss (20/20 вакансий, 162k) — drop, похоже агрегатор.
+- Хвост: 4 канала без превью вставлены сборщиком в каталог (status candidate, tier NULL) — как и в прошлых прогонах; удалять/помечать не стал (решение владельца/чистки). Подписку не ставили.
+- similar_state: день 14.11 — 11/35, `done` 67 seed (повтор не раньше 7 дней).
+
+## 14.11 ~19:58–20:06 — дочитка превью очереди catalog_build (апрув владельца «4 потом 2» через мейн; 0 вызовов Telegram API)
+- `fetch_channel_preview --usernames` по 10 каналам из «ОЧЕРЕДИ НА ДОЧИТЫВАНИЕ»: с постами 8 (145 постов, `data/tgstat_pool/queue_preview_20261114.jsonl`), без превью 2 (jobbytesdaily, wfhjobopportunities24), 429 — 0.
+- Бэкап `db.sqlite.20261114-200109` → `catalog_build --new-source tg_similar2` (новых 0, обновлено 3764); бэкап `db.sqlite.20261114-200437` → label `--llm` (810 попыток, 0 ошибок). Каталог 3784 (candidate 1068).
+- **Итог 10: shortlist 7 / drop 1 / без превью 2.** shortlist: marketing 2 (partnerkin_job 83.6 — арбитраж/affiliate, work_marketplace), design 1 (fordesigner 70.1), mixed 1 (moscowjobforyou 79.9), engineering 1 (runello_rus_javascript),
+  other 2 (designs_squad, uxwork — по постам дизайн-вакансии). drop: workmda (0 вакансий). HR — 0.
+
+## 14.11 ~20:07–20:27 — `similar` по HR-shortlist каталога + пайплайн (апрув владельца «4 потом 2» через мейн)
+- Seed: HR-shortlist со статусом candidate — 21; минус 4 уже в `done` (rabotatochkarosta, shtatno_hr, hrjobuz, techmaaai) и 1 чат (jobs_vacancy_cv: у чатов нет рекомендаций) → **16**, `data/tg_hashtag_pool/similar_seeds_hr_20261114.txt`.
+  Влезли в сегодняшний остаток капа целиком — на 15.11 ничего не осталось.
+- `similar --daily-cap 35 --max-seeds 8`, 2 пачки (8/8), паузы 2–3 мин / 20–40 с: **16 резолвов (день 27/35), 0 FloodWait, 0 ошибок, новых 31, вставлено 31** (`tg_similar2`). Лог `similar_run_20261114_hr.log`.
+  Урожай: anitaeduservjobs 10 (Индия), hrangels 9 (HR-медиа Узбекистана), devrel_jobs 9 (DevRel-блоги), kdpvacancies_rff/hrorhr/hrvacancy20 по 1; **пустых seed 10 из 16**.
+- Пайплайн: preview `--usernames <31>` (446 постов, с постами 29, без превью 2 — btech3rdyear, newspapers_zone; `data/tgstat_pool/similar_preview_hr_20261114.jsonl`); бэкап `db.sqlite.20261114-201936` → `catalog_build --new-source tg_similar2` (обновлено 3793);
+  бэкап `db.sqlite.20261114-202316` → label `--llm` (815 попыток, 0 ошибок). Каталог **3822** (candidate 1106).
+- **Новые 31: shortlist 5 / keep 4 / drop 20 / без тира 2.** shortlist: **hr 2** (hrvacancies_rff 75.3, tech_recruiter_vacancy 60.0), product 1 (hrtech_jobs 76.6 — вакансии в HR-tech), engineering 1 (inspirejobplacements, Индия), education 1 (teachersmumbaivacancy).
+  drop — HR- и DevRel-блоги без вакансий, индийский мусор.
+- Почему remotejobss (20/20, 162k) — drop: правило «агрегатор» в `catalog_build` (`core.catalog.aggregator_streak`): все 20 постов — репост remoteok.com с кнопкой «Apply Now» на сторонний сайт, серия 20 при пороге >5 (`onboard.aggregator_streak`). Метка LLM ни при чём; срабатывание по делу.
+- similar_state: 27/35 на 14.11, `done` 83 seed.
+
+## 14.11 ~20:30–20:46 — проверка 5 HR-чатов 2-м акком через полный фильтр (апрув владельца «2 акк - 3» через мейн)
+- `probe_hr_chats.py read` (без вступления; скрипт берёт ≤3 чата за запуск → 2 запуска 3+2, пауза 2–3 мин; каждый запрос 20–40 с): hr_recrute, job_in_hr, hr_only, hr_logovo, jobs_vacancy_cv по 200 сообщений.
+  **5 резолвов (всего за 14.11 — 32/35; `similar_state` этот скрипт не ведёт), 0 FloodWait, 0 ошибок**, все 5 читаются без вступления. JSONL — `data/hr_chats_probe/messages_*_20261114_*.jsonl`, лог `read_run_20261114.log`.
+- `filter` (keyword → DeepSeek): общий прогон упёрся в `--llm-cap 150` (повторы съели кап, 67 не оценено) → hr_recrute и jobs_vacancy_cv догнаны отдельными прогонами. Отчёты `filter_20261114_164149_*`, `_164358_*`, `_164558_*`.
+- Итог (HR-вакансия = прошла фильтр; «удалённо» — грубо по тексту):
+  | чат | сообщений / охват | keyword | HR-вакансий | удалённо | вак./день | отправители |
+  |---|---|---|---|---|---|---|
+  | jobs_vacancy_cv | 180 / 130 дн | 54 | **26** (все уникальные) | 16 | 0.20 | 1 (админ постит как канал) |
+  | hr_only | 193 / 40 дн | 22 | **13** (9 уник.) | 3 | 0.33 | 1 |
+  | hr_logovo | 200 / 493 дн, последнее 16.05.2025 | 20 | 9 | 6 | 0.02 | — мёртвый |
+  | hr_recrute | 195 / 6 дн (~33 сообщ./день болтовни) | 35 | 0 | 0 | 0 | — навигация, «мы в MAX», вакансии не HR |
+  | job_in_hr | 195 / 1 час | 0 | 0 | 0 | 0 | — спам «набор в команду», курьеры |
+- **Вывод:** брать в прослушку имеет смысл только jobs_vacancy_cv (≈6 HR-вакансий/мес, ~60% удалёнка, по сути канал одного админа) и, слабее, hr_only (≈10/мес, мало удалёнки, РФ-офис).
+  hr_recrute, job_in_hr, hr_logovo — нет. В прослушку ничего не добавлял (решение владельца). Совпадает с 11.11: HR-чаты дают единицы вакансий в месяц.
+
+## 14.11 ~20:48–21:05 — доразметка и чистка каталога (апрув владельца «да, делай все 3 шага»; 0 вызовов Telegram API)
+- Проверка до: candidate 1106; без меток #152 (`labeled_at` NULL) — 97 (новые 14.11: 65 мои similar, 25 discovery, 7 post_search); без тира — 30 (9 пустых + 21 бот-находка без постов в пулах).
+- (1) Бэкап `db.sqlite.20261114-204956.pre_labels` → `catalog_labels.py --apply` по всем candidate: **1076 вызовов DeepSeek** (кеш почти не сработал: в пулах новые посты → другой промпт; ждал ~100), 9 invalid, 0 ошибок; отчёт `data/tgstat_pool/labels_report_20261114.json`.
+  21 без тира: preview t.me/s (20 с постами, 380 постов, `untiered_preview_20261114.jsonl`) → бэкап `…-205629` → `catalog_build --new-source discovery` → label `--llm` → `catalog_labels --apply --usernames <21>` (20 вызовов). Итог: без меток 0, без тира 10 (9 пустых + biz_networking1 без превью).
+- (2) dry-run `catalog_cleanup --reasons <все>`: 106 к пометке (dead 10, spam 2, aggregator 7, unavailable 12, ads_spam 11, news_content 46, other 3, personal 9, aggregator_label 26).
+- (3) Бэкап `db.sqlite.20261114-210316.pre_catalog_cleanup` → `--apply` **без `unavailable`** (у скрипта нет исключений по имени; так не тронуты 9 пустых — по решению владельца отдельно — и ошибочно «недоступные» freten/studera_vacancy с 30 постами, biz_networking1): **помечено 94**, из них shortlist 21
+  (агрегаторы по метке: findmyremote_canada/europe/usa, datasciencejobs, foranalysts, forallmarketing, hiringdaily, remotejobs4u, ijobam, jobstream_dz, idvacancies, freedevelopers, archjobdaily, freelancemirr; dead: fpmi_career, pruhiring, tilda_profii, work_marketplace; news_content: cryptovalerii, machinelearning_interview, job_it_junior).
+- Каталог после: **candidate 1012** (shortlist 563 / keep 53 / drop 386 / без тира 10), rejected 2810. HR-shortlist 23. Ждут решения: 9 пустых каналов без постов (btech3rdyear, internseeker, jobbytesdaily, wfhjobopportunities24, smtalks_byrj, newspapers_zone, blasztgj, svetlak12, fstajob).
+- 14.11 21:11 (решение владельца «1»): бэкап `db.sqlite.20261114-211132.pre_catalog_cleanup` → `catalog_cleanup --reasons dead_nodata --apply`: помечено ровно 9 пустых (rejected, reject_reason=dead_nodata); freten/studera_vacancy/biz_networking1 не тронуты (у них есть посты). Каталог: **candidate 1003**, rejected 2819.

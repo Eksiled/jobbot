@@ -19,7 +19,9 @@ from part_tg_monitor.channel_onboard import (
     cached_pull,
     completion_text,
     detect_manual_unsubscribes,
+    join_step,
     may_activate,
+    may_process,
     next_onboard_action,
     next_tick_seconds,
     pull_pause,
@@ -320,6 +322,45 @@ async def process_one(ctx, client, row, join, index_dialogs):
                 _record_error(ctx, row, reason, flood=secs is not None)
 
 
+async def join_one(ctx, row, join):
+    """Background join of one pull starter row (#150 К6), via its cached peer — no
+    username resolve. Counts toward the daily activation cap. On success the row turns
+    push at once (live listening starts in `join`), with `join_state='final_read'`
+    so `pull_pass` reads it one last time to cover the gap since its previous pull."""
+    name = row['username']
+    async with ctx.tg_onboard_lock:
+        current = next((item for item in ctx.db.onboard_list(status='active', mode='pull')
+                        if item['username'] == name and item['join_state'] == 'wanted'), None)
+        if current is None or in_flood_backoff(ctx) or not ctx.monitoring_active:
+            return
+        ctx.db.log('tg_onboard', 'activation_attempt', target=name, detail='join')
+        result = await join(name, peer_id=current['peer_id'], access_hash=current['access_hash'],
+                            locked=True)
+        step = join_step(result.outcome, result.error, _PERMANENT)
+        if step == 'push':
+            ctx.db.onboard_mark(name, mode='push', join_state='final_read', last_error=None,
+                                settings_ok=int(result.settings_ok))
+            if not current['was_member']:
+                try:
+                    append_extra_channel(name)
+                except OSError:
+                    ctx.log.warning('[tg_onboard] failed to persist @%s in extra channels',
+                                    name, exc_info=True)
+        elif step == 'paused':
+            ctx.db.onboard_mark(name, last_error=result.error)
+            if not ctx.db.get_meta('onboard_push_paused'):
+                ctx.db.set_meta('onboard_push_paused', result.error)
+                await ctx.notifier.send('Достигнут лимит подписок Telegram — подписка на каналы '
+                                        'на паузе (читаю их без подписки); освободи место '
+                                        '(/cleanup) и повтори.')
+        elif step == 'stop':
+            ctx.db.onboard_mark(name, join_state=None,
+                                last_error=result.error or result.outcome.value)
+        else:
+            ctx.db.onboard_mark(name, attempts=(current['attempts'] or 0) + 1,
+                                last_error=result.error or result.outcome.value)
+
+
 async def retry_one_settings(ctx, client, index_dialogs, row):
     """Retry one bot-owned channel from dialogs only; never resolve usernames."""
     async with ctx.tg_onboard_lock:
@@ -370,7 +411,11 @@ async def check_requested(ctx, client, index_dialogs, row):
 
 async def onboard_loop(ctx, client, join, index_dialogs):
     cfg = ctx.app.cfg.onboard
-    had_work = bool(ctx.db.onboard_next_queued())
+
+    def has_work():
+        return bool(ctx.db.onboard_next_queued() or ctx.db.onboard_next_join())
+
+    had_work = has_work()
 
     def ensure_batch_start():
         try:
@@ -403,10 +448,17 @@ async def onboard_loop(ctx, client, join, index_dialogs):
         pending = [item for item in ctx.db.onboard_list(status='active', mode='push')
                    if not item['was_member'] and not item['settings_ok']]
         due = ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat())
+        push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
+        to_join = None if push_paused else ctx.db.onboard_next_join()
+        if to_join:
+            had_work = True
+            ensure_batch_start()
         if ctx.monitoring_active and not in_flood_backoff(ctx):
             available = set()
             if can_activate:
                 available.add('activation')
+            if to_join and may_process(attempts, cfg.daily_cap, in_flood_backoff(ctx)):
+                available.add('join')
             if pending:
                 available.add('settings')
             if due:
@@ -423,7 +475,10 @@ async def onboard_loop(ctx, client, join, index_dialogs):
             elif action == 'requested':
                 mark_progress(ctx, 'tg_onboard', 'проверка заявки @' + due['username'])
                 await check_requested(ctx, client, index_dialogs, due)
-        if had_work and not ctx.db.onboard_next_queued():
+            elif action == 'join':
+                mark_progress(ctx, 'tg_onboard', 'подписка @' + to_join['username'])
+                await join_one(ctx, to_join, join)
+        if had_work and not has_work():
             counts = ctx.db.onboard_counts()
             try:
                 batch_started_iso = ctx.db.get_meta('onboard_batch_started')
@@ -497,6 +552,10 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
                     if current is not None and current['last_msg_id'] == last:
                         if cursor_ids:
                             ctx.db.onboard_mark(row['username'], last_msg_id=max(cursor_ids))
+                        if 'join_state' in row.keys() and row['join_state'] == 'final_read':
+                            # Read began after the join: the gap is covered, from now on
+                            # only the live listener reads this channel (#150 К6).
+                            ctx.db.onboard_mark(row['username'], join_state=None)
                         read_ok.add(row['username'])
         except Exception as exc:
             secs = _error(ctx, exc)

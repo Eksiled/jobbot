@@ -95,7 +95,11 @@
   (`source_channel` → MAX `created_at` relevant-вакансий; для чистки pull) · хэштег-discovery: `hashtag_action_count_since(action, since)`
   (`action_log tg_hashtag`: `search_call`/`enqueue`), `catalog_names()`, `import_catalog_rows(rows, *, fill=(), source='import') -> (added, ignored, filled)` (перенос каталога, `scripts/catalog_import.py`: INSERT OR IGNORE одной транзакцией через SAVEPOINT — сбой посреди пачки = 0 строк; колонки фильтруются по `catalog_transfer.EXPORT_COLUMNS`; строки `fill` — уже существующие: колонки `catalog_transfer.FILL_COLUMNS` (`sample_posts` + метки `kind`/`purpose`/`purpose_direction`/`liveness`/`labeled_at`) дописываются ТОЛЬКО где локальное значение NULL, по каждой колонке (`COALESCE(local, incoming)`), `filled` — число строк, где дописана хоть одна; 14.11, #153), `set_catalog_samples(samples) -> int` (14.11, #153: `{username: [тексты]}` → `sample_posts` JSON `ensure_ascii=False`, одна транзакция, только существующие строки, возвращает число обновлённых; пишет `scripts/catalog_samples.py`), `insert_hashtag_catalog_channel(username, **fields)` (INSERT OR
   IGNORE — существующую строку каталога не перезаписывает),   `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
-  `onboard_observation_sequence`), `onboard_pull_active`, `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
+  `onboard_observation_sequence`), `onboard_pull_active` (активные pull + push с `join_state='final_read'` — им нужен
+  один догон, #150 К6), `onboard_enqueue_starter(rows, *, meta_key, meta_value) -> list[str]` (#150 К6: `(username,
+  score)` → pull + `join_state='wanted'`, INSERT OR IGNORE + запись meta в одной транзакции (SAVEPOINT), возвращает
+  вставленные имена), `onboard_next_join()` (следующая активная pull-строка с `join_state='wanted'` и кэшем
+  `peer_id`+`access_hash` — по `attempts` ASC, `quality_score` DESC), `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
   (#153, 14.11 — по меткам каталога: `status <> 'rejected'`, `purpose='vacancies'`, `liveness IN (active_30d,
   active_90d)`, `kind IN (channel, chat)`, `spam_share` NULL или `< cutoff`; `tier` НЕ фильтр — только вторичный
   ключ сортировки в `starter_set`; порядок `quality_score DESC, username`; `with_samples=False` — те же строки без

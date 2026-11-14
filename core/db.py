@@ -186,7 +186,8 @@ SCHEMA: list[str] = [
         was_member INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, last_error TEXT,
         peer_id INTEGER, access_hash INTEGER, last_msg_id INTEGER, quality_score REAL,
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
-        last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT
+        last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT,
+        join_state TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
@@ -216,7 +217,11 @@ _MIGRATIONS = {
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
     "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
-                        "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT"},
+                        "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT",
+                        # #150 К6: стартовый канал читается pull, вступление — фоном:
+                        # NULL — не вступать; 'wanted' — вступить; 'final_read' — вступил,
+                        # нужен один догон pull до перехода на живое чтение.
+                        "join_state": "TEXT"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -1975,7 +1980,8 @@ class DB:
     def onboard_mark(self, username, **fields) -> None:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
-                   'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at'}
+                   'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at',
+                   'join_state'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 
@@ -2005,7 +2011,47 @@ class DB:
 
     @_db_locked
     def onboard_pull_active(self):
-        return self.onboard_list(status='active', mode='pull')
+        """Rows the pull loop reads: active pull rows plus active push rows that joined
+        from pull and still need one catch-up read (`join_state='final_read'`, #150 К6)."""
+        return self.conn.execute(
+            "SELECT * FROM channel_onboard WHERE status='active' "
+            "AND (mode='pull' OR (mode='push' AND join_state='final_read')) "
+            "ORDER BY quality_score DESC, username").fetchall()
+
+    @_db_locked
+    def onboard_enqueue_starter(self, rows, *, meta_key, meta_value):
+        """Starter channels (#150 К6): insert as pull + `join_state='wanted'` and write the
+        starter meta in one transaction. Returns the inserted usernames (existing rows are
+        left untouched)."""
+        now = utcnow_iso()
+        inserted = []
+        self.conn.execute("SAVEPOINT onboard_starter")
+        try:
+            for name, score in rows:
+                name = name.strip().lstrip('@').lower()
+                cursor = self.conn.execute(
+                    "INSERT OR IGNORE INTO channel_onboard (username, mode, status, quality_score, "
+                    "queued_at, join_state) VALUES (?, 'pull', 'queued', ?, ?, 'wanted')",
+                    (name, score, now))
+                if cursor.rowcount:
+                    inserted.append(name)
+            self._write_meta(meta_key, meta_value)
+            self.conn.execute("RELEASE SAVEPOINT onboard_starter")
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT onboard_starter")
+            self.conn.execute("RELEASE SAVEPOINT onboard_starter")
+            raise
+        self.conn.commit()
+        return inserted
+
+    @_db_locked
+    def onboard_next_join(self):
+        """Next pull row waiting for the background join (#150 К6): already read via a
+        cached peer, so the join needs no username resolve."""
+        return self.conn.execute(
+            "SELECT * FROM channel_onboard WHERE status='active' AND mode='pull' "
+            "AND join_state='wanted' AND peer_id IS NOT NULL AND access_hash IS NOT NULL "
+            "ORDER BY attempts ASC, quality_score DESC, queued_at, username LIMIT 1").fetchone()
 
     @_db_locked
     def onboard_catalog_candidates(self, spam_cutoff, *, with_samples=True):

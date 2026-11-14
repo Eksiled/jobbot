@@ -209,6 +209,85 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
              for row in chosen], breakdown, dropped)
 
 
+# #150 К6: стартовые каналы после анкеты. Состояние — JSON в kv:
+# {"directions": [...направления, получившие целевые...], "general": true|false}.
+STARTER_META_KEY = 'onboard_starter'
+
+
+def parse_starter_state(raw):
+    """Starter state from meta. NULL -> nothing given yet. Broken JSON -> class B: not
+    a verdict "nothing given" — treat general as already given (never duplicate it)."""
+    if raw is None:
+        return {'directions': [], 'general': False}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        log.warning('[onboard] битое состояние стартовых каналов %r — общие повторно не даю', raw)
+        return {'directions': [], 'general': True}
+    directions = data.get('directions')
+    directions = [d for d in directions if isinstance(d, str)] if isinstance(directions, list) else []
+    return {'directions': directions, 'general': bool(data.get('general', True))}
+
+
+def starter_quota(state, direction, *, targeted, general):
+    """(targeted, general) quotas for one profile's starter run, or None if nothing is
+    due. A direction gets its targeted quota once; the general quota is given once per
+    installation (the first profile); a later profile's targeted shortage is still
+    filled from general rows inside `starter_set` (rows already queued are excluded)."""
+    targeted_due = 0 if direction in state['directions'] else targeted
+    general_due = 0 if state['general'] else general
+    if not targeted_due and not general_due:
+        return None
+    return targeted_due, general_due
+
+
+def starter_state_after(state, direction, general_given):
+    directions = list(dict.fromkeys([*state['directions'], direction]))
+    return {'directions': directions, 'general': bool(state['general'] or general_given)}
+
+
+def split_starter(assigned, breakdown, direction):
+    """`starter_set` output -> (targeted names, general names): targeted rows come first."""
+    names = [name for name, _, _ in assigned]
+    count = (breakdown or {}).get(direction, 0)
+    return names[:count], names[count:]
+
+
+def starter_report_text(targeted, general, direction_name, *, tick_minutes, daily_cap):
+    """Report for the user after the questionnaire summary: lists of channels."""
+    if not targeted and not general:
+        return ('Новых стартовых каналов под твой профиль не нашлось — '
+                'добрать вручную можно командой /channels.')
+    lines = [f'Подключаю стартовые каналы: {len(targeted) + len(general)}. '
+             'Читать начну без подписки, подписываться буду в фоне по одному — '
+             f'не чаще раза в {tick_minutes} мин и не больше {daily_cap} в день.']
+    if targeted:
+        lines.append(f'\nПод направление «{direction_name}» ({len(targeted)}):')
+        lines.extend('• @' + name for name in targeted)
+    if general:
+        lines.append(f'\nОбщие ({len(general)}):')
+        lines.extend('• @' + name for name in general)
+    lines.append('\nХод подключения — /channels_status, добрать ещё — /channels.')
+    return '\n'.join(lines)
+
+
+def join_step(result_outcome, error, permanent_errors):
+    """What the background join of a pull starter row does with the join result:
+    'push' — member now, switch to live reading after one catch-up pull read;
+    'paused' — Telegram subscription limit; 'stop' — never join, keep reading pull;
+    'retry' — transient, try later (FloodWait backoff is set by the I/O layer)."""
+    if result_outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
+        return 'push'
+    if error == 'ChannelsTooMuchError':
+        return 'paused'
+    if (result_outcome == JoinOutcome.REMOVED or error == 'InviteRequestSentError'
+            or (result_outcome != JoinOutcome.FLOOD and error in permanent_errors)):
+        return 'stop'
+    return 'retry'
+
+
 def may_process(attempts_today, daily_cap, in_flood):
     return not in_flood and attempts_today < daily_cap
 
@@ -279,7 +358,7 @@ def next_tick_seconds(tick_minutes, jitter_minutes, rng):
 
 
 def next_onboard_action(start, available):
-    kinds = ('activation', 'settings', 'requested')
+    kinds = ('activation', 'settings', 'requested', 'join')
     for offset in range(len(kinds)):
         index = (start + offset) % len(kinds)
         if kinds[index] in available:

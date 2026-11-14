@@ -351,6 +351,8 @@ class DiscoveryCfg(BaseModel):
 
 class OnboardCfg(BaseModel):
     enabled: bool = True
+    # #164: сколько дней ждать одобрения заявки до перехода на чтение без подписки.
+    request_wait_days: int = Field(default=7, ge=1)
     aggregator_streak: int = Field(default=5, ge=1)
     aggregator_allow_channels: list[str] = Field(default_factory=list)
     employer_link_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_EMPLOYER_HOSTS))

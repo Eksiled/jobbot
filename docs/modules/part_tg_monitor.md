@@ -222,7 +222,7 @@
   мониторимые/removed/уже в очереди) · `starter_set` / `word_match` / `words_pattern` (стартовый набор, ниже) ·
   `may_process` (дневной кап + флуд) · `next_tick_seconds` · `next_onboard_action(start, available)` →
   `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested`/`join` (#150 К6) (чтобы ретрай mute или проверка
-  заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
+  заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` (#164: в очередь входят и `requested`) · `classify_unlisten` (#164: `requested` → действие `request`) · `expired_request_fields(row, now)` (#164: истёкшая заявка → с кэшем peer `active`+`pull`, без кэша `queued`+`pull` — обычная активация с капом, без немедленного резолва; `join_state=NULL`, `last_error='request_expired'`) ·
   `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»). `completion_text(new, counts, total)` (12.11) — текст уведомления «Онбординг каналов завершён: +N новых · всего на чтении M · ошибок F» + строка «Подробно: …»; `new` не int → без «+N новых». `new` = `DB.onboard_done_since(<начало пакета>)`, начало пакета хранится в kv `onboard_batch_started` (переживает рестарт посреди пакета; ставится, когда появилась работа, удаляется после уведомления; сбой kv → WARN). Одобренная в этом пакете заявка из прошлого пакета тоже считается новой (осознанно).
 - **Стартовый набор по меткам каталога (#153, 14.11).** `starter_set(candidates, directions, *, words,
   domain_priority, targeted_per_direction, general_count, weak_min_posts) -> (assigned, breakdown, dropped)` — зачем:
@@ -275,8 +275,12 @@
   ставит `join_state=NULL` — дальше только живой поток. Пересечение догона и живого потока гасит дедуп `tg_seen`.
   Отказы: `ChannelsTooMuch` → пауза подписок + алерт; `InviteRequestSent` (Ла) → обычный статус `requested`
   (`join_state` остаётся `wanted`; пока ждёт — канал по-прежнему читается pull, его отдаёт `DB.onboard_pull_active`;
-  `ChannelPrivate` при таком чтении → `join_state='request_only'`, чтение прекращается, заявка остаётся),
-  `check_requested` раз в 6 ч; одобрено → `active` + `mode='push'` + живой слушатель,
+  `ChannelPrivate` при таком чтении → `join_state='request_only'`, чтение прекращается, заявка остаётся; решение — по ТЕКУЩЕЙ строке
+  под `tg_onboard_lock`, не по снимку: одобрение во время чтения не получает `request_only`, #164),
+  `check_requested` раз в 6 ч: после успешной проверки диалогов неодобренная заявка старше `onboard.request_wait_days` → `expired_request_fields`,
+  иначе при `request_only` → снова `wanted`: следующий `pull_pass` пробует одно чтение (#164);
+  + `action_log tg_onboard/request_expired` (detail `pull`/`queued`); заявка в Telegram остаётся (отозвать свою нельзя);
+  `/cleanup` и `/unlisten` видят `requested` и снимают их (отписка — только если канал уже в диалогах, т.е. одобрили и `was_member=0`); одобрено → `active` + `mode='push'` + живой слушатель,
   у стартовой строки `join_state='final_read'` (один догон за время ожидания), `/cleanup`/`/unlisten` видят подписку
   бота; permanent / removed → `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log
   tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),

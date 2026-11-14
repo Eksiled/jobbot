@@ -15,7 +15,7 @@
   модульные `show_onboard(ctx, msg)` / `show_onboard_status(ctx, msg)` / `show_cleanup(ctx, msg)` (07.11): их же
   зовут кнопки панели «📱 Telegram ▸ 📥 Очередь каналов». Превью-состояние — модульные `_previews` /
   `_cleanup_previews` (по `message_id`), поэтому подтверждения `onb:go` / `onb:clean:*` работают одинаково,
-  откуда бы ни открыли превью. `/unlisten` из панели — пока подсказка. Отбор `/channels` (14.11, #153) — внутренний
+  откуда бы ни открыли превью. `/unlisten` из панели — пока подсказка. #164: `/cleanup` показывает строку «из них ждут одобрения заявки: N — …», `/unlisten` для `requested` — действие `request` («заявку больше не жду»). Отбор `/channels` (14.11, #153) — внутренний
   `_onboard_candidates`: `DB.onboard_catalog_candidates` (метки каталога) → `select_candidates` → `starter_set` (квоты
   `onboard.starter_targeted`/`starter_general`/`weak_label_min_posts`, слова `profile_word_sets`, домены `profile_target_domains`);
   без направлений профилей — WARN и пусто. `with_breakdown=True` → `(assigned, breakdown, dropped)`. Текст превью: «Найдено N

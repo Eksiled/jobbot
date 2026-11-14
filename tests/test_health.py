@@ -162,6 +162,43 @@ def test_status_command_accepts_progress_only_records(tmp_path):
         db.close()
 
 
+def test_status_shows_onboarding_and_deferred_tasks(tmp_path):
+    from test_onboard_gate import complete_profile
+
+    from core.config import Profile
+    from core.diagnostics import _status_text
+    from core.onboard_gate import DRAFT_KV_KEY
+    db = DB(tmp_path / "status.sqlite")
+    try:
+        ctx = _ctx(db)
+        ctx.textgen = None
+        ctx.app.profile = Profile()
+        ctx.app.profiles = {}
+        ctx.app.config_file_channels = set()
+        ctx.background_status["deferred"] = {"state": "ждёт профиль"}
+        text = _status_text(ctx)
+        assert "Профиль не настроен" in text and "⏸ фон ждёт первого профиля: 1" in text
+        assert "⚠️ deferred" not in text
+        db.set_meta(DRAFT_KV_KEY, "draft")
+        assert "Анкета профиля не закончена" in _status_text(ctx)
+        ctx.app.profile = complete_profile()
+        from core.background import refresh_profiles_ready
+        refresh_profiles_ready(ctx)
+        assert "Анкета профиля не закончена" not in _status_text(ctx)
+    finally:
+        db.close()
+
+
+def test_health_shows_deferred_loop(tmp_path):
+    db = DB(tmp_path / "health-waiting.sqlite")
+    try:
+        ctx = _ctx(db)
+        ctx.background_status["hh_nanny"] = {"state": "ждёт профиль"}
+        assert "hh_nanny: ждёт профиль" in health_text(ctx, "", monotonic=200)
+    finally:
+        db.close()
+
+
 def test_background_task_classification():
     from core.diagnostics import _classify_background_tasks
 

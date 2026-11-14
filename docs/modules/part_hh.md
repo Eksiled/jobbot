@@ -238,7 +238,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ### `login.py` — разовая интерактивная авторизация в профиль HH.
 
 ## Инварианты-грабли (сводно)
-- **Пустой профиль (`core.config.profile_is_empty`, 12.11) — блок откликов:** `apply_single`/`apply_from_tg` → `PROFILE_MISSING_NOTICE`
+- **Пустой профиль (`core.config.profile_is_empty`, 12.11) — блок откликов:** `apply_single`/`apply_from_tg` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (до 14.11 — `PROFILE_MISSING_NOTICE`, #150 К5)
   до генерации письма; `_submit_locked` — до браузера, захват (`release_claim`) возвращается в `matched`, статус не портится;
   интерактивный цикл `run_hh_cycle` не откликается, уведомление/WARN — раз за процесс (не на каждом тике). dry-run не блокируется.
 - Няня распознаёт отклики по действиям карточки (`negotiations-delete`, `open_chat`, `negotiations-decline`) или точной надписи кнопки; текст описания не является признаком отклика. Статус извлекается внутри той же карточки.

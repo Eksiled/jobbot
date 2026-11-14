@@ -59,6 +59,11 @@ class AppContext:
     # Long-running loops are named, tracked and restarted after uncaught failures.
     background_tasks: dict[str, Any] = field(default_factory=dict)
     background_status: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # main sets readiness from profiles; False defers part loops/jobs until the first complete profile.
+    background_ready: bool = True
+    background_deferred: dict[str, Any] = field(default_factory=dict)
+    background_retry_tasks: set[Any] = field(default_factory=set)
+    profiles_ready_cached: bool | None = None
     # Скоринг v2 в тени: True только после успешной проверки конфигурации на старте
     # (core/scoring_v2_shadow_io.init_scoring_v2). Читать через getattr(ctx, ..., False).
     scoring_v2_enabled: bool = False

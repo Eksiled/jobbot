@@ -51,6 +51,16 @@
   `core/diagnostics`/`core/settings_menu` (команды/панель), `core/metrics`/`core/balance` (алерты),
   `main.py` (стартовое уведомление, polling). БД не трогает.
 
+## Блокировка до первого онборда (#150 К5, 14.11)
+- `install_onboard_gate(is_ready)` — ставит `_OnboardGateMiddleware` на `dp.update` (после owner-гейта; повторный вызов
+  заменяет предикат, второй middleware не добавляет). Ставит `main.py`: `lambda: profiles_ready(ctx.app)` — проверка живая на
+  каждый апдейт. Решение — чистая `core.onboard_gate.decide`. `BLOCK` → ответ `GATE_TEXT` + кнопка «Начать» (`oform:start`),
+  хендлер не вызывается; на кнопке — ещё `callback.answer(show_alert=True)`. `ALLOW_IF_HANDLED` → хендлер вызывается, и если
+  ни один не взял апдейт (`UNHANDLED`) — тот же блок-текст. Предикат упал → WARN и «не готово» (анкета работает). Предикат из `main.py` читает кэш
+  `ctx.profiles_ready_cached`. Учитываются `edited_message` и подпись к файлу (`caption`); сбой ответа блокировки (старое
+  сообщение, ошибка Telegram) — WARN, апдейт всё равно не идёт в хендлер.
+- `onboard_gate_keyboard()` — клавиатура с кнопкой «Начать» (её же шлёт `main.py` при старте без полного профиля).
+
 ## Дополнение 11.11 — `triage(..., extra_rows=None)`
 `triage(card, options, *, header=None, extra_rows=None)` — `extra_rows` (список готовых рядов `InlineKeyboardButton`)
 дописывается под вариантами выбора. Кнопки со своим `callback_data` выбор НЕ завершают (их ловит собственный обработчик);

@@ -94,6 +94,13 @@ def _reload_profiles(ctx) -> bool:
     """Перечитать профили и перепроверить конфигурацию скоринга v2 (флаг в обе стороны)."""
     ok = reload_profiles(ctx.app, getattr(ctx, 'textgen', None))
     revalidate_scoring_v2(ctx)
+    if ok:
+        try:
+            from core.background import refresh_profiles_ready, release_deferred
+            refresh_profiles_ready(ctx)
+            release_deferred(ctx)
+        except Exception:
+            _LOG.warning('Could not start deferred background tasks', exc_info=True)
     return ok
 
 
@@ -470,6 +477,14 @@ async def setup(ctx) -> None:
     async def start(message):
         await start_onboard(ctx, message)
 
+    async def welcome(message):
+        from core.onboard_gate import READY_HELP_TEXT, WELCOME_TEXT
+        if getattr(ctx, 'profiles_ready_cached', False):
+            await message.answer(READY_HELP_TEXT)
+        else:
+            await message.answer(WELCOME_TEXT)
+            await start_onboard(ctx, message)
+
     async def profile_cancel(message):
         _profile_flow.pop(owner, None)
         await message.answer("Изменение профиля отменено.")
@@ -483,6 +498,7 @@ async def setup(ctx) -> None:
     def profile_step(*steps):
         return lambda message: _profile_flow.get(owner, {}).get("step") in steps
 
+    dp.message.register(welcome, Command("start"), F.from_user.id == owner)
     dp.message.register(start, Command("onboard"), F.from_user.id == owner)
     dp.message.register(profile_cancel, Command("addprofile_cancel"), F.from_user.id == owner)
     dp.message.register(profile_text, F.text & ~F.text.startswith("/"), F.from_user.id == owner,

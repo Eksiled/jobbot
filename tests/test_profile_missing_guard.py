@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import part_tg_outreach as outreach
-from core.config import PROFILE_MISSING_NOTICE, Profile, profile_is_empty
+from core.config import Profile, profile_is_empty
+from core.onboard_gate import PROFILE_REQUIRED_TEXT
 from part_hh import runner
 
 
@@ -42,7 +43,7 @@ def test_tg_delivery_missing_profile_keeps_status():
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     ctx.db.update_tg_vacancy.assert_not_called()
-    ctx.notifier.send.assert_awaited_once_with(PROFILE_MISSING_NOTICE)
+    ctx.notifier.send.assert_awaited_once_with(PROFILE_REQUIRED_TEXT)
 
 
 @pytest.mark.parametrize('method,args', [(runner.apply_single, ('123',)), (runner.apply_from_tg, (1, '123'))])
@@ -54,7 +55,7 @@ def test_hh_entry_missing_profile(method, args, monkeypatch):
     submit.assert_not_awaited()
     ctx.textgen.assert_not_called()
     ctx.db.hh_update_pre_send.assert_not_called()
-    ctx.notifier.send.assert_awaited_once_with(PROFILE_MISSING_NOTICE)
+    ctx.notifier.send.assert_awaited_once_with(PROFILE_REQUIRED_TEXT)
 
 
 def test_hh_submit_releases_claim():
@@ -71,7 +72,7 @@ def test_tg_nonempty_profile_reaches_normal_delivery_checks(monkeypatch):
     ctx.db.get_tg_vacancy.return_value = None
     asyncio.run(outreach._deliver(ctx, 1, 'recipient', '@recipient', 'hello'))
     ctx.db.get_tg_vacancy.assert_called()
-    assert all(call.args[0] != PROFILE_MISSING_NOTICE for call in ctx.notifier.send.await_args_list)
+    assert all(call.args[0] != PROFILE_REQUIRED_TEXT for call in ctx.notifier.send.await_args_list)
 
 
 def test_autopilot_nonempty_profile_checks_mode(monkeypatch):

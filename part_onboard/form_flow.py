@@ -535,7 +535,7 @@ async def on_callback(ctx, cb) -> None:
             _engaged.add(owner)
             await _answer_cb(cb)
             await _drop_buttons(cb)
-            await _send(cb.message, fs.current_view(draft, refs))
+            await _commit(ctx, cb.message, fs.Result(draft, fs.current_view(draft, refs), changed=False))
         elif data == fs.CB_CANCEL:
             await _answer_cb(cb)
             await _drop_buttons(cb)
@@ -550,10 +550,24 @@ async def on_callback(ctx, cb) -> None:
                 await _stale(ctx, cb, draft, refs)
             else:
                 _engaged.add(owner)
+                result = fs.Result(draft, [], changed=False)
+                await _select_redo_summary(ctx, result, refs)
+                if result.changed:
+                    try:
+                        save_draft(ctx.db, draft)
+                    except Exception:
+                        _LOG.warning("Could not save the onboarding draft", exc_info=True)
+                        await _answer_cb(cb, TEXT_SAVE_FAILED, show_alert=True)
+                        return
+                    await _answer_cb(cb)
+                    await _drop_buttons(cb)
+                    await _send(cb.message, result.messages)
+                    return
                 await _finish(ctx, cb, draft, refs)
-        elif data == fs.CB_REROLES:
-            if draft["step"] != fs.STEP_SUMMARY or (draft.get("redo") and not fs.redo_roles_changed(draft)):
-                await _stale(ctx, cb, draft, refs)
+        elif data == fs.CB_REROLES or data.startswith(fs.CB_REROLES + ":"):
+            if (data != f"{fs.CB_REROLES}:{draft['id']}" or draft["step"] != fs.STEP_SUMMARY
+                    or (draft.get("redo") and not fs.redo_roles_changed(draft))):
+                await _stale(ctx, cb, draft, refs, select=False)
             else:
                 await _reroles(ctx, cb, draft, refs)
         else:
@@ -562,7 +576,7 @@ async def on_callback(ctx, cb) -> None:
             _engaged.add(owner)
             if result.stale:
                 await _answer_cb(cb, fs.TEXT_STALE, show_alert=True)
-                await _send(cb.message, result.messages)
+                await _commit(ctx, cb.message, result)
                 return
             await _answer_cb(cb)
             if result.changed:
@@ -584,10 +598,13 @@ async def on_callback(ctx, cb) -> None:
                 await _send(cb.message, result.messages)
 
 
-async def _stale(ctx, cb, draft, refs) -> None:
+async def _stale(ctx, cb, draft, refs, *, select=True) -> None:
     _engaged.add(ctx.notifier.owner_id)
     await _answer_cb(cb, fs.TEXT_STALE, show_alert=True)
-    await _send(cb.message, fs.current_view(draft, refs))
+    if select:
+        await _commit(ctx, cb.message, fs.Result(draft, fs.current_view(draft, refs), changed=False))
+    else:
+        await _send(cb.message, fs.current_view(draft, refs))
 
 
 async def _start_over(ctx, cb, status) -> None:
@@ -650,10 +667,11 @@ async def _reroles(ctx, cb, draft, refs) -> None:
 
 async def _select_redo_summary(ctx, result, refs) -> None:
     draft = result.draft
-    if not result.changed or draft["step"] != fs.STEP_SUMMARY or not fs.redo_roles_changed(draft):
+    if draft["step"] != fs.STEP_SUMMARY or not fs.redo_roles_changed(draft):
         return
     roles = fs.target_role_names(draft)
-    if {x.strip().casefold() for x in roles} == {x.strip().casefold() for x in draft.get("hh_roles_basis", [])}:
+    if ("hh_roles_basis" in draft and
+            {x.strip().casefold() for x in roles} == {x.strip().casefold() for x in draft["hh_roles_basis"]}):
         return
     try:
         selection = await asyncio.to_thread(select_hh_roles, roles, [], getattr(ctx, "textgen", None))
@@ -662,6 +680,7 @@ async def _select_redo_summary(ctx, result, refs) -> None:
         selection = {"roles": [], "source": "unavailable"}
     draft.update(hh_roles=list(selection.get("roles") or []),
                  hh_roles_source=str(selection.get("source") or ""), hh_roles_basis=roles)
+    result.changed = True
     result.messages[:] = [fs.summary_view(draft, refs)]
 
 

@@ -490,12 +490,18 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
     eff = effective_profile(draft)
     values = summary_values(draft)
     changed = redo_roles_changed(draft)
-    roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
-             if draft.get("redo") and not changed else roles_line(draft["hh_roles"]))
-    if changed and not draft["hh_roles"]:
-        roles = "Не удалось подобрать роли HH; прежние роли сохранятся."
+    attempted = ("hh_roles_basis" in draft and
+                 {x.strip().casefold() for x in target_role_names(draft)} ==
+                 {x.strip().casefold() for x in draft["hh_roles_basis"]})
+    if changed:
+        roles = ("Роли HH будут подобраны." if not attempted else
+                 roles_line(draft["hh_roles"]) if draft["hh_roles"] else
+                 "Не удалось подобрать роли HH; прежние роли сохранятся.")
+    else:
+        roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
+                 if draft.get("redo") else roles_line(draft["hh_roles"]))
     lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles]
-    warning = roles_warning(draft["hh_roles_source"]) if (not draft.get("redo") or changed) and draft["hh_roles_source"] != "llm" else ""
+    warning = roles_warning(draft["hh_roles_source"]) if not draft.get("redo") and draft["hh_roles_source"] != "llm" else ""
     if warning:
         lines.append(warning)
     rows = []
@@ -507,7 +513,7 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
                      + ". Заполни через «Исправить поле» — без этого профиль не сохранить.")
     rows.append([(LABEL_FIX, CB_FIX)])
     if warning or changed:
-        rows.append([(LABEL_REROLES, CB_REROLES)])
+        rows.append([(LABEL_REROLES, f"{CB_REROLES}:{draft['id']}")])
     rows.append([(LABEL_CANCEL, CB_CANCEL)])
     return Msg("\n".join(lines), rows)
 

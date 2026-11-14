@@ -204,7 +204,7 @@ def test_redo_summary_and_reroles_callback(monkeypatch):
     view = fs.summary_view(draft, Refs())
     assert "Роли HH не изменятся" in view.text
     assert "156" not in view.text
-    assert fs.CB_REROLES not in [data for row in view.rows for _, data in row]
+    assert not any(data.startswith(fs.CB_REROLES) for row in view.rows for _, data in row)
     monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
     monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
     stale = AsyncMock()
@@ -212,7 +212,7 @@ def test_redo_summary_and_reroles_callback(monkeypatch):
     monkeypatch.setattr(form_flow, "_stale", stale)
     monkeypatch.setattr(form_flow, "_reroles", reroles)
     ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=567891), app=SimpleNamespace(cfg=None), db=None)
-    cb = SimpleNamespace(data=fs.CB_REROLES, message=SimpleNamespace(), answer=AsyncMock())
+    cb = SimpleNamespace(data=f"{fs.CB_REROLES}:{draft['id']}", message=SimpleNamespace(), answer=AsyncMock())
     asyncio.run(form_flow.on_callback(ctx, cb))
     stale.assert_awaited_once()
     reroles.assert_not_awaited()
@@ -267,6 +267,98 @@ def test_redo_selects_roles_once_and_preserves_on_failure(monkeypatch):
     asyncio.run(form_flow._select_redo_summary(ctx, result, Refs()))
     assert not draft["hh_roles"]
     assert "прежние роли сохранятся" in result.messages[0].text
+
+
+def test_redo_finish_confirms_selected_roles_before_finishing(monkeypatch):
+    from unittest.mock import Mock
+
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    draft.update(step=fs.STEP_SUMMARY, original_target_roles=["Designer"],
+                 answers={"target_roles": ["Analyst"]})
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=567895), app=SimpleNamespace(cfg=None),
+                          db=None, textgen=None)
+    cb = SimpleNamespace(data=f"{fs.CB_FINISH}:{draft['id']}", message=SimpleNamespace(), answer=AsyncMock())
+    monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
+    monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
+    select = Mock(return_value={"roles": [{"id": 7, "name": "Analyst"}], "source": "llm"})
+    monkeypatch.setattr(form_flow, "select_hh_roles", select)
+    save = Mock()
+    monkeypatch.setattr(form_flow, "save_draft", save)
+    send, drop, finish = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(form_flow, "_send", send)
+    monkeypatch.setattr(form_flow, "_drop_buttons", drop)
+    monkeypatch.setattr(form_flow, "_finish", finish)
+
+    asyncio.run(form_flow.on_callback(ctx, cb))
+    select.assert_called_once_with(["Analyst"], [], None)
+    save.assert_called_once_with(ctx.db, draft)
+    cb.answer.assert_awaited_once()
+    drop.assert_awaited_once_with(cb)
+    assert "Роли HH: Analyst" in send.await_args.args[1][0].text
+    finish.assert_not_awaited()
+
+    asyncio.run(form_flow.on_callback(ctx, cb))
+    select.assert_called_once()
+    finish.assert_awaited_once_with(ctx, cb, draft, Refs())
+
+
+@pytest.mark.parametrize("source,roles", [
+    ("unavailable", []), ("fallback", []),
+    ("fallback", [{"id": 7, "name": "Analyst"}]),
+    ("llm", [{"id": 7, "name": "Analyst"}]),
+])
+def test_redo_summary_has_one_honest_hh_line(source, roles):
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    draft.update(step=fs.STEP_SUMMARY, original_target_roles=["Designer"],
+                 answers={"target_roles": ["Analyst"]}, hh_roles=roles, hh_roles_source=source)
+    before = fs.summary_view(draft, Refs()).text
+    assert "Роли HH будут подобраны." in before
+    assert "Не удалось подобрать роли HH" not in before
+    draft["hh_roles_basis"] = ["Analyst"]
+    view = fs.summary_view(draft, Refs())
+    hh_lines = [line for line in view.text.splitlines() if "роли HH" in line or "Роли HH" in line]
+    assert hh_lines == (["Роли HH: Analyst"] if roles else
+                        ["Не удалось подобрать роли HH; прежние роли сохранятся."])
+    assert "⚠️" not in view.text
+    assert f"{fs.CB_REROLES}:{draft['id']}" in [data for row in view.rows for _, data in row]
+
+
+@pytest.mark.parametrize("data", [fs.CB_REROLES, f"{fs.CB_REROLES}:old"])
+def test_old_reroles_never_selects(monkeypatch, data):
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    draft.update(step=fs.STEP_SUMMARY, original_target_roles=["Designer"], answers={"target_roles": ["Analyst"]})
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=567893), app=SimpleNamespace(cfg=None), db=None)
+    cb = SimpleNamespace(data=data, message=SimpleNamespace(), answer=AsyncMock())
+    monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
+    monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
+    select = AsyncMock()
+    monkeypatch.setattr(form_flow, "_select_redo_summary", select)
+    send = AsyncMock()
+    monkeypatch.setattr(form_flow, "_send", send)
+    asyncio.run(form_flow.on_callback(ctx, cb))
+    cb.answer.assert_awaited_once_with(fs.TEXT_STALE, show_alert=True)
+    select.assert_not_awaited()
+    assert "Роли HH будут подобраны." in send.await_args.args[1][0].text
+
+
+@pytest.mark.parametrize("data", [fs.CB_CONTINUE, fs.CB_BACK, f"{fs.CB_FINISH}:old"])
+def test_resume_or_stale_summary_selects_and_saves(monkeypatch, data):
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    draft.update(step=fs.STEP_SUMMARY, original_target_roles=["Designer"], answers={"target_roles": ["Analyst"]})
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=567894), app=SimpleNamespace(cfg=None), db=None,
+                          textgen=None)
+    cb = SimpleNamespace(data=data, message=SimpleNamespace(), answer=AsyncMock())
+    monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
+    monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
+    monkeypatch.setattr(form_flow, "select_hh_roles", lambda *args: {"roles": [], "source": "unavailable"})
+    saved = []
+    monkeypatch.setattr(form_flow, "save_draft", lambda db, value: saved.append(value.copy()))
+    send = AsyncMock()
+    monkeypatch.setattr(form_flow, "_send", send)
+    monkeypatch.setattr(form_flow, "_drop_buttons", AsyncMock())
+    asyncio.run(form_flow.on_callback(ctx, cb))
+    assert saved[0]["hh_roles_basis"] == ["Analyst"]
+    assert "Не удалось подобрать роли HH; прежние роли сохранятся." in send.await_args.args[1][0].text
 
 
 def test_redo_finish_saves_and_rolls_back_roles(tmp_path, monkeypatch):

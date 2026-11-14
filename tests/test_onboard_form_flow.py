@@ -830,12 +830,13 @@ def test_reroles_updates_summary(tmp_path, monkeypatch):
     async def scenario():
         await begin(env)
         await run_to_summary(env)
-        assert fs.CB_REROLES in summary_buttons(env)
+        reroles = f"{fs.CB_REROLES}:{env.draft()['id']}"
+        assert reroles in summary_buttons(env)
         form_flow.select_hh_roles.return_value = ROLES
-        await env.press(fs.CB_REROLES)
+        await env.press(reroles)
         assert "Роли HH: Specialist" in env.chat.last_text()
         assert env.draft()["hh_roles_source"] == "llm"
-        assert fs.CB_REROLES not in [data for row in env.chat.sent[-1][1] for _, data in row]
+        assert not any(data.startswith(fs.CB_REROLES) for row in env.chat.sent[-1][1] for _, data in row)
 
     asyncio.run(scenario())
 

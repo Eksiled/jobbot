@@ -119,3 +119,16 @@
 
 
 `StyleDataError(code)` — неизменяемый результат ошибки данных профиля или промпта; код `profile_data`, WARN с типом исключения.
+
+## `core/style_gate.py` — правило 4б (#150 К7г, 15.11)
+Профиль без одобренного тона (`profile_tone` → `None`) ищет и скорит как обычно; меняется только отклик.
+- `style_missing(profile, cfg) -> bool` — нет одобренного тона (битую запись `approved_tone` логирует WARN).
+- `ask(ctx) -> "go" | "style"` — предупреждение (`triage`, кнопки «✍️ Настроить стиль» / «Всё равно откликнуться»); «style» открывает
+  `part_onboard.style_flow.menu` (ленивый импорт; через адаптер `message.answer` → `notifier.send`), вызывающий ОБЯЗАН остановиться.
+  Только из задач, не из хендлера сообщений.
+- **Где зовётся:** `part_tg_outreach.outreach_task` (после выбора профиля, до генерации; «go» → письмо нейтральное, метка `neutral`),
+  `part_hh.runner.run_apply_dialog` (состояние COVER, раз на профиль в диалоге; «style» → `ApplyDialogOutcome('handled')`, статус вакансии
+  не меняется), `part_tg_outreach.autopilot_tick` — режим `on`: `style_missing` → пропуск кандидата с WARN раз на ключ профиля за тик
+  (статус не меняется, сообщения владельцу нет); режим `shadow` НЕ гейтится («отправил бы» пишется как обычно).
+- Не гейтится: `mail_task` (только черновик, отправляет человек).
+- Тесты: `tests/test_style_gate.py` (`REAL_STYLE_GATE = True`); остальные тесты идут с `tests/conftest.py` (стиль «одобрен»).

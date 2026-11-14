@@ -11,6 +11,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
+from core import style_gate
 from core.agency import AGENCY, AGENCY_BADGE, agency_verdict
 from core.autopilot import (
     Check,
@@ -316,9 +317,11 @@ async def outreach_task(ctx, vac_id):
         if chosen != CHOOSE_CANCEL:
             profile = ctx.app.profile_for(chosen)
             tone = profile_tone(profile, ctx.app.cfg)
+            if tone is None and await style_gate.ask(ctx) == style_gate.STYLE:
+                return
             variant = letter_variant(tone)
             cv_path = effective_cv_path(ctx, chosen)
-            result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
+            result =await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                              with_signature=False, has_cv=bool(cv_path), cfg=ctx.app.cfg, tone=tone)
             draft = result.text
             draft_header = (company_leak_warning(result.company_leak)
@@ -627,6 +630,10 @@ async def autopilot_tick(ctx):
             missing = missing_scoring_fields(profile)
             if missing:
                 _warn_skipped_profile(ctx, warned, best_key, 'профиль неполный: ' + ', '.join(missing))
+                continue
+            if style_gate.style_missing(profile, ctx.app.cfg):
+                # правило 4б: без одобренного стиля автопилот не шлёт (статус не меняем; тень это не гейтит)
+                _warn_skipped_profile(ctx, warned, best_key, 'стиль писем не одобрен')
                 continue
             username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
             failure = first_failure(autopilot_checks(vacancy['text'] or '', profile, ctx.app.cfg,

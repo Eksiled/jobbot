@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from core import catalogs
+from core import catalogs, style_gate
 from core.agency import (
     AGENCY,
     AGENCY_BADGE,
@@ -258,8 +258,10 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                         text = await parser.fetch_vacancy_text(page, url)
                 profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
-                    await nf.send('✍️ Пишу сопроводительное…')
                     tone = profile_tone(profile, ctx.app.cfg)
+                    if tone is None and await style_gate.ask(ctx) == style_gate.STYLE:
+                        return ApplyDialogOutcome('handled')
+                    await nf.send('✍️ Пишу сопроводительное…')
                     variant = letter_variant(tone)
                     cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg, tone=tone)
                     cover_cache[chosen] = (cover, variant, tone)

@@ -779,6 +779,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
         starter_already_text,
         starter_quota,
         starter_report_text,
+        starter_same_profile_text,
         starter_state_after,
     )
     cfg = ctx.app.cfg.onboard
@@ -794,9 +795,18 @@ def start_starter_channels(ctx, profile_key: str) -> str:
     for _ in range(3):
         raw = ctx.db.get_meta(STARTER_META_KEY)
         state = parse_starter_state(raw)
+        if profile_key in state['profiles']:
+            return starter_same_profile_text()
         quota = starter_quota(state, direction, targeted=cfg.starter_targeted,
                               general=cfg.starter_general)
         if quota is None:
+            # Another profile of this direction got the set: remember this profile too,
+            # so its own repeat is told apart (2б).
+            covered = json.dumps(starter_state_after(state, direction, profile_key,
+                                                     targeted_given=False, general_given=False))
+            if ctx.db.onboard_enqueue_starter([], meta_key=STARTER_META_KEY, expected_meta=raw,
+                                              meta_value=lambda inserted, covered=covered: covered) is None:
+                continue
             return starter_already_text(direction_label(direction))
         targeted_due, general_due = quota
         assigned, breakdown, _ = _onboard_candidates(
@@ -812,7 +822,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
         def meta_value(inserted, state=state, targeted=targeted, general=general):
             done = set(inserted)
             return json.dumps(starter_state_after(
-                state, direction, targeted_given=any(name in done for name in targeted),
+                state, direction, profile_key, targeted_given=any(name in done for name in targeted),
                 general_given=any(name in done for name in general)))
 
         inserted = ctx.db.onboard_enqueue_starter(

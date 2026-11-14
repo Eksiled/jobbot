@@ -2051,18 +2051,29 @@ class DB:
         return inserted
 
     @_db_locked
-    def onboard_next_join(self):
+    def onboard_next_join(self, read_wait_attempts):
         """Next pull row waiting for the background join (#150 К6): already read via a
-        cached peer, so the join needs no username resolve. Joins start only after EVERY
-        starter row is on reading (1в, 14.11): while any starter row still waits for its
-        pull activation (`queued`/`joining`), nothing is returned."""
+        cached peer, so the join needs no username resolve. Joins of a starter set start
+        only after every row of THAT set is on reading (1в, 14.11); a set = rows of one
+        starter run (same `queued_at`), so a later profile's set does not hold back an
+        earlier one. A row still waiting for its pull activation stops blocking after
+        `read_wait_attempts` failed attempts (1а)."""
         return self.conn.execute(
-            "SELECT * FROM channel_onboard WHERE status='active' AND mode='pull' "
-            "AND join_state='wanted' AND peer_id IS NOT NULL AND access_hash IS NOT NULL "
-            "AND NOT EXISTS (SELECT 1 FROM channel_onboard WHERE join_state='wanted' "
-            "AND status IN ('queued', 'joining')) "
-            "ORDER BY join_attempts ASC, quality_score DESC, queued_at, username LIMIT 1"
-        ).fetchone()
+            "SELECT * FROM channel_onboard AS c WHERE c.status='active' AND c.mode='pull' "
+            "AND c.join_state='wanted' AND c.peer_id IS NOT NULL AND c.access_hash IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM channel_onboard AS w WHERE w.join_state='wanted' "
+            "AND w.status IN ('queued', 'joining') AND w.queued_at=c.queued_at "
+            "AND COALESCE(w.attempts, 0) < ?) "
+            "ORDER BY c.join_attempts ASC, c.quality_score DESC, c.queued_at, c.username LIMIT 1",
+            (read_wait_attempts,)).fetchone()
+
+    @_db_locked
+    def onboard_join_gave_up_since(self, since):
+        """Starter channels whose join was given up after the attempts ceiling (#150 К6,
+        3а) since `since` — for the batch completion notice."""
+        return [row[0] for row in self.conn.execute(
+            "SELECT DISTINCT target FROM action_log WHERE module='tg_onboard' "
+            "AND action='join_gave_up' AND ts >= ? ORDER BY target", (since,))]
 
     @_db_locked
     def onboard_catalog_candidates(self, spam_cutoff, *, with_samples=True):

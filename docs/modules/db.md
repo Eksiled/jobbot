@@ -99,9 +99,10 @@
   один догон, #150 К6), `onboard_enqueue_starter(rows, *, meta_key, expected_meta, meta_value) -> list[str] | None` (#150 К6:
   `(username, score)` → pull + `join_state='wanted'`, INSERT OR IGNORE + запись meta в одной транзакции (SAVEPOINT) с
   compare-and-set: meta уже не `expected_meta` → ничего не пишет, `None` (вызывающий пересчитывает); `meta_value` —
-  `callable(inserted) -> str`; возвращает вставленные имена), `onboard_next_join()` (следующая активная pull-строка с
+  `callable(inserted) -> str`; возвращает вставленные имена), `onboard_next_join(read_wait_attempts)` (следующая активная pull-строка с
   `join_state='wanted'` и кэшем `peer_id`+`access_hash` — по `join_attempts` ASC, `quality_score` DESC; пусто, пока
-  любая стартовая строка ещё в `queued`/`joining` — 1в). Колонки `channel_onboard.join_state` / `join_attempts`
+  строка ТОГО ЖЕ набора (тот же `queued_at`) ещё в `queued`/`joining` и у неё меньше `read_wait_attempts` попыток —
+  1в/1а), `onboard_join_gave_up_since(since)` (каналы `action_log tg_onboard/join_gave_up` — для «онбординг завершён»). Колонки `channel_onboard.join_state` / `join_attempts`
   (миграция `_MIGRATIONS`), `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
   (#153, 14.11 — по меткам каталога: `status <> 'rejected'`, `purpose='vacancies'`, `liveness IN (active_30d,
   active_90d)`, `kind IN (channel, chat)`, `spam_share` NULL или `< cutoff`; `tier` НЕ фильтр — только вторичный

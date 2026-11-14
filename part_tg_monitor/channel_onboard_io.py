@@ -249,9 +249,8 @@ async def _pause_push(ctx, error):
     """Telegram subscription limit: pause joins account-wide with one alert."""
     if not ctx.db.get_meta('onboard_push_paused'):
         ctx.db.set_meta('onboard_push_paused', error)
-        await ctx.notifier.send('Достигнут лимит подписок Telegram — подписка на новые каналы на '
-                                'паузе (каналы без подписки читаю дальше); освободи место '
-                                '(/cleanup) и повтори.')
+        await ctx.notifier.send('Достигнут лимит подписок Telegram — новые подписки на каналы '
+                                'на паузе; освободи место (/cleanup) и повтори.')
 
 
 def _record_error(ctx, row, reason, *, flood=False, joining=False):
@@ -371,6 +370,8 @@ async def join_one(ctx, row, join):
                 ctx.log.warning('[tg_onboard] @%s: вступить не удалось за %d попыток (%s) — '
                                 'оставляю чтение без подписки', name, attempts,
                                 result.error or result.outcome.value)
+                ctx.db.log('tg_onboard', 'join_gave_up', target=name,
+                           detail=result.error or result.outcome.value)
             ctx.db.onboard_mark(name, join_attempts=attempts,
                                 join_state=None if exhausted else 'wanted',
                                 last_error=result.error or result.outcome.value)
@@ -424,21 +425,18 @@ async def check_requested(ctx, client, index_dialogs, row):
             _error(ctx, exc)
 
 
-def onboard_has_work(db):
+def onboard_has_work(db, read_wait_attempts):
     """Pending onboarding work for the batch completion notice: queued activations or
     starter joins. Joins blocked by the subscription-limit pause are not pending (no
     progress until /cleanup) — the notice must not wait for them (#150 К6)."""
     return bool(db.onboard_next_queued()
-                or (not db.get_meta('onboard_push_paused') and db.onboard_next_join()))
+                or (not db.get_meta('onboard_push_paused')
+                    and db.onboard_next_join(read_wait_attempts)))
 
 
 async def onboard_loop(ctx, client, join, index_dialogs):
     cfg = ctx.app.cfg.onboard
-
-    def has_work():
-        return onboard_has_work(ctx.db)
-
-    had_work = has_work()
+    had_work = onboard_has_work(ctx.db, cfg.starter_read_wait_attempts)
 
     def ensure_batch_start():
         try:
@@ -461,7 +459,8 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                     ctx.log.warning('[tg_onboard] failed to persist extra channel', exc_info=True)
                     break
         attempts = ctx.db.onboard_attempts_since(local_day_start_utc(ctx.app.cfg))
-        row = ctx.db.onboard_next_queued(skip_push=bool(ctx.db.get_meta('onboard_push_paused')),
+        push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
+        row = ctx.db.onboard_next_queued(skip_push=push_paused,
                                          cached_only=attempts >= cfg.daily_cap)
         if row:
             had_work = True
@@ -471,8 +470,7 @@ async def onboard_loop(ctx, client, join, index_dialogs):
         pending = [item for item in ctx.db.onboard_list(status='active', mode='push')
                    if not item['was_member'] and not item['settings_ok']]
         due = ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat())
-        push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
-        to_join = None if push_paused else ctx.db.onboard_next_join()
+        to_join = None if push_paused else ctx.db.onboard_next_join(cfg.starter_read_wait_attempts)
         if to_join:
             had_work = True
             ensure_batch_start()
@@ -501,8 +499,9 @@ async def onboard_loop(ctx, client, join, index_dialogs):
             elif action == 'join':
                 mark_progress(ctx, 'tg_onboard', 'подписка @' + to_join['username'])
                 await join_one(ctx, to_join, join)
-        if had_work and not has_work():
+        if had_work and not onboard_has_work(ctx.db, cfg.starter_read_wait_attempts):
             counts = ctx.db.onboard_counts()
+            gave_up = ()
             try:
                 batch_started_iso = ctx.db.get_meta('onboard_batch_started')
                 if not batch_started_iso:
@@ -511,11 +510,13 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                 if parsed_start.utcoffset() is None:
                     raise ValueError('batch start has no timezone')
                 new = ctx.db.onboard_done_since(batch_started_iso)
+                gave_up = ctx.db.onboard_join_gave_up_since(batch_started_iso)
             except Exception:
                 ctx.log.warning('[tg_onboard] failed to count newly onboarded channels', exc_info=True)
                 new = None
             try:
-                await ctx.notifier.send(completion_text(new, counts, sum(counts.values())))
+                await ctx.notifier.send(completion_text(new, counts, sum(counts.values()),
+                                                        gave_up))
             finally:
                 try:
                     ctx.db.delete_meta('onboard_batch_started')

@@ -313,6 +313,7 @@ async def setup(ctx: AppContext) -> None:
             await msg.answer('Канал не в прослушке')
             return
         description = {'leave': 'отпишусь и перестану слушать',
+                       'leave_if': 'перестану читать; отпишусь, если подписка есть',
                        'stop': 'перестану читать, подписки не было',
                        'request': ('заявка на вступление ждёт одобрения — перестану её ждать и читать канал; '
                                    'если заявку уже одобрили — отпишусь'),
@@ -887,13 +888,15 @@ async def _run_unlisten(ctx, name, action, legacy):
             if _unlisten_choice(ctx, name) != (action, legacy):
                 await ctx.notifier.send('Состояние канала изменилось; повтори /unlisten.')
                 return
-            if action in ('leave', 'request') and in_flood_backoff(ctx):
+            if action in ('leave', 'leave_if', 'request') and in_flood_backoff(ctx):
                 await ctx.notifier.send('FloodWait: канал не убран, повтори /unlisten позже.')
                 return
-            result = await ctx.tg_unlisten_channel(name, action in ('leave', 'request'))
+            result = await ctx.tg_unlisten_channel(name, action in ('leave', 'leave_if', 'request'))
         if result == 'not_found':
             if action == 'request':
                 await ctx.notifier.send(f'✅ @{name} убран: заявку больше не жду.')
+            elif action == 'leave_if':
+                await ctx.notifier.send(f'✅ @{name} убран: подписки в диалогах нет, снял с прослушки.')
             else:
                 await ctx.notifier.send('Подписку в диалогах не нашёл — снял только с прослушки; '
                                         'если подписка осталась, отпишись вручную.')
@@ -941,6 +944,12 @@ async def _run_onboard_cleanup(ctx, block, selected):
                 set_flood_backoff(ctx, secs)
             ctx.log.warning('[onboard] cleanup get_dialogs: %s', exc)
             await ctx.notifier.send(f'Очистка не начата: убрано 0, осталось {len(selected)}.')
+            return
+        if not dialogs:
+            # Класс B: пустой снимок ≠ «подписок нет» — не отписываем и не снимаем молча.
+            ctx.log.warning('[onboard] cleanup: пустой снимок диалогов')
+            await ctx.notifier.send(f'Не удалось проверить подписки — повтори позже: '
+                                    f'убрано 0, осталось {len(selected)}.')
             return
         for index, name in enumerate(selected):
             if in_flood_backoff(ctx):

@@ -1057,14 +1057,20 @@ def test_request_timestamp_migration_preserves_full_wait(tmp_path):
 
     path = tmp_path / 'legacy.sqlite'
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE channel_onboard (username TEXT PRIMARY KEY, mode TEXT, status TEXT)")
-    conn.execute("INSERT INTO channel_onboard VALUES ('old', 'push', 'requested')")
+    conn.execute("CREATE TABLE channel_onboard (username TEXT PRIMARY KEY, mode TEXT, status TEXT,"
+                 " was_member INTEGER DEFAULT 0)")
+    conn.execute("INSERT INTO channel_onboard VALUES ('old', 'push', 'requested', 0)")
+    conn.execute("INSERT INTO channel_onboard VALUES ('joined', 'push', 'active', 0)")
+    conn.execute("INSERT INTO channel_onboard VALUES ('mine', 'push', 'active', 1)")
+    conn.execute("INSERT INTO channel_onboard VALUES ('reader', 'pull', 'active', 0)")
     conn.commit()
     conn.close()
     before = datetime.now(UTC)
     db = DB(path)
     stamp = db.conn.execute("SELECT requested_at FROM channel_onboard WHERE username='old'").fetchone()[0]
     assert before <= datetime.fromisoformat(stamp) <= datetime.now(UTC)
+    flags = {r[0]: r[1] for r in db.conn.execute('SELECT username, bot_joined FROM channel_onboard')}
+    assert flags == {'old': 1, 'joined': 1, 'mine': 0, 'reader': 0}  # Ц1: консервативный бэкфилл
     db.close()
 
 
@@ -1478,4 +1484,63 @@ def test_expired_request_not_counted_and_not_batch_work(tmp_path):
     assert ctx.db.onboard_next_queued()['username'] == 'expired'
     assert ctx.db.onboard_next_queued(batch_only=True) is None
     assert not onboard_has_work(ctx.db, 3)
+    ctx.db.close()
+
+
+def test_expired_request_approved_before_activation_is_bot_joined(tmp_path, monkeypatch):
+    """#164 Ц1 (находка 1): одобрено до активации без peer — was_member остаётся 0, бот отпишется."""
+    import part_tg_monitor.channel_onboard_io as io
+    from part_tg_monitor.channel_onboard import row_may_leave
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('late', 'pull', 1), ('own', 'pull', 1)])
+    ctx.db.onboard_mark('late', requested_at='2000-01-01T00:00:00+00:00', bot_joined=1)
+    entity = SimpleNamespace(id=5, access_hash=6)
+
+    class Client:
+        async def get_input_entity(self, entity):
+            from telethon.tl.types import InputPeerChannel
+            return InputPeerChannel(5, 6)
+
+    async def dialogs(ctx, client, index):
+        return {'late': entity, 'own': entity}
+
+    monkeypatch.setattr(io, 'dialogs_index', dialogs)
+    for name in ('late', 'own'):
+        row = next(r for r in ctx.db.onboard_list() if r['username'] == name)
+        asyncio.run(process_one(ctx, Client(), row, None, None))
+    rows = {r['username']: r for r in ctx.db.onboard_list()}
+    assert rows['late']['was_member'] == 0 and row_may_leave(rows['late'])
+    assert rows['own']['was_member'] == 1 and not row_may_leave(rows['own'])
+    ctx.db.close()
+
+
+def test_onboard_loop_expired_request_alone_gives_no_completion(tmp_path, monkeypatch):
+    """#164 №6/Р1: одна истёкшая заявка в очереди обрабатывается, но «завершён» не шлётся."""
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.notifier.send = AsyncMock()
+    ctx.db.onboard_enqueue([('expired', 'pull', 1)])
+    ctx.db.onboard_mark('expired', requested_at='2000-01-01T00:00:00+00:00', bot_joined=1)
+    ticks = []
+
+    async def activate(ctx, client, row, join, index_dialogs):
+        ticks.append(row['username'])
+        ctx.db.onboard_mark(row['username'], status='active', done_at=io.utcnow_iso())
+
+    async def sleep(ctx, name, delay):
+        if ticks:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(io, 'process_one', activate)
+    monkeypatch.setattr(io, 'background_sleep', sleep)
+    monkeypatch.setattr(io, 'maybe_check_manual_unsubscribes', AsyncMock())
+    try:
+        asyncio.run(io.onboard_loop(ctx, None, None, None))
+    except asyncio.CancelledError:
+        pass
+    assert ticks == ['expired']
+    ctx.notifier.send.assert_not_called()
+    assert ctx.db.get_meta('onboard_batch_started') is None
     ctx.db.close()

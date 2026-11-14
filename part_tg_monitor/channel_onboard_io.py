@@ -23,7 +23,6 @@ from part_tg_monitor.channel_onboard import (
     detect_manual_unsubscribes,
     expired_request_fields,
     final_catch_up,
-    is_expired_request,
     join_step,
     may_activate,
     may_process,
@@ -580,6 +579,7 @@ async def process_one(ctx, client, row, join, index_dialogs):
                                     done_at=utcnow_iso(), last_error=None,
                                     settings_ok=int(result.settings_ok))
                 if result.outcome == JoinOutcome.JOINED:
+                    ctx.db.onboard_mark(name, bot_joined=1)
                     _persist_extra(ctx, name)
             elif result.outcome == JoinOutcome.REMOVED:
                 ctx.db.onboard_mark(name, status='failed', last_error='removed')
@@ -588,7 +588,8 @@ async def process_one(ctx, client, row, join, index_dialogs):
                 await _pause_push(ctx, result.error)
             elif result.error == 'InviteRequestSentError':
                 ctx.db.onboard_mark(name, status='requested', last_error=result.error,
-                                    last_attempt_at=utcnow_iso(), requested_at=utcnow_iso())
+                                    last_attempt_at=utcnow_iso(), requested_at=utcnow_iso(),
+                                    bot_joined=1)
             else:
                 _record_error(ctx, row, result.error or result.outcome.value,
                               flood=result.outcome == JoinOutcome.FLOOD,
@@ -616,7 +617,10 @@ async def process_one(ctx, client, row, join, index_dialogs):
                 from telethon.tl.types import InputPeerChannel
                 if not isinstance(peer, InputPeerChannel):
                     raise ValueError('not a channel')
-                ctx.db.onboard_mark(name, status='active', was_member=int(was_member),
+                # Заявку отправил бот (`bot_joined`): канал в диалогах = её одобрили (в т.ч.
+                # после срока), а не подписка владельца — was_member не ставим (#164 Ц1).
+                ctx.db.onboard_mark(name, status='active',
+                                    was_member=int(was_member and not row['bot_joined']),
                                     peer_id=peer.channel_id, access_hash=peer.access_hash,
                                     done_at=utcnow_iso(), last_error=None)
         except Exception as exc:
@@ -650,6 +654,8 @@ async def join_one(ctx, row, join):
         if step == 'push':
             ctx.db.onboard_mark(name, mode='push', join_state='final_read', last_error=None,
                                 settings_ok=int(result.settings_ok))
+            if result.outcome == JoinOutcome.JOINED:
+                ctx.db.onboard_mark(name, bot_joined=1)
             if not current['was_member']:
                 _persist_extra(ctx, name)
         elif step == 'paused':
@@ -659,7 +665,8 @@ async def join_one(ctx, row, join):
             # Ла: the regular "waiting for approval" status, checked every 6 h by
             # check_requested; join_state stays 'wanted' until the approval.
             ctx.db.onboard_mark(name, status='requested', last_error=result.error,
-                                last_attempt_at=utcnow_iso(), requested_at=utcnow_iso())
+                                last_attempt_at=utcnow_iso(), requested_at=utcnow_iso(),
+                                bot_joined=1)
         elif step == 'stop':
             ctx.db.onboard_mark(name, join_state=None,
                                 last_error=result.error or result.outcome.value)
@@ -739,6 +746,7 @@ async def check_requested(ctx, client, index_dialogs, row):
                 starter = ('join_state' in current.keys()
                            and current['join_state'] in ('wanted', 'request_only'))
                 ctx.db.onboard_mark(row['username'], status='active', mode='push', was_member=0,
+                                    bot_joined=1,
                                     join_state='final_read' if starter else current['join_state'],
                                     done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
                                     peer_id=getattr(entity, 'id', None) or getattr(entity, 'channel_id', None),
@@ -783,9 +791,10 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                     break
         attempts = ctx.db.onboard_attempts_since(local_day_start_utc(ctx.app.cfg))
         push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
-        row = ctx.db.onboard_next_queued(skip_push=push_paused,
-                                         cached_only=attempts >= cfg.daily_cap)
-        if row and not is_expired_request(row):
+        cached_only = attempts >= cfg.daily_cap
+        row = ctx.db.onboard_next_queued(skip_push=push_paused, cached_only=cached_only)
+        if ctx.db.onboard_next_queued(skip_push=push_paused, cached_only=cached_only,
+                                      batch_only=True):
             had_work = True
         if had_work:
             ensure_batch_start()

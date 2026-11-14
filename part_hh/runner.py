@@ -24,7 +24,7 @@ from core.agency import (
     apply_agency_cap,
 )
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, LettersCfg, profile_is_empty
+from core.config import PROJECT_ROOT, LettersCfg, profile_is_empty
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import dedup_roles, hh_canonical_key
@@ -37,6 +37,7 @@ from core.language_req import (
 )
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL
+from core.onboard_gate import PROFILE_REQUIRED_TEXT
 from core.relocation import (
     OFFICE_CUT_REASON,
     RELOC_ABROAD,
@@ -1298,7 +1299,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 if not _profile_missing_logged:
                     _profile_missing_logged = True
                     ctx.log.warning('[part_hh] interactive applying skipped: profile missing')
-                    await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+                    await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
                 break
             if ctx.hh_stop_requested or applied >= remaining or (max_apply and applied >= max_apply):
                 break
@@ -1463,7 +1464,7 @@ async def _submit_locked(ctx, vac_id, url, cover_text, chosen_key, *, dry_run, r
             row = ctx.db.hh_get(vac_id)
             if row and row['status'] == 'drafted':
                 ctx.db.hh_update_pre_send(vac_id, status='matched')
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return _SUBMIT_PAUSED
     try:
         async with _guarded_page(ctx) as page:
@@ -1510,7 +1511,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
     """Отклик на одну вакансию по кнопке из фонового скрининга: открыть, написать
     сопроводительное, показать на подтверждение, отправить. Сериализовано через лок."""
     if not dry_run and profile_is_empty(ctx.app.profile):
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
     if not dry_run and block.markup_paused(ctx):
         await _defer_markup_draft(ctx, vac_id)
@@ -1660,7 +1661,7 @@ def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
 
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
     if profile_is_empty(ctx.app.profile):
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
     if block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)

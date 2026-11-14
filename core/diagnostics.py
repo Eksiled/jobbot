@@ -506,6 +506,8 @@ def _classify_background_tasks(bg):
     ok, warnings = [], []
     for name, item in sorted(bg.items()):
         task_state = item.get('state', item.get('phase', 'нет данных'))
+        if task_state == 'ждёт профиль':
+            continue
         if task_state in OK_STATES:
             ok.append(f"✓ {name.removeprefix('scheduler:')}")
         elif name == 'tg_backfill' and task_state == 'переподключение/догон истории':
@@ -516,6 +518,15 @@ def _classify_background_tasks(bg):
 
 
 def _status_text(ctx: AppContext) -> str:
+    from core.onboard_gate import DRAFT_KV_KEY, profiles_ready, status_line
+    ready = profiles_ready(ctx.app)
+    draft = False
+    if not ready:
+        try:
+            draft = bool(ctx.db.get_meta(DRAFT_KV_KEY))
+        except Exception:
+            log.warning('[status] onboarding draft unavailable', exc_info=True)
+    profile_line = status_line(ready=ready, draft_exists=draft)
     state = "▶️ работает" if ctx.monitoring_active else "⏸ остановлен"
     m = ctx.app.cfg.models
     try:
@@ -535,8 +546,12 @@ def _status_text(ctx: AppContext) -> str:
                             ('нет данных' if bg else 'состояние не зарегистрировано'))
     if warnings:
         bg_line += '\n' + '\n'.join(warnings)
+    waiting = sum(item.get('state') == 'ждёт профиль' for item in bg.values())
+    if waiting:
+        bg_line += f'\n⏸ фон ждёт первого профиля: {waiting} задач'
     return (
-        f"📡 Мониторинг: {state}\n"
+        (f"{profile_line}\n" if profile_line else "")
+        + f"📡 Мониторинг: {state}\n"
         f"{channels}\n"
         f"🧠 LLM-фильтр: {llm}\n"
         + f"📊 Вакансий обработано: {total:,} · в дайджест: {digested:,}\n".replace(',', ' ')

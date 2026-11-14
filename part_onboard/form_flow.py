@@ -34,10 +34,12 @@ from core.cv_store import (
 )
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
 from core.onboard_form import Refs
+from core.onboard_gate import CB_START, DRAFT_KV_KEY
 from part_onboard import form_state as fs
 
 _LOG = logging.getLogger(__name__)
-DRAFT_KEY = "onboard_draft"
+
+DRAFT_KEY = DRAFT_KV_KEY
 MAX_SIZE = 5 * 1024 * 1024
 CV_SUFFIXES = frozenset({".docx", ".pdf", ".txt", ".md"})
 TEXT_ASK_CV = "Пришли файл CV (.docx/.pdf/.txt/.md, до 5 МБ) одним сообщением.\n/onboard_cancel — отмена."
@@ -440,6 +442,10 @@ async def on_text(ctx, message) -> None:
 async def on_callback(ctx, cb) -> None:
     owner = ctx.notifier.owner_id
     data = cb.data or ""
+    if data == CB_START:
+        await _answer_cb(cb)
+        await start(ctx, cb.message)
+        return
     if data == fs.CB_LATER:
         await _drop_buttons(cb)
         await _answer_cb(cb)

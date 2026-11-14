@@ -13,7 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.anomaly_job import check_anomalies
 from core.catalog_autoload import autoload_catalog, stop_autoload
-from core.config import PROFILE_MISSING_NOTICE, load_app, profile_is_empty
+from core.config import load_app
 from core.context import AppContext
 from core.daily_summary import setup as daily_summary_setup
 from core.db import DB
@@ -21,7 +21,8 @@ from core.diagnostics import setup as diagnostics_setup
 from core.logging_setup import setup_logging
 from core.metrics import setup as metrics_setup
 from core.metrics import snapshot_today
-from core.notify import Notifier
+from core.notify import Notifier, onboard_gate_keyboard
+from core.onboard_gate import GATE_TEXT, profiles_ready
 from core.scoring_v2_shadow_io import setup as scoring_v2_setup
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
@@ -76,6 +77,8 @@ async def main() -> None:
     scheduler = _build_scheduler(app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
+    ctx.background_ready = profiles_ready(app)
+    notifier.install_onboard_gate(lambda: profiles_ready(ctx.app))
     from core.flood import restore_flood_backoff
     restore_flood_backoff(ctx)
     from core.health import track_scheduler
@@ -181,9 +184,9 @@ async def main() -> None:
     except Exception:
         log.exception("Не удалось отправить стартовое уведомление")
 
-    if profile_is_empty(app.profile):
+    if not ctx.background_ready:
         try:
-            await notifier.send(PROFILE_MISSING_NOTICE)
+            await notifier.send(GATE_TEXT, reply_markup=onboard_gate_keyboard())
         except Exception:
             log.exception("Не удалось отправить предупреждение об отсутствии профиля")
 

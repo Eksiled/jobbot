@@ -290,7 +290,8 @@ async def setup(ctx: AppContext) -> None:
     def _unregister() -> None:
         client.remove_event_handler(handler)
 
-    _register()
+    from core.background import defer_until_ready
+    defer_until_ready(ctx, "tg_live_handler", _register)
 
     # /stop /resume — пауза/возобновление парсинга.
     ctx.tg_pause = _unregister
@@ -475,10 +476,11 @@ async def setup(ctx: AppContext) -> None:
                 await resume_backfill()
         except Exception:
             ctx.log.exception("[part_tg_monitor] health-check reconnect не удался")
-    ctx.scheduler.add_job(_health_check, "interval", minutes=3, id="tg_health")
-    ctx.scheduler.add_job(_retry_pending, "interval",
+    defer_until_ready(ctx, "job:tg_health", lambda: ctx.scheduler.add_job(
+        _health_check, "interval", minutes=3, id="tg_health"))
+    defer_until_ready(ctx, "job:tg_retry", lambda: ctx.scheduler.add_job(_retry_pending, "interval",
                           minutes=getattr(ctx.app.cfg.tg_monitor, "retry_interval_minutes", 20),
-                          args=[ctx], id="tg_retry", max_instances=1, coalesce=True)
+                          args=[ctx], id="tg_retry", max_instances=1, coalesce=True))
 
     global _client
     _client = client
@@ -489,7 +491,7 @@ async def setup(ctx: AppContext) -> None:
     # Догнать пропущенное при старте. Окно считает сам _backfill по маркеру last_seen
     # (ровно время простоя, потолок _BACKFILL_HOURS) — частые рестарты читают по чуть-чуть,
     # а не сутки заново; при первом запуске (маркера нет) — за сутки.
-    asyncio.create_task(resume_backfill())
+    defer_until_ready(ctx, "tg_startup_backfill", resume_backfill)
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
     from core.background import start_background_loop

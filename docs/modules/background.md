@@ -14,6 +14,18 @@
   делающий вид, что застрявшая задача жива). Пишет `phase`/`last_progress`/`next_run` в status.
 - `background_sleep(ctx, name, seconds, phase)` — сон с одновременной отметкой прогресса.
 
+## Отложенный запуск до первого полного профиля (#150 К5, 14.11)
+- `ctx.background_ready` (ставит `main.py` = `profiles_ready(app)` до setup частей; по умолчанию `True`) и реестр
+  `ctx.background_deferred`. Пока `False`: `start_background_loop` задачу НЕ создаёт, кладёт `(factory, retry_delay)` в реестр,
+  статус `"ждёт профиль"`, возвращает `None`.
+- `defer_until_ready(ctx, name, callback)` — выполнить сразу, если готово, иначе отложить (так отложены живой обработчик постов и
+  стартовый догон `part_tg_monitor`, джобы `tg_health`/`tg_retry`/`tg_replies`/`tg_outreach_autopilot`, ежедневная сводка).
+  Корутина → `create_task` с ссылкой и WARN при сбое.
+- `release_deferred(ctx) -> bool` — один раз: если уже готово или полного профиля всё ещё нет → `False`; иначе
+  `background_ready=True`, запускает всё отложенное по порядку (сбой одного — WARN, остальные идут), чистит реестр. Зовёт
+  `part_onboard._reload_profiles` после записи профиля → фон поднимается без перезапуска. Обратно (удалили все профили) фон не
+  гасится. `stop_background_loops` чистит и реестр.
+
 ## Инварианты-грабли
 - **`_run_supervised` ловит `Exception` → лог + Telegram-алерт + рестарт** через `retry_delay`; НЕ
   трактует падение как штатное завершение. `CancelledError` при `current_task().cancelling() > 0`

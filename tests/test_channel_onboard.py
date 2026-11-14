@@ -873,13 +873,30 @@ def test_subscription_limit_pauses_push_but_not_pull_and_counts_attempt(tmp_path
     ctx.db.close()
 
 
-def test_dialog_cache_and_invalidation(tmp_path):
+def test_empty_dialog_snapshot_is_not_cached(tmp_path):
     ctx = _runtime_context(tmp_path)
     class Client:
         calls = 0
         async def get_dialogs(self):
             self.calls += 1
             return []
+    client = Client()
+    async def run():
+        await dialogs_index(ctx, client, _index_dialogs_by_username)
+        await dialogs_index(ctx, client, _index_dialogs_by_username)
+    asyncio.run(run())
+    assert client.calls == 2
+    assert getattr(ctx, 'tg_dialogs_cache', None) is None
+    ctx.db.close()
+
+
+def test_dialog_cache_and_invalidation(tmp_path):
+    ctx = _runtime_context(tmp_path)
+    class Client:
+        calls = 0
+        async def get_dialogs(self):
+            self.calls += 1
+            return [SimpleNamespace(entity=SimpleNamespace(id=1, username='chan'))]
     client = Client()
     async def run():
         await dialogs_index(ctx, client, _index_dialogs_by_username)

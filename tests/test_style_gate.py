@@ -202,6 +202,16 @@ def test_autopilot_style_notice_once_per_interval(monkeypatch):
     deliver.assert_not_awaited()
 
 
+def test_autopilot_style_notice_silent_without_candidates(monkeypatch):
+    ctx, deliver = autopilot_ctx(monkeypatch)
+    ctx.db.tg_outreach_autopilot_candidates = lambda *a, **kw: []
+    asyncio.run(outreach.autopilot_tick(ctx))
+    ctx.notifier.send.assert_not_awaited()
+    assert ctx.db.get_meta(outreach.STYLE_NOTICE_KEY) is None
+    assert ctx.db.get_meta(outreach.STYLE_NOTICE_TRY_KEY) is None
+    deliver.assert_not_awaited()
+
+
 def test_autopilot_style_notice_failure_backs_off(monkeypatch, caplog):
     ctx, _ = autopilot_ctx(monkeypatch)
     ctx.notifier.send = AsyncMock(side_effect=RuntimeError('network'))

@@ -361,7 +361,7 @@
   дневной кап считает ПОПЫТКИ (`action_log` `tg_onboard/activation_attempt`, `onboard_attempts_since`), не
   активации; `pull_pass` держит лок только на fetch, LLM-обработка — вне лока; пруннинг — без `get_entity`
   (entity из диалогов), с паузой и стопом на флуде, `left` только после успешной отписки; кэш индекса
-  диалогов `dialogs_index` (TTL 120 с, `invalidate_dialogs` после join/leave); при флуде на join кэшируются
+  диалогов `dialogs_index` (TTL 120 с, пустой снимок диалогов не кэшируется — сбой ≠ вердикт; `invalidate_dialogs` после join/leave); при флуде на join кэшируются
   peer_id+access_hash (повтор без резолва); `InviteRequestSent` → статус `requested`, проверка раз в 6 ч из
   диалогов (одобрено → `active` + `mode='push'`); неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
   локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin

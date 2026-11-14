@@ -133,7 +133,7 @@
 - **Где зовётся:** `part_tg_outreach.outreach_task` (после выбора профиля) и `mail_task` (до генерации); `part_hh.runner.run_apply_dialog`
   (COVER, раз на профиль в диалоге; не-go → `ApplyDialogOutcome('style')`: цикл/`apply_single` идут дальше без смены статуса,
   `apply_from_tg` возвращает занятую вакансию в `matched`; основной цикл `run_hh_cycle` в конце прогона снимает отметку доставки (`unmark_hh_canonical_delivered`) — карточка придёт в следующем цикле, в этом без дубля); `part_tg_outreach.autopilot_tick` режим `on` — одна проверка `person_style_missing` до цикла по кандидатам: тик
-  завершается (WARN раз за процесс, статусы вакансий не меняются) и раз в `tg_outreach.autopilot_style_notice_hours` (24)
+  завершается (WARN раз за процесс, статусы вакансий не меняются) и раз в `tg_outreach.autopilot_style_notice_hours` (24) и только когда есть кандидаты на отправку
   владельцу уходит «Автопилот не отправляет: стиль писем не одобрен» + кнопка «Настроить стиль» (метка `kv tg_autopilot_style_notice`; сбой отправки — WARN, метка попытки `tg_autopilot_style_notice_try`, повтор не раньше чем через час).
   Режим `shadow` НЕ гейтится.
 - Тесты: `tests/test_style_gate.py`; тесты с профилями без тона явно подключают фикстуру `no_style_gate` (`tests/conftest.py`).

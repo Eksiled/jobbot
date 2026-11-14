@@ -609,6 +609,8 @@ def _stamp_age_ok(ctx, key, limit):
 async def _style_idle_notice(ctx):
     """Tell the owner once per `autopilot_style_notice_hours` that the live autopilot idles for lack of a style.
 
+    The caller invokes it only when there are send candidates (nothing to send — no notice).
+
     A send failure is not «sent» (no success stamp) but is retried no sooner than `STYLE_NOTICE_RETRY`.
     """
     hours = ctx.app.cfg.tg_outreach.autopilot_style_notice_hours
@@ -648,7 +650,9 @@ async def autopilot_tick(ctx):
             if not _style_missing_logged:
                 ctx.log.warning('[tg_outreach] автопилот не отправляет: стиль писем не одобрен')
                 _style_missing_logged = True
-            await _style_idle_notice(ctx)
+            # уведомляем только в дни, когда автопилот отправил бы (есть кандидаты); нет кандидатов — тишина
+            if next(_candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match), None) is not None:
+                await _style_idle_notice(ctx)
             return
         _style_missing_logged = False
         rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)

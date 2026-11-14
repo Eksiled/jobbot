@@ -80,10 +80,10 @@ def test_script_apply_backs_up_and_stores(tmp_path, capsys):
 def test_script_backup_failure_writes_nothing(tmp_path, monkeypatch):
     db_path, pools = _setup(tmp_path)
 
-    def fail(path):
+    def fail(path, tag):
         raise OSError('disk full')
 
-    monkeypatch.setattr(samples_script, '_backup', fail)
+    monkeypatch.setattr(samples_script, 'backup_database', fail)
     assert samples_script.main(['--db', str(db_path), '--pools', pools[0], '--apply']) == 2
     db = DB(db_path)
     try:
@@ -122,8 +122,6 @@ def test_script_default_reads_three_pool_folders(tmp_path, monkeypatch, capsys):
     # hr_chats_probe has no folder at all: simply no files, no error.
     monkeypatch.setattr(samples_script, 'ALL_POOL_GLOBS',
                         tuple(str(folder / '*.jsonl') for folder in (tgstat, hashtag, hrchats)))
-    # Two applies within one second would collide on the timestamped backup name.
-    monkeypatch.setattr(samples_script, '_backup', lambda path: Path(path))
     assert samples_script.main(['--db', str(db_path), '--apply']) == 0
     assert 'updated: 2' in capsys.readouterr().out
     hrchats.mkdir()

@@ -371,8 +371,10 @@ def test_queue_preview_empty_catalog_without_labels(monkeypatch):
     ctx = context()
     monkeypatch.setattr(diagnostics, '_onboard_candidates',
                         lambda ctx, with_breakdown=False: ([], {}, 0))
-    for labeled, expected in ((0, 'В каталоге нет размеченных каналов — загрузи свежий файл '
-                                  'каталога (scripts/catalog_import.py).'),
+    for labeled, expected in ((0, 'В каталоге нет размеченных каналов — каталог приходит с кодом и '
+                                  'загружается при старте бота: обнови код (git pull) и '
+                                  'перезапусти бота. Если не помогло — при старте был сбой '
+                                  'загрузки каталога, посмотри уведомление или лог.'),
                               (5, 'Подходящих каналов для очереди не найдено.')):
         ctx.db.catalog_labeled_count = Mock(return_value=labeled)
         message = NS(answer=AsyncMock())

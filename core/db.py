@@ -18,6 +18,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from functools import wraps
@@ -291,6 +292,32 @@ def connect_readonly(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def backup_database(path: str | Path, tag: str) -> Path:
+    """Create an exclusive SQLite backup, removing a partial copy on failure."""
+    folder = Path(path).parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    base = folder / f"db.sqlite.{datetime.now():%Y%m%d-%H%M%S}.{tag}"
+    target = base
+    created = False
+    try:
+        suffix = 0
+        while True:
+            try:
+                with target.open("xb"):
+                    created = True
+                break
+            except FileExistsError:
+                suffix += 1
+                target = base.with_name(f"{base.name}.{suffix}")
+        with closing(connect_readonly(path)) as source, closing(sqlite3.connect(target)) as dest:
+            source.backup(dest)
+    except Exception:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def cache_key(*parts: str) -> str:
     """Стабильный ключ кэша из произвольных строк."""
     joined = "\x1f".join(parts)
@@ -520,13 +547,16 @@ class DB:
 
     @_db_locked
     def set_meta(self, key: str, value: str) -> None:
+        self._write_meta(key, value)
+        self.conn.commit()
+
+    def _write_meta(self, key: str, value: str) -> None:
         self.conn.execute(
             "INSERT INTO kv(key, value, updated_at) VALUES (?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
             "updated_at=excluded.updated_at",
             (key, value, utcnow_iso()),
         )
-        self.conn.commit()
 
     @_db_locked
     def delete_meta(self, key: str) -> None:
@@ -1823,31 +1853,9 @@ class DB:
         """Insert new rows (existing ones untouched) and, for `fill` rows, set
         `catalog_transfer.FILL_COLUMNS` only where the local value is NULL.
         Returns (added, ignored, filled); one SAVEPOINT — a failure writes nothing."""
-        from core.catalog_transfer import EXPORT_COLUMNS, FILL_COLUMNS
-
-        added = filled = 0
         self.conn.execute("SAVEPOINT catalog_import")
         try:
-            for row in rows:
-                columns = [column for column in EXPORT_COLUMNS if column in row]
-                names = [*columns, "source", "first_seen", "updated_at"]
-                now = utcnow_iso()
-                values = [*(row[column] for column in columns), source, now, now]
-                cursor = self.conn.execute(
-                    f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
-                    f"VALUES ({', '.join('?' for _ in names)})", values)
-                added += cursor.rowcount
-            for row in fill:
-                columns = [column for column in FILL_COLUMNS if row.get(column) is not None]
-                if not columns:
-                    continue
-                cursor = self.conn.execute(
-                    "UPDATE channel_catalog SET "
-                    + ", ".join(f"{column}=COALESCE({column}, ?)" for column in columns)
-                    + ", updated_at=? WHERE username=? AND ("
-                    + " OR ".join(f"{column} IS NULL" for column in columns) + ")",
-                    [*(row[column] for column in columns), utcnow_iso(), row["username"]])
-                filled += cursor.rowcount
+            added, filled = self._import_catalog_rows(rows, fill, source)
             self.conn.execute("RELEASE SAVEPOINT catalog_import")
         except Exception:
             self.conn.execute("ROLLBACK TO SAVEPOINT catalog_import")
@@ -1855,6 +1863,50 @@ class DB:
             raise
         self.conn.commit()
         return added, len(rows) - added, filled
+
+    def _import_catalog_rows(self, rows, fill, source):
+        from core.catalog_transfer import EXPORT_COLUMNS, FILL_COLUMNS
+
+        added = filled = 0
+        for row in rows:
+            columns = [column for column in EXPORT_COLUMNS if column in row]
+            names = [*columns, "source", "first_seen", "updated_at"]
+            now = utcnow_iso()
+            values = [*(row[column] for column in columns), source, now, now]
+            cursor = self.conn.execute(
+                f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
+                f"VALUES ({', '.join('?' for _ in names)})", values)
+            added += cursor.rowcount
+        for row in fill:
+            columns = [column for column in FILL_COLUMNS if row.get(column) is not None]
+            if not columns:
+                continue
+            cursor = self.conn.execute(
+                "UPDATE channel_catalog SET "
+                + ", ".join(f"{column}=COALESCE({column}, ?)" for column in columns)
+                + ", updated_at=? WHERE username=? AND ("
+                + " OR ".join(f"{column} IS NULL" for column in columns) + ")",
+                [*(row[column] for column in columns), utcnow_iso(), row["username"]])
+            filled += cursor.rowcount
+        return added, filled
+
+    @_db_locked
+    def import_catalog_with_marker(self, raw_rows, *, marker_key: str, marker: dict):
+        """Plan and import catalog rows and their marker atomically."""
+        from core.catalog_transfer import plan_import
+
+        self.conn.execute("SAVEPOINT catalog_autoload")
+        try:
+            plan = plan_import(raw_rows, self.catalog_names())
+            added, filled = self._import_catalog_rows(plan.to_add, plan.to_fill, "import")
+            self._write_meta(marker_key, json.dumps({**marker, "added": added, "filled": filled}))
+            self.conn.execute("RELEASE SAVEPOINT catalog_autoload")
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT catalog_autoload")
+            self.conn.execute("RELEASE SAVEPOINT catalog_autoload")
+            raise
+        self.conn.commit()
+        return plan, added, filled
 
     @_db_locked
     def set_catalog_samples(self, samples: dict[str, list[str]]) -> int:

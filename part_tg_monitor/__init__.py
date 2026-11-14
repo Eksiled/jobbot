@@ -283,14 +283,23 @@ async def setup(ctx: AppContext) -> None:
     handler = _make_handler(ctx, digest, monitored)
     entities_list = list(entities)   # изменяемый список (для горячего добавления)
 
+    def _filter_current_channels() -> None:
+        kept, names = _filter_inherited_channels(
+            entities_list, monitored, getattr(ctx.app, 'config_file_channels', set()),
+            ctx.app.cfg.tg_monitor.channels)
+        entities_list[:] = kept
+        monitored.intersection_update(names)
+
     def _register() -> None:
+        _filter_current_channels()
         if entities_list:
             client.add_event_handler(handler, events.NewMessage(chats=entities_list))
 
     def _unregister() -> None:
         client.remove_event_handler(handler)
 
-    _register()
+    from core.background import defer_until_ready
+    defer_until_ready(ctx, "tg_live_handler", _register)
 
     # /stop /resume — пауза/возобновление парсинга.
     ctx.tg_pause = _unregister
@@ -302,6 +311,8 @@ async def setup(ctx: AppContext) -> None:
     ctx.tg_onboard_lock = asyncio.Lock()
 
     def _listen(uname, ent):
+        if not any(normalize(c) == uname for c in cfg.channels):
+            cfg.channels.append('@' + uname)
         if not any(uname in {normalize(getattr(e, 'username', '')),
                              *(normalize(n) for n in _iter_active_usernames(e))}
                    for e in entities_list):
@@ -310,8 +321,6 @@ async def setup(ctx: AppContext) -> None:
             if ctx.monitoring_active:
                 _register()
         monitored.add(uname)
-        if not any(normalize(c) == uname for c in cfg.channels):
-            cfg.channels.append('@' + uname)
 
     async def join_channel(username: str, *, queue=False, recovering=False,
                            peer_id=None, access_hash=None, locked=False) -> JoinResult:
@@ -444,6 +453,7 @@ async def setup(ctx: AppContext) -> None:
         except Exception:
             ctx.log.exception("[part_tg_monitor] переподключение не удалось")
         try:
+            _filter_current_channels()
             await _backfill(ctx, client, digest, monitored, list(entities_list))
             mark_progress(ctx, "tg_backfill", "проход закончен")
         except Exception as exc:
@@ -475,10 +485,11 @@ async def setup(ctx: AppContext) -> None:
                 await resume_backfill()
         except Exception:
             ctx.log.exception("[part_tg_monitor] health-check reconnect не удался")
-    ctx.scheduler.add_job(_health_check, "interval", minutes=3, id="tg_health")
-    ctx.scheduler.add_job(_retry_pending, "interval",
+    defer_until_ready(ctx, "job:tg_health", lambda: ctx.scheduler.add_job(
+        _health_check, "interval", minutes=3, id="tg_health"))
+    defer_until_ready(ctx, "job:tg_retry", lambda: ctx.scheduler.add_job(_retry_pending, "interval",
                           minutes=getattr(ctx.app.cfg.tg_monitor, "retry_interval_minutes", 20),
-                          args=[ctx], id="tg_retry", max_instances=1, coalesce=True)
+                          args=[ctx], id="tg_retry", max_instances=1, coalesce=True))
 
     global _client
     _client = client
@@ -489,7 +500,7 @@ async def setup(ctx: AppContext) -> None:
     # Догнать пропущенное при старте. Окно считает сам _backfill по маркеру last_seen
     # (ровно время простоя, потолок _BACKFILL_HOURS) — частые рестарты читают по чуть-чуть,
     # а не сутки заново; при первом запуске (маркера нет) — за сутки.
-    asyncio.create_task(resume_backfill())
+    defer_until_ready(ctx, "tg_startup_backfill", resume_backfill)
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
     from core.background import start_background_loop
@@ -575,6 +586,16 @@ async def _prune_membership(ctx, client, username):
         if secs is not None:
             set_flood_backoff(ctx, secs)
         ctx.log.warning('[part_tg_monitor] не удалось отписаться от @%s: %s', username, exc)
+
+
+def _filter_inherited_channels(entities, monitored, config_file_channels, current_channels):
+    from part_tg_monitor.channel_onboard import normalize
+    current = {name.lstrip('@').lower() for name in current_channels}
+    removed = set(config_file_channels) - current
+    kept = [entity for entity in entities
+            if not ({normalize(getattr(entity, 'username', '') or ''),
+                     *(normalize(name) for name in _iter_active_usernames(entity))} & removed)]
+    return kept, monitored - removed
 
 
 def _make_handler(ctx: AppContext, digest, monitored: set[str]):

@@ -34,10 +34,12 @@ from core.cv_store import (
 )
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
 from core.onboard_form import Refs
+from core.onboard_gate import CB_START, DRAFT_KV_KEY
 from part_onboard import form_state as fs
 
 _LOG = logging.getLogger(__name__)
-DRAFT_KEY = "onboard_draft"
+
+DRAFT_KEY = DRAFT_KV_KEY
 MAX_SIZE = 5 * 1024 * 1024
 CV_SUFFIXES = frozenset({".docx", ".pdf", ".txt", ".md"})
 TEXT_ASK_CV = "Пришли файл CV (.docx/.pdf/.txt/.md, до 5 МБ) одним сообщением.\n/onboard_cancel — отмена."
@@ -47,8 +49,7 @@ TEXT_SINGLE_MODE = ("Сейчас активен единственный про
 TEXT_READ_FAILED = "Не удалось прочитать черновик анкеты; проверь лог."
 TEXT_SAVE_FAILED = "Не удалось сохранить ответ; проверь лог и попробуй ещё раз."
 TEXT_ALREADY_APPLIED = "✅ Профиль „{title}“ уже создан по этой анкете. Новую анкету — /onboard."
-TEXT_CHANNELS_CLEARED = ("Каналы из общего config/config.yaml для тебя отключены: список станет пустым после "
-                         "перезапуска бота (до него мониторинг слушает прежние каналы).")
+TEXT_CHANNELS_CLEARED = "Каналы из общего config/config.yaml отключены; перезапуск не нужен."
 TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
                              "слушать; проверь лог и подбери свои каналы командой /channels.")
 APPLIED = "applied"
@@ -463,6 +464,10 @@ async def on_text(ctx, message) -> None:
 async def on_callback(ctx, cb) -> None:
     owner = ctx.notifier.owner_id
     data = cb.data or ""
+    if data == CB_START:
+        await _answer_cb(cb)
+        await start(ctx, cb.message)
+        return
     if data == fs.CB_LATER:
         await _drop_buttons(cb)
         await _answer_cb(cb)
@@ -700,6 +705,7 @@ async def _finish(ctx, cb, draft, refs) -> None:
         _LOG.warning("Could not prepare the questionnaire profile", exc_info=True)
         await _answer_cb(cb, "Не удалось сохранить профиль; проверь лог и попробуй ещё раз.", show_alert=True)
         return
+    channels_note = _clear_inherited_channels(po, ctx) if first_profile else ""
     try:
         binding = write_profile(ctx, key, profile, draft["hh_roles"], draft["cv_name"], cv_bytes)
     except po._IncompleteProfileRollback:
@@ -714,7 +720,6 @@ async def _finish(ctx, cb, draft, refs) -> None:
         await _answer_cb(cb, "Не удалось сохранить профиль; проверь лог и попробуй ещё раз.", show_alert=True)
         return
     _discard_draft(ctx, "Profile saved")
-    channels_note = _clear_inherited_channels(po) if first_profile else ""
     _engaged.discard(ctx.notifier.owner_id)
     await _answer_cb(cb)
     await _drop_buttons(cb)
@@ -726,17 +731,19 @@ async def _finish(ctx, cb, draft, refs) -> None:
                               [("Позже", fs.CB_LATER)]]))
 
 
-def _clear_inherited_channels(po) -> str:
+def _clear_inherited_channels(po, ctx) -> str:
     """First profile of the installation: stop inheriting `tg_monitor.channels` of the shared config.yaml.
 
     Writes `tg_monitor.channels: []` to the overrides unless the operator's own settings define the key.
-    The running monitor keeps its channel set until a restart. Returns a note for the finish reply; a
-    failure never undoes the profile.
+    Update the loaded configuration before releasing deferred monitoring.
     """
     try:
         if app_config.operator_defines_channels(app_config.CONFIG_LOCAL_PATH, app_config.OVERRIDES_PATH):
             return ""
         po.set_override(["tg_monitor", "channels"], [])
+        inherited = ctx.app.config_file_channels
+        channels = ctx.app.cfg.tg_monitor.channels
+        channels[:] = [channel for channel in channels if channel.lstrip("@").lower() not in inherited]
     except Exception:
         _LOG.warning("Could not clear the channels inherited from config.yaml", exc_info=True)
         return TEXT_CHANNELS_NOT_CLEARED

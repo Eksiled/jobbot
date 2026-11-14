@@ -8,7 +8,7 @@
 нейросети анкеты — `core/onboard_llm.py`. Чтение файла CV — `core/cv_read.read_cv(path)` (txt/md/docx/pdf → текст).
 
 ## `part_onboard/__init__.py` — точки входа
-- `setup(ctx)` регистрирует `/onboard`, хендлеры меню профилей и анкету (`form_flow.register(ctx)`).
+- `setup(ctx)` регистрирует `/start` (#150 К5: без полного профиля — `WELCOME_TEXT` и вход в анкету, с профилем — `READY_HELP_TEXT`), `/onboard`, хендлеры меню профилей и анкету (`form_flow.register(ctx)`).
 - `start_onboard(ctx, message)` (`/onboard`, кнопка «📄 Настройка по CV» — `set:do_onboard`) и `start_profile(ctx, cb)`
   («➕ Добавить из CV» — `set:profadd`) — обе ведут в одну анкету `form_flow.start` (решение владельца 1а, 14.11).
 - **Отдельной ветки одиночного профиля больше нет (#150 К2, 14.11):** удалены функции `onboard`, `apply_onboard`,
@@ -18,6 +18,9 @@
   (`core/diagnostics.py`).
 - Одиночный режим (`config/profile.local.yaml` от прежней установки) читается как раньше, но анкета в нём не запускается —
   бот объясняет, что файл надо убрать/переименовать (решение владельца 2а; автоперенос — отдельной задачей).
+- **Известное ограничение (#150 К5, решение владельца 14.11 — оставить):** неполный одиночный `profile.local.yaml` закрыт
+  блокировкой до онборда, а анкета в одиночном режиме не стартует — выход только убрать/переименовать файл (одиночного
+  режима ни у кого нет, партнёр ставит проект с нуля).
 
 ## `part_onboard/form_flow.py` — анкета в боте (#150 К2, 14.11)
 I/O-оболочка анкеты: приём CV, вопросы, сводка, запись профиля. Логика шагов — в `form_state` (чистая).
@@ -86,6 +89,19 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   частей) и ввод в меню профилей (регистрируется в `part_onboard.setup` до анкеты) работают и при «включённой» анкете.
   Текстовые хендлеры частей, которые настраиваются после `part_onboard`, текста не получат, пока анкета «включена» и ждёт
   текст. Правка профиля из меню анкету «выключает».
+
+- **#150 К5:** кнопка «Начать» блокировки (`oform:start` = `core.onboard_gate.CB_START`) обрабатывается в `on_callback` ДО `_lock`
+  и чтения черновика → `start(ctx, cb.message)` (сам берёт `_lock`; asyncio.Lock не реентерабелен). Ключ черновика `DRAFT_KEY` =
+  `core.onboard_gate.DRAFT_KV_KEY`, префикс `form_state.PREFIX` = `core.onboard_gate.FORM_CALLBACK_PREFIX` (один источник).
+- `_reload_profiles(ctx)` (`part_onboard/__init__.py`) после успешной перезагрузки зовёт `core.background.release_deferred(ctx)` —
+  так `_finish` → `write_profile` поднимает отложенный фон без перезапуска; сбой запуска фона — WARN, профиль не откатывается.
+  Перед этим `_reload_profiles` пересчитывает кэш готовности (`core.background.refresh_profiles_ready`).
+- **Унаследованные каналы на первом профиле (#150 К5):** `_clear_inherited_channels(po, ctx)` вызывается ДО `write_profile`
+  (значит, до `release_deferred`): override `tg_monitor.channels: []` + из уже загруженного `cfg.tg_monitor.channels` убираются
+  каналы `app.config_file_channels` (свои `data/extra_channels.txt` остаются); отложенный TG-монитор поднимается без них, перезапуск
+  не нужен. Если профиль потом откатился — каналы всё равно сброшены (на первом профиле ещё ничего не слушается).
+- Текст блокировки `GATE_TEXT` не просит прислать CV, а зовёт нажать «Начать» (или /onboard): CV без входа в анкету не принимается
+  (решение владельца 1а).
 
 ## `part_onboard/form_state.py` — чистые переходы анкеты
 Черновик + событие → новый черновик + сообщения (`Result(draft, messages, changed, stale)`, `Msg(text, rows)`); без Telegram,
@@ -271,6 +287,23 @@ CV, загруженный в бот, сохраняется как файл д�
   общих слов — лишь для сортировки, не для включения (иначе «руководитель/отдела» тащит чужие роли).
   Сбой загрузки каталога → `[]` (WARN), не падаем. Кандидаты дедуплицируются по `id` с сохранением порядка ДО среза top-3
   (11.11: одна роль в нескольких категориях каталога давала «Руководитель проектов (ID 107)» ×3).
+
+## `core/onboard_gate.py` — блокировка до первого полного профиля (#150 К5, 14.11)
+Чистый модуль (без aiogram): готовность профилей и решение «пускать/не пускать» апдейт до онборда. Обвязка — middleware в
+`core/notify.py`, отложенный фон — `core/background.py`.
+- `app_profiles(app)` — профили, с которыми работает система: `app.profiles.values()`, иначе `[app.profile]`, если он не пустой.
+- `has_complete_profile(profiles)` — есть ли профиль с `onboard_form.missing_fields == []`; исключение при проверке — WARN, профиль
+  считается неполным. `profiles_ready(app)` = `has_complete_profile(app_profiles(app))`. **«Профиля нет» = нет ни одного ПОЛНОГО**
+  (профили есть, но все неполные — то же самое; решение владельца 20).
+- `command_name(text)` — `/Start@Bot x` → `start`. `decide(*, ready, kind, text, callback_data) -> Verdict` (`ALLOW`/`BLOCK`/
+  `ALLOW_IF_HANDLED`): готово → всё пропускаем; кнопка → только префикс `oform:`; команда → только `ALLOWED_COMMANDS`
+  (`start`, `help`, `status`, `ping`, `health`, `onboard`, `onboard_cancel`); не-команда (текст, документ) → `ALLOW_IF_HANDLED`
+  (берёт анкета, иначе middleware отвечает блок-текстом); прочие апдейты → пропуск.
+- `status_line(*, ready, draft_exists)` — строка `/status`: «Профиль не настроен — начни с /start» / «Анкета профиля не закончена —
+  продолжить: /onboard» + «Фоновые задачи ждут профиль»; при готовности — `None`.
+- Константы: `FORM_CALLBACK_PREFIX`, `CB_START` (`oform:start`), `DRAFT_KV_KEY` (`onboard_draft`), `ALLOWED_COMMANDS`, тексты
+  `GATE_TEXT`, `START_LABEL`, `WELCOME_TEXT`, `READY_HELP_TEXT`, `PROFILE_REQUIRED_TEXT` (замена `PROFILE_MISSING_NOTICE` в
+  guard'ах HH и аутрича; сама константа в `core/config.py` пока осталась без ссылок — удалить после свода К7б).
 
 ## `core/onboard_form.py` — ядро анкеты онборда (#150 К1, 14.11)
 Чистый модуль (без I/O, БД, Telegram и нейросети): описание анкеты одним списком + разбор и проверка ответов.

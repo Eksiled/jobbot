@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import PROFILE_MISSING_NOTICE, Config, Profile
+from core.config import Config, Profile
 from core.db import DB
 from core.notify import Decision
+from core.onboard_gate import PROFILE_REQUIRED_TEXT
 from core.relocation import OFFICE_CUT_REASON
 from part_hh import runner
 
@@ -199,7 +200,7 @@ def test_interactive_empty_profile_notifies_once_and_releases_cards(tmp_path, mo
             assert row['last_recommended_run'] is None
 
     submit.assert_not_awaited()
-    assert sum(call.args == (PROFILE_MISSING_NOTICE,) for call in ctx.notifier.send.await_args_list) == 1
+    assert sum(call.args == (PROFILE_REQUIRED_TEXT,) for call in ctx.notifier.send.await_args_list) == 1
     assert caplog.text.count('interactive applying skipped: profile missing') == 1
     ctx.db.close()
 

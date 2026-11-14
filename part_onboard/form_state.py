@@ -54,10 +54,12 @@ from core.onboard_form import (
     unfilled_required,
     validate_keywords,
 )
+from core.onboard_gate import FORM_CALLBACK_PREFIX
 from core.scoring_v2 import PLANK_CURRENCIES
 
 VERSION = 1
-PREFIX = "oform:"
+
+PREFIX = FORM_CALLBACK_PREFIX
 STEP_FIELD = "field"
 STEP_SUMMARY = "summary"
 STEP_FIX_PICK = "fix_pick"

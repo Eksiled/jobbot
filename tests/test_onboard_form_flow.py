@@ -131,7 +131,7 @@ class Env:
     def __init__(self, root, db=None, textgen=None):
         self.chat = Chat()
         self.db = db or FakeDB()
-        self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}),
+        self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}, config_file_channels=set()),
                       notifier=NS(owner_id=OWNER, bot=NS(download=self._download)),
                       db=self.db, textgen=textgen or FakeTextgen())
 
@@ -295,8 +295,8 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     binding = env.ctx.app.cfg.resumes[0]
     assert binding.key == "specialist" and binding.professional_role == [11]
     assert binding.cv_path == "data/cv/specialist/cv.txt" and binding.hh_title == ""
-    assert isolated.call_args_list[0].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
-    assert isolated.call_args_list[1].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_args_list[0].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_args_list[1].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
     assert isolated.call_count == 2
     assert (tmp_path / "data/cv/specialist/cv.txt").read_bytes() == CV_TEXT
     assert form_flow.DRAFT_KEY not in env.db.kv
@@ -638,7 +638,9 @@ def test_finish_rollback_keeps_draft(tmp_path, isolated, monkeypatch):
     assert not (tmp_path / "config/profile.specialist.local.yaml").exists()
     assert not (tmp_path / "data/cv/specialist").exists()
     assert env.ctx.app.cfg.resumes == []
-    assert isolated.call_count == 2 and isolated.call_args.args[1] == []
+    # First-profile inherited channels are cleared before the save, even if it rolls back.
+    assert isolated.call_count == 3 and isolated.call_args.args[1] == []
+    assert isolated.call_args_list[0].args == (["tg_monitor", "channels"], [])
     assert env.draft()["step"] == fs.STEP_SUMMARY
     assert read_draft_cv(tmp_path, "cv.txt") == CV_TEXT
 
@@ -917,6 +919,53 @@ def test_first_profile_reply_mentions_cleared_channels(tmp_path, isolated):
     asyncio.run(scenario())
     isolated.assert_any_call(["tg_monitor", "channels"], [])
     assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.last_text()
+
+
+def test_first_profile_clears_before_deferred_registration(tmp_path, monkeypatch):
+    import logging
+
+    from core.background import defer_until_ready, release_deferred
+    from part_tg_monitor import _filter_inherited_channels
+
+    env = Env(tmp_path)
+    ctx = env.ctx
+    ctx.app.config_file_channels = {"inherited"}
+    ctx.app.cfg.tg_monitor.channels = ["@Inherited", "@extra"]
+    ctx.background_ready = False
+    ctx.background_deferred = {}
+    ctx.background_tasks = {}
+    ctx.background_status = {}
+    ctx.log = logging.getLogger("test.order")
+    entities = [NS(username="inherited"), NS(username="extra")]
+    registered = []
+    def register():
+        kept, monitored = _filter_inherited_channels(
+            entities, {"inherited", "extra"}, ctx.app.config_file_channels,
+            ctx.app.cfg.tg_monitor.channels)
+        registered.append(([entity.username for entity in kept], monitored))
+    defer_until_ready(ctx, "tg_live_handler", register)
+    original = form_flow.write_profile
+    def write(*args):
+        assert ctx.app.cfg.tg_monitor.channels == ["@extra"]
+        ctx.profiles_ready_cached = True
+        release_deferred(ctx)
+        return original(*args)
+    monkeypatch.setattr(form_flow, "write_profile", write)
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+    asyncio.run(scenario())
+    assert registered == [(["extra"], {"extra"})]
+
+
+def test_filter_inherited_channels_preserves_runtime_channels():
+    from part_tg_monitor import _filter_inherited_channels
+    entities = [NS(username="Old"), NS(username="extra"), NS(username="later")]
+    kept, monitored = _filter_inherited_channels(
+        entities, {"old", "extra", "later"}, {"old"}, ["@extra"])
+    assert [entity.username for entity in kept] == ["extra", "later"]
+    assert monitored == {"extra", "later"}
 
 
 @pytest.mark.parametrize("own_file", ["CONFIG_LOCAL_PATH", "OVERRIDES_PATH"])

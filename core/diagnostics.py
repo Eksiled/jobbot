@@ -922,6 +922,7 @@ async def _run_onboard_cleanup(ctx, block, selected):
     from core.db import utcnow_iso
     from core.flood import flood_seconds, set_flood_backoff
     from part_tg_monitor import _index_dialogs_by_username
+    from part_tg_monitor.channel_onboard import row_may_leave
     from part_tg_monitor.channel_onboard_io import dialogs_index
 
     selected = sorted(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
@@ -953,8 +954,7 @@ async def _run_onboard_cleanup(ctx, block, selected):
                         continue
                     rows = {r['username']: r for r in ctx.db.onboard_list()}
                     row = rows.get(name)
-                    leave = (row is None or (not row['was_member'] and
-                             (row['mode'] == 'push' or row['status'] == 'requested')))
+                    leave = row_may_leave(row)
                     if await ctx.tg_cleanup_channel(name, leave, dialogs) is False:
                         continue
                     if row is not None:

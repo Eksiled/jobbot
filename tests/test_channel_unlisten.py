@@ -495,3 +495,64 @@ def test_fetch_started_before_strike_cannot_confirm_it(tmp_path):
     asyncio.run(reconcile_manual_unsubscribes(ctx, fresh, remove))
     remove.assert_awaited_once_with('gone')
     ctx.db.close()
+
+
+def _expired(ctx, name='late', member=0, requested_at='2000-01-01T00:00:00+00:00'):
+    ctx.db.onboard_enqueue([(name, 'pull', 1)])
+    ctx.db.onboard_mark(name, status='active', mode='pull', peer_id=1, access_hash=2,
+                        was_member=member, requested_at=requested_at, last_error='request_expired')
+    return next(r for r in ctx.db.onboard_list() if r['username'] == name)
+
+
+def test_expired_request_approved_later_may_leave(tmp_path):
+    """#164 О2: заявку одобрили после срока — отписываемся; подписку владельца и чистый pull не трогаем."""
+    from part_tg_monitor import _unlisten_may_leave
+    from part_tg_monitor.channel_onboard import row_may_leave
+
+    ctx = _ctx(tmp_path)
+    late = _expired(ctx)
+    owned = _expired(ctx, 'mine', member=1)
+    plain = _expired(ctx, 'plain', requested_at=None)
+    assert row_may_leave(late) and not row_may_leave(owned) and not row_may_leave(plain)
+    assert row_may_leave(None)
+    assert _unlisten_may_leave('late', late, []) and not _unlisten_may_leave('late', late, ['@late'])
+    assert not _unlisten_may_leave('mine', owned, []) and not _unlisten_may_leave('plain', plain, [])
+    rows = [late, owned, plain]
+    assert classify_unlisten('late', rows, [], []) == 'leave'
+    assert classify_unlisten('mine', rows, [], []) == 'stop'
+    assert classify_unlisten('plain', rows, [], []) == 'stop'
+    ctx.db.close()
+
+
+def test_cleanup_channel_leaves_expired_request(tmp_path, monkeypatch):
+    """Прод-путь /cleanup: отписка от истёкшей заявки, пустой список диалогов ≠ «нет подписки»."""
+    import pytest
+
+    from part_tg_monitor import _cleanup_channel
+
+    ctx = _ctx(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    _expired(ctx, 'late')
+    _expired(ctx, 'mine', member=1)
+    _expired(ctx, 'plain', requested_at=None)
+    client = AsyncMock()
+    removed = []
+    entity = SimpleNamespace(id=1, access_hash=2)
+
+    def remove(name, row):
+        removed.append(name)
+
+    async def run(name, leave, dialogs):
+        return await _cleanup_channel(ctx, client, remove, name, leave, dialogs)
+
+    dialogs = {'late': entity, 'mine': entity, 'plain': entity}
+    assert asyncio.run(run('late', True, dialogs)) is True
+    assert client.await_count == 1 and removed == ['late']
+    client.reset_mock()
+    assert asyncio.run(run('mine', True, dialogs)) is True
+    assert asyncio.run(run('plain', True, dialogs)) is True
+    client.assert_not_awaited()
+    with pytest.raises(RuntimeError):
+        asyncio.run(run('late', True, {}))
+    assert removed == ['late', 'mine', 'plain']
+    ctx.db.close()

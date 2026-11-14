@@ -1808,15 +1808,18 @@ class DB:
         self.conn.commit()
 
     @_db_locked
-    def onboard_next_queued(self, skip_push=False, cached_only=False):
+    def onboard_next_queued(self, skip_push=False, cached_only=False, batch_only=False):
+        """`batch_only` — без истёкших заявок (pull + `requested_at`, #164 Р1): они
+        обрабатываются, но не держат пакет онбординга и не дают «завершён»."""
         return self.conn.execute(
             "SELECT * FROM channel_onboard WHERE status IN ('queued', 'joining') "
+            "AND (?=0 OR NOT (mode='pull' AND requested_at IS NOT NULL)) "
             "AND (?=0 OR mode='pull') "
             "AND (?=0 OR (mode='pull' AND peer_id IS NOT NULL AND access_hash IS NOT NULL)) "
             "ORDER BY CASE WHEN status='joining' THEN 0 ELSE 1 END, "
             "attempts ASC, CASE WHEN mode='push' THEN 0 ELSE 1 END, "
             "quality_score DESC, queued_at, username LIMIT 1",
-            (int(skip_push), int(cached_only))
+            (int(batch_only), int(skip_push), int(cached_only))
         ).fetchone()
 
     @_db_locked
@@ -2054,7 +2057,9 @@ class DB:
     def onboard_done_since(self, iso):
         return self.conn.execute(
             'SELECT COUNT(*) FROM channel_onboard WHERE done_at >= ? AND '
-            '(starter_set IS NULL OR starter_set <> ?)', (iso, EXISTING_SUBS_SET)).fetchone()[0]
+            '(starter_set IS NULL OR starter_set <> ?) AND '
+            "NOT (mode='pull' AND requested_at IS NOT NULL)",
+            (iso, EXISTING_SUBS_SET)).fetchone()[0]
 
     @_db_locked
     def onboard_pull_active(self):

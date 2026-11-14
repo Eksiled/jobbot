@@ -265,7 +265,7 @@ def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_
     if requested:
         return 'request'
     if active and row['mode'] == 'pull':
-        return 'stop'
+        return 'leave' if row_may_leave(row) else 'stop'
     if active and row['mode'] == 'push':
         return 'stop_keep' if row['was_member'] else 'leave'
     if row is not None and row['was_member']:
@@ -273,6 +273,28 @@ def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_
     if name in {normalize(item) for item in extra_channels}:
         return 'leave'
     return 'stop_keep'
+
+
+def was_requested(row):
+    """Отметка «на канал подавали заявку» (#164): `requested_at` остаётся в строке и после
+    истечения срока / одобрения — по ней бот отличает свою заявку от подписки владельца."""
+    return 'requested_at' in row.keys() and row['requested_at'] is not None
+
+
+def is_expired_request(row):
+    """Pull-строка с отметкой заявки — заявка истекла (Р1): не считается «новым» каналом."""
+    return row['mode'] == 'pull' and row['status'] != 'requested' and was_requested(row)
+
+
+def row_may_leave(row):
+    """Можно ли отписаться от канала при /cleanup и /unlisten. Подписку владельца
+    (`was_member`) не трогаем; чистый pull — подписки нет; pull с отметкой заявки — её
+    могли одобрить уже после срока (О2), тогда подписка бота есть."""
+    if row is None:
+        return True
+    if row['was_member']:
+        return False
+    return row['mode'] != 'pull' or row['status'] == 'requested' or was_requested(row)
 
 
 def select_candidates(catalog_rows, monitored, removed, already_queued):
@@ -560,13 +582,12 @@ def cached_pull(row):
             and row['access_hash'] is not None)
 
 
-def expired_request_fields(row, now):
-    fields = {'mode': 'pull', 'join_state': None, 'last_error': 'request_expired'}
-    if row['peer_id'] is not None and row['access_hash'] is not None:
-        fields.update(status='active', done_at=now)
-    else:
-        fields['status'] = 'queued'
-    return fields
+def expired_request_fields(row):
+    """Заявка не одобрена в срок: канал на чтение без подписки. `done_at` не ставим и в
+    счётчик «+N новых» такая строка не попадает (Р1, см. `is_expired_request`)."""
+    cached = row['peer_id'] is not None and row['access_hash'] is not None
+    return {'mode': 'pull', 'join_state': None, 'last_error': 'request_expired',
+            'status': 'active' if cached else 'queued'}
 
 
 def may_activate(row, attempts_today, daily_cap, in_flood):

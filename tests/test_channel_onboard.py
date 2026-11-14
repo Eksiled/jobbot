@@ -970,10 +970,10 @@ def test_pull_processing_does_not_hold_onboard_lock(tmp_path):
 def test_expired_request_rules():
     from part_tg_monitor.channel_onboard import expired_request_fields
 
-    assert expired_request_fields({'peer_id': 1, 'access_hash': 2}, 'now') == {
+    assert expired_request_fields({'peer_id': 1, 'access_hash': 2}) == {
         'status': 'active', 'mode': 'pull', 'join_state': None,
-        'last_error': 'request_expired', 'done_at': 'now'}
-    assert expired_request_fields({'peer_id': 1, 'access_hash': None}, 'now') == {
+        'last_error': 'request_expired'}
+    assert expired_request_fields({'peer_id': 1, 'access_hash': None}) == {
         'status': 'queued', 'mode': 'pull', 'join_state': None, 'last_error': 'request_expired'}
 
 
@@ -1012,7 +1012,7 @@ def test_requested_expiry_after_dialogs_check(tmp_path, monkeypatch):
     asyncio.run(run())
     rows = {row['username']: row for row in ctx.db.onboard_list()}
     assert (rows['cached']['status'], rows['cached']['mode']) == ('active', 'pull')
-    assert rows['cached']['done_at'] is not None
+    assert rows['cached']['done_at'] is None  # Р1: не «новый» канал
     assert rows['starter']['join_state'] is None and rows['starter']['status'] == 'active'
     assert rows['uncached']['status'] == 'queued' and rows['uncached']['mode'] == 'pull'
     assert rows['new']['status'] == 'requested'
@@ -1460,3 +1460,22 @@ def test_onb_go_enqueues_previewed_rows_still_eligible(tmp_path, monkeypatch):
         assert rows == {'keep_a': 'push', 'queued_b': 'pull'}
     finally:
         db.close()
+
+
+def test_expired_request_not_counted_and_not_batch_work(tmp_path):
+    """#164 Р1: истёкшая заявка не в «+N новых» и не держит/не открывает пакет онбординга."""
+    from part_tg_monitor.channel_onboard_io import onboard_has_work
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('expired', 'pull', 1), ('fresh', 'pull', 1), ('approved', 'push', 1)])
+    ctx.db.onboard_mark('expired', requested_at='2000-01-01T00:00:00+00:00', done_at='2030-01-01T00:00:00+00:00')
+    ctx.db.onboard_mark('approved', requested_at='2000-01-01T00:00:00+00:00', status='active', mode='push',
+                        done_at='2030-01-01T00:00:00+00:00')
+    ctx.db.onboard_mark('fresh', done_at='2030-01-01T00:00:00+00:00')
+    assert ctx.db.onboard_done_since('2029-01-01T00:00:00+00:00') == 2  # fresh + approved push
+    ctx.db.onboard_mark('fresh', status='active')
+    # в очереди осталась только истёкшая (pull, без peer): работа есть, но не для пакета
+    assert ctx.db.onboard_next_queued()['username'] == 'expired'
+    assert ctx.db.onboard_next_queued(batch_only=True) is None
+    assert not onboard_has_work(ctx.db, 3)
+    ctx.db.close()

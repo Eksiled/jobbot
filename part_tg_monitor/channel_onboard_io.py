@@ -23,6 +23,7 @@ from part_tg_monitor.channel_onboard import (
     detect_manual_unsubscribes,
     expired_request_fields,
     final_catch_up,
+    is_expired_request,
     join_step,
     may_activate,
     may_process,
@@ -723,7 +724,7 @@ async def check_requested(ctx, client, index_dialogs, row):
                     now = datetime.now(UTC)
                     cutoff = (now - timedelta(days=ctx.app.cfg.onboard.request_wait_days)).isoformat()
                     if current['requested_at'] is not None and current['requested_at'] <= cutoff:
-                        fields = expired_request_fields(current, now.isoformat())
+                        fields = expired_request_fields(current)
                         ctx.db.onboard_mark(row['username'], **fields)
                         detail = 'pull' if fields['status'] == 'active' else 'queued'
                         ctx.db.log('tg_onboard', 'request_expired', target=row['username'], detail=detail)
@@ -751,7 +752,7 @@ def onboard_has_work(db, read_wait_attempts):
     """Pending onboarding work for the batch completion notice: queued activations or
     starter joins. Joins blocked by the subscription-limit pause are not pending (no
     progress until /cleanup) — the notice must not wait for them (#150 К6)."""
-    return bool(db.onboard_next_queued()
+    return bool(db.onboard_next_queued(batch_only=True)
                 or (not db.get_meta('onboard_push_paused')
                     and db.onboard_next_join(read_wait_attempts)))
 
@@ -784,7 +785,7 @@ async def onboard_loop(ctx, client, join, index_dialogs):
         push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
         row = ctx.db.onboard_next_queued(skip_push=push_paused,
                                          cached_only=attempts >= cfg.daily_cap)
-        if row:
+        if row and not is_expired_request(row):
             had_work = True
         if had_work:
             ensure_batch_start()

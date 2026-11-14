@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from enum import Enum
 
 from core.text_match import kw_pattern
@@ -63,6 +63,26 @@ def parse_existing_state(raw):
             return []
         return list(dict.fromkeys(value))
     checked = names('checked') if day is not None else []
+    pending = names('pending')
+    pending_fail = {}
+    failures = state.get('pending_fail', {})
+    if not isinstance(failures, dict):
+        log.warning('Invalid existing subscription pending failures')
+        failures = {}
+    for key, failure in failures.items():
+        try:
+            if (not isinstance(key, str) or not key or not isinstance(failure, dict)
+                    or type(failure.get('attempts')) is not int or failure['attempts'] < 1
+                    or not isinstance(failure.get('next_at'), str)):
+                raise ValueError('invalid pending failure')
+            next_at = datetime.fromisoformat(failure['next_at'])
+            if next_at.tzinfo is None or next_at.utcoffset() != timedelta(0):
+                raise ValueError('pending failure time is not UTC')
+        except (ValueError, OverflowError):
+            log.warning('Invalid existing subscription pending failure for %r', key)
+            continue
+        if key in pending:
+            pending_fail[key] = {'attempts': failure['attempts'], 'next_at': next_at.isoformat()}
     return {'queue': valid_queue,
             'done': {k: v for k, v in done.items() if isinstance(k, str) and isinstance(v, str)}
                     if isinstance(done, dict) else {},
@@ -70,7 +90,22 @@ def parse_existing_state(raw):
             'notify': state.get('notify') is True,
             'reported': [n for n in state.get('reported', []) if isinstance(n, str)]
                         if isinstance(state.get('reported'), list) else [],
-            'day': day, 'checked': checked, 'pending': names('pending')}
+            'day': day, 'checked': checked, 'pending': pending, 'pending_fail': pending_fail}
+
+
+def existing_pending_next_at(now, attempts, tick_minutes, max_minutes):
+    minimum = max(1, tick_minutes)
+    cap = max(minimum, max_minutes)
+    delay = minimum
+    for _ in range(min(attempts - 1, cap.bit_length())):
+        delay = min(cap, delay * 2)
+        if delay == cap:
+            break
+    return now + timedelta(minutes=delay)
+
+
+def existing_pending_due(failure, now):
+    return failure is None or datetime.fromisoformat(failure['next_at']) <= now
 
 
 def job_words_match(text, words):
@@ -109,7 +144,7 @@ def existing_channels(entities, excluded=()):
 
 def existing_verdict(posts, *, now, min_posts, min_job_share, spam_cutoff,
                      aggregator_streak, employer_hosts, allow_channels, username,
-                     active_days=30, recent_days=90):
+                     active_days, recent_days):
     from core.catalog import aggregator_streak as streak
     from core.catalog import is_aggregator, job_rate
     from core.catalog_labels import liveness

@@ -14,6 +14,8 @@ from part_tg_monitor.channel_onboard import (
     classify_unlisten,
     cleanup_sets,
     existing_channels,
+    existing_pending_due,
+    existing_pending_next_at,
     existing_report_text,
     existing_summary_text,
     existing_verdict,
@@ -105,7 +107,8 @@ def test_verdicts(monkeypatch):
     now = datetime.now(UTC)
     posts = [dict(text='job vacancy', date=int(now.timestamp()), id=f'jobs/{n}') for n in range(5)]
     options = dict(now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
-                   aggregator_streak=5, employer_hosts=[], allow_channels=[], username='jobs')
+                   aggregator_streak=5, employer_hosts=[], allow_channels=[], username='jobs',
+                   active_days=30, recent_days=90)
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1)
     assert existing_verdict(posts[:4], **options) == 'too_few'
     old = [dict(p, date=int((now - timedelta(days=91)).timestamp())) for p in posts]
@@ -125,7 +128,7 @@ def test_verdict_rejects_posts_without_usable_dates():
     posts = [dict(text='job vacancy', date=None, id=str(n)) for n in range(5)]
     assert existing_verdict(posts, now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
                             aggregator_streak=5, employer_hosts=[], allow_channels=[],
-                            username='jobs') == 'dead'
+                            username='jobs', active_days=30, recent_days=90) == 'dead'
 
 
 class FakeTelegram:
@@ -271,7 +274,8 @@ def test_unlabeled_existing_catalog_metrics_are_updated(tmp_path, monkeypatch):
 @pytest.mark.parametrize('raw', ['{broken', '[]', 'null'])
 def test_invalid_state_is_empty_and_warned(raw, caplog):
     assert parse_existing_state(raw) == {'queue': [], 'done': {}, 'listened': [], 'notify': False,
-                                         'reported': [], 'day': None, 'checked': [], 'pending': []}
+                                         'reported': [], 'day': None, 'checked': [], 'pending': [],
+                                         'pending_fail': {}}
     assert 'Invalid existing subscription state' in caplog.text
 
 
@@ -464,7 +468,8 @@ def test_link_only_posts_reach_aggregator(monkeypatch):
     seen = []
     monkeypatch.setattr(catalog, 'aggregator_streak', lambda items, **kw: seen.extend(items) or 6)
     assert existing_verdict(posts, now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
-                            aggregator_streak=5, employer_hosts=[], allow_channels=[], username='x') == 'aggregator'
+                            aggregator_streak=5, employer_hosts=[], allow_channels=[], username='x',
+                            active_days=30, recent_days=90) == 'aggregator'
     assert len(seen) == 6
 
 
@@ -500,3 +505,101 @@ def test_removed_channels_helper_and_invalid_state(tmp_path, monkeypatch):
     assert config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').count('JoBs') == 1
     state = parse_existing_state(json.dumps({'day': 'bad', 'checked': ['x'], 'pending': [1]}))
     assert state['day'] is None and state['checked'] == [] and state['pending'] == []
+
+
+def test_pending_backoff_and_due():
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    assert [existing_pending_next_at(now, n, 10, 35) - now for n in range(1, 5)] == [
+        timedelta(minutes=n) for n in (10, 20, 35, 35)]
+    assert existing_pending_next_at(now, 1, 40, 5) == now + timedelta(minutes=40)
+    failure = {'next_at': (now + timedelta(minutes=10)).isoformat()}
+    assert not existing_pending_due(failure, now)
+    assert existing_pending_due(failure, now + timedelta(minutes=10))
+
+
+def test_pending_failure_state_validation(caplog):
+    future = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
+    failures = {'good': {'attempts': 2, 'next_at': future},
+                'bad': {'attempts': True, 'next_at': future},
+                'naive': {'attempts': 1, 'next_at': '2026-01-01T00:00:00'},
+                'gone': {'attempts': 1, 'next_at': future}}
+    state = parse_existing_state(json.dumps({'pending': ['good', 'bad', 'naive'],
+                                             'pending_fail': failures}))
+    assert state['pending_fail'] == {'good': failures['good']}
+    assert 'Invalid existing subscription pending failure' in caplog.text
+
+
+def test_pending_not_due_skips_to_other_key_and_queue(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboard_io
+
+    channel = entity('other', 'Other')
+    ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
+    client = FakeTelegram([channel])
+    client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
+    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    state['pending'] = ['waiting', 'due']
+    state['pending_fail'] = {'waiting': {'attempts': 1,
+        'next_at': (datetime.now(UTC) + timedelta(days=1)).isoformat()}}
+    ctx.db.set_meta('existing_subs_state', json.dumps(state))
+    start = AsyncMock(side_effect=RuntimeError('failed'))
+    monkeypatch.setattr(onboard_io, 'start_existing_subscriptions', start)
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert start.await_args.args[3] == 'due'
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert state['done']['other'] == 'no_words'
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert start.await_count == 1
+    ctx.db.close()
+
+
+@pytest.mark.parametrize('notification_fails', [False, True])
+def test_pending_attempt_ceiling_drops_and_notifies_once(tmp_path, monkeypatch, caplog, notification_fails):
+    import part_tg_monitor.channel_onboard_io as onboard_io
+
+    ctx, client, index = make_context(tmp_path, monkeypatch, [])
+    ctx.app.cfg.onboard.existing_pending_max_attempts = 2
+    ctx.db.set_meta('existing_subs_state', json.dumps({'pending': ['p'], 'pending_fail': {
+        'p': {'attempts': 1, 'next_at': (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}}}))
+    monkeypatch.setattr(onboard_io, 'start_existing_subscriptions', AsyncMock(side_effect=RuntimeError('failed')))
+    if notification_fails:
+        ctx.notifier.send.side_effect = RuntimeError('offline')
+    asyncio.run(existing_subs_once(ctx, client, index))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert state['pending'] == [] and state['pending_fail'] == {}
+    ctx.notifier.send.assert_awaited_once_with('Проверка твоих подписок не удалась. Запусти её позже.')
+    assert 'gave up pending start' in caplog.text
+    if notification_fails:
+        assert 'pending failure notification failed' in caplog.text
+    ctx.db.close()
+
+
+def test_pending_success_clears_failures(tmp_path, monkeypatch):
+    ctx, client, index = make_context(tmp_path, monkeypatch, [])
+    ctx.db.set_meta('existing_subs_state', json.dumps({'pending': ['p'], 'pending_fail': {
+        'p': {'attempts': 2, 'next_at': (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}}}))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert state['pending'] == [] and state['pending_fail'] == {}
+    ctx.db.close()
+
+
+def test_pending_flood_deferral_preserves_failures(tmp_path, monkeypatch):
+    from telethon.errors import FloodWaitError
+
+    ctx, client, index = make_context(tmp_path, monkeypatch, [])
+    failure = {'attempts': 2, 'next_at': (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}
+    ctx.db.set_meta('existing_subs_state', json.dumps({'pending': ['p'], 'pending_fail': {'p': failure}}))
+    client.get_dialogs.side_effect = FloodWaitError(request=None, capture=60)
+    asyncio.run(existing_subs_once(ctx, client, index))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert state['pending'] == ['p'] and state['pending_fail'] == {'p': failure}
+    ctx.db.close()
+
+
+def test_verdict_requires_liveness_thresholds():
+    with pytest.raises(TypeError):
+        existing_verdict([], now=datetime.now(UTC), min_posts=1, min_job_share=.3,
+                         spam_cutoff=.5, aggregator_streak=5, employer_hosts=[],
+                         allow_channels=[], username='x')

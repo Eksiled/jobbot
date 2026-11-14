@@ -79,6 +79,7 @@ async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key, 
                 return defer()
             raise
         state['pending'] = [key for key in state['pending'] if key != profile_key]
+        state['pending_fail'].pop(profile_key, None)
         profiles = getattr(ctx.app, 'profiles', None) or {}
         profile = profiles.get(profile_key) if profiles else getattr(ctx.app, 'profile', None)
         direction = profile_direction(profile) if profile is not None else None
@@ -145,6 +146,8 @@ async def existing_subs_once(ctx, client, index_dialogs):
     from part_tg_monitor.channel_onboard import (
         EXISTING_SUBS_KEY,
         existing_finish,
+        existing_pending_due,
+        existing_pending_next_at,
         existing_retry,
         existing_summary_text,
         existing_verdict,
@@ -157,18 +160,36 @@ async def existing_subs_once(ctx, client, index_dialogs):
     if not ctx.monitoring_active or in_flood_backoff(ctx):
         return False
     state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
-    if state['pending']:
-        key = state['pending'][0]
+    now = datetime.now(UTC)
+    key = next((key for key in state['pending']
+                if existing_pending_due(state['pending_fail'].get(key), now)), None)
+    if key is not None:
         try:
             report = await start_existing_subscriptions(ctx, client, index_dialogs, key, pending_only=True)
         except Exception:
             ctx.log.warning('[tg_existing_subs] pending start failed', exc_info=True)
+            dropped = False
             async with ctx.tg_onboard_lock:
                 state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
                 if key in state['pending']:
+                    cfg = ctx.app.cfg.onboard
+                    attempts = state['pending_fail'].get(key, {}).get('attempts', 0) + 1
                     state['pending'].remove(key)
-                    state['pending'].append(key)
+                    if attempts >= cfg.existing_pending_max_attempts:
+                        state['pending_fail'].pop(key, None)
+                        dropped = True
+                        ctx.log.warning('[tg_existing_subs] gave up pending start for %s', key)
+                    else:
+                        state['pending'].append(key)
+                        next_at = existing_pending_next_at(datetime.now(UTC), attempts, cfg.tick_minutes,
+                                                           cfg.existing_pending_backoff_max_minutes)
+                        state['pending_fail'][key] = {'attempts': attempts, 'next_at': next_at.isoformat()}
                     _save_existing(ctx, state)
+            if dropped:
+                try:
+                    await ctx.notifier.send('Проверка твоих подписок не удалась. Запусти её позже.')
+                except Exception:
+                    ctx.log.warning('[tg_existing_subs] pending failure notification failed', exc_info=True)
         else:
             state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
             if report is not None and key not in state['pending']:

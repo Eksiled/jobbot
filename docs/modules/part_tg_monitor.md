@@ -305,7 +305,11 @@
   **Лимит (решение владельца «Па», 14.11):** `onboard.existing_daily_cap`=100 каналов в местные сутки (поля состояния
   `day`/`checked`; канал с `about`+`read` — один раз); исчерпан — ждём следующих суток. **Отложенный запуск («Ра»):**
   мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля в `pending`, текст «проверю
-  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. **Направление («Сб»):**
+  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
+  FloodWait) — бэкофф по ключу (`pending_fail`: `existing_pending_next_at` — от `tick_minutes` ×2 до
+  `existing_pending_backoff_max_minutes`; `existing_pending_due`), не наступивший ключ пропускается, очередь идёт; на
+  `existing_pending_max_attempts` ключ снимается + WARN + одно сообщение «Проверка твоих подписок не удалась. Запусти её позже.».
+  Пороги «живости» в `existing_verdict` — обязательные аргументы, только из конфига. **Направление («Сб»):**
   прошедшие отсев получают `purpose_direction` = направление профиля, для которого шла проверка (`profile_direction`).
   I/O (`channel_onboard_io.py`): `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (хук
   `ctx.tg_existing_subscriptions`): канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже

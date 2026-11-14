@@ -398,6 +398,8 @@ class OnboardCfg(BaseModel):
     existing_min_posts: int = Field(default=5, ge=1)
     existing_delay_seconds: IntPair = Field(default_factory=lambda: [20, 60])
     existing_max_attempts: int = Field(default=3, ge=1)
+    existing_pending_backoff_max_minutes: int = Field(default=720, ge=1)
+    existing_pending_max_attempts: int = Field(default=5, ge=1)
     existing_daily_cap: int = Field(default=100, ge=1)
     liveness_active_days: int = Field(default=30, ge=1)
     liveness_recent_days: int = Field(default=90, ge=1)

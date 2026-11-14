@@ -452,14 +452,29 @@ def test_select_hh_roles_prompt_budget():
     catalog = {"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]}
     gen = textgen("[]")
     gen._call = Mock(return_value="[]")
-    targets = [f"target{i}-" + "x" * 100 for i in range(11)]
+    targets = [f"target{i}-" + "x" * 100 for i in range(21)]
     hints = [f"hint{i}-" + "y" * 100 for i in range(11)]
     select_hh_roles(targets, hints, gen, catalog)
     args, kwargs = gen._call.call_args
     assert kwargs["max_tokens"] == 500
-    assert json.dumps([item[:80] for item in targets[:10]], ensure_ascii=False) in args[1]
+    assert json.dumps([item[:80] for item in targets[:20]], ensure_ascii=False) in args[1]
     assert json.dumps([item[:80] for item in hints[:10]], ensure_ascii=False) in args[1]
-    assert "target10-" not in args[1] and "hint10-" not in args[1]
+    assert "target20-" not in args[1] and "hint10-" not in args[1]
+
+
+@pytest.mark.parametrize("count", [12, 20, 25])
+def test_select_hh_roles_prompt_target_roles_limit_and_order(count):
+    from core.onboard import select_hh_roles
+
+    catalog = {"categories": [{"roles": [{"id": "1", "name": "Tester"}]}]}
+    gen = textgen("[]")
+    gen._call = Mock(return_value="[]")
+    targets = [f"Original {i}" for i in range(6)] + [f"Перевод {i}" for i in range(count - 6)]
+
+    select_hh_roles(targets, [], gen, catalog)
+
+    prompt = gen._call.call_args.args[1]
+    assert f"Target roles: {json.dumps(targets[:20], ensure_ascii=False)}\n" in prompt
 
 
 def test_select_hh_roles_exception_and_empty_verdict(monkeypatch):
@@ -484,7 +499,7 @@ def test_fallback_generic_phrases_and_input_limits():
     assert select_hh_roles(["Руководитель отдела персонала"], [], None, catalog)["roles"] == [
         {"id": 1, "name": "Руководитель отдела персонала"}]
     assert select_hh_roles(["head of"], [], None, catalog)["roles"] == []
-    assert select_hh_roles(["x"] * 10 + ["Tester"], [], None, catalog)["roles"] == []
+    assert select_hh_roles(["x"] * 20 + ["Tester"], [], None, catalog)["roles"] == []
     assert select_hh_roles(["x" * 80 + " Tester"], [], None, catalog)["roles"] == []
 
 

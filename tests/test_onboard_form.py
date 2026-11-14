@@ -82,6 +82,11 @@ def test_invalid_answers_are_not_filled(key, value):
         assert form.apply_answers({}, {key: value}) == {}
 
 
+def test_target_roles_limits():
+    assert form.field_by_key("target_roles").list_limit == form.TARGET_ROLES_LIMIT == 10
+    assert form.TARGET_ROLES_TOTAL_LIMIT == 20
+
+
 def test_prefill_and_confirmation_buttons():
     assert form.prefill_text(form.field_by_key("target_roles"), {"target_roles": ["Analyst"]}) == "Analyst"
     for key in ("adjacent_roles", "filter_keywords"):

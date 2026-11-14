@@ -701,6 +701,9 @@ def _yes_no_options() -> tuple[Option, ...]:
     return (Option("yes", "Да"), Option("no", "Нет"))
 
 
+TARGET_ROLES_LIMIT = 10
+TARGET_ROLES_TOTAL_LIMIT = 2 * TARGET_ROLES_LIMIT  # Entered roles and their translations.
+
 FIELDS = (
     Field(
         key="direction",
@@ -730,7 +733,7 @@ FIELDS = (
         extra_buttons=(Option(BUTTON_CONFIRM, "Всё верно"),),
         parse=lambda t, r, limit: parse_list(t, limit=limit),
         followups=(FollowUpSpec(FOLLOWUP_TRANSLATION, "Добавил перевод на английский/русский: {value}. Верно?"),),
-        list_limit=10,
+        list_limit=TARGET_ROLES_LIMIT,
         llm_check=True,
     ),
     Field(

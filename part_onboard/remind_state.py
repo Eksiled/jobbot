@@ -36,22 +36,32 @@ def remindable(draft: dict) -> bool:
     return not draft.get("redo") and draft.get("applied") is None and not is_off(draft)
 
 
-def due(draft: dict, now: datetime, after_hours: int, local_hour: int, quiet_start: int, quiet_end: int) -> bool:
-    """Пора ли напомнить. Время в черновике непонятное → «нет» (не вердикт, а пропуск; WARN в журнале)."""
-    if not remindable(draft):
-        return False
+_warned: set[tuple[str, str]] = set()
+
+
+def _activity(draft: dict) -> datetime | None:
+    """Позднее из `updated_at` / `reminded_at`. Нечитаемое значение пропускаем (один WARN на черновик и поле)."""
     last = None
     for key in ("updated_at", KEY_REMINDED):
-        moment = _parse(draft.get(key))
-        if draft.get(key) is not None and moment is None:
-            _LOG.warning("Onboarding draft has an unreadable %s", key)
-            return False
+        raw = draft.get(key)
+        moment = _parse(raw)
+        if raw is not None and moment is None:
+            token = (str(draft.get("id")), key)
+            if token not in _warned:
+                _warned.add(token)
+                _LOG.warning("Onboarding draft has an unreadable %s; ignored", key)
         if moment is not None and (last is None or moment > last):
             last = moment
-    if last is None:
-        _LOG.warning("Onboarding draft has no activity time; reminder skipped")
+    return last
+
+
+def due(draft: dict, now: datetime, after_hours: int, local_hour: int, quiet_start: int, quiet_end: int) -> bool:
+    """Пора ли напомнить. Если время активности узнать нельзя — это не «свежая», а «неизвестно»:
+    напоминаем (после напоминания `reminded_at` задаёт нормальный ритм)."""
+    if not remindable(draft):
         return False
-    if now - last < timedelta(hours=after_hours):
+    last = _activity(draft)
+    if last is not None and now - last < timedelta(hours=after_hours):
         return False
     return not in_quiet_hours(local_hour, quiet_start, quiet_end)
 

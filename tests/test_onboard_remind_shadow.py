@@ -48,10 +48,15 @@ def test_off_redo_applied_skipped():
     assert not due(draft(applied="a"))
 
 
-def test_bad_time_is_skip_not_verdict(caplog):
-    assert not due(draft(updated_at="не дата"))
-    assert not due({})
-    assert "unreadable" in caplog.text
+def test_unreadable_time_is_unknown_not_fresh_and_warns_once(caplog):
+    from part_onboard import remind_state as rs
+    rs._warned.clear()
+    d = draft(updated_at="не дата", id="x1")
+    assert due(d)  # неизвестно ≠ «свежая»: напоминаем
+    assert due(d)
+    assert caplog.text.count("unreadable updated_at") == 1
+    assert not due(draft(updated_at="не дата", id="x1", reminded_at=(NOW - 2 * H).isoformat()))  # ритм по reminded_at
+    assert due({})
 
 
 def test_naive_time_treated_as_utc():
@@ -75,7 +80,7 @@ class DB:
 def make_ctx(draft_value=None):
     cfg = Config()
     cfg.general.timezone = "UTC"
-    cfg.onboard.remind_quiet_start = cfg.onboard.remind_quiet_end = 0  # без тихих часов
+    cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0  # без тихих часов
     db = DB()
     if draft_value is not None:
         form_flow.save_draft(db, draft_value)
@@ -132,8 +137,8 @@ def test_tick_without_draft_or_fresh_silent():
 
 def test_tick_quiet_hours_silent():
     ctx = make_ctx(old_draft())
-    ctx.app.cfg.onboard.remind_quiet_start = 11
-    ctx.app.cfg.onboard.remind_quiet_end = 13
+    ctx.app.cfg.tg_outreach.autopilot_quiet_start = 11
+    ctx.app.cfg.tg_outreach.autopilot_quiet_end = 13
     asyncio.run(form_flow.remind_tick(ctx))
     ctx.notifier.bot.send_message.assert_not_awaited()
 
@@ -239,3 +244,28 @@ def test_shadow_button_enables(monkeypatch):
     asyncio.run(form_flow.on_callback(ctx, c))
     assert ctx.app.cfg.general.autopilot.tg_outreach_mode == "shadow"
     assert "Тень включена" in c.message.answer.call_args.args[0]
+
+
+def test_reminder_text_for_next_profile():
+    ctx = make_ctx(old_draft())
+    ctx.app.cfg.resumes = [NS(key="a")]
+    asyncio.run(form_flow.remind_tick(ctx))
+    text = ctx.notifier.bot.send_message.call_args.args[1]
+    assert "не ищет" not in text and "нового профиля" in text
+
+
+def test_first_profile_reminder_text():
+    ctx = make_ctx(old_draft())
+    ctx.app.cfg.resumes = []
+    asyncio.run(form_flow.remind_tick(ctx))
+    assert "не ищет" in ctx.notifier.bot.send_message.call_args.args[1]
+
+
+def test_button_without_save_counts_as_activity(monkeypatch):
+    ctx = make_ctx(old_draft())
+    monkeypatch.setattr(form_flow.fs, "utcnow", lambda: NOW.isoformat())
+    c = cb(fs.CB_CONTINUE)
+    asyncio.run(form_flow.on_callback(ctx, c))
+    assert form_flow.load_draft(ctx.db)[1]["updated_at"] == NOW.isoformat()
+    asyncio.run(form_flow.remind_tick(ctx))
+    ctx.notifier.bot.send_message.assert_not_awaited()

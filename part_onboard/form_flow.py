@@ -62,6 +62,7 @@ TEXT_CHANNELS_CLEARED = "Каналы из общего config/config.yaml от�
 TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
                              "слушать; проверь лог и подбери свои каналы командой /channels.")
 TEXT_REMIND = "📝 Ты не закончил анкету — без неё бот не ищет вакансии. Продолжим с того же места?"
+TEXT_REMIND_NEXT = "📝 У тебя осталась незаконченная анкета нового профиля. Продолжим с того же места?"
 TEXT_REMIND_OFF = ("Ок, больше не напоминаю. Вернуться к анкете можно в любой момент: "
                    "⚙️ Настройки → Профили → «Продолжить анкету» (или /onboard).")
 TEXT_SHADOW = ("👻 Тень — пробный режим автопилота: он ничего не отправляет, а только показывает, какие отклики "
@@ -513,6 +514,7 @@ async def on_text(ctx, message) -> None:
             return
         if status == "none" or draft["step"] != fs.STEP_FIELD:
             raise SkipHandler()
+        draft = _touch(ctx, draft)
         refs = build_refs(ctx.app.cfg)
         result = await asyncio.to_thread(fs.on_text, draft, message.text or "", refs, _assist(ctx, refs, message))
         await _commit(ctx, message, result)
@@ -554,6 +556,8 @@ async def on_callback(ctx, cb) -> None:
         if status == "none":
             await _answer_cb(cb, "Анкета не найдена — начни заново: /onboard", show_alert=True)
             return
+        if data != fs.CB_REMIND_OFF:
+            draft = _touch(ctx, draft)
         refs = build_refs(ctx.app.cfg)
         if data in (fs.CB_CONTINUE, fs.CB_BACK):
             _engaged.add(owner)
@@ -861,11 +865,11 @@ async def _finish(ctx, cb, draft, refs) -> None:
             await style_flow.offer(ctx, cb.message)
         except Exception as exc:
             _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
-    await _offer_shadow(ctx, cb.message)
+        await _offer_shadow(ctx, cb.message)
 
 
 async def _offer_shadow(ctx, message) -> None:
-    """#150 К4: объяснение тени + «Включить тень»; не показываем, если тень или автопилот уже включены."""
+    """#150 К4: объяснение тени + «Включить тень» (только после первой анкеты установки); не показываем, если тень или автопилот уже включены."""
     try:
         if settings_menu.tg_autopilot_mode(ctx.app.cfg) != "off":
             return
@@ -986,6 +990,7 @@ async def remind_tick(ctx) -> None:
     """Задача планировщика (#150 К3): напомнить о брошенной анкете. Обычная отправка, без `confirm()`."""
     owner = ctx.notifier.owner_id
     cfg = ctx.app.cfg.onboard
+    quiet = ctx.app.cfg.tg_outreach
     now = datetime.now(UTC)
     local_hour = datetime.now(tz_of(ctx.app.cfg)).hour
     async with _lock(owner):
@@ -997,11 +1002,11 @@ async def remind_tick(ctx) -> None:
             _LOG.warning("Could not read the onboarding draft for the reminder", exc_info=True)
             return
         if status != "ok" or not remind.due(draft, now, cfg.remind_after_hours, local_hour,
-                                           cfg.remind_quiet_start, cfg.remind_quiet_end):
+                                           quiet.autopilot_quiet_start, quiet.autopilot_quiet_end):
             return
         try:
             await ctx.notifier.bot.send_message(
-                owner, TEXT_REMIND,
+                owner, TEXT_REMIND if not ctx.app.cfg.resumes else TEXT_REMIND_NEXT,
                 reply_markup=_markup([[("Продолжить", fs.CB_CONTINUE), ("Не напоминать", fs.CB_REMIND_OFF)]]))
         except Exception:
             _LOG.warning("Could not send the questionnaire reminder", exc_info=True)
@@ -1010,6 +1015,17 @@ async def remind_tick(ctx) -> None:
             save_draft(ctx.db, remind.mark_reminded(draft, now))
         except Exception:
             _LOG.warning("Could not record the questionnaire reminder time", exc_info=True)
+
+
+def _touch(ctx, draft: dict) -> dict:
+    """Любое действие в анкете — активность: сдвигаем `updated_at` (сбой записи — WARN, анкета идёт дальше)."""
+    touched = {**draft, "updated_at": fs.utcnow()}
+    try:
+        save_draft(ctx.db, touched)
+    except Exception:
+        _LOG.warning("Could not record questionnaire activity", exc_info=True)
+        return draft
+    return touched
 
 
 def remind_is_off(ctx) -> bool:

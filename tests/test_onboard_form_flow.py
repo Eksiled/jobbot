@@ -132,6 +132,9 @@ class Chat:
     def last_text(self):
         return self.sent[-1][0]
 
+    def all_labels(self):
+        return [label for _, rows in self.sent for row in rows for label, _ in row]
+
     def all_text(self):
         return "\n".join(text for text, _ in self.sent)
 
@@ -335,6 +338,34 @@ def test_shadow_block_after_style_offer_when_autopilot_off(tmp_path):
     asyncio.run(scenario())
     assert "Хочешь настроить стиль" in env.chat.sent[-2][0]
     assert env.chat.labels() == ["Включить тень"]
+
+
+def test_no_shadow_block_when_shadow_already_on(tmp_path):
+    env = Env(tmp_path, autopilot="shadow")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert "Включить тень" not in env.chat.all_labels()
+
+
+def test_shadow_block_only_after_first_profile(tmp_path):
+    env = Env(tmp_path, autopilot="off")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert env.chat.labels() == ["Включить тень"]
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+
+    asyncio.run(scenario())
 
 
 def test_style_offer_only_after_first_profile(tmp_path):

@@ -128,13 +128,13 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   `defer_until_ready` — у первой анкеты профиля ещё нет) раз в `onboard.remind_check_minutes` зовёт `form_flow.remind_tick(ctx)`:
   под `_lock` читает черновик; ждёт CV / идёт обработка CV / черновик битый → молчит. Решение — чистая `part_onboard/remind_state.due`
   (черновик не `redo`, без `applied`, не `remind_off`; ≥ `remind_after_hours` с более позднего из `updated_at` / `reminded_at`; местный
-  час (`tz_of`) не в тихих часах `remind_quiet_start..end`, `core.autopilot.in_quiet_hours`); нечитаемое время в черновике → WARN и
-  пропуск. Сообщение — `bot.send_message` (без `confirm()`) с кнопками «Продолжить» (`oform:cont`) / «Не напоминать»
+  час (`tz_of`) не в тихих часах автопилота `tg_outreach.autopilot_quiet_start/end` (`core.autopilot.in_quiet_hours`; решение владельца 15.11)); нечитаемое время в черновике пропускается (один WARN на черновик), «неизвестно» ≠ «свежая» → напоминаем.
+  Любое действие в анкете (кнопка, текст — `form_flow._touch`) сдвигает `updated_at`. Для 2-го+ профиля текст напоминания другой (`TEXT_REMIND_NEXT`). Сообщение — `bot.send_message` (без `confirm()`) с кнопками «Продолжить» (`oform:cont`) / «Не напоминать»
   (`oform:roff` → `remind_off=true` в черновике, ответ с путём возврата). `reminded_at` пишется только после успешной отправки.
   После «Не напоминать» в меню «👥 Профили» (`profile_menu("prof")`) появляется «📝 Продолжить анкету» (`oform:cont`,
   `form_flow.remind_is_off`). Напоминаем только о первой анкете, не о «пройти заново» (`redo`) — решение сессии, к утверждению.
   Публичные символы `remind_state`: `remindable`, `due`, `mark_reminded`, `mark_off`, `is_off`. Ключи черновика `reminded_at`, `remind_off` — необязательные (`check_draft` их не проверяет).
-- **#150 К4 — тень-заглушка (15.11):** в конце `_finish` (после предложения стиля, для любого нового профиля) `_offer_shadow`:
+- **#150 К4 — тень-заглушка (15.11):** в конце `_finish` (после предложения стиля, только для первого профиля установки) `_offer_shadow`:
   объяснение + «Включить тень» (`oform:shadow` → `_shadow_on`, обрабатывается в `on_callback` до чтения черновика); блок не
   показывается, если `settings_menu.tg_autopilot_mode(cfg) != "off"`. Переключатель вынесен в `core/settings_menu`:
   `tg_autopilot_mode`, `set_tg_autopilot_mode`, `cycle_tg_autopilot` (кнопка настроек), `enable_tg_shadow` (не понижает «вкл»).

@@ -34,7 +34,7 @@ def test_typed_steps_are_structural():
     for item in form.FIELDS:
         assert form.asks_text(item) == (item.kind in typed), item.key
         for spec in item.followups:
-            assert spec.typed == (spec.step == form.FOLLOWUP_RELOCATION_COUNTRIES), spec.step
+            assert spec.typed == (spec.step in {form.FOLLOWUP_RELOCATION_COUNTRIES, form.FOLLOWUP_TRANSLATION}), spec.step
 
 
 def test_country_example_order():

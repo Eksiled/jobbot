@@ -38,6 +38,7 @@ from core.onboard_form import (
     apply_answers,
     asks_text,
     can_finish,
+    country_display,
     format_languages,
     is_filled,
     list_limit_reject,
@@ -48,6 +49,7 @@ from core.onboard_form import (
     prefill_text,
     question_fields,
     question_text,
+    resolve_country,
     salary_with_currency,
     summary_lines,
     sync_free_fields,
@@ -101,9 +103,6 @@ _TAKE_SUGGESTION = "t"
 _KEEP_CURRENT = "k"
 _FIELD_INDEX = {item.key: index for index, item in enumerate(FIELDS)}
 _TRANSLATION_OPTIONS = ("Верно", "Без перевода")
-# Follow-ups that take typed text: a rejected answer there is retyped at the same step. Any other follow-up is
-# button-only, so a rejected answer goes back to the field's main question (no dead-end loop).
-_TEXT_FOLLOWUPS = (FOLLOWUP_TRANSLATION, FOLLOWUP_RELOCATION_COUNTRIES)
 
 
 @dataclass
@@ -599,18 +598,20 @@ def _reject(draft: dict, item: Field, reject: Reject, refs: Refs,
             keep_titles: list[str] | None = None) -> list[Msg]:
     """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить».
 
-    A rejection at a button-only follow-up returns to the field's main question, where the answer can be typed.
+    A rejection at a follow-up that does not ask for typed text (`FollowUpSpec.typed`) returns to the field's main
+    question, where the answer can be typed.
     """
     followup = draft["followup"]
-    back = followup is not None and followup["step"] not in _TEXT_FOLLOWUPS
+    back = followup is not None and not _spec(item, followup["step"]).typed
     if back:
         draft["followup"] = None
     draft["attempts"][item.key] = draft["attempts"].get(item.key, 0) + 1
     draft["hints"] = [x for x in reject.suggestions if isinstance(x, str)]
     # A list answer rejected because of one item: a hint button (`on_button`, kind "g") or a single typed item
-    # (`_with_base`) replaces only that item.
-    draft["hint_base"] = ({"items": list(reject.items), "index": reject.index}
-                          if reject.index is not None and 0 <= reject.index < len(reject.items) else None)
+    # (`_with_base`) replaces only that item. A rejection without such an item (empty input, a link, too many
+    # items) keeps the list remembered earlier for this field.
+    if reject.index is not None and 0 <= reject.index < len(reject.items):
+        draft["hint_base"] = {"items": list(reject.items), "index": reject.index}
     draft["title_override"] = list(keep_titles) if keep_titles else None
     text = reject.reason + (f"\nНапример: {reject.example}" if reject.example else "")
     hints = [(hint, f"{PREFIX}g:{_fi(item)}:{index}") for index, hint in enumerate(draft["hints"])]
@@ -704,13 +705,15 @@ def _with_base(draft: dict, text: str) -> str:
 
 
 def _parse_refs(draft: dict, refs: Refs) -> Refs:
-    """References for parsing this draft's answers: a country rejection shows the profile's own country."""
+    """References for parsing this draft's answers: a country rejection shows the profile's own country.
+
+    Only a country the reference recognises is used (a city or junk from the CV is not an example).
+    """
     country = FIELDS[_FIELD_INDEX["location_country"]].read(effective_profile(draft))
-    if not isinstance(country, str) or not country.strip():
+    resolved = resolve_country(country, refs) if isinstance(country, str) and country.strip() else None
+    if not isinstance(resolved, str):
         return refs
-    names = refs.country_names_ru if isinstance(refs.country_names_ru, Mapping) else {}
-    name = names.get(country)
-    return replace(refs, country_example=name if isinstance(name, str) and name else country)
+    return replace(refs, country_example=country_display(refs, resolved))
 
 
 def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:

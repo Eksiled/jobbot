@@ -904,7 +904,10 @@ def test_question_views_distinguish_typed_and_button_questions():
     assert followup.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
     translation = fs.followup_view(_pure_draft(
         "target_roles", followup={"step": "translation", "roles": ["Analyst"], "translations": ["Аналитик"]}))
-    assert fs.TEXT_TYPE_HINT not in translation.text
+    assert translation.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
+    pct = fs.followup_view(_pure_draft(
+        "adjacent_roles", followup={"step": "adjacent_pct", "roles": ["Analyst"], "pcts": []}))
+    assert fs.TEXT_TYPE_HINT not in pct.text
 
 
 # #162 (1а): no separate reply invitation; the type hint line follows what the step accepts
@@ -998,6 +1001,37 @@ def test_country_groups_in_russian_only_where_groups_are_allowed():
     assert result.draft["answers"]["relocation_ready"] == ["EU", "LATAM", "APAC", "MENA"]
     result = fs.on_text(_citizenship_draft(), "Европа", refs, NoAssist())
     assert "citizenship" not in result.draft["answers"]
+
+
+# #162 second pass: review findings 1, 2, 5
+def test_unrecognised_profile_country_is_not_an_example():
+    refs = build_refs(Config())
+    for value in ("Москва", "Remote"):
+        draft = _citizenship_draft()
+        draft["profile"] = {"scoring": {"location_country": value}}
+        result = fs.on_text(draft, "Zzqx", refs, NoAssist())
+        assert result.messages[0].text.endswith("Например: название страны"), value
+    draft = _citizenship_draft()
+    draft["profile"] = {"scoring": {"location_country": "сербия"}}
+    assert fs.on_text(draft, "Zzqx", refs, NoAssist()).messages[0].text.endswith("Например: Сербия")
+
+
+@pytest.mark.parametrize("junk", ["   ", "https://example.com/x", "@name"])
+def test_rejected_junk_keeps_the_remembered_list(junk):
+    refs = build_refs(Config())
+    result = fs.on_text(_relocation_draft(), "Сербия, Вьетнм, Германия", refs, NoAssist())
+    result = fs.on_text(result.draft, junk, refs, NoAssist())
+    assert "relocation_ready" not in result.draft["answers"]
+    assert result.draft["hint_base"] == {"items": ["Сербия", "Вьетнм", "Германия"], "index": 1}
+    result = fs.on_text(result.draft, "Вьетнам", refs, NoAssist())
+    assert result.draft["answers"]["relocation_ready"] == ["Serbia", "Vietnam", "Germany"]
+
+
+def test_group_suggestion_example_is_in_russian():
+    refs = build_refs(Config())
+    result = fs.on_text(_relocation_draft(), "Евросоюзз", refs, NoAssist())
+    assert "EU" in result.draft["hints"]
+    assert result.messages[0].text.endswith("Например: Евросоюз")
 
 
 def test_country_rejection_example_comes_from_profile_or_suggestion():
@@ -1414,7 +1448,7 @@ def test_followup_buttons_never_loop():
             assert fs.check_draft(start) is not None, (step, start["followup"])
             buttons = _followup_buttons(start)
             if not buttons:
-                assert step in fs._TEXT_FOLLOWUPS
+                assert next(spec for item in FIELDS for spec in item.followups if spec.step == step).typed
                 assert fs.on_text(start, "Германия", refs, NoAssist()).draft["followup"] is None
                 continue
             for position in range(len(buttons)):

@@ -709,6 +709,9 @@ _ONBOARD_COUNTRY_NAMES_RU = {
     "United Kingdom": "Великобритания", "United States": "США", "Uruguay": "Уругвай", "Uzbekistan": "Узбекистан",
     "Vanuatu": "Вануату", "Vatican City": "Ватикан", "Venezuela": "Венесуэла", "Vietnam": "Вьетнам",
     "Yemen": "Йемен", "Zambia": "Замбия", "Zimbabwe": "Зимбабве",
+    # Country groups (relocation only): shown in examples of a rejection.
+    "EU": "Евросоюз", "LATAM": "Латинская Америка", "APAC": "Азиатско-Тихоокеанский регион",
+    "MENA": "Ближний Восток и Северная Африка",
 }
 
 _ONBOARD_CITY_HINTS = {

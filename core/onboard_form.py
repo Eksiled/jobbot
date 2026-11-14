@@ -197,17 +197,19 @@ def validate_keywords(items: list[str], generic: Collection[str]) -> list[str] |
 COUNTRY_EXAMPLE_FALLBACK = "название страны"
 
 
-def country_example(refs: Refs, suggestions: tuple[str, ...] = ()) -> str:
-    """Example for a country rejection: the profile's own country, else the first suggestion, else a neutral word.
+def country_display(refs: Refs, name: str) -> str:
+    """A canonical country or group name in the user's language (`country_names_ru`), else as is."""
+    names = refs.country_names_ru if isinstance(refs.country_names_ru, Mapping) else {}
+    value = names.get(name)
+    return value if isinstance(value, str) and value else name
 
-    A suggestion is shown in the user's language (`country_names_ru`) when the reference has it.
-    """
+
+def country_example(refs: Refs, suggestions: tuple[str, ...] = ()) -> str:
+    """Example for a country rejection: the profile's own country, else the first suggestion, else a neutral word."""
     if isinstance(refs.country_example, str) and refs.country_example.strip():
         return refs.country_example.strip()
     if suggestions:
-        names = refs.country_names_ru if isinstance(refs.country_names_ru, Mapping) else {}
-        name = names.get(suggestions[0])
-        return name if isinstance(name, str) and name else suggestions[0]
+        return country_display(refs, suggestions[0])
     return COUNTRY_EXAMPLE_FALLBACK
 
 
@@ -757,7 +759,8 @@ FIELDS = (
         question_no_prefill="На какие должности откликаемся? Перечисли через запятую",
         extra_buttons=(Option(BUTTON_CONFIRM, "Всё верно"),),
         parse=lambda t, r, limit: parse_list(t, limit=limit),
-        followups=(FollowUpSpec(FOLLOWUP_TRANSLATION, "Добавил перевод на английский/русский: {value}. Верно?"),),
+        followups=(FollowUpSpec(FOLLOWUP_TRANSLATION, "Добавил перевод на английский/русский: {value}. Верно?",
+                                typed=True),),
         list_limit=TARGET_ROLES_LIMIT,
         llm_check=True,
     ),

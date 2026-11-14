@@ -117,6 +117,11 @@ class CountingTextGen:
         return self.textgen.relevance(text, profile)
 
 
+def _build_probe_textgen(app, log):
+    return build_textgen(app.cfg.models.model_copy(update={"request_attempts": 1}), app.settings,
+                         db=None, log=log, profiles=[app.profile, *app.profiles.values()])
+
+
 async def classify_records(records, app, textgen, *, use_llm, llm_cap, log):
     """Apply the bot classifier in two stages and return verdicts and call count."""
     offline_app = copy.deepcopy(app)
@@ -338,8 +343,7 @@ async def run_filter(args):
         records.extend(rows)
         skipped += count
     app = load_app()
-    textgen = None if args.no_llm else build_textgen(app.cfg.models, app.settings, db=None, log=log,
-                                                    profiles=[app.profile, *app.profiles.values()])
+    textgen = None if args.no_llm else _build_probe_textgen(app, log)
     verdicts, calls = await classify_records(records, app, textgen, use_llm=not args.no_llm,
                                              llm_cap=args.llm_cap, log=log)
     report = summarize_filtered(verdicts, llm=not args.no_llm, llm_calls_used=calls, llm_cap=args.llm_cap)

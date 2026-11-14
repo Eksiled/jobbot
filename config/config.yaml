@@ -44,6 +44,11 @@ models:
   generation: "deepseek-chat"      # сопроводительные/аутрич
   relevance: "deepseek-chat"       # фильтр релевантности + анализ вакансий HH
   ollama_host: "http://localhost:11434"
+  # request_timeout_sec: 60
+  # connect_timeout_sec: 5
+  # request_attempts: 3
+  # retry_pauses_sec: [2, 6]
+  # ollama_timeout_sec: 300
   # Фолбэк на локальную модель (бесплатно, оффлайн, если Gemini недоступен/лимит):
   #   provider: "ollama"; generation: "qwen2.5:7b"; relevance: "qwen2.5:7b"
   # Вариант Anthropic (нужен ключ):

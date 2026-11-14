@@ -156,7 +156,8 @@ def test_factory_initializes_guard(monkeypatch):
     from core import text_gen
     built = SimpleNamespace(refresh_private_values=Mock())
     monkeypatch.setattr(text_gen, 'TextGen', lambda **kwargs: built)
-    cfg = SimpleNamespace(provider='ollama', generation='g', relevance='r', ollama_host='host')
+    from core.config import ModelsCfg
+    cfg = ModelsCfg(provider='ollama', generation='g', relevance='r', ollama_host='host')
     profile = SimpleNamespace(contacts={'email': 'owner@example.com'})
     assert text_gen.build_textgen(cfg, SimpleNamespace(), profiles=[profile]) is built
     built.refresh_private_values.assert_called_once_with([profile])

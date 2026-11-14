@@ -80,8 +80,7 @@ def make_llm():
         raise ValueError("DeepSeek API key is missing")
     app = load_app()
     llm = TextGen(provider="deepseek", generation_model=MODEL, relevance_model=MODEL,
-                  api_key=key, db=None)
-    llm.client = llm.client.with_options(max_retries=0)
+                  api_key=key, db=None, request_attempts=1)
     llm.set_private_values(private_values([app.profile, *app.profiles.values()]))
     return llm
 

@@ -63,15 +63,10 @@ def test_parse_resolve_and_summary():
     assert not {'junk', 'junk_share', 'junk_share_classified'} & summary.keys()
 
 
-def test_make_llm_disables_sdk_retries(monkeypatch):
-    class Client:
-        def with_options(self, **kwargs):
-            assert kwargs == {'max_retries': 0}
-            return 'configured client'
-
+def test_make_llm_disables_nested_retries(monkeypatch):
     class LLM:
         def __init__(self, **kwargs):
-            self.client = Client()
+            assert kwargs['request_attempts'] == 1
 
         def set_private_values(self, values):
             pass
@@ -80,7 +75,7 @@ def test_make_llm_disables_sdk_retries(monkeypatch):
     monkeypatch.setattr(catalog_script, 'load_app', lambda: type('App', (), {'profile': None, 'profiles': {}})())
     monkeypatch.setattr(catalog_script, 'private_values', lambda profiles: [])
     monkeypatch.setattr(catalog_script, 'TextGen', LLM)
-    assert catalog_script.make_llm().client == 'configured client'
+    assert isinstance(catalog_script.make_llm(), LLM)
 
 
 def test_prompt_limits_posts():

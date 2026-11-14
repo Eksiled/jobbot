@@ -147,7 +147,7 @@ def main() -> None:
             settings = Settings()
             llm = TextGen(provider="deepseek", generation_model="deepseek-chat",
                           relevance_model="deepseek-chat", api_key=settings.deepseek_api_key,
-                          db=db)
+                          db=db, request_attempts=1)
             from core.privacy import private_values
             llm.set_private_values(private_values([app.profile, *app.profiles.values()]))
         except Exception as exc:

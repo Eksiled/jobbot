@@ -501,7 +501,7 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
         roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
                  if draft.get("redo") else roles_line(draft["hh_roles"]))
     lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles]
-    warning = roles_warning(draft["hh_roles_source"]) if not draft.get("redo") and draft["hh_roles_source"] != "llm" else ""
+    warning = roles_warning(draft["hh_roles_source"]) if (not draft.get("redo") or (changed and attempted and draft["hh_roles"])) and draft["hh_roles_source"] != "llm" else ""
     if warning:
         lines.append(warning)
     rows = []

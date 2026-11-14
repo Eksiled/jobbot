@@ -201,9 +201,11 @@ def test_redo_summary_and_reroles_callback(monkeypatch):
     draft = redo("grade", {})
     draft["step"] = fs.STEP_SUMMARY
     draft["hh_roles"] = [{"id": 156, "name": "156"}]
+    draft["hh_roles_source"] = "fallback"
     view = fs.summary_view(draft, Refs())
     assert "Роли HH не изменятся" in view.text
     assert "156" not in view.text
+    assert "⚠️" not in view.text
     assert not any(data.startswith(fs.CB_REROLES) for row in view.rows for _, data in row)
     monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
     monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
@@ -314,12 +316,16 @@ def test_redo_summary_has_one_honest_hh_line(source, roles):
     before = fs.summary_view(draft, Refs()).text
     assert "Роли HH будут подобраны." in before
     assert "Не удалось подобрать роли HH" not in before
+    assert "⚠️" not in before
     draft["hh_roles_basis"] = ["Analyst"]
     view = fs.summary_view(draft, Refs())
     hh_lines = [line for line in view.text.splitlines() if "роли HH" in line or "Роли HH" in line]
     assert hh_lines == (["Роли HH: Analyst"] if roles else
                         ["Не удалось подобрать роли HH; прежние роли сохранятся."])
-    assert "⚠️" not in view.text
+    warning = "⚠️ Нейросеть не ответила — роли подобраны запасным поиском, проверь"
+    assert view.text.splitlines().count(warning) == (1 if source == "fallback" and roles else 0)
+    if source != "fallback" or not roles:
+        assert "⚠️" not in view.text
     assert f"{fs.CB_REROLES}:{draft['id']}" in [data for row in view.rows for _, data in row]
 
 

@@ -1,7 +1,8 @@
 # Безопасный первый старт второго оператора (setup/PARTNER_START.md §4.1).
 # Копировать:  Copy-Item setup\overrides.safe.yaml data\overrides.yaml   (data/overrides.yaml — в git не идёт).
 # data/overrides.yaml — тот же файл, куда пишет меню бота (/panel, /settings, /addrole); он главнее config.yaml и
-# config/config.local.yaml, а /onboard его НЕ трогает — поэтому эти настройки переживают онбординг.
+# config/config.local.yaml; анкета /onboard дописывает в него только resumes (и, на первом профиле, пустой tg_monitor.channels), кнопка
+# «Включить тень» — режим автопилота TG; остальные настройки отсюда переживают онбординг.
 # resumes здесь НЕ задавать: перебьёт резюме-привязку, которую создаёт /onboard (в config.yaml и так resumes: []).
 general:
   timezone: "Europe/Moscow" # свой IANA-пояс: от него расписания и границы «дня»

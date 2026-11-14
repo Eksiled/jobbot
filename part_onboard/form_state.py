@@ -10,7 +10,7 @@ import copy
 import re
 import secrets
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,8 +27,6 @@ from core.onboard_form import (
     FOLLOWUP_LANGUAGE_LEVEL,
     FOLLOWUP_RELOCATION_COUNTRIES,
     FOLLOWUP_TRANSLATION,
-    KIND_BUTTONS,
-    KIND_RELOCATION,
     LANGUAGE_LEVELS,
     TEXT_TYPE_HINT,
     Field,
@@ -38,8 +36,9 @@ from core.onboard_form import (
     active_fields,
     adjacent_with_pct,
     apply_answers,
+    asks_text,
     can_finish,
-    field_placeholder,
+    country_display,
     format_languages,
     is_filled,
     list_limit_reject,
@@ -50,6 +49,7 @@ from core.onboard_form import (
     prefill_text,
     question_fields,
     question_text,
+    resolve_country,
     salary_with_currency,
     summary_lines,
     sync_free_fields,
@@ -103,9 +103,6 @@ _TAKE_SUGGESTION = "t"
 _KEEP_CURRENT = "k"
 _FIELD_INDEX = {item.key: index for index, item in enumerate(FIELDS)}
 _TRANSLATION_OPTIONS = ("Верно", "Без перевода")
-# Follow-ups that take typed text: a rejected answer there is retyped at the same step. Any other follow-up is
-# button-only, so a rejected answer goes back to the field's main question (no dead-end loop).
-_TEXT_FOLLOWUPS = (FOLLOWUP_TRANSLATION, FOLLOWUP_RELOCATION_COUNTRIES)
 
 
 @dataclass
@@ -113,7 +110,6 @@ class Msg:
     """One outgoing message: text and rows of (label, callback data) buttons."""
     text: str
     rows: list[list[tuple[str, str]]] = field(default_factory=list)
-    placeholder: str = ""
 
 
 @dataclass
@@ -170,7 +166,8 @@ def _valid_hint_base(base: Any) -> bool:
 def check_draft(draft: Any) -> dict | None:
     """Return the draft when its structure is usable, otherwise None.
 
-    Optional keys: `hint_base` (list answer behind the hint buttons), `title_override` (roles the LLM called
+    Optional keys: `hint_base` (list answer rejected because of one item: the hint button or a single typed
+    item replaces just that item), `title_override` (roles the LLM called
     "not a job title", kept for the «Это должность, оставить» button), `applied` (key of the profile being
     written at finish).
     """
@@ -372,10 +369,9 @@ def field_view(draft: dict, refs: Refs) -> Msg:
     if prefill and not choice and BUTTON_CONFIRM not in extra_values:
         extras.append((LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
     rows += _chunk(extras)
-    if item.placeholder:
+    if asks_text(item):
         text += f"\n{TEXT_TYPE_HINT}."
-    direction = FIELDS[_FIELD_INDEX["direction"]].read(eff)
-    return Msg(text, rows + _tail_rows(draft, item), field_placeholder(item, direction, refs))
+    return Msg(text, rows + _tail_rows(draft, item))
 
 
 def _followup_code(followup: Mapping) -> str | None:
@@ -439,10 +435,10 @@ def followup_view(draft: dict) -> Msg:
     if spec.options is not None:
         labels = [option.label for option in spec.options()]
     text = spec.question.replace("{value}", str(value))
-    if spec.placeholder:
+    if spec.typed:
         text += f"\n{TEXT_TYPE_HINT}."
     rows = _chunk([(label, cb(index)) for index, label in enumerate(labels)])
-    return Msg(text, rows + _tail_rows(draft, item), spec.placeholder)
+    return Msg(text, rows + _tail_rows(draft, item))
 
 
 def summary_view(draft: dict, refs: Refs) -> Msg:
@@ -602,18 +598,20 @@ def _reject(draft: dict, item: Field, reject: Reject, refs: Refs,
             keep_titles: list[str] | None = None) -> list[Msg]:
     """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить».
 
-    A rejection at a button-only follow-up returns to the field's main question, where the answer can be typed.
+    A rejection at a follow-up that does not ask for typed text (`FollowUpSpec.typed`) returns to the field's main
+    question, where the answer can be typed.
     """
     followup = draft["followup"]
-    back = followup is not None and followup["step"] not in _TEXT_FOLLOWUPS
+    back = followup is not None and not _spec(item, followup["step"]).typed
     if back:
         draft["followup"] = None
     draft["attempts"][item.key] = draft["attempts"].get(item.key, 0) + 1
     draft["hints"] = [x for x in reject.suggestions if isinstance(x, str)]
-    # A hint for one item of a list answer replaces only that item (`on_button`, kind "g").
-    draft["hint_base"] = ({"items": list(reject.items), "index": reject.index}
-                          if draft["hints"] and reject.index is not None
-                          and 0 <= reject.index < len(reject.items) else None)
+    # A list answer rejected because of one item: a hint button (`on_button`, kind "g") or a single typed item
+    # (`_with_base`) replaces only that item. A rejection without such an item (empty input, a link, too many
+    # items) keeps the list remembered earlier for this field.
+    if reject.index is not None and 0 <= reject.index < len(reject.items):
+        draft["hint_base"] = {"items": list(reject.items), "index": reject.index}
     draft["title_override"] = list(keep_titles) if keep_titles else None
     text = reject.reason + (f"\nНапример: {reject.example}" if reject.example else "")
     hints = [(hint, f"{PREFIX}g:{_fi(item)}:{index}") for index, hint in enumerate(draft["hints"])]
@@ -622,10 +620,7 @@ def _reject(draft: dict, item: Field, reject: Reject, refs: Refs,
         rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
     if back:
         return [Msg(text, rows), field_view(draft, refs)]
-    direction = FIELDS[_FIELD_INDEX["direction"]].read(effective_profile(draft))
-    placeholder = (_spec(item, followup["step"]).placeholder if followup
-                   else field_placeholder(item, direction, refs))
-    return [Msg(text, rows + _tail_rows(draft, item), placeholder)]
+    return [Msg(text, rows + _tail_rows(draft, item))]
 
 
 def _title_reject(bad: list[str], items: list[str]) -> Reject:
@@ -693,6 +688,38 @@ def _buttons_only(draft: dict, refs: Refs) -> Result:
     return Result(draft, [Msg(TEXT_BUTTONS_ONLY), *current_view(draft, refs)], changed=False)
 
 
+def _with_base(draft: dict, text: str) -> str:
+    """After a list answer was rejected because of one item, a single typed item replaces only that item.
+
+    Several typed items are a new answer as a whole and forget the remembered list (`draft` is updated), so a
+    later single item never merges into it. Text that is not a valid list keeps the remembered list.
+    """
+    base = draft.get("hint_base")
+    if base is None:
+        return text
+    typed = parse_list(text, limit=None)
+    if isinstance(typed, Reject):
+        return text
+    if len(typed) != 1:
+        draft["hint_base"] = None
+        return text
+    items = list(base["items"])
+    items[base["index"]] = typed[0]
+    return ", ".join(items)
+
+
+def _parse_refs(draft: dict, refs: Refs) -> Refs:
+    """References for parsing this draft's answers: a country rejection shows the profile's own country.
+
+    Only a country the reference recognises is used (a city or junk from the CV is not an example).
+    """
+    country = FIELDS[_FIELD_INDEX["location_country"]].read(effective_profile(draft))
+    resolved = resolve_country(country, refs) if isinstance(country, str) and country.strip() else None
+    if not isinstance(resolved, str):
+        return refs
+    return replace(refs, country_example=country_display(refs, resolved))
+
+
 def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
     """Handle a free-text answer; only the field step consumes text."""
     if draft["step"] != STEP_FIELD:
@@ -701,9 +728,10 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
     item = _current_field(result)
     followup = result["followup"]
     if followup is None:
-        if item.parse is None or item.kind in (KIND_BUTTONS, KIND_RELOCATION):
+        if not asks_text(item):
             return _buttons_only(draft, refs)
-        return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, True))
+        value = parse_answer(item, _with_base(result, text), _parse_refs(result, refs))
+        return Result(result, _handle(result, item, value, refs, assist, True))
     step = followup["step"]
     if step == FOLLOWUP_TRANSLATION:
         corrected = parse_list(text, limit=item.list_limit)
@@ -711,7 +739,8 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
             return Result(result, _reject(result, item, corrected, refs))
         return Result(result, _accept(result, item, merge_roles(followup["roles"], corrected), refs, assist))
     if step == FOLLOWUP_RELOCATION_COUNTRIES:
-        return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, False))
+        value = parse_answer(item, _with_base(result, text), _parse_refs(result, refs))
+        return Result(result, _handle(result, item, value, refs, assist, False))
     if step == FOLLOWUP_CURRENCY:
         code = text.strip().upper()
         if code in PLANK_CURRENCIES:

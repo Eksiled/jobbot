@@ -345,6 +345,8 @@ class OnboardCfg(BaseModel):
     # общих (purpose_direction=mixed) на всех; нехватка целевых добавляется к общим.
     starter_targeted: int = Field(default=10, ge=0)
     starter_general: int = Field(default=20, ge=0)
+    # #150 К6: попыток вступить в стартовый канал при временных сбоях; после — только чтение.
+    starter_join_max_attempts: int = Field(default=3, ge=1)
     # Чат с меньшим числом просмотренных постов — метка ненадёжна, в конец очереди.
     weak_label_min_posts: int = Field(default=5, ge=0)
     daily_cap: int = Field(default=30, ge=1, le=60)

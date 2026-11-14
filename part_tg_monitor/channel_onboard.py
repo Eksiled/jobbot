@@ -243,8 +243,12 @@ def starter_quota(state, direction, *, targeted, general):
     return targeted_due, general_due
 
 
-def starter_state_after(state, direction, general_given):
-    directions = list(dict.fromkeys([*state['directions'], direction]))
+def starter_state_after(state, direction, *, targeted_given, general_given):
+    """State after a starter run: a direction / the general quota counts as given only
+    if at least one channel of that kind was actually queued."""
+    directions = list(state['directions'])
+    if targeted_given and direction not in directions:
+        directions.append(direction)
     return {'directions': directions, 'general': bool(state['general'] or general_given)}
 
 
@@ -255,14 +259,21 @@ def split_starter(assigned, breakdown, direction):
     return names[:count], names[count:]
 
 
+def starter_already_text(direction_name):
+    """Report when the profile's direction already got its starter set (2а, 14.11)."""
+    return (f'Стартовые каналы под направление «{direction_name}» уже подключены для другого '
+            'твоего профиля — новых не добавляю, этот профиль будет читать те же каналы. '
+            'Добрать ещё — командой /channels.')
+
+
 def starter_report_text(targeted, general, direction_name, *, tick_minutes, daily_cap):
     """Report for the user after the questionnaire summary: lists of channels."""
     if not targeted and not general:
         return ('Новых стартовых каналов под твой профиль не нашлось — '
                 'добрать вручную можно командой /channels.')
     lines = [f'Подключаю стартовые каналы: {len(targeted) + len(general)}. '
-             'Читать начну без подписки, подписываться буду в фоне по одному — '
-             f'не чаще раза в {tick_minutes} мин и не больше {daily_cap} в день.']
+             'Сначала все поставлю на чтение без подписки, потом подпишусь на них в фоне '
+             f'по одному — не чаще раза в {tick_minutes} мин и не больше {daily_cap} в день.']
     if targeted:
         lines.append(f'\nПод направление «{direction_name}» ({len(targeted)}):')
         lines.extend('• @' + name for name in targeted)
@@ -271,6 +282,17 @@ def starter_report_text(targeted, general, direction_name, *, tick_minutes, dail
         lines.extend('• @' + name for name in general)
     lines.append('\nХод подключения — /channels_status, добрать ещё — /channels.')
     return '\n'.join(lines)
+
+
+def counts_as_join_attempt(outcome):
+    """A join result spends a daily-cap slot only if a join request may have reached
+    Telegram: an own subscription (found in dialogs) or a removed channel sends none."""
+    return outcome not in (JoinOutcome.ALREADY_MEMBER, JoinOutcome.REMOVED)
+
+
+def final_catch_up(row):
+    """Push row joined from pull that still needs its one catch-up pull read."""
+    return 'join_state' in row.keys() and row['join_state'] == 'final_read'
 
 
 def join_step(result_outcome, error, permanent_errors):

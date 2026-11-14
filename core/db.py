@@ -187,7 +187,7 @@ SCHEMA: list[str] = [
         peer_id INTEGER, access_hash INTEGER, last_msg_id INTEGER, quality_score REAL,
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
         last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT,
-        join_state TEXT
+        join_state TEXT, join_attempts INTEGER DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
@@ -221,7 +221,7 @@ _MIGRATIONS = {
                         # #150 К6: стартовый канал читается pull, вступление — фоном:
                         # NULL — не вступать; 'wanted' — вступить; 'final_read' — вступил,
                         # нужен один догон pull до перехода на живое чтение.
-                        "join_state": "TEXT"},
+                        "join_state": "TEXT", "join_attempts": "INTEGER DEFAULT 0"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -1981,7 +1981,7 @@ class DB:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
                    'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at',
-                   'join_state'}
+                   'join_state', 'join_attempts'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 
@@ -2019,14 +2019,20 @@ class DB:
             "ORDER BY quality_score DESC, username").fetchall()
 
     @_db_locked
-    def onboard_enqueue_starter(self, rows, *, meta_key, meta_value):
+    def onboard_enqueue_starter(self, rows, *, meta_key, expected_meta, meta_value):
         """Starter channels (#150 К6): insert as pull + `join_state='wanted'` and write the
-        starter meta in one transaction. Returns the inserted usernames (existing rows are
-        left untouched)."""
+        starter meta in one transaction, compare-and-set on the meta: if it is no longer
+        `expected_meta` (another starter run won the race), nothing is written and None
+        is returned so the caller recomputes. Otherwise returns the inserted usernames
+        (existing rows are left untouched). `meta_value` is a callable(inserted) -> str."""
         now = utcnow_iso()
         inserted = []
         self.conn.execute("SAVEPOINT onboard_starter")
         try:
+            row = self.conn.execute("SELECT value FROM kv WHERE key=?", (meta_key,)).fetchone()
+            if (row["value"] if row else None) != expected_meta:
+                self.conn.execute("RELEASE SAVEPOINT onboard_starter")
+                return None
             for name, score in rows:
                 name = name.strip().lstrip('@').lower()
                 cursor = self.conn.execute(
@@ -2035,7 +2041,7 @@ class DB:
                     (name, score, now))
                 if cursor.rowcount:
                     inserted.append(name)
-            self._write_meta(meta_key, meta_value)
+            self._write_meta(meta_key, meta_value(inserted))
             self.conn.execute("RELEASE SAVEPOINT onboard_starter")
         except Exception:
             self.conn.execute("ROLLBACK TO SAVEPOINT onboard_starter")
@@ -2047,11 +2053,16 @@ class DB:
     @_db_locked
     def onboard_next_join(self):
         """Next pull row waiting for the background join (#150 К6): already read via a
-        cached peer, so the join needs no username resolve."""
+        cached peer, so the join needs no username resolve. Joins start only after EVERY
+        starter row is on reading (1в, 14.11): while any starter row still waits for its
+        pull activation (`queued`/`joining`), nothing is returned."""
         return self.conn.execute(
             "SELECT * FROM channel_onboard WHERE status='active' AND mode='pull' "
             "AND join_state='wanted' AND peer_id IS NOT NULL AND access_hash IS NOT NULL "
-            "ORDER BY attempts ASC, quality_score DESC, queued_at, username LIMIT 1").fetchone()
+            "AND NOT EXISTS (SELECT 1 FROM channel_onboard WHERE join_state='wanted' "
+            "AND status IN ('queued', 'joining')) "
+            "ORDER BY join_attempts ASC, quality_score DESC, queued_at, username LIMIT 1"
+        ).fetchone()
 
     @_db_locked
     def onboard_catalog_candidates(self, spam_cutoff, *, with_samples=True):

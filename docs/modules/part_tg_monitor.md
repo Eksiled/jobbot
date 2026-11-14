@@ -304,15 +304,17 @@
   реклама и минимум постов — только по текстовым.
   **Лимит (решение владельца «Па», 14.11):** `onboard.existing_daily_cap`=100 каналов в местные сутки (поля состояния
   `day`/`checked`; канал с `about`+`read` — один раз); исчерпан — ждём следующих суток. **Отложенный запуск («Ра»):**
-  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля в `pending`, текст «проверю
-  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
+  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля остаётся в `pending`; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
   FloodWait) — бэкофф по ключу (`pending_fail`: `existing_pending_next_at` — от `tick_minutes` ×2 до
   `existing_pending_backoff_max_minutes`; `existing_pending_due`), не наступивший ключ пропускается, очередь идёт; на
-  `existing_pending_max_attempts` ключ снимается + WARN + одно сообщение «Проверка твоих подписок не удалась. Запусти её позже.».
+  `existing_pending_max_attempts` ключ снимается + WARN + одно сообщение «Проверить твои подписки не получилось — несколько попыток подряд упали, подробности в логе.» (без обещания ручного запуска — его нет).
   Пороги «живости» в `existing_verdict` — обязательные аргументы, только из конфига. **Направление («Сб»):**
   прошедшие отсев получают `purpose_direction` = направление профиля, для которого шла проверка (`profile_direction`).
-  I/O (`channel_onboard_io.py`): `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (хук
-  `ctx.tg_existing_subscriptions`): канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже
+  I/O (`channel_onboard_io.py`): `enqueue_existing_subscriptions(ctx, profile_key)` — без Telegram: ключ в `pending`
+  (чистый `existing_enqueue(state, key)`; уже есть — ничего не меняет, `pending_fail` не сбрасывает), под
+  `tg_onboard_lock`, если он есть (нет части Telegram — ключ ждёт в БД). Запуск проверки — только фоновым циклом:
+  `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (только для ключа из `pending`, иначе `None`; отложенный — остаётся в `pending`, `None`) — любой сбой (не только
+  FloodWait) → бэкофф по `pending_fail` и повтор. Внутри: канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже
   порога → сразу строка `channel_onboard` push/active/`was_member=1` + `tg_onboard_listen`; размеченный иначе — не
   трогаем; нет в каталоге / без разметки → в очередь kv `existing_subs_state` (по названию совпало — `read`, иначе —
   `about`). `existing_subs_loop` (фон `tg_existing_subs`) → `existing_subs_once`: ОДИН канал за шаг под
@@ -324,7 +326,7 @@
   попытки; закрытый канал — `unavailable`. Пустая очередь после работы → одно итоговое сообщение.
   **Инварианты:** К8-строки не пишут `activation_attempt` → вне `daily_cap` (30/д); `was_member=1` = «подписка была до
   бота» → `/cleanup` и `/unlisten` не отписывают, mute/архив не применяются, в `extra_channels.txt` не пишутся.
-  Точка входа — `core.diagnostics.start_existing_subscriptions(ctx, profile_key)`.
+  Точка входа — `core.diagnostics.queue_existing_subscriptions(ctx, profile_key)` (анкета, `form_flow._finish`).
 - **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
   сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·
   `retry_one_settings` (дозаливка mute/archive из диалогов, без резолва) · `onboard_loop` (фон `tg_onboard`,

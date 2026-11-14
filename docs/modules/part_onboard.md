@@ -64,6 +64,14 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   пустой текст — ничего не шлёт. Вызов — только после успешной записи профиля (откат / отказ — не
   зовётся). Сбой → WARN «Could not start the starter channels» + `TEXT_STARTER_FAILED` («добери их командой /channels», автоповтора нет — решение владельца 14.11 «1а»),
   профиль остаётся. Строка «Каналы подбери командой /channels» из ответа убрана — её заменил отчёт.
+- **Имеющиеся подписки после стартовых каналов (#150 К8, 14.11; решение владельца «а3, б1»):** сразу после вызова К6,
+  тоже ДО отправок в Telegram, `_finish` ждёт `core.diagnostics.queue_existing_subscriptions(ctx, key)` — Telegram не
+  трогает, только ставит профиль в очередь отложенных проверок (`existing_subs_state.pending`, без задвоения); проверку,
+  повторы с бэкоффом, отчёт и итог шлёт фоновый цикл `tg_existing_subs`. Текст «Проверю твои подписки в фоне…» уходит
+  отдельным сообщением после отчёта К6 (пустой — не шлётся); онбординг каналов выключен → «Проверка подписок выключена…»,
+  в очередь не ставится. Сбой постановки → WARN «Could not queue the existing
+  subscriptions check» + `TEXT_SUBSCRIPTIONS_FAILED` («поставить не получилось — подробности в логе»); профиль и отчёт К6
+  на месте. Сбой отправки ответа постановку не теряет. Повторная анкета (`_finish_redo`) не зовёт ни К6, ни К8.
   Нет файла CV в черновике → профиль не пишется, предлагается удалить анкету и начать заново.
 - **Повторное завершение не создаёт второй профиль:** `load_active(ctx) -> (status, draft, binding)` — `load_draft` для
   всех входов (`/onboard`, `/onboard_cancel`, текст, любая кнопка анкеты): черновик с меткой `applied`, у которого
@@ -491,6 +499,7 @@ CV, загруженный в бот, сохраняется как файл д�
 - **Зовёт:** `core/onboard` (движок), `core/onboard_form` + `core/onboard_llm` (анкета), `core/db` (`kv`: `onboard_draft`), `core/config.reload_profiles` (hot-reload), `part_hh.runner.list_hh_resumes` +
   `part_hh.block.report_block/report_relogin` (привязка HH-резюме), `core/cv_store` (санитизация/путь/атомарная запись CV),
   `core/text_gen` (extract), `core/config` (`PROJECT_ROOT`, пути local),
+  `core/diagnostics` (`start_starter_channels` К6, `queue_existing_subscriptions` К8 — из `form_flow._finish`),
   `api.hh.ru/professional_roles` (каталог ролей), `ctx.notifier` (кнопки).
 - **Кто зовёт:** `main.PARTS` (первым — ставит `/onboard`), `core/settings_menu` (`start_onboard`, `start_profile`, `profile_menu`).
   Профиль подхватывается сразу (`reload_profiles`).

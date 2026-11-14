@@ -14,6 +14,7 @@ from part_tg_monitor.channel_onboard import (
     classify_unlisten,
     cleanup_sets,
     existing_channels,
+    existing_enqueue,
     existing_pending_due,
     existing_pending_next_at,
     existing_report_text,
@@ -23,7 +24,11 @@ from part_tg_monitor.channel_onboard import (
     job_words_match,
     parse_existing_state,
 )
-from part_tg_monitor.channel_onboard_io import existing_subs_once, start_existing_subscriptions
+from part_tg_monitor.channel_onboard_io import (
+    enqueue_existing_subscriptions,
+    existing_subs_once,
+    start_existing_subscriptions,
+)
 
 
 @pytest.mark.parametrize(('text', 'word', 'expected'), [
@@ -57,16 +62,50 @@ def make_context(tmp_path, monkeypatch, entities):
     monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
     db = DB(tmp_path / 'test.sqlite')
     cfg = Config()
+    cfg.onboard.enabled = True
     cfg.tg_monitor.channels = []
     ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profile=Profile()),
         tg_onboard_lock=asyncio.Lock(), monitoring_active=True, tg_flood_until=0,
         tg_dialogs_cache=None, tg_dialogs_cached_at=0, tg_onboard_listen=Mock(),
-        notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger('test-existing'))
+        notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger('test-existing'),
+        background_status={'tg_existing_subs': {}})
     client = SimpleNamespace(get_dialogs=AsyncMock(return_value=entities), get_messages=AsyncMock())
     def index(dialogs):
         return {e.username: e for e in dialogs if e.username}
 
     return ctx, client, index
+
+
+async def enqueue_and_start(ctx, client, index, key):
+    await enqueue_existing_subscriptions(ctx, key)
+    return await start_existing_subscriptions(ctx, client, index, key)
+
+
+def test_start_without_pending_does_nothing(tmp_path, monkeypatch):
+    ctx, client, index = make_context(tmp_path, monkeypatch, [entity('jobs')])
+    assert asyncio.run(start_existing_subscriptions(ctx, client, index, 'p')) is None
+    client.get_dialogs.assert_not_awaited()
+    assert parse_existing_state(ctx.db.get_meta('existing_subs_state'))['pending'] == []
+    ctx.db.close()
+
+
+@pytest.mark.parametrize('disabled', ['onboard', 'loop', 'missing_status'])
+def test_diagnostics_does_not_queue_when_disabled(tmp_path, monkeypatch, disabled):
+    from core.diagnostics import queue_existing_subscriptions
+
+    ctx, client, _ = make_context(tmp_path, monkeypatch, [])
+    ctx.db.set_meta('existing_subs_state', json.dumps({'pending': ['other']}))
+    if disabled == 'onboard':
+        ctx.app.cfg.onboard.enabled = False
+    elif disabled == 'loop':
+        ctx.background_status = {}
+    else:
+        del ctx.background_status
+    assert asyncio.run(queue_existing_subscriptions(ctx, 'p')) == (
+        'Проверка подписок выключена — включи онбординг каналов в настройках.')
+    assert parse_existing_state(ctx.db.get_meta('existing_subs_state'))['pending'] == ['other']
+    client.get_dialogs.assert_not_awaited()
+    ctx.db.close()
 
 
 def test_catalog_hit_is_listened_without_join_attempt(tmp_path, monkeypatch):
@@ -75,14 +114,14 @@ def test_catalog_hit_is_listened_without_join_attempt(tmp_path, monkeypatch):
     ctx.db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies'")
     ctx.db.conn.commit()
     before = ctx.db.onboard_attempts_since('2000')
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     row = ctx.db.onboard_list()[0]
     assert (row['mode'], row['status'], row['was_member'], row['settings_ok']) == ('push', 'active', 1, 0)
     assert ctx.db.onboard_attempts_since('2000') == before
     assert ctx.tg_onboard_listen.call_count == 1
     assert cleanup_sets([row], ['jobs']) == (set(), set())
     assert classify_unlisten('jobs', [row], [], []) == 'stop_keep'
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     assert ctx.tg_onboard_listen.call_count == 1
     ctx.db.close()
 
@@ -94,10 +133,10 @@ def test_unlabeled_queued_and_labeled_ignored(tmp_path, monkeypatch):
     ctx.db.upsert_catalog_channel('judged')
     ctx.db.conn.execute("UPDATE channel_catalog SET purpose='other' WHERE username='judged'")
     ctx.db.conn.commit()
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert {x['username']: x['stage'] for x in state['queue']} == {'unknown': 'about', 'unlabeled': 'read'}
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     assert len(json.loads(ctx.db.get_meta('existing_subs_state'))['queue']) == 2
     ctx.db.close()
 
@@ -146,7 +185,7 @@ def test_about_stages_and_summary(tmp_path, monkeypatch):
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['done'] == {'other': 'no_words'}
@@ -161,7 +200,7 @@ def test_about_match_advances_to_read(tmp_path, monkeypatch):
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='Remote jobs'))
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     assert json.loads(ctx.db.get_meta('existing_subs_state'))['queue'][0]['stage'] == 'read'
     ctx.db.close()
@@ -175,7 +214,7 @@ def test_worker_retry_and_unavailable(tmp_path, monkeypatch):
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.get_messages.side_effect = [TimeoutError('temporary'), ChannelPrivateError()]
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['queue'][0]['attempts'] == 1 and not state['done']
@@ -192,7 +231,7 @@ def test_worker_ok_adds_catalog_and_listens(tmp_path, monkeypatch):
     client.get_messages.return_value = [SimpleNamespace(id=n, message='job vacancy',
         date=datetime.now(UTC), entities=[], buttons=[]) for n in range(1, 6)]
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1.0)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     row = ctx.db.existing_catalog_row('jobs')
     assert (row['source'], row['kind'], row['purpose'], row['liveness']) == (
@@ -210,7 +249,7 @@ def test_flood_does_not_consume_attempt(tmp_path, monkeypatch):
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.get_messages.side_effect = FloodWaitError(request=None, capture=60)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['queue'][0]['attempts'] == 0 and not state['done']
@@ -230,24 +269,33 @@ def test_summary_failure_preserves_notification(tmp_path, monkeypatch):
     ctx.db.close()
 
 
-def test_diagnostics_reports_unavailable_and_dialog_failure(tmp_path, monkeypatch):
-    from core.diagnostics import start_existing_subscriptions as entry
+def test_existing_enqueue_preserves_failure_on_duplicate():
+    failure = {'attempts': 2, 'next_at': '2026-01-01T00:00:00+00:00'}
+    state = {'pending': ['other'], 'pending_fail': {'p': failure}}
+    assert existing_enqueue(state, 'p') is True
+    assert existing_enqueue(state, 'p') is False
+    assert state == {'pending': ['other', 'p'], 'pending_fail': {'p': failure}}
 
-    ctx, client, index = make_context(tmp_path, monkeypatch, [])
-    assert 'позже' in asyncio.run(entry(ctx, 'p'))
-    client.get_dialogs.side_effect = TimeoutError('offline')
 
-    async def hook(profile_key):
-        return await start_existing_subscriptions(ctx, client, index, profile_key)
+@pytest.mark.parametrize('locked', [True, False])
+def test_diagnostics_queues_without_telegram(tmp_path, monkeypatch, locked):
+    from core.diagnostics import queue_existing_subscriptions
 
-    ctx.tg_existing_subscriptions = hook
-    assert 'позже' in asyncio.run(entry(ctx, 'p'))
+    ctx, client, _ = make_context(tmp_path, monkeypatch, [])
+    if not locked:
+        ctx.tg_onboard_lock = None
+    notice = 'Проверю твои подписки в фоне — итог пришлю отдельным сообщением.'
+    assert asyncio.run(queue_existing_subscriptions(ctx, 'p')) == notice
+    assert asyncio.run(queue_existing_subscriptions(ctx, 'p')) == notice
+    assert json.loads(ctx.db.get_meta('existing_subs_state'))['pending'] == ['p']
+    client.get_dialogs.assert_not_awaited()
+    client.get_messages.assert_not_awaited()
     ctx.db.close()
 
 
 def test_worker_skips_paused_monitor(tmp_path, monkeypatch):
     ctx, client, index = make_context(tmp_path, monkeypatch, [entity('jobs')])
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     ctx.monitoring_active = False
     asyncio.run(existing_subs_once(ctx, client, index))
     client.get_messages.assert_not_awaited()
@@ -264,7 +312,7 @@ def test_unlabeled_existing_catalog_metrics_are_updated(tmp_path, monkeypatch):
     client.get_messages.return_value = [SimpleNamespace(id=n, message='job vacancy',
         date=datetime.now(UTC), entities=[], buttons=[]) for n in range(1, 6)]
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1.0)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     row = ctx.db.existing_catalog_row('jobs')
     assert (row['source'], row['purpose'], row['posts_seen']) == ('import', 'vacancies', 5)
@@ -302,10 +350,10 @@ def test_exhausted_retry_can_be_queued_again(tmp_path, monkeypatch):
     ctx, client, index = make_context(tmp_path, monkeypatch, [channel])
     ctx.app.cfg.onboard.existing_max_attempts = 1
     client.get_messages.side_effect = TimeoutError('temporary')
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     assert json.loads(ctx.db.get_meta('existing_subs_state'))['done'] == {'jobs': 'gave_up'}
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert [item['username'] for item in state['queue']] == ['jobs'] and not state['done']
     ctx.db.close()
@@ -323,7 +371,7 @@ def test_worker_revalidates_before_listening(tmp_path, monkeypatch, change, verd
     client.get_messages.return_value = [SimpleNamespace(id=n, message='job vacancy',
         date=datetime.now(UTC), entities=[], buttons=[]) for n in range(1, 6)]
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1.0)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     if change == 'unsubscribed':
         ctx.tg_dialogs_cached_at = 0
         client.get_dialogs.return_value = []
@@ -357,7 +405,7 @@ def test_catalog_hit_insert_race_does_not_listen(tmp_path, monkeypatch):
     ctx.db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies'")
     ctx.db.conn.commit()
     monkeypatch.setattr(ctx.db, 'onboard_insert_existing', lambda *args: False)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     ctx.tg_onboard_listen.assert_not_called()
     ctx.db.close()
 
@@ -378,7 +426,7 @@ def test_daily_cap_counts_channel_once_and_resets(tmp_path, monkeypatch):
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='jobs'))
     client.get_messages.return_value = []
     monkeypatch.setattr(timeutils, 'local_day_bounds_utc', lambda cfg: ('', '', '2026-01-01'))
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     asyncio.run(existing_subs_once(ctx, client, index))
     asyncio.run(existing_subs_once(ctx, client, index))
     assert not asyncio.run(existing_subs_once(ctx, client, index))
@@ -400,7 +448,7 @@ def test_pending_start_runs_once_after_recovery(tmp_path, monkeypatch, reason):
         ctx.tg_flood_until = float('inf')
     else:
         client.get_dialogs.side_effect = [FloodWaitError(request=None, capture=60), [entity('jobs')]]
-    assert 'автоматически' in asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    assert asyncio.run(enqueue_and_start(ctx, client, index, 'p')) is None
     assert json.loads(ctx.db.get_meta('existing_subs_state'))['pending'] == ['p']
     ctx.monitoring_active, ctx.tg_flood_until = True, 0
     ctx.notifier.send.side_effect = RuntimeError('offline')
@@ -412,21 +460,22 @@ def test_pending_start_runs_once_after_recovery(tmp_path, monkeypatch, reason):
 
 def test_failed_pending_start_rotates_and_processes_queue(tmp_path, monkeypatch):
     import part_tg_monitor.channel_onboard_io as onboard_io
+    from core.diagnostics import queue_existing_subscriptions
 
     channel = entity('other', 'Other')
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
-    state = json.loads(ctx.db.get_meta('existing_subs_state'))
-    state['pending'] = ['failing', 'next']
-    ctx.db.set_meta('existing_subs_state', json.dumps(state))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
+    asyncio.run(queue_existing_subscriptions(ctx, 'failing'))
+    asyncio.run(queue_existing_subscriptions(ctx, 'next'))
     start = AsyncMock(side_effect=[RuntimeError('failed'), None])
     monkeypatch.setattr(onboard_io, 'start_existing_subscriptions', start)
 
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['pending'] == ['next', 'failing']
+    assert state['pending_fail']['failing']['attempts'] == 1
     assert not state['queue'] and state['done']['other'] == 'no_words'
     asyncio.run(existing_subs_once(ctx, client, index))
     assert start.await_args_list[1].args[3] == 'next'
@@ -441,7 +490,7 @@ def test_direction_is_persisted_to_catalog(tmp_path, monkeypatch):
     client.get_messages.return_value = [SimpleNamespace(id=n, message='job', date=datetime.now(UTC),
                                                         entities=[], buttons=[]) for n in range(5)]
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1)
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     assert json.loads(ctx.db.get_meta('existing_subs_state'))['queue'][0]['direction'] == 'hr'
     asyncio.run(existing_subs_once(ctx, client, index))
     assert ctx.db.existing_catalog_row('jobs')['purpose_direction'] == 'hr'
@@ -453,7 +502,7 @@ def test_summary_marks_gave_up_and_requeue_clears_reported(tmp_path, monkeypatch
     ctx.db.set_meta('existing_subs_state', json.dumps({'done': {'jobs': 'gave_up'}, 'notify': True}))
     asyncio.run(existing_subs_once(ctx, client, index))
     assert 'jobs' in json.loads(ctx.db.get_meta('existing_subs_state'))['reported']
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert 'jobs' not in state['reported'] and 'jobs' not in state['done']
     ctx.db.close()
@@ -536,7 +585,7 @@ def test_pending_not_due_skips_to_other_key_and_queue(tmp_path, monkeypatch):
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
-    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     state['pending'] = ['waiting', 'due']
     state['pending_fail'] = {'waiting': {'attempts': 1,
@@ -568,7 +617,8 @@ def test_pending_attempt_ceiling_drops_and_notifies_once(tmp_path, monkeypatch, 
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['pending'] == [] and state['pending_fail'] == {}
-    ctx.notifier.send.assert_awaited_once_with('Проверка твоих подписок не удалась. Запусти её позже.')
+    ctx.notifier.send.assert_awaited_once_with(
+        'Проверить твои подписки не получилось — несколько попыток подряд упали, подробности в логе.')
     assert 'gave up pending start' in caplog.text
     if notification_fails:
         assert 'pending failure notification failed' in caplog.text

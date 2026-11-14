@@ -93,6 +93,13 @@ def parse_existing_state(raw):
             'day': day, 'checked': checked, 'pending': pending, 'pending_fail': pending_fail}
 
 
+def existing_enqueue(state, profile_key) -> bool:
+    if profile_key in state['pending']:
+        return False
+    state['pending'].append(profile_key)
+    return True
+
+
 def existing_pending_next_at(now, attempts, tick_minutes, max_minutes):
     minimum = max(1, tick_minutes)
     cap = max(minimum, max_minutes)

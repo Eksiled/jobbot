@@ -420,12 +420,6 @@ async def setup(ctx: AppContext) -> None:
     ctx.tg_cleanup_channel = cleanup_channel
     ctx.tg_unlisten_channel = unlisten_channel
 
-    async def existing_subscriptions(profile_key):
-        from part_tg_monitor.channel_onboard_io import start_existing_subscriptions
-        return await start_existing_subscriptions(ctx, client, _index_dialogs_by_username, profile_key)
-
-    ctx.tg_existing_subscriptions = existing_subscriptions
-
     # Убрать канал из пула (авто-пруннинг): снять с прослушки, исключить при старте, отписаться.
     async def remove_channel(username: str) -> bool:
         uname = username.lstrip("@").lower()

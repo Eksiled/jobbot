@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v57 · 15.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v58 · 15.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -54,6 +54,7 @@
 
 ### `part_onboard` — настройка по CV
 - `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` (мультивыбор — переключатели + «Далее») → сводка → профиль + роли HH (`select_hh_roles`) → стартовые каналы (К6) → очередь проверки подписок (К8); повторная анкета из меню профилей (`start_redo`, старая версия в архив); черновик в `kv`; `form_state` — чистые переходы шагов
+- `style_flow` — шаг «стиль писем» (К7в): после первой анкеты + «✍️ Стиль писем» в меню профилей; примеры → тон → пробные письма → «Похоже» пишет тон во все профили; `style_state` — чистые переходы
 - профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
 - `onboard_form` — анкета одним списком полей (`FIELDS`, `parse_answer`, `missing_fields`, `can_finish`) · `onboard_llm` — проверка должности, перевод ролей, предложения смежных ролей и ключевых слов (через `text_gen`) · `cv_store` — CV и черновик CV
 
@@ -87,6 +88,8 @@
 | `part_onboard` → `part_hh` | резюме |
 | `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
 | `part_onboard/form_flow` → `core/onboard_llm` → `text_gen` (косвенно) | проверка и предложения нейросети для анкеты |
+| `part_onboard/form_flow` → `part_onboard/style_flow` | `offer` — предложение шага стиля после первой анкеты (К7в) |
+| `part_onboard/style_flow` → `core/voice` + `text_gen` | `check_sample` / `check_style_sample`, `infer_tone`, `trial_letters` — шаг стиля писем |
 | `main.py` → `core/catalog_autoload` → `core/db` | файл `data/catalog/channel_catalog.json` → каталог (новые каналы, пустые поля) |
 | `main.py` → `core/notify` → `core/onboard_gate` | install_onboard_gate — блокировка команд до профиля |
 | `part_onboard` → `core/background` | release_deferred + refresh_profiles_ready после записи профиля |

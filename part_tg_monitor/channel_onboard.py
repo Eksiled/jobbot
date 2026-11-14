@@ -113,42 +113,49 @@ def _sample_texts(row):
 
 
 def _word_match(row, pattern):
+    """(title_hit, post_share, valid, has_samples); has_samples = non-empty valid list."""
     texts, valid = _sample_texts(row)
     if pattern is None:
-        return False, 0.0, valid
+        return False, 0.0, valid, bool(texts)
     name = normalize(row['username']).replace('_', ' ')
     title_hit = pattern.search(f"{_optional(row, 'title') or ''} {name}") is not None
     share = (sum(pattern.search(text) is not None for text in texts) / len(texts)
              if texts else 0.0)
-    return title_hit, share, valid
+    return title_hit, share, valid, bool(texts)
 
 
 def word_match(row, pattern):
     """(title_hit, post_share): profile word in title/username (`_` = space) and the
     share of sample posts containing any profile word. No pattern/samples -> neutral."""
-    title_hit, share, _ = _word_match(row, pattern)
+    title_hit, share, _, _ = _word_match(row, pattern)
     return title_hit, share
 
 
 _TIER_RANK = {'shortlist': 0, 'keep': 1}
 
 
-def _rank(rows, pattern, priorities, weak_min_posts, invalid):
+def _rank(rows, pattern, priorities, weak_min_posts, invalid, *, drop_unmatched=False):
+    """Ranked rows and the number dropped. `drop_unmatched` (general bucket): a row WITH
+    sample posts and no profile word in title/username or in any post is dropped; rows
+    without samples (NULL / empty / broken JSON) stay. No pattern -> nothing dropped."""
     ranks = {domain: i for i, domain in reversed(list(enumerate(priorities)))}
-
-    def key(row):
-        title_hit, share, valid = _word_match(row, pattern)
+    keyed, dropped = [], 0
+    for row in rows:
+        title_hit, share, valid, has_samples = _word_match(row, pattern)
         if not valid:
             invalid.append(normalize(row['username']))
+        if (drop_unmatched and pattern is not None and has_samples
+                and not title_hit and share == 0):
+            dropped += 1
+            continue
         weak = (_optional(row, 'kind') == 'chat'
                 and (_optional(row, 'posts_seen') or 0) < weak_min_posts)
-        return (weak, not title_hit, -share, ranks.get(_optional(row, 'domain'), len(priorities)),
-                _TIER_RANK.get(_optional(row, 'tier'), 2), -(_optional(row, 'quality_score') or 0),
-                normalize(row['username']))
-
-    keyed = [(key(row), row) for row in rows]
+        keyed.append(((weak, not title_hit, -share,
+                       ranks.get(_optional(row, 'domain'), len(priorities)),
+                       _TIER_RANK.get(_optional(row, 'tier'), 2),
+                       -(_optional(row, 'quality_score') or 0), normalize(row['username'])), row))
     keyed.sort(key=lambda item: item[0])
-    return [row for _, row in keyed]
+    return [row for _, row in keyed], dropped
 
 
 def starter_set(candidates, directions, *, words=None, domain_priority=None,
@@ -156,8 +163,14 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
     """Starter channels for onboarding: `targeted_per_direction` rows whose
     `purpose_direction` equals each profile direction plus `general_count` rows with
     `purpose_direction='mixed'`; a direction's shortage goes to the general quota.
-    Returns (assigned, breakdown): assigned = [(username, 'push', quality_score)],
-    targeted buckets in direction order, then general; breakdown = {direction: n, 'mixed': n}."""
+    General rows must be relevant to the profile: a 'mixed' row with sample posts is
+    taken only if a 'mixed' profile word hits its title/username or at least one post;
+    rows without samples yet (NULL / empty / broken JSON) are taken by quality as before.
+    A general shortfall is allowed (no other fallback). Empty 'mixed' word set -> no
+    filtering. Targeted buckets are not filtered.
+    Returns (assigned, breakdown, dropped): assigned = [(username, 'push', quality_score)],
+    targeted buckets in direction order, then general; breakdown = {direction: n, 'mixed': n};
+    dropped = 'mixed' rows excluded as irrelevant to the profile words."""
     directions = [d for d in dict.fromkeys(directions) if d and d != 'mixed']
     buckets = {direction: [] for direction in directions}
     general = []
@@ -177,14 +190,15 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
     invalid = []
     chosen, breakdown, shortage = [], {}, 0
     for direction in directions:
-        ordered = _rank(buckets[direction], words_pattern(words.get(direction) or ()),
-                        priority.get(direction) or (), weak_min_posts, invalid)
+        ordered, _ = _rank(buckets[direction], words_pattern(words.get(direction) or ()),
+                           priority.get(direction) or (), weak_min_posts, invalid)
         taken = ordered[:targeted_per_direction]
         shortage += targeted_per_direction - len(taken)
         chosen.extend(taken)
         breakdown[direction] = len(taken)
-    ordered = _rank(general, words_pattern(words.get('mixed') or ()),
-                    priority.get('mixed') or (), weak_min_posts, invalid)
+    ordered, dropped = _rank(general, words_pattern(words.get('mixed') or ()),
+                             priority.get('mixed') or (), weak_min_posts, invalid,
+                             drop_unmatched=True)
     taken = ordered[:general_count + shortage]
     chosen.extend(taken)
     breakdown['mixed'] = len(taken)
@@ -192,7 +206,7 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
         log.warning('[onboard] sample_posts не JSON-массив строк у %d каналов (считаю без '
                     'постов): %s', len(invalid), ', '.join(sorted(invalid)[:5]))
     return ([(normalize(row['username']), 'push', _optional(row, 'quality_score'))
-             for row in chosen], breakdown)
+             for row in chosen], breakdown, dropped)
 
 
 def may_process(attempts_today, daily_cap, in_flood):

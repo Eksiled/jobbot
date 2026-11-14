@@ -138,7 +138,8 @@ Telegram и ждёт подтверждения кнопкой.
   peer_id+access_hash, опрос раз в 30 мин, `min_id`-курсор). **09.11 (P0 1c п.3):** топ-30 заменён на отбор по НАПРАВЛЕНИЯМ
   (с 14.11, #153 — `starter_set` по МЕТКАМ каталога: vacancies + живые + channel/chat, tier не фильтр): `onboard.starter_targeted`=10
   целевых (`purpose_direction` = направление профиля) на каждое направление + `starter_general`=20 общих (`mixed`; нехватка целевых
-  уходит сюда); все стартовые — push, повторный `/channels` даёт следующую партию; порядок — слова профиля в названии/постах, домены, tier, quality. Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
+  уходит сюда; общий канал с образцами постов берётся, только если слово профиля есть в названии или хоть в одном посте —
+  без образцов берётся по качеству); все стартовые — push, повторный `/channels` даёт следующую партию; порядок — слова профиля в названии/постах, домены, tier, quality. Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
   кап 30 попыток/день, FloodWait → бэкофф, лимит подписок (`ChannelsTooMuchError`) → пауза push + алерт. Канал,
   бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
   раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
@@ -184,7 +185,7 @@ Telegram и ждёт подтверждения кнопкой.
   вырезаются `strip_contacts`. Домены (`classify_domain`, колонка `domain`): crypto/fintech/hft/web3/igaming + edtech/healthtech/
   traveltech/proptech/foodtech/hrtech/legaltech/adtech/ecommerce/gamedev/ai_ml/b2b_saas/marketplace/logistics/telecom/
   cybersecurity/govtech/media/none — по отрасли компании, не по навыку; TGStat category — запасной сигнал. `map_target_domains`/
-  `profile_target_domains` — `target_domains` профиля → коды. `direction_hits` (JSON) хранит хиты по направлениям. Используется `scripts/catalog_label_directions.py`
+  `profile_target_domains` — `target_domains` профиля → коды. Колонка `direction_hits` — deprecated 14.11 (#153): не пишется и не читается. Используется `scripts/catalog_label_directions.py`
   (keyword + LLM-уточнение shortlist через DeepSeek с кэшем — ответ JSON {direction, domain}; пропуск спам-релеев и каналов без job-постов).
 - Наполняется скриптом `scripts/catalog_build.py` из `data/tgstat_pool/*.jsonl` и `discovered_channels`
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.

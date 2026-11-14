@@ -147,3 +147,57 @@ def test_original_first_schema_entry_is_tg_vacancies():
     from core.db import SCHEMA
 
     assert 'CREATE TABLE IF NOT EXISTS tg_vacancies' in SCHEMA[0]
+
+
+# --- #153 второй заход: sample_posts грузим только для ранжирования предпросмотра ---
+
+def test_catalog_columns_constant_matches_table_without_samples(tmp_path):
+    from core.db import CATALOG_COLUMNS_NO_SAMPLES
+
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        real = [r[1] for r in db.conn.execute('PRAGMA table_info(channel_catalog)')]
+    finally:
+        db.close()
+    assert set(CATALOG_COLUMNS_NO_SAMPLES) == set(real) - {'sample_posts'}
+    assert len(CATALOG_COLUMNS_NO_SAMPLES) == len(set(CATALOG_COLUMNS_NO_SAMPLES))
+
+
+def test_catalog_readers_skip_sample_posts(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        db.upsert_catalog_channel('chan', quality_score=3)
+        _label(db, 'chan')
+        db.set_catalog_samples({'chan': ['Ищем рекрутера']})
+        rows = db.get_catalog()
+        assert rows and 'sample_posts' not in rows[0].keys() and rows[0]['username'] == 'chan'
+        seen = []
+
+        def select(rows):
+            seen.extend(rows)
+            return {}
+
+        db.reject_catalog_channels(select)
+        assert seen and 'sample_posts' not in seen[0]
+        light = db.onboard_catalog_candidates(0.5, with_samples=False)
+        assert [r['username'] for r in light] == ['chan'] and 'sample_posts' not in light[0].keys()
+        full = db.onboard_catalog_candidates(0.5)
+        assert full[0]['sample_posts'] == '["Ищем рекрутера"]'
+        assert db.onboard_catalog_candidates(0.5, with_samples=True)[0]['sample_posts']
+    finally:
+        db.close()
+
+
+def test_catalog_labeled_count(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    try:
+        assert db.catalog_labeled_count() == 0
+        for name in ('plain', 'labeled', 'gone'):
+            db.upsert_catalog_channel(name)
+        assert db.catalog_labeled_count() == 0
+        _label(db, 'labeled')
+        _label(db, 'gone')
+        db.upsert_catalog_channel('gone', status='rejected')
+        assert db.catalog_labeled_count() == 1
+    finally:
+        db.close()

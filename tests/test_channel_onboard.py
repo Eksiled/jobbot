@@ -57,10 +57,15 @@ def _crow(name, direction='mixed', score=0, **fields):
     return row
 
 
-def _pick(rows, directions=('hr',), *, words=None, priority=None, targeted=10, general=20, weak=5):
+def _pick3(rows, directions=('hr',), *, words=None, priority=None, targeted=10, general=20, weak=5):
     return starter_set(rows, list(directions), words=words, domain_priority=priority,
                        targeted_per_direction=targeted, general_count=general,
                        weak_min_posts=weak)
+
+
+def _pick(*args, **kwargs):
+    """(assigned, breakdown) — most tests do not care about the dropped count."""
+    return _pick3(*args, **kwargs)[:2]
 
 
 def _names(result):
@@ -223,9 +228,9 @@ def test_onboard_candidates_uses_labels_profile_words_and_quotas(tmp_path, monke
                             "purpose_direction=?, liveness='active_30d' WHERE username=?",
                             (direction, name))
         db.conn.commit()
-        assigned, breakdown = _onboard_candidates(ctx, with_breakdown=True)
+        assigned, breakdown, dropped = _onboard_candidates(ctx, with_breakdown=True)
         assert assigned == [('qa_jobs', 'push', 1), ('all_jobs', 'push', 9)]
-        assert breakdown == {'engineering': 1, 'mixed': 1}
+        assert breakdown == {'engineering': 1, 'mixed': 1} and dropped == 0
         db.onboard_enqueue(assigned)
         assert _onboard_candidates(ctx) == [('dev_jobs', 'push', 9)]
     finally:
@@ -1200,3 +1205,95 @@ def test_pruners_skip_without_profile_keywords(tmp_path, monkeypatch, caplog):
     rows = [dict(username='silent', mode='pull', status='active', done_at='2000-01-01T00:00:00+00:00')]
     assert silent_pull_rows(rows, {}, datetime.now(UTC), recent_posts={}, profiles={'a': Profile()}) == []
     ctx.db.close()
+
+
+# --- #153 второй заход: общие (mixed) каналы — только релевантные словам профиля ---
+
+def test_general_with_samples_and_post_hit_taken():
+    rows = [_crow('mix_hit', score=1, sample_posts=json.dumps(['Ищем QA', 'Designer']))]
+    assert _pick3(rows, words={'mixed': ['qa']}) == ([('mix_hit', 'push', 1)],
+                                                    {'hr': 0, 'mixed': 1}, 0)
+
+
+def test_general_with_samples_no_hit_excluded():
+    rows = [_crow('mix_miss', score=99, sample_posts=json.dumps(['Designer', 'Barista'])),
+            _crow('mix_hit', score=1, sample_posts=json.dumps(['QA lead']))]
+    assigned, breakdown, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['mix_hit']
+    assert breakdown == {'hr': 0, 'mixed': 1} and dropped == 1
+
+
+def test_general_without_samples_taken_by_quality():
+    rows = [_crow('null_low', score=1), _crow('empty_hi', score=9, sample_posts='[]'),
+            _crow('broken_mid', score=5, sample_posts='not json')]
+    assigned, _, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['empty_hi', 'broken_mid', 'null_low']
+    assert dropped == 0
+
+
+def test_general_title_hit_without_post_hit_taken():
+    rows = [_crow('mix_t', title='QA вакансии', sample_posts=json.dumps(['Designer'])),
+            _crow('qa_jobs', sample_posts=json.dumps(['Barista']))]
+    assigned, _, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert {name for name, _, _ in assigned} == {'mix_t', 'qa_jobs'} and dropped == 0
+
+
+def test_general_shortfall_allowed_no_fallback():
+    rows = [_crow('hr_a', 'hr', 1)] + [
+        _crow(f'mix_{i}', score=i, sample_posts=json.dumps(['Barista'])) for i in range(5)]
+    assigned, breakdown, dropped = _pick3(rows, words={'mixed': ['qa']}, targeted=3, general=2)
+    assert [name for name, _, _ in assigned] == ['hr_a']
+    assert breakdown == {'hr': 1, 'mixed': 0} and dropped == 5
+
+
+def test_general_empty_word_set_no_filtering():
+    rows = [_crow('mix_a', score=2, sample_posts=json.dumps(['Barista'])),
+            _crow('mix_b', score=1, sample_posts=json.dumps(['Designer']))]
+    for words in (None, {'mixed': []}, {'mixed': ['  ']}, {'hr': ['qa']}):
+        assigned, _, dropped = _pick3(rows, words=words)
+        assert [name for name, _, _ in assigned] == ['mix_a', 'mix_b'] and dropped == 0
+
+
+def test_targeted_bucket_not_filtered_by_words():
+    rows = [_crow('hr_miss', 'hr', 1, sample_posts=json.dumps(['Barista']))]
+    assigned, _, dropped = _pick3(rows, words={'hr': ['qa'], 'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['hr_miss'] and dropped == 0
+
+
+def test_onb_go_enqueues_previewed_rows_still_eligible(tmp_path, monkeypatch):
+    import core.diagnostics as diagnostics
+
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    db = DB(tmp_path / 'catalog.sqlite')
+    cfg = Config()
+    cfg.tg_monitor.channels = []
+    dp = MagicMock()
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+                          notifier=SimpleNamespace(dp=dp, owner_id=1),
+                          log=logging.getLogger('test-onboard'))
+    try:
+        for name in ('keep_a', 'queued_b', 'removed_c', 'rejected_d', 'new_e'):
+            db.upsert_catalog_channel(name, quality_score=1, posts_seen=30)
+            db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies', "
+                            "purpose_direction='mixed', liveness='active_30d' WHERE username=?",
+                            (name,))
+        db.conn.commit()
+        db.set_catalog_samples({'keep_a': ['Ищем QA']})
+        preview = [(name, 'push', 1) for name in ('keep_a', 'queued_b', 'removed_c', 'rejected_d')]
+        _remember_preview(diagnostics._previews, 4242, preview)
+        # Meanwhile: queued elsewhere, removed by the owner, rejected by cleanup.
+        db.onboard_enqueue([('queued_b', 'pull', 7)])
+        config.REMOVED_CHANNELS_PATH.write_text('@removed_c\n', encoding='utf-8')
+        db.upsert_catalog_channel('rejected_d', status='rejected')
+        asyncio.run(setup(ctx))
+        callback = next(call.args[0] for call in dp.callback_query.register.call_args_list
+                        if call.args[0].__name__ == 'on_onboard_cb')
+        cb = SimpleNamespace(data='onb:go', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=4242, edit_reply_markup=AsyncMock()))
+        asyncio.run(callback(cb))
+        rows = {row['username']: row['mode'] for row in db.onboard_list()}
+        # keep_a enqueued from the preview; queued_b keeps its own earlier entry;
+        # removed/rejected dropped; new_e was never shown, so it is not enqueued.
+        assert rows == {'keep_a': 'push', 'queued_b': 'pull'}
+    finally:
+        db.close()

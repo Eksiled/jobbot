@@ -213,17 +213,20 @@
   заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
   `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»). `completion_text(new, counts, total)` (12.11) — текст уведомления «Онбординг каналов завершён: +N новых · всего на чтении M · ошибок F» + строка «Подробно: …»; `new` не int → без «+N новых». `new` = `DB.onboard_done_since(<начало пакета>)`, начало пакета хранится в kv `onboard_batch_started` (переживает рестарт посреди пакета; ставится, когда появилась работа, удаляется после уведомления; сбой kv → WARN). Одобренная в этом пакете заявка из прошлого пакета тоже считается новой (осознанно).
 - **Стартовый набор по меткам каталога (#153, 14.11).** `starter_set(candidates, directions, *, words,
-  domain_priority, targeted_per_direction, general_count, weak_min_posts) -> (assigned, breakdown)` — зачем:
+  domain_priority, targeted_per_direction, general_count, weak_min_posts) -> (assigned, breakdown, dropped)` — зачем:
   `/channels` даёт новичку не сотни каналов, а небольшой точный набор под его профили. Кандидаты уже отобраны БД
   по меткам (`DB.onboard_catalog_candidates`) и очищены `select_candidates`. **Целевой** канал = `purpose_direction`
   равен направлению профиля (`core.direction.profile_direction`), **общий** = `purpose_direction='mixed'`; прочие
   (другие направления / `other` / NULL) не берутся. Квоты: `onboard.starter_targeted` на КАЖДОЕ направление +
   `onboard.starter_general` общих; нехватка целевых добавляется к общей квоте, нехватка общих — просто меньше каналов
-  (других фолбэков нет). Порядок внутри корзины: (а) слабо размеченные чаты (`kind='chat'` и `posts_seen <
+  (других фолбэков нет). **Общие — только релевантные профилю (14.11, решение владельца):** `mixed`-строка с образцами
+  постов берётся, только если слово профиля (набор `mixed`) есть в title/username ИЛИ хотя бы в одном посте; строки без
+  образцов (`sample_posts` NULL / пустой список / битый JSON) берутся по качеству, как раньше; отсеянные считаются в `dropped`
+  (для пояснения в превью). Пустой набор слов `mixed` → без фильтра. Целевые корзины не фильтруются. Порядок внутри корзины: (а) слабо размеченные чаты (`kind='chat'` и `posts_seen <
   weak_label_min_posts`) — в конец; (б) слово профиля в title/username (`_` = пробел); (в) доля `sample_posts` со
   словом профиля; (г) приоритет доменов `profile_target_domains`; (д) tier shortlist → keep → прочие; (е)
   `quality_score`; (ж) username. Все строки → `('username', 'push', quality_score)` (целевые по направлениям, затем
-  общие); `breakdown = {direction: n, …, 'mixed': n}`. Дедуп по нормализованному username.
+  общие); `breakdown = {direction: n, …, 'mixed': n}`; `dropped` — число отсеянных общих. Дедуп по нормализованному username.
   Слова: `core.direction.profile_word_sets` (направление → `target_roles`+`filter_keywords`; `mixed` — объединение).
   `words_pattern(words)` — ОДНА скомпилированная альтернатива с семантикой `kw_pattern` (граница слова + префикс,
   класс A: `qa` не ловит `aquarium`/`squad`, `hr` — `through`), `None` для пустого набора (нейтрально).
@@ -241,7 +244,8 @@
   равно слушает + алерт «подпишись вручную»), `cleanup_channel(username, leave, dialogs)`, `_prune_membership`
   в `remove_channel`. Активные push-строки очереди домёрживаются в `cfg.channels` на старте.
 - **Команды (`core/diagnostics.py`):** `/channels` (превью стартового набора: «Найдено N каналов: целевых T, общих G
-  (по меткам каталога: вакансии, живые; spam < X)» + строка по направлениям + кнопка `onb:go`; ставит в очередь
+  (по меткам каталога: вакансии, живые; spam < X)» + строка по направлениям (без нулевых) + пояснение квоты общих + кнопка
+  `onb:go` (лёгкая перепроверка без ранжирования, см. `diagnostics.md`); ставит в очередь
   только по кнопке), `/channels_status`, `/cleanup` (два блока — очередь / «ранее добавленные» из
   `extra_channels.txt` с предупреждением; кнопки `onb:clean:queue|legacy`; выполнение — фоновой таской, по
   одному с паузой `cleanup_delay_seconds`, один снапшот `get_dialogs`, отписка + стоп чтения + `removed_channels.txt`).

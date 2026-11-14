@@ -4,6 +4,9 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
+from core.catalog_labels import KINDS, LIVENESS, PURPOSES
+from core.direction import DIRECTIONS
+
 FORMAT_NAME = "jobbot.channel_catalog"
 FORMAT_VERSION = 1
 # Owner state and future columns are excluded unless explicitly listed here.
@@ -12,11 +15,16 @@ EXPORT_COLUMNS = (
     "username", "channel_id", "title", "subscribers", "peer_type", "category",
     "language", "country", "posts_seen", "job_posts", "job_rate", "spam_share",
     "avg_views", "posts_per_day", "first_post_ts", "last_post_ts", "direction",
-    "domain", "direction_hits", "quality_score", "tier", "sample_posts",
+    "domain", "quality_score", "tier", "sample_posts",
+    "kind", "purpose", "purpose_direction", "liveness", "labeled_at",
 )
-# Columns also filled on EXISTING rows, only where the local value is NULL.
-# Each must be listed in EXPORT_COLUMNS as well.
-FILL_COLUMNS = ("sample_posts",)
+# Columns also filled on EXISTING rows, only where the local value is NULL
+# (per column). Each must be listed in EXPORT_COLUMNS as well.
+FILL_COLUMNS = ("sample_posts", "kind", "purpose", "purpose_direction", "liveness", "labeled_at")
+# Label columns accept only known values: a wrong label is rejected with the row,
+# never written (the onboarding selects channels by these labels).
+LABEL_VALUES = {"kind": KINDS, "purpose": PURPOSES, "purpose_direction": DIRECTIONS,
+                "liveness": LIVENESS}
 COLUMN_TYPES = {column: (str,) for column in EXPORT_COLUMNS}
 for _column in ("subscribers", "posts_seen", "job_posts"):
     COLUMN_TYPES[_column] = (int,)
@@ -66,6 +74,8 @@ def normalize_row(raw) -> tuple[dict | None, str | None]:
             return None, f"invalid type for {column}"
         if column == "sample_posts" and not valid_sample_posts(value):
             return None, "invalid sample_posts"
+        if column in LABEL_VALUES and value not in LABEL_VALUES[column]:
+            return None, f"invalid {column}"
         clean[column] = value
     return clean, None
 

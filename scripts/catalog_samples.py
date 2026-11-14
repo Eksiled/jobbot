@@ -1,6 +1,8 @@
 """Store pool post samples in channel_catalog.sample_posts (no LLM, no Telegram).
 
-Default is a dry run on a read-only connection. `--apply` backs up the database
+Default pools: every folder the project writes post texts to (`ALL_POOL_GLOBS`:
+data/tgstat_pool, data/tg_hashtag_pool, data/hr_chats_probe); a missing folder is
+simply no files. Default is a dry run on a read-only connection. `--apply` backs up the database
 first (data/backups/db.sqlite.<ts>.pre_catalog_samples) and writes nothing if the
 backup fails.
 """
@@ -21,7 +23,7 @@ if str(ROOT) not in sys.path:
 from core.catalog_labels import sample_posts  # noqa: E402
 from core.config import DB_PATH  # noqa: E402
 from core.db import DB, connect_readonly  # noqa: E402
-from scripts.catalog_build import POOL_GLOB, collect_from_pools  # noqa: E402
+from scripts.catalog_build import ALL_POOL_GLOBS, collect_from_pools  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -64,10 +66,11 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default=str(DB_PATH))
     parser.add_argument("--pools", action="append",
-                        help=f"pool glob, repeatable (default: {POOL_GLOB})")
+                        help="pool glob, repeatable (default: all pool folders: "
+                             + ", ".join(ALL_POOL_GLOBS) + ")")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
-    patterns = args.pools or [POOL_GLOB]
+    patterns = args.pools or list(ALL_POOL_GLOBS)
     try:
         with closing(connect_readonly(args.db)) as conn:
             usernames = [row[0] for row in conn.execute(

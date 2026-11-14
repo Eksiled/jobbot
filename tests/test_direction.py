@@ -63,7 +63,7 @@ def test_label_script_applies_share_after_llm(monkeypatch, capsys):
     call = db.upsert_catalog_channel.call_args
     assert call.kwargs["direction"] == "other"
     assert call.kwargs["domain"] == "fintech"
-    assert "direction_hits" in call.kwargs
+    assert set(call.kwargs) == {"direction", "domain"}
     output = capsys.readouterr().out
     assert "job share=2/10=20.00%" in output
     assert "Понижено по доле вакансий: 1" in output
@@ -96,7 +96,7 @@ def test_label_script_clears_stale_direction_without_jobs(monkeypatch, capsys, d
         db.upsert_catalog_channel.assert_not_called()
     else:
         db.upsert_catalog_channel.assert_called_once_with(
-            "example", direction="other", domain=domain, direction_hits="{}")
+            "example", direction="other", domain=domain)
     output = capsys.readouterr().out
     assert "Размечено: 1; пропущено: 0" in output
     assert "без вакансий → other: 1" in output

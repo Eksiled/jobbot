@@ -110,8 +110,10 @@
 - `FORMAT_NAME="jobbot.channel_catalog"`, `FORMAT_VERSION=1` — конверт файла (`format`, `version`, `exported_at`, `columns`, `rows`).
 - `EXPORT_COLUMNS` — **белый список** публичных полей канала: `username, channel_id, title, subscribers, peer_type,
   category, language, country, posts_seen, job_posts, job_rate, spam_share, avg_views, posts_per_day, first_post_ts,
-  last_post_ts, direction, domain, direction_hits, quality_score, tier, sample_posts` (`sample_posts` — с 14.11, #153: JSON-текст как
-  в БД; `FORMAT_VERSION` не поднят — старые файлы без колонки импортируются, старые боты лишнюю колонку игнорируют). НЕ выгружаются (состояние/действия владельца):
+  last_post_ts, direction, domain, quality_score, tier, sample_posts, kind, purpose, purpose_direction, liveness, labeled_at`
+  (`sample_posts` — с 14.11, #153: JSON-текст как в БД; метки #152 `kind…labeled_at` — с 14.11, второй заход #153;
+  `FORMAT_VERSION` не поднят — старые файлы без этих колонок импортируются, старые боты лишние колонки игнорируют).
+  `direction_hits` убран из выгрузки 14.11 (deprecated, никем не читается) — в старых файлах ключ просто игнорируется. НЕ выгружаются (состояние/действия владельца):
   `source, status, first_seen, updated_at` и **любая будущая колонка** — новое поле попадёт в файл, только если его явно
   вписать сюда (регресс-тест `test_catalog_transfer.py` добавляет колонку в схему и проверяет, что её нет в выгрузке).
   `COLUMN_TYPES` — допустимые python-типы на импорте (bool как int отклоняется).
@@ -119,9 +121,13 @@
 - `parse_payload(payload) -> list` — проверка конверта ДО записи; чужой формат/версия/нет `rows` → `CatalogFormatError` (понятный текст).
 - `normalize_row(raw) -> (row|None, reason|None)` — username `@X`→`x`, regex `^[a-z][a-z0-9_]{3,31}$`; неверный тип → отказ;
   ключи вне белого списка молча отбрасываются (файл не может проставить `status`/`source`/даты).
-- `FILL_COLUMNS = ("sample_posts",)` (14.11, #153) — колонки, которые импорт ДОПИСЫВАЕТ в уже существующие строки, но только
-  где локальное значение NULL. Добавить метки (`kind`, `purpose`, `purpose_direction`, `liveness`, `labeled_at`) позже — одна
-  строка в `EXPORT_COLUMNS` и одна в `FILL_COLUMNS` (решение владельца пока не принято — не добавлены).
+- `FILL_COLUMNS = ("sample_posts", "kind", "purpose", "purpose_direction", "liveness", "labeled_at")` (14.11, #153) — колонки,
+  которые импорт ДОПИСЫВАЕТ в уже существующие строки, но только где локальное значение NULL — **по каждой колонке отдельно**
+  (`COALESCE`; локальная метка не перезаписывается). Новые строки получают их при вставке. Строка считается в `filled` один раз,
+  если дописана хоть одна колонка; dry-run и реальный прогон считают одинаково (тест — БД, где NULL только часть меток).
+- `LABEL_VALUES` — допустимые значения меток на импорте: `kind` ∈ `catalog_labels.KINDS`, `purpose` ∈ `PURPOSES`, `liveness` ∈
+  `LIVENESS`, `purpose_direction` ∈ `core.direction.DIRECTIONS`; иное → строка отклоняется (`invalid <колонка>`), мусорные метки
+  не пишутся (онборд отбирает каналы по ним). `labeled_at` — любая строка.
 - `valid_sample_posts(value) -> bool` — `sample_posts` должен быть JSON-массивом строк; иначе `normalize_row` отклоняет строку
   (`invalid sample_posts`). `fillable(row, local) -> bool` — заполнит ли строка файла хоть одну NULL-колонку `FILL_COLUMNS` (для dry-run).
 - `plan_import(raw_rows, existing_usernames) -> ImportPlan(to_add, skipped_existing, rejected, to_fill)` — существующие НЕ
@@ -192,12 +198,18 @@
   (оплаченный пробный прогон не платится повторно); сбой кэша — WARN, не вердикт; `--limit 20` печатает строку на канал; `--apply` — сначала бэкап `data/backups/db.sqlite.<ts>.pre_catalog_labels`
   (sqlite backup API; сбой → exit 2, ничего не записано), затем `DB.set_catalog_labels` пачками по 50 (остаток дописывается в `finally` — и при падении посреди прогона). `--usernames`, `--report-json`.
   `status`/`tier`/`direction` не трогаются; направление вакансий от LLM — в отдельной колонке `purpose_direction`
-  (`direction` ведёт `catalog_label_directions.py` для онборда). Колонки меток в экспорт каталога (`EXPORT_COLUMNS`) НЕ входят.
+  (`direction` ведёт `catalog_label_directions.py`). Колонки меток входят в экспорт каталога (`EXPORT_COLUMNS`/`FILL_COLUMNS`,
+  с 14.11) — партнёр получает размеченный каталог файлом.
 - `sample_posts(pool, *, limit=20, max_chars=500) -> list[str]` (14.11, #153) — свежие разные тексты постов канала для колонки
   `channel_catalog.sample_posts` (без строки `Links:`), порядок и дедуп — общий хелпер `_fresh_distinct` с `select_samples`;
   детерминировано. Зачем: ранжирование стартового набора `/channels` по словам профиля (`starter_set`) одинаково у всех операторов.
 
-**Образцы постов в БД — `scripts/catalog_samples.py` (I/O, #153, 14.11):** `--pools` (glob, повторяемый; деф. `POOL_GLOB`), `--db`.
+**Образцы постов в БД — `scripts/catalog_samples.py` (I/O, #153, 14.11):** `--pools` (glob, повторяемый), `--db`. По умолчанию
+(без `--pools`) читает ВСЕ папки, куда проект пишет тексты постов — `scripts/catalog_build.ALL_POOL_GLOBS`: `data/tgstat_pool/*.jsonl`,
+`data/tg_hashtag_pool/*.jsonl` (хэштег-поиск/коллектор), `data/hr_chats_probe/*.jsonl` (пробы HR-чатов); нет папки — просто нет файлов.
+Строки Telegram-пулов (`username`+`msg_id` / `chat`+`id`, ISO-дата) `collect_from_pools` приводит к форме TGStat хелпером
+`_as_pool_record` (id = ссылка `t.me/<канал>/<номер>`: номер поста уникален только внутри канала; битая дата → WARN, строка пропущена;
+отчёты `similar_*.jsonl` без канала/номера пропускаются).
 По умолчанию dry-run через `connect_readonly`: сколько строк каталога (все не-`rejected`) получат образцы / останутся без них.
 `--apply` — сначала бэкап `data/backups/db.sqlite.<ts>.pre_catalog_samples` (sqlite backup API; сбой → exit 2, ничего не записано),
 затем `DB.set_catalog_samples`. `collect_samples(patterns, usernames)` — объединяет пулы всех масок. Без LLM, без Telegram.
@@ -205,12 +217,13 @@
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).
 - **Кто зовёт:** `scripts/catalog_build.py` (наполнение каталога), `scripts/catalog_label_directions.py`
-  (разметка направлений, домена и JSON попаданий по направлениям, спам-кап; LLM уточняет направление и домен независимыми полями JSON; кэш `direction_domain`), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`; `--source`/`--since`/`--db` — выборка по источнику, напр. `tg_hashtag2`; 11.11 `--unlabeled` — каналы без `direction` и без текстов в пулах, чаты пропускаются, `--out` обязателен и должен быть НОВЫМ файлом (гонка → данные в `<out>.<ns>.partial`), HTTP 429 → бэкофф `--backoff-base` 60/120/240 с, ×3 (с 13.11 — во ВСЕХ режимах, не только `--unlabeled`; итог всегда печатает «ограничено по частоте»), без превью — счётчик, не ошибка), `part_tg_monitor/catalog_collector.py` (сборщик 2-го акка, 09.11),
+  (разметка направлений и домена, спам-кап; LLM уточняет направление и домен независимыми полями JSON; кэш `direction_domain`), `scripts/fetch_channel_preview.py` (дочитка через `t.me/s/`; `--source`/`--since`/`--db` — выборка по источнику, напр. `tg_hashtag2`; 11.11 `--unlabeled` — каналы без `direction` и без текстов в пулах, чаты пропускаются, `--out` обязателен и должен быть НОВЫМ файлом (гонка → данные в `<out>.<ns>.partial`), HTTP 429 → бэкофф `--backoff-base` 60/120/240 с, ×3 (с 13.11 — во ВСЕХ режимах, не только `--unlabeled`; итог всегда печатает «ограничено по частоте»), без превью — счётчик, не ошибка), `part_tg_monitor/catalog_collector.py` (сборщик 2-го акка, 09.11),
   `core/settings_menu.py` (команды каталога в боте). `part_tg_monitor/hashtag_discovery.py` (07.11: гейт `job_signal`,
   скоринг `channel_quality`/`catalog_tier`, `looks_like_job_post` — только в `job_posts`). Результаты пишутся в БД через `core/db.py`.
 
 ## Таблицы БД
 Сам модуль БД **не трогает** (чистые функции). Его выходы персистятся в таблицу **`channel_catalog`**
 через `core/db.py`: `upsert_catalog_channel()`, читаются `get_catalog()` / `catalog_stats()`.
-Ключевые колонки: `quality_score`, `tier`, `direction`, `domain`, `direction_hits`, `spam_share`, `job_posts`, `posts_seen`.
+Ключевые колонки: `quality_score`, `tier`, `direction`, `domain`, `spam_share`, `job_posts`, `posts_seen` (`direction_hits` —
+deprecated 14.11, не пишется и не читается).
 Индексы (`ix_catalog_tier/direction/score`) создаются в `_migrate` ПОСЛЕ ALTER, не в SCHEMA.

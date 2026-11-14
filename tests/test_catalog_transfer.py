@@ -256,3 +256,157 @@ def test_import_fill_rolls_back_with_failed_batch(tmp_path):
         assert db.conn.execute("SELECT sample_posts FROM channel_catalog").fetchone()[0] is None
     finally:
         db.close()
+
+
+# --- #153 второй заход ---
+
+def test_old_file_with_deprecated_direction_hits_imports(tmp_path, capsys):
+    path, transfer = tmp_path / "dest.db", tmp_path / "old.json"
+    transfer.write_text(json.dumps(_payload([
+        {"username": "oldchannel", "title": "T", "direction_hits": '{"hr": 3}'}])), encoding="utf-8")
+    assert normalize_row({"username": "oldchannel", "direction_hits": '{"hr": 3}'}) == (
+        {"username": "oldchannel"}, None)
+    assert import_main([str(transfer), "--db", str(path)]) == 0
+    assert "added: 1; filled: 0; skipped as existing: 0; rejected: 0" in capsys.readouterr().out
+    db = DB(path)
+    try:
+        assert db.conn.execute("SELECT direction_hits FROM channel_catalog").fetchone()[0] is None
+    finally:
+        db.close()
+
+
+def _raw_db(path, statements):
+    conn = sqlite3.connect(path)
+    try:
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_dry_run_on_catalog_without_sample_posts_column(tmp_path, capsys):
+    path, transfer = tmp_path / "old.db", tmp_path / "catalog.json"
+    _raw_db(path, ["CREATE TABLE channel_catalog (username TEXT PRIMARY KEY, title TEXT)",
+                   "INSERT INTO channel_catalog VALUES ('existing', 'Old')"])
+    transfer.write_text(json.dumps(_payload([
+        {"username": "existing", "sample_posts": '["incoming"]'},
+        {"username": "brandnew", "sample_posts": '["new"]'}])), encoding="utf-8")
+    before = path.read_bytes()
+    assert import_main([str(transfer), "--db", str(path), "--dry-run"]) == 0
+    assert "Dry run: added: 1; filled: 1; skipped as existing: 0; rejected: 0" in capsys.readouterr().out
+    assert path.read_bytes() == before
+    conn = sqlite3.connect(path)
+    try:
+        assert "sample_posts" not in {r[1] for r in conn.execute("PRAGMA table_info(channel_catalog)")}
+    finally:
+        conn.close()
+
+
+def test_dry_run_on_database_without_catalog_table(tmp_path, capsys):
+    path, transfer = tmp_path / "other.db", tmp_path / "catalog.json"
+    _raw_db(path, ["CREATE TABLE unrelated (id INTEGER)"])
+    transfer.write_text(json.dumps(_payload([
+        {"username": "firstone", "sample_posts": '["a"]'}, {"username": "secondone"}])),
+        encoding="utf-8")
+    before = path.read_bytes()
+    assert import_main([str(transfer), "--db", str(path), "--dry-run"]) == 0
+    assert "Dry run: added: 2; filled: 0; skipped as existing: 0; rejected: 0" in capsys.readouterr().out
+    assert path.read_bytes() == before
+
+
+_LABELS = {"kind": "channel", "purpose": "vacancies", "purpose_direction": "hr",
+           "liveness": "active_30d", "labeled_at": "2026-11-13T10:00:00+00:00"}
+
+
+def test_label_columns_exported_and_fillable():
+    for column in _LABELS:
+        assert column in EXPORT_COLUMNS and column in FILL_COLUMNS
+    assert set(FILL_COLUMNS) <= set(EXPORT_COLUMNS)
+
+
+def test_export_carries_labels(tmp_path):
+    path, output = tmp_path / "source.db", tmp_path / "catalog.json"
+    db = DB(path)
+    db.upsert_catalog_channel("labeledone")
+    db.conn.execute("UPDATE channel_catalog SET kind=?, purpose=?, purpose_direction=?, "
+                    "liveness=?, labeled_at=?", tuple(_LABELS.values()))
+    db.conn.commit()
+    db.close()
+    assert export_main(["--db", str(path), "--out", str(output)]) == 0
+    row = json.loads(output.read_text(encoding="utf-8"))["rows"][0]
+    assert {column: row[column] for column in _LABELS} == _LABELS
+
+
+def test_invalid_labels_rejected():
+    for column, bad in (("kind", "group"), ("purpose", "jobs"), ("purpose_direction", "pm"),
+                        ("liveness", "alive"), ("kind", "")):
+        assert normalize_row({"username": "valid", column: bad}) == (None, f"invalid {column}")
+    assert normalize_row({"username": "valid", "kind": 1}) == (None, "invalid type for kind")
+    assert normalize_row({"username": "valid", **_LABELS})[0] == {"username": "valid", **_LABELS}
+    assert normalize_row({"username": "valid", "purpose_direction": "mixed"})[0] is not None
+    plan = plan_import([{"username": "newname", **_LABELS, "purpose": "garbage"}], [])
+    assert plan.to_add == [] and plan.rejected == [(0, "invalid purpose")]
+
+
+def test_import_new_rows_with_labels(tmp_path, capsys):
+    path, transfer = tmp_path / "dest.db", tmp_path / "catalog.json"
+    transfer.write_text(json.dumps(_payload([{"username": "brandnew", **_LABELS}])),
+                        encoding="utf-8")
+    assert import_main([str(transfer), "--db", str(path)]) == 0
+    assert "added: 1; filled: 0" in capsys.readouterr().out
+    db = DB(path)
+    try:
+        row = db.conn.execute("SELECT * FROM channel_catalog").fetchone()
+        assert {column: row[column] for column in _LABELS} == _LABELS
+        assert db.catalog_labeled_count() == 1
+    finally:
+        db.close()
+
+
+def test_import_fills_labels_only_where_null_dry_run_agrees(tmp_path, capsys):
+    path, transfer = tmp_path / "dest.db", tmp_path / "catalog.json"
+    db = DB(path)
+    for name in ("bare", "partial", "complete"):
+        db.upsert_catalog_channel(name)
+    db.conn.execute("UPDATE channel_catalog SET kind='chat', liveness='dead' WHERE username='partial'")
+    db.conn.execute("UPDATE channel_catalog SET kind=?, purpose=?, purpose_direction=?, liveness=?, "
+                    "labeled_at=?, sample_posts='[\"x\"]' WHERE username='complete'",
+                    ("chat", "other", "sales", "dead", "old"))
+    db.conn.commit()
+    db.close()
+    transfer.write_text(json.dumps(_payload([{"username": name, **_LABELS}
+                                             for name in ("bare", "partial", "complete")])),
+                        encoding="utf-8")
+    assert import_main([str(transfer), "--db", str(path), "--dry-run"]) == 0
+    dry = capsys.readouterr().out
+    assert "Dry run: added: 0; filled: 2; skipped as existing: 1; rejected: 0" in dry
+    assert import_main([str(transfer), "--db", str(path)]) == 0
+    assert "added: 0; filled: 2; skipped as existing: 1; rejected: 0" in capsys.readouterr().out
+    db = DB(path)
+    try:
+        rows = {r["username"]: tuple(r[c] for c in _LABELS) for r in db.conn.execute(
+            "SELECT username, kind, purpose, purpose_direction, liveness, labeled_at "
+            "FROM channel_catalog")}
+    finally:
+        db.close()
+    assert rows["bare"] == tuple(_LABELS.values())
+    # Local values win per column; only NULL columns take the file's labels.
+    assert rows["partial"] == ("chat", "vacancies", "hr", "dead", _LABELS["labeled_at"])
+    assert rows["complete"] == ("chat", "other", "sales", "dead", "old")
+    assert import_main([str(transfer), "--db", str(path), "--dry-run"]) == 0
+    assert "Dry run: added: 0; filled: 0; skipped as existing: 3" in capsys.readouterr().out
+
+
+def test_old_file_without_label_columns_imports(tmp_path, capsys):
+    path, transfer = tmp_path / "dest.db", tmp_path / "old.json"
+    old_columns = [column for column in EXPORT_COLUMNS if column not in _LABELS]
+    transfer.write_text(json.dumps({**_payload([{"username": "oldchannel", "title": "T"}]),
+                                    "columns": old_columns}), encoding="utf-8")
+    assert import_main([str(transfer), "--db", str(path)]) == 0
+    assert "added: 1; filled: 0; skipped as existing: 0; rejected: 0" in capsys.readouterr().out
+    db = DB(path)
+    try:
+        assert db.catalog_labeled_count() == 0
+    finally:
+        db.close()

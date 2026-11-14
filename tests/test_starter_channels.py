@@ -562,6 +562,20 @@ def test_join_request_waits_then_approval_goes_live_once(tmp_path, monkeypatch):
         assert ctx.db.onboard_requested_due('2999-01-01')['username'] == 'chan'
         assert ctx.db.onboard_next_join(3) is None and not onboard_has_work(ctx.db, 3)
 
+        # Баг 1 (5-е ревью): пока заявка ждёт — канал читается без подписки, как раньше.
+        reads = []
+
+        class Client:
+            async def iter_messages(self, peer, **kwargs):
+                reads.append(kwargs['min_id'])
+                yield SimpleNamespace(id=reads[-1] + 1, date=datetime.now(UTC), message='вакансия')
+
+        async def read():
+            await pull_pass(ctx, Client(), None, set(), _noop)
+
+        asyncio.run(read())
+        assert reads == [5] and _queued(ctx.db)['chan']['last_msg_id'] == 6
+
         entity = SimpleNamespace(id=11, access_hash=22, username='chan')
 
         async def index(ctx_, client, index_dialogs):
@@ -580,6 +594,47 @@ def test_join_request_waits_then_approval_goes_live_once(tmp_path, monkeypatch):
         assert 'chan' in cleanup_sets(ctx.db.onboard_list(), [])[0]
         assert classify_unlisten('chan', ctx.db.onboard_list(), set(), []) == 'leave'
         assert [r['username'] for r in ctx.db.onboard_pull_active()] == ['chan']   # один догон
+        asyncio.run(read())
+        asyncio.run(read())
+        assert reads == [5, 6]   # после одобрения — ровно один догон, дальше только живое
+        assert _queued(ctx.db)['chan']['join_state'] is None
+    finally:
+        ctx.db.close()
+
+
+def test_requested_private_channel_stops_pull_keeps_request(tmp_path, monkeypatch):
+    # Закрытый канал с заявкой: чтение без подписки прекращаем, заявку не теряем.
+    from telethon.errors import ChannelPrivateError
+
+    from part_tg_monitor.channel_onboard_io import check_requested
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    monkeypatch.setattr(io, 'append_extra_channel', lambda name: None)
+    ctx.tg_onboard_listen = lambda name, entity: None
+    try:
+        _active_pull(ctx.db, 'chan')
+        ctx.db.onboard_mark('chan', status='requested')
+
+        class Client:
+            async def iter_messages(self, peer, **kwargs):
+                raise ChannelPrivateError(request=None)
+                yield
+
+        asyncio.run(pull_pass(ctx, Client(), None, set(), _noop))
+        row = _queued(ctx.db)['chan']
+        assert (row['status'], row['join_state']) == ('requested', 'request_only')
+        assert ctx.db.onboard_pull_active() == []
+
+        async def index(ctx_, client, index_dialogs):
+            return {'chan': SimpleNamespace(id=11, access_hash=22, username='chan')}
+
+        async def settings(*args):
+            return True
+
+        monkeypatch.setattr(io, 'dialogs_index', index)
+        monkeypatch.setattr(io, 'apply_settings', settings)
+        asyncio.run(check_requested(ctx, None, None, row))
+        row = _queued(ctx.db)['chan']
+        assert (row['status'], row['mode'], row['join_state']) == ('active', 'push', 'final_read')
     finally:
         ctx.db.close()
 

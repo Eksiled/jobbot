@@ -2017,11 +2017,14 @@ class DB:
 
     @_db_locked
     def onboard_pull_active(self):
-        """Rows the pull loop reads: active pull rows plus active push rows that joined
-        from pull and still need one catch-up read (`join_state='final_read'`, #150 К6)."""
+        """Rows the pull loop reads: active pull rows, active push rows that joined from
+        pull and still need one catch-up read (`join_state='final_read'`), and pull starter
+        rows whose join request waits for approval (`requested` + `join_state='wanted'`:
+        read without subscription meanwhile, #150 К6)."""
         return self.conn.execute(
-            "SELECT * FROM channel_onboard WHERE status='active' "
-            "AND (mode='pull' OR (mode='push' AND join_state='final_read')) "
+            "SELECT * FROM channel_onboard WHERE "
+            "(status='active' AND (mode='pull' OR (mode='push' AND join_state='final_read'))) "
+            "OR (status='requested' AND mode='pull' AND join_state='wanted') "
             "ORDER BY quality_score DESC, username").fetchall()
 
     @_db_locked

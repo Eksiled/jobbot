@@ -431,7 +431,8 @@ async def check_requested(ctx, client, index_dialogs, row):
                 ctx.tg_onboard_listen(row['username'], entity)
                 # Approved: a member now -> push (live reading). A starter row (#150 К6,
                 # Ла) also gets one catch-up pull read for the time it waited.
-                starter = 'join_state' in current.keys() and current['join_state'] == 'wanted'
+                starter = ('join_state' in current.keys()
+                           and current['join_state'] in ('wanted', 'request_only'))
                 ctx.db.onboard_mark(row['username'], status='active', mode='push', was_member=0,
                                     join_state='final_read' if starter else current['join_state'],
                                     done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
@@ -607,6 +608,11 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
                     # The bot is subscribed: keep the push row active (cleanup / unlisten
                     # still see it), only drop the catch-up read.
                     ctx.db.onboard_mark(row['username'], join_state=None, last_error='private')
+                elif row['status'] == 'requested':
+                    # Join request pending: stop reading without subscription, but keep the
+                    # request (check_requested still notices the approval).
+                    ctx.db.onboard_mark(row['username'], join_state='request_only',
+                                        last_error='private')
                 else:
                     ctx.db.onboard_mark(row['username'], status='failed', last_error='private')
         if index + 1 < len(rows):

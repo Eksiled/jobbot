@@ -262,7 +262,9 @@
   не-свой канал → `extra_channels.txt` → следующий `pull_pass` читает строку ОДИН раз (догон дыры с прошлого чтения),
   ставит `join_state=NULL` — дальше только живой поток. Пересечение догона и живого потока гасит дедуп `tg_seen`.
   Отказы: `ChannelsTooMuch` → пауза подписок + алерт; `InviteRequestSent` (Ла) → обычный статус `requested`
-  (`join_state` остаётся `wanted`), `check_requested` раз в 6 ч; одобрено → `active` + `mode='push'` + живой слушатель,
+  (`join_state` остаётся `wanted`; пока ждёт — канал по-прежнему читается pull, его отдаёт `DB.onboard_pull_active`;
+  `ChannelPrivate` при таком чтении → `join_state='request_only'`, чтение прекращается, заявка остаётся),
+  `check_requested` раз в 6 ч; одобрено → `active` + `mode='push'` + живой слушатель,
   у стартовой строки `join_state='final_read'` (один догон за время ожидания), `/cleanup`/`/unlisten` видят подписку
   бота; permanent / removed → `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log
   tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),

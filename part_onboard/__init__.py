@@ -36,7 +36,7 @@ _profile_flow: dict[int, dict] = {}
 _bg_tasks: set = set()
 
 
-def _profile_allowed(root, resumes):
+def profile_allowed(root, resumes):
     return bool(resumes) and not is_single_mode(Path(root))
 
 
@@ -129,7 +129,7 @@ class _IncompleteProfileRollback(Exception):
     pass
 
 
-def _update_profile_yaml(ctx, binding, changes: dict):
+def update_profile_yaml(ctx, binding, changes: dict):
     path = ctx.app.root / binding.profile
     original = path.read_text(encoding='utf-8')
     profile = yaml.safe_load(original)
@@ -174,7 +174,7 @@ async def _save_hh_title(ctx, message, flow, title, hh_id="", duplicate=False, d
         return
     cfg = ctx.app.cfg
     key = flow["key"]
-    if not _profile_allowed(ctx.app.root, cfg.resumes) or not any(b.key == key for b in cfg.resumes):
+    if not profile_allowed(ctx.app.root, cfg.resumes) or not any(b.key == key for b in cfg.resumes):
         if not deferred:
             _profile_flow.pop(ctx.notifier.owner_id, None)
         await message.answer("Профиль не найден или изменение профилей недоступно в этом режиме.")
@@ -284,11 +284,11 @@ async def profile_menu(ctx, cb, action):
             return
         _, key, direction = parts
         binding = next((b for b in cfg.resumes if b.key == key), None)
-        if not binding or not _profile_allowed(ctx.app.root, cfg.resumes):
+        if not binding or not profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer('Профиль не найден.', show_alert=True)
             return
         try:
-            _update_profile_yaml(ctx, binding, {'direction': direction})
+            update_profile_yaml(ctx, binding, {'direction': direction})
         except Exception:
             _LOG.warning('Не удалось изменить направление профиля', exc_info=True)
             await cb.answer('Не удалось сохранить профиль; проверь лог.', show_alert=True)
@@ -303,7 +303,7 @@ async def profile_menu(ctx, cb, action):
             [("✍️ Стиль писем", "ostyle:menu")],
             [("⬅ Назад", "set:menu")]]))
     elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:", "profredo:")):
-        if not _profile_allowed(ctx.app.root, cfg.resumes):
+        if not profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
             return
         if action == "profedit":
@@ -364,7 +364,7 @@ async def profile_menu(ctx, cb, action):
             [("🗑 Удалить", f"set:profdelok:{key}"), ("✖ Отмена", "set:prof")]]))
     else:
         key = action.split(":", 1)[1]
-        if not _profile_allowed(ctx.app.root, cfg.resumes):
+        if not profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Режим одного оператора: изменение профилей недоступно.", show_alert=True)
             return
         binding = next((b for b in cfg.resumes if b.key == key), None)
@@ -410,7 +410,7 @@ async def _profile_text(ctx, message):
     elif flow["step"] in ("profedit_title", "profedit_headline"):
         cfg = ctx.app.cfg
         binding = next((b for b in cfg.resumes if b.key == flow["key"]), None)
-        if not _profile_allowed(ctx.app.root, cfg.resumes) or binding is None:
+        if not profile_allowed(ctx.app.root, cfg.resumes) or binding is None:
             _profile_flow.pop(ctx.notifier.owner_id, None)
             await message.answer("Профиль не найден или изменение профилей недоступно в этом режиме.")
             return
@@ -424,7 +424,7 @@ async def _profile_text(ctx, message):
                            for b in cfg.resumes]
                 _save_resumes(cfg, resumes)
             else:
-                _update_profile_yaml(ctx, binding, {'headline': value})
+                update_profile_yaml(ctx, binding, {'headline': value})
         except _InvalidProfileChange:
             _LOG.warning("Невалидный профиль: изменение отменено", exc_info=True)
             await message.answer("Файл профиля невалиден — изменение отменено; проверь лог.")

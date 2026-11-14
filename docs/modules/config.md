@@ -15,7 +15,7 @@
 - `load_profiles(root, resumes) -> dict[str, Profile]` (07.11) — профили биндингов (`root / binding.profile`);
   дубль ключа → `ValueError`, нет файла → `FileNotFoundError`. Её зовёт `load_app` (с `PROJECT_ROOT`).
 - `is_single_mode(root) -> bool` (07.11) — есть `config/profile.local.yaml`; единое правило для `reload_profiles` и
-  гарда `part_onboard._profile_allowed`.
+  гарда `part_onboard.profile_allowed`.
 - `reload_profiles(app, textgen=None) -> bool` (07.11; `textgen` с 12.11, #107 — обновляет `TextGen.set_private_values` контактами перечитанных профилей) — **hot-reload** без рестарта: single-mode (`config/profile.local.yaml`)
   → no-op/True; иначе собирает НОВЫЙ словарь целиком и подменяет `app.profiles` ОДНИМ присваиванием (атомарно
   для asyncio, идущие операции доживают на старом снимке). Сбой → старый словарь остаётся, WARN, `False`.
@@ -147,7 +147,7 @@
 - `Profile.direction` — направление профиля; некорректное значение заменяется пустым с предупреждением.
 - `Profile.agency_cap` (`int|None`, 09.11) — потолок мэтча для роли ВНУТРИ кадрового агентства (`core/agency.py`); у всех
   профилей юзера в `config/profile*.yaml` = 75; нет поля → без потолка (новые профили из онборда — без поля, осознанно);
-  невалидное (не int / bool / вне 0..100) → WARN + `None`. CRUD-редактирование профиля (`_update_profile_yaml`) поле сохраняет.
+  невалидное (не int / bool / вне 0..100) → WARN + `None`. CRUD-редактирование профиля (`update_profile_yaml`) поле сохраняет.
 - `HashtagDiscoveryCfg.direction_tags` и `direction_weights` — теги и доли запросов по направлениям. Для `target_direction` всегда используются `tags`; `direction_tags` задаёт теги остальных направлений.
 - **14.11 (#150 К7б):** `LettersCfg` / `Config.letters` (эксперимент 50/50 base/voice: `variant_mode`, `voice_share`) удалены вместе с голосом владельца; старая секция `letters:` в yaml игнорируется (у `Config` pydantic по умолчанию `extra=ignore`, в коде — комментарий `deprecated 2026-11-14`). Вместо неё — `VoiceCfg` (`Config.voice`, см. выше).
 - **`Profile.style` (14.11, К7б)** — `dict`; ключи: `tone` (словарь `core.voice.tone_to_dict`) + `approved_at` (ISO-8601) — пишет шаг «стиль писем» онбординга (сценарий 7в); без обоих письма пишутся в нейтральном тоне (`core.voice.approved_tone`); `extra_ban_phrases` (`list[str]`) — необязательные запрещённые фразы. Старые ключи `tone`-строка, `max_len_cover`, `max_len_outreach`, `anglicism_max_ratio`, `closing_cover` никто не читает (`deprecated 2026-11-14`). Валидатор `validate_style` (`mode="before"`): не словарь → WARN без значения + `{}`.

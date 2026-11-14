@@ -1,7 +1,10 @@
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
+
+import pytest
 
 import part_onboard
 from core.config import VoiceCfg
@@ -29,7 +32,8 @@ def context():
     bindings = [NS(key='a', title='A'), NS(key='b', title='B')]
     profiles = {b.key: NS(languages=[], style={}) for b in bindings}
     return NS(db=DB(), notifier=NS(owner_id=999), textgen=None,
-              app=NS(cfg=NS(voice=voice, resumes=bindings), profiles=profiles))
+              app=NS(root=Path('nonexistent-style-test-root'), cfg=NS(voice=voice, resumes=bindings),
+                     profiles=profiles))
 
 
 def callback(action):
@@ -64,7 +68,7 @@ def test_approval_updates_all_and_deletion_keeps_style(monkeypatch):
     draft.update(step='review', tone=tone_to_dict(tone))
     style_flow.save_draft(ctx.db, draft)
     writes = []
-    monkeypatch.setattr(part_onboard, '_update_profile_yaml', lambda c, b, changes: writes.append((b.key, changes)))
+    monkeypatch.setattr(part_onboard, 'update_profile_yaml', lambda c, b, changes: writes.append((b.key, changes)))
     asyncio.run(style_flow.on_callback(ctx, callback(f'approve:{draft["run"]}:{draft["gen"]}')))
     assert [key for key, _ in writes] == ['a', 'b']
     assert all('style' in changes and changes['style'] for _, changes in writes)
@@ -123,7 +127,7 @@ def test_all_writes_fail_keeps_draft(monkeypatch):
     style_flow.save_draft(ctx.db, draft)
     def fail(*args):
         raise OSError('failed')
-    monkeypatch.setattr(part_onboard, '_update_profile_yaml', fail)
+    monkeypatch.setattr(part_onboard, 'update_profile_yaml', fail)
     cb = callback(f'approve:{draft["run"]}:{draft["gen"]}')
     asyncio.run(style_flow.on_callback(ctx, cb))
     assert style_flow.load_draft(ctx.db) == draft
@@ -146,7 +150,7 @@ def test_partial_write_failure_can_retry(monkeypatch):
         if binding.key == 'b' and writes.count('b') == 1:
             raise OSError('failed')
 
-    monkeypatch.setattr(part_onboard, '_update_profile_yaml', update)
+    monkeypatch.setattr(part_onboard, 'update_profile_yaml', update)
     cb = callback(f'approve:{draft["run"]}:{draft["gen"]}')
     asyncio.run(style_flow.on_callback(ctx, cb))
     assert style_flow.load_draft(ctx.db) == draft
@@ -258,7 +262,7 @@ def test_profile_menu_contains_and_opens_style():
     assert 'ostyle:menu' in str(cb.message.edit_text.call_args)
     menu_cb = callback('menu')
     asyncio.run(style_flow.on_callback(ctx, menu_cb))
-    assert 'Стиль не настроен' in str(menu_cb.message.answer.call_args)
+    assert 'сейчас профилей нет' in str(menu_cb.message.answer.call_args)
 
 
 def test_sample_is_masked_before_approval(monkeypatch):
@@ -288,3 +292,120 @@ def test_generate_uses_first_profile_with_role():
     asyncio.run(style_flow._generate(ctx, message, draft))
     assert seen == [ctx.app.profiles['b']]
     assert style_flow.load_draft(ctx.db)['step'] == 'review'
+
+
+@pytest.mark.parametrize('mode', ['empty', 'single'])
+def test_unavailable_profiles_block_entry_and_approval(tmp_path, monkeypatch, mode):
+    ctx = context()
+    ctx.app.root = tmp_path
+    if mode == 'empty':
+        ctx.app.cfg.resumes = []
+    else:
+        (tmp_path / 'config').mkdir()
+        (tmp_path / 'config' / 'profile.local.yaml').write_text('', encoding='utf-8')
+    message = NS(answer=AsyncMock())
+    asyncio.run(style_flow.offer(ctx, message))
+    assert 'Пройти сейчас' not in str(message.answer.call_args)
+    asyncio.run(style_flow.menu(ctx, message))
+    assert 'Пройти шаг' not in str(message.answer.call_args)
+    start = callback('start')
+    asyncio.run(style_flow.on_callback(ctx, start))
+    assert style_flow.load_draft(ctx.db) is None
+    assert start.answer.call_args.args
+    tone = Tone('neutral', 'medium', 'none', 'ty', 'neutral', (), (), ())
+    monkeypatch.setattr(style_flow, 'parse_tone', lambda *_: tone)
+    draft = style_state.accept(style_state.new_draft(ctx.app.cfg.voice.slot_counts, [[]], 'B1'), 'sample')
+    draft = style_state.review(draft, tone_to_dict(tone))
+    style_flow.save_draft(ctx.db, draft)
+    approve = callback(f'approve:{draft["run"]}:{draft["gen"]}')
+    asyncio.run(style_flow.on_callback(ctx, approve))
+    assert style_flow.load_draft(ctx.db) == draft
+    assert ctx.db.get_meta(style_flow.SAMPLES_KEY) is None
+    assert 'Не удалось' in str(approve.message.answer.call_args)
+
+
+def test_wait_notice_precedes_generation_and_sample_check():
+    ctx = context()
+    ctx.app.profiles['a'].headline = 'Analyst'
+    events = []
+    tone = Tone('neutral', 'medium', 'none', 'ty', 'neutral', (), (), ())
+    async def answer(text, **kwargs):
+        events.append(text)
+    def infer(*args, **kwargs):
+        events.append('infer')
+        return tone
+    def check(*args, **kwargs):
+        events.append('check')
+        return SampleOk()
+    ctx.textgen = NS(infer_tone=infer, trial_letters=lambda *a, **kw: ['letter'], check_style_sample=check)
+    draft = style_state.new_draft(ctx.app.cfg.voice.slot_counts, [[]], 'B1')
+    style_flow.save_draft(ctx.db, draft)
+    message = NS(text='Пример письма', forward_origin=None, answer=answer)
+    asyncio.run(style_flow.on_message(ctx, message))
+    assert events.index(form_flow.TEXT_WAIT) < events.index('check')
+    assert events.index(form_flow.TEXT_WAIT, events.index('check') + 1) < events.index('infer')
+
+
+def test_busy_lock_rejects_callback_and_message():
+    async def exercise():
+        ctx = context()
+        draft = style_state.new_draft(ctx.app.cfg.voice.slot_counts, [[]], 'B1')
+        style_flow.save_draft(ctx.db, draft)
+        lock = style_flow._locks.setdefault(ctx.notifier.owner_id, asyncio.Lock())
+        async with lock:
+            cb = callback('cancel:' + draft['run'])
+            message = NS(text='пример', answer=AsyncMock())
+            await asyncio.wait_for(style_flow.on_callback(ctx, cb), 1)
+            await asyncio.wait_for(style_flow.on_message(ctx, message), 1)
+            assert 'Подожди' in str(cb.answer.call_args)
+            assert 'Подожди' in str(message.answer.call_args)
+            assert style_flow.load_draft(ctx.db) == draft
+    asyncio.run(exercise())
+
+
+def test_questionnaire_blocks_buttons_but_allows_cancel(monkeypatch):
+    ctx = context()
+    draft = style_state.new_draft(ctx.app.cfg.voice.slot_counts, [[]], 'B1')
+    style_flow.save_draft(ctx.db, draft)
+    monkeypatch.setattr(form_flow, 'is_busy', lambda _: True)
+    cb = callback('resume:' + draft['run'])
+    asyncio.run(style_flow.on_callback(ctx, cb))
+    assert 'Сначала закончи анкету.' in str(cb.answer.call_args)
+    cb = callback('cancel:' + draft['run'])
+    asyncio.run(style_flow.on_callback(ctx, cb))
+    assert style_flow.load_draft(ctx.db) is None
+
+
+@pytest.mark.parametrize('raw', ['invalid json', '{"version": -1}'])
+def test_corrupt_draft_does_not_suppress_offer(raw):
+    ctx = context()
+    ctx.db.set_meta(style_flow.DRAFT_KEY, raw)
+    message = NS(answer=AsyncMock())
+    asyncio.run(style_flow.offer(ctx, message))
+    assert 'Пройти сейчас' in str(message.answer.call_args)
+
+
+def test_form_is_busy_read_only(monkeypatch):
+    ctx = context()
+    monkeypatch.setattr(form_flow, 'load_draft', lambda _: ('none', None))
+    assert not form_flow.is_busy(ctx)
+    monkeypatch.setitem(form_flow._waiting, ctx.notifier.owner_id, 1)
+    assert form_flow.is_busy(ctx)
+    monkeypatch.delitem(form_flow._waiting, ctx.notifier.owner_id)
+    monkeypatch.setitem(form_flow._processing, ctx.notifier.owner_id, 1)
+    assert form_flow.is_busy(ctx)
+    monkeypatch.delitem(form_flow._processing, ctx.notifier.owner_id)
+    monkeypatch.setattr(form_flow, 'load_draft', lambda _: ('corrupt', None))
+    assert form_flow.is_busy(ctx)
+    monkeypatch.setattr(form_flow, 'load_draft', lambda _: ('ok', {'applied': 'a'}))
+    assert not form_flow.is_busy(ctx)
+    monkeypatch.setattr(form_flow, 'load_draft', lambda _: ('ok', {'applied': 'a', 'redo': 'a'}))
+    assert form_flow.is_busy(ctx)
+
+
+def test_message_filter_skips_form_lookup_without_style_draft(monkeypatch):
+    ctx = context()
+    def unexpected(_):
+        raise AssertionError('questionnaire lookup was unnecessary')
+    monkeypatch.setattr(form_flow, 'is_busy', unexpected)
+    assert not style_flow._wants_message(ctx)

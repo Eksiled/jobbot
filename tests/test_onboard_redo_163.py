@@ -75,7 +75,7 @@ def test_redo_finish_rollback_and_archive(tmp_path, monkeypatch):
     ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
                           notifier=SimpleNamespace(owner_id=9), db=SimpleNamespace())
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: False)
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
     monkeypatch.setattr(fs, "final_problems", lambda value: [])
@@ -107,7 +107,7 @@ def test_redo_reports_rollback_reload_result(tmp_path, monkeypatch, caplog, roll
                           notifier=SimpleNamespace(owner_id=9), db=None)
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
     reload_results = iter([False, rollback_reload])
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: next(reload_results))
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
     monkeypatch.setattr(fs, "final_problems", lambda value: [])
@@ -140,7 +140,7 @@ def test_redo_success_and_archive_failure(tmp_path, monkeypatch):
     ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
                           notifier=SimpleNamespace(owner_id=9), db=db)
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: True)
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
     monkeypatch.setattr(fs, "final_problems", lambda value: [])
@@ -169,7 +169,7 @@ def test_redo_rebases_kept_and_entered_values_on_current_file(tmp_path, monkeypa
     draft["return_to_summary"] = True
     draft = fs.on_button(draft, callback("target_roles", "c"), Refs(), None).draft
     draft["answers"]["grade"] = ["middle"]
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: True)
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
     monkeypatch.setattr(fs, "final_problems", lambda value: [])
@@ -190,7 +190,7 @@ def test_redo_rejects_invalid_current_profile_before_archive(tmp_path, monkeypat
     ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
                           notifier=SimpleNamespace(owner_id=123988), db=None)
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: (_ for _ in ()).throw(ValueError()))
     asyncio.run(form_flow._finish_redo(ctx, cb, redo("grade", {}), Refs()))
     assert path.read_text(encoding="utf-8") == "headline: current\n"
@@ -378,7 +378,7 @@ def test_redo_finish_saves_and_rolls_back_roles(tmp_path, monkeypatch):
     ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=cfg),
                           notifier=SimpleNamespace(owner_id=9), db=SimpleNamespace(delete_meta=lambda key: None))
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     monkeypatch.setattr(part_onboard, "_save_resumes", lambda cfg, values: setattr(cfg, "resumes", values))
     monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
     monkeypatch.setattr(fs, "final_problems", lambda value: [])
@@ -402,7 +402,7 @@ def test_start_redo_clears_pending_profile_edit(monkeypatch):
                           app=SimpleNamespace(root=".", cfg=SimpleNamespace(resumes=[SimpleNamespace(key="example")])))
     cb = SimpleNamespace(answer=AsyncMock())
     part_onboard._profile_flow[owner] = {"step": "title", "key": "example"}
-    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda *args: True)
     start = AsyncMock()
     monkeypatch.setattr(form_flow, "start_redo", start)
     asyncio.run(part_onboard.profile_menu(ctx, cb, "profredo:example"))

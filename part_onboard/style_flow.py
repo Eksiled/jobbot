@@ -90,34 +90,34 @@ def _approved(ctx):
     return next((tone for p in _profiles(ctx) if (tone := approved_tone(p.style, limits))), None)
 
 
-def _form_active(ctx):
-    # Read-only on purpose: settling a finished questionnaire draft belongs to form_flow under its own lock.
-    if ctx.notifier.owner_id in form_flow._waiting or ctx.notifier.owner_id in form_flow._processing:
-        return True
-    status, draft = form_flow.load_draft(ctx.db)
-    if status == "ok" and not draft.get("redo") and form_flow._applied_binding(ctx, draft) is not None:
-        return False
-    return status in ("ok", "corrupt")
-
-
 def _wants_message(ctx):
     try:
-        if _form_active(ctx):
-            return False
         draft = load_draft(ctx.db)
-        return bool(draft and draft['step'] in ('sample', 'remark'))
+        if not draft or draft['step'] not in ('sample', 'remark'):
+            return False
+        return not form_flow.is_busy(ctx)
     except Exception as exc:
         _LOG.warning("Could not read style state: %s", type(exc).__name__)
         return False
 
 
 async def offer(ctx, message):
-    if ctx.db.get_meta(DRAFT_KEY) is None and not _approved(ctx):
+    import part_onboard
+    if not part_onboard.profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
+        await message.answer('Стиль писем настраивается для профилей из меню; сейчас профилей нет.'
+                             if not ctx.app.cfg.resumes else form_flow.TEXT_SINGLE_MODE)
+        return
+    if load_draft(ctx.db) is None and not _approved(ctx):
         await message.answer('Хочешь настроить стиль писем под свою манеру общения?', reply_markup=_kb([
             [('Пройти сейчас', PREFIX + 'start'), ('Позже', PREFIX + 'later')]]))
 
 
 async def menu(ctx, message):
+    import part_onboard
+    if not part_onboard.profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
+        await message.answer('Стиль писем настраивается для профилей из меню; сейчас профилей нет.'
+                             if not ctx.app.cfg.resumes else form_flow.TEXT_SINGLE_MODE)
+        return
     tone = _approved(ctx)
     text = ('Твой стиль писем:\n' + '\n'.join(describe_tone(tone))) if tone else (
         'Стиль не настроен — письма в нейтральном тоне.')
@@ -135,6 +135,13 @@ async def _prompt(message, draft):
                          reply_markup=_cancel(draft))
 
 
+async def _wait_notice(message):
+    try:
+        await message.answer(form_flow.TEXT_WAIT)
+    except Exception as exc:
+        _LOG.warning('Could not send style wait notice: %s', type(exc).__name__)
+
+
 async def _generate(ctx, message, draft, feedback=''):
     cfg = ctx.app.cfg
     samples = [(item['slot'], Accepted(item['text'], False, 0)) for item in draft['samples']]
@@ -145,6 +152,7 @@ async def _generate(ctx, message, draft, feedback=''):
         await message.answer('В профиле нет целевой должности — заполни её в профиле', reply_markup=_kb([
             [('Повторить', _action('retry', draft))], [('✖ Отменить', _action('cancel', draft))]]))
         return
+    await _wait_notice(message)
     try:
         if ctx.textgen is None:
             raise RuntimeError('text generator unavailable')
@@ -171,8 +179,12 @@ async def _generate(ctx, message, draft, feedback=''):
 
 
 async def on_message(ctx, message):
-    async with _locks.setdefault(ctx.notifier.owner_id, asyncio.Lock()):
-        if _form_active(ctx):
+    lock = _locks.setdefault(ctx.notifier.owner_id, asyncio.Lock())
+    if lock.locked():
+        await message.answer('Подожди, я ещё думаю над прошлым шагом.')
+        return
+    async with lock:
+        if form_flow.is_busy(ctx):
             return
         draft = load_draft(ctx.db)
         if not draft or draft['step'] not in ('sample', 'remark'):
@@ -193,6 +205,7 @@ async def on_message(ctx, message):
         if isinstance(accepted, Reject):
             await message.answer(accepted.reason, reply_markup=_cancel(draft))
             return
+        await _wait_notice(message)
         try:
             if ctx.textgen is None:
                 raise RuntimeError('text generator unavailable')
@@ -215,7 +228,11 @@ async def on_message(ctx, message):
 
 
 async def on_callback(ctx, cb):
-    async with _locks.setdefault(ctx.notifier.owner_id, asyncio.Lock()):
+    lock = _locks.setdefault(ctx.notifier.owner_id, asyncio.Lock())
+    if lock.locked():
+        await cb.answer('Подожди, я ещё думаю над прошлым шагом.')
+        return
+    async with lock:
         action, _, payload = cb.data[len(PREFIX):].partition(':')
         run, _, gen = payload.partition(':')
         draft = load_draft(ctx.db)
@@ -224,8 +241,13 @@ async def on_callback(ctx, cb):
             await cb.message.answer('Пока письма будут в нейтральном тоне. Настроить стиль можно в меню профилей.')
             return
         if action in ('start', 'restart'):
-            if _form_active(ctx):
+            import part_onboard
+            if form_flow.is_busy(ctx):
                 await cb.answer('Сначала закончи анкету.', show_alert=True)
+                return
+            if not part_onboard.profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
+                await cb.answer('Стиль писем настраивается для профилей из меню; сейчас профилей нет.'
+                                if not ctx.app.cfg.resumes else form_flow.TEXT_SINGLE_MODE, show_alert=True)
                 return
             if action == 'start' and draft:
                 await cb.answer()
@@ -271,10 +293,13 @@ async def on_callback(ctx, cb):
             await cb.answer()
             await cb.message.answer('Примеры и черновик удалены. Стиль сохранён.')
             return
-        if (not draft or run != draft['run'] or _form_active(ctx)
+        if (not draft or run != draft['run']
                 or (action in ('approve', 'remark', 'redo') and gen != str(draft['gen']))
                 or (action not in ('approve', 'remark', 'redo') and payload != run)):
             await cb.answer('Кнопка устарела.', show_alert=True)
+            return
+        if action != 'cancel' and form_flow.is_busy(ctx):
+            await cb.answer('Сначала закончи анкету.', show_alert=True)
             return
         if action == 'resume':
             await cb.answer()
@@ -318,6 +343,10 @@ async def on_callback(ctx, cb):
                 await cb.answer('Кнопка устарела.', show_alert=True)
                 return
             import part_onboard
+            if not part_onboard.profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
+                await cb.answer()
+                await cb.message.answer('Не удалось обновить профили. Попробуй ещё раз.', reply_markup=_review(draft))
+                return
             failures = []
             record = style_record(tone, datetime.now(UTC).isoformat())
             for binding in list(ctx.app.cfg.resumes):
@@ -328,7 +357,7 @@ async def on_callback(ctx, cb):
                         failures.append(binding.title or binding.key)
                         continue
                     current = profile.style
-                    part_onboard._update_profile_yaml(ctx, binding, {'style': {**current, **record}})
+                    part_onboard.update_profile_yaml(ctx, binding, {'style': {**current, **record}})
                 except Exception as exc:
                     _LOG.warning('Could not update style for profile %s: %s', binding.key, type(exc).__name__)
                     failures.append(binding.title or binding.key)

@@ -18,7 +18,7 @@ def test_direction_menu_writes_and_reloads(tmp_path, monkeypatch):
                           profiles={'x': Profile(headline='Recruiter')})
     ctx = SimpleNamespace(app=app, notifier=SimpleNamespace(owner_id=1))
     cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(edit_text=AsyncMock()))
-    monkeypatch.setattr(module, '_profile_allowed', lambda *args: True)
+    monkeypatch.setattr(module, 'profile_allowed', lambda *args: True)
     def reload(app, textgen=None):
         app.profiles['x'] = Profile.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
         return True
@@ -38,5 +38,5 @@ def test_profile_update_rolls_back_on_reload_failure(tmp_path, monkeypatch, chan
     binding = SimpleNamespace(profile='profile.yaml')
     monkeypatch.setattr(module, 'reload_profiles', lambda app, textgen=None: False)
     with pytest.raises(module._InvalidProfileChange):
-        module._update_profile_yaml(ctx, binding, change)
+        module.update_profile_yaml(ctx, binding, change)
     assert path.read_text(encoding='utf-8') == original

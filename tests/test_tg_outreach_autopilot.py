@@ -643,3 +643,6 @@ def test_shadow_checks_stored_and_migrated(tmp_path):
     checks = [{'name': 'match', 'ok': True, 'detail': '80'}]
     db.add_tg_autopilot_shadow(1, 'send', None, 80, None, 'draft', checks)
     assert json.loads(db.tg_autopilot_shadow_rows('2020-01-01')[0]['checks']) == checks
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

@@ -572,3 +572,6 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
         assert apply.await_args.kwargs['resume_hash'] == 'hash-a'
     finally:
         db.close()
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

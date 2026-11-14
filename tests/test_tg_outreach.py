@@ -972,3 +972,6 @@ def test_no_contact_long_list_uses_notifier():
     ctx.notifier.send.assert_awaited_once()
     assert len(ctx.notifier.send.await_args.args[0]) > 4096
     message.answer.assert_not_awaited()
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

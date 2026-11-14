@@ -640,3 +640,6 @@ def test_triage_single_option_callback():
         assert not nf._choices
         cb.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
     asyncio.run(run())
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

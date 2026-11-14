@@ -137,3 +137,6 @@ def test_format_variants():
     assert 'z: отправлено 0 · правил — · ответили 0 (—) · собес 0 (—)' in text
     assert 'до разметки: отправлено 1 · правил —' in text
     assert 'правленые vs неправленые: собес 0/2 vs 1/1' in text
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

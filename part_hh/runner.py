@@ -71,7 +71,6 @@ from core.text_gen import (
     letter_allowed_phrases,
     letter_company_leaks,
     letter_variant,
-    profile_tone,
 )
 from core.text_match import first_forbidden
 from core.timeutils import local_day_start_utc
@@ -258,9 +257,9 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                         text = await parser.fetch_vacancy_text(page, url)
                 profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
-                    tone = profile_tone(profile, ctx.app.cfg)
-                    if tone is None and await style_gate.ask(ctx) == style_gate.STYLE:
-                        return ApplyDialogOutcome('handled')
+                    tone = style_gate.effective_tone(ctx, profile)
+                    if tone is None and await style_gate.ask(ctx) != style_gate.GO:
+                        return ApplyDialogOutcome('style')
                     await nf.send('✍️ Пишу сопроводительное…')
                     variant = letter_variant(tone)
                     cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg, tone=tone)
@@ -829,7 +828,7 @@ def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "",
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
     profile = profile if profile is not None else ctx.app.profile
     if tone is _TONE_UNSET:
-        tone = profile_tone(profile, getattr(ctx.app, "cfg", None))
+        tone = style_gate.effective_tone(ctx, profile)
     flags = detect_flags(cover, vacancy_text,
                          letter_allowed_phrases(tone) + safe_phrases(vacancy_text))
     _, phrase_warns = confirm_lines(cover, vacancy_text)
@@ -1337,7 +1336,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 include_decide=True, text=text)
             if outcome.action == 'stopped':
                 break
-            if outcome.action == 'handled':
+            if outcome.action in ('handled', 'style'):
                 continue
 
             res = await _submit_locked(ctx, v['id'], v['url'], outcome.cover_text,
@@ -1567,7 +1566,7 @@ async def apply_single(ctx: AppContext, vac_id: str, dry_run: bool = False) -> N
             ctx, vac_id=vac_id, url=url, title=title, decide_card=None,
             triage_card=None, salary='', score=score_val, canonical_key=None,
             include_decide=False, text=text)
-        if outcome.action in ('handled', 'stopped'):
+        if outcome.action in ('handled', 'stopped', 'style'):
             return
         res = await _submit_locked(ctx, vac_id, url, outcome.cover_text, outcome.chosen_key, dry_run=dry_run)
         if res is not None and res is not _SUBMIT_PAUSED:
@@ -1799,6 +1798,11 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
             ctx, vac_id=hh_id, url=url, title=title, decide_card=None,
             triage_card=None, salary=info.get('salary', ''), score=score,
             canonical_key=None, include_decide=False, text=text, warning=warning)
+        if outcome.action == 'style':
+            # правило 4б: владелец не стал откликаться без стиля — вернуть вакансию в обычный статус
+            if claimed and not ctx.db.hh_update_pre_send(hh_id, status='matched'):
+                ctx.log.warning('[part_hh] could not release HH claim for %s', hh_id)
+            return
         if outcome.action in ('handled', 'stopped'):
             return
         if block.markup_paused(ctx):

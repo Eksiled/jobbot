@@ -121,14 +121,19 @@
 `StyleDataError(code)` — неизменяемый результат ошибки данных профиля или промпта; код `profile_data`, WARN с типом исключения.
 
 ## `core/style_gate.py` — правило 4б (#150 К7г, 15.11)
-Профиль без одобренного тона (`profile_tone` → `None`) ищет и скорит как обычно; меняется только отклик.
-- `style_missing(profile, cfg) -> bool` — нет одобренного тона (битую запись `approved_tone` логирует WARN).
-- `ask(ctx) -> "go" | "style"` — предупреждение (`triage`, кнопки «✍️ Настроить стиль» / «Всё равно откликнуться»); «style» открывает
-  `part_onboard.style_flow.menu` (ленивый импорт; через адаптер `message.answer` → `notifier.send`), вызывающий ОБЯЗАН остановиться.
-  Только из задач, не из хендлера сообщений.
-- **Где зовётся:** `part_tg_outreach.outreach_task` (после выбора профиля, до генерации; «go» → письмо нейтральное, метка `neutral`),
-  `part_hh.runner.run_apply_dialog` (состояние COVER, раз на профиль в диалоге; «style» → `ApplyDialogOutcome('handled')`, статус вакансии
-  не меняется), `part_tg_outreach.autopilot_tick` — режим `on`: `style_missing` → пропуск кандидата с WARN раз на ключ профиля за тик
-  (статус не меняется, сообщения владельцу нет); режим `shadow` НЕ гейтится («отправил бы» пишется как обычно).
-- Не гейтится: `mail_task` (только черновик, отправляет человек).
-- Тесты: `tests/test_style_gate.py` (`REAL_STYLE_GATE = True`); остальные тесты идут с `tests/conftest.py` (стиль «одобрен»).
+Человек без одобренного тона ищет и скорит как обычно; меняется только отклик. Тон общий для всех профилей человека.
+- `effective_tone(ctx, profile)` — свой одобренный тон профиля, иначе одобренный тон любого другого профиля (как `style_flow._approved`),
+  иначе `None`; по нему строятся письма (`tone=`), метка `tone`/`neutral` и проверки черновика. Битую запись логирует WARN `approved_tone`.
+  `style_missing(ctx, profile)` = `effective_tone is None`.
+- `ask(ctx) -> "go" | "style" | "later"` — предупреждение (`triage`): «✍️ Настроить стиль» / «Всё равно откликнуться» / «⏭ Не сейчас».
+  «style» открывает шаг стиля через опенер, который регистрирует `part_onboard.style_flow.register` (`set_menu_opener`; без опенера —
+  сообщение с кнопкой `ostyle:menu`), «later» ничего не открывает; на обоих вызывающий останавливается и не меняет вакансию.
+  Только из задач, не из хендлера сообщений. `core` не импортирует `part_onboard`.
+- `style_menu_keyboard()` — кнопка `ostyle:menu`; `AUTOPILOT_NOTICE_TEXT`.
+- **Где зовётся:** `part_tg_outreach.outreach_task` (после выбора профиля) и `mail_task` (до генерации); `part_hh.runner.run_apply_dialog`
+  (COVER, раз на профиль в диалоге; не-go → `ApplyDialogOutcome('style')`: цикл/`apply_single` идут дальше без смены статуса,
+  `apply_from_tg` возвращает занятую вакансию в `matched`); `part_tg_outreach.autopilot_tick` режим `on` — без одобренного тона
+  кандидат пропускается (WARN раз на ключ профиля за тик, статус не меняется) и раз в `tg_outreach.autopilot_style_notice_hours` (24)
+  владельцу уходит «Автопилот не отправляет: стиль писем не одобрен» + кнопка «Настроить стиль» (метка `kv tg_autopilot_style_notice`).
+  Режим `shadow` НЕ гейтится.
+- Тесты: `tests/test_style_gate.py`; тесты с профилями без тона явно подключают фикстуру `no_style_gate` (`tests/conftest.py`).

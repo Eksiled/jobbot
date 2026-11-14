@@ -32,6 +32,7 @@ from core.cv_store import (
     write_cv_atomic,
     write_draft_cv,
 )
+from core.diagnostics import start_starter_channels
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
 from core.onboard_form import Refs
 from core.onboard_gate import CB_START, DRAFT_KV_KEY
@@ -48,6 +49,9 @@ TEXT_SINGLE_MODE = ("Сейчас активен единственный про
                     "профили из бота не добавить.")
 TEXT_READ_FAILED = "Не удалось прочитать черновик анкеты; проверь лог."
 TEXT_SAVE_FAILED = "Не удалось сохранить ответ; проверь лог и попробуй ещё раз."
+TEXT_STARTER_FAILED = (
+    "⚠️ Стартовые каналы подключить не получилось — добери их командой /channels."
+)
 TEXT_ALREADY_APPLIED = "✅ Профиль „{title}“ уже создан по этой анкете. Новую анкету — /onboard."
 TEXT_CHANNELS_CLEARED = "Каналы из общего config/config.yaml отключены; перезапуск не нужен."
 TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
@@ -721,14 +725,21 @@ async def _finish(ctx, cb, draft, refs) -> None:
         return
     _discard_draft(ctx, "Profile saved")
     _engaged.discard(ctx.notifier.owner_id)
+    try:
+        text = start_starter_channels(ctx, binding.key)
+    except Exception:
+        _LOG.warning("Could not start the starter channels for profile %r", binding.key, exc_info=True)
+        text = TEXT_STARTER_FAILED
     await _answer_cb(cb)
     await _drop_buttons(cb)
     await cb.message.answer(
         f"✅ Профиль „{binding.title}“ добавлен и уже работает — перезапуск не нужен.\n"
-        f"{fs.roles_line(draft['hh_roles'])}\nКаналы подбери командой /channels."
+        f"{fs.roles_line(draft['hh_roles'])}"
         + (f"\n{channels_note}" if channels_note else ""),
         reply_markup=_markup([[("🔗 Привязать HH-резюме", f"set:profedit_hh:{binding.key}")],
                               [("Позже", fs.CB_LATER)]]))
+    if text and text.strip():
+        await cb.message.answer(text)
 
 
 def _clear_inherited_channels(po, ctx) -> str:

@@ -48,6 +48,26 @@ def _save_existing(ctx, state):
     ctx.db.set_meta(EXISTING_SUBS_KEY, json.dumps(state, ensure_ascii=False))
 
 
+async def enqueue_existing_subscriptions(ctx, profile_key) -> bool:
+    from part_tg_monitor.channel_onboard import (
+        EXISTING_SUBS_KEY,
+        existing_enqueue,
+        parse_existing_state,
+    )
+
+    def enqueue():
+        state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
+        changed = existing_enqueue(state, profile_key)
+        if changed:
+            _save_existing(ctx, state)
+        return changed
+
+    if ctx.tg_onboard_lock is None:
+        return enqueue()
+    async with ctx.tg_onboard_lock:
+        return enqueue()
+
+
 async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key, *, pending_only=False):
     from core.config import removed_channels
     from core.direction import profile_direction
@@ -187,7 +207,8 @@ async def existing_subs_once(ctx, client, index_dialogs):
                     _save_existing(ctx, state)
             if dropped:
                 try:
-                    await ctx.notifier.send('Проверка твоих подписок не удалась. Запусти её позже.')
+                    await ctx.notifier.send(
+                        'Проверить твои подписки не получилось — несколько попыток подряд упали, подробности в логе.')
                 except Exception:
                     ctx.log.warning('[tg_existing_subs] pending failure notification failed', exc_info=True)
         else:

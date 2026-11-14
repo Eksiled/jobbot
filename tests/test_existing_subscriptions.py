@@ -14,6 +14,7 @@ from part_tg_monitor.channel_onboard import (
     classify_unlisten,
     cleanup_sets,
     existing_channels,
+    existing_enqueue,
     existing_pending_due,
     existing_pending_next_at,
     existing_report_text,
@@ -230,18 +231,27 @@ def test_summary_failure_preserves_notification(tmp_path, monkeypatch):
     ctx.db.close()
 
 
-def test_diagnostics_reports_unavailable_and_dialog_failure(tmp_path, monkeypatch):
-    from core.diagnostics import start_existing_subscriptions as entry
+def test_existing_enqueue_preserves_failure_on_duplicate():
+    failure = {'attempts': 2, 'next_at': '2026-01-01T00:00:00+00:00'}
+    state = {'pending': ['other'], 'pending_fail': {'p': failure}}
+    assert existing_enqueue(state, 'p') is True
+    assert existing_enqueue(state, 'p') is False
+    assert state == {'pending': ['other', 'p'], 'pending_fail': {'p': failure}}
 
-    ctx, client, index = make_context(tmp_path, monkeypatch, [])
-    assert 'позже' in asyncio.run(entry(ctx, 'p'))
-    client.get_dialogs.side_effect = TimeoutError('offline')
 
-    async def hook(profile_key):
-        return await start_existing_subscriptions(ctx, client, index, profile_key)
+@pytest.mark.parametrize('locked', [True, False])
+def test_diagnostics_queues_without_telegram(tmp_path, monkeypatch, locked):
+    from core.diagnostics import queue_existing_subscriptions
 
-    ctx.tg_existing_subscriptions = hook
-    assert 'позже' in asyncio.run(entry(ctx, 'p'))
+    ctx, client, _ = make_context(tmp_path, monkeypatch, [])
+    if not locked:
+        ctx.tg_onboard_lock = None
+    notice = 'Проверю твои подписки в фоне — итог пришлю отдельным сообщением.'
+    assert asyncio.run(queue_existing_subscriptions(ctx, 'p')) == notice
+    assert asyncio.run(queue_existing_subscriptions(ctx, 'p')) == notice
+    assert json.loads(ctx.db.get_meta('existing_subs_state'))['pending'] == ['p']
+    client.get_dialogs.assert_not_awaited()
+    client.get_messages.assert_not_awaited()
     ctx.db.close()
 
 
@@ -412,21 +422,22 @@ def test_pending_start_runs_once_after_recovery(tmp_path, monkeypatch, reason):
 
 def test_failed_pending_start_rotates_and_processes_queue(tmp_path, monkeypatch):
     import part_tg_monitor.channel_onboard_io as onboard_io
+    from core.diagnostics import queue_existing_subscriptions
 
     channel = entity('other', 'Other')
     ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
     client = FakeTelegram([channel])
     client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
     asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
-    state = json.loads(ctx.db.get_meta('existing_subs_state'))
-    state['pending'] = ['failing', 'next']
-    ctx.db.set_meta('existing_subs_state', json.dumps(state))
+    asyncio.run(queue_existing_subscriptions(ctx, 'failing'))
+    asyncio.run(queue_existing_subscriptions(ctx, 'next'))
     start = AsyncMock(side_effect=[RuntimeError('failed'), None])
     monkeypatch.setattr(onboard_io, 'start_existing_subscriptions', start)
 
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['pending'] == ['next', 'failing']
+    assert state['pending_fail']['failing']['attempts'] == 1
     assert not state['queue'] and state['done']['other'] == 'no_words'
     asyncio.run(existing_subs_once(ctx, client, index))
     assert start.await_args_list[1].args[3] == 'next'
@@ -568,7 +579,8 @@ def test_pending_attempt_ceiling_drops_and_notifies_once(tmp_path, monkeypatch, 
     asyncio.run(existing_subs_once(ctx, client, index))
     state = json.loads(ctx.db.get_meta('existing_subs_state'))
     assert state['pending'] == [] and state['pending_fail'] == {}
-    ctx.notifier.send.assert_awaited_once_with('Проверка твоих подписок не удалась. Запусти её позже.')
+    ctx.notifier.send.assert_awaited_once_with(
+        'Проверить твои подписки не получилось — несколько попыток подряд упали, подробности в логе.')
     assert 'gave up pending start' in caplog.text
     if notification_fails:
         assert 'pending failure notification failed' in caplog.text

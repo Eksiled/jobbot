@@ -262,7 +262,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(part_onboard, "set_override", override)
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=""))
-    monkeypatch.setattr(form_flow, "start_existing_subscriptions", AsyncMock(return_value=""))
+    monkeypatch.setattr(form_flow, "queue_existing_subscriptions", AsyncMock(return_value=""))
     yield override
     form_flow.reset_state()
 
@@ -694,12 +694,13 @@ def test_finish_checks_subscriptions_after_starter_channels(tmp_path, monkeypatc
 
     async def subscriptions(ctx, key):
         order.append("subscriptions")
+        assert not any("Профиль „Specialist“ добавлен" in text for text, _ in env.chat.sent)
         return "Subscriptions report"
 
     starter = Mock(side_effect=start)
     subs = AsyncMock(side_effect=subscriptions)
     monkeypatch.setattr(form_flow, "start_starter_channels", starter)
-    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+    monkeypatch.setattr(form_flow, "queue_existing_subscriptions", subs)
 
     async def scenario():
         await begin(env)
@@ -718,7 +719,7 @@ def test_finish_subscriptions_failure_keeps_profile(tmp_path, monkeypatch, caplo
     env = Env(tmp_path)
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value="Starter report"))
     subs = AsyncMock(side_effect=RuntimeError("failed"))
-    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+    monkeypatch.setattr(form_flow, "queue_existing_subscriptions", subs)
 
     async def scenario():
         await begin(env)
@@ -731,7 +732,7 @@ def test_finish_subscriptions_failure_keeps_profile(tmp_path, monkeypatch, caplo
     assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
     subs.assert_awaited_once_with(env.ctx, key)
     assert env.chat.sent[-2:] == [("Starter report", []), (form_flow.TEXT_SUBSCRIPTIONS_FAILED, [])]
-    assert "Could not check existing subscriptions" in caplog.text
+    assert "Could not queue the existing subscriptions check" in caplog.text
 
 
 @pytest.mark.parametrize("report", ["", " \n "])
@@ -740,7 +741,7 @@ def test_finish_empty_subscriptions_report_sends_nothing(tmp_path, monkeypatch, 
     env = Env(tmp_path)
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=starter_report))
     subs = AsyncMock(return_value=report)
-    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+    monkeypatch.setattr(form_flow, "queue_existing_subscriptions", subs)
 
     async def scenario():
         await begin(env)
@@ -764,7 +765,7 @@ def test_finish_redo_does_not_start_channels_or_check_subscriptions(tmp_path):
         await env.press(f"oform:fin:{env.draft()['id']}")
         key = env.ctx.app.cfg.resumes[0].key
         form_flow.start_starter_channels.reset_mock()
-        form_flow.start_existing_subscriptions.reset_mock()
+        form_flow.queue_existing_subscriptions.reset_mock()
         cb = NS(message=env.chat.message(), answer=AiogramMethod())
         await form_flow.start_redo(env.ctx, cb, key)
         await run_to_summary(env)
@@ -773,7 +774,7 @@ def test_finish_redo_does_not_start_channels_or_check_subscriptions(tmp_path):
 
     asyncio.run(scenario())
     form_flow.start_starter_channels.assert_not_called()
-    form_flow.start_existing_subscriptions.assert_not_awaited()
+    form_flow.queue_existing_subscriptions.assert_not_awaited()
 
 
 def test_finish_starts_channels_when_success_message_fails(tmp_path, monkeypatch):
@@ -798,6 +799,7 @@ def test_finish_starts_channels_when_success_message_fails(tmp_path, monkeypatch
         asyncio.run(scenario())
     key = env.ctx.app.cfg.resumes[0].key
     starter.assert_called_once_with(env.ctx, key)
+    form_flow.queue_existing_subscriptions.assert_awaited_once_with(env.ctx, key)
     assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
 
 

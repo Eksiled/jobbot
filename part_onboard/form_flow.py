@@ -33,7 +33,7 @@ from core.cv_store import (
     write_cv_atomic,
     write_draft_cv,
 )
-from core.diagnostics import start_existing_subscriptions, start_starter_channels
+from core.diagnostics import queue_existing_subscriptions, start_starter_channels
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
 from core.onboard_form import Refs
 from core.onboard_gate import CB_START, DRAFT_KV_KEY
@@ -53,7 +53,7 @@ TEXT_SAVE_FAILED = "Не удалось сохранить ответ; пров�
 TEXT_STARTER_FAILED = (
     "⚠️ Стартовые каналы подключить не получилось — добери их командой /channels."
 )
-TEXT_SUBSCRIPTIONS_FAILED = "Проверку твоих подписок запущу позже — или /channels."
+TEXT_SUBSCRIPTIONS_FAILED = "⚠️ Проверку твоих подписок поставить не получилось — подробности в логе."
 TEXT_ALREADY_APPLIED = "✅ Профиль „{title}“ уже создан по этой анкете. Новую анкету — /onboard."
 TEXT_CHANNELS_CLEARED = "Каналы из общего config/config.yaml отключены; перезапуск не нужен."
 TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
@@ -813,6 +813,11 @@ async def _finish(ctx, cb, draft, refs) -> None:
     except Exception:
         _LOG.warning("Could not start the starter channels for profile %r", binding.key, exc_info=True)
         text = TEXT_STARTER_FAILED
+    try:
+        subs_text = await queue_existing_subscriptions(ctx, binding.key)
+    except Exception:
+        _LOG.warning("Could not queue the existing subscriptions check for profile %r", binding.key, exc_info=True)
+        subs_text = TEXT_SUBSCRIPTIONS_FAILED
     await _answer_cb(cb)
     await _drop_buttons(cb)
     await cb.message.answer(
@@ -823,12 +828,7 @@ async def _finish(ctx, cb, draft, refs) -> None:
                               [("Позже", fs.CB_LATER)]]))
     if text and text.strip():
         await cb.message.answer(text)
-    try:
-        subs_text = await start_existing_subscriptions(ctx, binding.key)
-    except Exception:
-        _LOG.warning("Could not check existing subscriptions for profile %r", binding.key, exc_info=True)
-        subs_text = TEXT_SUBSCRIPTIONS_FAILED
-    if isinstance(subs_text, str) and subs_text.strip():
+    if subs_text and subs_text.strip():
         await cb.message.answer(subs_text)
 
 

@@ -470,3 +470,18 @@ def test_other_region_groups(text, country, group):
     profile = Profile(scoring={'location_country': country})
     assert remote_geo_lock(text, countries=country_resolver(cfg)) == {group}
     assert geo_locked_out(text, profile, cfg) is None
+
+
+def test_citizenship_aliases_cached_per_config(monkeypatch):
+    monkeypatch.setattr(geo, '_citizenship_alias_source', None)
+    monkeypatch.setattr(geo, '_citizenship_alias_value', {})
+    cfg = Config()
+    first = geo._citizenship_aliases(cfg)
+    assert geo._citizenship_aliases(cfg) is first
+    assert geo.candidate_citizenship(Profile(citizenship=['Сербия']), cfg) == {'serbia'}
+    assert geo._citizenship_aliases(cfg) is first
+    other = Config()
+    other.onboard_form.country_aliases = {'Тестландия': 'Serbia'}
+    rebuilt = geo._citizenship_aliases(other)
+    assert rebuilt is not first and rebuilt == {'тестландия': 'serbia'}
+    assert geo.candidate_citizenship(Profile(citizenship=['Тестландия']), other) == {'serbia'}

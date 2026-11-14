@@ -19,6 +19,7 @@ from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from core import config as app_config
 from core import onboard_llm
 from core.config import Profile, is_single_mode
 from core.cv_read import read_cv
@@ -45,6 +46,12 @@ TEXT_SINGLE_MODE = ("Сейчас активен единственный про
                     "профили из бота не добавить.")
 TEXT_READ_FAILED = "Не удалось прочитать черновик анкеты; проверь лог."
 TEXT_SAVE_FAILED = "Не удалось сохранить ответ; проверь лог и попробуй ещё раз."
+TEXT_ALREADY_APPLIED = "✅ Профиль „{title}“ уже создан по этой анкете. Новую анкету — /onboard."
+TEXT_CHANNELS_CLEARED = ("Каналы из общего config/config.yaml для тебя отключены: список станет пустым после "
+                         "перезапуска бота (до него мониторинг слушает прежние каналы).")
+TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
+                             "слушать; проверь лог и подбери свои каналы командой /channels.")
+APPLIED = "applied"
 
 _waiting: dict[int, int] = {}
 _processing: dict[int, int] = {}
@@ -93,6 +100,7 @@ def build_refs(cfg) -> Refs:
         fx_to_usd=mapping("fx_to_usd"),
         salary_min_usd=form.salary_min_usd,
         salary_max_usd=form.salary_max_usd,
+        country_names_ru=dict(form.country_names_ru),
     )
 
 
@@ -119,6 +127,51 @@ def save_draft(db, draft: dict) -> None:
 
 def delete_draft(db) -> None:
     db.delete_meta(DRAFT_KEY)
+
+
+def _applied_binding(ctx, draft: dict):
+    key = draft.get(APPLIED)
+    return next((b for b in ctx.app.cfg.resumes if b.key == key), None) if key is not None else None
+
+
+def _discard_draft(ctx, reason: str) -> None:
+    """Delete the draft and its CV; failures are logged, not raised (the profile already exists)."""
+    try:
+        delete_draft(ctx.db)
+    except Exception:
+        _LOG.warning("%s, but the onboarding draft was not deleted", reason, exc_info=True)
+    try:
+        clear_draft_cv(Path(ctx.app.root))
+    except Exception:
+        _LOG.warning("%s, but the draft CV was not removed", reason, exc_info=True)
+
+
+def load_active(ctx):
+    """`load_draft` that settles a draft whose profile was already written at finish.
+
+    Returns (status, draft, binding). A draft marked `applied` whose binding exists → status "applied" (the
+    leftover draft is removed again); a marker without a binding (the write was rolled back) is cleared.
+    Database read errors propagate.
+    """
+    status, draft = load_draft(ctx.db)
+    if status != "ok" or draft.get(APPLIED) is None:
+        return status, draft, None
+    binding = _applied_binding(ctx, draft)
+    if binding is not None:
+        _discard_draft(ctx, "Profile already created")
+        _engaged.discard(ctx.notifier.owner_id)
+        return APPLIED, None, binding
+    draft = dict(draft)
+    draft.pop(APPLIED)
+    try:
+        save_draft(ctx.db, draft)
+    except Exception:
+        _LOG.warning("Could not clear the finish marker of the onboarding draft", exc_info=True)
+    return status, draft, None
+
+
+def _applied_text(binding) -> str:
+    return TEXT_ALREADY_APPLIED.format(title=binding.title or binding.key)
 
 
 def _wants_text(ctx) -> bool:
@@ -247,10 +300,13 @@ async def start(ctx, message) -> None:
             await message.answer("Я ещё читаю твоё CV — подожди немного.")
             return
         try:
-            status, draft = load_draft(ctx.db)
+            status, draft, binding = load_active(ctx)
         except Exception:
             _LOG.warning("Could not read the onboarding draft", exc_info=True)
             await message.answer(TEXT_READ_FAILED)
+            return
+        if status == APPLIED:
+            await message.answer(_applied_text(binding))
             return
         if status == "corrupt":
             await _send(message, [fs.corrupt_view()])
@@ -271,12 +327,14 @@ async def cancel_command(ctx, message) -> None:
             await message.answer("Ок, CV больше не жду.")
             return
         try:
-            status, draft = load_draft(ctx.db)
+            status, draft, binding = load_active(ctx)
         except Exception:
             _LOG.warning("Could not read the onboarding draft", exc_info=True)
             await message.answer(TEXT_READ_FAILED)
             return
-        if status == "ok":
+        if status == APPLIED:
+            await message.answer(_applied_text(binding))
+        elif status == "ok":
             await _send(message, [fs.cancel_view(draft)])
         elif status == "corrupt":
             await _send(message, [fs.corrupt_view()])
@@ -360,10 +418,13 @@ async def on_text(ctx, message) -> None:
         if owner not in _engaged:
             raise SkipHandler()
         try:
-            status, draft = load_draft(ctx.db)
+            status, draft, binding = load_active(ctx)
         except Exception:
             _LOG.warning("Could not read the onboarding draft", exc_info=True)
             await message.answer(TEXT_READ_FAILED)
+            return
+        if status == APPLIED:
+            await message.answer(_applied_text(binding))
             return
         if status == "corrupt":
             _engaged.discard(owner)
@@ -385,10 +446,15 @@ async def on_callback(ctx, cb) -> None:
         return
     async with _lock(owner):
         try:
-            status, draft = load_draft(ctx.db)
+            status, draft, binding = load_active(ctx)
         except Exception:
             _LOG.warning("Could not read the onboarding draft", exc_info=True)
             await _answer_cb(cb, TEXT_READ_FAILED, show_alert=True)
+            return
+        if status == APPLIED:
+            await _answer_cb(cb)
+            await _drop_buttons(cb)
+            await cb.message.answer(_applied_text(binding))
             return
         if data == fs.CB_NEW:
             await _start_over(ctx, cb, status)
@@ -578,7 +644,7 @@ async def _finish(ctx, cb, draft, refs) -> None:
     if is_single_mode(root):
         await _answer_cb(cb, TEXT_SINGLE_MODE, show_alert=True)
         return
-    profile = fs.final_profile(draft)
+    profile = fs.final_profile(draft, refs)
     try:
         Profile.model_validate(profile)
     except ValueError:
@@ -601,8 +667,17 @@ async def _finish(ctx, cb, draft, refs) -> None:
                                 "(«Отменить анкету») и начни заново: /onboard — пришлёшь CV ещё раз.",
                                 reply_markup=_markup([[(fs.LABEL_CANCEL, fs.CB_CANCEL)]]))
         return
+    first_profile = not ctx.app.cfg.resumes
     try:
         key = fs.unique_key(fs.key_base(profile), lambda value: _key_taken(ctx, value))
+        # Persisted before writing: if the draft cannot be deleted afterwards, the next entry sees the marker
+        # and the existing binding instead of creating a second profile (`load_active`).
+        save_draft(ctx.db, {**draft, APPLIED: key})
+    except Exception:
+        _LOG.warning("Could not prepare the questionnaire profile", exc_info=True)
+        await _answer_cb(cb, "Не удалось сохранить профиль; проверь лог и попробуй ещё раз.", show_alert=True)
+        return
+    try:
         binding = write_profile(ctx, key, profile, draft["hh_roles"], draft["cv_name"], cv_bytes)
     except po._IncompleteProfileRollback:
         await _answer_cb(cb, "Откат не завершён: профиль мог остаться в настройках; проверь лог.", show_alert=True)
@@ -615,22 +690,34 @@ async def _finish(ctx, cb, draft, refs) -> None:
         _LOG.warning("Could not save the questionnaire profile", exc_info=True)
         await _answer_cb(cb, "Не удалось сохранить профиль; проверь лог и попробуй ещё раз.", show_alert=True)
         return
-    try:
-        delete_draft(ctx.db)
-    except Exception:
-        _LOG.warning("Profile saved, but the onboarding draft was not deleted", exc_info=True)
-    try:
-        clear_draft_cv(root)
-    except Exception:
-        _LOG.warning("Profile saved, but the draft CV was not removed", exc_info=True)
+    _discard_draft(ctx, "Profile saved")
+    channels_note = _clear_inherited_channels(po) if first_profile else ""
     _engaged.discard(ctx.notifier.owner_id)
     await _answer_cb(cb)
     await _drop_buttons(cb)
     await cb.message.answer(
         f"✅ Профиль „{binding.title}“ добавлен и уже работает — перезапуск не нужен.\n"
-        f"{fs.roles_line(draft['hh_roles'])}\nКаналы подбери командой /channels.",
+        f"{fs.roles_line(draft['hh_roles'])}\nКаналы подбери командой /channels."
+        + (f"\n{channels_note}" if channels_note else ""),
         reply_markup=_markup([[("🔗 Привязать HH-резюме", f"set:profedit_hh:{binding.key}")],
                               [("Позже", fs.CB_LATER)]]))
+
+
+def _clear_inherited_channels(po) -> str:
+    """First profile of the installation: stop inheriting `tg_monitor.channels` of the shared config.yaml.
+
+    Writes `tg_monitor.channels: []` to the overrides unless the operator's own settings define the key.
+    The running monitor keeps its channel set until a restart. Returns a note for the finish reply; a
+    failure never undoes the profile.
+    """
+    try:
+        if app_config.operator_defines_channels(app_config.CONFIG_LOCAL_PATH, app_config.OVERRIDES_PATH):
+            return ""
+        po.set_override(["tg_monitor", "channels"], [])
+    except Exception:
+        _LOG.warning("Could not clear the channels inherited from config.yaml", exc_info=True)
+        return TEXT_CHANNELS_NOT_CLEARED
+    return TEXT_CHANNELS_CLEARED
 
 
 def register(ctx) -> None:

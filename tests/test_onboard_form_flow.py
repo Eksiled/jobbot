@@ -11,6 +11,7 @@ import yaml
 from aiogram.dispatcher.event.bases import SkipHandler
 
 import part_onboard
+from core import config as app_config
 from core.config import Config, Profile
 from core.cv_store import read_draft_cv
 from core.onboard_form import FIELDS, missing_fields
@@ -183,9 +184,31 @@ def summary_buttons(env):
             for row in rows for _, data in row][-4:]
 
 
+class NoAssist:
+    """Assist double used when no LLM is configured: every call is "unknown"."""
+
+    def check_titles(self, items):
+        return None
+
+    def translate(self, roles):
+        return None
+
+    def suggest_adjacent(self, roles, profile):
+        return None
+
+    def suggest_keywords(self, roles, profile):
+        return None
+
+
+def all_callbacks(messages):
+    return [callback for message in messages for row in message.rows for _, callback in row]
+
+
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch):
+def isolated(monkeypatch, tmp_path):
     form_flow.reset_state()
+    monkeypatch.setattr(app_config, "CONFIG_LOCAL_PATH", tmp_path / "own/config.local.yaml")
+    monkeypatch.setattr(app_config, "OVERRIDES_PATH", tmp_path / "own/overrides.yaml")
     override = Mock()
     monkeypatch.setattr(part_onboard, "set_override", override)
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
@@ -227,13 +250,15 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     assert missing_scoring_fields(profile) == []
     assert saved["seniority"] == "Senior"
     assert saved["salary_expectation"] == "от 2500 USD/мес"
-    assert saved["location"] == "Germany"
+    assert saved["location"] == "Германия"
     assert "work_format" not in saved
     assert saved["contacts"] == {"telegram": "@tester_one"}
     binding = env.ctx.app.cfg.resumes[0]
     assert binding.key == "specialist" and binding.professional_role == [11]
     assert binding.cv_path == "data/cv/specialist/cv.txt" and binding.hh_title == ""
-    isolated.assert_called_once_with(["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
+    assert isolated.call_args_list[0].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
+    assert isolated.call_args_list[1].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_count == 2
     assert (tmp_path / "data/cv/specialist/cv.txt").read_bytes() == CV_TEXT
     assert form_flow.DRAFT_KEY not in env.db.kv
     assert not (tmp_path / "data/cv/_draft").exists()
@@ -402,13 +427,13 @@ def test_llm_failures_never_reject_answers(tmp_path, failure):
         await answer_current(env)
         draft = env.draft()
         assert draft["answers"]["target_roles"] == ["Specialist", "Analyst"]
-        assert draft["field"] == "adjacent_roles" and draft["suggested"]["adjacent_roles"] == []
+        assert draft["field"] == "adjacent_roles" and draft["suggested"]["adjacent_roles"]["items"] == []
         assert env.chat.last_text() == FIELDS[INDEX["adjacent_roles"]].question_no_prefill
         assert await env.text("Consultant")
         await answer_current(env)
         draft = env.draft()
         assert draft["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
-        assert draft["suggested"]["filter_keywords"] == ["specialist"]
+        assert draft["suggested"]["filter_keywords"]["items"] == ["specialist"]
         await env.press(f"oform:x:{INDEX['filter_keywords']}:c")
         assert env.draft()["answers"]["filter_keywords"] == ["specialist"]
         assert "attempts" not in env.draft() or env.draft()["attempts"] == {}
@@ -714,6 +739,7 @@ def test_build_refs_merges_aliases_and_handles_invalid_scoring(caplog):
         onboard_form=NS(
             country_aliases={"country": "new"}, city_hints={"city": "country"},
             generic_keywords=["generic"], salary_min_usd=100, salary_max_usd=10000,
+            country_names_ru={"Country": "Страна"},
         ),
     )
     refs = build_refs(cfg)
@@ -731,14 +757,401 @@ def test_salary_confirmation_no_reasks_without_attempt():
     draft = fs.new_draft({}, [], "llm", [], "cv.txt")
     draft.update(field="salary_expectations")
     fi = INDEX["salary_expectations"]
-    result = fs.on_text(draft, "10 USD", refs, fs.NoAssist())
+    result = fs.on_text(draft, "10 USD", refs, NoAssist())
     assert result.draft["followup"]["step"] == "confirm_amount"
     assert result.messages[0].text == "10 USD в месяц — точно?"
-    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:1", refs, fs.NoAssist())
+    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:1", refs, NoAssist())
     assert result.draft["followup"] is None and result.draft["attempts"] == {}
     assert result.messages[0].text.startswith("От какой суммы")
-    result = fs.on_text(result.draft, "10", refs, fs.NoAssist())
-    result = fs.on_text(result.draft, "usd", refs, fs.NoAssist())
+    result = fs.on_text(result.draft, "10", refs, NoAssist())
+    result = fs.on_text(result.draft, "usd", refs, NoAssist())
     assert result.draft["followup"]["step"] == "confirm_amount"
-    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:0", refs, fs.NoAssist())
+    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:0", refs, NoAssist())
     assert result.draft["answers"]["salary_expectations"] == {"amount": 10, "currency": "USD", "period": "month"}
+
+
+# --------------------------- review fixes ---------------------------
+
+def _pure_draft(field, **extra):
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field=field, **extra)
+    return draft
+
+
+class CountingAssist(NoAssist):
+    def __init__(self, bad=(), translations=None):
+        self.bad, self.translations, self.title_calls = list(bad), translations, 0
+
+    def check_titles(self, items):
+        self.title_calls += 1
+        return [x for x in items if x in self.bad]
+
+    def translate(self, roles):
+        return self.translations
+
+
+def _press_hint(draft, field, label, refs):
+    fi = INDEX[field]
+    return fs.on_button(draft, f"oform:g:{fi}:{draft['hints'].index(label)}", refs, NoAssist())
+
+
+# (2) channels on the first setup
+def test_first_profile_reply_mentions_cleared_channels(tmp_path, isolated):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    isolated.assert_any_call(["tg_monitor", "channels"], [])
+    assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.last_text()
+
+
+@pytest.mark.parametrize("own_file", ["CONFIG_LOCAL_PATH", "OVERRIDES_PATH"])
+def test_first_profile_keeps_operator_channels(tmp_path, isolated, own_file):
+    path = getattr(app_config, own_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("tg_monitor:\n  channels: []\n", encoding="utf-8")
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.resumes[0].key == "specialist"
+    assert all(call.args[0] != ["tg_monitor", "channels"] for call in isolated.call_args_list)
+    assert "общего config/config.yaml" not in env.chat.last_text()
+
+
+def test_operator_defines_channels_reads_raw_files(tmp_path):
+    local, overrides = tmp_path / "local.yaml", tmp_path / "overrides.yaml"
+    assert not app_config.operator_defines_channels(local, overrides)
+    overrides.write_text("tg_monitor:\n  daily: 1\nresumes: []\n", encoding="utf-8")
+    assert not app_config.operator_defines_channels(local, overrides)
+    local.write_text("tg_monitor:\n  channels:\n    - '@mine'\n", encoding="utf-8")
+    assert app_config.operator_defines_channels(local, overrides)
+
+
+def test_second_profile_does_not_touch_channels(tmp_path, isolated):
+    env = Env(tmp_path)
+
+    async def scenario():
+        for _ in range(2):
+            await begin(env)
+            await run_to_summary(env)
+            await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist", "specialist_2"]
+    channel_calls = [call for call in isolated.call_args_list if call.args[0] == ["tg_monitor", "channels"]]
+    assert len(channel_calls) == 1
+    assert form_flow.TEXT_CHANNELS_CLEARED not in env.chat.last_text()
+
+
+def test_channels_override_failure_keeps_profile(tmp_path, isolated, caplog):
+    def override(keys, value):
+        if keys == ["tg_monitor", "channels"]:
+            raise OSError("disk full")
+    isolated.side_effect = override
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.resumes[0].key == "specialist"
+    assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+    assert form_flow.TEXT_CHANNELS_NOT_CLEARED in env.chat.last_text()
+    assert "Could not clear the channels" in caplog.text
+
+
+# (3) the hint button replaces only the unrecognised item
+def test_hint_replaces_only_bad_citizenship_item():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербия, Германя", refs, NoAssist())
+    assert "Germany" in result.draft["hints"]
+    assert result.draft["hint_base"] == {"items": ["Сербия", "Германя"], "index": 1}
+    result = _press_hint(result.draft, "citizenship", "Germany", refs)
+    assert result.draft["answers"]["citizenship"] == ["Serbia", "Germany"]
+    assert result.draft["hint_base"] is None
+
+
+def test_hint_fixes_two_bad_items_one_after_another():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербя, Германя", refs, NoAssist())
+    result = _press_hint(result.draft, "citizenship", "Serbia", refs)
+    assert "citizenship" not in result.draft["answers"]
+    assert result.draft["hint_base"] == {"items": ["Serbia", "Германя"], "index": 1}
+    result = _press_hint(result.draft, "citizenship", "Germany", refs)
+    assert result.draft["answers"]["citizenship"] == ["Serbia", "Germany"]
+
+
+def test_hint_replaces_only_bad_relocation_country():
+    refs = build_refs(Config())
+    draft = _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
+    result = fs.on_text(draft, "Сербия, Германя", refs, NoAssist())
+    result = _press_hint(result.draft, "relocation_ready", "Germany", refs)
+    assert result.draft["answers"]["relocation_ready"] == ["Serbia", "Germany"]
+
+
+def test_hint_for_single_country_is_the_answer():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("location_country"), "Германя", refs, NoAssist())
+    assert result.draft["hint_base"] is None
+    result = _press_hint(result.draft, "location_country", "Germany", refs)
+    assert result.draft["answers"]["location_country"] == "Germany"
+
+
+def test_forged_hint_base_is_refused():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербия, Германя", refs, NoAssist())
+    forged = dict(result.draft, hint_base={"items": ["Serbia"], "index": 3})
+    assert fs.check_draft(forged) is None
+    stale = fs.on_button(result.draft, f"oform:g:{INDEX['citizenship']}:99", refs, NoAssist())
+    assert stale.stale and not stale.changed
+
+
+# (4) «Это должность, оставить»
+@pytest.mark.parametrize("field", ["target_roles", "adjacent_roles"])
+def test_keep_titles_button_overrides_llm_verdict(field):
+    refs = build_refs(Config())
+    assist = CountingAssist(bad=["Growth hacking"], translations=["Специалист"])
+    result = fs.on_text(_pure_draft(field), "Specialist, Growth hacking", refs, assist)
+    assert fs.LABEL_KEEP_TITLES in [label for row in result.messages[-1].rows for label, _ in row]
+    assert result.draft["title_override"] == ["Specialist", "Growth hacking"]
+    result = fs.on_button(result.draft, f"oform:x:{INDEX[field]}:a", refs, assist)
+    assert assist.title_calls == 1
+    expected = "translation" if field == "target_roles" else "adjacent_pct"
+    assert result.draft["followup"]["step"] == expected
+    assert result.draft["followup"]["roles"] == ["Specialist", "Growth hacking"]
+    assert result.draft["title_override"] is None
+
+
+def test_keep_titles_without_rejection_is_stale():
+    refs = build_refs(Config())
+    result = fs.on_button(_pure_draft("target_roles"), f"oform:x:{INDEX['target_roles']}:a", refs, NoAssist())
+    assert result.stale
+
+
+# (5) every translation already present is not a failure
+def test_existing_translations_skip_the_step_silently(tmp_path):
+    env = Env(tmp_path, textgen=FakeTextgen(translate='["Analyst", "Specialist"]'))
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        assert await env.text("Specialist, Analyst")
+
+    asyncio.run(scenario())
+    assert fs.TEXT_NO_TRANSLATION not in env.chat.all_text()
+    assert env.draft()["answers"]["target_roles"] == ["Specialist", "Analyst"]
+    assert env.draft()["field"] == "grade"
+
+
+def test_empty_translation_list_is_not_none():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("target_roles"), "Рекрутер, Recruiter", refs, CountingAssist(translations=[]))
+    assert result.draft["answers"]["target_roles"] == ["Рекрутер", "Recruiter"]
+    assert all(fs.TEXT_NO_TRANSLATION not in message.text for message in result.messages)
+    result = fs.on_text(_pure_draft("target_roles"), "Рекрутер", refs, CountingAssist(translations=None))
+    assert fs.TEXT_NO_TRANSLATION in result.messages[0].text
+
+
+# (6) roles + translation over the limit
+def _translation_step():
+    refs = build_refs(Config())
+    roles = ", ".join(f"Role {n}" for n in range(1, 7))
+    assist = CountingAssist(translations=[f"Роль {n}" for n in range(1, 7)])
+    return refs, assist, fs.on_text(_pure_draft("target_roles"), roles, refs, assist).draft
+
+
+def test_translation_button_over_limit_repeats_step_without_attempt():
+    refs, assist, draft = _translation_step()
+    result = fs.on_button(draft, f"oform:f:{INDEX['target_roles']}:tr:0", refs, assist)
+    assert not result.changed and result.draft["attempts"] == {}
+    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
+    assert "Без перевода" in [label for row in result.messages[1].rows for label, _ in row]
+    assert result.draft["followup"]["step"] == "translation"
+
+
+def test_typed_translation_over_limit_repeats_step_without_attempt():
+    refs, assist, draft = _translation_step()
+    result = fs.on_text(draft, ", ".join(f"Роль {n}" for n in range(1, 7)), refs, assist)
+    assert not result.changed and result.draft["attempts"] == {}
+    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
+    assert result.draft["followup"]["step"] == "translation"
+    result = fs.on_text(draft, "Роль 1", refs, assist)
+    assert len(result.draft["answers"]["target_roles"]) == 7
+
+
+# (7) finishing twice never creates a second profile
+class FlakyDB(FakeDB):
+    def __init__(self):
+        super().__init__()
+        self.fail_delete = 0
+
+    def delete_meta(self, key):
+        if self.fail_delete:
+            self.fail_delete -= 1
+            raise RuntimeError("db locked")
+        super().delete_meta(key)
+
+
+@pytest.mark.parametrize("entry", ["onboard", "continue", "finish", "text"])
+def test_applied_draft_is_settled_on_next_entry(tmp_path, entry):
+    env = Env(tmp_path, db=FlakyDB())
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        draft_id = env.draft()["id"]
+        env.db.fail_delete = 1
+        await env.press(f"oform:fin:{draft_id}")
+        assert env.draft()["applied"] == "specialist"
+        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+        if entry == "onboard":
+            await env.onboard()
+        elif entry == "continue":
+            await env.press(fs.CB_CONTINUE)
+        elif entry == "finish":
+            await env.press(f"oform:fin:{draft_id}")
+        else:
+            form_flow._engaged.add(OWNER)
+            await form_flow.on_text(env.ctx, env.chat.message("hello"))
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist"]
+    assert not (tmp_path / "config/profile.specialist_2.local.yaml").exists()
+    assert "уже создан" in env.chat.last_text()
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert not (tmp_path / "data/cv/_draft").exists()
+    assert OWNER not in form_flow._waiting
+
+
+def test_applied_marker_cleared_after_rollback(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    reload_ok = {"value": False}
+    original = part_onboard._reload_profiles
+    monkeypatch.setattr(part_onboard, "_reload_profiles",
+                        lambda ctx: original(ctx) if reload_ok["value"] else False)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        draft_id = env.draft()["id"]
+        await env.press(f"oform:fin:{draft_id}")
+        assert env.draft()["applied"] == "specialist" and env.ctx.app.cfg.resumes == []
+        reload_ok["value"] = True
+        await env.press(f"oform:fin:{draft_id}")
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist"]
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+
+
+def test_check_draft_accepts_optional_keys():
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field="target_roles", applied="specialist", title_override=["A b"],
+                 hint_base={"items": ["x", "y"], "index": 1},
+                 suggested={"adjacent_roles": {"items": ["X"], "basis": ["Y"], "pending": False}})
+    assert fs.check_draft(draft) is draft
+    for bad in ({"applied": 5}, {"title_override": []}, {"suggested": {"adjacent_roles": ["X"]}}):
+        assert fs.check_draft({**draft, **bad}) is None
+
+
+# (9) one source for the question text
+def test_field_view_uses_core_question_text():
+    draft = _pure_draft("target_roles", profile={"target_roles": ["Analyst"]})
+    item = FIELDS[INDEX["target_roles"]]
+    assert fs.field_view(draft).text == fs.question_text(item, fs.effective_profile(draft))
+    assert not hasattr(fs, "NoAssist") and not hasattr(fs, "all_callbacks")
+    assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft)]))
+
+
+# (1) location in Russian for the HH area lookup
+def test_finished_office_profile_location_matches_hh_areas(tmp_path, monkeypatch):
+    from core import catalogs
+    monkeypatch.setattr(catalogs, "all_hh_areas", lambda: {1: "Москва", 27: "Германия", 99: "Сербия"})
+    env = Env(tmp_path)
+    fi = INDEX["format_preference"]
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env, {"format_preference": ("press", f"oform:o:{fi}:2")})
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    saved = yaml.safe_load((tmp_path / "config/profile.specialist.local.yaml").read_text(encoding="utf-8"))
+    assert saved["scoring"]["format_preference"] == "office"
+    assert saved["location"] == "Германия"
+    assert catalogs.search_areas(saved["location"]) == {27: "Германия"}
+
+
+def test_country_names_ru_cover_known_countries():
+    names = Config().onboard_form.country_names_ru
+    missing = [c for c in Config().scoring_v2.known_countries if not names.get(c)]
+    assert missing == []
+
+
+# («в») suggestions follow the roles they depend on
+def test_suggestions_refresh_only_when_roles_change(tmp_path):
+    textgen = FakeTextgen()
+    env = Env(tmp_path, textgen=textgen)
+    adjacent_fi = INDEX["adjacent_roles"]
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        assert textgen.calls.count("adjacent") == 1 and textgen.calls.count("keywords") == 1
+        # Roles unchanged: opening the field again does not ask the LLM.
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 1
+        await env.press(fs.CB_FIX_BACK)
+        # Target roles changed: the next opening asks once and keeps the given answer.
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['target_roles']}")
+        assert await env.text("Recruiter")
+        assert env.draft()["step"] == fs.STEP_SUMMARY
+        textgen.routes["adjacent"] = '["Advisor"]'
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 2
+        text = env.chat.last_text()
+        assert "Предлагаю: Advisor" in text and "Сейчас: Consultant (40 %)" in text
+        assert {fs.LABEL_TAKE_SUGGESTION, fs.LABEL_KEEP_CURRENT} <= set(env.chat.labels())
+        assert "Всё верно" not in env.chat.labels()
+        assert env.draft()["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        await env.press(f"oform:x:{adjacent_fi}:k")
+        assert env.draft()["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        assert env.draft()["step"] == fs.STEP_SUMMARY
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 2
+        assert fs.LABEL_TAKE_SUGGESTION not in env.chat.labels()
+        await env.press(fs.CB_FIX_BACK)
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['filter_keywords']}")
+        assert textgen.calls.count("keywords") == 2
+
+    asyncio.run(scenario())
+
+
+def test_take_refreshed_adjacent_suggestion_asks_percentages():
+    refs = build_refs(Config())
+    draft = _pure_draft("adjacent_roles", answers={"adjacent_roles": [{"name": "Consultant", "pct": 40}]},
+                        suggested={"adjacent_roles": {"items": ["Advisor"], "basis": ["X"], "pending": True}})
+    result = fs.on_button(draft, f"oform:x:{INDEX['adjacent_roles']}:t", refs, NoAssist())
+    assert result.draft["followup"] == {"step": "adjacent_pct", "roles": ["Advisor"], "pcts": []}
+    kept = fs.on_button(draft, f"oform:x:{INDEX['adjacent_roles']}:k", refs, NoAssist())
+    assert kept.draft["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+    assert kept.draft["suggested"]["adjacent_roles"]["pending"] is False

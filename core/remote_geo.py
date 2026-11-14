@@ -364,15 +364,29 @@ def relocation_ready_codes(profile, cfg) -> frozenset[str]:
     return result
 
 
+_citizenship_alias_source = None
+_citizenship_alias_value = {}
+
+
+def _citizenship_aliases(cfg):
+    """Casefolded `onboard_form.country_aliases`, rebuilt only when the config's alias table changes."""
+    global _citizenship_alias_source, _citizenship_alias_value
+    form = getattr(cfg, 'onboard_form', None)
+    aliases = getattr(form, 'country_aliases', None)
+    if aliases is not _citizenship_alias_source:
+        _citizenship_alias_value = {
+            key.casefold(): value.casefold() for key, value in aliases.items()
+            if isinstance(key, str) and isinstance(value, str)} if isinstance(aliases, dict) else {}
+        _citizenship_alias_source = aliases
+    return _citizenship_alias_value
+
+
 def candidate_citizenship(profile, cfg):
     entries = getattr(profile, 'citizenship', None) or []
     if not isinstance(entries, list):
         return None
     resolver = _casefold_resolver(cfg)
-    form = getattr(cfg, 'onboard_form', None)
-    aliases = getattr(form, 'country_aliases', {})
-    aliases = {key.casefold(): value.casefold() for key, value in aliases.items()
-               if isinstance(key, str) and isinstance(value, str)} if isinstance(aliases, dict) else {}
+    aliases = _citizenship_aliases(cfg)
     resolved = set()
     unknown = False
     for entry in entries:

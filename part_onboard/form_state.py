@@ -44,7 +44,9 @@ from core.onboard_form import (
     missing_fields,
     parse_answer,
     parse_list,
+    prefill_text,
     question_fields,
+    question_text,
     salary_with_currency,
     summary_lines,
     sync_free_fields,
@@ -84,10 +86,18 @@ TEXT_STALE = "Эта кнопка устарела"
 TEXT_CORRUPT = "Черновик анкеты повреждён — начни заново."
 TEXT_NO_TRANSLATION = ("Перевод сделать не удалось — роли на втором языке можно добавить "
                        "через «Исправить поле» в конце анкеты.")
+TEXT_TRANSLATION_LIMIT = ("Вместе с переводом получается {count} должностей, а можно не больше {limit}. "
+                          "Напиши список короче или выбери «Без перевода».")
+LABEL_KEEP_TITLES = "Это должность, оставить"
+LABEL_TAKE_SUGGESTION = "Взять предложение"
+LABEL_KEEP_CURRENT = "Оставить как есть"
 ROLES_MISSING = "⚠️ Роли HH не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли"
 
 _EXTRA_CODES = {BUTTON_CONFIRM: "c", BUTTON_NONE: "n", BUTTON_SKIP: "s"}
 _SKIP_FOR_NOW = "p"
+_KEEP_TITLES = "a"
+_TAKE_SUGGESTION = "t"
+_KEEP_CURRENT = "k"
 _FIELD_INDEX = {item.key: index for index, item in enumerate(FIELDS)}
 _TRANSLATION_OPTIONS = ("Верно", "Без перевода")
 
@@ -106,22 +116,6 @@ class Result:
     messages: list[Msg]
     stale: bool = False
     changed: bool = True
-
-
-class NoAssist:
-    """Assist double used when no LLM is configured: every call is "unknown"."""
-
-    def check_titles(self, items):
-        return None
-
-    def translate(self, roles):
-        return None
-
-    def suggest_adjacent(self, roles, profile):
-        return None
-
-    def suggest_keywords(self, roles, profile):
-        return None
 
 
 def utcnow() -> str:
@@ -143,14 +137,36 @@ def roles_line(roles) -> str:
 def new_draft(profile: dict, hh_roles: list, hh_roles_source: str, hh_role_names: list, cv_name: str) -> dict:
     return {
         "version": VERSION, "id": secrets.token_hex(4), "step": STEP_FIELD, "field": None, "followup": None,
-        "return_to_summary": False, "answers": {}, "skipped": [], "attempts": {}, "hints": [],
+        "return_to_summary": False, "answers": {}, "skipped": [], "attempts": {}, "hints": [], "hint_base": None,
+        "title_override": None,
         "profile": copy.deepcopy(profile), "hh_roles": list(hh_roles), "hh_roles_source": hh_roles_source,
         "hh_role_names": list(hh_role_names), "suggested": {}, "cv_name": cv_name, "updated_at": utcnow(),
     }
 
 
+def _str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+
+def _valid_suggestion(entry: Any) -> bool:
+    return (isinstance(entry, dict) and _str_list(entry.get("items")) and _str_list(entry.get("basis"))
+            and isinstance(entry.get("pending"), bool))
+
+
+def _valid_hint_base(base: Any) -> bool:
+    if base is None:
+        return True
+    return (isinstance(base, dict) and _str_list(base.get("items")) and type(base.get("index")) is int
+            and 0 <= base["index"] < len(base["items"]))
+
+
 def check_draft(draft: Any) -> dict | None:
-    """Return the draft when its structure is usable, otherwise None."""
+    """Return the draft when its structure is usable, otherwise None.
+
+    Optional keys: `hint_base` (list answer behind the hint buttons), `title_override` (roles the LLM called
+    "not a job title", kept for the «Это должность, оставить» button), `applied` (key of the profile being
+    written at finish).
+    """
     if not isinstance(draft, dict) or draft.get("version") != VERSION:
         return None
     types = {"id": str, "answers": dict, "skipped": list, "attempts": dict, "hints": list, "profile": dict,
@@ -169,9 +185,13 @@ def check_draft(draft: Any) -> dict | None:
         return None
     if (any(not isinstance(item, str) for item in draft["hints"] + draft["skipped"])
             or any(type(value) is not int for value in draft["attempts"].values())
-            or any(not isinstance(value, list) or not all(isinstance(x, str) for x in value)
-                   for value in draft["suggested"].values())
+            or any(not _valid_suggestion(value) for value in draft["suggested"].values())
             or any(not isinstance(role, dict) for role in draft["hh_roles"])):
+        return None
+    override = draft.get("title_override")
+    if (not _valid_hint_base(draft.get("hint_base"))
+            or (override is not None and (not _str_list(override) or not override))
+            or not isinstance(draft.get("applied", ""), str)):
         return None
     return draft
 
@@ -198,9 +218,9 @@ def missing_titles(draft: dict, refs: Refs) -> list[str]:
     return [item.title for item in FIELDS if item.key in keys]
 
 
-def final_profile(draft: dict) -> dict:
+def final_profile(draft: dict, refs: Refs) -> dict:
     """The profile dict written at finish: CV draft + answers, free-text fields re-derived."""
-    return sync_free_fields(apply_answers(draft["profile"], draft["answers"]))
+    return sync_free_fields(apply_answers(draft["profile"], draft["answers"]), refs.country_names_ru)
 
 
 def final_problems(profile: dict) -> list[str]:
@@ -280,8 +300,8 @@ def _tail_rows(draft: dict, item: Field) -> list[list[tuple[str, str]]]:
 def _prefill_value(draft: dict, item: Field) -> Any:
     """Value offered for confirmation: the answer, a stored suggestion, or what the CV gave."""
     if item.key in SUGGESTED_FIELDS and item.key not in draft["answers"]:
-        value = draft["suggested"].get(item.key)
-        return list(value) if value else None
+        entry = draft["suggested"].get(item.key)
+        return list(entry["items"]) if entry and entry["items"] else None
     value = (item.prefill or item.read)(effective_profile(draft))
     return None if value is None or value == [] else value
 
@@ -293,20 +313,40 @@ def _render(item: Field, value: Any) -> str | None:
         return None
 
 
+def _names(value: Any) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    names = [x.get("name") if isinstance(x, dict) else x for x in value]
+    return names if all(isinstance(x, str) for x in names) else None
+
+
+def _suggestion_choice(draft: dict, item: Field) -> tuple[list[str], Any] | None:
+    """(new suggestion, current answer) when a refreshed suggestion differs from the answer already given."""
+    if item.key not in SUGGESTED_FIELDS or item.key not in draft["answers"]:
+        return None
+    entry = draft["suggested"].get(item.key)
+    if not entry or not entry["pending"] or not entry["items"]:
+        return None
+    current = draft["answers"][item.key]
+    names = _names(current)
+    if names is not None and [x.casefold() for x in names] == [x.casefold() for x in entry["items"]]:
+        return None
+    return list(entry["items"]), current
+
+
 def field_view(draft: dict) -> Msg:
     item = _current_field(draft)
-    value = _prefill_value(draft, item)
-    prefill = None if value is None else (", ".join(value) if item.key in SUGGESTED_FIELDS
-                                           and all(isinstance(x, str) for x in value)
-                                           else _render(item, value))
-    if "{prefill}" in item.question:
-        text = (item.question.replace("{prefill}", prefill) if prefill
-                else (item.question_no_prefill or item.question).replace("{prefill}", ""))
-    else:
-        text = item.question
-        if prefill:
-            source = "Сейчас" if item.key in draft["answers"] else "Из резюме я понял"
-            text += f"\n{source}: {prefill}."
+    eff = effective_profile(draft)
+    choice = _suggestion_choice(draft, item)
+    value = choice[0] if choice else _prefill_value(draft, item)
+    prefill = None if value is None else prefill_text(item, eff, value)
+    text = question_text(item, eff, value)
+    if choice:
+        current = prefill_text(item, eff, choice[1]) or _render(item, choice[1]) or "—"
+        text += f"\nСейчас: {current}."
+    elif prefill and "{prefill}" not in item.question:
+        source = "Сейчас" if item.key in draft["answers"] else "Из резюме я понял"
+        text += f"\n{source}: {prefill}."
     buttons = []
     if item.options is not None:
         for index, option in enumerate(item.options()):
@@ -314,12 +354,15 @@ def field_view(draft: dict) -> Msg:
             buttons.append((("✅ " if chosen else "") + option.label, f"{PREFIX}o:{_fi(item)}:{index}"))
     rows = _chunk(buttons)
     extras = []
+    if choice:
+        extras += [(LABEL_TAKE_SUGGESTION, f"{PREFIX}x:{_fi(item)}:{_TAKE_SUGGESTION}"),
+                   (LABEL_KEEP_CURRENT, f"{PREFIX}x:{_fi(item)}:{_KEEP_CURRENT}")]
     extra_values = [option.value for option in item.extra_buttons]
     for option in item.extra_buttons:
-        if option.value == BUTTON_CONFIRM and not prefill:
+        if option.value == BUTTON_CONFIRM and (not prefill or choice):
             continue
         extras.append((option.label, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[option.value]}"))
-    if prefill and BUTTON_CONFIRM not in extra_values:
+    if prefill and not choice and BUTTON_CONFIRM not in extra_values:
         extras.append((LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
     rows += _chunk(extras)
     return Msg(text, rows + _tail_rows(draft, item))
@@ -445,17 +488,42 @@ def _copy(draft: dict) -> dict:
     return result
 
 
-def _prepare(draft: dict, key: str, refs: Refs, assist) -> None:
-    """Fetch suggestions for a field before it is asked (once per draft)."""
-    if key not in SUGGESTED_FIELDS or key in draft["answers"] or key in draft["suggested"]:
-        return
+def _clear_hints(draft: dict) -> None:
+    draft.update(hints=[], hint_base=None, title_override=None)
+
+
+def _suggestion_basis(draft: dict, key: str) -> list[str]:
+    """Roles a suggestion depends on: target roles (adjacent roles); target + adjacent roles (keywords)."""
     roles = target_role_names(draft)
     if key == "adjacent_roles":
-        draft["suggested"][key] = assist.suggest_adjacent(roles, draft["profile"]) or []
-        return
+        return roles
     adjacent = FIELDS[_FIELD_INDEX["adjacent_roles"]].read(effective_profile(draft)) or []
-    names = roles + [item["name"] for item in adjacent if item["name"].casefold() not in
-                     {role.casefold() for role in roles}]
+    folded = {role.casefold() for role in roles}
+    return roles + [item["name"] for item in adjacent if item["name"].casefold() not in folded]
+
+
+def _prepare(draft: dict, key: str, refs: Refs, assist) -> None:
+    """Fetch suggestions for a field before it is asked; again only when the roles they depend on changed.
+
+    A refreshed suggestion for an already answered field is marked `pending`: the field then offers the
+    new suggestion next to the current answer instead of overwriting it.
+    """
+    if key not in SUGGESTED_FIELDS:
+        return
+    basis = _suggestion_basis(draft, key)
+    entry = draft["suggested"].get(key)
+    if entry is not None and [x.casefold() for x in entry["basis"]] == [x.casefold() for x in basis]:
+        return
+    if key == "adjacent_roles":
+        suggestion = assist.suggest_adjacent(basis, draft["profile"]) or []
+    else:
+        suggestion = _keyword_suggestion(draft, basis, refs, assist)
+    draft["suggested"][key] = {"items": list(suggestion), "basis": basis, "pending": key in draft["answers"]}
+
+
+def _keyword_suggestion(draft: dict, names: list[str], refs: Refs, assist) -> list[str]:
+    """LLM keyword suggestion; on failure the CV's own keywords that pass the keyword checks."""
+    key = "filter_keywords"
     suggestion = assist.suggest_keywords(names, draft["profile"])
     if not suggestion:
         suggestion = []
@@ -469,11 +537,12 @@ def _prepare(draft: dict, key: str, refs: Refs, assist) -> None:
                     and parsed[0].casefold() not in {x.casefold() for x in suggestion}):
                 suggestion.append(parsed[0])
         suggestion = suggestion[:limit] if limit else suggestion
-    draft["suggested"][key] = suggestion
+    return suggestion
 
 
 def _ask(draft: dict, key: str, refs: Refs, assist) -> list[Msg]:
-    draft.update(step=STEP_FIELD, field=key, followup=None, hints=[])
+    draft.update(step=STEP_FIELD, field=key, followup=None)
+    _clear_hints(draft)
     _prepare(draft, key, refs, assist)
     return [field_view(draft)]
 
@@ -494,7 +563,8 @@ def _go_on(draft: dict, refs: Refs, assist) -> list[Msg]:
 
 
 def _to_summary(draft: dict, refs: Refs) -> list[Msg]:
-    draft.update(step=STEP_SUMMARY, field=None, followup=None, hints=[], return_to_summary=False)
+    draft.update(step=STEP_SUMMARY, field=None, followup=None, return_to_summary=False)
+    _clear_hints(draft)
     return [summary_view(draft, refs)]
 
 
@@ -507,17 +577,30 @@ def _accept(draft: dict, item: Field, value: Any, refs: Refs, assist, notice: st
     draft["answers"][item.key] = value
     draft["skipped"] = [key for key in draft["skipped"] if key != item.key]
     draft["attempts"].pop(item.key, None)
-    draft.update(followup=None, hints=[])
+    entry = draft["suggested"].get(item.key)
+    if entry:
+        entry["pending"] = False
+    draft["followup"] = None
+    _clear_hints(draft)
     messages = _go_on(draft, refs, assist)
     return ([Msg(notice)] if notice else []) + messages
 
 
-def _reject(draft: dict, item: Field, reject: Reject) -> list[Msg]:
+def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | None = None) -> list[Msg]:
+    """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить»."""
     draft["attempts"][item.key] = draft["attempts"].get(item.key, 0) + 1
     draft["hints"] = [x for x in reject.suggestions if isinstance(x, str)]
+    # A hint for one item of a list answer replaces only that item (`on_button`, kind "g").
+    draft["hint_base"] = ({"items": list(reject.items), "index": reject.index}
+                          if draft["hints"] and reject.index is not None
+                          and 0 <= reject.index < len(reject.items) else None)
+    draft["title_override"] = list(keep_titles) if keep_titles else None
     text = reject.reason + (f"\nНапример: {reject.example}" if reject.example else "")
     hints = [(hint, f"{PREFIX}g:{_fi(item)}:{index}") for index, hint in enumerate(draft["hints"])]
-    return [Msg(text, _chunk(hints) + _tail_rows(draft, item))]
+    rows = _chunk(hints)
+    if keep_titles:
+        rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
+    return [Msg(text, rows + _tail_rows(draft, item))]
 
 
 def _title_reject(bad: list[str], items: list[str]) -> Reject:
@@ -534,18 +617,21 @@ def _finalize(draft: dict, item: Field, value: Any, refs: Refs, assist, check: b
         if check:
             bad = assist.check_titles(value)
             if bad:
-                return _reject(draft, item, _title_reject(bad, value))
+                return _reject(draft, item, _title_reject(bad, value), keep_titles=value)
         if item.key == "adjacent_roles":
             draft["followup"] = {"step": FOLLOWUP_ADJACENT_PCT, "roles": list(value), "pcts": []}
-            draft["hints"] = []
+            _clear_hints(draft)
             return [followup_view(draft)]
         translations = assist.translate(value)
-        if translations:
-            draft["followup"] = {"step": FOLLOWUP_TRANSLATION, "roles": list(value),
-                                 "translations": list(translations)}
-            draft["hints"] = []
-            return [followup_view(draft)]
-        return _accept(draft, item, value, refs, assist, TEXT_NO_TRANSLATION)
+        if translations is None:
+            return _accept(draft, item, value, refs, assist, TEXT_NO_TRANSLATION)
+        if not translations:
+            # Every translation is already among the roles: nothing to confirm.
+            return _accept(draft, item, value, refs, assist)
+        draft["followup"] = {"step": FOLLOWUP_TRANSLATION, "roles": list(value),
+                             "translations": list(translations)}
+        _clear_hints(draft)
+        return [followup_view(draft)]
     if not is_filled(item, value, refs):
         return _reject(draft, item, Reject("Не получилось принять такой ответ, попробуй ещё раз.", ""))
     return _accept(draft, item, value, refs, assist)
@@ -561,7 +647,7 @@ def _start_followup(draft: dict, item: Field, followup: FollowUp) -> list[Msg]:
     else:
         state = {"step": followup.step}
     draft["followup"] = state
-    draft["hints"] = []
+    _clear_hints(draft)
     return [followup_view(draft)]
 
 
@@ -594,9 +680,9 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
         if isinstance(corrected, Reject):
             return Result(result, _reject(result, item, corrected))
         merged = merge_roles(followup["roles"], corrected)
-        if item.list_limit is not None and len(merged) > item.list_limit:
-            return Result(result, _reject(result, item, Reject(
-                f"Вместе с переводом можно указать не больше {item.list_limit} должностей.", "")))
+        too_long = _translation_too_long(draft, item, merged)
+        if too_long:
+            return Result(draft, too_long, changed=False)
         return Result(result, _accept(result, item, merged, refs, assist))
     if step == FOLLOWUP_RELOCATION_COUNTRIES:
         return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, False))
@@ -606,6 +692,13 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
             return Result(result, _handle(result, item, salary_with_currency(followup["amount"], code, refs),
                                           refs, assist, False))
     return _buttons_only(draft, refs)
+
+
+def _translation_too_long(draft: dict, item: Field, merged: list[str]) -> list[Msg] | None:
+    """Roles with translation over `list_limit`: explain and repeat the translation step (not an attempt)."""
+    if item.list_limit is None or len(merged) <= item.list_limit:
+        return None
+    return [Msg(TEXT_TRANSLATION_LIMIT.format(count=len(merged), limit=item.list_limit)), followup_view(draft)]
 
 
 def _parse_data(data: str) -> list[str]:
@@ -655,7 +748,13 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
         index = _index(parts[2], len(draft["hints"]))
         if index is None:
             return _stale(draft, refs)
-        return on_text(draft, draft["hints"][index], refs, assist)
+        hint = draft["hints"][index]
+        base = draft.get("hint_base")
+        if base is not None:
+            items = list(base["items"])
+            items[base["index"]] = hint
+            hint = ", ".join(items)
+        return on_text(draft, hint, refs, assist)
     if kind == "x" and len(parts) == 3:
         code = parts[2]
         if code == _SKIP_FOR_NOW:
@@ -663,13 +762,27 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
                 return _stale(draft, refs)
             if item.key not in result["skipped"]:
                 result["skipped"].append(item.key)
-            result.update(followup=None, hints=[])
+            result["followup"] = None
+            _clear_hints(result)
             return Result(result, _go_on(result, refs, assist))
         if followup is not None:
             return _stale(draft, refs)
+        if code == _KEEP_TITLES:
+            override = draft.get("title_override")
+            if not override:
+                return _stale(draft, refs)
+            return Result(result, _finalize(result, item, list(override), refs, assist, False))
+        choice = _suggestion_choice(draft, item)
+        if code in (_TAKE_SUGGESTION, _KEEP_CURRENT):
+            if choice is None:
+                return _stale(draft, refs)
+            value = choice[0] if code == _TAKE_SUGGESTION else choice[1]
+            return Result(result, _finalize(result, item, copy.deepcopy(value), refs, assist, False))
         allowed = {_EXTRA_CODES[option.value] for option in item.extra_buttons}
         prefill = _prefill_value(draft, item)
-        if prefill is not None:
+        if choice is not None:
+            allowed.discard(_EXTRA_CODES[BUTTON_CONFIRM])
+        elif prefill is not None:
             allowed.add(_EXTRA_CODES[BUTTON_CONFIRM])
         if code not in allowed:
             return _stale(draft, refs)
@@ -683,7 +796,7 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
         result["attempts"].pop(item.key, None)
         if item.key not in result["skipped"]:
             result["skipped"].append(item.key)
-        result["hints"] = []
+        _clear_hints(result)
         return Result(result, _go_on(result, refs, assist))
     if kind == "o" and len(parts) == 3:
         if followup is not None or item.options is None:
@@ -712,6 +825,9 @@ def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Ref
     if step == FOLLOWUP_TRANSLATION:
         value = (merge_roles(followup["roles"], followup["translations"]) if index == 0
                  else list(followup["roles"]))
+        too_long = _translation_too_long(draft, item, value)
+        if too_long:
+            return Result(draft, too_long, changed=False)
         return Result(result, _accept(result, item, value, refs, assist))
     option = spec.options()[index].value
     if step == FOLLOWUP_ADJACENT_PCT:
@@ -725,7 +841,8 @@ def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Ref
                                       refs, assist, False))
     if step == FOLLOWUP_CONFIRM_AMOUNT:
         if option != "yes":
-            result.update(followup=None, hints=[])
+            result["followup"] = None
+            _clear_hints(result)
             return Result(result, [field_view(result)])
         plank = followup["plank"]
         value = salary_with_currency(plank.get("amount"), plank.get("currency"), refs, confirmed=True)
@@ -739,7 +856,3 @@ def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Ref
         return Result(result, _handle(result, item, format_languages((n, lv) for n, lv in pairs),
                                       refs, assist, False))
     return _stale(draft, refs)
-
-
-def all_callbacks(messages: list[Msg]) -> list[str]:
-    return [callback for message in messages for row in message.rows for _, callback in row]

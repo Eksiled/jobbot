@@ -38,7 +38,7 @@ def test_failure_is_unknown(response, caplog):
 def test_translations_and_invalid_output():
     assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('["Инженер"]')) == ['Инженер']
     assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('[]')) is None
-    assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('["example.com"]')) is None
+    assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('["https://example.com"]')) is None
     assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('["@handle"]')) is None
     assert onboard_llm.translate_roles(['Engineer'], FakeTextgen('["engineer"]')) == []
 
@@ -56,7 +56,7 @@ def test_suggestions_filter_and_limit():
 
 def test_fenced_json_and_partial_suggestions():
     assert onboard_llm.check_job_titles(['Engineer'], FakeTextgen('```json\n[0]\n```')) == ['Engineer']
-    response = json.dumps(['Analyst', '@bad', 'example.com', 'one,two', 'a\nb', 5])
+    response = json.dumps(['Analyst', '@bad', 'example.com/jobs', 'one,two', 'a\nb', 5])
     assert onboard_llm.suggest_adjacent_roles([], {}, FakeTextgen(response)) == ['Analyst']
     assert onboard_llm.suggest_keywords([], {}, set(), FakeTextgen(response)) == ['Analyst']
     assert onboard_llm.translate_roles(['A', 'B'], FakeTextgen('["Analyst", "@bad"]')) is None

@@ -48,10 +48,15 @@ def test_list_link_detection_allows_technology_names():
 
 
 def test_bare_links_and_technology_names():
-    for link in ("example.com", "site.ru", "сайт.рф", "example.test/path", "example.com/jobs"):
-        assert isinstance(form.parse_list(link, limit=10), form.Reject)
-    for name in ("Node.js", "Vue.js", "ASP.NET", "C++", "1C", ".NET"):
-        assert form.parse_list(name, limit=10) == [name]
+    for link in ("example.com/jobs", "site.ru/hr", "сайт.рф/вакансии", "www.example.com", "https://x.io",
+                 "t.me/channel", "name@site"):
+        assert isinstance(form.parse_list(link, limit=10), form.Reject), link
+    # A bare `label.tld` is harmless text in a role/keyword list (trade-off: `site.ru` passes too).
+    for name in ("Node.js", "Vue.js", "ASP.NET", "C++", "1C", ".NET", "asp.net", "socket.io", "next.js",
+                 "vue.js", "about.me", "example.com", "site.ru", "example.test/path", "node.js/typescript",
+                 "ASP.NET/C#", "asp.net/c#", "socket.io/redis"):
+        assert form.parse_list(name, limit=10) == [name], name
+    assert "test" not in form.WEB_TLDS
 
 
 @pytest.mark.parametrize("email", [".a@example.com", "a.@example.com", "a..b@example.com",
@@ -513,17 +518,18 @@ def test_sync_free_fields_derives_text_from_answers():
                "work_format": "office", "scoring": {
                    "grade": "senior", "location_country": "France",
                    "salary_expectations": [{"amount": 2500.0, "currency": "EUR", "period": "month"}]}}
-    result = form.sync_free_fields(profile)
+    result = form.sync_free_fields(profile, {"France": "Франция"})
     assert result["seniority"] == "Senior"
     assert result["salary_expectation"] == "от 2500 EUR/мес"
-    assert result["location"] == "France"
+    assert result["location"] == "Франция"
     assert "work_format" not in result
     assert profile["seniority"] == "stale CV text" and "work_format" in profile
 
 
 def test_sync_free_fields_empties_text_without_valid_source():
     result = form.sync_free_fields({"seniority": "old", "salary_expectation": "от 1 USD", "location": "City",
-                                    "scoring": {"grade": "unknown", "salary_expectations": [{"amount": -1}]}})
+                                    "scoring": {"grade": "unknown", "salary_expectations": [{"amount": -1}]}},
+                                   {"France": "Франция"})
     assert result["seniority"] == "" and result["salary_expectation"] == "" and result["location"] == ""
 
 
@@ -531,3 +537,28 @@ def test_old_profile_yaml_with_work_format_still_loads():
     profile = Profile.model_validate({"headline": "x", "work_format": "remote"})
     assert profile.headline == "x"
     assert "work_format" not in Profile.model_fields
+
+
+def test_sync_free_fields_location_without_russian_name_warns(caplog):
+    profile = {"scoring": {"location_country": "France"}}
+    assert form.sync_free_fields(profile, {})["location"] == "France"
+    assert "No Russian name for country 'France'" in caplog.text
+    assert form.sync_free_fields(profile, {"France": "Франция"})["location"] == "Франция"
+
+
+def test_country_reject_carries_list_items():
+    refs = form.Refs(known_countries=("Serbia", "Germany"))
+    reject = form.resolve_countries("Serbia, Germny", refs, limit=10)
+    assert isinstance(reject, form.Reject)
+    assert reject.items == ("Serbia", "Germny") and reject.index == 1
+    assert "Germany" in reject.suggestions
+    single = form.resolve_country("Germny", refs)
+    assert single.items == () and single.index is None
+
+
+def test_prefill_text_accepts_explicit_value():
+    item = form.field_by_key("adjacent_roles")
+    assert form.prefill_text(item, {}, ["Advisor", "Consultant"]) == "Advisor, Consultant"
+    assert form.prefill_text(item, {}, [{"name": "Advisor", "pct": 40}]) == "Advisor (40 %)"
+    assert form.prefill_text(item, {}, None) is None
+    assert form.question_text(item, {}, None) == item.question_no_prefill

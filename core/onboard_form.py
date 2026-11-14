@@ -8,7 +8,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import get_close_matches
 from typing import Any
 
@@ -27,10 +27,16 @@ from core.scoring_v2 import (
 
 @dataclass(frozen=True)
 class Reject:
-    """Describe an invalid answer."""
+    """Describe an invalid answer.
+
+    For a list answer rejected because of one item, `items` holds the parsed items and `index` the bad one,
+    so a suggestion can replace just that item.
+    """
     reason: str
     example: str
     suggestions: tuple[str, ...] = ()
+    items: tuple[str, ...] = ()
+    index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,7 @@ class Refs:
     fx_to_usd: Mapping[str, float] = field(default_factory=dict)
     salary_min_usd: float = 100.0
     salary_max_usd: float = 100_000.0
+    country_names_ru: Mapping[str, str] = field(default_factory=dict)
 
 
 FOLLOWUP_CURRENCY = "currency"
@@ -99,7 +106,9 @@ SALARY_OTHER_PERIOD_MARKERS = (
     r"день", r"дн(?:я|ю|ей|ем|е)\w*", r"day\w*", r"daily",
 )
 SALARY_THOUSAND_MARKERS = (r"тысяч\w*", r"тыс\.?", r"k", r"к")
-WEB_TLDS = frozenset({"com", "org", "net", "ru", "рф", "io", "co", "uk", "de", "dev", "info", "me", "test"})
+WEB_TLDS = frozenset({"com", "org", "net", "ru", "рф", "io", "co", "uk", "de", "dev", "info", "me"})
+# TLDs that are also common technology suffixes (`asp.net/c#`, `socket.io/...`): never a link without scheme/www.
+LINK_TECH_SUFFIXES = frozenset({"net", "io", "js", "ai", "dev", "app"})
 logger = logging.getLogger(__name__)
 
 
@@ -119,9 +128,7 @@ def parse_list(
         item = " ".join(piece.split())
         if not item:
             continue
-        domain = re.fullmatch(r"[\w-]+(?:\.[\w-]+)+(?:/\S*)?", item, re.I)
-        bare_link = domain and item.split("/", 1)[0].rsplit(".", 1)[-1] in WEB_TLDS
-        if re.search(r"://|\bwww\.|t\.me/", item, re.I) or "@" in item or bare_link:
+        if _looks_like_link(item):
             return Reject(f"Убери ссылку или упоминание из «{item}».", example)
         if not min_len <= len(item) <= max_len:
             return Reject(f"Пункт «{item}» должен содержать от {min_len} до {max_len} символов.", example)
@@ -133,6 +140,21 @@ def parse_list(
     if limit is not None and len(result) > limit:
         return Reject(f"Можно указать не больше {limit} пунктов.", example)
     return result
+
+
+def _looks_like_link(item: str) -> bool:
+    """A scheme, `www.`, `t.me/`, `@` or `domain.tld/path` with a lower-case web TLD.
+
+    A bare `label.tld` is NOT a link: in a role or keyword list it is harmless text, while treating it as a
+    link would reject real answers such as `asp.net`, `socket.io`, `next.js`. So `site.ru` passes as text.
+    """
+    if re.search(r"://|\bwww\.|t\.me/", item, re.I) or "@" in item:
+        return True
+    match = re.fullmatch(r"([\w-]+(?:\.[\w-]+)+)/\S*", item)
+    if not match or match.group(1) != match.group(1).lower():
+        return False
+    tld = match.group(1).rsplit(".", 1)[-1]
+    return tld in WEB_TLDS and tld not in LINK_TECH_SUFFIXES
 
 
 def validate_keywords(items: list[str], generic: Collection[str]) -> list[str] | Reject:
@@ -194,10 +216,10 @@ def resolve_countries(
         return items
     result = []
     seen = set()
-    for item in items:
+    for index, item in enumerate(items):
         country = resolve_country(item, refs, allow_groups=allow_groups)
         if isinstance(country, Reject):
-            return country
+            return replace(country, items=tuple(items), index=index)
         if _norm(country) not in seen:
             result.append(country)
             seen.add(_norm(country))
@@ -898,19 +920,29 @@ def parse_answer(field: Field, text: str, refs: Refs) -> Any:
     return field.parse(text, refs, field.list_limit)
 
 
-def prefill_text(field: Field, draft: Any) -> str | None:
-    """Render the available prefill, if any."""
-    value = (field.prefill or field.read)(draft)
-    if value is not None and value != []:
-        return _rendered(field, value)
-    return None
+_FROM_DRAFT = object()
 
 
-def question_text(field: Field, draft: Any) -> str:
-    """Render a question with an available prefill."""
-    value = prefill_text(field, draft)
-    if value is not None:
-        return field.question.replace("{prefill}", value)
+def prefill_text(field: Field, draft: Any, value: Any = _FROM_DRAFT) -> str | None:
+    """Render a prefill as text: `value` when given (a suggestion or the current answer), else the draft's.
+
+    A list of strings is shown comma-separated (suggestions are plain names even where the stored value is
+    richer); `None`, an empty list or an unrenderable value give `None`.
+    """
+    if value is _FROM_DRAFT:
+        value = (field.prefill or field.read)(draft)
+    if value is None or value == []:
+        return None
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return ", ".join(value)
+    return _rendered(field, value)
+
+
+def question_text(field: Field, draft: Any, value: Any = _FROM_DRAFT) -> str:
+    """Render a question with the prefill substituted; no prefill → `question_no_prefill`."""
+    text = prefill_text(field, draft, value)
+    if text is not None:
+        return field.question.replace("{prefill}", text)
     return (field.question_no_prefill or field.question).replace("{prefill}", "")
 
 
@@ -985,10 +1017,12 @@ def apply_answers(profile_dict: dict, values: Mapping[str, Any]) -> dict:
     return result
 
 
-def sync_free_fields(profile_dict: dict) -> dict:
+def sync_free_fields(profile_dict: dict, country_names_ru: Mapping[str, str]) -> dict:
     """Return a copy whose legacy free-text fields are derived from the structured answers.
 
-    A missing or invalid source leaves the free-text field empty; stale CV text is never kept.
+    A missing or invalid source leaves the free-text field empty; stale CV text is never kept. `location` is
+    the Russian name of the country of residence from `country_names_ru` (the HH area lookup matches Russian
+    names); a country without one keeps its canonical name with a WARNING.
     """
     result = copy.deepcopy(profile_dict)
     grade = _read_enum(result, "grade", GRADES)
@@ -996,6 +1030,13 @@ def sync_free_fields(profile_dict: dict) -> dict:
     salary = _read_salary(result)
     result["salary_expectation"] = (f"от {_render_salary(salary)}/мес"
                                     if salary and salary.get("period") == "month" else "")
-    result["location"] = _read_country(result) or ""
+    country = _read_country(result)
+    location = ""
+    if country:
+        location = country_names_ru.get(country) if isinstance(country_names_ru, Mapping) else None
+        if not isinstance(location, str) or not location.strip():
+            logger.warning("No Russian name for country %r; location keeps the canonical name", country)
+            location = country
+    result["location"] = location
     result.pop("work_format", None)
     return result

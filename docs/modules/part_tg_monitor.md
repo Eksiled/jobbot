@@ -304,8 +304,7 @@
   реклама и минимум постов — только по текстовым.
   **Лимит (решение владельца «Па», 14.11):** `onboard.existing_daily_cap`=100 каналов в местные сутки (поля состояния
   `day`/`checked`; канал с `about`+`read` — один раз); исчерпан — ждём следующих суток. **Отложенный запуск («Ра»):**
-  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля в `pending`, текст «проверю
-  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
+  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля остаётся в `pending`; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
   FloodWait) — бэкофф по ключу (`pending_fail`: `existing_pending_next_at` — от `tick_minutes` ×2 до
   `existing_pending_backoff_max_minutes`; `existing_pending_due`), не наступивший ключ пропускается, очередь идёт; на
   `existing_pending_max_attempts` ключ снимается + WARN + одно сообщение «Проверить твои подписки не получилось — несколько попыток подряд упали, подробности в логе.» (без обещания ручного запуска — его нет).
@@ -314,7 +313,7 @@
   I/O (`channel_onboard_io.py`): `enqueue_existing_subscriptions(ctx, profile_key)` — без Telegram: ключ в `pending`
   (чистый `existing_enqueue(state, key)`; уже есть — ничего не меняет, `pending_fail` не сбрасывает), под
   `tg_onboard_lock`, если он есть (нет части Telegram — ключ ждёт в БД). Запуск проверки — только фоновым циклом:
-  `start_existing_subscriptions(ctx, client, index_dialogs, profile_key, pending_only=True)` — любой сбой (не только
+  `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (только для ключа из `pending`, иначе `None`; отложенный — остаётся в `pending`, `None`) — любой сбой (не только
   FloodWait) → бэкофф по `pending_fail` и повтор. Внутри: канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже
   порога → сразу строка `channel_onboard` push/active/`was_member=1` + `tg_onboard_listen`; размеченный иначе — не
   трогаем; нет в каталоге / без разметки → в очередь kv `existing_subs_state` (по названию совпало — `read`, иначе —

@@ -757,7 +757,10 @@ def _onboard_candidates(ctx, *, with_breakdown=False, directions=None, targeted=
 
 
 async def queue_existing_subscriptions(ctx, profile_key: str) -> str:
-    """Queue a background subscription check and return the questionnaire notice."""
+    """Queue a registered subscription check, or report that it is disabled."""
+    if (not ctx.app.cfg.onboard.enabled
+            or 'tg_existing_subs' not in (getattr(ctx, 'background_status', None) or {})):
+        return 'Проверка подписок выключена — включи онбординг каналов в настройках.'
     from part_tg_monitor.channel_onboard_io import enqueue_existing_subscriptions
 
     await enqueue_existing_subscriptions(ctx, profile_key)

@@ -68,7 +68,7 @@ async def enqueue_existing_subscriptions(ctx, profile_key) -> bool:
         return enqueue()
 
 
-async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key, *, pending_only=False):
+async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key):
     from core.config import removed_channels
     from core.direction import profile_direction
     from part_tg_monitor.channel_onboard import (
@@ -82,13 +82,13 @@ async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key, 
 
     async with ctx.tg_onboard_lock:
         state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
-        if pending_only and profile_key not in state['pending']:
+        if profile_key not in state['pending']:
             return None
         def defer():
             if profile_key not in state['pending']:
                 state['pending'].append(profile_key)
             _save_existing(ctx, state)
-            return 'Проверю твои подписки автоматически, когда мониторинг Telegram снова заработает.'
+            return None
 
         if not ctx.monitoring_active or in_flood_backoff(ctx):
             return defer()
@@ -185,7 +185,7 @@ async def existing_subs_once(ctx, client, index_dialogs):
                 if existing_pending_due(state['pending_fail'].get(key), now)), None)
     if key is not None:
         try:
-            report = await start_existing_subscriptions(ctx, client, index_dialogs, key, pending_only=True)
+            report = await start_existing_subscriptions(ctx, client, index_dialogs, key)
         except Exception:
             ctx.log.warning('[tg_existing_subs] pending start failed', exc_info=True)
             dropped = False

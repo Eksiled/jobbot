@@ -34,6 +34,7 @@ class AppContext:
     tg_add_channel: Any = None  # async callable(username): подписка + горячее добавление
     tg_remove_channel: Any = None  # async callable(username): отписка + убрать из пула (пруннинг)
     tg_cleanup_channel: Any = None
+    tg_existing_subscriptions: Any = None
     tg_onboard_join: Any = None
     tg_cleanup_task: Any = None
     tg_onboard_lock: Any = None

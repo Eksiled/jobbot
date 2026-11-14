@@ -5,12 +5,209 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from enum import Enum
 
 from core.text_match import kw_pattern
 from part_tg_monitor.filtering import generic_vacancy, union_keywords
 
 log = logging.getLogger(__name__)
+
+EXISTING_SUBS_KEY = 'existing_subs_state'
+
+
+def parse_existing_state(raw):
+    try:
+        state = json.loads(raw) if raw else {}
+        if not isinstance(state, dict):
+            raise ValueError('invalid subscription state')
+    except (ValueError, TypeError):
+        log.warning('Invalid existing subscription state', exc_info=True)
+        state = {}
+    queue = state.get('queue', [])
+    done = state.get('done', {})
+    listened = state.get('listened', [])
+    valid_queue = []
+    if isinstance(queue, list):
+        for item in queue:
+            if (isinstance(item, dict) and isinstance(item.get('username'), str)
+                    and item['username'].strip() and type(item.get('peer_id')) is int
+                    and type(item.get('access_hash')) is int
+                    and item.get('stage') in ('about', 'read')
+                    and isinstance(item.get('title'), str)
+                    and (item.get('direction') is None or isinstance(item.get('direction'), str))
+                    and type(item.get('attempts')) is int and item['attempts'] >= 0):
+                valid_queue.append(item)
+            else:
+                log.warning('Invalid existing subscription queue item')
+    else:
+        log.warning('Invalid existing subscription queue')
+    if not isinstance(done, dict) or not isinstance(listened, list):
+        log.warning('Invalid existing subscription results')
+    elif (any(not isinstance(k, str) or not isinstance(v, str) for k, v in done.items())
+          or any(not isinstance(n, str) for n in listened)):
+        log.warning('Invalid existing subscription result item')
+    if 'notify' in state and not isinstance(state['notify'], bool):
+        log.warning('Invalid existing subscription notification flag')
+    day = state.get('day')
+    try:
+        if day is not None and (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day):
+            raise ValueError('invalid day')
+    except ValueError:
+        log.warning('Invalid existing subscription day')
+        day = None
+    def names(key):
+        value = state.get(key, [])
+        if not isinstance(value, list) or any(not isinstance(n, str) or not n for n in value):
+            log.warning('Invalid existing subscription %s', key)
+            return []
+        return list(dict.fromkeys(value))
+    checked = names('checked') if day is not None else []
+    pending = names('pending')
+    pending_fail = {}
+    failures = state.get('pending_fail', {})
+    if not isinstance(failures, dict):
+        log.warning('Invalid existing subscription pending failures')
+        failures = {}
+    for key, failure in failures.items():
+        try:
+            if (not isinstance(key, str) or not key or not isinstance(failure, dict)
+                    or type(failure.get('attempts')) is not int or failure['attempts'] < 1
+                    or not isinstance(failure.get('next_at'), str)):
+                raise ValueError('invalid pending failure')
+            next_at = datetime.fromisoformat(failure['next_at'])
+            if next_at.tzinfo is None or next_at.utcoffset() != timedelta(0):
+                raise ValueError('pending failure time is not UTC')
+        except (ValueError, OverflowError):
+            log.warning('Invalid existing subscription pending failure for %r', key)
+            continue
+        if key in pending:
+            pending_fail[key] = {'attempts': failure['attempts'], 'next_at': next_at.isoformat()}
+    return {'queue': valid_queue,
+            'done': {k: v for k, v in done.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(done, dict) else {},
+            'listened': [n for n in listened if isinstance(n, str)] if isinstance(listened, list) else [],
+            'notify': state.get('notify') is True,
+            'reported': [n for n in state.get('reported', []) if isinstance(n, str)]
+                        if isinstance(state.get('reported'), list) else [],
+            'day': day, 'checked': checked, 'pending': pending, 'pending_fail': pending_fail}
+
+
+def existing_pending_next_at(now, attempts, tick_minutes, max_minutes):
+    minimum = max(1, tick_minutes)
+    cap = max(minimum, max_minutes)
+    delay = minimum
+    for _ in range(min(attempts - 1, cap.bit_length())):
+        delay = min(cap, delay * 2)
+        if delay == cap:
+            break
+    return now + timedelta(minutes=delay)
+
+
+def existing_pending_due(failure, now):
+    return failure is None or datetime.fromisoformat(failure['next_at']) <= now
+
+
+def job_words_match(text, words):
+    body = (text or '').casefold().replace('ё', 'е')
+    for word in words:
+        word = word.strip().casefold().replace('ё', 'е')
+        if not word:
+            continue
+        prefix = word.endswith('*')
+        word = word[:-1] if prefix else word
+        if word and re.search(r'(?<!\w)' + re.escape(word) + (r'\w*' if prefix else r'(?!\w)'), body):
+            return True
+    return False
+
+
+def existing_words_match(text, words, profile_words):
+    body = (text or '').replace('ё', 'е').replace('Ё', 'Е')
+    return job_words_match(body, words) or any(
+        kw_pattern(word.replace('ё', 'е').replace('Ё', 'Е')).search(body)
+        for word in profile_words if word.strip())
+
+
+def existing_channels(entities, excluded=()):
+    known = {normalize(name) for name in excluded}
+    result = []
+    for entity in entities:
+        name = normalize(getattr(entity, 'username', None))
+        if (name and name not in known and getattr(entity, 'broadcast', False)
+                and not getattr(entity, 'megagroup', False)
+                and getattr(entity, 'access_hash', None) is not None
+                and getattr(entity, 'id', None) is not None):
+            result.append(entity)
+            known.add(name)
+    return result
+
+
+def existing_verdict(posts, *, now, min_posts, min_job_share, spam_cutoff,
+                     aggregator_streak, employer_hosts, allow_channels, username,
+                     active_days, recent_days):
+    from core.catalog import aggregator_streak as streak
+    from core.catalog import is_aggregator, job_rate
+    from core.catalog_labels import liveness
+    from part_tg_monitor.post_search import ad_share
+
+    text_posts = [p for p in posts if (p.get('text') or '').strip()]
+    if len(text_posts) < min_posts:
+        return 'too_few'
+    dates = [p['date'] for p in posts if isinstance(p.get('date'), (int, float))]
+    if liveness(dates, None, now=now, active_days=active_days, recent_days=recent_days) not in (
+            'active_30d', 'active_90d'):
+        return 'dead'
+    if job_rate([p['text'] for p in text_posts]) < min_job_share:
+        return 'low_jobs'
+    if ad_share(text_posts) >= spam_cutoff:
+        return 'spam'
+    if (normalize(username) not in {normalize(n) for n in allow_channels}
+            and is_aggregator(streak(posts, employer_hosts=employer_hosts),
+                              min_streak_exclusive=aggregator_streak)):
+        return 'aggregator'
+    return 'ok'
+
+
+def existing_report_text(listened, queued):
+    from part_tg_monitor.post_search import channels_word
+
+    parts = []
+    if listened:
+        parts.append(f"Твои подписки: уже слушаю {len(listened)} {channels_word(len(listened))} с вакансиями из каталога: "
+                     + ', '.join('@' + n for n in listened) + '.')
+    if queued:
+        parts.append(f'Ещё {queued} {channels_word(queued)} по названию или описанию похожи на вакансии — проверю их в фоне по одному и пришлю итог.')
+    return ' '.join(parts) or 'Подходящих подписок не нашёл.'
+
+
+def existing_summary_text(state):
+    """Summary of the current batch only: verdicts already reported are skipped."""
+    reported = set(state.get('reported', ()))
+    names = [n for n in state['listened'] if n not in reported]
+    verdicts = [v for k, v in state['done'].items() if k not in reported]
+    failed = sum(v not in ('ok', 'gave_up') for v in verdicts)
+    gave_up = sum(v == 'gave_up' for v in verdicts)
+    result = ('Проверка твоих подписок завершена. Добавил в прослушку: '
+            + (', '.join('@' + n for n in names) if names else 'нет каналов')
+            + f'. Не подошли: {failed}.')
+    if gave_up:
+        result += f' Не удалось проверить: {gave_up} — попробую при следующем запуске.'
+    return result
+
+
+def existing_finish(state, verdict):
+    item = state['queue'].pop(0)
+    state['done'][item['username']] = verdict
+
+
+def existing_retry(state, max_attempts):
+    item = state['queue'].pop(0)
+    item['attempts'] += 1
+    if item['attempts'] >= max_attempts:
+        state['done'][item['username']] = 'gave_up'
+        return True
+    state['queue'].append(item)
+    return False
 
 
 class JoinOutcome(Enum):

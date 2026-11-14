@@ -163,6 +163,7 @@ def main(argv=None, *, llm_factory=None):
     except Exception as exc:
         log.error("Cannot initialize DeepSeek: %s", exc)
         return 2
+    onboard_cfg = load_app().cfg.onboard
     pools = collect_from_pools(args.pools)
     try:
         if args.apply:
@@ -208,7 +209,9 @@ def main(argv=None, *, llm_factory=None):
                 pool = pools.get(username, {})
                 label = dict(username=username, title=row['title'], kind=None, purpose=None,
                              purpose_direction=None, liveness=liveness(
-                                 pool.get('dates', []), row['last_post_ts'], now=now))
+                                 pool.get('dates', []), row['last_post_ts'], now=now,
+                                 active_days=onboard_cfg.liveness_active_days,
+                                 recent_days=onboard_cfg.liveness_recent_days))
                 posts = select_samples(pool)
                 if not posts:
                     stats['no_posts'] += 1

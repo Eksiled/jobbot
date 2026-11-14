@@ -26,6 +26,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+EXISTING_SUBS_SET = 'existing_subs'
+
 SCHEMA: list[str] = [
     """
     CREATE TABLE IF NOT EXISTS tg_vacancies (
@@ -1951,6 +1953,36 @@ class DB:
         return bool(cursor.rowcount)
 
     @_db_locked
+    def existing_catalog_row(self, username):
+        return self.conn.execute('SELECT * FROM channel_catalog WHERE username=?',
+                                 (username.strip().lstrip('@').lower(),)).fetchone()
+
+    @_db_locked
+    def label_existing_catalog(self, username, *, channel_id, title, posts_seen,
+                               job_posts, job_rate, spam_share, last_post_ts, liveness, direction=None):
+        now = utcnow_iso()
+        self.conn.execute(
+            "UPDATE channel_catalog SET channel_id=?, title=?, posts_seen=?, job_posts=?, "
+            "job_rate=?, spam_share=?, last_post_ts=?, kind='channel', purpose='vacancies', "
+            "purpose_direction=?, liveness=?, labeled_at=?, updated_at=? "
+            "WHERE username=? AND purpose IS NULL AND status<>'rejected'",
+            (str(channel_id), title, posts_seen, job_posts, job_rate, spam_share, last_post_ts,
+             direction, liveness, now, now, username))
+        self.conn.commit()
+
+    @_db_locked
+    def onboard_insert_existing(self, username, peer_id, access_hash, quality_score=None):
+        now = utcnow_iso()
+        cursor = self.conn.execute(
+            "INSERT OR IGNORE INTO channel_onboard "
+            "(username, mode, status, was_member, settings_ok, peer_id, access_hash, "
+            "quality_score, queued_at, done_at, starter_set) VALUES (?, 'push', 'active', 1, 0, ?, ?, ?, ?, ?, ?)",
+            (username.strip().lstrip('@').lower(), peer_id, access_hash, quality_score, now, now,
+             EXISTING_SUBS_SET))
+        self.conn.commit()
+        return bool(cursor.rowcount)
+
+    @_db_locked
     def onboard_enqueue_with_peer(self, rows):
         count = 0
         for name, score, peer_id, access_hash in rows:
@@ -2013,7 +2045,8 @@ class DB:
     @_db_locked
     def onboard_done_since(self, iso):
         return self.conn.execute(
-            'SELECT COUNT(*) FROM channel_onboard WHERE done_at >= ?', (iso,)).fetchone()[0]
+            'SELECT COUNT(*) FROM channel_onboard WHERE done_at >= ? AND '
+            '(starter_set IS NULL OR starter_set <> ?)', (iso, EXISTING_SUBS_SET)).fetchone()[0]
 
     @_db_locked
     def onboard_pull_active(self):

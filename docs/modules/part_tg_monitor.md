@@ -22,7 +22,7 @@
   (`part_linkedin.logic.default_queries`, общий хелпер); явный список в конфиге перекрывает; пусто → поиск не идёт + WARN.
 - `aggregate_hits(rows, filter_cfg, ...)` исключает известные каналы и межканальные повторы, собирает
   статистику уникальных постов и запросов с сохранением peer_id/access_hash.
-- `preview_stats(posts, filter_cfg, *, employer_hosts)` считает доли HR-вакансий, удалёнки и рекламы (+ `aggregator_streak`, 13.11); `preview_eligible(stats, cfg, now, *, aggregator_streak_max=None)` (серия > max → не берём; `run_post_search` передаёт `onboard.aggregator_streak`, кроме каналов из `aggregator_allow_channels`)
+- `ad_share(posts)` — доля рекламных постов (казино/ставки/займы, регэксп `_AD_RE`; общий для `preview_stats` и К8). `preview_stats(posts, filter_cfg, *, employer_hosts)` считает доли HR-вакансий, удалёнки и рекламы (+ `aggregator_streak`, 13.11); `preview_eligible(stats, cfg, now, *, aggregator_streak_max=None)` (серия > max → не берём; `run_post_search` передаёт `onboard.aggregator_streak`, кроме каналов из `aggregator_allow_channels`)
   применяет общие отсечения, не отбрасывая каналы по доле удалёнки. Это чистые функции без I/O и БД.
 
 ### `post_search_io.py` + `channel_preview.py` — поиск каналов по постам
@@ -288,6 +288,43 @@
   «онбординг завершён»; вступления на паузе подписок работой не считаются. Пауза подписок и запись в
   `extra_channels.txt` — общие хелперы `_pause_push` / `_persist_extra` (и `process_one`, и `join_one`).
   Точка входа — `core.diagnostics.start_starter_channels(ctx, profile_key)` (см. `diagnostics.md`).
+- **Имеющиеся подписки (#150 К8, 14.11):** каналы, на которые аккаунт УЖЕ подписан — только из `get_dialogs`
+  (`dialogs_index`), без резолвов и вступлений; приватные (без username), чаты, мегагруппы — не рассматриваются вовсе.
+  Чистое (`channel_onboard.py`): `existing_channels(entities, excluded)` (публичные broadcast с peer/hash, минус
+  известные) · `job_words_match(text, words)` (слова `onboard.existing_job_words` целым словом, `*` в конце — префикс,
+  ё=е) · `existing_words_match(text, words, profile_words)` (+ `filter_keywords` профилей с семантикой `kw_pattern`) ·
+  `existing_verdict(posts, …)` — стандартный отсев каталога: `too_few` (< `existing_min_posts`), `dead` (> 90 дн),
+  `low_jobs` (`job_rate` < `direction_min_job_share`=0.3), `spam` (`post_search.ad_share` ≥ `spam_cutoff`),
+  `aggregator` (серия > `aggregator_streak`, кроме `aggregator_allow_channels`), `ok` · состояние `parse_existing_state`
+  (битое → пустое + WARN, кривые пункты очереди отбрасываются) / `existing_finish` / `existing_retry` ·
+  `existing_report_text(listened, queued)` / `existing_summary_text(state)` (только текущая партия: `reported`; после
+  итога «отчитанными» становятся все проверенные, в т.ч. `gave_up`; повторная постановка снимает отметку).
+  Пороги «живости» — `onboard.liveness_active_days`/`liveness_recent_days` через `core.catalog_labels.liveness`
+  (`dead` = вердикт «мёртвый»). Посты без текста, но со ссылкой/кнопкой идут в правило «агрегатор»; доля вакансий,
+  реклама и минимум постов — только по текстовым.
+  **Лимит (решение владельца «Па», 14.11):** `onboard.existing_daily_cap`=100 каналов в местные сутки (поля состояния
+  `day`/`checked`; канал с `about`+`read` — один раз); исчерпан — ждём следующих суток. **Отложенный запуск («Ра»):**
+  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля в `pending`, текст «проверю
+  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. Сбой отложенного запуска (не пауза и не
+  FloodWait) — бэкофф по ключу (`pending_fail`: `existing_pending_next_at` — от `tick_minutes` ×2 до
+  `existing_pending_backoff_max_minutes`; `existing_pending_due`), не наступивший ключ пропускается, очередь идёт; на
+  `existing_pending_max_attempts` ключ снимается + WARN + одно сообщение «Проверка твоих подписок не удалась. Запусти её позже.».
+  Пороги «живости» в `existing_verdict` — обязательные аргументы, только из конфига. **Направление («Сб»):**
+  прошедшие отсев получают `purpose_direction` = направление профиля, для которого шла проверка (`profile_direction`).
+  I/O (`channel_onboard_io.py`): `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (хук
+  `ctx.tg_existing_subscriptions`): канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже
+  порога → сразу строка `channel_onboard` push/active/`was_member=1` + `tg_onboard_listen`; размеченный иначе — не
+  трогаем; нет в каталоге / без разметки → в очередь kv `existing_subs_state` (по названию совпало — `read`, иначе —
+  `about`). `existing_subs_loop` (фон `tg_existing_subs`) → `existing_subs_once`: ОДИН канал за шаг под
+  `tg_onboard_lock`, пауза `existing_delay_seconds`; `about` — `GetFullChannelRequest` по peer/hash (описание),
+  `read` — последние `existing_read_posts` постов по peer/hash. `ok` → перепроверка (подписан ли ещё, нет ли строки
+  онборда/removed) → каталог (`source='tg_existing'`, метки `kind=channel`/`purpose=vacancies`/liveness,
+  `purpose_direction` = NULL) → повторная проверка каталога → строка `was_member=1` → прослушка. Сбой — не вердикт:
+  повтор до `existing_max_attempts`, потом `gave_up` (повторный запуск ставит снова); FloodWait — бэкофф без траты
+  попытки; закрытый канал — `unavailable`. Пустая очередь после работы → одно итоговое сообщение.
+  **Инварианты:** К8-строки не пишут `activation_attempt` → вне `daily_cap` (30/д); `was_member=1` = «подписка была до
+  бота» → `/cleanup` и `/unlisten` не отписывают, mute/архив не применяются, в `extra_channels.txt` не пишутся.
+  Точка входа — `core.diagnostics.start_existing_subscriptions(ctx, profile_key)`.
 - **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
   сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·
   `retry_one_settings` (дозаливка mute/archive из диалогов, без резолва) · `onboard_loop` (фон `tg_onboard`,

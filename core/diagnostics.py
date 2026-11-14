@@ -756,6 +756,18 @@ def _onboard_candidates(ctx, *, with_breakdown=False, directions=None, targeted=
     return assigned
 
 
+async def start_existing_subscriptions(ctx, profile_key: str) -> str:
+    """Return a report for the questionnaire; Telegram failures are retryable."""
+    try:
+        hook = getattr(ctx, 'tg_existing_subscriptions', None)
+        if hook is None:
+            raise RuntimeError('Telegram subscription hook unavailable')
+        return await hook(profile_key)
+    except Exception:
+        ctx.log.warning('[onboard] subscriptions were not checked', exc_info=True)
+        return 'Не удалось проверить твои подписки. Попробуй позже.'
+
+
 def start_starter_channels(ctx, profile_key: str) -> str:
     """#150 К6 — entry point for the questionnaire right after the summary: queue the
     starter channels for profile `profile_key` without confirmation and return the

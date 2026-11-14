@@ -363,7 +363,7 @@ def test_resume_or_stale_summary_selects_and_saves(monkeypatch, data):
     monkeypatch.setattr(form_flow, "_send", send)
     monkeypatch.setattr(form_flow, "_drop_buttons", AsyncMock())
     asyncio.run(form_flow.on_callback(ctx, cb))
-    assert saved[0]["hh_roles_basis"] == ["Analyst"]
+    assert saved[-1]["hh_roles_basis"] == ["Analyst"]
     assert "Не удалось подобрать роли HH; прежние роли сохранятся." in send.await_args.args[1][0].text
 
 

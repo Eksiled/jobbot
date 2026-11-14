@@ -269,17 +269,20 @@ def test_legacy_menu_callback_redraws_global_settings():
     assert kb == menu._main_kb(ctx)
 
 
-def test_start_onboard_cancels_profile_flow(monkeypatch):
+def test_start_onboard_cancels_profile_flow(monkeypatch, tmp_path):
     import part_onboard
+    from part_onboard import form_flow
     ctx = context()
+    ctx.app.root = tmp_path
     owner = ctx.notifier.owner_id
-    monkeypatch.setattr(part_onboard, '_profile_flow', {owner: {'step': 'document'}})
-    monkeypatch.setattr(part_onboard, '_awaiting', set())
-    monkeypatch.setattr(part_onboard, '_generation', {})
-    monkeypatch.setattr(part_onboard, '_pending', {})
-    asyncio.run(part_onboard.start_onboard(ctx, NS(answer=AsyncMock())))
+    monkeypatch.setattr(part_onboard, '_profile_flow', {owner: {'step': 'profedit_title', 'key': 'a'}})
+    form_flow.reset_state()
+    message = NS(answer=AsyncMock())
+    asyncio.run(part_onboard.start_onboard(ctx, message))
     assert owner not in part_onboard._profile_flow
-    assert owner in part_onboard._awaiting
+    assert owner in form_flow._waiting
+    assert 'Пришли файл CV' in message.answer.await_args.args[0]
+    form_flow.reset_state()
 
 
 def test_queue_preview_confirmation_and_hint(monkeypatch):

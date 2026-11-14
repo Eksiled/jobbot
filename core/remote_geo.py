@@ -369,6 +369,10 @@ def candidate_citizenship(profile, cfg):
     if not isinstance(entries, list):
         return None
     resolver = _casefold_resolver(cfg)
+    form = getattr(cfg, 'onboard_form', None)
+    aliases = getattr(form, 'country_aliases', {})
+    aliases = {key.casefold(): value.casefold() for key, value in aliases.items()
+               if isinstance(key, str) and isinstance(value, str)} if isinstance(aliases, dict) else {}
     resolved = set()
     unknown = False
     for entry in entries:
@@ -377,6 +381,7 @@ def candidate_citizenship(profile, cfg):
         value = entry.strip()
         key = value.casefold()
         key = _CITIZENSHIP_ALIASES.get(key, key)
+        key = aliases.get(key, key)
         if key in resolver:
             resolved.add(resolver[key])
         else:

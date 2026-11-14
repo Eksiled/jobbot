@@ -68,11 +68,12 @@ experience:
     highlights: ["Вёл полный цикл подбора"]
 education:
   - "Пример университета — менеджмент"
+# These fields and the structured scoring block are filled by the onboarding questionnaire.
 languages:
-  - "Русский — свободно"
-  - "Английский — профессиональный"
+  - "русский родной"
+  - "английский B2"
 # Страны гражданства: «граждан <страна>» проверяется по ним, проживание — по location_country/relocation_ready.
-citizenship: [Россия]
+citizenship: [Russia]
 # Стилевые правила генерации.
 style:
   tone: "деловой, живой, без канцелярита"

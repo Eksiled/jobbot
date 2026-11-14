@@ -364,10 +364,7 @@ def test_global_keywords_are_ignored_by_tg_gate():
 
 
 def test_onboarding_keywords_live_in_profile_only():
-    from core.onboard import build_config_suggestions
-
     data = {'filter_keywords': ['designer'], 'role_exclude': ['sales']}
-    assert 'filter' not in build_config_suggestions(data)['tg_monitor']
     profile = build_profile_yaml(data)
     assert profile['filter_keywords'] == ['designer'] and profile['role_exclude'] == ['sales']
 

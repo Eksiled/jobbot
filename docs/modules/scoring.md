@@ -112,6 +112,7 @@
   Шаблоны — пары `(вид, шаблон)` в `_TEMPLATES`. Название «Middle East and North Africa» защищено от разреза клауз по «and» (ограничение: прочие названия с «and» — «Bosnia and
   Herzegovina only» — режутся `split_clauses` и привязкой не ловятся). Пробелы (NBSP, двойные) перед разбором схлопываются.
   «Remote (<C>)» — для ЛЮБОЙ страны, не только регионов (ждёт решения владельца, находка /code-review №6).
+- (14.11, #150 К2) `candidate_citizenship` понимает и русские названия стран из `cfg.onboard_form.country_aliases` («Россия» = `Russia`; только сторона профиля, тексты вакансий матчатся как раньше); обязательное поле `languages` в `missing_scoring_fields` считается заполненным при любом непустом списке (язык не из справочника допустим — решение владельца 14.11; на проверку языковых требований вакансий в `core/language_req` это не влияет).
 - `candidate_citizenship(profile, cfg) -> set|None` — `Profile.citizenship` (пусто → неизвестно; без наследования от первого профиля, #148 п.1), имена через `country_resolver`
   («Россия»/«РФ»/«Russia» → russia), группы раскрываются; «Российская Федерация» — общий алиас RU в `core.relocation.COUNTRY_ALIASES`, «Russian»/«RF» — алиасы ТОЛЬКО для
   гражданства (`_CITIZENSHIP_ALIASES`, в словари вакансий не идут: иначе «Russian language» стал бы упоминанием страны); casefold-резолвер

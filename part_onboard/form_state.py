@@ -1,0 +1,745 @@
+"""Pure state transitions of the onboarding questionnaire (#150).
+
+The draft is a JSON-compatible dict kept in `kv` by `part_onboard.form_flow`. Every transition takes a
+draft and an event and returns a new draft plus the messages to send; nothing here touches Telegram,
+the database or the file system. LLM helpers are injected through an `assist` object whose methods
+return `None` on failure (a failure is never a verdict on the user's answer).
+"""
+
+import copy
+import re
+import secrets
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from core.cv_store import is_windows_reserved
+from core.onboard_form import (
+    ADJACENT_PCT_OPTIONS,
+    BUTTON_CONFIRM,
+    BUTTON_NONE,
+    BUTTON_SKIP,
+    FIELDS,
+    FOLLOWUP_ADJACENT_PCT,
+    FOLLOWUP_CONFIRM_AMOUNT,
+    FOLLOWUP_CURRENCY,
+    FOLLOWUP_LANGUAGE_LEVEL,
+    FOLLOWUP_RELOCATION_COUNTRIES,
+    FOLLOWUP_TRANSLATION,
+    KIND_BUTTONS,
+    KIND_RELOCATION,
+    LANGUAGE_LEVELS,
+    Field,
+    FollowUp,
+    Refs,
+    Reject,
+    active_fields,
+    adjacent_with_pct,
+    apply_answers,
+    can_finish,
+    format_languages,
+    is_filled,
+    merge_roles,
+    missing_fields,
+    parse_answer,
+    parse_list,
+    question_fields,
+    salary_with_currency,
+    summary_lines,
+    sync_free_fields,
+    unfilled_required,
+    validate_keywords,
+)
+from core.scoring_v2 import PLANK_CURRENCIES
+
+VERSION = 1
+PREFIX = "oform:"
+STEP_FIELD = "field"
+STEP_SUMMARY = "summary"
+STEP_FIX_PICK = "fix_pick"
+STEPS = (STEP_FIELD, STEP_SUMMARY, STEP_FIX_PICK)
+SUGGESTED_FIELDS = ("adjacent_roles", "filter_keywords")
+
+CB_CONTINUE = PREFIX + "cont"
+CB_CANCEL = PREFIX + "cancel"
+CB_CANCEL_YES = PREFIX + "cy"
+CB_BACK = PREFIX + "back"
+CB_FINISH = PREFIX + "fin"
+CB_FIX = PREFIX + "fix"
+CB_FIX_BACK = PREFIX + "fpb"
+CB_REROLES = PREFIX + "rr"
+CB_NEW = PREFIX + "new"
+CB_LATER = PREFIX + "later"
+
+LABEL_CANCEL = "Отменить анкету"
+LABEL_SKIP_FOR_NOW = "Пропустить пока"
+LABEL_CONFIRM = "Всё верно"
+LABEL_FIX = "Исправить поле"
+LABEL_FINISH = "Да, дальше"
+LABEL_REROLES = "🔁 Подобрать роли HH ещё раз"
+LABEL_BACK_TO_SUMMARY = "Назад к профилю"
+TEXT_BUTTONS_ONLY = "Выбери вариант кнопкой"
+TEXT_STALE = "Эта кнопка устарела"
+TEXT_CORRUPT = "Черновик анкеты повреждён — начни заново."
+TEXT_NO_TRANSLATION = ("Перевод сделать не удалось — роли на втором языке можно добавить "
+                       "через «Исправить поле» в конце анкеты.")
+ROLES_MISSING = "⚠️ Роли HH не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли"
+
+_EXTRA_CODES = {BUTTON_CONFIRM: "c", BUTTON_NONE: "n", BUTTON_SKIP: "s"}
+_SKIP_FOR_NOW = "p"
+_FIELD_INDEX = {item.key: index for index, item in enumerate(FIELDS)}
+_TRANSLATION_OPTIONS = ("Верно", "Без перевода")
+
+
+@dataclass
+class Msg:
+    """One outgoing message: text and rows of (label, callback data) buttons."""
+    text: str
+    rows: list[list[tuple[str, str]]] = field(default_factory=list)
+
+
+@dataclass
+class Result:
+    """Outcome of a transition."""
+    draft: dict
+    messages: list[Msg]
+    stale: bool = False
+    changed: bool = True
+
+
+class NoAssist:
+    """Assist double used when no LLM is configured: every call is "unknown"."""
+
+    def check_titles(self, items):
+        return None
+
+    def translate(self, roles):
+        return None
+
+    def suggest_adjacent(self, roles, profile):
+        return None
+
+    def suggest_keywords(self, roles, profile):
+        return None
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def roles_warning(source) -> str:
+    return {"fallback": "⚠️ Нейросеть не ответила — роли подобраны запасным поиском, проверь",
+            "unavailable": "⚠️ Справочник ролей HH недоступен — роли не подобраны"}.get(source, "")
+
+
+def roles_line(roles) -> str:
+    names = [str(role.get("name", "—")) for role in roles or [] if isinstance(role, Mapping)]
+    return "Роли HH: " + ", ".join(names) if names else ROLES_MISSING
+
+
+# --------------------------- draft structure ---------------------------
+
+def new_draft(profile: dict, hh_roles: list, hh_roles_source: str, hh_role_names: list, cv_name: str) -> dict:
+    return {
+        "version": VERSION, "id": secrets.token_hex(4), "step": STEP_FIELD, "field": None, "followup": None,
+        "return_to_summary": False, "answers": {}, "skipped": [], "attempts": {}, "hints": [],
+        "profile": copy.deepcopy(profile), "hh_roles": list(hh_roles), "hh_roles_source": hh_roles_source,
+        "hh_role_names": list(hh_role_names), "suggested": {}, "cv_name": cv_name, "updated_at": utcnow(),
+    }
+
+
+def check_draft(draft: Any) -> dict | None:
+    """Return the draft when its structure is usable, otherwise None."""
+    if not isinstance(draft, dict) or draft.get("version") != VERSION:
+        return None
+    types = {"id": str, "answers": dict, "skipped": list, "attempts": dict, "hints": list, "profile": dict,
+             "hh_roles": list, "hh_role_names": list, "suggested": dict, "cv_name": str,
+             "return_to_summary": bool, "hh_roles_source": str}
+    if any(not isinstance(draft.get(key), kind) for key, kind in types.items()):
+        return None
+    if draft.get("step") not in STEPS:
+        return None
+    if draft["step"] == STEP_FIELD and draft.get("field") not in _FIELD_INDEX:
+        return None
+    followup = draft.get("followup")
+    if followup is not None and (
+            not isinstance(followup, dict) or draft["step"] != STEP_FIELD or _followup_code(followup) is None
+            or all(spec.step != followup.get("step") for spec in _current_field(draft).followups)):
+        return None
+    if (any(not isinstance(item, str) for item in draft["hints"] + draft["skipped"])
+            or any(type(value) is not int for value in draft["attempts"].values())
+            or any(not isinstance(value, list) or not all(isinstance(x, str) for x in value)
+                   for value in draft["suggested"].values())
+            or any(not isinstance(role, dict) for role in draft["hh_roles"])):
+        return None
+    return draft
+
+
+def effective_profile(draft: dict) -> dict:
+    return apply_answers(draft["profile"], draft["answers"])
+
+
+def summary_values(draft: dict) -> dict:
+    """Answers plus CV values of fields that were never asked because `ask_if` was false."""
+    values = dict(draft["answers"])
+    for item in active_fields(effective_profile(draft)):
+        if item.key not in values and item.ask_if is not None and not item.ask_if(draft["profile"]):
+            values[item.key] = item.read(draft["profile"])
+    return values
+
+
+def finish_ready(draft: dict, refs: Refs) -> bool:
+    return can_finish(summary_values(draft), effective_profile(draft), refs)
+
+
+def missing_titles(draft: dict, refs: Refs) -> list[str]:
+    keys = unfilled_required(summary_values(draft), effective_profile(draft), refs)
+    return [item.title for item in FIELDS if item.key in keys]
+
+
+def final_profile(draft: dict) -> dict:
+    """The profile dict written at finish: CV draft + answers, free-text fields re-derived."""
+    return sync_free_fields(apply_answers(draft["profile"], draft["answers"]))
+
+
+def final_problems(profile: dict) -> list[str]:
+    """Titles of required fields the final profile still lacks."""
+    keys = missing_fields(profile)
+    return [item.title for item in FIELDS if item.key in keys]
+
+
+def with_hh_roles(draft: dict, selection: Mapping) -> dict:
+    result = copy.deepcopy(draft)
+    result.update(hh_roles=list(selection.get("roles") or []),
+                  hh_roles_source=str(selection.get("source") or ""), updated_at=utcnow())
+    return result
+
+
+def target_role_names(draft: dict) -> list[str]:
+    value = FIELDS[_FIELD_INDEX["target_roles"]].read(effective_profile(draft))
+    return list(value or [])
+
+
+# --------------------------- profile key ---------------------------
+
+def key_base(profile: Mapping) -> str:
+    """Latin letters and digits of the first usable target role (or headline), two words max."""
+    roles = profile.get("target_roles") if isinstance(profile.get("target_roles"), list) else []
+    for value in [*roles, profile.get("headline")]:
+        if not isinstance(value, str):
+            continue
+        words = re.findall(r"[a-z0-9]+", value.lower())[:2]
+        key = "_".join(words)[:16].rstrip("_")
+        if key:
+            return key
+    return "profile"
+
+
+def unique_key(base: str, taken: Callable[[str], bool], limit: int = 1000) -> str:
+    for number in range(1, limit + 1):
+        key = base if number == 1 else f"{base}_{number}"
+        if key.casefold() == "local" or key.startswith("_") or is_windows_reserved(key) or taken(key):
+            continue
+        return key
+    raise ValueError("no free profile key")
+
+
+# --------------------------- rendering ---------------------------
+
+def _chunk(buttons: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    if not buttons:
+        return []
+    longest = max(len(label) for label, _ in buttons)
+    size = 4 if longest <= 6 else 2 if longest <= 16 else 1
+    return [buttons[i:i + size] for i in range(0, len(buttons), size)]
+
+
+def _fi(item: Field) -> int:
+    return _FIELD_INDEX[item.key]
+
+
+def _current_field(draft: dict) -> Field:
+    return FIELDS[_FIELD_INDEX[draft["field"]]]
+
+
+def _skip_allowed(draft: dict, item: Field) -> bool:
+    return draft["attempts"].get(item.key, 0) >= item.max_attempts
+
+
+def _tail_rows(draft: dict, item: Field) -> list[list[tuple[str, str]]]:
+    rows = []
+    if _skip_allowed(draft, item):
+        rows.append([(LABEL_SKIP_FOR_NOW, f"{PREFIX}x:{_fi(item)}:{_SKIP_FOR_NOW}")])
+    if draft["return_to_summary"]:
+        rows.append([(LABEL_BACK_TO_SUMMARY, CB_FIX_BACK)])
+    rows.append([(LABEL_CANCEL, CB_CANCEL)])
+    return rows
+
+
+def _prefill_value(draft: dict, item: Field) -> Any:
+    """Value offered for confirmation: the answer, a stored suggestion, or what the CV gave."""
+    if item.key in SUGGESTED_FIELDS and item.key not in draft["answers"]:
+        value = draft["suggested"].get(item.key)
+        return list(value) if value else None
+    value = (item.prefill or item.read)(effective_profile(draft))
+    return None if value is None or value == [] else value
+
+
+def _render(item: Field, value: Any) -> str | None:
+    try:
+        return item.render(value)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def field_view(draft: dict) -> Msg:
+    item = _current_field(draft)
+    value = _prefill_value(draft, item)
+    prefill = None if value is None else (", ".join(value) if item.key in SUGGESTED_FIELDS
+                                           and all(isinstance(x, str) for x in value)
+                                           else _render(item, value))
+    if "{prefill}" in item.question:
+        text = (item.question.replace("{prefill}", prefill) if prefill
+                else (item.question_no_prefill or item.question).replace("{prefill}", ""))
+    else:
+        text = item.question
+        if prefill:
+            source = "Сейчас" if item.key in draft["answers"] else "Из резюме я понял"
+            text += f"\n{source}: {prefill}."
+    buttons = []
+    if item.options is not None:
+        for index, option in enumerate(item.options()):
+            chosen = value is not None and type(value) is type(option.value) and value == option.value
+            buttons.append((("✅ " if chosen else "") + option.label, f"{PREFIX}o:{_fi(item)}:{index}"))
+    rows = _chunk(buttons)
+    extras = []
+    extra_values = [option.value for option in item.extra_buttons]
+    for option in item.extra_buttons:
+        if option.value == BUTTON_CONFIRM and not prefill:
+            continue
+        extras.append((option.label, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[option.value]}"))
+    if prefill and BUTTON_CONFIRM not in extra_values:
+        extras.append((LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
+    rows += _chunk(extras)
+    return Msg(text, rows + _tail_rows(draft, item))
+
+
+def _followup_code(followup: Mapping) -> str | None:
+    step = followup.get("step")
+    try:
+        if step == FOLLOWUP_TRANSLATION:
+            ok = (isinstance(followup["roles"], list) and isinstance(followup["translations"], list)
+                  and all(isinstance(x, str) for x in followup["roles"] + followup["translations"]))
+            return "tr" if ok else None
+        if step == FOLLOWUP_ADJACENT_PCT:
+            roles, pcts = followup["roles"], followup["pcts"]
+            ok = (isinstance(roles, list) and isinstance(pcts, list) and len(pcts) < len(roles)
+                  and all(isinstance(x, str) for x in roles) and all(x in ADJACENT_PCT_OPTIONS for x in pcts))
+            return f"ap{len(pcts)}" if ok else None
+        if step == FOLLOWUP_RELOCATION_COUNTRIES:
+            return "rc"
+        if step == FOLLOWUP_CURRENCY:
+            amount = followup["amount"]
+            return "cu" if type(amount) in (int, float) and amount > 0 else None
+        if step == FOLLOWUP_CONFIRM_AMOUNT:
+            return "ca" if isinstance(followup["plank"], dict) else None
+        if step == FOLLOWUP_LANGUAGE_LEVEL:
+            pairs = followup["pairs"]
+            if not isinstance(pairs, list) or not all(
+                    isinstance(p, list) and len(p) == 2 and isinstance(p[0], str)
+                    and (p[1] is None or p[1] in LANGUAGE_LEVELS) for p in pairs):
+                return None
+            index = next((i for i, pair in enumerate(pairs) if pair[1] is None), None)
+            return None if index is None else f"ll{index}"
+    except (KeyError, TypeError):
+        return None
+    return None
+
+
+def _spec(item: Field, step: str):
+    return next(spec for spec in item.followups if spec.step == step)
+
+
+def followup_view(draft: dict) -> Msg:
+    item = _current_field(draft)
+    followup = draft["followup"]
+    step = followup["step"]
+    code = _followup_code(followup)
+    spec = _spec(item, step)
+
+    def cb(index):
+        return f"{PREFIX}f:{_fi(item)}:{code}:{index}"
+
+    labels: list[str] = []
+    if step == FOLLOWUP_TRANSLATION:
+        value = ", ".join(followup["translations"])
+        labels = list(_TRANSLATION_OPTIONS)
+    elif step == FOLLOWUP_ADJACENT_PCT:
+        value = followup["roles"][len(followup["pcts"])]
+    elif step == FOLLOWUP_CONFIRM_AMOUNT:
+        value = _render(item, followup["plank"]) or ""
+    elif step == FOLLOWUP_LANGUAGE_LEVEL:
+        value = next(pair[0] for pair in followup["pairs"] if pair[1] is None)
+    else:
+        value = ""
+    if spec.options is not None:
+        labels = [option.label for option in spec.options()]
+    text = spec.question.replace("{value}", str(value))
+    rows = _chunk([(label, cb(index)) for index, label in enumerate(labels)])
+    return Msg(text, rows + _tail_rows(draft, item))
+
+
+def summary_view(draft: dict, refs: Refs) -> Msg:
+    eff = effective_profile(draft)
+    values = summary_values(draft)
+    lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles_line(draft["hh_roles"])]
+    warning = roles_warning(draft["hh_roles_source"]) if draft["hh_roles_source"] != "llm" else ""
+    if warning:
+        lines.append(warning)
+    rows = []
+    if can_finish(values, eff, refs):
+        lines.append("\nВсё верно?")
+        rows.append([(LABEL_FINISH, f"{CB_FINISH}:{draft['id']}")])
+    else:
+        lines.append("\nНе заполнено: " + ", ".join(missing_titles(draft, refs))
+                     + ". Заполни через «Исправить поле» — без этого профиль не сохранить.")
+    rows.append([(LABEL_FIX, CB_FIX)])
+    if warning:
+        rows.append([(LABEL_REROLES, CB_REROLES)])
+    rows.append([(LABEL_CANCEL, CB_CANCEL)])
+    return Msg("\n".join(lines), rows)
+
+
+def fix_pick_view(draft: dict) -> Msg:
+    buttons = [(item.title, f"{PREFIX}fp:{_fi(item)}") for item in active_fields(effective_profile(draft))]
+    return Msg("Какое поле исправить?", _chunk(buttons) + [[("Назад", CB_FIX_BACK)]])
+
+
+def current_view(draft: dict, refs: Refs) -> list[Msg]:
+    if draft["step"] == STEP_SUMMARY:
+        return [summary_view(draft, refs)]
+    if draft["step"] == STEP_FIX_PICK:
+        return [fix_pick_view(draft)]
+    return [followup_view(draft) if draft["followup"] else field_view(draft)]
+
+
+def cancel_view(draft: dict) -> Msg:
+    return Msg("Удалить черновик анкеты? Ответы и загруженное CV пропадут.",
+               [[("Да, удалить черновик", f"{CB_CANCEL_YES}:{draft['id']}")], [("Назад", CB_BACK)]])
+
+
+def existing_view() -> Msg:
+    return Msg("У тебя есть незаконченная анкета.", [[("Продолжить", CB_CONTINUE)], [(LABEL_CANCEL, CB_CANCEL)]])
+
+
+def corrupt_view() -> Msg:
+    return Msg(TEXT_CORRUPT, [[("Начать заново", CB_NEW)]])
+
+
+# --------------------------- transitions ---------------------------
+
+def _copy(draft: dict) -> dict:
+    result = copy.deepcopy(draft)
+    result["updated_at"] = utcnow()
+    return result
+
+
+def _prepare(draft: dict, key: str, refs: Refs, assist) -> None:
+    """Fetch suggestions for a field before it is asked (once per draft)."""
+    if key not in SUGGESTED_FIELDS or key in draft["answers"] or key in draft["suggested"]:
+        return
+    roles = target_role_names(draft)
+    if key == "adjacent_roles":
+        draft["suggested"][key] = assist.suggest_adjacent(roles, draft["profile"]) or []
+        return
+    adjacent = FIELDS[_FIELD_INDEX["adjacent_roles"]].read(effective_profile(draft)) or []
+    names = roles + [item["name"] for item in adjacent if item["name"].casefold() not in
+                     {role.casefold() for role in roles}]
+    suggestion = assist.suggest_keywords(names, draft["profile"])
+    if not suggestion:
+        suggestion = []
+        limit = FIELDS[_FIELD_INDEX[key]].list_limit
+        for item in draft["profile"].get("filter_keywords") or []:
+            if not isinstance(item, str):
+                continue
+            parsed = parse_list(item, limit=1)
+            if (not isinstance(parsed, Reject) and len(parsed) == 1
+                    and not isinstance(validate_keywords(parsed, refs.generic_keywords), Reject)
+                    and parsed[0].casefold() not in {x.casefold() for x in suggestion}):
+                suggestion.append(parsed[0])
+        suggestion = suggestion[:limit] if limit else suggestion
+    draft["suggested"][key] = suggestion
+
+
+def _ask(draft: dict, key: str, refs: Refs, assist) -> list[Msg]:
+    draft.update(step=STEP_FIELD, field=key, followup=None, hints=[])
+    _prepare(draft, key, refs, assist)
+    return [field_view(draft)]
+
+
+def next_field_key(draft: dict) -> str | None:
+    done = set(draft["answers"]) | set(draft["skipped"])
+    return next((item.key for item in question_fields(effective_profile(draft)) if item.key not in done), None)
+
+
+def _go_on(draft: dict, refs: Refs, assist) -> list[Msg]:
+    if draft["return_to_summary"]:
+        draft["return_to_summary"] = False
+        return _to_summary(draft, refs)
+    key = next_field_key(draft)
+    if key is None:
+        return _to_summary(draft, refs)
+    return _ask(draft, key, refs, assist)
+
+
+def _to_summary(draft: dict, refs: Refs) -> list[Msg]:
+    draft.update(step=STEP_SUMMARY, field=None, followup=None, hints=[], return_to_summary=False)
+    return [summary_view(draft, refs)]
+
+
+def start(draft: dict, refs: Refs, assist) -> Result:
+    result = _copy(draft)
+    return Result(result, _go_on(result, refs, assist))
+
+
+def _accept(draft: dict, item: Field, value: Any, refs: Refs, assist, notice: str = "") -> list[Msg]:
+    draft["answers"][item.key] = value
+    draft["skipped"] = [key for key in draft["skipped"] if key != item.key]
+    draft["attempts"].pop(item.key, None)
+    draft.update(followup=None, hints=[])
+    messages = _go_on(draft, refs, assist)
+    return ([Msg(notice)] if notice else []) + messages
+
+
+def _reject(draft: dict, item: Field, reject: Reject) -> list[Msg]:
+    draft["attempts"][item.key] = draft["attempts"].get(item.key, 0) + 1
+    draft["hints"] = [x for x in reject.suggestions if isinstance(x, str)]
+    text = reject.reason + (f"\nНапример: {reject.example}" if reject.example else "")
+    hints = [(hint, f"{PREFIX}g:{_fi(item)}:{index}") for index, hint in enumerate(draft["hints"])]
+    return [Msg(text, _chunk(hints) + _tail_rows(draft, item))]
+
+
+def _title_reject(bad: list[str], items: list[str]) -> Reject:
+    good = [x for x in items if x not in bad]
+    reason = ("Это не похоже на название должности: " + ", ".join(bad)
+              + ". Напиши должности так, как они называются в вакансиях.")
+    return Reject(reason, ", ".join(good))
+
+
+def _finalize(draft: dict, item: Field, value: Any, refs: Refs, assist, check: bool) -> list[Msg]:
+    """Kind-specific steps after a value was parsed or confirmed, then store it."""
+    if item.key in ("target_roles", "adjacent_roles") and isinstance(value, list) and value \
+            and all(isinstance(x, str) for x in value):
+        if check:
+            bad = assist.check_titles(value)
+            if bad:
+                return _reject(draft, item, _title_reject(bad, value))
+        if item.key == "adjacent_roles":
+            draft["followup"] = {"step": FOLLOWUP_ADJACENT_PCT, "roles": list(value), "pcts": []}
+            draft["hints"] = []
+            return [followup_view(draft)]
+        translations = assist.translate(value)
+        if translations:
+            draft["followup"] = {"step": FOLLOWUP_TRANSLATION, "roles": list(value),
+                                 "translations": list(translations)}
+            draft["hints"] = []
+            return [followup_view(draft)]
+        return _accept(draft, item, value, refs, assist, TEXT_NO_TRANSLATION)
+    if not is_filled(item, value, refs):
+        return _reject(draft, item, Reject("Не получилось принять такой ответ, попробуй ещё раз.", ""))
+    return _accept(draft, item, value, refs, assist)
+
+
+def _start_followup(draft: dict, item: Field, followup: FollowUp) -> list[Msg]:
+    if followup.step == FOLLOWUP_CURRENCY:
+        state = {"step": followup.step, "amount": followup.value}
+    elif followup.step == FOLLOWUP_CONFIRM_AMOUNT:
+        state = {"step": followup.step, "plank": dict(followup.value)}
+    elif followup.step == FOLLOWUP_LANGUAGE_LEVEL:
+        state = {"step": followup.step, "pairs": [[name, level] for name, level in followup.value]}
+    else:
+        state = {"step": followup.step}
+    draft["followup"] = state
+    draft["hints"] = []
+    return [followup_view(draft)]
+
+
+def _handle(draft: dict, item: Field, result: Any, refs: Refs, assist, check: bool) -> list[Msg]:
+    if isinstance(result, Reject):
+        return _reject(draft, item, result)
+    if isinstance(result, FollowUp):
+        return _start_followup(draft, item, result)
+    return _finalize(draft, item, result, refs, assist, check)
+
+
+def _buttons_only(draft: dict, refs: Refs) -> Result:
+    return Result(draft, [Msg(TEXT_BUTTONS_ONLY), *current_view(draft, refs)], changed=False)
+
+
+def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
+    """Handle a free-text answer; only the field step consumes text."""
+    if draft["step"] != STEP_FIELD:
+        return Result(draft, current_view(draft, refs), changed=False)
+    result = _copy(draft)
+    item = _current_field(result)
+    followup = result["followup"]
+    if followup is None:
+        if item.parse is None or item.kind in (KIND_BUTTONS, KIND_RELOCATION):
+            return _buttons_only(draft, refs)
+        return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, True))
+    step = followup["step"]
+    if step == FOLLOWUP_TRANSLATION:
+        corrected = parse_list(text, limit=item.list_limit)
+        if isinstance(corrected, Reject):
+            return Result(result, _reject(result, item, corrected))
+        merged = merge_roles(followup["roles"], corrected)
+        if item.list_limit is not None and len(merged) > item.list_limit:
+            return Result(result, _reject(result, item, Reject(
+                f"Вместе с переводом можно указать не больше {item.list_limit} должностей.", "")))
+        return Result(result, _accept(result, item, merged, refs, assist))
+    if step == FOLLOWUP_RELOCATION_COUNTRIES:
+        return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, False))
+    if step == FOLLOWUP_CURRENCY:
+        code = text.strip().upper()
+        if code in PLANK_CURRENCIES:
+            return Result(result, _handle(result, item, salary_with_currency(followup["amount"], code, refs),
+                                          refs, assist, False))
+    return _buttons_only(draft, refs)
+
+
+def _parse_data(data: str) -> list[str]:
+    return data[len(PREFIX):].split(":") if data.startswith(PREFIX) else []
+
+
+def _index(value: str, size: int) -> int | None:
+    if not value.isdigit():
+        return None
+    index = int(value)
+    return index if index < size else None
+
+
+def _stale(draft: dict, refs: Refs) -> Result:
+    return Result(draft, current_view(draft, refs), stale=True, changed=False)
+
+
+def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
+    """Handle a step button (`oform:o|x|g|f|fp:...`, `oform:fix`, `oform:fpb`)."""
+    parts = _parse_data(data)
+    result = _copy(draft)
+    if parts == ["fix"]:
+        if draft["step"] != STEP_SUMMARY:
+            return _stale(draft, refs)
+        result["step"] = STEP_FIX_PICK
+        return Result(result, [fix_pick_view(result)])
+    if parts == ["fpb"]:
+        fixing = draft["step"] == STEP_FIELD and draft["return_to_summary"]
+        if draft["step"] != STEP_FIX_PICK and not fixing:
+            return _stale(draft, refs)
+        return Result(result, _to_summary(result, refs))
+    if len(parts) < 2 or _index(parts[1], len(FIELDS)) is None:
+        return _stale(draft, refs)
+    item = FIELDS[int(parts[1])]
+    kind = parts[0]
+    if kind == "fp":
+        if (len(parts) != 2 or draft["step"] != STEP_FIX_PICK
+                or item not in active_fields(effective_profile(draft))):
+            return _stale(draft, refs)
+        result["attempts"].pop(item.key, None)
+        result["return_to_summary"] = True
+        return Result(result, _ask(result, item.key, refs, assist))
+    if draft["step"] != STEP_FIELD or draft["field"] != item.key:
+        return _stale(draft, refs)
+    followup = result["followup"]
+    if kind == "g" and len(parts) == 3:
+        index = _index(parts[2], len(draft["hints"]))
+        if index is None:
+            return _stale(draft, refs)
+        return on_text(draft, draft["hints"][index], refs, assist)
+    if kind == "x" and len(parts) == 3:
+        code = parts[2]
+        if code == _SKIP_FOR_NOW:
+            if not _skip_allowed(draft, item):
+                return _stale(draft, refs)
+            if item.key not in result["skipped"]:
+                result["skipped"].append(item.key)
+            result.update(followup=None, hints=[])
+            return Result(result, _go_on(result, refs, assist))
+        if followup is not None:
+            return _stale(draft, refs)
+        allowed = {_EXTRA_CODES[option.value] for option in item.extra_buttons}
+        prefill = _prefill_value(draft, item)
+        if prefill is not None:
+            allowed.add(_EXTRA_CODES[BUTTON_CONFIRM])
+        if code not in allowed:
+            return _stale(draft, refs)
+        if code == _EXTRA_CODES[BUTTON_CONFIRM]:
+            if prefill is None:
+                return _stale(draft, refs)
+            return Result(result, _finalize(result, item, copy.deepcopy(prefill), refs, assist, False))
+        if code == _EXTRA_CODES[BUTTON_NONE]:
+            return Result(result, _finalize(result, item, [], refs, assist, False))
+        result["answers"].pop(item.key, None)
+        result["attempts"].pop(item.key, None)
+        if item.key not in result["skipped"]:
+            result["skipped"].append(item.key)
+        result["hints"] = []
+        return Result(result, _go_on(result, refs, assist))
+    if kind == "o" and len(parts) == 3:
+        if followup is not None or item.options is None:
+            return _stale(draft, refs)
+        options = item.options()
+        index = _index(parts[2], len(options))
+        if index is None:
+            return _stale(draft, refs)
+        validate = item.validate or (lambda value, _refs: value)
+        return Result(result, _handle(result, item, validate(options[index].value, refs), refs, assist, False))
+    if kind == "f" and len(parts) == 4:
+        if followup is None or _followup_code(followup) != parts[2]:
+            return _stale(draft, refs)
+        return _followup_button(draft, result, item, parts[3], refs, assist)
+    return _stale(draft, refs)
+
+
+def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Refs, assist) -> Result:
+    followup = result["followup"]
+    step = followup["step"]
+    spec = _spec(item, step)
+    size = len(_TRANSLATION_OPTIONS) if step == FOLLOWUP_TRANSLATION else len(spec.options()) if spec.options else 0
+    index = _index(raw, size)
+    if index is None:
+        return _stale(draft, refs)
+    if step == FOLLOWUP_TRANSLATION:
+        value = (merge_roles(followup["roles"], followup["translations"]) if index == 0
+                 else list(followup["roles"]))
+        return Result(result, _accept(result, item, value, refs, assist))
+    option = spec.options()[index].value
+    if step == FOLLOWUP_ADJACENT_PCT:
+        followup["pcts"].append(option)
+        if len(followup["pcts"]) < len(followup["roles"]):
+            return Result(result, [followup_view(result)])
+        value = adjacent_with_pct(zip(followup["roles"], followup["pcts"], strict=True))
+        return Result(result, _handle(result, item, value, refs, assist, False))
+    if step == FOLLOWUP_CURRENCY:
+        return Result(result, _handle(result, item, salary_with_currency(followup["amount"], option, refs),
+                                      refs, assist, False))
+    if step == FOLLOWUP_CONFIRM_AMOUNT:
+        if option != "yes":
+            result.update(followup=None, hints=[])
+            return Result(result, [field_view(result)])
+        plank = followup["plank"]
+        value = salary_with_currency(plank.get("amount"), plank.get("currency"), refs, confirmed=True)
+        return Result(result, _handle(result, item, value, refs, assist, False))
+    if step == FOLLOWUP_LANGUAGE_LEVEL:
+        pairs = followup["pairs"]
+        position = next(i for i, pair in enumerate(pairs) if pair[1] is None)
+        pairs[position][1] = option
+        if any(pair[1] is None for pair in pairs):
+            return Result(result, [followup_view(result)])
+        return Result(result, _handle(result, item, format_languages((n, lv) for n, lv in pairs),
+                                      refs, assist, False))
+    return _stale(draft, refs)
+
+
+def all_callbacks(messages: list[Msg]) -> list[str]:
+    return [callback for message in messages for row in message.rows for _, callback in row]

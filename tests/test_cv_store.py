@@ -4,14 +4,30 @@ from types import SimpleNamespace
 import pytest
 
 from core.cv_store import (
+    clear_draft_cv,
     cv_rel_path,
     cv_target,
     execute_profile_archive,
     is_windows_reserved,
     plan_profile_archive,
+    read_draft_cv,
     safe_cv_filename,
     write_cv_atomic,
+    write_draft_cv,
 )
+
+
+def test_draft_cv_replaces_previous_file_and_clears(tmp_path):
+    assert read_draft_cv(tmp_path, "first.pdf") is None
+    first = write_draft_cv(tmp_path, "first.pdf", b"first")
+    assert read_draft_cv(tmp_path, "first.pdf") == b"first"
+    second = write_draft_cv(tmp_path, "second.pdf", b"second")
+    assert not first.exists() and second.read_bytes() == b"second"
+    with pytest.raises(ValueError):
+        read_draft_cv(tmp_path, "../outside")
+    clear_draft_cv(tmp_path)
+    clear_draft_cv(tmp_path)
+    assert not second.parent.exists()
 
 
 @pytest.mark.parametrize("name,suffix,expected", [

@@ -13,15 +13,16 @@ from core.text_gen import TextGen
 
 def test_multi_profile_role_hints_and_single_mode():
     from core.diagnostics import help_text
-    from part_onboard import summary_text
+    from part_onboard.form_state import roles_line
 
     single = Config()
     multi = Config(resumes=[ResumeBinding(key='a', title='A', profile='a.yaml')])
     assert '/addrole' in help_text(single)
     assert '/addrole' not in help_text(multi)
     assert '/panel → HH → 👔 Роли' in help_text(multi)
-    assert '/addrole' in summary_text({'hh_roles': []})
-    assert '/addrole' not in summary_text({'hh_roles': []}, multi_profile=True)
+    # The questionnaire always creates a profile binding, so its hint is the per-profile path.
+    assert '/panel → HH → 👔 Роли' in roles_line([]) and '/addrole' not in roles_line([])
+    assert roles_line([{'id': 1, 'name': 'Role'}]) == 'Роли HH: Role'
 
 
 def test_missing_roles_alert_has_profile_path_only():

@@ -49,7 +49,7 @@ def test_add_role_targets_binding_only(monkeypatch):
 def test_search_remote_and_role_union():
     cfg = HhCfg(search=HhSearchCfg(area=[1], professional_role=[3, 2], schedule=None))
     resumes = [binding("a", professional_role=[2, 4]), binding("b", professional_role=[3, 5])]
-    profiles = {"a": Profile(work_format="remote"), "b": Profile(work_format="office")}
+    profiles = {"a": Profile(), "b": Profile()}
     search = build_hh_search(cfg, resumes, profiles)
     assert search.area == [1]
     assert search.schedule is None
@@ -128,8 +128,8 @@ def test_empty_binding_roles_menu_and_toggle(monkeypatch):
 
 def test_office_area_resolution_and_fallback(caplog):
     cfg = HhCfg(search=HhSearchCfg(area=[9], text="test", extra_params={"x": 1}))
-    profiles = {"a": Profile(work_format="office", location="A"),
-                "b": Profile(work_format="hybrid", location="B")}
+    profiles = {"a": Profile(location="A"),
+                "b": Profile(location="B")}
     search = build_hh_search(cfg, [], profiles, lambda loc: {"A": [1, 2], "B": [2, 3]}[loc])
     assert search.area == [1, 2, 3] and search.text == "test" and search.extra_params == {"x": 1}
     assert search.schedule is None
@@ -185,7 +185,7 @@ def test_threshold_and_binding_updates():
 
 def test_model_round_trip():
     resume = binding("a", professional_role=[1, 2], min_match_score=50)
-    profile = Profile(work_format="hybrid", location="Moscow")
+    profile = Profile(location="Moscow")
     assert ResumeBinding.model_validate(resume.model_dump()) == resume
     assert Profile.model_validate(profile.model_dump()) == profile
 

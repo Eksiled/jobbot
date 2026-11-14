@@ -38,8 +38,9 @@ copy .env.example .env               # PowerShell: Copy-Item .env.example .env
 
 # 5. Параметры и профиль (в каталоге config/)
 #   отредактируй config/config.yaml (каналы, параметры поиска, лимиты)
-#   скопируй config/profile.example.yaml -> config/profile.local.yaml и заполни (CV-факты, метрики, домены, контакты)
-#   (реальные профили gitignored; несколько резюме — config/profile.<key>.local.yaml + resumes в config.local.yaml)
+#   профиль: в боте /onboard -> CV файлом -> анкета -> config/profile.<key>.local.yaml + привязка resumes (без перезапуска)
+#   (вручную: скопируй config/profile.example.yaml -> config/profile.<key>.local.yaml и добавь привязку в resumes;
+#    реальные профили gitignored; одиночный config/profile.local.yaml бот больше не создаёт)
 ```
 
 ## Проверка без секретов

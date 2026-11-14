@@ -1027,6 +1027,19 @@ def test_rejected_junk_keeps_the_remembered_list(junk):
     assert result.draft["answers"]["relocation_ready"] == ["Serbia", "Vietnam", "Germany"]
 
 
+def test_new_list_rejected_by_limit_forgets_the_old_list():
+    refs = build_refs(Config())
+    result = fs.on_text(_relocation_draft(), "Сербия, Вьетнм", refs, NoAssist())
+    assert result.draft["hint_base"] is not None
+    many = ", ".join(["Грузия", "Кипр", "Франция", "Италия", "Испания", "Польша", "Чехия", "Австрия", "Венгрия",
+                      "Словакия", "Хорватия"])
+    result = fs.on_text(result.draft, many, refs, NoAssist())
+    assert "relocation_ready" not in result.draft["answers"]
+    assert result.draft["hint_base"] is None
+    result = fs.on_text(result.draft, "Кипр", refs, NoAssist())
+    assert result.draft["answers"]["relocation_ready"] == ["Cyprus"]
+
+
 def test_group_suggestion_example_is_in_russian():
     refs = build_refs(Config())
     result = fs.on_text(_relocation_draft(), "Евросоюзз", refs, NoAssist())

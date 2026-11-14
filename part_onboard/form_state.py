@@ -691,13 +691,17 @@ def _buttons_only(draft: dict, refs: Refs) -> Result:
 def _with_base(draft: dict, text: str) -> str:
     """After a list answer was rejected because of one item, a single typed item replaces only that item.
 
-    Several typed items (or text that is not a valid list) are a new answer as a whole.
+    Several typed items are a new answer as a whole and forget the remembered list (`draft` is updated), so a
+    later single item never merges into it. Text that is not a valid list keeps the remembered list.
     """
     base = draft.get("hint_base")
     if base is None:
         return text
     typed = parse_list(text, limit=None)
-    if isinstance(typed, Reject) or len(typed) != 1:
+    if isinstance(typed, Reject):
+        return text
+    if len(typed) != 1:
+        draft["hint_base"] = None
         return text
     items = list(base["items"])
     items[base["index"]] = typed[0]

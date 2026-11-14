@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v54 · 14.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v55 · 14.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -53,17 +53,17 @@
 - `source` → фильтр «страны и формат профилей» → оценка
 
 ### `part_onboard` — настройка по CV
-- `onboard.start_onboard` — CV → профиль (LLM, без контактов) + роли HH (`select_hh_roles`)
+- `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` → сводка → профиль + роли HH (`select_hh_roles`); черновик в `kv`, продолжение после рестарта; `form_state` — чистые переходы шагов
 - профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
-- `onboard_form` — анкета онборда одним списком полей (`FIELDS`, `parse_answer`, `missing_fields`, `can_finish`); чистое ядро, к боту ещё не подключено
+- `onboard_form` — анкета одним списком полей (`FIELDS`, `parse_answer`, `missing_fields`, `can_finish`) · `onboard_llm` — проверка должности, перевод ролей, предложения смежных ролей и ключевых слов (через `text_gen`) · `cv_store` — CV и черновик CV
 
 ## Ядро `core/`
 | Блок | Модули и главные методы |
 |---|---|
 | Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health |
-| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) |
+| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) · `voice` — check_sample · parse_tone (проверки примеров стиля и схема тона; к боту ещё не подключено) |
 | Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines · `relocation` — office_format · office_cut (офис/гибрид по профилям) · `autopilot` — autopilot_checks (под профиль кандидата) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · format_accepting_profiles · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import · `catalog_cleanup` — classify_junk · `catalog_labels` — метки каталога (kind/purpose/liveness) |
-| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole |
+| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole · `catalog_autoload` — autoload_catalog (каталог каналов из файла репозитория при старте) |
 
 ## Хранилище — `core/db` (SQLite, `data/db.sqlite`)
 `tg_vacancies` · `hh_applications` · `habr_vacancies` · `linkedin_vacancies` · `channel_catalog` · `channel_onboard` ·
@@ -86,6 +86,8 @@
 | `part_tg_monitor` → `part_hh` | 🟦 «через HH» → `apply_from_tg` |
 | `part_onboard` → `part_hh` | резюме |
 | `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
+| `part_onboard/form_flow` → `core/onboard_llm` → `text_gen` (косвенно) | проверка и предложения нейросети для анкеты |
+| `main.py` → `core/catalog_autoload` → `core/db` | файл `data/catalog/channel_catalog.json` → каталог (новые каналы, пустые поля) |
 | все части → ядро | через `AppContext` |
 | `core/text_gen` → LLM (косвенно) | промпты, контакты замаскированы `privacy` |
 | ядро → `core/db` | всё состояние |

@@ -49,7 +49,8 @@ def test_label_script_applies_share_after_llm(monkeypatch, capsys):
         cfg=SimpleNamespace(onboard=SimpleNamespace(direction_min_job_share=0.3))))
     monkeypatch.setattr(script, "Settings", lambda: SimpleNamespace(deepseek_api_key=""))
     monkeypatch.setattr(script, "DB", lambda path: db)
-    monkeypatch.setattr(script, "TextGen", lambda **kwargs: Mock())
+    constructor = Mock(return_value=Mock())
+    monkeypatch.setattr(script, "TextGen", constructor)
     monkeypatch.setattr(script, "collect_from_pools", lambda pattern: {"example": {"texts": posts}})
     monkeypatch.setattr(script, "looks_like_job_post", lambda text: "job" in text.lower())
     monkeypatch.setattr(script, "classify_direction", lambda texts: ("hr", 1.0))
@@ -58,6 +59,7 @@ def test_label_script_applies_share_after_llm(monkeypatch, capsys):
 
     script.main()
 
+    assert constructor.call_args.kwargs["request_attempts"] == 1
     call = db.upsert_catalog_channel.call_args
     assert call.kwargs["direction"] == "other"
     assert call.kwargs["domain"] == "fintech"

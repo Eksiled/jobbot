@@ -47,8 +47,8 @@ def test_empty_deepseek_falls_back():
     fallback = SimpleNamespace(relevance=Mock(return_value=(True, 'fallback')))
     gen = generator('', fallback)
     gen.provider = 'deepseek'
-    gen.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        create=Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))])))))
+    gen._retry_cloud = Mock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None))]))
     gen._call = TextGen._call.__get__(gen)
     assert gen.relevance('vacancy', Profile()) == (True, 'fallback')
 

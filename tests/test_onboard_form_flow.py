@@ -62,6 +62,44 @@ class FakeTextgen:
         return value
 
 
+class AiogramCall:
+    """What an aiogram bound method returns (a `TelegramMethod`): awaitable through `__await__`, NOT a coroutine.
+
+    `run_coroutine_threadsafe` / `create_task` reject it, as they do in production; `AsyncMock` would hide that.
+    """
+
+    def __init__(self, mock, args, kwargs):
+        self._mock, self._args, self._kwargs = mock, args, kwargs
+
+    def __await__(self):
+        return self._mock(*self._args, **self._kwargs).__await__()
+
+
+class AiogramMethod:
+    """Fake of `message.answer` / `cb.answer` / `edit_reply_markup`; asserts go to the inner `AsyncMock`
+    (recorded only when the returned object is actually awaited)."""
+
+    def __init__(self, impl=None):
+        self.mock = AsyncMock(side_effect=impl) if impl is not None else AsyncMock()
+
+    def __call__(self, *args, **kwargs):
+        return AiogramCall(self.mock, args, kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.mock, name)
+
+
+def test_aiogram_fake_is_not_a_coroutine():
+    call = AiogramMethod()("x")
+    assert not asyncio.iscoroutine(call)
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(TypeError):
+            asyncio.run_coroutine_threadsafe(call, loop)
+    finally:
+        loop.close()
+
+
 class Chat:
     def __init__(self):
         self.sent = []
@@ -73,7 +111,8 @@ class Chat:
         return NS(message_id=len(self.sent))
 
     def message(self, text=None, document=None):
-        return NS(text=text, document=document, answer=self._answer, edit_reply_markup=AsyncMock(), message_id=0)
+        return NS(text=text, document=document, answer=AiogramMethod(self._answer),
+                  edit_reply_markup=AiogramMethod(), message_id=0)
 
     def callbacks(self):
         return [data for _, rows in self.sent for row in rows for _, data in row]
@@ -119,7 +158,7 @@ class Env:
         return True
 
     async def press(self, data):
-        cb = NS(data=data, message=self.chat.message(), answer=AsyncMock())
+        cb = NS(data=data, message=self.chat.message(), answer=AiogramMethod())
         await form_flow.on_callback(self.ctx, cb)
         return cb
 
@@ -279,7 +318,7 @@ def test_single_mode_refuses_to_start(tmp_path):
 
 def test_add_from_settings_uses_same_flow_with_empty_resumes(tmp_path):
     env = Env(tmp_path)
-    cb = NS(message=env.chat.message(), answer=AsyncMock())
+    cb = NS(message=env.chat.message(), answer=AiogramMethod())
     asyncio.run(part_onboard.start_profile(env.ctx, cb))
     assert OWNER in form_flow._waiting
     assert "Пришли файл CV" in env.chat.last_text()
@@ -440,6 +479,77 @@ def test_llm_failures_never_reject_answers(tmp_path, failure):
 
     asyncio.run(scenario())
     assert "⏳ Секунду, думаю…" in env.chat.all_text()
+
+
+# Live bug 14.11: aiogram's message.answer() is not a coroutine -> run_coroutine_threadsafe raised TypeError
+# inside the worker thread and every LLM-backed step crashed.
+def test_wait_notice_with_aiogram_awaitable_from_worker_thread(tmp_path):
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        # on_callback -> fs.on_button (asyncio.to_thread) -> translate -> _Assist._run -> _notify
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert [text for text, _ in env.chat.sent].count(form_flow.TEXT_WAIT) == 1
+
+
+def test_failed_wait_notice_never_breaks_the_step(tmp_path, caplog):
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+    deliver = env.chat._answer
+
+    async def answer(text, reply_markup=None, **kwargs):
+        if text == form_flow.TEXT_WAIT:
+            raise RuntimeError("telegram down")
+        return await deliver(text, reply_markup=reply_markup, **kwargs)
+    env.chat._answer = answer
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert form_flow.TEXT_WAIT not in env.chat.all_text()
+    assert any(r.levelname == "WARNING" and "Could not send the wait notice" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_unschedulable_wait_notice_never_breaks_the_step(tmp_path, caplog, monkeypatch, recwarn):
+    import gc
+
+    def refuse(coro, loop):
+        raise RuntimeError("loop closed")
+    monkeypatch.setattr(form_flow.asyncio, "run_coroutine_threadsafe", refuse)
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    gc.collect()
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert any(r.levelname == "WARNING" and "Could not schedule the wait notice" in r.getMessage()
+               for r in caplog.records)
+    assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
 
 # 7

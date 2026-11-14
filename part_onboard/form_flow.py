@@ -236,20 +236,43 @@ class _Assist:
         self._notified = False
 
     def _notify(self) -> None:
+        """Schedule the wait notice on the bot loop; a failure never breaks the questionnaire step.
+
+        aiogram's `message.answer(...)` returns an awaitable method object, not a coroutine, and
+        `run_coroutine_threadsafe` takes only coroutines — so the send is wrapped in a real coroutine.
+        """
         if self._notified or self._loop is None or self._message is None:
             return
         self._notified = True
-        future = asyncio.run_coroutine_threadsafe(self._message.answer(TEXT_WAIT), self._loop)
+        message = self._message
+
+        async def send_wait():
+            await message.answer(TEXT_WAIT)
+
+        coro = send_wait()
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        except Exception:
+            coro.close()
+            _LOG.warning("Could not schedule the wait notice", exc_info=True)
+            return
 
         def done(task):
-            if task.exception() is not None:
-                _LOG.warning("Could not send the wait notice: %r", task.exception())
+            try:
+                error = task.exception()
+            except BaseException as exc:  # cancelled future
+                error = exc
+            if error is not None:
+                _LOG.warning("Could not send the wait notice: %r", error)
         future.add_done_callback(done)
 
     def _run(self, name, function, *args):
         if self._textgen is None:
             return None
-        self._notify()
+        try:
+            self._notify()
+        except Exception:
+            _LOG.warning("Wait notice failed before questionnaire helper %s", name, exc_info=True)
         try:
             return function(*args)
         except Exception:

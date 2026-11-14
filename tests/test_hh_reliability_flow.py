@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config, Profile
+from core.config import Config, NegationCfg, Profile
 from core.db import DB
 from core.notify import Decision
 from core.onboard_gate import PROFILE_REQUIRED_TEXT
@@ -39,7 +39,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     fetch = AsyncMock(return_value='description')
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fetch)
     monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
-    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(side_effect=lambda text, profiles, stops: NS(passed=True, reason='', profiles=list(profiles))))
+    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(side_effect=lambda text, profiles, stops, negation: NS(passed=True, reason='', profiles=list(profiles))))
     result = NS(best_key=None, best_score=90, best_reason='ok', scores={})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90, 'salary': 'от 3000 USD'})))
     return ctx, fetch
@@ -321,7 +321,7 @@ def test_submit_releases_tg_claim_on_pause(tmp_path, monkeypatch, markup):
 ])
 def test_manual_apply_profiles(title, hh_text, tg_text, expected):
     profiles = {'a': Profile(filter_keywords=['designer']), 'b': Profile(filter_keywords=['developer'])}
-    ctx = NS(app=NS(profile=profiles['a'], profiles=profiles))
+    ctx = NS(app=NS(cfg=NS(tg_monitor=NS(filter=NS(negation=NegationCfg()))), profile=profiles['a'], profiles=profiles))
     assert set(runner._manual_apply_profiles(ctx, hh_text, title, tg_text)) == expected
 
 

@@ -73,6 +73,7 @@ from core.text_gen import (
     letter_variant,
     profile_tone,
 )
+from core.text_match import first_forbidden
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
 from part_hh.apply import apply_to_vacancy
@@ -1062,6 +1063,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     if paused(ctx):
         return
     cfg = ctx.app.cfg.hh
+    negation = ctx.app.cfg.tg_monitor.filter.negation   # #158: shared keyword-gate negation rules
     nf = ctx.notifier
     await _alert_missing_roles(ctx)
 
@@ -1119,8 +1121,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     v = dict(v)
                     v["_recovery"] = dict(existing)
                     recover_by_id.pop(v["id"], None)
-                hay = (v["title"] + " " + v["company"]).lower()
-                if not v.get("_recovery") and any(sw and sw.lower() in hay for sw in cfg.stop_words):
+                hay = v["title"] + "\n" + v["company"]
+                if not v.get("_recovery") and first_forbidden(hay, cfg.stop_words, negation) is not None:
                     ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="skipped")
                     ctx.db.update_hh(v["id"], skip_reason="стоп-слово")
                     continue
@@ -1197,7 +1199,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     # этого профиля. HH-поиск общий на все резюме -> вакансия проходит,
                     # если проходит хотя бы для одного профиля (глобальные стоп-слова
                     # TG здесь не применяются, как и раньше).
-                    gate = profile_keyword_gate(f"{v.get('title', '')}\n{text}", profiles, ())
+                    gate = profile_keyword_gate(f"{v.get('title', '')}\n{text}", profiles, (), negation)
                     if not gate.passed:
                         skip = gate_skip_reason(gate.reason)
                         if not ctx.db.hh_update_pre_send(
@@ -1653,10 +1655,12 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
 def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
     """Prefer profiles matching HH text, then profiles matching the TG post."""
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
-    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False)
+    negation = ctx.app.cfg.tg_monitor.filter.negation   # #158: same rules as the HH cycle
+    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False,
+                                         negation=negation)
     if hh_profiles:
         return hh_profiles
-    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False)
+    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False, negation=negation)
     if tg_profiles:
         return tg_profiles
     # Profiles may have changed since the TG card was sent; allow all as a last resort.

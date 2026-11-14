@@ -3,6 +3,7 @@ from datetime import UTC
 from types import SimpleNamespace as NS
 
 import part_tg_monitor as monitor
+from core.config import NegationCfg
 from core.db import DB
 
 
@@ -63,7 +64,7 @@ def test_origin_is_saved_and_escaped_in_delivered_card(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
     ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=NS(info=lambda *a: None),
              app=NS(profile=NS(filter_keywords=['recruiter']), cfg=NS(general=NS(timezone="UTC"), discovery=NS(enabled=False),
-                           tg_monitor=NS(low_info_cap=30, filter=NS(stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
+                           tg_monitor=NS(low_info_cap=30, filter=NS(negation=NegationCfg(), stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
     msg = NS(id=1, message="Recruiter remote\nОбязанности: подбор", entities=[], date=None,
              sender=NS(username="reposter"), sender_id=123,
              forward=NS(chat=None, sender=None, from_name="A <B> & C"))

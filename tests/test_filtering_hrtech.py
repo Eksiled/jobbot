@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from core.config import NegationCfg
 from part_tg_monitor.filtering import _kw_hit, keyword_match
 
 # Ключи HR-профиля (бывший глобальный список tg_monitor.filter.keywords, #148 п.2):
@@ -54,7 +55,7 @@ def _hr_profile():
     ],
 )
 def test_hrtech_keyword_match(tg_filter, text, expected):
-    decision, _, _ = keyword_match(text, tg_filter["keywords"], tg_filter["stop_words"])
+    decision, _, _ = keyword_match(text, tg_filter["keywords"], tg_filter["stop_words"], NegationCfg())
     assert decision == expected
 
 
@@ -66,7 +67,7 @@ def test_people_ops_keywords(tg_filter):
 
 def test_people_operations_manager_rejected(tg_filter):
     decision, _, _ = keyword_match(
-        "People Operations Manager", tg_filter["keywords"], tg_filter["stop_words"]
+        "People Operations Manager", tg_filter["keywords"], tg_filter["stop_words"], NegationCfg()
     )
     assert decision == "reject"
 
@@ -76,12 +77,12 @@ def test_people_operations_manager_rejected(tg_filter):
 # 'head offer hr' и 'head office hrd'.
 @pytest.mark.parametrize("text", ["task manager", "target manager", "taxi manager", "table manager", "target lead", "head offer hr", "head office hrd"])
 def test_english_nonfinal_tokens_do_not_match_prefixes(tg_filter, text):
-    assert keyword_match(text, tg_filter["keywords"], [])[0] != "pass"
+    assert keyword_match(text, tg_filter["keywords"], [], NegationCfg())[0] != "pass"
 
 
 @pytest.mark.parametrize("text", ["ta manager", "TA Lead", "head of hr"])
 def test_exact_english_nonfinal_tokens_match(tg_filter, text):
-    assert keyword_match(text, tg_filter["keywords"], [])[0] == "pass"
+    assert keyword_match(text, tg_filter["keywords"], [], NegationCfg())[0] == "pass"
 
 
 @pytest.mark.parametrize("text", ["подбор сотрудника", "подбору сотрудников"])
@@ -92,8 +93,8 @@ def test_employee_singular_and_plural_match(text):
 def test_hh_title_supplies_hr_context(tg_filter):
     keywords = tg_filter["keywords"]
     description = "Работа с международной командой и проведение интервью."
-    assert keyword_match(description, keywords, [])[0] != "pass"
-    assert keyword_match("Digital recruiter\n" + description, keywords, [])[0] == "pass"
+    assert keyword_match(description, keywords, [], NegationCfg())[0] != "pass"
+    assert keyword_match("Digital recruiter\n" + description, keywords, [], NegationCfg())[0] == "pass"
 
 
 @pytest.mark.parametrize("text", ["подбору персонала", "подбором персонала", "по подбору персонала", "подбор персонала"])
@@ -103,17 +104,17 @@ def test_phrase_matches_inflected_nonfinal_word(text):
 
 @pytest.mark.parametrize("text", ["Менеджер по подбору персонала", "HR менеджер", "точечный хайринг", "Talent Acquisition Manager"])
 def test_expanded_hr_keywords(tg_filter, text):
-    assert keyword_match(text, tg_filter["keywords"], [])[0] == "pass"
+    assert keyword_match(text, tg_filter["keywords"], [], NegationCfg())[0] == "pass"
 
 
 @pytest.mark.parametrize("text", ["user acquisition", "customer acquisition"])
 def test_acquisition_alone_is_not_hr_context(tg_filter, text):
-    assert keyword_match(text, tg_filter["keywords"], [])[0] != "pass"
+    assert keyword_match(text, tg_filter["keywords"], [], NegationCfg())[0] != "pass"
 
 
 def test_keyword_phrase_matches_newline(tg_filter):
     decision, matched, _ = keyword_match(
-        "Talent Acquisition\nOperations Lead", tg_filter["keywords"], tg_filter["stop_words"]
+        "Talent Acquisition\nOperations Lead", tg_filter["keywords"], tg_filter["stop_words"], NegationCfg()
     )
     assert decision == "pass"
     assert "talent acquisition operations" in matched
@@ -127,7 +128,7 @@ def test_keyword_phrase_matches_newline(tg_filter):
 ])
 def test_new_keyword_matches(tg_filter, keyword):
     assert keyword in tg_filter["keywords"]
-    decision, matched, _ = keyword_match(keyword, tg_filter["keywords"], tg_filter["stop_words"])
+    decision, matched, _ = keyword_match(keyword, tg_filter["keywords"], tg_filter["stop_words"], NegationCfg())
     assert decision == "pass"
     assert keyword in matched
 
@@ -140,7 +141,7 @@ def test_new_keyword_matches(tg_filter, keyword):
 def test_role_exclude_rejects_mass_hiring(tg_filter, text):
     for stop_words in (tg_filter["role_exclude"],
                        tg_filter["stop_words"] + tg_filter["role_exclude"]):
-        decision, _, reason = keyword_match(text, tg_filter["keywords"], stop_words)
+        decision, _, reason = keyword_match(text, tg_filter["keywords"], stop_words, NegationCfg())
         assert decision == "reject"
         assert reason.startswith("стоп-слово:")
 
@@ -151,7 +152,7 @@ def test_role_exclude_rejects_mass_hiring(tg_filter, text):
 def test_role_exclude_keeps_target_roles(tg_filter, text):
     for stop_words in (tg_filter["role_exclude"],
                        tg_filter["stop_words"] + tg_filter["role_exclude"]):
-        assert keyword_match(text, tg_filter["keywords"], stop_words)[0] == "pass"
+        assert keyword_match(text, tg_filter["keywords"], stop_words, NegationCfg())[0] == "pass"
 
 
 def test_tg_classify_rejects_role_before_llm(tg_filter):

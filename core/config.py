@@ -102,6 +102,34 @@ class ModelsCfg(BaseModel):
 _GLOBAL_KEYWORDS_WARNED = False
 
 
+class NegationCfg(BaseModel):
+    """#158: forbidden words (profile role_exclude, global stop words) under negation are
+    not a reject: «без массового подбора», «cold calling not required». Matcher —
+    core.text_match.match_negated; markers and exceptions are language data, not logic."""
+    before: list[str] = Field(default_factory=lambda: [
+        'без', 'не', 'нет', 'ни', 'никаких', 'никакого', 'никакой', 'никакие',
+        # owner decision 14.11 «Га»: «Не нужен массовый подбор» (window 0 needs the whole phrase)
+        'не нужен', 'не нужна', 'не нужно', 'не нужны', 'не требуется', 'не требуются',
+        'no', 'not', 'non', 'without', 'never', 'not required', 'not needed'])
+    after: list[str] = Field(default_factory=lambda: [
+        'не нужен', 'не нужна', 'не нужно', 'не нужны', 'не требуется', 'не требуются',
+        'не будет', 'нет', 'not required', 'not needed', 'not expected'])
+    # Look like negation but are not: «не только массовый подбор», «без опыта массового подбора».
+    exceptions: list[str] = Field(default_factory=lambda: [
+        'не только', 'не просто', 'не менее', 'не более', 'не меньше', 'не больше', 'не ниже',
+        'без опыта', 'нет опыта', 'not only', 'not just', 'no less', 'no more', 'not less',
+        'without experience', 'no experience'])
+    # Owner decision 14.11 (#158, «3б»): negation only right next to the match —
+    # «без массового», «не массовый» (0 words); after it — within the same noun group:
+    # «массовый подбор не нужен» (1 word: the rest of the phrase), but not
+    # «массовый подбор опыт не нужен» (the marker negates another noun).
+    # «Да»: the after-window applies only to a one-word forbidden element; a phrase
+    # («mass hiring») is already the whole noun group -> after-window 0
+    # («Mass hiring experience not required» stays a reject).
+    before_gap_words: int = Field(default=0, ge=0)   # words allowed between a `before` marker and the match
+    after_gap_words: int = Field(default=1, ge=0)    # one-word element: words between the match and an `after` marker
+
+
 class TgFilterCfg(BaseModel):
     # Deprecated 14.11 (#148 п.2): ключи keyword-гейта — только Profile.filter_keywords;
     # поле оставлено, чтобы грузился старый YAML (непустое — WARNING один раз); ignored.
@@ -110,6 +138,8 @@ class TgFilterCfg(BaseModel):
     # Deprecated 14.11 (#148 п.2): нецелевые роли — только Profile.role_exclude; поле
     # оставлено для старого YAML (непустое — WARNING один раз); ignored.
     role_exclude: list[str] = Field(default_factory=list)
+    # Negation rules of the keyword gate (TG, discovery, HH): role_exclude and stop words.
+    negation: NegationCfg = Field(default_factory=NegationCfg)
     use_llm: bool = True
     llm_on_keyword_match_only: bool = True
     require_remote: bool = False       # Deprecated (#148 п.5); retained for old YAML.

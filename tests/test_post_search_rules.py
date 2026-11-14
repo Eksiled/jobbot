@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from core.config import NegationCfg
 from part_tg_monitor.post_search import (
     aggregate_hits,
     build_notice,
@@ -11,7 +12,7 @@ from part_tg_monitor.post_search import (
     preview_stats,
 )
 
-FILTER = SimpleNamespace(stop_words=['курс'], require_remote=True)
+FILTER = SimpleNamespace(negation=NegationCfg(), stop_words=['курс'], require_remote=True)
 # Ключи generic-гейта — объединение filter_keywords профилей (#148 п.2); role_exclude
 # профиля в generic-гейт не входит.
 PROFILES = {'hr': SimpleNamespace(filter_keywords=['рекрут'], role_exclude=['массовый']),
@@ -125,6 +126,6 @@ def test_generic_gate_uses_union_of_profile_keywords_and_never_global():
     assert generic_vacancy('Vacancy: recruiter', FILTER, {'other': PROFILES['other']})
     assert not generic_vacancy('Vacancy: recruiter', FILTER, {'hr': PROFILES['hr']})
     # профили без ключей: generic-гейт ничего не пропускает (никакого глобального списка)
-    legacy = SimpleNamespace(keywords=['recruit'], stop_words=[], role_exclude=[])
+    legacy = SimpleNamespace(negation=NegationCfg(), keywords=['recruit'], stop_words=[], role_exclude=[])
     assert not generic_vacancy('Vacancy: recruiter', legacy, {'a': SimpleNamespace(filter_keywords=[])})
     assert not generic_vacancy('Vacancy: recruiter', legacy, {})

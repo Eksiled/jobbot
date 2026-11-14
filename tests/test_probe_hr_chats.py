@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.config import NegationCfg
 from scripts import probe_hr_chats as probe
 
 
@@ -132,7 +133,7 @@ def test_message_record_and_jsonl(tmp_path, caplog):
 def _app():
     from core.config import Profile
 
-    settings = SimpleNamespace(stop_words=[], require_remote=False, use_llm=True,
+    settings = SimpleNamespace(negation=NegationCfg(), stop_words=[], require_remote=False, use_llm=True,
                                llm_on_keyword_match_only=True)
     # ключи keyword-гейта — из профиля (#148 п.2)
     return SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=settings)),

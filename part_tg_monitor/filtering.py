@@ -14,6 +14,7 @@ from core.catalog import job_signal
 from core.relocation import has_relocation as has_relocation
 from core.relocation import work_format as work_format
 from core.text_match import _kw_hit as _kw_hit
+from core.text_match import first_forbidden
 from core.text_match import kw_pattern as kw_pattern
 
 NO_PROFILE_KEYWORDS_REASON = "нет ключевых слов профиля"
@@ -73,16 +74,17 @@ def union_keywords(profiles: Mapping) -> list[str]:
     return out
 
 
-def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGateResult:
+def profile_keyword_gate(text: str, profiles: Mapping, stop_words, negation) -> ProfileGateResult:
     """Keyword-гейт по профилям: текст проходит, если проходит ХОТЯ БЫ ДЛЯ ОДНОГО
     профиля — есть ключ из его filter_keywords И нет слова из его role_exclude.
     Профиль с пустыми filter_keywords ничего не пропускает (он неполный).
-    Глобальные стоп-слова отклоняют для всех (простая подстрока, как в keyword_match);
-    ключи и role_exclude — по границе слова (_kw_hit)."""
-    low = (text or "").lower()
-    for sw in stop_words or ():
-        if sw and sw.lower() in low:
-            return ProfileGateResult(stop_word=sw, reason=f"стоп-слово: {sw}")
+    Глобальные стоп-слова отклоняют для всех. Стоп-слова и role_exclude —
+    запрещающие слова: core.text_match.first_forbidden (граница слова + отрицание,
+    #158: «без массового подбора» — не отказ); ключи — по границе слова (_kw_hit).
+    negation — правила отрицания из конфига (tg_monitor.filter.negation), обязательны."""
+    sw = first_forbidden(text or "", stop_words, negation)
+    if sw is not None:
+        return ProfileGateResult(stop_word=sw, reason=f"стоп-слово: {sw}")
     # @упоминания — контакты, а не описание роли (как в keyword_match)
     text_for_kw = re.sub(r"@\w+", " ", text or "")
     passed: list[str] = []
@@ -92,7 +94,7 @@ def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGat
     for key, profile in (profiles or {}).items():
         keywords = profile_filter_keywords(profile)
         hits = [kw for kw in keywords if _kw_hit(text_for_kw, kw)]
-        bad = next((w for w in profile_role_exclude(profile) if _kw_hit(text_for_kw, w)), None)
+        bad = first_forbidden(text_for_kw, profile_role_exclude(profile), negation)
         if bad is not None:
             excluded[key] = bad
             if hits and excluded_with_hit is None:
@@ -112,9 +114,10 @@ def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGat
     return ProfileGateResult(excluded=excluded, reason=NO_PROFILE_KEYWORDS_REASON)
 
 
-def gate_eligible_profiles(text: str, profiles: Mapping, stop_words, *, llm_without_keywords: bool) -> dict:
+def gate_eligible_profiles(text: str, profiles: Mapping, stop_words, *, llm_without_keywords: bool,
+                           negation) -> dict:
     """Profiles eligible for classification and scoring under the keyword gate."""
-    gate = profile_keyword_gate(text, profiles, stop_words)
+    gate = profile_keyword_gate(text, profiles, stop_words, negation)
     return eligible_from_gate(gate, profiles, llm_without_keywords=llm_without_keywords)
 
 
@@ -136,7 +139,7 @@ def generic_vacancy(text, filter_cfg, profiles: Mapping) -> bool:
     keywords = union_keywords(profiles)
     if not keywords:
         return False
-    return (keyword_match(text, keywords, filter_cfg.stop_words)[0] == 'pass'
+    return (keyword_match(text, keywords, filter_cfg.stop_words, filter_cfg.negation)[0] == 'pass'
             and job_signal(text) >= 1)
 
 # @username (Telegram: 5-32 символа, начинается с буквы)
@@ -150,7 +153,7 @@ _RE_PHONE = re.compile(r"(?<!\w)\+?\d[\d\-\s()]{7,}\d(?!\w)")
 
 
 def keyword_match(
-    text: str, keywords: list[str], stop_words: list[str]
+    text: str, keywords: list[str], stop_words: list[str], negation
 ) -> tuple[str, list[str], str]:
     """Первый этап фильтра.
 
@@ -158,13 +161,13 @@ def keyword_match(
       decision = "pass"   — есть ключевое слово (или список ключей пуст)
       decision = "reject" — стоп-слово или ни одного ключа
 
-    Стоп-слова — простая подстрока (точные фразы/хэштеги).
+    Стоп-слова — запрещающие слова (first_forbidden: граница слова, хэштеги,
+    отрицание «без вебинаров» — не отказ, #158).
     Ключевые слова — по границе слова + суффикс (см. _kw_hit).
     """
-    low = text.lower()
-    for sw in stop_words:
-        if sw and sw.lower() in low:
-            return "reject", [], f"стоп-слово: {sw}"
+    sw = first_forbidden(text, stop_words, negation)
+    if sw is not None:
+        return "reject", [], f"стоп-слово: {sw}"
     # для матча ключей убираем @упоминания — это контакты, а не описание роли
     # (иначе DevOps-вакансия с «@recruiterAndrey» ловится на 'recruit')
     text_for_kw = re.sub(r"@\w+", " ", text)

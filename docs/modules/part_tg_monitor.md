@@ -159,17 +159,29 @@
   HR/HRBP, но НЕ `through`/`hryvnia`. В фразах суффикс у последнего и кириллических нефинальных слов
   (склонения); EN-нефинальные матчатся точно (`ta manager` ≠ `task manager`). **Базовый `_kw_hit`
   переиспользуют `catalog`/`direction`/`channel_value`.**
-- `keyword_match(text, keywords, stop_words)` → `(decision, matched, reason)`. Стоп-слова = подстрока;
+- **Запрещающие слова с отрицанием (#158, 14.11) — ЕДИНЫЙ матчер в `core/text_match.py`, чистый:** `forbidden_pattern(word)` —
+  семантика `kw_pattern` (начало слова + падежи), для слова с не-буквенным началом (`#резюме`) левая граница `(?<!\w)`;
+  `match_negated(text, start, end, rules)` — совпадение под отрицанием: маркер `rules.before` не дальше `before_gap_words` слов до
+  совпадения или `rules.after` не дальше `after_gap_words` слов после — ТОЛЬКО в той же части предложения (границы: `.!?;,`, скобки,
+  `•`, `|`, перевод строки, тире с пробелами); `rules.exceptions` («не только», «без опыта») вырезаются до проверки;
+  `forbidden_hit(text, word, rules)` — есть вхождение НЕ под отрицанием; `first_forbidden(text, words, rules)` — первое такое слово.
+  Правила — `NegationCfg` (`tg_monitor.filter.negation`, маркеры из конфига). Через `first_forbidden` идут ВСЕ списки запрещающих
+  слов: `role_exclude` профиля и глобальные `stop_words` (TG-гейт, discovery/pull/post_search через `generic_vacancy`), HH — стоп-слова
+  `hh.stop_words` по заголовку+компании и `role_exclude` через `profile_keyword_gate`. Хабр и LinkedIn запрещающих списков не применяют.
+  Совпадение под отрицанием — не отказ и на карточке НЕ показывается (решение владельца 14.11 «1а»). Окна: до — 0 слов, после — 1
+  (решение «3б»), у многословного совпадения (фраза) после — 0 (решение «Да»). `negation` — ОБЯЗАТЕЛЬНЫЙ параметр гейтов (без молчаливых дефолтов); тест-страж проверяет каждый вызов в коде (с учётом псевдонимов импорта; чужие одноимённые методы не считаются).
+- `keyword_match(text, keywords, stop_words, negation)` → `(decision, matched, reason)`. Стоп-слова — `first_forbidden`
+  (до #158 — подстрока; теперь начало слова: вхождение внутри другого слова не ловится);
   ключи = по границе слова. **@упоминания вырезаются перед матчем ключей** (контакт `@recruiterX` не
   должен ловиться на `recruit`).
-- **Keyword-гейт по профилям (#148 п.2, 14.11, решение владельца «1б/2б»):** `profile_keyword_gate(text, profiles, stop_words) ->
+- **Keyword-гейт по профилям (#148 п.2, 14.11, решение владельца «1б/2б»):** `profile_keyword_gate(text, profiles, stop_words, negation) ->
   ProfileGateResult` (`profiles` прошедших по порядку, `matched` — объединение, `stop_word`, `excluded` профиль→слово, `reason`, `.passed`).
   Текст проходит, если для ХОТЯ БЫ ОДНОГО профиля есть его ключ (`Profile.filter_keywords`) и нет его `role_exclude`; профиль без
   `filter_keywords` ничего не пропускает (он неполный, `filter_keywords` — в `REQUIRED_SCORING_FIELDS`). Глобальные `stop_words` —
-  подстрока, для всех; ключи и `role_exclude` — по началу слова (`role_exclude` раньше был подстрокой — принято 14.11: вхождение внутри слова больше не ловится, учитывать при переносе списков). Причины: «стоп-слово: X»,
+  для всех; `stop_words` и `role_exclude` — `first_forbidden` (с отрицанием, #158; `negation` обязателен — `tg_monitor.filter.negation`), ключи — по началу слова (`role_exclude` раньше был подстрокой — принято 14.11: вхождение внутри слова больше не ловится, учитывать при переносе списков). Причины: «стоп-слово: X»,
   «role_exclude: X», `NO_PROFILE_KEYWORDS_REASON`; TG показывает `TG_NO_KEYWORDS_REASON` «в посте нет ключевых слов профиля».
   **Скорятся и режутся по формату ТОЛЬКО профили, прошедшие гейт** (решение владельца 14.11, HH и TG): `gate_eligible_profiles(text,
-  profiles, stop_words, *, llm_without_keywords) -> dict` — прошедшие; если никто и `llm_without_keywords` (TG `llm_on_keyword_match_only=False`)
+  profiles, stop_words, *, llm_without_keywords, negation) -> dict` — прошедшие; если никто и `llm_without_keywords` (TG `llm_on_keyword_match_only=False`)
   — профили с ключами без сработавшего `role_exclude`; стоп-слово → `{}`. TG пересчитывает набор из текста поста при доставке/ретрае
   (в БД не хранится; `eligible_from_gate(gate, profiles, *, llm_without_keywords)` — тот же отбор по уже посчитанному `ProfileGateResult`,
   чтобы отказ по глобальному стоп-слову сохранялся как «стоп-слово: X»), HH — один раз на вакансию у гейта (текст гейта = заголовок + описание, работает и при пустом описании).

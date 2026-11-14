@@ -7,7 +7,7 @@ from test_scoring_v2_profiles import profiles
 
 import part_tg_monitor as monitor
 import part_tg_outreach as outreach
-from core.config import Config, GeneralCfg, Profile
+from core.config import Config, GeneralCfg, NegationCfg, Profile
 from core.db import DB
 from core.letter_flags import detect_flags
 from core.letter_guard import from_profile
@@ -209,7 +209,7 @@ def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut
         textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
         app=SimpleNamespace(profile=profile, profiles={'default': profile}, cfg=SimpleNamespace(
             general=SimpleNamespace(timezone='UTC', relocation_penalty=15),
-            tg_monitor=SimpleNamespace(min_match_score=40, low_info_cap=30, filter=SimpleNamespace(stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
+            tg_monitor=SimpleNamespace(min_match_score=40, low_info_cap=30, filter=SimpleNamespace(negation=NegationCfg(), stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     try:
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')

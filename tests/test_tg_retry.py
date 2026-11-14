@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import SendMessage
 
 import part_tg_monitor as monitor
+from core.config import NegationCfg
 from core.db import DB, SCHEMA
 from part_tg_monitor.retry import retry_decision
 
@@ -39,7 +40,7 @@ def env(tmp_path, monkeypatch):
     async def send(text, **kwargs):
         sent.append(text)
     cfg = NS(min_match_score=0, low_info_cap=30, retry_interval_minutes=20, retry_max_attempts=2,
-             retry_max_age_hours=48, filter=NS(stop_words=[], use_llm=False, llm_on_keyword_match_only=True))
+             retry_max_age_hours=48, filter=NS(negation=NegationCfg(), stop_words=[], use_llm=False, llm_on_keyword_match_only=True))
     ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger("test"),
              app=NS(profile=NS(filter_keywords=['recruiter']), cfg=NS(tg_monitor=cfg, discovery=NS(enabled=False),
                            general=NS(timezone="UTC"))))

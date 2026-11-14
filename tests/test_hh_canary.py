@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 import part_hh
+from core.config import NegationCfg
 from core.db import DB
 from part_hh import apply, block, canary, canary_io, parser, runner
 
@@ -113,7 +114,7 @@ class MetaDB:
 
 def context():
     hh = SimpleNamespace(base_url='https://hh.ru', canary_keep_runs=7)
-    cfg = SimpleNamespace(hh=hh, general=SimpleNamespace(timezone='UTC'), resumes=[])
+    cfg = SimpleNamespace(tg_monitor=SimpleNamespace(filter=SimpleNamespace(negation=NegationCfg())), hh=hh, general=SimpleNamespace(timezone='UTC'), resumes=[])
     db = MetaDB()
     db.set_meta('hh_resume_ids', '{"default":"id"}')
     return SimpleNamespace(db=db, log=logging.getLogger(__name__), hh_running=False,

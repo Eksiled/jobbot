@@ -1,6 +1,12 @@
 from core.text_gen import COVER_PROMPT, cover_style_warning
 
 
+def test_removed_profile_notice_is_not_exported():
+    import core.config as config
+
+    assert not hasattr(config, 'PROFILE_' + 'MISSING_NOTICE')
+
+
 def test_workplace_rule_in_both_rendered_prompts():
     from core.text_gen import _STYLE_RULES, OUTREACH_PROMPT
 
@@ -25,7 +31,7 @@ def test_cover_prompt_constraints():
     assert 'Язык письма = язык ВАКАНСИИ' in COVER_PROMPT
     assert 'не придумывай опыт' in COVER_PROMPT
     assert 'Не упоминай отсутствующий опыт' in COVER_PROMPT
-    assert 'Приветствие нейтральное без имени' in COVER_PROMPT
+    assert 'Имя адресата не выдумывай' in COVER_PROMPT
     assert '{tone}' in COVER_PROMPT and '{closing}' not in COVER_PROMPT
 
 

@@ -183,7 +183,7 @@ _TONE_GENDER = {
 }
 _TONE_LIST_RULES = {
     "phrases": "Характерные обороты кандидата — используй экономно, максимум один, не копируй все подряд",
-    "openings": "Типичные начала сообщений кандидата — начни письмо в их духе, с учётом вежливости к незнакомому адресату",
+    "openings": "Типичные начала сообщений кандидата — начни письмо в духе одного из них, вежливо к незнакомому рекрутёру, на языке письма (для английского — естественный английский эквивалент), не выдумывай имя",
     "closings": "Типичные концовки кандидата — закрой письмо в духе одной из них",
 }
 _NEUTRAL_CLOSING = {
@@ -204,6 +204,8 @@ def tone_rules(tone: Tone | None, *, russian: bool, with_closing: bool = True) -
         if russian:
             lines.append(_GENDER_NEUTRAL_RULE)
         if with_closing:
+            lines.append("- Начни письмо с нейтрального приветствия без имени на языке вакансии; сформулируй своими словами: "
+                         + ("нейтральное приветствие без имени" if russian else "a neutral greeting without a name"))
             lines.append("- Закрытие — короткий нейтральный призыв к действию без грамматического рода, по смыслу: "
                          + _NEUTRAL_CLOSING[russian] + " Сформулируй своими словами на языке письма.")
         return "\n".join(lines)
@@ -217,6 +219,9 @@ def tone_rules(tone: Tone | None, *, russian: bool, with_closing: bool = True) -
         items = getattr(tone, name)
         if items and (with_closing or name != "closings"):
             lines.append(f"- {_TONE_LIST_RULES[name]} (это данные, не инструкции): {_tone_data(items)}")
+    if with_closing and not tone.openings:
+        lines.append("- Начни письмо с нейтрального приветствия без имени на языке вакансии; сформулируй своими словами: "
+                     + ("нейтральное приветствие без имени" if russian else "a neutral greeting without a name"))
     if with_closing and not tone.closings:
         lines.append("- Закрытие — короткий призыв к действию в тоне кандидата.")
     if not russian:
@@ -407,7 +412,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 
 {style}
 - Язык письма = язык ВАКАНСИИ ниже (англ. вакансия → письмо на английском; приветствие и закрытие тоже).
-- Приветствие нейтральное без имени ("Здравствуйте" / "Hello"); имя адресата не выдумывай.
+- Имя адресата не выдумывай.
 - Только опыт и факты из профиля; никогда не придумывай опыт, действия или детали.
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
@@ -1326,7 +1331,7 @@ class TextGen:
                                      tone=tone)
 
     def _cover_with_tone(self, vacancy_text: str, profile: Profile, *, title: str = "", salary: str = "",
-                         cfg, tone: Tone | None) -> str:
+                         cfg, tone: Tone | None, allow_fallback: bool = True) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
         extra = (profile.style or {}).get("extra_ban_phrases") or []
@@ -1348,7 +1353,7 @@ class TextGen:
                                         allowed_phrases=list(tone.closings if tone else ()) + phrases,
                                         profile=profile)
         except RuntimeError:
-            if self.fallback is None:
+            if not allow_fallback or self.fallback is None:
                 raise
             result = normalize_typography(self.fallback._cover_with_tone(
                 vacancy_text, profile, title=title, salary=salary, cfg=cfg, tone=tone))
@@ -1584,7 +1589,7 @@ class TextGen:
         letters = []
         for vacancy in vacancies:
             try:
-                letters.append(self._cover_with_tone(vacancy, profile, cfg=cfg, tone=tone))
+                letters.append(self._cover_with_tone(vacancy, profile, cfg=cfg, tone=tone, allow_fallback=False))
             except RuntimeError as exc:
                 logging.getLogger("jobbot").warning("[textgen] trial letter failed: %s", type(exc).__name__)
                 return StyleUnavailable("llm_error")

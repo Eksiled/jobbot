@@ -239,3 +239,18 @@ def test_trial_letters_failure_is_unavailable():
                              languages=('ru', 'ru')) == StyleUnavailable('llm_error')
     with pytest.raises(ValueError):
         gen.trial_letters(Profile(target_roles=['Аналитик']), tone, cfg=Config(), languages=('fr',))
+
+
+@pytest.mark.parametrize('method', ['sample', 'tone', 'trial'])
+def test_style_step_never_uses_fallback_on_primary_failure(method):
+    gen = _gen(RuntimeError('down'))
+    gen.fallback = Mock()
+    if method == 'sample':
+        result = gen.check_style_sample(SAMPLE, 'friends', cfg=Config())
+    elif method == 'tone':
+        result = gen.infer_tone([('friends', SAMPLE)], cfg=Config())
+    else:
+        tone = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ())
+        result = gen.trial_letters(Profile(target_roles=['Role']), tone, cfg=Config(), languages=('en',))
+    assert result == StyleUnavailable('llm_error')
+    assert not gen.fallback.mock_calls

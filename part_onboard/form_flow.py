@@ -1019,13 +1019,12 @@ async def remind_tick(ctx) -> None:
 
 def _touch(ctx, draft: dict) -> dict:
     """Любое действие в анкете — активность: сдвигаем `updated_at` (сбой записи — WARN, анкета идёт дальше)."""
-    touched = {**draft, "updated_at": fs.utcnow()}
+    draft["updated_at"] = fs.utcnow()
     try:
-        save_draft(ctx.db, touched)
+        save_draft(ctx.db, draft)
     except Exception:
         _LOG.warning("Could not record questionnaire activity", exc_info=True)
-        return draft
-    return touched
+    return draft
 
 
 def remind_is_off(ctx) -> bool:

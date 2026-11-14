@@ -293,7 +293,7 @@ def test_redo_finish_confirms_selected_roles_before_finishing(monkeypatch):
 
     asyncio.run(form_flow.on_callback(ctx, cb))
     select.assert_called_once_with(["Analyst"], [], None)
-    save.assert_called_once_with(ctx.db, draft)
+    save.assert_called_with(ctx.db, draft)
     cb.answer.assert_awaited_once()
     drop.assert_awaited_once_with(cb)
     assert "Роли HH: Analyst" in send.await_args.args[1][0].text

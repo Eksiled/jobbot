@@ -297,11 +297,12 @@ async def profile_menu(ctx, cb, action):
         return
     if action == "prof":
         _profile_flow.pop(ctx.notifier.owner_id, None)
-        await cb.message.edit_text(_profiles_text(cfg.resumes), reply_markup=_kb([
-            [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
-             ("🗑 Удалить", "set:profdel")],
-            [("✍️ Стиль писем", "ostyle:menu")],
-            [("⬅ Назад", "set:menu")]]))
+        rows = [[("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
+                 ("🗑 Удалить", "set:profdel")]]
+        if form_flow.remind_is_off(ctx):
+            rows.append([("📝 Продолжить анкету", form_flow.fs.CB_CONTINUE)])
+        await cb.message.edit_text(_profiles_text(cfg.resumes), reply_markup=_kb(
+            rows + [[("✍️ Стиль писем", "ostyle:menu")], [("⬅ Назад", "set:menu")]]))
     elif action == "profedit" or action.startswith(("profedit:", "profedit_title:", "profedit_headline:", "profedit_hh:", "profedit_dir:", "profredo:")):
         if not profile_allowed(ctx.app.root, cfg.resumes):
             await cb.answer("Изменение профилей недоступно в этом режиме.", show_alert=True)
@@ -511,5 +512,7 @@ async def setup(ctx) -> None:
                         profile_step("profedit_title", "profedit_headline", "profedit_hh"))
     dp.callback_query.register(profile_callback, F.data.startswith("profile:"), F.from_user.id == owner)
     form_flow.register(ctx)
+    ctx.scheduler.add_job(form_flow.remind_tick, "interval", minutes=ctx.app.cfg.onboard.remind_check_minutes,
+                          args=[ctx], id="onboard_remind", replace_existing=True)
     from part_onboard import style_flow
     style_flow.register(ctx)

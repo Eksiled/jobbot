@@ -79,6 +79,8 @@ CB_FIX_BACK = PREFIX + "fpb"
 CB_REROLES = PREFIX + "rr"
 CB_NEW = PREFIX + "new"
 CB_LATER = PREFIX + "later"
+CB_REMIND_OFF = PREFIX + "roff"
+CB_SHADOW = PREFIX + "shadow"
 
 LABEL_CANCEL = "Отменить анкету"
 LABEL_SKIP_FOR_NOW = "Пропустить пока"

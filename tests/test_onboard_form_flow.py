@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardMarkup
 
 import part_onboard
 from core import config as app_config
+from core import settings_menu
 from core.config import Config, Profile
 from core.cv_store import read_draft_cv
 from core.onboard_form import FIELDS, list_limit_reject, missing_fields
@@ -131,17 +132,22 @@ class Chat:
     def last_text(self):
         return self.sent[-1][0]
 
+    def all_labels(self):
+        return [label for _, rows in self.sent for row in rows for label, _ in row]
+
     def all_text(self):
         return "\n".join(text for text, _ in self.sent)
 
 
 class Env:
-    def __init__(self, root, db=None, textgen=None):
+    def __init__(self, root, db=None, textgen=None, autopilot="shadow"):
         self.chat = Chat()
         self.db = db or FakeDB()
         self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}, config_file_channels=set()),
                       notifier=NS(owner_id=OWNER, bot=NS(download=self._download)),
                       db=self.db, textgen=textgen or FakeTextgen())
+        # По умолчанию тень уже включена — блок К4 не мешает проверкам последнего сообщения.
+        self.ctx.app.cfg.general.autopilot.tg_outreach_mode = autopilot
 
     async def _download(self, document, destination):
         Path(destination).write_bytes(document.content)
@@ -260,6 +266,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(app_config, "OVERRIDES_PATH", tmp_path / "own/overrides.yaml")
     override = Mock()
     monkeypatch.setattr(part_onboard, "set_override", override)
+    monkeypatch.setattr(settings_menu, "set_override", Mock())
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=""))
     monkeypatch.setattr(form_flow, "queue_existing_subscriptions", AsyncMock(return_value=""))
@@ -318,6 +325,47 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     assert any(("🔗 Привязать HH-резюме", "set:profedit_hh:specialist") in row for _, rows in env.chat.sent for row in rows)
     assert "Хочешь настроить стиль" in env.chat.last_text()
     assert_callbacks(env)
+
+
+def test_shadow_block_after_style_offer_when_autopilot_off(tmp_path):
+    env = Env(tmp_path, autopilot="off")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert "Хочешь настроить стиль" in env.chat.sent[-2][0]
+    assert env.chat.labels() == ["Включить тень"]
+
+
+def test_no_shadow_block_when_shadow_already_on(tmp_path):
+    env = Env(tmp_path, autopilot="shadow")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert "Включить тень" not in env.chat.all_labels()
+
+
+def test_shadow_block_only_after_first_profile(tmp_path):
+    env = Env(tmp_path, autopilot="off")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert env.chat.labels() == ["Включить тень"]
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+
+    asyncio.run(scenario())
 
 
 def test_style_offer_only_after_first_profile(tmp_path):

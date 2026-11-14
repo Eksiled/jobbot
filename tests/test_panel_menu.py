@@ -387,6 +387,8 @@ def test_onboard_command_and_panel_share_start(monkeypatch):
     ctx = context()
     ctx.notifier.bot = Mock()
     ctx.textgen = None
+    ctx.scheduler = Mock()
+    ctx.app.cfg.onboard.remind_check_minutes = 30
     start = AsyncMock()
     monkeypatch.setattr(part_onboard, 'start_onboard', start)
     asyncio.run(part_onboard.setup(ctx))

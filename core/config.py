@@ -353,6 +353,9 @@ class OnboardCfg(BaseModel):
     enabled: bool = True
     # #164: сколько дней ждать одобрения заявки до перехода на чтение без подписки.
     request_wait_days: int = Field(default=7, ge=1)
+    # #150 К3: напоминание о брошенной анкете — через сколько часов тишины, как часто проверять (тихие часы — tg_outreach.autopilot_quiet_*).
+    remind_after_hours: int = Field(default=24, ge=1)
+    remind_check_minutes: int = Field(default=30, ge=1)
     aggregator_streak: int = Field(default=5, ge=1)
     aggregator_allow_channels: list[str] = Field(default_factory=list)
     employer_link_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_EMPLOYER_HOSTS))

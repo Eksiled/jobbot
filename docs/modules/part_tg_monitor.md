@@ -297,7 +297,16 @@
   `low_jobs` (`job_rate` < `direction_min_job_share`=0.3), `spam` (`post_search.ad_share` ≥ `spam_cutoff`),
   `aggregator` (серия > `aggregator_streak`, кроме `aggregator_allow_channels`), `ok` · состояние `parse_existing_state`
   (битое → пустое + WARN, кривые пункты очереди отбрасываются) / `existing_finish` / `existing_retry` ·
-  `existing_report_text(listened, queued)` / `existing_summary_text(state)` (только текущая партия: `reported`).
+  `existing_report_text(listened, queued)` / `existing_summary_text(state)` (только текущая партия: `reported`; после
+  итога «отчитанными» становятся все проверенные, в т.ч. `gave_up`; повторная постановка снимает отметку).
+  Пороги «живости» — `onboard.liveness_active_days`/`liveness_recent_days` через `core.catalog_labels.liveness`
+  (`dead` = вердикт «мёртвый»). Посты без текста, но со ссылкой/кнопкой идут в правило «агрегатор»; доля вакансий,
+  реклама и минимум постов — только по текстовым.
+  **Лимит (решение владельца «Па», 14.11):** `onboard.existing_daily_cap`=100 каналов в местные сутки (поля состояния
+  `day`/`checked`; канал с `about`+`read` — один раз); исчерпан — ждём следующих суток. **Отложенный запуск («Ра»):**
+  мониторинг на паузе / FloodWait-бэкофф / FloodWait на `get_dialogs` → ключ профиля в `pending`, текст «проверю
+  автоматически»; фоновый цикл, когда мониторинг работает, запускает его один раз и шлёт отчёт. **Направление («Сб»):**
+  прошедшие отсев получают `purpose_direction` = направление профиля, для которого шла проверка (`profile_direction`).
   I/O (`channel_onboard_io.py`): `start_existing_subscriptions(ctx, client, index_dialogs, profile_key)` (хук
   `ctx.tg_existing_subscriptions`): канал каталога `purpose='vacancies'`, `kind='channel'`, не `rejected`, спам ниже
   порога → сразу строка `channel_onboard` push/active/`was_member=1` + `tg_onboard_listen`; размеченный иначе — не

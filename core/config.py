@@ -398,6 +398,15 @@ class OnboardCfg(BaseModel):
     existing_min_posts: int = Field(default=5, ge=1)
     existing_delay_seconds: IntPair = Field(default_factory=lambda: [20, 60])
     existing_max_attempts: int = Field(default=3, ge=1)
+    existing_daily_cap: int = Field(default=100, ge=1)
+    liveness_active_days: int = Field(default=30, ge=1)
+    liveness_recent_days: int = Field(default=90, ge=1)
+
+    @model_validator(mode='after')
+    def validate_liveness_days(self):
+        if self.liveness_active_days > self.liveness_recent_days:
+            raise ValueError('liveness active days must not exceed recent days')
+        return self
 
     @field_validator('existing_delay_seconds')
     @classmethod
@@ -1216,13 +1225,10 @@ def load_app(
                 existing.add(ch.lstrip("@").lower())
 
     # исключаем каналы, убранные авто-пруннингом (data/removed_channels.txt)
-    if REMOVED_CHANNELS_PATH.exists():
-        removed = {l.strip().lstrip("@").lower()
-                   for l in REMOVED_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
-                   if l.strip() and not l.strip().startswith("#")}
-        if removed:
-            cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
-                                       if c.lstrip("@").lower() not in removed]
+    removed = removed_channels()
+    if removed:
+        cfg.tg_monitor.channels = [c for c in cfg.tg_monitor.channels
+                                   if c.lstrip("@").lower() not in removed]
 
     return App(settings=settings, cfg=cfg, profile=profile, profiles=profiles,
                config_file_channels=config_file_channels)
@@ -1242,15 +1248,19 @@ def append_extra_channel(username: str) -> None:
             fh.write(uname + "\n")
 
 
+def removed_channels() -> set[str]:
+    if not REMOVED_CHANNELS_PATH.exists():
+        return set()
+    return {line.strip().lstrip('@').lower()
+            for line in REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
+            if line.strip() and not line.strip().startswith('#')}
+
+
 def add_removed_channel(username: str) -> None:
     """Пометить канал как убранный из пула (data/removed_channels.txt), идемпотентно."""
     uname = "@" + username.lstrip("@")
     REMOVED_CHANNELS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    existing = set()
-    if REMOVED_CHANNELS_PATH.exists():
-        existing = {l.strip().lstrip("@").lower()
-                    for l in REMOVED_CHANNELS_PATH.read_text(encoding="utf-8").splitlines()
-                    if l.strip()}
+    existing = removed_channels()
     if uname.lstrip("@").lower() not in existing:
         with REMOVED_CHANNELS_PATH.open("a", encoding="utf-8") as fh:
             fh.write(uname + "\n")

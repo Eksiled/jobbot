@@ -48,8 +48,9 @@ def _save_existing(ctx, state):
     ctx.db.set_meta(EXISTING_SUBS_KEY, json.dumps(state, ensure_ascii=False))
 
 
-async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key):
-    from core.config import REMOVED_CHANNELS_PATH
+async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key, *, pending_only=False):
+    from core.config import removed_channels
+    from core.direction import profile_direction
     from part_tg_monitor.channel_onboard import (
         EXISTING_SUBS_KEY,
         existing_channels,
@@ -60,13 +61,28 @@ async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key):
     )
 
     async with ctx.tg_onboard_lock:
-        if not ctx.monitoring_active or in_flood_backoff(ctx):
-            raise RuntimeError('Telegram monitoring paused or flood backoff')
-        dialogs = await dialogs_index(ctx, client, index_dialogs)
         state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
-        removed = (REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
-                   if REMOVED_CHANNELS_PATH.exists() else [])
-        excluded = list(ctx.app.cfg.tg_monitor.channels) + removed
+        if pending_only and profile_key not in state['pending']:
+            return None
+        def defer():
+            if profile_key not in state['pending']:
+                state['pending'].append(profile_key)
+            _save_existing(ctx, state)
+            return 'Проверю твои подписки автоматически, когда мониторинг Telegram снова заработает.'
+
+        if not ctx.monitoring_active or in_flood_backoff(ctx):
+            return defer()
+        try:
+            dialogs = await dialogs_index(ctx, client, index_dialogs)
+        except Exception as exc:
+            if flood_seconds(exc) is not None:
+                return defer()
+            raise
+        state['pending'] = [key for key in state['pending'] if key != profile_key]
+        profiles = getattr(ctx.app, 'profiles', None) or {}
+        profile = profiles.get(profile_key) if profiles else getattr(ctx.app, 'profile', None)
+        direction = profile_direction(profile) if profile is not None else None
+        excluded = list(ctx.app.cfg.tg_monitor.channels) + list(removed_channels())
         excluded += [row['username'] for row in ctx.db.onboard_list()]
         excluded += [name for name, verdict in state['done'].items() if verdict != 'gave_up']
         excluded += [item['username'] for item in state['queue']]
@@ -89,8 +105,10 @@ async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key):
             title = getattr(entity, 'title', '') or ''
             stage = 'read' if existing_words_match(title, ctx.app.cfg.onboard.existing_job_words, words) else 'about'
             state['queue'].append(dict(username=name, peer_id=entity.id, access_hash=entity.access_hash,
-                                       title=title, stage=stage, attempts=0))
+                                       title=title, stage=stage, attempts=0, direction=direction))
             state['done'].pop(name, None)
+            state['reported'] = [n for n in state['reported'] if n != name]
+            state['listened'] = [n for n in state['listened'] if n != name]
             queued += 1
         if queued:
             state['notify'] = True
@@ -121,7 +139,9 @@ async def existing_subs_once(ctx, client, index_dialogs):
     from telethon.tl.types import InputChannel, InputPeerChannel
 
     from core.catalog import job_rate
-    from core.config import REMOVED_CHANNELS_PATH
+    from core.catalog_labels import liveness
+    from core.config import removed_channels
+    from core.timeutils import local_day_bounds_utc
     from part_tg_monitor.channel_onboard import (
         EXISTING_SUBS_KEY,
         existing_finish,
@@ -133,6 +153,30 @@ async def existing_subs_once(ctx, client, index_dialogs):
         parse_existing_state,
     )
     from part_tg_monitor.post_search import ad_share
+
+    if not ctx.monitoring_active or in_flood_backoff(ctx):
+        return False
+    state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
+    if state['pending']:
+        key = state['pending'][0]
+        try:
+            report = await start_existing_subscriptions(ctx, client, index_dialogs, key, pending_only=True)
+        except Exception:
+            ctx.log.warning('[tg_existing_subs] pending start failed', exc_info=True)
+            async with ctx.tg_onboard_lock:
+                state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
+                if key in state['pending']:
+                    state['pending'].remove(key)
+                    state['pending'].append(key)
+                    _save_existing(ctx, state)
+        else:
+            state = parse_existing_state(ctx.db.get_meta(EXISTING_SUBS_KEY))
+            if report is not None and key not in state['pending']:
+                try:
+                    await ctx.notifier.send(report)
+                except Exception:
+                    ctx.log.warning('[tg_existing_subs] pending report failed', exc_info=True)
+            return True
 
     async with ctx.tg_onboard_lock:
         if not ctx.monitoring_active or in_flood_backoff(ctx):
@@ -146,14 +190,22 @@ async def existing_subs_once(ctx, client, index_dialogs):
                     ctx.log.warning('[tg_existing_subs] summary failed', exc_info=True)
                 else:
                     state['notify'] = False
-                    # gave_up names stay unreported: a rerun re-queues and re-counts them.
                     state['reported'] = sorted(set(state['reported']) | set(state['listened'])
-                                               | {k for k, v in state['done'].items() if v != 'gave_up'})
+                                               | set(state['done']))
                     _save_existing(ctx, state)
             return False
         item = state['queue'][0]
         name = item['username']
         cfg = ctx.app.cfg.onboard
+        day = local_day_bounds_utc(ctx.app.cfg)[2]
+        if state['day'] != day:
+            state['day'], state['checked'] = day, []
+        if name not in state['checked']:
+            if len(state['checked']) >= cfg.existing_daily_cap:
+                _save_existing(ctx, state)
+                return False
+            state['checked'].append(name)
+            _save_existing(ctx, state)
         try:
             if item['stage'] == 'about':
                 with reconnect_cancel_as_network():
@@ -168,16 +220,17 @@ async def existing_subs_once(ctx, client, index_dialogs):
                 with reconnect_cancel_as_network():
                     messages = await client.get_messages(InputPeerChannel(item['peer_id'], item['access_hash']),
                                                          limit=cfg.existing_read_posts)
-                posts = [_existing_post(m, name) for m in messages if (getattr(m, 'message', None) or '').strip()]
+                posts = [_existing_post(m, name) for m in messages]
+                posts = [p for p in posts if p['text'].strip() or p['links'] or p['buttons']]
                 now = datetime.now(UTC)
                 verdict = existing_verdict(posts, now=now, min_posts=cfg.existing_min_posts,
                     min_job_share=cfg.direction_min_job_share, spam_cutoff=cfg.spam_cutoff,
                     aggregator_streak=cfg.aggregator_streak, employer_hosts=cfg.aggregator_link_hosts,
-                    allow_channels=cfg.aggregator_allow_channels, username=name)
+                    allow_channels=cfg.aggregator_allow_channels, username=name,
+                    active_days=cfg.liveness_active_days, recent_days=cfg.liveness_recent_days)
                 if verdict == 'ok':
                     entity = (await dialogs_index(ctx, client, index_dialogs)).get(name)
-                    removed = (REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
-                               if REMOVED_CHANNELS_PATH.exists() else [])
+                    removed = removed_channels()
                     if entity is None:
                         existing_finish(state, 'not_member')
                         _save_existing(ctx, state)
@@ -187,15 +240,18 @@ async def existing_subs_once(ctx, client, index_dialogs):
                         existing_finish(state, 'known')
                         _save_existing(ctx, state)
                         return True
-                    rate = job_rate([p['text'] for p in posts])
-                    newest = max(p['date'] for p in posts if p['date'] is not None)
-                    last = datetime.fromtimestamp(newest, UTC).isoformat()
-                    fields = dict(channel_id=str(item['peer_id']), title=item['title'], posts_seen=len(posts),
-                                  job_posts=round(rate * len(posts)), job_rate=rate,
-                                  spam_share=ad_share(posts), last_post_ts=last)
+                    text_posts = [p for p in posts if p['text'].strip()]
+                    rate = job_rate([p['text'] for p in text_posts])
+                    dates = [p['date'] for p in posts if p['date'] is not None]
+                    last = datetime.fromtimestamp(max(dates), UTC).isoformat() if dates else None
+                    fields = dict(channel_id=str(item['peer_id']), title=item['title'], posts_seen=len(text_posts),
+                                  job_posts=round(rate * len(text_posts)), job_rate=rate,
+                                  spam_share=ad_share(text_posts), last_post_ts=last)
                     ctx.db.insert_hashtag_catalog_channel(name, source='tg_existing', **fields)
                     ctx.db.label_existing_catalog(name, **fields,
-                        liveness='active_30d' if newest >= now.timestamp() - 30 * 86400 else 'active_90d')
+                        direction=item.get('direction'), liveness=liveness(
+                            dates, None, now=now,
+                            active_days=cfg.liveness_active_days, recent_days=cfg.liveness_recent_days))
                     row = ctx.db.existing_catalog_row(name)
                     if row is None or row['status'] == 'rejected' or row['purpose'] != 'vacancies':
                         verdict = 'catalog_rejected'

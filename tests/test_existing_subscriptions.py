@@ -120,6 +120,14 @@ def test_verdicts(monkeypatch):
     assert existing_verdict(posts, **options) == 'ok'
 
 
+def test_verdict_rejects_posts_without_usable_dates():
+    now = datetime.now(UTC)
+    posts = [dict(text='job vacancy', date=None, id=str(n)) for n in range(5)]
+    assert existing_verdict(posts, now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
+                            aggregator_streak=5, employer_hosts=[], allow_channels=[],
+                            username='jobs') == 'dead'
+
+
 class FakeTelegram:
     def __init__(self, dialogs):
         self.get_dialogs = AsyncMock(return_value=dialogs)
@@ -262,7 +270,8 @@ def test_unlabeled_existing_catalog_metrics_are_updated(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('raw', ['{broken', '[]', 'null'])
 def test_invalid_state_is_empty_and_warned(raw, caplog):
-    assert parse_existing_state(raw) == {'queue': [], 'done': {}, 'listened': [], 'notify': False, 'reported': []}
+    assert parse_existing_state(raw) == {'queue': [], 'done': {}, 'listened': [], 'notify': False,
+                                         'reported': [], 'day': None, 'checked': [], 'pending': []}
     assert 'Invalid existing subscription state' in caplog.text
 
 
@@ -355,3 +364,139 @@ def test_summary_counts_only_current_batch():
     text = existing_summary_text(state)
     assert '@new' in text and '@old' not in text
     assert 'Не подошли: 1.' in text
+
+
+def test_daily_cap_counts_channel_once_and_resets(tmp_path, monkeypatch):
+    import core.timeutils as timeutils
+    ctx, _, index = make_context(tmp_path, monkeypatch, [entity('first', 'Other'), entity('second')])
+    ctx.app.cfg.onboard.existing_daily_cap = 1
+    client = FakeTelegram([entity('first', 'Other'), entity('second')])
+    client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='jobs'))
+    client.get_messages.return_value = []
+    monkeypatch.setattr(timeutils, 'local_day_bounds_utc', lambda cfg: ('', '', '2026-01-01'))
+    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert not asyncio.run(existing_subs_once(ctx, client, index))
+    assert client.get_messages.await_count == 1
+    monkeypatch.setattr(timeutils, 'local_day_bounds_utc', lambda cfg: ('', '', '2026-01-02'))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert client.get_messages.await_count == 2
+    ctx.db.close()
+
+
+@pytest.mark.parametrize('reason', ['paused', 'backoff', 'flood'])
+def test_pending_start_runs_once_after_recovery(tmp_path, monkeypatch, reason):
+    from telethon.errors import FloodWaitError
+    ctx, _, index = make_context(tmp_path, monkeypatch, [entity('jobs')])
+    client = FakeTelegram([entity('jobs')])
+    if reason == 'paused':
+        ctx.monitoring_active = False
+    elif reason == 'backoff':
+        ctx.tg_flood_until = float('inf')
+    else:
+        client.get_dialogs.side_effect = [FloodWaitError(request=None, capture=60), [entity('jobs')]]
+    assert 'автоматически' in asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    assert json.loads(ctx.db.get_meta('existing_subs_state'))['pending'] == ['p']
+    ctx.monitoring_active, ctx.tg_flood_until = True, 0
+    ctx.notifier.send.side_effect = RuntimeError('offline')
+    asyncio.run(existing_subs_once(ctx, client, index))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert not state['pending'] and len(state['queue']) == 1
+    ctx.db.close()
+
+
+def test_failed_pending_start_rotates_and_processes_queue(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboard_io
+
+    channel = entity('other', 'Other')
+    ctx, _, index = make_context(tmp_path, monkeypatch, [channel])
+    client = FakeTelegram([channel])
+    client.full.return_value = SimpleNamespace(full_chat=SimpleNamespace(about='nothing relevant'))
+    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    state['pending'] = ['failing', 'next']
+    ctx.db.set_meta('existing_subs_state', json.dumps(state))
+    start = AsyncMock(side_effect=[RuntimeError('failed'), None])
+    monkeypatch.setattr(onboard_io, 'start_existing_subscriptions', start)
+
+    asyncio.run(existing_subs_once(ctx, client, index))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert state['pending'] == ['next', 'failing']
+    assert not state['queue'] and state['done']['other'] == 'no_words'
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert start.await_args_list[1].args[3] == 'next'
+    ctx.db.close()
+
+
+def test_direction_is_persisted_to_catalog(tmp_path, monkeypatch):
+    import core.catalog as catalog
+    ctx, _, index = make_context(tmp_path, monkeypatch, [entity('jobs')])
+    ctx.app.profiles = {'p': SimpleNamespace(direction='hr')}
+    client = FakeTelegram([entity('jobs')])
+    client.get_messages.return_value = [SimpleNamespace(id=n, message='job', date=datetime.now(UTC),
+                                                        entities=[], buttons=[]) for n in range(5)]
+    monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1)
+    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    assert json.loads(ctx.db.get_meta('existing_subs_state'))['queue'][0]['direction'] == 'hr'
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert ctx.db.existing_catalog_row('jobs')['purpose_direction'] == 'hr'
+    ctx.db.close()
+
+
+def test_summary_marks_gave_up_and_requeue_clears_reported(tmp_path, monkeypatch):
+    ctx, client, index = make_context(tmp_path, monkeypatch, [entity('jobs')])
+    ctx.db.set_meta('existing_subs_state', json.dumps({'done': {'jobs': 'gave_up'}, 'notify': True}))
+    asyncio.run(existing_subs_once(ctx, client, index))
+    assert 'jobs' in json.loads(ctx.db.get_meta('existing_subs_state'))['reported']
+    asyncio.run(start_existing_subscriptions(ctx, client, index, 'p'))
+    state = json.loads(ctx.db.get_meta('existing_subs_state'))
+    assert 'jobs' not in state['reported'] and 'jobs' not in state['done']
+    ctx.db.close()
+
+
+def test_link_only_posts_reach_aggregator(monkeypatch):
+    import core.catalog as catalog
+    now = datetime.now(UTC)
+    posts = [dict(text='job', date=now.timestamp(), id=str(i)) for i in range(5)]
+    posts.append(dict(text='', links=[{'url': 'https://example.org'}], buttons=[], date=now.timestamp()))
+    monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1)
+    seen = []
+    monkeypatch.setattr(catalog, 'aggregator_streak', lambda items, **kw: seen.extend(items) or 6)
+    assert existing_verdict(posts, now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
+                            aggregator_streak=5, employer_hosts=[], allow_channels=[], username='x') == 'aggregator'
+    assert len(seen) == 6
+
+
+def test_existing_rows_excluded_from_completion(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    db.onboard_insert_existing('existing', 1, 2)
+    db.onboard_enqueue_with_peer([('ordinary', 1, 2, 3)])
+    db.onboard_mark('ordinary', done_at=datetime.now(UTC).isoformat())
+    assert db.onboard_done_since('2000') == 1
+    db.close()
+
+
+def test_configured_liveness_and_validation(monkeypatch):
+    from pydantic import ValidationError
+
+    import core.catalog as catalog
+    from core.config import OnboardCfg
+    with pytest.raises(ValidationError):
+        OnboardCfg(liveness_active_days=10, liveness_recent_days=9)
+    monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1)
+    now = datetime.now(UTC)
+    posts = [dict(text='job', date=(now - timedelta(days=11)).timestamp(), id=str(i)) for i in range(5)]
+    assert existing_verdict(posts, now=now, min_posts=5, min_job_share=.3, spam_cutoff=.5,
+                            aggregator_streak=5, employer_hosts=[], allow_channels=[], username='x',
+                            active_days=5, recent_days=10) == 'dead'
+
+
+def test_removed_channels_helper_and_invalid_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    config.REMOVED_CHANNELS_PATH.write_text(' # comment\n @JoBs \n\n', encoding='utf-8')
+    assert config.removed_channels() == {'jobs'}
+    config.add_removed_channel('JOBS')
+    assert config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').count('JoBs') == 1
+    state = parse_existing_state(json.dumps({'day': 'bad', 'checked': ['x'], 'pending': [1]}))
+    assert state['day'] is None and state['checked'] == [] and state['pending'] == []

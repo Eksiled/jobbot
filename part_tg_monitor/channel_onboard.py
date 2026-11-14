@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 
 from core.text_match import kw_pattern
@@ -34,6 +35,7 @@ def parse_existing_state(raw):
                     and type(item.get('access_hash')) is int
                     and item.get('stage') in ('about', 'read')
                     and isinstance(item.get('title'), str)
+                    and (item.get('direction') is None or isinstance(item.get('direction'), str))
                     and type(item.get('attempts')) is int and item['attempts'] >= 0):
                 valid_queue.append(item)
             else:
@@ -47,13 +49,28 @@ def parse_existing_state(raw):
         log.warning('Invalid existing subscription result item')
     if 'notify' in state and not isinstance(state['notify'], bool):
         log.warning('Invalid existing subscription notification flag')
+    day = state.get('day')
+    try:
+        if day is not None and (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day):
+            raise ValueError('invalid day')
+    except ValueError:
+        log.warning('Invalid existing subscription day')
+        day = None
+    def names(key):
+        value = state.get(key, [])
+        if not isinstance(value, list) or any(not isinstance(n, str) or not n for n in value):
+            log.warning('Invalid existing subscription %s', key)
+            return []
+        return list(dict.fromkeys(value))
+    checked = names('checked') if day is not None else []
     return {'queue': valid_queue,
             'done': {k: v for k, v in done.items() if isinstance(k, str) and isinstance(v, str)}
                     if isinstance(done, dict) else {},
             'listened': [n for n in listened if isinstance(n, str)] if isinstance(listened, list) else [],
             'notify': state.get('notify') is True,
             'reported': [n for n in state.get('reported', []) if isinstance(n, str)]
-                        if isinstance(state.get('reported'), list) else []}
+                        if isinstance(state.get('reported'), list) else [],
+            'day': day, 'checked': checked, 'pending': names('pending')}
 
 
 def job_words_match(text, words):
@@ -91,20 +108,23 @@ def existing_channels(entities, excluded=()):
 
 
 def existing_verdict(posts, *, now, min_posts, min_job_share, spam_cutoff,
-                     aggregator_streak, employer_hosts, allow_channels, username):
+                     aggregator_streak, employer_hosts, allow_channels, username,
+                     active_days=30, recent_days=90):
     from core.catalog import aggregator_streak as streak
     from core.catalog import is_aggregator, job_rate
+    from core.catalog_labels import liveness
     from part_tg_monitor.post_search import ad_share
 
-    posts = [p for p in posts if (p.get('text') or '').strip()]
-    if len(posts) < min_posts:
+    text_posts = [p for p in posts if (p.get('text') or '').strip()]
+    if len(text_posts) < min_posts:
         return 'too_few'
     dates = [p['date'] for p in posts if isinstance(p.get('date'), (int, float))]
-    if not dates or max(dates) < now.timestamp() - 90 * 86400:
+    if liveness(dates, None, now=now, active_days=active_days, recent_days=recent_days) not in (
+            'active_30d', 'active_90d'):
         return 'dead'
-    if job_rate([p['text'] for p in posts]) < min_job_share:
+    if job_rate([p['text'] for p in text_posts]) < min_job_share:
         return 'low_jobs'
-    if ad_share(posts) >= spam_cutoff:
+    if ad_share(text_posts) >= spam_cutoff:
         return 'spam'
     if (normalize(username) not in {normalize(n) for n in allow_channels}
             and is_aggregator(streak(posts, employer_hosts=employer_hosts),

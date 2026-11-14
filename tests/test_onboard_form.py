@@ -28,31 +28,21 @@ def refs():
     )
 
 
-def test_question_placeholders_cover_typed_kinds_and_followups():
+def test_typed_steps_are_structural():
     typed = {form.KIND_TEXT, form.KIND_LIST, form.KIND_ROLES, form.KIND_ADJACENT,
              form.KIND_SALARY, form.KIND_LANGUAGES, form.KIND_CONTACTS}
-    typed_followups = {form.FOLLOWUP_RELOCATION_COUNTRIES}
     for item in form.FIELDS:
-        assert bool(item.placeholder) == (item.kind in typed), item.key
-        assert len(item.placeholder) <= form.PLACEHOLDER_MAX
+        assert form.asks_text(item) == (item.kind in typed), item.key
         for spec in item.followups:
-            assert bool(spec.placeholder) == (spec.step in typed_followups), spec.step
-            assert len(spec.placeholder) <= form.PLACEHOLDER_MAX
+            assert spec.typed == (spec.step == form.FOLLOWUP_RELOCATION_COUNTRIES), spec.step
 
 
-def test_field_placeholder_uses_direction_and_falls_back():
-    item = next(item for item in form.FIELDS if item.key == "target_roles")
-    other_field = next(item for item in form.FIELDS if item.key == "target_domains")
-    reference = form.Refs(direction_examples={
-        "hr": {"target_roles": "Например: рекрутер", "target_domains": ""},
-        "other": {"target_roles": "ignored"},
-        "unknown": {"target_roles": "ignored"},
-    })
-    assert form.field_placeholder(item, "hr", reference) == "Например: рекрутер"
-    for direction in (form.DIRECTION_OTHER, None, "unknown"):
-        assert form.field_placeholder(item, direction, reference) == item.placeholder
-    assert form.field_placeholder(other_field, "hr", reference) == other_field.placeholder
-    assert form.field_placeholder(item, "engineering", reference) == item.placeholder
+def test_country_example_order():
+    names = {"France": "Франция"}
+    assert form.country_example(form.Refs(country_example="Сербия", country_names_ru=names), ("France",)) == "Сербия"
+    assert form.country_example(form.Refs(country_names_ru=names), ("France",)) == "Франция"
+    assert form.country_example(form.Refs(), ("France",)) == "France"
+    assert form.country_example(form.Refs(known_countries=("Afghanistan",))) == form.COUNTRY_EXAMPLE_FALLBACK
 
 
 def test_country_aliases_require_allowed_targets():
@@ -379,7 +369,8 @@ def test_inactive_field_is_ignored(monkeypatch):
 
 
 def test_country_examples_and_storage():
-    for r, example in ((refs(), "Russia"), (form.Refs(), "название страны")):
+    for r, example in ((refs(), "название страны"), (form.Refs(), "название страны"),
+                       (form.Refs(country_example="Сербия"), "Сербия")):
         assert form.resolve_country("unknown", r).example == example
         assert form.resolve_country(None, r).example == example
         assert form.resolve_countries("", r).example == example

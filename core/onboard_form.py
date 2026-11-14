@@ -59,7 +59,9 @@ class Refs:
     salary_min_usd: float = 100.0
     salary_max_usd: float = 100_000.0
     country_names_ru: Mapping[str, str] = field(default_factory=dict)
-    direction_examples: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    # Country (in the user's language) shown in "Например: …" of a country rejection; set per draft from the
+    # profile's own country of residence. Empty → a suggestion, else a neutral word.
+    country_example: str = ""
 
 
 FOLLOWUP_CURRENCY = "currency"
@@ -68,7 +70,6 @@ FOLLOWUP_LANGUAGE_LEVEL = "language_level"
 FOLLOWUP_ADJACENT_PCT = "adjacent_pct"
 FOLLOWUP_RELOCATION_COUNTRIES = "relocation_countries"
 FOLLOWUP_TRANSLATION = "translation"
-PLACEHOLDER_MAX = 64
 TEXT_TYPE_HINT = "Напиши ответ сообщением"
 KIND_BUTTONS = "buttons"
 KIND_TEXT = "text"
@@ -193,11 +194,27 @@ def validate_keywords(items: list[str], generic: Collection[str]) -> list[str] |
     return items
 
 
+COUNTRY_EXAMPLE_FALLBACK = "название страны"
+
+
+def country_example(refs: Refs, suggestions: tuple[str, ...] = ()) -> str:
+    """Example for a country rejection: the profile's own country, else the first suggestion, else a neutral word.
+
+    A suggestion is shown in the user's language (`country_names_ru`) when the reference has it.
+    """
+    if isinstance(refs.country_example, str) and refs.country_example.strip():
+        return refs.country_example.strip()
+    if suggestions:
+        names = refs.country_names_ru if isinstance(refs.country_names_ru, Mapping) else {}
+        name = names.get(suggestions[0])
+        return name if isinstance(name, str) and name else suggestions[0]
+    return COUNTRY_EXAMPLE_FALLBACK
+
+
 def resolve_country(text: str, refs: Refs, *, allow_groups: bool = False) -> str | Reject:
     """Resolve a country using the supplied references."""
-    example = next((x for x in refs.known_countries if isinstance(x, str)), "название страны")
     if not isinstance(text, str):
-        return Reject("Укажи страну текстом.", example)
+        return Reject("Укажи страну текстом.", country_example(refs))
     key = _norm(text)
     choices = {_norm(x): x for x in refs.known_countries if isinstance(x, str)}
     if allow_groups:
@@ -211,18 +228,17 @@ def resolve_country(text: str, refs: Refs, *, allow_groups: bool = False) -> str
         return choices[key]
     cities = {_norm(k): v for k, v in refs.city_hints.items()}
     if key in cities:
-        return Reject(f"Для «{text}» укажи страну, а не город.", example, (cities[key],))
+        hint = (cities[key],)
+        return Reject(f"Для «{text}» укажи страну, а не город.", country_example(refs, hint), hint)
     suggestions = tuple(dict.fromkeys(choices[x] for x in get_close_matches(key, choices, n=5)))
-    return Reject(f"Не удалось узнать страну «{text}».", example, suggestions)
+    return Reject(f"Не удалось узнать страну «{text}».", country_example(refs, suggestions), suggestions)
 
 
 def resolve_countries(
     text: str, refs: Refs, *, limit: int | None = None, allow_groups: bool = False
 ) -> list[str] | Reject:
     """Resolve a list of countries using the supplied references."""
-    items = parse_list(
-        text, limit=limit, example=refs.known_countries[0] if refs.known_countries else "название страны"
-    )
+    items = parse_list(text, limit=limit, example=country_example(refs))
     if isinstance(items, Reject):
         return items
     result = []
@@ -435,7 +451,7 @@ class FollowUpSpec:
     step: str
     question: str
     options: Callable[[], tuple[Option, ...]] | None = None
-    placeholder: str = ""
+    typed: bool = False  # The step asks for a typed answer (shows `TEXT_TYPE_HINT`).
 
 
 @dataclass(frozen=True)
@@ -449,7 +465,6 @@ class Field:
     read: Callable[[Any], Any]
     store: Callable[[dict, Any], None]
     render: Callable[[Any], str]
-    placeholder: str = ""
     question_no_prefill: str = ""
     options: Callable[[], tuple[Option, ...]] | None = None
     extra_buttons: tuple[Option, ...] = ()
@@ -465,11 +480,9 @@ class Field:
     max_attempts: int = 3
 
 
-def field_placeholder(item: Field, direction: str | None, refs: Refs) -> str:
-    """Select the current direction's example, falling back to the neutral one."""
-    if direction in DIRECTION_LABELS and direction != "mixed":
-        return refs.direction_examples.get(direction, {}).get(item.key) or item.placeholder
-    return item.placeholder
+def asks_text(item: Field) -> bool:
+    """The field's main question takes a typed answer (structural: a parser and not a button kind)."""
+    return item.parse is not None and item.kind not in (KIND_BUTTONS, KIND_RELOCATION)
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -731,7 +744,6 @@ FIELDS = (
     ),
     Field(
         key="target_roles",
-        placeholder="Например: должность один, должность два",
         title="Целевые должности",
         question=(
             "На какие должности откликаемся? Из резюме я понял: {prefill}. "
@@ -763,7 +775,6 @@ FIELDS = (
     ),
     Field(
         key="adjacent_roles",
-        placeholder="Например: должность один, должность два",
         title="Соседние должности",
         question=(
             "Какие соседние должности тоже рассматриваешь? Предлагаю: {prefill}. "
@@ -783,7 +794,6 @@ FIELDS = (
     ),
     Field(
         key="filter_keywords",
-        placeholder="Например: слово один, слово два",
         title="Ключевые слова",
         question=(
             "По этим словам я буду узнавать твои вакансии: {prefill}. "
@@ -813,7 +823,6 @@ FIELDS = (
     ),
     Field(
         key="location_country",
-        placeholder="Например: Сербия",
         title="Страна",
         question="В какой стране ты живёшь?",
         kind=KIND_TEXT,
@@ -835,13 +844,11 @@ FIELDS = (
         options=_relocation_options,
         validate=_validate_relocation,
         parse=lambda t, r, limit: resolve_countries(t, r, limit=limit, allow_groups=True),
-        followups=(FollowUpSpec(FOLLOWUP_RELOCATION_COUNTRIES, "В какие страны? Через запятую",
-                                placeholder="Например: Сербия, Германия"),),
+        followups=(FollowUpSpec(FOLLOWUP_RELOCATION_COUNTRIES, "В какие страны? Через запятую", typed=True),),
         list_limit=10,
     ),
     Field(
         key="citizenship",
-        placeholder="Например: Россия, Сербия",
         title="Гражданство",
         question="Какое у тебя гражданство? Если несколько — через запятую",
         kind=KIND_LIST,
@@ -866,7 +873,6 @@ FIELDS = (
     ),
     Field(
         key="salary_expectations",
-        placeholder="Например: 2000 USD",
         title="Зарплата",
         question="От какой суммы в месяц готов рассматривать? Напиши число и валюту, например: 2000 USD",
         kind=KIND_SALARY,
@@ -882,7 +888,6 @@ FIELDS = (
     ),
     Field(
         key="languages",
-        placeholder="Например: русский родной, английский B2",
         title="Языки",
         question="Какими языками владеешь и на каком уровне? Через запятую, например: русский родной, английский B2",
         kind=KIND_LANGUAGES,
@@ -896,7 +901,6 @@ FIELDS = (
     ),
     Field(
         key="target_domains",
-        placeholder="Например: сфера один, сфера два",
         title="Целевые сферы",
         question="В каких сферах бизнеса хочешь работать? Перечисли через запятую или нажми „Пропустить“",
         kind=KIND_LIST,
@@ -912,7 +916,6 @@ FIELDS = (
     ),
     Field(
         key="contacts",
-        placeholder="Например: @username",
         title="Контакты",
         question="Какой контакт указать в подписи к письмам? Напиши Telegram (@имя) или почту, или нажми „Пропустить“",
         kind=KIND_CONTACTS,

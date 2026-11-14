@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import yaml
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.types import ForceReply, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup
 
 import part_onboard
 from core import config as app_config
@@ -108,8 +108,6 @@ class Chat:
 
     async def _answer(self, text, reply_markup=None, **kwargs):
         self.events.append((text, reply_markup))
-        if isinstance(reply_markup, ForceReply):
-            return NS(message_id=len(self.events))
         rows = ([[(b.text, b.callback_data) for b in row] for row in reply_markup.inline_keyboard]
                 if reply_markup else [])
         self.sent.append((text, rows))
@@ -857,7 +855,7 @@ def test_build_refs_merges_aliases_and_handles_invalid_scoring(caplog):
         onboard_form=NS(
             country_aliases={"country": "new"}, city_hints={"city": "country"},
             generic_keywords=["generic"], salary_min_usd=100, salary_max_usd=10000,
-            country_names_ru={"Country": "Страна"}, direction_examples={},
+            country_names_ru={"Country": "Страна"},
         ),
     )
     refs = build_refs(cfg)
@@ -900,119 +898,119 @@ def test_question_views_distinguish_typed_and_button_questions():
     refs = build_refs(Config())
     typed = fs.field_view(_pure_draft("location_country"), refs)
     assert typed.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
-    assert typed.placeholder == FIELDS[INDEX["location_country"]].placeholder
     button = fs.field_view(_pure_draft("direction"), refs)
     assert button.text == FIELDS[INDEX["direction"]].question
-    assert not button.placeholder
     followup = fs.followup_view(_pure_draft("relocation_ready", followup={"step": "relocation_countries"}))
     assert followup.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
-    assert followup.placeholder == "Например: Сербия, Германия"
-    draft = _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
-    rejected = fs._reject(draft, FIELDS[INDEX["relocation_ready"]], fs.Reject("Ошибка", "пример"), refs)
-    assert rejected[0].placeholder == followup.placeholder
     translation = fs.followup_view(_pure_draft(
         "target_roles", followup={"step": "translation", "roles": ["Analyst"], "translations": ["Аналитик"]}))
-    assert not translation.placeholder
     assert fs.TEXT_TYPE_HINT not in translation.text
 
 
-@pytest.mark.parametrize("direction", ["hr", "other"])
-def test_direction_examples_follow_real_question_and_rejection_handlers(tmp_path, direction):
+# #162 (1а): no separate reply invitation; the type hint line follows what the step accepts
+def test_type_hint_matches_steps_that_take_text():
+    refs = build_refs(Config())
+    for item in FIELDS:
+        view = fs.field_view(_pure_draft(item.key), refs)
+        takes_text = not any(m.text.startswith(fs.TEXT_BUTTONS_ONLY)
+                             for m in fs.on_text(_pure_draft(item.key), "x", refs, NoAssist()).messages)
+        assert view.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.") == takes_text, item.key
+
+
+def test_questionnaire_sends_no_reply_invitation(tmp_path):
     env = Env(tmp_path)
 
     async def scenario():
         await begin(env)
-        options = FIELDS[INDEX["direction"]].options()
-        index = next(i for i, option in enumerate(options) if option.value == direction)
-        await env.press(f"oform:o:{INDEX['direction']}:{index}")
-        wanted = {"target_roles", "adjacent_roles", "filter_keywords", "target_domains"}
-        seen = set()
-        while env.draft()["step"] == fs.STEP_FIELD:
-            draft = env.draft()
-            key = draft["field"]
-            if key in wanted and draft["followup"] is None:
-                item = FIELDS[INDEX[key]]
-                expected = env.ctx.app.cfg.onboard_form.direction_examples.get(direction, {}).get(key, item.placeholder)
-                assert isinstance(env.chat.events[-1][1], ForceReply)
-                assert env.chat.events[-1][1].input_field_placeholder == expected
-                seen.add(key)
-                if key == "filter_keywords":
-                    assert await env.text("ab")
-                    assert env.chat.events[-1][1].input_field_placeholder == expected
-            await answer_current(env)
-        assert seen == wanted
-
-    asyncio.run(scenario())
-
-
-def test_direction_change_and_custom_example_truncation_through_handlers(tmp_path):
-    env = Env(tmp_path)
-    custom = {"hr": {"target_roles": "A" * 100}, "engineering": {"target_roles": "Пример B"}}
-    env.ctx.app.cfg.onboard_form = app_config.OnboardFormCfg(direction_examples=custom)
-
-    async def scenario():
-        await begin(env)
-        options = FIELDS[INDEX["direction"]].options()
-        def index(direction):
-            return next(i for i, option in enumerate(options) if option.value == direction)
-
-        await env.press(f"oform:o:{INDEX['direction']}:{index('hr')}")
-        assert env.chat.events[-1][1].input_field_placeholder == "A" * 64
         await run_to_summary(env)
-        await env.press(fs.CB_FIX)
-        await env.press(f"oform:fp:{INDEX['direction']}")
-        await env.press(f"oform:o:{INDEX['direction']}:{index('engineering')}")
-        await env.press(fs.CB_FIX)
-        await env.press(f"oform:fp:{INDEX['target_roles']}")
-        assert env.chat.events[-1][1].input_field_placeholder == "Пример B"
 
     asyncio.run(scenario())
+    assert all(markup is None or isinstance(markup, InlineKeyboardMarkup) for _, markup in env.chat.events)
+    assert not any(text.startswith("✍️") for text, _ in env.chat.events)
 
 
-def test_handler_sends_reply_invitation_and_reopens_after_rejection(tmp_path):
+# #162 (2а): a typed correction after a per-item country rejection
+def _relocation_draft():
+    return _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
+
+
+def _citizenship_draft():
+    return _pure_draft("citizenship")
+
+
+@pytest.mark.parametrize("field, draft", [("relocation_ready", _relocation_draft),
+                                          ("citizenship", _citizenship_draft)])
+def test_single_typed_correction_replaces_only_bad_country(field, draft):
+    refs = build_refs(Config())
+    result = fs.on_text(draft(), "Сербия, Вьетнм, Германия", refs, NoAssist())
+    assert field not in result.draft["answers"]
+    result = fs.on_text(result.draft, "Вьетнам", refs, NoAssist())
+    assert result.draft["answers"][field] == ["Serbia", "Vietnam", "Germany"]
+    assert result.draft["hint_base"] is None
+
+
+@pytest.mark.parametrize("field, draft", [("relocation_ready", _relocation_draft),
+                                          ("citizenship", _citizenship_draft)])
+def test_several_typed_items_are_a_new_answer(field, draft):
+    refs = build_refs(Config())
+    result = fs.on_text(draft(), "Сербия, Вьетнм", refs, NoAssist())
+    result = fs.on_text(result.draft, "Вьетнам, Германия", refs, NoAssist())
+    assert result.draft["answers"][field] == ["Vietnam", "Germany"]
+
+
+def test_typed_corrections_for_two_bad_items_and_a_repeated_typo():
+    refs = build_refs(Config())
+    result = fs.on_text(_citizenship_draft(), "Сербя, Германя, Франция", refs, NoAssist())
+    result = fs.on_text(result.draft, "Сербиия", refs, NoAssist())  # still a typo: same position kept
+    assert result.draft["hint_base"] == {"items": ["Сербиия", "Германя", "Франция"], "index": 0}
+    result = fs.on_text(result.draft, "Сербия", refs, NoAssist())
+    assert result.draft["hint_base"] == {"items": ["Сербия", "Германя", "Франция"], "index": 1}
+    result = fs.on_text(result.draft, "Германия", refs, NoAssist())
+    assert result.draft["answers"]["citizenship"] == ["Serbia", "Germany", "France"]
+
+
+def test_typed_correction_without_suggestions_and_with_group():
+    refs = build_refs(Config())
+    result = fs.on_text(_relocation_draft(), "Грузия, Zzqx, Кипр", refs, NoAssist())
+    assert result.draft["hints"] == [] and result.draft["hint_base"]["index"] == 1
+    result = fs.on_text(result.draft, "Европа", refs, NoAssist())
+    assert result.draft["answers"]["relocation_ready"] == ["Georgia", "EU", "Cyprus"]
+
+
+def test_typed_correction_through_handlers(tmp_path):
     env = Env(tmp_path)
 
     async def scenario():
         await begin(env)
-        assert isinstance(env.chat.events[-1][1], InlineKeyboardMarkup)
-        while env.draft()["field"] != "location_country":
+        while env.draft()["field"] != "citizenship":
             await answer_current(env)
-        question, invitation = env.chat.events[-2:]
-        assert isinstance(question[1], InlineKeyboardMarkup)
-        assert question[0].endswith(f"\n{fs.TEXT_TYPE_HINT}.")
-        assert invitation[0] == form_flow.TEXT_REPLY_INVITATION
-        assert isinstance(invitation[1], ForceReply)
-        assert invitation[1].input_field_placeholder == FIELDS[INDEX["location_country"]].placeholder
-        assert await env.text("Нарния")
-        assert isinstance(env.chat.events[-2][1], InlineKeyboardMarkup)
-        assert isinstance(env.chat.events[-1][1], ForceReply)
-        assert env.chat.events[-1][1].input_field_placeholder == invitation[1].input_field_placeholder
+        assert await env.text("Сербия, Вьетнм")
+        assert await env.text("Вьетнам")
+        assert env.draft()["answers"]["citizenship"] == ["Serbia", "Vietnam"]
 
     asyncio.run(scenario())
 
 
-def test_reply_invitation_truncation_and_failure_does_not_break_handler(tmp_path, caplog):
-    env = Env(tmp_path)
+# #162 (3а): group names in Russian, a meaningful example in the rejection
+def test_country_groups_in_russian_only_where_groups_are_allowed():
+    refs = build_refs(Config())
+    result = fs.on_text(_relocation_draft(), "Европа, Латам, АТР, Ближний Восток", refs, NoAssist())
+    assert result.draft["answers"]["relocation_ready"] == ["EU", "LATAM", "APAC", "MENA"]
+    result = fs.on_text(_citizenship_draft(), "Европа", refs, NoAssist())
+    assert "citizenship" not in result.draft["answers"]
 
-    async def scenario():
-        await form_flow._send(env.chat.message(), [fs.Msg("question", placeholder="x" * 100)])
-        assert env.chat.events[-1][1].input_field_placeholder == "x" * 64
-        await begin(env)
-        original = env.chat._answer
 
-        async def fail_invitation(text, reply_markup=None, **kwargs):
-            if isinstance(reply_markup, ForceReply):
-                raise RuntimeError("send failed")
-            return await original(text, reply_markup=reply_markup, **kwargs)
-
-        env.chat._answer = fail_invitation
-        await env.press(f"oform:o:{INDEX['direction']}:0")
-        assert env.draft()["field"] == "target_roles"
-        assert env.chat.events[-1][0].startswith("На какие должности")
-        assert "Could not send the questionnaire reply invitation" in caplog.text
-        assert await env.text("Specialist")
-
-    asyncio.run(scenario())
+def test_country_rejection_example_comes_from_profile_or_suggestion():
+    refs = build_refs(Config())
+    draft = _citizenship_draft()
+    draft["answers"]["location_country"] = "Serbia"
+    result = fs.on_text(draft, "Zzqx", refs, NoAssist())
+    assert result.messages[0].text.endswith("Например: Сербия")
+    result = fs.on_text(_citizenship_draft(), "Германя", refs, NoAssist())
+    assert result.messages[0].text.endswith("Например: Германия")
+    result = fs.on_text(_citizenship_draft(), "Zzqx", refs, NoAssist())
+    assert result.messages[0].text.endswith("Например: название страны")
+    assert "Afghanistan" not in result.messages[0].text
 
 
 def test_reply_text_and_registered_filter_match_plain_text(tmp_path):

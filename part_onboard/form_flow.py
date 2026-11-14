@@ -17,7 +17,7 @@ import yaml
 from aiogram import F
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command
-from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import config as app_config
 from core import onboard_llm
@@ -33,7 +33,7 @@ from core.cv_store import (
     write_draft_cv,
 )
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
-from core.onboard_form import PLACEHOLDER_MAX, Refs
+from core.onboard_form import Refs
 from core.onboard_gate import CB_START, DRAFT_KV_KEY
 from part_onboard import form_state as fs
 
@@ -44,7 +44,6 @@ MAX_SIZE = 5 * 1024 * 1024
 CV_SUFFIXES = frozenset({".docx", ".pdf", ".txt", ".md"})
 TEXT_ASK_CV = "Пришли файл CV (.docx/.pdf/.txt/.md, до 5 МБ) одним сообщением.\n/onboard_cancel — отмена."
 TEXT_WAIT = "⏳ Секунду, думаю…"
-TEXT_REPLY_INVITATION = "✍️ Жду твой ответ сообщением"
 TEXT_SINGLE_MODE = ("Сейчас активен единственный профиль config/profile.local.yaml. Пока этот файл есть, "
                     "профили из бота не добавить.")
 TEXT_READ_FAILED = "Не удалось прочитать черновик анкеты; проверь лог."
@@ -99,7 +98,6 @@ def build_refs(cfg) -> Refs:
         country_groups=tuple(x for x in mapping("country_groups") if isinstance(x, str)),
         city_hints=form.city_hints,
         generic_keywords=frozenset(form.generic_keywords),
-        direction_examples=form.direction_examples,
         fx_to_usd=mapping("fx_to_usd"),
         salary_min_usd=form.salary_min_usd,
         salary_max_usd=form.salary_max_usd,
@@ -211,14 +209,6 @@ def _markup(rows):
 async def _send(message, messages) -> None:
     for item in messages:
         await message.answer(item.text, reply_markup=_markup(item.rows))
-        if item.placeholder:
-            try:
-                await message.answer(
-                    TEXT_REPLY_INVITATION,
-                    reply_markup=ForceReply(input_field_placeholder=item.placeholder[:PLACEHOLDER_MAX]),
-                )
-            except Exception:
-                _LOG.warning("Could not send the questionnaire reply invitation", exc_info=True)
 
 
 async def _answer_cb(cb, text=None, **kwargs) -> None:

@@ -302,4 +302,4 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 
 Тон письма через profile_tone(profile, cfg) вычисляется один раз для генерации, метки и проверки.
 
-**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без одобренного тона (`style_gate.effective_tone`) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить стиль» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).
+**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без одобренного тона (`style_gate.effective_tone`) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить стиль» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).

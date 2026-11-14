@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.types import User
+from test_scoring_v2_shadow import FACTS, VAC, VAC2, _fresh_v2_runtime, _hh_ctx, _hh_textgen  # noqa: F401
 from test_tg_outreach import context
 
 import part_hh.runner as runner
@@ -193,15 +194,51 @@ def test_autopilot_style_notice_once_per_interval(monkeypatch):
     assert ctx.notifier.send.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data == 'ostyle:menu'
     asyncio.run(outreach.autopilot_tick(ctx))
     ctx.notifier.send.assert_awaited_once()
-    ctx.db.set_meta(outreach.STYLE_NOTICE_KEY, (datetime.now(UTC) - timedelta(hours=25)).isoformat())
+    old = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    ctx.db.set_meta(outreach.STYLE_NOTICE_KEY, old)
+    ctx.db.set_meta(outreach.STYLE_NOTICE_TRY_KEY, old)
     asyncio.run(outreach.autopilot_tick(ctx))
     assert ctx.notifier.send.await_count == 2
     deliver.assert_not_awaited()
 
 
+def test_autopilot_style_notice_failure_backs_off(monkeypatch, caplog):
+    ctx, _ = autopilot_ctx(monkeypatch)
+    ctx.notifier.send = AsyncMock(side_effect=RuntimeError('network'))
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(outreach.autopilot_tick(ctx))
+        asyncio.run(outreach.autopilot_tick(ctx))
+    assert ctx.notifier.send.await_count == 1          # no resend on the next tick
+    assert ctx.db.get_meta(outreach.STYLE_NOTICE_KEY) is None   # a failure is not «sent»
+    assert any('could not send the style notice' in r.getMessage() for r in caplog.records)
+    ctx.db.set_meta(outreach.STYLE_NOTICE_TRY_KEY, (datetime.now(UTC) - timedelta(hours=2)).isoformat())
+    asyncio.run(outreach.autopilot_tick(ctx))
+    assert ctx.notifier.send.await_count == 2
+
+
+def test_autopilot_style_warn_logged_once_per_process(monkeypatch, caplog):
+    ctx, _ = autopilot_ctx(monkeypatch)
+    outreach._style_missing_logged = False
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            asyncio.run(outreach.autopilot_tick(ctx))
+    assert sum('стиль писем не одобрен' in r.getMessage() for r in caplog.records) == 1
+
+
+def test_broken_tone_record_warns_once(caplog):
+    broken = Profile(style={'tone': {'formality': 'x'}, 'approved_at': 'x'})
+    ctx = gate_ctx(broken)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            style_gate.effective_tone(ctx, broken)
+            style_gate.person_style_missing(ctx)
+    assert sum(r.levelno == logging.WARNING for r in caplog.records) == 1
+
+
 def test_autopilot_style_notice_bad_stamp_warns_and_resends(monkeypatch, caplog):
     ctx, _ = autopilot_ctx(monkeypatch)
     ctx.db.set_meta(outreach.STYLE_NOTICE_KEY, 'garbage')
+    ctx.db.set_meta(outreach.STYLE_NOTICE_TRY_KEY, 'garbage')
     with caplog.at_level(logging.WARNING):
         asyncio.run(outreach.autopilot_tick(ctx))
     ctx.notifier.send.assert_awaited_once()
@@ -260,3 +297,68 @@ def test_manual_hh_approved_has_no_warning(monkeypatch):
     ctx = hh_ctx(Profile(style=APPROVED), 'go')
     assert run_hh(ctx, monkeypatch).action == 'submit'
     ctx.notifier.triage.assert_not_awaited()
+
+
+def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from core.db import DB
+    db = DB(tmp_path / 'db.sqlite')
+    db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
+    db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{"a": {"score": 90}}')
+    profile = Profile()
+    profile.headline = 'Recruiter'
+    nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(), choose=AsyncMock(return_value='a'),
+                         triage=AsyncMock(return_value='later'))
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
+                          app=SimpleNamespace(cfg=Config(), profile=profile, profile_for=lambda key: profile),
+                          textgen=SimpleNamespace(cover_letter=Mock(return_value='cover')), log=logging.getLogger('test'))
+
+    @asynccontextmanager
+    async def page_context(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page_context)
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
+    monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
+    submit = AsyncMock()
+    monkeypatch.setattr(runner, '_submit_locked', submit)
+    try:
+        asyncio.run(runner.apply_single(ctx, '1'))
+        nf.triage.assert_awaited_once()
+        assert nf.triage.await_args.args[0] == style_gate.WARNING_TEXT   # only the style warning, no cancel triage
+        ctx.textgen.cover_letter.assert_not_called()
+        submit.assert_not_awaited()
+        assert db.hh_get('1')['status'] == 'matched'
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('choice', ['style', 'later'])
+def test_hh_cycle_style_exit_returns_cards_to_the_flow(tmp_path, monkeypatch, choice):
+    style_gate.set_menu_opener(AsyncMock())
+    textgen = _hh_textgen(2, extract_match_facts=Mock(return_value=FACTS))
+    ctx, db = _hh_ctx(tmp_path, monkeypatch, textgen, vacancies=(VAC, VAC2))
+    ctx.notifier.triage = AsyncMock(side_effect=lambda card, *a, **k: 'send' if card != style_gate.WARNING_TEXT else choice)
+    ctx.notifier.choose = AsyncMock(return_value='high')
+    ctx.app.profile_for = lambda key: ctx.app.profiles[key]
+    ctx.log = logging.getLogger('test')
+    seen = []
+    real = runner.run_apply_dialog
+
+    async def dialog(_ctx, **kwargs):
+        seen.append(kwargs['vac_id'])
+        return await real(_ctx, **kwargs)
+
+    monkeypatch.setattr(runner, '_dialog_guarded', dialog)
+    submit = AsyncMock()
+    monkeypatch.setattr(runner, '_submit_locked', submit)
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, dry_run=True))
+        assert seen == ['1', '2']                       # no card shown twice in the cycle
+        submit.assert_not_awaited()
+        for vac in (VAC, VAC2):
+            key = runner.hh_canonical_key(vac['company'], vac['title'], ())
+            assert not db.hh_canonical_seen(key, 30)    # the card comes back next cycle
+    finally:
+        db.close()

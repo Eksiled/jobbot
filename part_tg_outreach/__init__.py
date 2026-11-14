@@ -70,6 +70,7 @@ _last_resolve = 0.0
 _active = set()
 _reply_tasks = set()
 _profile_missing_logged = False
+_style_missing_logged = False
 TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
                      ("decline", "🚫 Не интересно")]
 
@@ -588,25 +589,43 @@ def _warn_skipped_profile(ctx, warned, key, detail):
                         key, detail or 'профиль-победитель не найден')
 
 
-STYLE_NOTICE_KEY = 'tg_autopilot_style_notice'
+STYLE_NOTICE_KEY = 'tg_autopilot_style_notice'          # last successful notice
+STYLE_NOTICE_TRY_KEY = 'tg_autopilot_style_notice_try'    # last attempt (backoff after a send failure)
+STYLE_NOTICE_RETRY = timedelta(hours=1)
+
+
+def _stamp_age_ok(ctx, key, limit):
+    """True when the stamp under `key` is absent or older than `limit` (a bad stamp is WARNed and ignored)."""
+    value = ctx.db.get_meta(key)
+    if not value:
+        return True
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(value) >= limit
+    except ValueError:
+        ctx.log.warning('[tg_outreach] bad %s value; ignoring it', key)
+        return True
 
 
 async def _style_idle_notice(ctx):
-    """Tell the owner once per `autopilot_style_notice_hours` that the live autopilot idles for lack of a style."""
+    """Tell the owner once per `autopilot_style_notice_hours` that the live autopilot idles for lack of a style.
+
+    A send failure is not «sent» (no success stamp) but is retried no sooner than `STYLE_NOTICE_RETRY`.
+    """
     hours = ctx.app.cfg.tg_outreach.autopilot_style_notice_hours
-    last = ctx.db.get_meta(STYLE_NOTICE_KEY)
-    if last:
-        try:
-            if datetime.now(UTC) - datetime.fromisoformat(last) < timedelta(hours=hours):
-                return
-        except ValueError:
-            ctx.log.warning('[tg_outreach] bad %s value; resending the notice', STYLE_NOTICE_KEY)
-    await ctx.notifier.send(style_gate.AUTOPILOT_NOTICE_TEXT, reply_markup=style_gate.style_menu_keyboard())
+    if not (_stamp_age_ok(ctx, STYLE_NOTICE_KEY, timedelta(hours=hours))
+            and _stamp_age_ok(ctx, STYLE_NOTICE_TRY_KEY, STYLE_NOTICE_RETRY)):
+        return
+    ctx.db.set_meta(STYLE_NOTICE_TRY_KEY, utcnow_iso())
+    try:
+        await ctx.notifier.send(style_gate.AUTOPILOT_NOTICE_TEXT, reply_markup=style_gate.style_menu_keyboard())
+    except Exception as exc:
+        ctx.log.warning('[tg_outreach] could not send the style notice: %s', type(exc).__name__)
+        return
     ctx.db.set_meta(STYLE_NOTICE_KEY, utcnow_iso())
 
 
 async def autopilot_tick(ctx):
-    global _profile_missing_logged
+    global _profile_missing_logged, _style_missing_logged
     if profile_is_empty(ctx.app.profile):
         if not _profile_missing_logged:
             ctx.log.warning('[tg_outreach] автопилот заблокирован: профиль отсутствует')
@@ -624,6 +643,14 @@ async def autopilot_tick(ctx):
             return
         if not _can_send(ctx) or _count(ctx, _auto_day_key(ctx)) >= cfg.autopilot_daily_limit:
             return
+        if style_gate.person_style_missing(ctx):
+            # правило 4б: без одобренного стиля автопилот не шлёт (статусы вакансий не меняем; тень это не гейтит)
+            if not _style_missing_logged:
+                ctx.log.warning('[tg_outreach] автопилот не отправляет: стиль писем не одобрен')
+                _style_missing_logged = True
+            await _style_idle_notice(ctx)
+            return
+        _style_missing_logged = False
         rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)
         warned = set()
         for vacancy in rows:
@@ -646,11 +673,6 @@ async def autopilot_tick(ctx):
             missing = missing_scoring_fields(profile)
             if missing:
                 _warn_skipped_profile(ctx, warned, best_key, 'профиль неполный: ' + ', '.join(missing))
-                continue
-            if style_gate.style_missing(ctx, profile):
-                # правило 4б: без одобренного стиля автопилот не шлёт (статус не меняем; тень это не гейтит)
-                _warn_skipped_profile(ctx, warned, best_key, 'стиль писем не одобрен')
-                await _style_idle_notice(ctx)
                 continue
             username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
             failure = first_failure(autopilot_checks(vacancy['text'] or '', profile, ctx.app.cfg,

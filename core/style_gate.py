@@ -37,19 +37,38 @@ def style_menu_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=STYLE_LABEL, callback_data=STYLE_MENU_CALLBACK)]])
 
 
-def effective_tone(ctx, profile):
-    """Own approved tone of the profile, else the approved tone of any other profile of the person, else None.
+_tone_cache: dict = {}
+_CACHE_LIMIT = 64
+
+
+def _cached_tone(profile, cfg):
+    """`profile_tone` memoised per style record object: a broken record is WARNed once, until profiles are reloaded.
 
     `approved_tone` logs a WARN for a broken record, so a read failure is never a silent «not approved».
     """
-    cfg = getattr(ctx.app, "cfg", None)
+    style = getattr(profile, "style", None)
+    if not isinstance(style, dict):
+        return profile_tone(profile, cfg)
+    hit = _tone_cache.get((id(style), id(cfg)))
+    if hit is not None and hit[0] is style and hit[1] is cfg:
+        return hit[2]
     tone = profile_tone(profile, cfg)
+    if len(_tone_cache) >= _CACHE_LIMIT:
+        _tone_cache.clear()
+    _tone_cache[(id(style), id(cfg))] = (style, cfg, tone)
+    return tone
+
+
+def effective_tone(ctx, profile):
+    """Own approved tone of the profile, else the approved tone of any other profile of the person, else None."""
+    cfg = getattr(ctx.app, "cfg", None)
+    tone = _cached_tone(profile, cfg)
     if tone is not None:
         return tone
     for other in app_profiles(ctx.app):
         if other is profile:
             continue
-        tone = profile_tone(other, cfg)
+        tone = _cached_tone(other, cfg)
         if tone is not None:
             return tone
     return None
@@ -57,6 +76,12 @@ def effective_tone(ctx, profile):
 
 def style_missing(ctx, profile) -> bool:
     return effective_tone(ctx, profile) is None
+
+
+def person_style_missing(ctx) -> bool:
+    """True when none of the person's profiles has an approved tone."""
+    cfg = getattr(ctx.app, "cfg", None)
+    return all(_cached_tone(p, cfg) is None for p in app_profiles(ctx.app))
 
 
 class _NotifierReply:

@@ -11,6 +11,7 @@ def no_style_gate(monkeypatch):
     Opt in explicitly: `pytestmark = pytest.mark.usefixtures('no_style_gate')` or a fixture argument.
     """
     monkeypatch.setattr(style_gate, "style_missing", lambda *_: False)
+    monkeypatch.setattr(style_gate, "person_style_missing", lambda *_: False)
 
     async def _go(_ctx):
         return style_gate.GO

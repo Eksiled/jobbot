@@ -1095,6 +1095,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     now = datetime.now(UTC)   # один момент для расчёта свежести батча
     interactive_cards: list = []
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
+    style_keys: list = []           # правило 4б: канон-ключи карточек, возвращённых в поток («Не сейчас»)
     batch_keys: set = set()         # канон-ключи уже накопленных карточек (дедуп регион-дублей в батче)
     dedup_role_names = _dedup_roles(ctx)   # роли всех профилей для регион-дедупа (раз на цикл)
     delivery_started = False
@@ -1336,7 +1337,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 include_decide=True, text=text)
             if outcome.action == 'stopped':
                 break
-            if outcome.action in ('handled', 'style'):
+            if outcome.action == 'style':
+                # карточка снова придёт в следующем цикле; до конца цикла ключ остаётся «доставленным» (без дубля)
+                style_keys.append(key)
+                continue
+            if outcome.action == 'handled':
                 continue
 
             res = await _submit_locked(ctx, v['id'], v['url'], outcome.cover_text,
@@ -1449,6 +1454,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     finally:
         if not screen_only:
             ctx.db.hh_release_recommendations([card[0]['id'] for card in interactive_cards])
+            for style_key in style_keys:
+                ctx.db.unmark_hh_canonical_delivered(style_key)
         ctx.hh_running = False
         if not ctx.hh_deferred_active:
             ctx.hh_stop_requested = False

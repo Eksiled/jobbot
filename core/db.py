@@ -906,6 +906,12 @@ class DB:
         self.conn.commit()
 
     @_db_locked
+    def unmark_hh_canonical_delivered(self, key: str) -> None:
+        """Let a card come back in the next cycle (the owner postponed it at the style warning)."""
+        self.conn.execute("DELETE FROM hh_canonical_delivered WHERE key=?", (key,))
+        self.conn.commit()
+
+    @_db_locked
     def hh_seen(self, vacancy_id: str) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM hh_applications WHERE vacancy_id=?", (vacancy_id,)

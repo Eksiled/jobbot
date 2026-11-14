@@ -329,13 +329,16 @@ def final_catch_up(row):
 def join_step(result_outcome, error, permanent_errors):
     """What the background join of a pull starter row does with the join result:
     'push' — member now, switch to live reading after one catch-up pull read;
-    'paused' — Telegram subscription limit; 'stop' — never join, keep reading pull;
+    'paused' — Telegram subscription limit; 'requested' — join request sent, wait for
+    approval like the regular queue (Ла); 'stop' — never join, keep reading pull;
     'retry' — transient, try later (FloodWait backoff is set by the I/O layer)."""
     if result_outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
         return 'push'
     if error == 'ChannelsTooMuchError':
         return 'paused'
-    if (result_outcome == JoinOutcome.REMOVED or error == 'InviteRequestSentError'
+    if error == 'InviteRequestSentError':
+        return 'requested'
+    if (result_outcome == JoinOutcome.REMOVED
             or (result_outcome != JoinOutcome.FLOOD and error in permanent_errors)):
         return 'stop'
     return 'retry'
@@ -448,7 +451,6 @@ def progress_text(counts, total):
 
 _GAVE_UP_REASONS = {
     'ChannelPrivateError': 'канал закрыт',
-    'InviteRequestSentError': 'отправил заявку на вступление',
     'UsernameNotOccupiedError': 'канал не найден',
     'UsernameInvalidError': 'канал не найден',
     'ChannelInvalidError': 'канал недоступен',

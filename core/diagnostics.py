@@ -785,7 +785,8 @@ def start_starter_channels(ctx, profile_key: str) -> str:
         starter_state_after,
     )
     cfg = ctx.app.cfg.onboard
-    profiles = getattr(ctx.app, 'profiles', None) or {}
+    # Single-profile installation: no `profiles` dict, the one profile is `app.profile`.
+    profiles = getattr(ctx.app, 'profiles', None) or {profile_key: getattr(ctx.app, 'profile', None)}
     profile = profiles.get(profile_key)
     direction = profile_direction(profile) if profile is not None else None
     if direction is None:

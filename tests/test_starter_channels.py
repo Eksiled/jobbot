@@ -113,7 +113,7 @@ def test_join_step_mapping():
     assert join_step(JoinOutcome.ALREADY_MEMBER, None, permanent) == 'push'
     assert join_step(JoinOutcome.JOIN_FAILED, 'ChannelsTooMuchError', permanent) == 'paused'
     assert join_step(JoinOutcome.REMOVED, None, permanent) == 'stop'
-    assert join_step(JoinOutcome.JOIN_FAILED, 'InviteRequestSentError', permanent) == 'stop'
+    assert join_step(JoinOutcome.JOIN_FAILED, 'InviteRequestSentError', permanent) == 'requested'
     assert join_step(JoinOutcome.JOIN_FAILED, 'ChannelPrivateError', permanent) == 'stop'
     assert join_step(JoinOutcome.FLOOD, 'FloodWaitError', permanent) == 'retry'
     assert join_step(JoinOutcome.JOIN_FAILED, 'TimeoutError', permanent) == 'retry'
@@ -368,10 +368,11 @@ def test_permanent_join_refusals_listed_with_reason(tmp_path, monkeypatch):
         for name in ('closed', 'asked', 'gone'):
             asyncio.run(join_one(ctx, _queued(ctx.db)[name], join))
         gave_up = ctx.db.onboard_join_gave_up_since('2000-01-01')
-        assert gave_up == [('asked', 'InviteRequestSentError'), ('closed', 'ChannelPrivateError')]
+        # Ла: заявка — не отказ, а «ждёт одобрения заявки».
+        assert gave_up == [('closed', 'ChannelPrivateError')]
+        assert _queued(ctx.db)['asked']['status'] == 'requested'
         assert gave_up_line(gave_up + [('slow', 'attempts')]) == (
-            'Не удалось подписаться: @asked — отправил заявку на вступление; '
-            '@closed — канал закрыт; @slow — читаю без подписки')
+            'Не удалось подписаться: @closed — канал закрыт; @slow — читаю без подписки')
     finally:
         ctx.db.close()
 
@@ -480,7 +481,6 @@ def test_join_of_own_subscription_does_not_touch_extra_channels(tmp_path, monkey
 @pytest.mark.parametrize('error, outcome, expected', [
     ('TimeoutError', JoinOutcome.JOIN_FAILED, ('pull', 'wanted', 1)),
     ('ChannelPrivateError', JoinOutcome.JOIN_FAILED, ('pull', None, 0)),
-    ('InviteRequestSentError', JoinOutcome.JOIN_FAILED, ('pull', None, 0)),
     ('ChannelsTooMuchError', JoinOutcome.JOIN_FAILED, ('pull', 'wanted', 0)),
 ])
 def test_join_failures_keep_pull_reading(tmp_path, monkeypatch, error, outcome, expected):
@@ -537,6 +537,87 @@ def test_join_flood_from_telegram_is_retry(tmp_path, monkeypatch):
         asyncio.run(join_one(ctx, ctx.db.onboard_next_join(3), join))
         row = _queued(ctx.db)['chan']
         assert row['join_state'] == 'wanted' and row['join_attempts'] == 1
+    finally:
+        ctx.db.close()
+
+
+def test_join_request_waits_then_approval_goes_live_once(tmp_path, monkeypatch):
+    # Баг 1 / Ла: заявка → «ждёт одобрения заявки», проверка как у очереди; после одобрения —
+    # push + живое чтение + один догон; /cleanup видит подписку бота.
+    from part_tg_monitor.channel_onboard import classify_unlisten, cleanup_sets
+    from part_tg_monitor.channel_onboard_io import check_requested
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    monkeypatch.setattr(io, 'append_extra_channel', lambda name: None)
+    listened = []
+    ctx.tg_onboard_listen = lambda name, entity: listened.append(name)
+    try:
+        _active_pull(ctx.db, 'chan')
+
+        async def join(name, **kwargs):
+            return JoinResult(JoinOutcome.JOIN_FAILED, None, 'InviteRequestSentError')
+
+        asyncio.run(join_one(ctx, ctx.db.onboard_next_join(3), join))
+        row = _queued(ctx.db)['chan']
+        assert (row['status'], row['mode'], row['join_state']) == ('requested', 'pull', 'wanted')
+        assert ctx.db.onboard_requested_due('2999-01-01')['username'] == 'chan'
+        assert ctx.db.onboard_next_join(3) is None and not onboard_has_work(ctx.db, 3)
+
+        entity = SimpleNamespace(id=11, access_hash=22, username='chan')
+
+        async def index(ctx_, client, index_dialogs):
+            return {'chan': entity}
+
+        async def settings(*args):
+            return True
+
+        monkeypatch.setattr(io, 'dialogs_index', index)
+        monkeypatch.setattr(io, 'apply_settings', settings)
+        asyncio.run(check_requested(ctx, None, None, row))
+        row = _queued(ctx.db)['chan']
+        assert (row['status'], row['mode'], row['join_state'], row['was_member']) == (
+            'active', 'push', 'final_read', 0)
+        assert listened == ['chan']
+        assert 'chan' in cleanup_sets(ctx.db.onboard_list(), [])[0]
+        assert classify_unlisten('chan', ctx.db.onboard_list(), set(), []) == 'leave'
+        assert [r['username'] for r in ctx.db.onboard_pull_active()] == ['chan']   # один догон
+    finally:
+        ctx.db.close()
+
+
+def test_regular_requested_row_unchanged_by_approval(tmp_path, monkeypatch):
+    # Обычная очередь /channels: одобренная заявка — push без догона, как раньше.
+    from part_tg_monitor.channel_onboard_io import check_requested
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    monkeypatch.setattr(io, 'append_extra_channel', lambda name: None)
+    ctx.tg_onboard_listen = lambda name, entity: None
+    try:
+        ctx.db.onboard_enqueue([('plain', 'push', 1)])
+        ctx.db.onboard_mark('plain', status='requested')
+
+        async def index(ctx_, client, index_dialogs):
+            return {'plain': SimpleNamespace(id=1, access_hash=2, username='plain')}
+
+        async def settings(*args):
+            return True
+
+        monkeypatch.setattr(io, 'dialogs_index', index)
+        monkeypatch.setattr(io, 'apply_settings', settings)
+        asyncio.run(check_requested(ctx, None, None, _queued(ctx.db)['plain']))
+        row = _queued(ctx.db)['plain']
+        assert (row['status'], row['mode'], row['join_state']) == ('active', 'push', None)
+    finally:
+        ctx.db.close()
+
+
+def test_single_profile_install_uses_app_profile(tmp_path, monkeypatch):
+    # Баг 2: установка с одним профилем (без списка profiles) — направление из app.profile.
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()}, targeted=1, general=1)
+    ctx.app.profiles = {}
+    try:
+        _catalog(ctx.db, [('hr_a', 'hr', 9), ('all_a', 'mixed', 9)])
+        text = start_starter_channels(ctx, 'default')
+        assert set(_queued(ctx.db)) == {'hr_a', 'all_a'} and '• @hr_a' in text
+        assert 'под этот профиль уже подключены' in start_starter_channels(ctx, 'default')
     finally:
         ctx.db.close()
 

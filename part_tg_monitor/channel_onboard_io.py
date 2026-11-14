@@ -365,6 +365,11 @@ async def join_one(ctx, row, join):
         elif step == 'paused':
             ctx.db.onboard_mark(name, last_error=result.error)
             await _pause_push(ctx, result.error)
+        elif step == 'requested':
+            # Ла: the regular "waiting for approval" status, checked every 6 h by
+            # check_requested; join_state stays 'wanted' until the approval.
+            ctx.db.onboard_mark(name, status='requested', last_error=result.error,
+                                last_attempt_at=utcnow_iso())
         elif step == 'stop':
             ctx.db.onboard_mark(name, join_state=None,
                                 last_error=result.error or result.outcome.value)
@@ -424,7 +429,11 @@ async def check_requested(ctx, client, index_dialogs, row):
                     return
                 settings_ok = await apply_settings(ctx, client, entity)
                 ctx.tg_onboard_listen(row['username'], entity)
-                ctx.db.onboard_mark(row['username'], status='active', was_member=0,
+                # Approved: a member now -> push (live reading). A starter row (#150 К6,
+                # Ла) also gets one catch-up pull read for the time it waited.
+                starter = 'join_state' in current.keys() and current['join_state'] == 'wanted'
+                ctx.db.onboard_mark(row['username'], status='active', mode='push', was_member=0,
+                                    join_state='final_read' if starter else current['join_state'],
                                     done_at=utcnow_iso(), settings_ok=int(settings_ok), last_error=None,
                                     peer_id=getattr(entity, 'id', None) or getattr(entity, 'channel_id', None),
                                     access_hash=getattr(entity, 'access_hash', None))

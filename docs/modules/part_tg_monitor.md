@@ -246,9 +246,9 @@
   состояние хранит `profiles` = {профиль: направление}; `starter_same_profile(state, key, direction)` — «тот же» только при
   том же направлении: повтор анкеты с ДРУГИМ направлением получает набор под новое, общие не дублируются — Жа) ·
   `prune_starter_profiles(state, keys)` — удалённые / переименованные профили выпадают из состояния ·
-  `gave_up_line(gave_up)` — «Не удалось подписаться: @x — читаю без подписки; @y — канал закрыт; @z — отправил заявку
-  на вступление» (группы по причине, Зб) ·
-  `join_step(outcome, error, permanent)` → `push`/`paused`/`stop`/`retry` · `counts_as_join_attempt(outcome)` (своя
+  `gave_up_line(gave_up)` — «Не удалось подписаться: @x — читаю без подписки; @y — канал закрыт; @z — канал не
+  найден» (группы по причине, Зб) ·
+  `join_step(outcome, error, permanent)` → `push`/`paused`/`requested`/`stop`/`retry` · `counts_as_join_attempt(outcome)` (своя
   подписка / removed — запроса не было, лимит не тратится) · `final_catch_up(row)` (push-строка ждёт догона). Режим 4а — строка ставится `mode='pull'`, `join_state='wanted'`
   (`DB.onboard_enqueue_starter`): pull-активация (один резолв за тик, под дневным капом) → чтение без подписки →
   **вступления — только когда ВСЕ строки набора на чтении** (1в, 14.11: `DB.onboard_next_join(read_wait_attempts)`
@@ -261,8 +261,11 @@
   общий дневной кап, пишется после результата и только если запрос мог уйти в Telegram) → успех: `mode='push'`, `join_state='final_read'`, живой слушатель (через `join` из `__init__`),
   не-свой канал → `extra_channels.txt` → следующий `pull_pass` читает строку ОДИН раз (догон дыры с прошлого чтения),
   ставит `join_state=NULL` — дальше только живой поток. Пересечение догона и живого потока гасит дедуп `tg_seen`.
-  Отказы: `ChannelsTooMuch` → пауза подписок + алерт; permanent / `InviteRequestSent` / removed →
-  `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),
+  Отказы: `ChannelsTooMuch` → пауза подписок + алерт; `InviteRequestSent` (Ла) → обычный статус `requested`
+  (`join_state` остаётся `wanted`), `check_requested` раз в 6 ч; одобрено → `active` + `mode='push'` + живой слушатель,
+  у стартовой строки `join_state='final_read'` (один догон за время ожидания), `/cleanup`/`/unlisten` видят подписку
+  бота; permanent / removed → `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log
+  tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),
   повтор позже; на `onboard.starter_join_max_attempts` (3а) — `join_state=NULL` + WARN + `action_log`
   `tg_onboard/join_gave_up` (detail `attempts`), канал только на чтении; такие каналы пакета
   (`DB.onboard_join_gave_up_since`) — строкой `gave_up_line` в `completion_text(new, counts, total, gave_up=())`.
@@ -303,7 +306,7 @@
   (entity из диалогов), с паузой и стопом на флуде, `left` только после успешной отписки; кэш индекса
   диалогов `dialogs_index` (TTL 120 с, `invalidate_dialogs` после join/leave); при флуде на join кэшируются
   peer_id+access_hash (повтор без резолва); `InviteRequestSent` → статус `requested`, проверка раз в 6 ч из
-  диалогов; неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
+  диалогов (одобрено → `active` + `mode='push'`); неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
   локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin
   (активация / дозаливка mute+archive / проверка заявок); канал пропал из диалогов → `settings_ok=2`, ретрай
   прекращается; превью `/channels`/`/cleanup` одноразовые и ограничены.

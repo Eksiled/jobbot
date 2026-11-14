@@ -70,6 +70,10 @@
   уйдёт в пустоту.
 - Все команды под owner-гейтом `Notifier` (middleware) — отдельной проверки прав не требуют.
 
+- **Автопилот TG — функции режима (#150 К4, 15.11):** `tg_autopilot_mode(cfg)` (off/shadow/on; старый флаг `tg_outreach` = on),
+  `set_tg_autopilot_mode(cfg, mode)` (живой cfg + `set_override`), `cycle_tg_autopilot(cfg)` (кнопка `auto_tgout`: выкл → тень → вкл),
+  `enable_tg_shadow(cfg)` (только из off; не понижает «вкл»; зовёт и анкета — `form_flow._shadow_on`).
+
 ## Связи
 - **Зовёт:** `core/config.set_override` (+ пути `data/overrides.yaml`), `core/catalogs` (справочники
   ролей/стран), `ctx.notifier` (кнопки/меню), `ctx.app.cfg` (текущие значения).

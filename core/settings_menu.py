@@ -217,11 +217,43 @@ def _tg_queue_kb() -> InlineKeyboardMarkup:
     ])
 
 
+TG_AUTOPILOT_NEXT = {'off': 'shadow', 'shadow': 'on', 'on': 'off'}
+TG_AUTOPILOT_NAMES = {'off': 'выкл', 'shadow': 'тень', 'on': 'вкл'}
+
+
+def tg_autopilot_mode(cfg) -> str:
+    """Текущий режим автопилота TG (off/shadow/on); старый булев флаг tg_outreach = on."""
+    mode = cfg.general.autopilot.tg_outreach_mode
+    if mode == 'off' and cfg.general.autopilot.tg_outreach:
+        return 'on'
+    return mode
+
+
+def set_tg_autopilot_mode(cfg, mode: str) -> str:
+    """Выставить режим автопилота TG в живом конфиге и в overrides (переживёт перезапуск)."""
+    cfg.general.autopilot.tg_outreach_mode = mode
+    cfg.general.autopilot.tg_outreach = False
+    set_override(["general", "autopilot", "tg_outreach_mode"], mode)
+    set_override(["general", "autopilot", "tg_outreach"], False)
+    return mode
+
+
+def cycle_tg_autopilot(cfg) -> str:
+    """Кнопка в настройках: выкл → тень → вкл → выкл."""
+    return set_tg_autopilot_mode(cfg, TG_AUTOPILOT_NEXT[tg_autopilot_mode(cfg)])
+
+
+def enable_tg_shadow(cfg) -> bool:
+    """Включить тень, только если автопилот выключен (не понижает «вкл»). True — включили."""
+    if tg_autopilot_mode(cfg) != 'off':
+        return False
+    set_tg_autopilot_mode(cfg, 'shadow')
+    return True
+
+
 def _tg_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
-    mode = c.general.autopilot.tg_outreach_mode
-    if mode == 'off' and c.general.autopilot.tg_outreach:
-        mode = 'on'
+    mode = tg_autopilot_mode(c)
     label = {'off': 'выкл', 'shadow': '👻 тень', 'on': 'вкл ✅'}[mode]
     if ctx.db.get_meta('tg_autopilot_stopped'):
         label += ' (стоп-кран /autopilot_off)'
@@ -595,15 +627,8 @@ async def setup(ctx: AppContext) -> None:
             toast = f"Порог TG: {v}%"
             kb = _tg_thr_kb(ctx)
         elif data == "auto_tgout":
-            mode = c.general.autopilot.tg_outreach_mode
-            if mode == 'off' and c.general.autopilot.tg_outreach:
-                mode = 'on'
-            mode = {'off': 'shadow', 'shadow': 'on', 'on': 'off'}[mode]
-            c.general.autopilot.tg_outreach_mode = mode
-            c.general.autopilot.tg_outreach = False
-            set_override(["general", "autopilot", "tg_outreach_mode"], mode)
-            set_override(["general", "autopilot", "tg_outreach"], False)
-            toast = f"Автопилот TG: { {'off': 'выкл', 'shadow': 'тень', 'on': 'вкл'}[mode]}"
+            mode = cycle_tg_autopilot(c)
+            toast = f"Автопилот TG: {TG_AUTOPILOT_NAMES[mode]}"
             await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
             await cb.answer(toast)
             return

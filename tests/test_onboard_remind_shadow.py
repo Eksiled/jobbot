@@ -2,10 +2,11 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core import settings_menu
 from core.config import Config
 from core.onboard_form import FIELDS
 from part_onboard import form_flow, remind_state
@@ -192,3 +193,49 @@ def test_profiles_menu_shows_continue_only_when_reminders_off():
     assert ("📝 Продолжить анкету", fs.CB_CONTINUE) not in labels()
     form_flow.save_draft(ctx.db, remind_state.mark_off(old_draft()))
     assert ("📝 Продолжить анкету", fs.CB_CONTINUE) in labels()
+
+
+# ---------------- К4 ----------------
+
+def test_shadow_functions(monkeypatch):
+    override = Mock()
+    monkeypatch.setattr(settings_menu, "set_override", override)
+    cfg = Config()
+    assert settings_menu.tg_autopilot_mode(cfg) == "off"
+    assert settings_menu.enable_tg_shadow(cfg) is True
+    assert cfg.general.autopilot.tg_outreach_mode == "shadow"
+    assert override.call_args_list[0].args == (["general", "autopilot", "tg_outreach_mode"], "shadow")
+    assert settings_menu.enable_tg_shadow(cfg) is False  # уже тень
+    cfg.general.autopilot.tg_outreach_mode = "on"
+    assert settings_menu.enable_tg_shadow(cfg) is False  # «вкл» не понижаем
+    assert cfg.general.autopilot.tg_outreach_mode == "on"
+
+
+def test_cycle_and_legacy_flag(monkeypatch):
+    monkeypatch.setattr(settings_menu, "set_override", Mock())
+    cfg = Config()
+    cfg.general.autopilot.tg_outreach = True
+    assert settings_menu.tg_autopilot_mode(cfg) == "on"
+    assert settings_menu.cycle_tg_autopilot(cfg) == "off"
+    assert [settings_menu.cycle_tg_autopilot(cfg) for _ in range(3)] == ["shadow", "on", "off"]
+
+
+def test_offer_shadow_only_when_off():
+    ctx = make_ctx()
+    message = NS(answer=AsyncMock())
+    asyncio.run(form_flow._offer_shadow(ctx, message))
+    assert "Включить тень" in str(message.answer.call_args)
+    for mode in ("shadow", "on"):
+        ctx.app.cfg.general.autopilot.tg_outreach_mode = mode
+        message = NS(answer=AsyncMock())
+        asyncio.run(form_flow._offer_shadow(ctx, message))
+        message.answer.assert_not_awaited()
+
+
+def test_shadow_button_enables(monkeypatch):
+    monkeypatch.setattr(settings_menu, "set_override", Mock())
+    ctx = make_ctx()
+    c = cb(fs.CB_SHADOW)
+    asyncio.run(form_flow.on_callback(ctx, c))
+    assert ctx.app.cfg.general.autopilot.tg_outreach_mode == "shadow"
+    assert "Тень включена" in c.message.answer.call_args.args[0]

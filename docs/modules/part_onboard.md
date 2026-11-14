@@ -134,6 +134,10 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   После «Не напоминать» в меню «👥 Профили» (`profile_menu("prof")`) появляется «📝 Продолжить анкету» (`oform:cont`,
   `form_flow.remind_is_off`). Напоминаем только о первой анкете, не о «пройти заново» (`redo`) — решение сессии, к утверждению.
   Публичные символы `remind_state`: `remindable`, `due`, `mark_reminded`, `mark_off`, `is_off`. Ключи черновика `reminded_at`, `remind_off` — необязательные (`check_draft` их не проверяет).
+- **#150 К4 — тень-заглушка (15.11):** в конце `_finish` (после предложения стиля, для любого нового профиля) `_offer_shadow`:
+  объяснение + «Включить тень» (`oform:shadow` → `_shadow_on`, обрабатывается в `on_callback` до чтения черновика); блок не
+  показывается, если `settings_menu.tg_autopilot_mode(cfg) != "off"`. Переключатель вынесен в `core/settings_menu`:
+  `tg_autopilot_mode`, `set_tg_autopilot_mode`, `cycle_tg_autopilot` (кнопка настроек), `enable_tg_shadow` (не понижает «вкл»).
 
 ## `part_onboard/form_state.py` — чистые переходы анкеты
 Черновик + событие → новый черновик + сообщения (`Result(draft, messages, changed, stale)`, `Msg(text, rows)`); без Telegram,

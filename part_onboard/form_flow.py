@@ -21,7 +21,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import config as app_config
-from core import onboard_llm
+from core import onboard_llm, settings_menu
 from core.config import Profile, is_single_mode
 from core.cv_read import read_cv
 from core.cv_store import (
@@ -64,6 +64,9 @@ TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить ка
 TEXT_REMIND = "📝 Ты не закончил анкету — без неё бот не ищет вакансии. Продолжим с того же места?"
 TEXT_REMIND_OFF = ("Ок, больше не напоминаю. Вернуться к анкете можно в любой момент: "
                    "⚙️ Настройки → Профили → «Продолжить анкету» (или /onboard).")
+TEXT_SHADOW = ("👻 Тень — пробный режим автопилота: он ничего не отправляет, а только показывает, какие отклики "
+               "отправил бы сам. Так ты проверишь, что он выбирает то, что нужно, — ничем не рискуя.")
+TEXT_SHADOW_ON = "👻 Тень включена: ничего не отправляется, бот только показывает, что отправил бы."
 APPLIED = "applied"
 
 _waiting: dict[int, int] = {}
@@ -526,6 +529,9 @@ async def on_callback(ctx, cb) -> None:
         await _drop_buttons(cb)
         await _answer_cb(cb)
         return
+    if data == fs.CB_SHADOW:
+        await _shadow_on(ctx, cb)
+        return
     async with _lock(owner):
         try:
             status, draft, binding = load_active(ctx)
@@ -855,6 +861,30 @@ async def _finish(ctx, cb, draft, refs) -> None:
             await style_flow.offer(ctx, cb.message)
         except Exception as exc:
             _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
+    await _offer_shadow(ctx, cb.message)
+
+
+async def _offer_shadow(ctx, message) -> None:
+    """#150 К4: объяснение тени + «Включить тень»; не показываем, если тень или автопилот уже включены."""
+    try:
+        if settings_menu.tg_autopilot_mode(ctx.app.cfg) != "off":
+            return
+        await message.answer(TEXT_SHADOW, reply_markup=_markup([[("Включить тень", fs.CB_SHADOW)]]))
+    except Exception:
+        _LOG.warning("Could not offer the shadow mode", exc_info=True)
+
+
+async def _shadow_on(ctx, cb) -> None:
+    try:
+        settings_menu.enable_tg_shadow(ctx.app.cfg)
+    except Exception:
+        _LOG.warning("Could not enable the shadow mode", exc_info=True)
+        await _answer_cb(cb, "Не удалось включить тень; проверь лог.", show_alert=True)
+        return
+    await _answer_cb(cb)
+    await _drop_buttons(cb)
+    await cb.message.answer(TEXT_SHADOW_ON if settings_menu.tg_autopilot_mode(ctx.app.cfg) == "shadow"
+                            else "Автопилот уже включён — тень не нужна.")
 
 
 async def _finish_redo(ctx, cb, draft, refs) -> None:

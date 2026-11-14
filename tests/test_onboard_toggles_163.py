@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from core.onboard_form import FIELDS, Refs
-from core.scoring_v2 import FORMAT_CHOICES
+from core.scoring_v2 import EMPLOYMENTS, FORMAT_CHOICES
 from part_onboard import form_flow
 from part_onboard import form_state as fs
 
@@ -63,6 +63,18 @@ def test_any_selects_concrete_and_clears():
     assert cleared.draft["toggles"] == []
     accepted = fs.on_button(result.draft, button("format_preference", "x", "next"), refs, None)
     assert accepted.draft["answers"]["format_preference"] == list(FORMAT_CHOICES)
+
+
+def test_employment_any_toggles_and_stores_concrete():
+    refs = Refs()
+    draft = draft_for("employment_preference")
+    selected = fs.on_button(draft, button("employment_preference", "o", 4), refs, None)
+    assert selected.draft["toggles"] == list(EMPLOYMENTS)
+    assert "✅ Любая" in labels(selected.messages[0])
+    cleared = fs.on_button(selected.draft, button("employment_preference", "o", 4), refs, None)
+    assert cleared.draft["toggles"] == []
+    accepted = fs.on_button(selected.draft, button("employment_preference", "x", "next"), refs, None)
+    assert accepted.draft["answers"]["employment_preference"] == list(EMPLOYMENTS)
 
 
 def test_callback_edits_toggle(monkeypatch):

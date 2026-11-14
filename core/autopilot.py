@@ -352,7 +352,8 @@ def autopilot_checks(text: str, profile, cfg, *, profiles: dict, score: int | No
     )
     return [
         Check('profile_complete', not missing, 'профиль неполный: ' + ', '.join(missing) if missing else 'профиль заполнен'),
-        Check('full_time', effective_scoring(profile).employment_preference != 'full_time'
+        Check('full_time', not ('full_time' in effective_scoring(profile).employment_preferences
+                                and 'part_time' not in effective_scoring(profile).employment_preferences)
               or not _PART.search(text) or bool(_FULL.search(text)), 'неполная занятость'),
         Check('not_mass', not is_mass_hiring(text), 'массовый подбор'),
         Check('format', fmt_reason is None, fmt_reason or 'удалёнка или релокация'),

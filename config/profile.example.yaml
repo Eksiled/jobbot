@@ -98,7 +98,7 @@ scoring:
   location_region: abroad
   location_country: Serbia
   format_preference: [remote_only]
-  employment_preference: full_time
+  employment_preference: [full_time]
   relocation_ready: [EU]
   salary_expectations:
     - {amount: 1000, currency: USD, period: month}

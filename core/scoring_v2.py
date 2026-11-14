@@ -96,7 +96,7 @@ class ScoringProfile:
     location_region: str | None = None
     location_country: str | None = None
     format_preferences: tuple[str, ...] = ()
-    employment_preference: str | None = None
+    employment_preferences: tuple[str, ...] = ()
     relocation_ready: tuple[str, ...] = ()
     salary_expectations: tuple[tuple[float, str, str], ...] = ()
     adjacent_roles: tuple[tuple[str, float], ...] = ()
@@ -250,13 +250,13 @@ def read_selection(value: Any, choices: tuple[str, ...], *, grade: bool = False,
     items = value if isinstance(value, list) else [value]
     found = set()
     for item in items:
-        parsed = _parse_grade(item) if grade and isinstance(value, str) else (
+        parsed = _parse_grade(item) if grade else (
             item if isinstance(item, str) and item in choices else None)
         if parsed is None:
             if drop is not None:
                 drop(item)
-        elif parsed == "any" and choices == FORMAT_PREFERENCES:
-            found.update(FORMAT_CHOICES)
+        elif parsed == "any" and choices in (FORMAT_PREFERENCES, EMPLOYMENT_PREFERENCES):
+            found.update(choices[:-1])
         else:
             found.add(parsed)
     return tuple(item for item in choices if item in found)
@@ -266,7 +266,7 @@ def _valid_selection(value: Any, choices: tuple[str, ...], *, grade: bool = Fals
     if isinstance(value, str):
         return bool(_parse_grade(value) if grade else _enum(value, choices))
     return isinstance(value, list) and bool(value) and all(
-        isinstance(item, str) and item in choices for item in value)
+        bool(_parse_grade(item)) if grade else isinstance(item, str) and item in choices for item in value)
 
 
 def all_remote_only(profiles: dict) -> bool:
@@ -283,7 +283,7 @@ def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
         "format_preference": (read_selection(raw.get("format_preference"), FORMAT_PREFERENCES)
                               if _valid_selection(raw.get("format_preference"), FORMAT_PREFERENCES) else ()),
         "location_region": _enum(raw.get("location_region"), LOCATION_REGIONS),
-        "employment_preference": _enum(raw.get("employment_preference"), EMPLOYMENT_PREFERENCES),
+        "employment_preference": _valid_selection(raw.get("employment_preference"), EMPLOYMENT_PREFERENCES),
         "salary_expectations": isinstance(raw.get("salary_expectations"), list) and any(_valid_plank(x) for x in raw["salary_expectations"]),
         "location_country": _text(raw.get("location_country")),
         "relocation_ready": raw.get("relocation_ready") is False or (
@@ -397,7 +397,8 @@ def effective_scoring(profile: Profile) -> ScoringProfile:
         location_country=text_field("location_country"),
         format_preferences=read_selection(raw.get("format_preference"), FORMAT_PREFERENCES,
                                       drop=lambda v: drop("format_preference", v)),
-        employment_preference=enum_field("employment_preference", EMPLOYMENT_PREFERENCES),
+        employment_preferences=read_selection(raw.get("employment_preference"), EMPLOYMENT_PREFERENCES,
+                                              drop=lambda v: drop("employment_preference", v)),
         relocation_ready=list_field("relocation_ready", _text),
         salary_expectations=list_field("salary_expectations", _valid_plank),
         adjacent_roles=list_field("adjacent_roles", _valid_adjacent),
@@ -907,14 +908,14 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
     if preset is not None and (not isinstance(preset, str) or not isinstance(presets.get(preset), dict)):
         errors.append(f"{where}: неизвестный preset {preset!r}")
 
-    for key, allowed in (("grade", GRADES), ("format_preference", FORMAT_PREFERENCES)):
+    for key, allowed in (("grade", GRADES), ("format_preference", FORMAT_PREFERENCES),
+                         ("employment_preference", EMPLOYMENT_PREFERENCES)):
         value = raw.get(key)
         if value is not None and not _valid_selection(value, allowed, grade=key == "grade"):
             errors.append(f"{where}.{key}: ожидается значение или непустой список значений из {list(allowed)}, получено {value!r}")
 
     for key, allowed in (
         ("location_region", LOCATION_REGIONS),
-        ("employment_preference", EMPLOYMENT_PREFERENCES),
     ):
         value = raw.get(key)
         if value is not None and _enum(value, allowed) is None:

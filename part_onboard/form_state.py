@@ -202,7 +202,8 @@ def check_draft(draft: Any) -> dict | None:
             or any(not isinstance(role, dict) for role in draft["hh_roles"])):
         return None
     override = draft.get("title_override")
-    if (not _str_list(draft.get("kept_current", []))
+    if (any(not _str_list(draft.get(key, [])) for key in
+            ("kept_current", "original_target_roles", "hh_roles_basis"))
             or not _valid_hint_base(draft.get("hint_base"))
             or (override is not None and (not _str_list(override) or not override))
             or not isinstance(draft.get("applied", ""), str)
@@ -262,6 +263,13 @@ def with_hh_roles(draft: dict, selection: Mapping) -> dict:
 def target_role_names(draft: dict) -> list[str]:
     value = FIELDS[_FIELD_INDEX["target_roles"]].read(effective_profile(draft))
     return list(value or [])
+
+
+def redo_roles_changed(draft: dict) -> bool:
+    def folded(values):
+        return {x.strip().casefold() for x in values if isinstance(x, str)}
+    return bool(draft.get("redo")) and folded(target_role_names(draft)) != folded(
+        draft.get("original_target_roles", FIELDS[_FIELD_INDEX["target_roles"]].read(draft["profile"]) or []))
 
 
 # --------------------------- profile key ---------------------------
@@ -481,10 +489,13 @@ def followup_view(draft: dict) -> Msg:
 def summary_view(draft: dict, refs: Refs) -> Msg:
     eff = effective_profile(draft)
     values = summary_values(draft)
+    changed = redo_roles_changed(draft)
     roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
-             if draft.get("redo") else roles_line(draft["hh_roles"]))
+             if draft.get("redo") and not changed else roles_line(draft["hh_roles"]))
+    if changed and not draft["hh_roles"]:
+        roles = "Не удалось подобрать роли HH; прежние роли сохранятся."
     lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles]
-    warning = roles_warning(draft["hh_roles_source"]) if not draft.get("redo") and draft["hh_roles_source"] != "llm" else ""
+    warning = roles_warning(draft["hh_roles_source"]) if (not draft.get("redo") or changed) and draft["hh_roles_source"] != "llm" else ""
     if warning:
         lines.append(warning)
     rows = []
@@ -495,7 +506,7 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
         lines.append("\nНе заполнено: " + ", ".join(missing_titles(draft, refs))
                      + ". Заполни через «Исправить поле» — без этого профиль не сохранить.")
     rows.append([(LABEL_FIX, CB_FIX)])
-    if warning:
+    if warning or changed:
         rows.append([(LABEL_REROLES, CB_REROLES)])
     rows.append([(LABEL_CANCEL, CB_CANCEL)])
     return Msg("\n".join(lines), rows)

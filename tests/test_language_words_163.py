@@ -9,6 +9,12 @@ from core.onboard import extract_from_cv
 from core.onboard_form import FollowUp, Refs, Reject, field_by_key, parse_languages
 
 
+def test_repeated_same_level_is_not_conflict():
+    assert parse_languages("English C1 (Advanced)") == ["английский C1"]
+    assert parse_languages("Upper-Intermediate (B2) English") == ["английский B2"]
+    assert isinstance(parse_languages("English B2 (Advanced)"), Reject)
+
+
 @pytest.mark.parametrize("word,level", list(OnboardFormCfg().language_level_words.items()))
 def test_configured_level_words(word, level):
     assert parse_languages(f"английский {word.upper()}") == [f"английский {level}"]

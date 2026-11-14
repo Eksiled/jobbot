@@ -100,9 +100,9 @@ GRADE_LABELS = {
     "intern": "Intern", "junior": "Junior", "middle": "Middle", "senior": "Senior",
     "lead": "Lead", "head": "Head", "c_level": "C-level",
 }
-FORMAT_LABELS = {"remote_only": "Только удалёнка", "hybrid": "Гибрид", "office": "Офис", FORMAT_ANY: "Любой"}
+FORMAT_LABELS = {"remote_only": "Удалёнка", "hybrid": "Гибрид", "office": "Офис", FORMAT_ANY: "Любой"}
 EMPLOYMENT_LABELS = {
-    "full_time": "Полная", "part_time": "Частичная", "contract": "Контракт", "project": "Проект", "any": "Любая",
+    "full_time": "Полная", "part_time": "Частичная", "contract": "Контракт", "project": "Проект", FORMAT_ANY: "Любая",
 }
 LANGUAGE_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2", "родной")
 LEVEL_NATIVE = "родной"
@@ -417,13 +417,15 @@ def parse_languages(text: str, *, limit: int | None = None,
             for match in re.finditer(pattern, normalized):
                 if not any(match.start() < end and match.end() > start for start, end, _ in matches):
                     matches.append((match.start(), match.end(), level))
-        if len(matches) > 1:
+        if len({level for _, _, level in matches}) > 1:
             return Reject("Укажи один уровень для каждого языка.", "английский B2")
         level = None
         name = item
         if matches:
-            start, end, level = matches[0]
-            name = (item[:start] + " " + item[end:]).strip(" -—:()\t")
+            level = matches[0][2]
+            for start, end, _ in sorted(matches, reverse=True):
+                name = name[:start] + " " + name[end:]
+            name = re.sub(r"\(\s*\)", " ", name).strip(" -—:()[]\t")
         if not name:
             return Reject("Укажи язык вместе с уровнем.", "английский B2")
         codes = _language_codes(name)
@@ -662,7 +664,7 @@ def _format_options() -> tuple[Option, ...]:
 
 def _validate_multi(options: Callable) -> Callable:
     def validate(value: Any, refs: Refs) -> Any:
-        choices = [option.value for option in options() if option.value != "any"]
+        choices = [option.value for option in options() if option.value != FORMAT_ANY]
         if (isinstance(value, list) and value and all(isinstance(x, str) and x in choices for x in value)
                 and len(value) == len(set(value))):
             return value
@@ -912,11 +914,12 @@ FIELDS = (
         question="Какая занятость подходит?",
         kind=KIND_BUTTONS,
         covers=("employment_preference",),
-        read=lambda p: _read_enum(p, "employment_preference", EMPLOYMENT_PREFERENCES),
-        store=_store_scoring("employment_preference"),
-        render=lambda v: EMPLOYMENT_LABELS.get(v, v),
+        read=lambda p: _read_selection(p, "employment_preference", EMPLOYMENT_PREFERENCES),
+        store=_store_selection("employment_preference", EMPLOYMENT_PREFERENCES),
+        render=lambda v: ", ".join(EMPLOYMENT_LABELS.get(x, x) for x in read_selection(v, EMPLOYMENT_PREFERENCES)),
         options=_employment_options,
-        validate=_validate_options(_employment_options),
+        multi=True,
+        validate=_validate_multi(_employment_options),
     ),
     Field(
         key="salary_expectations",
@@ -1016,7 +1019,7 @@ def prefill_text(field: Field, draft: Any, value: Any = _FROM_DRAFT) -> str | No
         value = (field.prefill or field.read)(draft)
     if value is None or value == []:
         return None
-    if field.key in {"grade", "format_preference"}:
+    if field.multi:
         return _rendered(field, value)
     if isinstance(value, list) and all(isinstance(x, str) for x in value):
         return ", ".join(value)
@@ -1048,7 +1051,7 @@ def is_filled(field: Field, value: Any, refs: Refs | None = None) -> bool:
         obj = {}
         field.store(obj, copy.deepcopy(value))
         read = field.read(obj)
-        if read is None or (field.key in {"grade", "format_preference"} and not read) or _rendered(field, read) is None:
+        if read is None or (field.multi and not read) or _rendered(field, read) is None:
             return False
         if refs is not None and field.key == "location_country":
             return not isinstance(resolve_country(read, refs), Reject)

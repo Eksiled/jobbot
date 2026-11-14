@@ -376,10 +376,10 @@ def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool 
     if not russian or _foreign_pay(vacancy_text):
         return ""
     parts = []
-    from core.scoring_v2 import FORMAT_PREFERENCES, read_selection
+    from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, read_selection
     if read_selection(_scoring_attr(profile, "format_preference"), FORMAT_PREFERENCES) == ("remote_only",):
         sentence = ('Рассматриваю удалённую, полную занятость.'
-                    if _scoring_attr(profile, "employment_preference") == "full_time"
+                    if read_selection(_scoring_attr(profile, "employment_preference"), EMPLOYMENT_PREFERENCES) == ("full_time",)
                     else 'Рассматриваю удалённую работу.')
         parts.append(f'дословно «{sentence}»')
     city = candidate_city(getattr(profile, "location", "") or "")

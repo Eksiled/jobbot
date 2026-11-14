@@ -208,7 +208,7 @@ async def answer_current(env, answers=None):
     kind, value = (answers or {}).get(key, ANSWERS[key])
     if kind == "press":
         await env.press(value.format(fi=fi))
-        if key in ("grade", "format_preference"):
+        if key in ("grade", "format_preference", "employment_preference"):
             await env.press(f"oform:x:{fi}:next")
     else:
         assert await env.text(value)

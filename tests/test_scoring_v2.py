@@ -920,12 +920,12 @@ def test_effective_scoring_does_not_inherit_from_base():
     child = Profile(scoring={"grade": "senior", "format_preference": None, "relocation_ready": [],
                              "weight_overrides": {"tasks": 0.5, "benefits": 0.05}})
     sp = effective_scoring(child)
-    assert sp.employment_preference != effective_scoring(base).employment_preference
+    assert sp.employment_preferences != effective_scoring(base).employment_preferences
     assert sp.grades == ("senior",)                       # профиль побеждает
     assert sp.preset is None
     assert sp.format_preferences == ()
-    assert sp.employment_preference is None
-    assert effective_scoring(Profile(scoring={"employment_preference": "contract"})).employment_preference == "contract"
+    assert sp.employment_preferences == ()
+    assert effective_scoring(Profile(scoring={"employment_preference": "contract"})).employment_preferences == ("contract",)
     assert sp.relocation_ready == ()                  # пустой список — осознанное значение
     assert sp.salary_expectations == ()
     assert sp.weight_overrides == {"tasks": 0.5, "benefits": 0.05}
@@ -1133,14 +1133,15 @@ def test_validate_enum_fields_optional():
 @pytest.mark.parametrize("value", ["full_time", "part_time", "contract", "project", "any"])
 def test_validate_employment_preference(value):
     assert _errors(employment_preference=value) == []
-    assert effective_scoring(_profile(employment_preference=value)).employment_preference == value
+    expected = ("full_time", "part_time", "contract", "project") if value == "any" else (value,)
+    assert effective_scoring(_profile(employment_preference=value)).employment_preferences == expected
 
 
-@pytest.mark.parametrize("value", ["freelance", "", True, ["full_time"]])
+@pytest.mark.parametrize("value", ["freelance", "", True, []])
 def test_validate_invalid_employment_preference(value):
     errors = _errors(employment_preference=value)
-    assert any(".employment_preference: ожидается одно из" in e for e in errors)
-    assert effective_scoring(_profile(employment_preference=value)).employment_preference is None
+    assert any(".employment_preference: ожидается значение" in e for e in errors)
+    assert effective_scoring(_profile(employment_preference=value)).employment_preferences == ()
 
 
 def test_validate_fx_table():
@@ -1192,7 +1193,7 @@ def test_real_profile_yaml_validates_clean():
     sp = effective_scoring(profile)
     assert sp.preset == "hr" and sp.grades == ("lead",) and sp.location_region == "abroad"
     assert sp.location_country == "Serbia" and sp.format_preferences == ("remote_only",)
-    assert sp.employment_preference == "full_time"
+    assert sp.employment_preferences == ("full_time",)
     assert sp.relocation_ready == ("EU",)
     assert sp.salary_expectations == ((1000.0, "USD", "month"),)
     assert dict(sp.adjacent_roles) == {
@@ -1210,7 +1211,7 @@ def test_real_profiles_do_not_inherit_scoring_from_base():
     for name, profile in profiles.items():
         sp = effective_scoring(profile)
         assert sp.preset == ("hr" if name == "main" else None), name
-        assert sp.employment_preference == ("full_time" if name == "main" else None)
+        assert sp.employment_preferences == (("full_time",) if name == "main" else ())
 
 
 def test_real_profile_end_to_end_score():

@@ -6,6 +6,7 @@ from core.autopilot import _format_block, autopilot_checks
 from core.config import Config, Profile
 from core.onboard_form import field_by_key, sync_free_fields
 from core.scoring_v2 import (
+    EMPLOYMENTS,
     FORMAT_CHOICES,
     _score_format,
     _title_score,
@@ -43,7 +44,28 @@ def test_selections_and_soft_errors(caplog):
     assert "invalid profile scoring.format_preference" in caplog.text
 
 
-@pytest.mark.parametrize("key,value", [("grade", []), ("grade", ["lead", "mid"]),
+def test_employment_sets_and_grade_synonyms(caplog):
+    assert effective_scoring(profile(employment_preference="any")).employment_preferences == EMPLOYMENTS
+    assert effective_scoring(profile(employment_preference=["contract", "full_time"])).employment_preferences == ("full_time", "contract")
+    p = profile(grade=["Senior", "Lead", "mid", "тимлид"], employment_preference=["full_time", "contract"])
+    assert effective_scoring(p).grades == ("middle", "senior", "lead")
+    assert "p" not in validate_scoring_v2_split(Config(), {"p": p})[1]
+    assert "employment_preference" not in missing_scoring_fields(p)
+    p.scoring["grade"] = ["Senior", "invalid"]
+    with caplog.at_level(logging.WARNING):
+        assert effective_scoring(p).grades == ("senior",)
+    assert "invalid profile scoring.grade" in caplog.text
+    assert "grade" in missing_scoring_fields(p)
+    assert validate_scoring_v2_split(Config(), {"p": p})[1]["p"].invalid
+
+
+def test_employment_text_and_label():
+    assert field_by_key("format_preference").render(["remote_only"]) == "Удалёнка"
+    assert "полную занятость" in _format_location_rule(profile(employment_preference=["full_time"]), "", russian=True)
+    assert "полную занятость" not in _format_location_rule(profile(employment_preference=["full_time", "contract"]), "", russian=True)
+
+
+@pytest.mark.parametrize("key,value", [("grade", []), ("grade", ["lead", "unknown"]),
                                        ("format_preference", []), ("format_preference", ["office", 1])])
 def test_invalid_lists_are_reported(key, value):
     p = profile(**{key: value})

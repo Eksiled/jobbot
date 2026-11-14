@@ -86,6 +86,41 @@ def test_redo_finish_rollback_and_archive(tmp_path, monkeypatch):
     assert next((tmp_path / "data" / "archive").glob("*/profile.yaml")).read_text(encoding="utf-8") == "headline: old\n"
 
 
+@pytest.mark.parametrize("key", ["kept_current", "original_target_roles", "hh_roles_basis"])
+@pytest.mark.parametrize("value", [None, "role", ["role", 1], {"role": "value"}])
+def test_redo_rejects_malformed_optional_lists(key, value):
+    draft = redo("grade", {})
+    assert fs.check_draft(draft) is draft
+    draft[key] = ["valid"]
+    assert fs.check_draft(draft) is draft
+    draft[key] = value
+    assert fs.check_draft(draft) is None
+
+
+@pytest.mark.parametrize("rollback_reload", [False, True])
+def test_redo_reports_rollback_reload_result(tmp_path, monkeypatch, caplog, rollback_reload):
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config" / "profile.yaml"
+    path.write_text("headline: old\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="config/profile.yaml", title="Example")
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=9), db=None)
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
+    reload_results = iter([False, rollback_reload])
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: next(reload_results))
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
+    monkeypatch.setattr(fs, "final_problems", lambda value: [])
+    asyncio.run(form_flow._finish_redo(ctx, cb, redo("grade", {}), Refs()))
+    assert path.read_text(encoding="utf-8") == "headline: old\n"
+    message = cb.answer.await_args.args[0]
+    if rollback_reload:
+        assert "ничего не изменено" in message
+    else:
+        assert "Не удалось восстановить профиль" in message
+        assert "Could not reload restored profile" in caplog.text
+
+
 def test_redo_marker_does_not_claim_existing_binding(monkeypatch):
     draft = redo("grade", {})
     draft["applied"] = "example"
@@ -208,3 +243,70 @@ def test_redo_question_wording_preserves_prefill():
     assert "Сейчас: Designer" in text
     assert "Оставить как есть" in text
     assert "Из резюме я понял" not in text
+
+
+def test_redo_selects_roles_once_and_preserves_on_failure(monkeypatch):
+    from unittest.mock import Mock
+
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    draft.update(step=fs.STEP_SUMMARY, field=None, original_target_roles=["Designer"])
+    ctx = SimpleNamespace(textgen=None)
+    select = Mock(return_value={"roles": [{"id": 7, "name": "Analyst"}], "source": "llm"})
+    monkeypatch.setattr(form_flow, "select_hh_roles", select)
+    result = fs.Result(draft, [])
+    asyncio.run(form_flow._select_redo_summary(ctx, result, Refs()))
+    select.assert_not_called()
+    assert "не изменятся" in fs.summary_view(draft, Refs()).text
+    draft["answers"]["target_roles"] = ["Analyst"]
+    asyncio.run(form_flow._select_redo_summary(ctx, result, Refs()))
+    asyncio.run(form_flow._select_redo_summary(ctx, result, Refs()))
+    select.assert_called_once_with(["Analyst"], [], None)
+    assert "Роли HH: Analyst" in result.messages[0].text
+    draft["answers"]["target_roles"] = ["Other"]
+    select.return_value = {"roles": [], "source": "unavailable"}
+    asyncio.run(form_flow._select_redo_summary(ctx, result, Refs()))
+    assert not draft["hh_roles"]
+    assert "прежние роли сохранятся" in result.messages[0].text
+
+
+def test_redo_finish_saves_and_rolls_back_roles(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config" / "profile.example.local.yaml"
+    path.write_text("headline: old\n", encoding="utf-8")
+    from core.config import ResumeBinding
+    binding = ResumeBinding(key="example", title="Example", profile="config/profile.example.local.yaml",
+                            professional_role=[11])
+    cfg = SimpleNamespace(resumes=[binding])
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=cfg),
+                          notifier=SimpleNamespace(owner_id=9), db=SimpleNamespace(delete_meta=lambda key: None))
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "_save_resumes", lambda cfg, values: setattr(cfg, "resumes", values))
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
+    monkeypatch.setattr(fs, "final_problems", lambda value: [])
+    draft = redo("target_roles", {"target_roles": ["Old"]})
+    draft.update(original_target_roles=["Old"], hh_roles=[{"id": 7, "name": "New"}])
+    draft["answers"] = {"target_roles": ["New"]}
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: False)
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    assert path.read_text(encoding="utf-8") == "headline: old\n"
+    assert cfg.resumes[0].professional_role == [11]
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: True)
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    assert cfg.resumes[0].professional_role == [7]
+    assert "New" in path.read_text(encoding="utf-8")
+    assert len(list((tmp_path / "data" / "archive").iterdir())) == 2
+
+
+def test_start_redo_clears_pending_profile_edit(monkeypatch):
+    owner = 99871
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=owner),
+                          app=SimpleNamespace(root=".", cfg=SimpleNamespace(resumes=[SimpleNamespace(key="example")])))
+    cb = SimpleNamespace(answer=AsyncMock())
+    part_onboard._profile_flow[owner] = {"step": "title", "key": "example"}
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    start = AsyncMock()
+    monkeypatch.setattr(form_flow, "start_redo", start)
+    asyncio.run(part_onboard.profile_menu(ctx, cb, "profredo:example"))
+    assert owner not in part_onboard._profile_flow
+    start.assert_awaited_once_with(ctx, cb, "example")

@@ -328,6 +328,7 @@ async def profile_menu(ctx, cb, action):
                     [("🔁 Пройти анкету заново", f"set:profredo:{key}")],
                     [("✖ Отмена", "set:prof")]]))
             elif field == "profredo":
+                _profile_flow.pop(ctx.notifier.owner_id, None)
                 await form_flow.start_redo(ctx, cb, key)
                 return
             elif field == 'profedit_dir':

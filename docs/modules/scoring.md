@@ -187,12 +187,14 @@
   В профиле `scoring.grade` / `scoring.format_preference` — строка (старая форма, читается как набор из одного) или непустой
   список (анкета пишет список); `any` = все три формата (раскрывается при чтении, строка `format.any` в шкалах больше не нужна
   и не читается; лишняя строка в конфиге — не ошибка).
-- `read_selection(value, choices, *, grade=False, drop=None) -> tuple` — разбор строки/списка в набор (`any` раскрывается;
-  строка грейда — через синонимы `_parse_grade`; кривой пункт → `drop` + отброшен). Его же берут анкета и `text_gen`.
+- `read_selection(value, choices, *, grade=False, drop=None) -> tuple` — разбор строки/списка в набор (`any` раскрывается у
+  форматов и занятости; грейд — строка И каждый пункт списка через синонимы/регистр `_parse_grade`; кривой пункт → `drop` + отброшен). Его же берут анкета и `text_gen`.
 -  `Preset` — веса/бонусы/шкалы
   пресета + копии `fx_to_usd`/`country_groups` из конфига (у `score_v2` нет `cfg`).
-- `employment_preference` — обязательное поле профиля (#148, см. `REQUIRED_SCORING_FIELDS`): `full_time`, `part_time`, `contract`,
-  `project` или `any`; используется для формата письма, на расчёт `score_v2` не влияет.
+- `employment_preference` — обязательное поле профиля (#148, см. `REQUIRED_SCORING_FIELDS`): строка или (с #163) непустой список из
+  `full_time`, `part_time`, `contract`, `project`; `any` = все четыре; в `ScoringProfile` — `employment_preferences: tuple`.
+  Используется для письма (фраза «полную занятость» — только при наборе ровно `{full_time}`) и автопилота (блок
+  частичной занятости — если в наборе есть `full_time` и нет `part_time`); на расчёт `score_v2` не влияет.
 - `format_accepting_profiles(profiles, cut_format) -> dict` (#142, правило 9а) — профили, чей СОБСТВЕННЫЙ `format_preference` (без
   наследования с #148; нет поля → профиль не принимает офис/гибрид) принимает формат офиса/гибрида (пересечение набора): hybrid ← hybrid/office, onsite ← office (`any` уже раскрыт); `None` → все; пусто → источник режет.
 - `effective_scoring(profile) -> ScoringProfile` — настройки ТОЛЬКО этого профиля (#148 п.1, 13.11: наследования от

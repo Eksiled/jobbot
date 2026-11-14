@@ -306,6 +306,8 @@ def _assist(ctx, refs, message) -> _Assist:
 
 async def _commit(ctx, message, result: fs.Result) -> bool:
     """Save the new draft (when changed), then send the replies."""
+    if result.draft.get("redo") and result.draft["step"] == fs.STEP_SUMMARY:
+        await _select_redo_summary(ctx, result, build_refs(ctx.app.cfg))
     if result.changed:
         try:
             save_draft(ctx.db, result.draft)
@@ -363,6 +365,7 @@ async def start_redo(ctx, cb, key) -> None:
                 raise ValueError("Profile is not a mapping")
             draft = fs.new_draft(profile, [], "", [], "")
             draft["redo"] = key
+            draft["original_target_roles"] = fs.target_role_names(draft)
             refs = build_refs(ctx.app.cfg)
             result = await asyncio.to_thread(fs.start, draft, refs, _assist(ctx, refs, cb.message))
             save_draft(ctx.db, result.draft)
@@ -549,12 +552,13 @@ async def on_callback(ctx, cb) -> None:
                 _engaged.add(owner)
                 await _finish(ctx, cb, draft, refs)
         elif data == fs.CB_REROLES:
-            if draft["step"] != fs.STEP_SUMMARY or draft.get("redo"):
+            if draft["step"] != fs.STEP_SUMMARY or (draft.get("redo") and not fs.redo_roles_changed(draft)):
                 await _stale(ctx, cb, draft, refs)
             else:
                 await _reroles(ctx, cb, draft, refs)
         else:
             result = await asyncio.to_thread(fs.on_button, draft, data, refs, _assist(ctx, refs, cb.message))
+            await _select_redo_summary(ctx, result, refs)
             _engaged.add(owner)
             if result.stale:
                 await _answer_cb(cb, fs.TEXT_STALE, show_alert=True)
@@ -638,8 +642,27 @@ async def _reroles(ctx, cb, draft, refs) -> None:
         await cb.message.answer("Не удалось подобрать роли; попробуй ещё раз.")
         return
     updated = fs.with_hh_roles(draft, selection)
+    if draft.get("redo"):
+        updated["hh_roles_basis"] = fs.target_role_names(draft)
     if await _commit(ctx, cb.message, fs.Result(updated, [fs.summary_view(updated, refs)])):
         await _drop_buttons(cb)
+
+
+async def _select_redo_summary(ctx, result, refs) -> None:
+    draft = result.draft
+    if not result.changed or draft["step"] != fs.STEP_SUMMARY or not fs.redo_roles_changed(draft):
+        return
+    roles = fs.target_role_names(draft)
+    if {x.strip().casefold() for x in roles} == {x.strip().casefold() for x in draft.get("hh_roles_basis", [])}:
+        return
+    try:
+        selection = await asyncio.to_thread(select_hh_roles, roles, [], getattr(ctx, "textgen", None))
+    except Exception:
+        _LOG.warning("Could not select HH roles for questionnaire", exc_info=True)
+        selection = {"roles": [], "source": "unavailable"}
+    draft.update(hh_roles=list(selection.get("roles") or []),
+                 hh_roles_source=str(selection.get("source") or ""), hh_roles_basis=roles)
+    result.messages[:] = [fs.summary_view(draft, refs)]
 
 
 # --------------------------- finish ---------------------------
@@ -811,17 +834,36 @@ async def _finish_redo(ctx, cb, draft, refs) -> None:
         _LOG.warning("Could not archive profile before questionnaire update", exc_info=True)
         await _answer_cb(cb, "Не удалось сохранить прежнюю версию; профиль не изменён.", show_alert=True)
         return
+    previous = list(ctx.app.cfg.resumes)
+    save_reached = False
     try:
         po._atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
+        if fs.redo_roles_changed(draft) and draft.get("hh_roles"):
+            roles = po._role_ids(draft["hh_roles"])
+            if roles:
+                save_reached = True
+                po._save_resumes(ctx.app.cfg, [b.model_copy(update={"professional_role": roles}) if b.key == binding.key else b
+                                                for b in previous])
         if not po._reload_profiles(ctx):
             raise po._InvalidProfileChange()
     except Exception:
         _LOG.warning("Could not update profile from questionnaire", exc_info=True)
+        restored = True
+        if save_reached:
+            try:
+                po._save_resumes(ctx.app.cfg, previous)
+            except Exception:
+                restored = False
+                _LOG.warning("Could not restore the resumes list after failed update", exc_info=True)
         try:
             po._atomic_profile_write(path, original)
-            po._reload_profiles(ctx)
+            if not po._reload_profiles(ctx):
+                restored = False
+                _LOG.warning("Could not reload restored profile after failed update")
         except Exception:
+            restored = False
             _LOG.warning("Could not restore profile after failed update", exc_info=True)
+        if not restored:
             await _answer_cb(cb, "Не удалось восстановить профиль; проверь лог.", show_alert=True)
             return
         await _answer_cb(cb, "Не удалось обновить профиль — ничего не изменено; проверь лог.", show_alert=True)

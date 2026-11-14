@@ -1,0 +1,306 @@
+"""Pure validation and planning; mask whole samples before truncation and quality checks."""
+
+import re
+import unicodedata
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, make_dataclass
+from difflib import SequenceMatcher
+from typing import Any
+
+from core.contacts import EMAIL_RE
+from core.language_req import LANGUAGES
+from core.letter_guard import PHONE_RE, URL_RE
+from core.onboard_form import LANGUAGE_LEVELS
+from core.privacy import mask_all_contacts
+
+WORK_FORMAL = "work_formal"
+WORK_INFORMAL = "work_informal"
+FRIENDS = "friends"
+ENGLISH = "english"
+SLOT_ORDER = (WORK_FORMAL, WORK_INFORMAL, FRIENDS, ENGLISH)
+SLOT_TITLES = {
+    WORK_FORMAL: "рабочая переписка с коллегами, официальная",
+    WORK_INFORMAL: "рабочая переписка, неофициальная",
+    FRIENDS: "разговорная переписка с друзьями",
+    ENGLISH: "сообщение на английском",
+}
+
+
+@dataclass(frozen=True)
+class Reject:
+    """Describe a rejected sample."""
+    code: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class SampleInput:
+    """Describe an incoming sample."""
+    text: str | None
+    kind: str = "text"
+    forwarded: bool = False
+
+
+@dataclass(frozen=True)
+class SampleLimits:
+    """Hold caller-supplied sample limits."""
+    max_chars: int
+    min_letter_share: float
+    duplicate_ratio: float
+    min_chars: int
+    min_words: int
+
+
+@dataclass(frozen=True)
+class Accepted:
+    """Hold a sanitized sample."""
+    text: str
+    truncated: bool
+    masked: int
+
+
+def sample_plan(slot_counts: Mapping[str, int], *, with_english: bool) -> tuple[str, ...]:
+    """Build the ordered sample plan."""
+    for key, count in slot_counts.items():
+        if key not in SLOT_ORDER or type(count) is not int or count < 0:
+            raise ValueError("Invalid slot count")
+    return tuple(slot for slot in SLOT_ORDER if slot != ENGLISH or with_english
+                 for _ in range(slot_counts.get(slot, 0)))
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.casefold().replace("ё", "е").split())
+
+
+def needs_english_sample(languages: Iterable[str], *, min_level: str) -> bool:
+    """Check whether the profile requires an English sample."""
+    levels = tuple(_normalize(level) for level in LANGUAGE_LEVELS)
+    if not isinstance(min_level, str) or _normalize(min_level) not in levels:
+        raise ValueError("Unknown language level")
+    minimum = levels.index(_normalize(min_level))
+    aliases = LANGUAGES["en"]
+    pattern = re.compile(r"\b(?:" + "|".join(
+        re.escape(alias) + (r"\w*" if not alias.isascii() else "") for alias in aliases
+    ) + r")\b", re.I)
+    for entry in languages:
+        if not isinstance(entry, str):
+            continue
+        name, sep, level = entry.strip().rpartition(" ")
+        if sep and pattern.search(name) and _normalize(level) in levels and levels.index(_normalize(level)) >= minimum:
+            return True
+    return False
+
+
+def slot_label(plan: Sequence[str], index: int) -> str:
+    """Describe the current sample slot."""
+    if index < 0 or index >= len(plan):
+        raise IndexError("Sample index out of range")
+    return f"пример {index + 1} из {len(plan)}: {SLOT_TITLES[plan[index]]}"
+
+
+def next_slot(plan: Sequence[str], accepted_count: int) -> str | None:
+    """Return the next slot, if any."""
+    if accepted_count < 0:
+        raise ValueError("Negative accepted count")
+    return plan[accepted_count] if accepted_count < len(plan) else None
+
+
+def is_complete(plan: Sequence[str], accepted_count: int) -> bool:
+    """Check whether all planned samples were accepted."""
+    return next_slot(plan, accepted_count) is None
+
+
+def _validate_limits(limits: SampleLimits) -> None:
+    if type(limits.max_chars) is not int or limits.max_chars <= 0:
+        raise ValueError("Invalid maximum length")
+    if (type(limits.min_chars) is not int or not 0 <= limits.min_chars <= limits.max_chars
+            or type(limits.min_words) is not int or limits.min_words < 0):
+        raise ValueError("Invalid minimum length")
+    for value in (limits.min_letter_share, limits.duplicate_ratio):
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError("Invalid sample ratio")
+
+
+def _mask(text: str) -> tuple[str, int]:
+    # Protect existing tokens so they cannot be mistaken for newly masked spans.
+    tokens = ("[EMAIL]", "[PHONE]", "[TELEGRAM]", "[LINK]")
+    marker = "\ue000"
+    while marker in text:
+        marker += "\ue000"
+    protected = text
+    for index, token in enumerate(tokens):
+        protected = protected.replace(token, marker + chr(0xE001 + index) + marker)
+    masked, _ = mask_all_contacts(protected)
+    count = sum(masked.count(token) for token in tokens)
+    for index, token in enumerate(tokens):
+        masked = masked.replace(marker + chr(0xE001 + index) + marker, token)
+    return masked, count
+
+
+def check_sample(sample: SampleInput, accepted: Sequence[str], limits: SampleLimits) -> Accepted | Reject:
+    """Validate and sanitize one writing sample."""
+    _validate_limits(limits)
+    if sample.kind != "text":
+        return Reject("not_text", "Пришли пример текстом, без голосовых сообщений и вложений.")
+    if sample.forwarded:
+        return Reject("forwarded", "Напечатай или вставь свой текст вместо пересланного сообщения.")
+    if not isinstance(sample.text, str) or not sample.text.strip():
+        return Reject("empty", "Напиши свой текст: пример не должен быть пустым.")
+    emails = [match.span() for match in EMAIL_RE.finditer(sample.text)]
+    if any(not any(start <= match.start() and match.end() <= end for start, end in emails)
+           for match in URL_RE.finditer(sample.text)):
+        return Reject("has_link", "В примере есть ссылка. Пришли текст без ссылок.")
+    text, masked = _mask(sample.text.strip())
+    truncated = len(text) > limits.max_chars
+    if truncated:
+        text = text[:limits.max_chars]
+        spaces = [i for i, char in enumerate(text) if char.isspace()]
+        if spaces and spaces[-1] >= limits.max_chars / 2:
+            text = text[:spaces[-1]]
+        text = text.rstrip()
+    words = sum(any(char.isalpha() for char in token) for token in re.findall(r"\w+", text))
+    if len(text) < limits.min_chars or words < limits.min_words:
+        return Reject("too_short", f"Нужно минимум {limits.min_chars} символов и {limits.min_words} слов; "
+                      f"сейчас {len(text)} символов и {words} слов. Пришли пример длиннее.")
+    nonspace = [char for char in text if not char.isspace()]
+    if not nonspace or sum(char.isalpha() for char in nonspace) / len(nonspace) < limits.min_letter_share:
+        return Reject("few_letters", "Слишком много ссылок, цифр или кода. Пришли пример живой переписки.")
+    normalized = _normalize(text)
+    for previous in accepted:
+        if not isinstance(previous, str):
+            return Reject("invalid_accepted", "Не удалось проверить повторы. Пришли пример ещё раз.")
+        other = _normalize(previous)
+        if normalized == other or SequenceMatcher(None, normalized, other).ratio() >= limits.duplicate_ratio:
+            return Reject("duplicate", "Этот пример похож на предыдущий. Пришли другой текст.")
+    return Accepted(text, truncated, masked)
+
+
+def _remove_format_chars(text: str) -> str:
+    return "".join(char for char in text if unicodedata.category(char) != "Cf")
+
+
+def tone_text_violations(text: str, instruction_words: Collection[str]) -> list[str]:
+    """Find unsafe content in a tone description."""
+    if not isinstance(text, str):
+        return ["Пришли описание текстом."]
+    text = _remove_format_chars(text)
+    violations = []
+    if URL_RE.search(text):
+        violations.append("Убери ссылку из описания.")
+    if "@" in text:
+        violations.append("Убери адрес или упоминание с @.")
+    phone_runs = re.finditer(r"(?<!\w)\+?\d(?:[ ().-]*\d)*", text)
+    if PHONE_RE.search(text) or any(sum(char.isdigit() for char in match.group()) >= 7 for match in phone_runs):
+        violations.append("Убери номер телефона.")
+    normalized = _normalize(text)
+    for word in instruction_words:
+        if not isinstance(word, str) or not word.strip():
+            violations.append("Не удалось проверить список инструкций.")
+            break
+        if re.search(r"\b" + re.escape(_normalize(word)) + r"\w*", normalized):
+            violations.append("Убери инструкцию из описания.")
+            break
+    return violations
+
+
+FORMALITY = ("formal", "neutral", "casual")
+SENTENCE_LENGTH = ("short", "medium", "long")
+EMOJI = ("none", "rare", "often")
+ADDRESS = ("ty", "vy", "mixed")
+GENDER = ("male", "female", "neutral")
+TONE_ENUM_FIELDS = {
+    "formality": FORMALITY, "sentence_length": SENTENCE_LENGTH, "emoji": EMOJI,
+    "address": ADDRESS, "gender": GENDER,
+}
+TONE_LIST_FIELDS = ("phrases", "openings", "closings")
+TONE_LABELS = {
+    "formality": ("Формальность", dict(zip(FORMALITY, ("официально", "нейтрально", "неформально"), strict=True))),
+    "sentence_length": ("Длина фраз", dict(zip(SENTENCE_LENGTH, ("короткие", "средние", "длинные"), strict=True))),
+    "emoji": ("Эмодзи", dict(zip(EMOJI, ("нет", "редко", "часто"), strict=True))),
+    "address": ("Обращение", dict(zip(ADDRESS, ("на „ты“", "на „вы“", "смешанное"), strict=True))),
+    "gender": ("Род", dict(zip(GENDER, ("мужской", "женский", "нейтральный"), strict=True))),
+}
+TONE_LIST_LABELS = {"phrases": "Обороты", "openings": "Начала", "closings": "Концовки"}
+
+Tone = make_dataclass(
+    "Tone", [(name, str) for name in TONE_ENUM_FIELDS] + [(name, tuple[str, ...]) for name in TONE_LIST_FIELDS],
+    frozen=True,
+)
+
+
+@dataclass(frozen=True)
+class ToneLimits:
+    max_items: int
+    max_item_chars: int
+    instruction_words: Collection[str]
+
+
+@dataclass(frozen=True)
+class ToneReject:
+    errors: tuple[str, ...]
+
+
+def parse_tone(raw: Any, limits: ToneLimits) -> Tone | ToneReject:
+    """Validate and normalize an untrusted tone object."""
+    if (type(limits.max_items) is not int or limits.max_items < 1
+            or type(limits.max_item_chars) is not int or limits.max_item_chars < 1):
+        raise ValueError("Invalid tone limits")
+    if not isinstance(raw, Mapping):
+        return ToneReject(("Тон: нужен объект. Пришли объект с полями тона.",))
+    errors = []
+    values = {}
+    fields = (*TONE_ENUM_FIELDS, *TONE_LIST_FIELDS)
+    for key in raw:
+        if key not in fields:
+            errors.append(f"Поле {key!r} неизвестно. Пришли только поля тона.")
+    for name in fields:
+        if name not in raw:
+            errors.append(f"Поле {name} отсутствует. Пришли его вместе с остальными полями.")
+            continue
+        value = raw[name]
+        if name in TONE_ENUM_FIELDS:
+            if not isinstance(value, str) or value.strip().lower() not in TONE_ENUM_FIELDS[name]:
+                errors.append(f"Поле {name}: неверное значение. Пришли одно из: {', '.join(TONE_ENUM_FIELDS[name])}.")
+            else:
+                values[name] = value.strip().lower()
+            continue
+        if not isinstance(value, (list, tuple)):
+            errors.append(f"Поле {name}: нужен список. Пришли список строк.")
+            continue
+        if len(value) > limits.max_items:
+            errors.append(f"Поле {name}: слишком много записей. Пришли не больше {limits.max_items}.")
+        items = []
+        seen = set()
+        for item in value:
+            if not isinstance(item, str):
+                errors.append(f"Поле {name}: запись не текст. Пришли строку.")
+                continue
+            if len(item.splitlines()) > 1 or any(c in item for c in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+                errors.append(f"Поле {name}: есть перенос строки. Пришли запись в одну строку.")
+            cleaned = " ".join(_remove_format_chars(item).split())
+            if not cleaned:
+                errors.append(f"Поле {name}: пустая запись. Пришли непустую строку или убери её.")
+            if len(cleaned) > limits.max_item_chars:
+                errors.append(f"Поле {name}: запись слишком длинная. Пришли до {limits.max_item_chars} символов.")
+            for violation in tone_text_violations(cleaned, limits.instruction_words):
+                errors.append(f"Поле {name}: {violation} Пришли безопасную формулировку.")
+            if cleaned and cleaned.casefold() not in seen:
+                seen.add(cleaned.casefold())
+                items.append(cleaned)
+        values[name] = tuple(items)
+    return ToneReject(tuple(errors)) if errors else Tone(**values)
+
+
+def tone_to_dict(tone: Tone) -> dict[str, Any]:
+    """Convert a tone to a JSON-compatible object."""
+    return {**{name: getattr(tone, name) for name in TONE_ENUM_FIELDS},
+            **{name: list(getattr(tone, name)) for name in TONE_LIST_FIELDS}}
+
+
+def describe_tone(tone: Tone) -> list[str]:
+    """Describe a tone in Russian for the user."""
+    lines = [f"{TONE_LABELS[name][0]}: {TONE_LABELS[name][1][getattr(tone, name)]}"
+             for name in TONE_ENUM_FIELDS]
+    lines.extend(f"{TONE_LIST_LABELS[name]}: {', '.join(getattr(tone, name))}"
+                 for name in TONE_LIST_FIELDS if getattr(tone, name))
+    return lines

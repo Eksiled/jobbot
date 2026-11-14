@@ -133,7 +133,7 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   (`oform:roff` → `remind_off=true` в черновике, ответ с путём возврата). `reminded_at` пишется только после успешной отправки.
   После «Не напоминать» в меню «👥 Профили» (`profile_menu("prof")`) появляется «📝 Продолжить анкету» (`oform:cont`,
   `form_flow.remind_is_off`). Напоминаем только о первой анкете, не о «пройти заново» (`redo`) — решение сессии, к утверждению.
-  Ключи черновика `reminded_at`, `remind_off` — необязательные (`check_draft` их не проверяет).
+  Публичные символы `remind_state`: `remindable`, `due`, `mark_reminded`, `mark_off`, `is_off`. Ключи черновика `reminded_at`, `remind_off` — необязательные (`check_draft` их не проверяет).
 
 ## `part_onboard/form_state.py` — чистые переходы анкеты
 Черновик + событие → новый черновик + сообщения (`Result(draft, messages, changed, stale)`, `Msg(text, rows)`); без Telegram,

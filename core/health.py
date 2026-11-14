@@ -103,7 +103,8 @@ def health_text(ctx, log_text: str, *, now: datetime | None = None,
     for name in ("discovery", "hh_screen", "hh_nanny"):
         task = ctx.background_tasks.get(name)
         status = ctx.background_status.get(name, {})
-        state = ("не зарегистрирован" if task is None else "отменён" if task.cancelled()
+        state = (("ждёт профиль" if status.get("state") == "ждёт профиль" else "не зарегистрирован")
+                 if task is None else "отменён" if task.cancelled()
                  else "завершился" if task.done() else status.get("state", "жив"))
         next_run = status.get("next_run")
         timing = ""

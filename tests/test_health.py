@@ -182,7 +182,19 @@ def test_status_shows_onboarding_and_deferred_tasks(tmp_path):
         db.set_meta(DRAFT_KV_KEY, "draft")
         assert "Анкета профиля не закончена" in _status_text(ctx)
         ctx.app.profile = complete_profile()
+        from core.background import refresh_profiles_ready
+        refresh_profiles_ready(ctx)
         assert "Анкета профиля не закончена" not in _status_text(ctx)
+    finally:
+        db.close()
+
+
+def test_health_shows_deferred_loop(tmp_path):
+    db = DB(tmp_path / "health-waiting.sqlite")
+    try:
+        ctx = _ctx(db)
+        ctx.background_status["hh_nanny"] = {"state": "ждёт профиль"}
+        assert "hh_nanny: ждёт профиль" in health_text(ctx, "", monotonic=200)
     finally:
         db.close()
 

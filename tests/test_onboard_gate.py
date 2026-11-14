@@ -104,6 +104,25 @@ def test_middleware_decisions(caplog):
     assert any(record.exc_info for record in caplog.records)
 
 
+def test_unhandled_document_prompts_to_start():
+    async def scenario():
+        handler = AsyncMock(return_value=UNHANDLED)
+        middleware = _OnboardGateMiddleware(lambda: False)
+        message = NS(text=None, caption=None, document=object(), answer=AsyncMock())
+        update = NS(message=message)
+        await middleware(handler, update, {})
+        handler.assert_awaited_once_with(update, {})
+        message.answer.assert_awaited_once()
+        reply = message.answer.await_args
+        assert "пришли" not in reply.args[0].lower()
+        assert "Начать" in reply.args[0]
+        button = reply.kwargs["reply_markup"].inline_keyboard[0][0]
+        assert button.text == "Начать"
+        assert button.callback_data == gate.CB_START
+
+    asyncio.run(scenario())
+
+
 def test_middleware_caption_and_edited_message():
     async def scenario():
         handler = AsyncMock(return_value=None)
@@ -144,6 +163,47 @@ def test_install_gate_twice():
     assert notifier._onboard_gate.is_ready is second
 
 
+def test_cached_readiness_and_refresh(monkeypatch, caplog):
+    from core.background import refresh_profiles_ready
+    calls = []
+    def broken(profile):
+        calls.append(profile)
+        raise ValueError("broken")
+    monkeypatch.setattr(gate, "missing_fields", broken)
+    ctx = NS(app=NS(profiles={"a": complete_profile()}, profile=None))
+    with caplog.at_level(logging.WARNING):
+        assert not refresh_profiles_ready(ctx)
+        async def updates():
+            middleware = _OnboardGateMiddleware(lambda: bool(ctx.profiles_ready_cached))
+            for _ in range(3):
+                await middleware(AsyncMock(), NS(message=NS(text="/panel", answer=AsyncMock())), {})
+        asyncio.run(updates())
+        assert len(calls) == 1
+        assert not refresh_profiles_ready(ctx)
+    assert len(calls) == 2
+    assert sum("Could not check profile completeness" in r.message and bool(r.exc_info)
+               for r in caplog.records) == 2
+    monkeypatch.setattr(gate, "missing_fields", lambda _: [])
+    assert refresh_profiles_ready(ctx)
+
+
+def test_blocked_reply_errors_are_logged(caplog):
+    async def scenario():
+        handler = AsyncMock()
+        middleware = _OnboardGateMiddleware(lambda: False)
+        message = NS(text="/panel", answer=AsyncMock(side_effect=ValueError("message")))
+        callback = NS(data="set:x", answer=AsyncMock(side_effect=ValueError("callback")), message=message)
+        await middleware(handler, NS(callback_query=callback), {})
+        await middleware(handler, NS(message=message), {})
+        message.text = "hello"
+        handler.return_value = UNHANDLED
+        await middleware(handler, NS(message=message), {})
+        assert handler.await_count == 1
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert sum(bool(r.exc_info) for r in caplog.records) == 4
+
+
 def test_start_and_button(monkeypatch):
     import part_onboard
     from part_onboard import form_flow
@@ -161,6 +221,8 @@ def test_start_and_button(monkeypatch):
         message.answer.assert_awaited_once_with(gate.WELCOME_TEXT)
         start_form.assert_awaited_once_with(ctx, message)
         ctx.app.profile = complete_profile()
+        from core.background import refresh_profiles_ready
+        refresh_profiles_ready(ctx)
         message.answer.reset_mock()
         start_form.reset_mock()
         await welcome(message)

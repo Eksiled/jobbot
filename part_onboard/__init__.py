@@ -96,7 +96,8 @@ def _reload_profiles(ctx) -> bool:
     revalidate_scoring_v2(ctx)
     if ok:
         try:
-            from core.background import release_deferred
+            from core.background import refresh_profiles_ready, release_deferred
+            refresh_profiles_ready(ctx)
             release_deferred(ctx)
         except Exception:
             _LOG.warning('Could not start deferred background tasks', exc_info=True)
@@ -477,8 +478,8 @@ async def setup(ctx) -> None:
         await start_onboard(ctx, message)
 
     async def welcome(message):
-        from core.onboard_gate import READY_HELP_TEXT, WELCOME_TEXT, profiles_ready
-        if profiles_ready(ctx.app):
+        from core.onboard_gate import READY_HELP_TEXT, WELCOME_TEXT
+        if getattr(ctx, 'profiles_ready_cached', False):
             await message.answer(READY_HELP_TEXT)
         else:
             await message.answer(WELCOME_TEXT)

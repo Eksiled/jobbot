@@ -12,6 +12,7 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.anomaly_job import check_anomalies
+from core.background import refresh_profiles_ready
 from core.catalog_autoload import autoload_catalog, stop_autoload
 from core.config import load_app
 from core.context import AppContext
@@ -22,7 +23,7 @@ from core.logging_setup import setup_logging
 from core.metrics import setup as metrics_setup
 from core.metrics import snapshot_today
 from core.notify import Notifier, onboard_gate_keyboard
-from core.onboard_gate import GATE_TEXT, profiles_ready
+from core.onboard_gate import GATE_TEXT
 from core.scoring_v2_shadow_io import setup as scoring_v2_setup
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
@@ -77,8 +78,8 @@ async def main() -> None:
     scheduler = _build_scheduler(app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)
-    ctx.background_ready = profiles_ready(app)
-    notifier.install_onboard_gate(lambda: profiles_ready(ctx.app))
+    ctx.background_ready = refresh_profiles_ready(ctx)
+    notifier.install_onboard_gate(lambda: bool(ctx.profiles_ready_cached))
     from core.flood import restore_flood_backoff
     restore_flood_backoff(ctx)
     from core.health import track_scheduler

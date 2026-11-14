@@ -70,3 +70,37 @@ def test_ready_and_shutdown():
         await stop_background_loops(ctx)
         assert not ctx.background_deferred
     asyncio.run(scenario())
+
+
+def test_deferred_retries_and_shutdown(monkeypatch):
+    import core.background as background
+    monkeypatch.setattr(background, "RETRY_BASE_DELAY", 0.001)
+
+    async def scenario():
+        ctx = NS(app=NS(profile=complete_profile(), profiles={}), background_ready=False,
+                 background_tasks={}, background_status={}, background_deferred={},
+                 log=logging.getLogger("test.retries"), notifier=NS(send=AsyncMock()))
+        calls = {"sync": 0, "async": 0, "success": 0}
+        def sync():
+            calls["sync"] += 1
+            if calls["sync"] == 1:
+                raise ValueError("sync")
+        async def asynchronous():
+            calls["async"] += 1
+            if calls["async"] == 1:
+                raise ValueError("async")
+        def success():
+            calls["success"] += 1
+        for name, callback in (("sync", sync), ("async", asynchronous), ("success", success)):
+            defer_until_ready(ctx, name, callback)
+        release_deferred(ctx)
+        await asyncio.gather(*list(ctx.background_retry_tasks))
+        assert calls == {"sync": 2, "async": 2, "success": 1}
+        monkeypatch.setattr(background, "RETRY_BASE_DELAY", 60)
+        def fail():
+            raise ValueError("stop")
+        defer_until_ready(ctx, "stop", fail)
+        tasks = list(ctx.background_retry_tasks)
+        await stop_background_loops(ctx)
+        assert all(task.cancelled() for task in tasks)
+    asyncio.run(scenario())

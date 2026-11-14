@@ -88,26 +88,60 @@ def start_background_loop(ctx, name: str,
     return task
 
 
-_callback_tasks = set()
+RETRY_BASE_DELAY = 30.0
+RETRY_MAX_DELAY = 900.0
+RETRY_ATTEMPTS = 5
+
+
+def _schedule_retry(ctx, name, callback, attempt=1, pending=None):
+    started = False
+    async def run():
+        nonlocal pending, started
+        started = True
+        for number in range(attempt, RETRY_ATTEMPTS + 1):
+            try:
+                if pending is not None:
+                    result, pending = pending, None
+                else:
+                    await asyncio.sleep(min(RETRY_BASE_DELAY * 2 ** (number - 2), RETRY_MAX_DELAY))
+                    result = callback()
+                if inspect.isawaitable(result):
+                    await result
+                return
+            except Exception:
+                ctx.log.warning("[background] deferred start %s failed (attempt %d)",
+                                name, number, exc_info=True)
+        try:
+            await ctx.notifier.send(f"⚠️ Не удалось запустить фоновую задачу {name} после повторных попыток.")
+        except Exception:
+            ctx.log.warning("[background] failed to alert about %s", name, exc_info=True)
+
+    if not hasattr(ctx, "background_retry_tasks"):
+        ctx.background_retry_tasks = set()
+    task = asyncio.create_task(run(), name=f"jobbot:deferred:{name}")
+    ctx.background_retry_tasks.add(task)
+    def done(finished):
+        ctx.background_retry_tasks.discard(finished)
+        if not started and inspect.iscoroutine(pending):
+            pending.close()
+    task.add_done_callback(done)
 
 
 def _run_callback(ctx, name, callback):
-    result = callback()
+    try:
+        result = callback()
+    except Exception:
+        ctx.log.warning("[background] deferred start %s failed (attempt 1)", name, exc_info=True)
+        _schedule_retry(ctx, name, callback, attempt=2)
+        return
     if inspect.isawaitable(result):
-        async def run():
-            await result
-        task = asyncio.create_task(run())
-        _callback_tasks.add(task)
+        _schedule_retry(ctx, name, callback, pending=result)
 
-        def done(finished):
-            _callback_tasks.discard(finished)
-            try:
-                finished.result()
-            except asyncio.CancelledError:
-                return
-            except Exception:
-                ctx.log.warning("[background] deferred callback %s failed", name, exc_info=True)
-        task.add_done_callback(done)
+
+def refresh_profiles_ready(ctx) -> bool:
+    from core.onboard_gate import profiles_ready
+    ctx.profiles_ready_cached = profiles_ready(ctx.app)
+    return ctx.profiles_ready_cached
 
 
 def defer_until_ready(ctx, name: str, callback: Callable[[], object]) -> None:
@@ -122,29 +156,30 @@ def defer_until_ready(ctx, name: str, callback: Callable[[], object]) -> None:
 def release_deferred(ctx) -> bool:
     if getattr(ctx, "background_ready", True):
         return False
-    from core.onboard_gate import profiles_ready
-    if not profiles_ready(ctx.app):
+    if getattr(ctx, "profiles_ready_cached", None) is None:
+        refresh_profiles_ready(ctx)
+    if not ctx.profiles_ready_cached:
         return False
     ctx.background_ready = True
     entries = list(getattr(ctx, "background_deferred", {}).items())
     getattr(ctx, "background_deferred", {}).clear()
     ctx.log.info("[background] first complete profile — starting %d deferred tasks", len(entries))
     for name, entry in entries:
-        try:
-            if entry[0] == "loop":
-                start_background_loop(ctx, name, entry[1], entry[2])
-            else:
-                _run_callback(ctx, name, entry[1])
-        except Exception:
-            ctx.log.warning("[background] deferred start %s failed", name, exc_info=True)
+        if entry[0] == "loop":
+            def start(n=name, e=entry):
+                start_background_loop(ctx, n, e[1], e[2])
+            _run_callback(ctx, name, start)
+        else:
+            _run_callback(ctx, name, entry[1])
     return True
 
 
 async def stop_background_loops(ctx) -> None:
     getattr(ctx, "background_deferred", {}).clear()
-    tasks = list(ctx.background_tasks.values())
+    tasks = list(ctx.background_tasks.values()) + list(getattr(ctx, "background_retry_tasks", ()))
     for task in tasks:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
     ctx.background_tasks.clear()
+    getattr(ctx, "background_retry_tasks", set()).clear()

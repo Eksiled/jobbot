@@ -518,8 +518,8 @@ def _classify_background_tasks(bg):
 
 
 def _status_text(ctx: AppContext) -> str:
-    from core.onboard_gate import DRAFT_KV_KEY, profiles_ready, status_line
-    ready = profiles_ready(ctx.app)
+    from core.onboard_gate import DRAFT_KV_KEY, status_line
+    ready = bool(getattr(ctx, 'profiles_ready_cached', False))
     draft = False
     if not ready:
         try:

@@ -88,15 +88,31 @@ class _OnboardGateMiddleware(BaseMiddleware):
                          callback_data=getattr(callback, "data", None))
         if verdict == BLOCK:
             if callback:
-                await callback.answer(GATE_TEXT[:200], show_alert=True)
-                message = callback.message
+                try:
+                    await callback.answer(GATE_TEXT[:200], show_alert=True)
+                except Exception:
+                    logging.getLogger(__name__).warning("Could not answer blocked callback", exc_info=True)
+                message = getattr(callback, "message", None)
             if message:
-                await message.answer(GATE_TEXT, reply_markup=onboard_gate_keyboard())
+                await _answer_gate_message(message)
+            elif callback:
+                logging.getLogger(__name__).info("Blocked callback has no accessible message")
             return None
         result = await handler(event, data)
         if verdict == ALLOW_IF_HANDLED and result is UNHANDLED:
-            await message.answer(GATE_TEXT, reply_markup=onboard_gate_keyboard())
+            await _answer_gate_message(message)
         return result
+
+
+async def _answer_gate_message(message):
+    answer = getattr(message, "answer", None)
+    if not callable(answer):
+        logging.getLogger(__name__).info("Blocked update has no answerable message")
+        return
+    try:
+        await answer(GATE_TEXT, reply_markup=onboard_gate_keyboard())
+    except Exception:
+        logging.getLogger(__name__).warning("Could not answer blocked message", exc_info=True)
 
 
 @dataclass

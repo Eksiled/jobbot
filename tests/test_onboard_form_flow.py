@@ -254,6 +254,7 @@ def isolated(monkeypatch, tmp_path):
     override = Mock()
     monkeypatch.setattr(part_onboard, "set_override", override)
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=""))
     yield override
     form_flow.reset_state()
 
@@ -647,6 +648,88 @@ def test_finish_rollback_keeps_draft(tmp_path, isolated, monkeypatch):
     assert isolated.call_args_list[0].args == (["tg_monitor", "channels"], [])
     assert env.draft()["step"] == fs.STEP_SUMMARY
     assert read_draft_cv(tmp_path, "cv.txt") == CV_TEXT
+    form_flow.start_starter_channels.assert_not_called()
+
+
+def test_finish_starts_channels_after_saving_and_sends_report(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+
+    def start(ctx, key):
+        assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
+        return "Starter channels report"
+
+    starter = Mock(side_effect=start)
+    monkeypatch.setattr(form_flow, "start_starter_channels", starter)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    starter.assert_called_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
+    success, report = env.chat.sent[-2:]
+    assert "Профиль „Specialist“ добавлен" in success[0]
+    assert "Каналы подбери командой /channels." not in success[0]
+    assert report == ("Starter channels report", [])
+
+
+def test_finish_starts_channels_when_success_message_fails(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    starter = Mock(return_value="Starter channels report")
+    monkeypatch.setattr(form_flow, "start_starter_channels", starter)
+    original_answer = env.chat._answer
+
+    async def answer(text, **kwargs):
+        if text.startswith("✅ Профиль"):
+            raise RuntimeError("send failed")
+        return await original_answer(text, **kwargs)
+
+    monkeypatch.setattr(env.chat, "_answer", answer)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    with pytest.raises(RuntimeError, match="send failed"):
+        asyncio.run(scenario())
+    key = env.ctx.app.cfg.resumes[0].key
+    starter.assert_called_once_with(env.ctx, key)
+    assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
+
+
+def test_finish_starter_failure_keeps_profile(tmp_path, monkeypatch, caplog):
+    env = Env(tmp_path)
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(side_effect=RuntimeError("failed")))
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
+    assert env.ctx.app.cfg.resumes[0].key == "specialist"
+    assert env.chat.sent[-1] == (form_flow.TEXT_STARTER_FAILED, [])
+    assert "Could not start the starter channels" in caplog.text
+
+
+@pytest.mark.parametrize("report", ["", " \n "])
+def test_finish_empty_starter_report_sends_nothing(tmp_path, monkeypatch, report):
+    env = Env(tmp_path)
+    starter = Mock(return_value=report)
+    monkeypatch.setattr(form_flow, "start_starter_channels", starter)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    starter.assert_called_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
 
 
 def test_finish_refuses_without_draft_cv(tmp_path):

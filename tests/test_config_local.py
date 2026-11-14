@@ -4,7 +4,26 @@ import pytest
 import yaml
 
 import core.config as config
+from core.direction import DIRECTION_LABELS
+from core.onboard_form import PLACEHOLDER_MAX, Reject, validate_keywords
 from core.timeutils import tz_of
+
+
+def test_direction_example_defaults_cover_catalog_and_validate_keywords():
+    form = config.OnboardFormCfg()
+    examples = form.direction_examples
+    assert set(examples) == set(DIRECTION_LABELS) - {"mixed"}
+    assert "mixed" not in examples
+    keys = {"target_roles", "adjacent_roles", "filter_keywords", "target_domains"}
+    for fields in examples.values():
+        assert set(fields) == keys
+        for example in fields.values():
+            assert example.startswith("Например:")
+            assert len(example) <= PLACEHOLDER_MAX
+            assert example.removeprefix("Например:").strip()
+        words = [word.strip() for word in fields["filter_keywords"].removeprefix("Например:").split(",")]
+        assert all(len(word) >= 4 or word.isupper() for word in words)
+        assert not isinstance(validate_keywords(words, form.generic_keywords), Reject)
 
 
 def test_onboard_form_defaults_cover_countries_and_have_valid_targets():

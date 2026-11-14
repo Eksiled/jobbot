@@ -39,6 +39,7 @@ from core.onboard_form import (
     adjacent_with_pct,
     apply_answers,
     can_finish,
+    field_placeholder,
     format_languages,
     is_filled,
     list_limit_reject,
@@ -340,7 +341,7 @@ def _suggestion_choice(draft: dict, item: Field) -> tuple[list[str], Any] | None
     return list(entry["items"]), current
 
 
-def field_view(draft: dict) -> Msg:
+def field_view(draft: dict, refs: Refs) -> Msg:
     item = _current_field(draft)
     eff = effective_profile(draft)
     choice = _suggestion_choice(draft, item)
@@ -373,7 +374,8 @@ def field_view(draft: dict) -> Msg:
     rows += _chunk(extras)
     if item.placeholder:
         text += f"\n{TEXT_TYPE_HINT}."
-    return Msg(text, rows + _tail_rows(draft, item), item.placeholder)
+    direction = FIELDS[_FIELD_INDEX["direction"]].read(eff)
+    return Msg(text, rows + _tail_rows(draft, item), field_placeholder(item, direction, refs))
 
 
 def _followup_code(followup: Mapping) -> str | None:
@@ -474,7 +476,7 @@ def current_view(draft: dict, refs: Refs) -> list[Msg]:
         return [summary_view(draft, refs)]
     if draft["step"] == STEP_FIX_PICK:
         return [fix_pick_view(draft)]
-    return [followup_view(draft) if draft["followup"] else field_view(draft)]
+    return [followup_view(draft) if draft["followup"] else field_view(draft, refs)]
 
 
 def cancel_view(draft: dict) -> Msg:
@@ -554,7 +556,7 @@ def _ask(draft: dict, key: str, refs: Refs, assist) -> list[Msg]:
     draft.update(step=STEP_FIELD, field=key, followup=None)
     _clear_hints(draft)
     _prepare(draft, key, refs, assist)
-    return [field_view(draft)]
+    return [field_view(draft, refs)]
 
 
 def next_field_key(draft: dict) -> str | None:
@@ -596,7 +598,8 @@ def _accept(draft: dict, item: Field, value: Any, refs: Refs, assist, notice: st
     return ([Msg(notice)] if notice else []) + messages
 
 
-def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | None = None) -> list[Msg]:
+def _reject(draft: dict, item: Field, reject: Reject, refs: Refs,
+            keep_titles: list[str] | None = None) -> list[Msg]:
     """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить».
 
     A rejection at a button-only follow-up returns to the field's main question, where the answer can be typed.
@@ -618,8 +621,10 @@ def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | N
     if keep_titles:
         rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
     if back:
-        return [Msg(text, rows), field_view(draft)]
-    placeholder = _spec(item, followup["step"]).placeholder if followup else item.placeholder
+        return [Msg(text, rows), field_view(draft, refs)]
+    direction = FIELDS[_FIELD_INDEX["direction"]].read(effective_profile(draft))
+    placeholder = (_spec(item, followup["step"]).placeholder if followup
+                   else field_placeholder(item, direction, refs))
     return [Msg(text, rows + _tail_rows(draft, item), placeholder)]
 
 
@@ -636,13 +641,13 @@ def _finalize(draft: dict, item: Field, value: Any, refs: Refs, assist, check: b
     `list_limit` bounds what the user enters; the role translation is added on top of it later (≤ 2 × limit).
     """
     if isinstance(value, list) and item.list_limit is not None and len(value) > item.list_limit:
-        return _reject(draft, item, list_limit_reject(item.list_limit))
+        return _reject(draft, item, list_limit_reject(item.list_limit), refs)
     if item.key in ("target_roles", "adjacent_roles") and isinstance(value, list) and value \
             and all(isinstance(x, str) for x in value):
         if check:
             bad = assist.check_titles(value)
             if bad:
-                return _reject(draft, item, _title_reject(bad, value), keep_titles=value)
+                return _reject(draft, item, _title_reject(bad, value), refs, keep_titles=value)
         if item.key == "adjacent_roles":
             draft["followup"] = {"step": FOLLOWUP_ADJACENT_PCT, "roles": list(value), "pcts": []}
             _clear_hints(draft)
@@ -658,7 +663,7 @@ def _finalize(draft: dict, item: Field, value: Any, refs: Refs, assist, check: b
         _clear_hints(draft)
         return [followup_view(draft)]
     if not is_filled(item, value, refs):
-        return _reject(draft, item, Reject("Не получилось принять такой ответ, попробуй ещё раз.", ""))
+        return _reject(draft, item, Reject("Не получилось принять такой ответ, попробуй ещё раз.", ""), refs)
     return _accept(draft, item, value, refs, assist)
 
 
@@ -678,7 +683,7 @@ def _start_followup(draft: dict, item: Field, followup: FollowUp) -> list[Msg]:
 
 def _handle(draft: dict, item: Field, result: Any, refs: Refs, assist, check: bool) -> list[Msg]:
     if isinstance(result, Reject):
-        return _reject(draft, item, result)
+        return _reject(draft, item, result, refs)
     if isinstance(result, FollowUp):
         return _start_followup(draft, item, result)
     return _finalize(draft, item, result, refs, assist, check)
@@ -703,7 +708,7 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
     if step == FOLLOWUP_TRANSLATION:
         corrected = parse_list(text, limit=item.list_limit)
         if isinstance(corrected, Reject):
-            return Result(result, _reject(result, item, corrected))
+            return Result(result, _reject(result, item, corrected, refs))
         return Result(result, _accept(result, item, merge_roles(followup["roles"], corrected), refs, assist))
     if step == FOLLOWUP_RELOCATION_COUNTRIES:
         return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, False))
@@ -857,7 +862,7 @@ def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Ref
         if option != "yes":
             result["followup"] = None
             _clear_hints(result)
-            return Result(result, [field_view(result)])
+            return Result(result, [field_view(result, refs)])
         plank = followup["plank"]
         value = salary_with_currency(plank.get("amount"), plank.get("currency"), refs, confirmed=True)
         return Result(result, _handle(result, item, value, refs, assist, False))

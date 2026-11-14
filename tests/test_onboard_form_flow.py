@@ -857,7 +857,7 @@ def test_build_refs_merges_aliases_and_handles_invalid_scoring(caplog):
         onboard_form=NS(
             country_aliases={"country": "new"}, city_hints={"city": "country"},
             generic_keywords=["generic"], salary_min_usd=100, salary_max_usd=10000,
-            country_names_ru={"Country": "Страна"},
+            country_names_ru={"Country": "Страна"}, direction_examples={},
         ),
     )
     refs = build_refs(cfg)
@@ -897,22 +897,76 @@ def _pure_draft(field, **extra):
 
 
 def test_question_views_distinguish_typed_and_button_questions():
-    typed = fs.field_view(_pure_draft("location_country"))
+    refs = build_refs(Config())
+    typed = fs.field_view(_pure_draft("location_country"), refs)
     assert typed.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
     assert typed.placeholder == FIELDS[INDEX["location_country"]].placeholder
-    button = fs.field_view(_pure_draft("direction"))
+    button = fs.field_view(_pure_draft("direction"), refs)
     assert button.text == FIELDS[INDEX["direction"]].question
     assert not button.placeholder
     followup = fs.followup_view(_pure_draft("relocation_ready", followup={"step": "relocation_countries"}))
     assert followup.text.endswith(f"\n{fs.TEXT_TYPE_HINT}.")
     assert followup.placeholder == "Например: Сербия, Германия"
     draft = _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
-    rejected = fs._reject(draft, FIELDS[INDEX["relocation_ready"]], fs.Reject("Ошибка", "пример"))
+    rejected = fs._reject(draft, FIELDS[INDEX["relocation_ready"]], fs.Reject("Ошибка", "пример"), refs)
     assert rejected[0].placeholder == followup.placeholder
     translation = fs.followup_view(_pure_draft(
         "target_roles", followup={"step": "translation", "roles": ["Analyst"], "translations": ["Аналитик"]}))
     assert not translation.placeholder
     assert fs.TEXT_TYPE_HINT not in translation.text
+
+
+@pytest.mark.parametrize("direction", ["hr", "other"])
+def test_direction_examples_follow_real_question_and_rejection_handlers(tmp_path, direction):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        options = FIELDS[INDEX["direction"]].options()
+        index = next(i for i, option in enumerate(options) if option.value == direction)
+        await env.press(f"oform:o:{INDEX['direction']}:{index}")
+        wanted = {"target_roles", "adjacent_roles", "filter_keywords", "target_domains"}
+        seen = set()
+        while env.draft()["step"] == fs.STEP_FIELD:
+            draft = env.draft()
+            key = draft["field"]
+            if key in wanted and draft["followup"] is None:
+                item = FIELDS[INDEX[key]]
+                expected = env.ctx.app.cfg.onboard_form.direction_examples.get(direction, {}).get(key, item.placeholder)
+                assert isinstance(env.chat.events[-1][1], ForceReply)
+                assert env.chat.events[-1][1].input_field_placeholder == expected
+                seen.add(key)
+                if key == "filter_keywords":
+                    assert await env.text("ab")
+                    assert env.chat.events[-1][1].input_field_placeholder == expected
+            await answer_current(env)
+        assert seen == wanted
+
+    asyncio.run(scenario())
+
+
+def test_direction_change_and_custom_example_truncation_through_handlers(tmp_path):
+    env = Env(tmp_path)
+    custom = {"hr": {"target_roles": "A" * 100}, "engineering": {"target_roles": "Пример B"}}
+    env.ctx.app.cfg.onboard_form = app_config.OnboardFormCfg(direction_examples=custom)
+
+    async def scenario():
+        await begin(env)
+        options = FIELDS[INDEX["direction"]].options()
+        def index(direction):
+            return next(i for i, option in enumerate(options) if option.value == direction)
+
+        await env.press(f"oform:o:{INDEX['direction']}:{index('hr')}")
+        assert env.chat.events[-1][1].input_field_placeholder == "A" * 64
+        await run_to_summary(env)
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['direction']}")
+        await env.press(f"oform:o:{INDEX['direction']}:{index('engineering')}")
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['target_roles']}")
+        assert env.chat.events[-1][1].input_field_placeholder == "Пример B"
+
+    asyncio.run(scenario())
 
 
 def test_handler_sends_reply_invitation_and_reopens_after_rejection(tmp_path):
@@ -1471,10 +1525,10 @@ def test_check_draft_accepts_optional_keys():
 def test_field_view_uses_core_question_text():
     draft = _pure_draft("target_roles", profile={"target_roles": ["Analyst"]})
     item = FIELDS[INDEX["target_roles"]]
-    assert fs.field_view(draft).text == (fs.question_text(item, fs.effective_profile(draft))
+    assert fs.field_view(draft, build_refs(Config())).text == (fs.question_text(item, fs.effective_profile(draft))
                                          + f"\n{fs.TEXT_TYPE_HINT}.")
     assert not hasattr(fs, "NoAssist") and not hasattr(fs, "all_callbacks")
-    assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft)]))
+    assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft, build_refs(Config()))]))
 
 
 # (1) location in Russian for the HH area lookup

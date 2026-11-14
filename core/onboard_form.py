@@ -59,6 +59,7 @@ class Refs:
     salary_min_usd: float = 100.0
     salary_max_usd: float = 100_000.0
     country_names_ru: Mapping[str, str] = field(default_factory=dict)
+    direction_examples: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 FOLLOWUP_CURRENCY = "currency"
@@ -462,6 +463,13 @@ class Field:
     condition: Callable[[Any], bool] | None = None
     ask_if: Callable[[Any], bool] | None = None
     max_attempts: int = 3
+
+
+def field_placeholder(item: Field, direction: str | None, refs: Refs) -> str:
+    """Select the current direction's example, falling back to the neutral one."""
+    if direction in DIRECTION_LABELS and direction != "mixed":
+        return refs.direction_examples.get(direction, {}).get(item.key) or item.placeholder
+    return item.placeholder
 
 
 def _get(obj: Any, key: str) -> Any:

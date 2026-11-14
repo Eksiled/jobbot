@@ -740,6 +740,32 @@ _DEFAULT_ONBOARD_KEYWORDS = [
     'работа', 'вакансия', 'job', 'work', 'vacancy',
 ]
 
+_DEFAULT_DIRECTION_EXAMPLES = {
+    "hr": ("Рекрутер, HR-менеджер", "HRBP, сорсер", "рекрутер, подбор", "финтех, ритейл"),
+    "engineering": ("Backend-разработчик, QA-инженер", "DevOps-инженер, Team Lead", "backend, разработчик", "финтех, телеком"),
+    "data": ("Data Scientist, аналитик данных", "Data Engineer, ML Engineer", "аналитик, scientist", "банки, медицина"),
+    "product": ("Product Manager, Product Owner", "Project Manager, Delivery Manager", "продакт, product owner", "банки, образование"),
+    "design": ("UX-дизайнер, графический дизайнер", "Иллюстратор, арт-директор", "дизайнер, illustrator", "медиа, игры"),
+    "marketing": ("Маркетолог, медиабайер", "Бренд-менеджер, SMM-специалист", "маркетолог, медиабайер", "ритейл, туризм"),
+    "sales": ("Менеджер по продажам, Sales Lead", "Аккаунт-менеджер, пресейл", "продажник, presales", "недвижимость, телеком"),
+    "finance": ("Бухгалтер, финансовый аналитик", "Аудитор, казначей", "бухгалтер, аудитор", "банки, страхование"),
+    "support_ops": ("Специалист поддержки, оператор", "Модератор, специалист по качеству", "оператор, специалист поддержки", "телеком, ритейл"),
+    "legal": ("Юрист, юрисконсульт", "Паралегал, комплаенс-офицер", "юрист, lawyer", "банки, недвижимость"),
+    "content": ("Копирайтер, редактор", "Сценарист, видеомонтажёр", "копирайтер, редактор", "медиа, издательства"),
+    "customer_success": ("Customer Success Manager, CSM", "Аккаунт-менеджер, онбординг-менеджер", "customer success, retention", "SaaS, финтех"),
+    "security": ("Security Engineer, пентестер", "SOC Analyst, AppSec Engineer", "пентестер, appsec", "банки, телеком"),
+    "ops": ("Офис-менеджер, администратор", "Ассистент руководителя, координатор", "администратор, координатор", "медицина, гостиницы"),
+    "education": ("Преподаватель, методист", "Репетитор, куратор курсов", "преподаватель, методист", "школы, онлайн-курсы"),
+}
+
+
+def _default_direction_examples() -> dict[str, dict[str, str]]:
+    keys = ("target_roles", "adjacent_roles", "filter_keywords", "target_domains")
+    return {
+        direction: {key: f"Например: {value}" for key, value in zip(keys, values, strict=True)}
+        for direction, values in _DEFAULT_DIRECTION_EXAMPLES.items()
+    }
+
 
 def _default_scoring_presets() -> dict[str, Any]:
     """Пресеты скоринга v2 по ролям. Все числа шкал живут ЗДЕСЬ, не в core/scoring_v2.py.
@@ -849,6 +875,7 @@ class OnboardFormCfg(BaseModel):
     city_hints: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_CITY_HINTS))
     country_names_ru: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_COUNTRY_NAMES_RU))
     generic_keywords: list[str] = Field(default_factory=lambda: list(_DEFAULT_ONBOARD_KEYWORDS))
+    direction_examples: dict[str, dict[str, str]] = Field(default_factory=_default_direction_examples)
     salary_min_usd: float = Field(default=100, gt=0, allow_inf_nan=False)
     salary_max_usd: float = Field(default=100000, gt=0, allow_inf_nan=False)
 

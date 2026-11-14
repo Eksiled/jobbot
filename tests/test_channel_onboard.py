@@ -267,8 +267,8 @@ def test_pacing_and_cleanup():
     assert next_tick_seconds(40, 10, Rng()) == 1800
     rows = [dict(username=n, status=s, mode=m, was_member=w) for n, s, m, w in [
         ('a', 'active', 'push', 0), ('b', 'active', 'pull', 1),
-        ('c', 'queued', 'push', 0), ('d', 'active', 'pull', 0)]]
-    assert cleanup_sets(rows, ['@A', 'B', 'c', 'old']) == ({'a', 'b', 'd'}, {'old'})
+        ('c', 'queued', 'push', 0), ('d', 'active', 'pull', 0), ('e', 'requested', 'pull', 0)]]
+    assert cleanup_sets(rows, ['@A', 'B', 'c', 'old']) == ({'a', 'b', 'd', 'e'}, {'old'})
     assert progress_text({('push', 'active'): 2, ('pull', 'queued'): 1}, 3) == (
         'Подключено 2 из 3 (push 2 — подписка, pull 0 — чтение без подписки)'
         ' · ждут подключения 1 · ждут одобрения заявки 0 · ошибок 0')
@@ -567,6 +567,42 @@ def test_cleanup_excludes_owned_and_does_not_resolve(tmp_path, monkeypatch):
     assert calls == [('bot', True), ('pull', False), ('legacy', True)]
     assert not ctx.db.get_meta('onboard_push_paused')
     assert ctx.db.onboard_list(status='active')[0]['username'] == 'owned'
+    ctx.db.close()
+
+
+def test_cleanup_requested_uses_dialogs_and_marks_left(tmp_path, monkeypatch):
+    from telethon.tl.functions.channels import LeaveChannelRequest
+
+    ctx = _runtime_context(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    ctx.db.onboard_enqueue([('missing', 'push', 1), ('approved', 'pull', 1)])
+    for name in ('missing', 'approved'):
+        ctx.db.onboard_mark(name, status='requested')
+    entity = SimpleNamespace(username='approved')
+    calls = []
+
+    class Client:
+        async def get_dialogs(self):
+            return [SimpleNamespace(entity=entity)]
+
+        async def __call__(self, request):
+            calls.append(request)
+
+    ctx.tg_client = Client()
+
+    async def cleanup(name, leave, dialogs):
+        if leave and name in dialogs:
+            await ctx.tg_client(LeaveChannelRequest(dialogs[name]))
+        config.add_removed_channel(name)
+        return True
+
+    ctx.tg_cleanup_channel = cleanup
+    asyncio.run(_run_onboard_cleanup(ctx, 'queue', {'missing', 'approved'}))
+    assert len(calls) == 1 and calls[0].channel is entity
+    assert {row['status'] for row in ctx.db.onboard_list()} == {'left'}
+    assert set(config.REMOVED_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()) == {
+        '@missing', '@approved'}
     ctx.db.close()
 
 
@@ -888,6 +924,7 @@ def test_requested_approval_waits_then_activates(tmp_path, monkeypatch):
         return JoinResult(JoinOutcome.JOIN_FAILED, error='InviteRequestSentError')
     asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), join, None))
     row = ctx.db.onboard_list(status='requested')[0]
+    assert row['requested_at'] is not None
     assert ctx.db.onboard_requested_due((datetime.now(UTC) - timedelta(hours=6)).isoformat()) is None
     assert 'ждут одобрения заявки 1' in progress_text(ctx.db.onboard_counts(), 1)
     ctx.db.onboard_mark('pending', last_attempt_at='2000-01-01T00:00:00+00:00')
@@ -927,6 +964,130 @@ def test_pull_processing_does_not_hold_onboard_lock(tmp_path):
         await pull_pass(ctx, Client(), None, set(), process)
     asyncio.run(run())
     assert ctx.db.onboard_list()[0]['last_msg_id'] is None
+    ctx.db.close()
+
+
+def test_expired_request_rules():
+    from part_tg_monitor.channel_onboard import expired_request_fields
+
+    assert expired_request_fields({'peer_id': 1, 'access_hash': 2}, 'now') == {
+        'status': 'active', 'mode': 'pull', 'join_state': None,
+        'last_error': 'request_expired', 'done_at': 'now'}
+    assert expired_request_fields({'peer_id': 1, 'access_hash': None}, 'now') == {
+        'status': 'queued', 'mode': 'pull', 'join_state': None, 'last_error': 'request_expired'}
+
+
+def test_requested_expiry_after_dialogs_check(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([(name, 'push', 1) for name in
+                            ('cached', 'starter', 'uncached', 'new', 'approved', 'error', 'null')])
+    for name in ('cached', 'starter', 'uncached', 'approved', 'error'):
+        ctx.db.onboard_mark(name, status='requested', requested_at='2000-01-01T00:00:00+00:00')
+    ctx.db.onboard_mark('cached', peer_id=1, access_hash=2)
+    ctx.db.onboard_mark('starter', mode='pull', peer_id=3, access_hash=4, join_state='request_only')
+    ctx.db.onboard_mark('new', status='requested', requested_at=datetime.now(UTC).isoformat())
+    ctx.db.onboard_mark('null', status='requested', requested_at=None)
+    entity = SimpleNamespace(id=5, access_hash=6)
+
+    async def dialogs(ctx, client, index):
+        if client == 'error':
+            raise RuntimeError('dialogs unavailable')
+        return {'approved': entity} if client == 'approved' else {'other': object()}
+
+    async def settings(*args):
+        return True
+
+    monkeypatch.setattr(onboarding_io, 'dialogs_index', dialogs)
+    monkeypatch.setattr(onboarding_io, 'apply_settings', settings)
+    monkeypatch.setattr(onboarding_io, 'append_extra_channel', lambda name: None)
+    listened = []
+    ctx.tg_onboard_listen = lambda name, entity: listened.append(name)
+
+    async def run():
+        for row in ctx.db.onboard_list(status='requested'):
+            await check_requested(ctx, row['username'], None, row)
+
+    asyncio.run(run())
+    rows = {row['username']: row for row in ctx.db.onboard_list()}
+    assert (rows['cached']['status'], rows['cached']['mode']) == ('active', 'pull')
+    assert rows['cached']['done_at'] is not None
+    assert rows['starter']['join_state'] is None and rows['starter']['status'] == 'active'
+    assert rows['uncached']['status'] == 'queued' and rows['uncached']['mode'] == 'pull'
+    assert rows['new']['status'] == 'requested'
+    assert rows['null']['status'] == 'requested'
+    assert rows['error']['status'] == 'requested'
+    assert (rows['approved']['status'], rows['approved']['mode']) == ('active', 'push')
+    assert listened == ['approved']
+    actions = ctx.db.conn.execute("SELECT target, detail FROM action_log WHERE action='request_expired'").fetchall()
+    assert {(r['target'], r['detail']) for r in actions} == {
+        ('cached', 'pull'), ('starter', 'pull'), ('uncached', 'queued')}
+    ctx.db.close()
+
+
+def test_requested_empty_dialogs_does_not_expire_or_reset(tmp_path, monkeypatch):
+    import part_tg_monitor.channel_onboard_io as onboarding_io
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([(name, 'push', 1) for name in ('expired', 'new')])
+    ctx.db.onboard_mark('expired', status='requested', requested_at='2000-01-01T00:00:00+00:00',
+                        join_state='request_only')
+    ctx.db.onboard_mark('new', status='requested', requested_at=datetime.now(UTC).isoformat(),
+                        join_state='request_only')
+
+    async def dialogs(ctx, client, index):
+        return {}
+
+    monkeypatch.setattr(onboarding_io, 'dialogs_index', dialogs)
+
+    async def run():
+        for row in ctx.db.onboard_list(status='requested'):
+            await check_requested(ctx, None, None, row)
+
+    asyncio.run(run())
+    rows = {row['username']: row for row in ctx.db.onboard_list()}
+    assert all(row['status'] == 'requested' and row['join_state'] == 'request_only'
+               for row in rows.values())
+    ctx.db.close()
+
+
+def test_request_timestamp_migration_preserves_full_wait(tmp_path):
+    import sqlite3
+
+    path = tmp_path / 'legacy.sqlite'
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE channel_onboard (username TEXT PRIMARY KEY, mode TEXT, status TEXT)")
+    conn.execute("INSERT INTO channel_onboard VALUES ('old', 'push', 'requested')")
+    conn.commit()
+    conn.close()
+    before = datetime.now(UTC)
+    db = DB(path)
+    stamp = db.conn.execute("SELECT requested_at FROM channel_onboard WHERE username='old'").fetchone()[0]
+    assert before <= datetime.fromisoformat(stamp) <= datetime.now(UTC)
+    db.close()
+
+
+def test_private_pull_after_approval_uses_current_state(tmp_path):
+    from telethon.errors import ChannelPrivateError
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('pending', 'pull', 1)])
+    ctx.db.onboard_mark('pending', status='requested', join_state='wanted', peer_id=1, access_hash=2)
+
+    class Client:
+        async def iter_messages(self, peer, **kwargs):
+            yield SimpleNamespace(id=1, date=datetime.now(UTC), message='text')
+
+    async def process(*args, **kwargs):
+        async with ctx.tg_onboard_lock:
+            ctx.db.onboard_mark('pending', status='active', mode='push', join_state='final_read')
+        raise ChannelPrivateError(request=None)
+
+    asyncio.run(pull_pass(ctx, Client(), None, set(), process))
+    row = ctx.db.onboard_list()[0]
+    assert (row['status'], row['mode'], row['join_state'], row['last_error']) == (
+        'active', 'push', None, 'private')
     ctx.db.close()
 
 

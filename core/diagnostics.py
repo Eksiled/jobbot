@@ -164,6 +164,7 @@ async def show_onboard_status(ctx: AppContext, msg: Message) -> None:
 
 async def show_cleanup(ctx: AppContext, msg: Message) -> None:
     queue, legacy = _cleanup_blocks(ctx)
+    requested = {row['username'] for row in ctx.db.onboard_list(status='requested')} & queue
     def describe(names):
         shown = ', '.join('@' + name for name in sorted(names)[:25])
         return shown + (' …' if len(names) > 25 else '') if names else 'нет'
@@ -176,7 +177,9 @@ async def show_cleanup(ctx: AppContext, msg: Message) -> None:
         f'Добавлены очередью: {len(queue)}\n'
         'push — отпишусь, pull — перестану читать (подписки не было)\n'
         f'{describe(queue)}\n'
-        f'Добавлены раньше (discovery / вручную): {len(legacy)}\n{describe(legacy)}\n'
+        + (f'из них ждут одобрения заявки: {len(requested)} — {describe(requested)}\n'
+           if requested else '')
+        + f'Добавлены раньше (discovery / вручную): {len(legacy)}\n{describe(legacy)}\n'
         + _CLEANUP_LEGACY_WARNING, reply_markup=kb)
     _remember_preview(_cleanup_previews, sent.message_id, (queue, legacy))
 
@@ -311,6 +314,8 @@ async def setup(ctx: AppContext) -> None:
             return
         description = {'leave': 'отпишусь и перестану слушать',
                        'stop': 'перестану читать, подписки не было',
+                       'request': ('заявка на вступление ждёт одобрения — перестану её ждать и читать канал; '
+                                   'если заявку уже одобрили — отпишусь'),
                        'stop_keep': 'перестану слушать, твою подписку НЕ трогаю'}[action]
         warning = ('\nдобавлен раньше — если подписывался сам, подписка всё равно будет снята'
                    if legacy else '')
@@ -882,13 +887,16 @@ async def _run_unlisten(ctx, name, action, legacy):
             if _unlisten_choice(ctx, name) != (action, legacy):
                 await ctx.notifier.send('Состояние канала изменилось; повтори /unlisten.')
                 return
-            if action == 'leave' and in_flood_backoff(ctx):
+            if action in ('leave', 'request') and in_flood_backoff(ctx):
                 await ctx.notifier.send('FloodWait: канал не убран, повтори /unlisten позже.')
                 return
-            result = await ctx.tg_unlisten_channel(name, action == 'leave')
+            result = await ctx.tg_unlisten_channel(name, action in ('leave', 'request'))
         if result == 'not_found':
-            await ctx.notifier.send('Подписку в диалогах не нашёл — снял только с прослушки; '
-                                    'если подписка осталась, отпишись вручную.')
+            if action == 'request':
+                await ctx.notifier.send(f'✅ @{name} убран: заявку больше не жду.')
+            else:
+                await ctx.notifier.send('Подписку в диалогах не нашёл — снял только с прослушки; '
+                                        'если подписка осталась, отпишись вручную.')
         else:
             await ctx.notifier.send(f'✅ @{name} убран из прослушки.')
     except Exception as exc:
@@ -945,9 +953,8 @@ async def _run_onboard_cleanup(ctx, block, selected):
                         continue
                     rows = {r['username']: r for r in ctx.db.onboard_list()}
                     row = rows.get(name)
-                    # A pull row never joined through onboarding, even if it appears
-                    # in dialogs because the owner subscribed since activation.
-                    leave = row is None or row['mode'] == 'push'
+                    leave = (row is None or (not row['was_member'] and
+                             (row['mode'] == 'push' or row['status'] == 'requested')))
                     if await ctx.tg_cleanup_channel(name, leave, dialogs) is False:
                         continue
                     if row is not None:

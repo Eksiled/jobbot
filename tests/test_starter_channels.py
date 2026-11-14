@@ -639,6 +639,28 @@ def test_requested_private_channel_stops_pull_keeps_request(tmp_path, monkeypatc
         ctx.db.close()
 
 
+def test_request_timestamp_and_private_retry(tmp_path, monkeypatch):
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    _active_pull(ctx.db, 'chan')
+
+    async def join(name, **kwargs):
+        return JoinResult(JoinOutcome.JOIN_FAILED, error='InviteRequestSentError')
+
+    asyncio.run(join_one(ctx, ctx.db.onboard_next_join(3), join))
+    row = _queued(ctx.db)['chan']
+    assert row['status'] == 'requested' and row['requested_at'] is not None
+    ctx.db.onboard_mark('chan', join_state='request_only')
+
+    async def no_dialog(*args):
+        return {'other': object()}
+
+    monkeypatch.setattr(io, 'dialogs_index', no_dialog)
+    asyncio.run(io.check_requested(ctx, None, None, _queued(ctx.db)['chan']))
+    assert _queued(ctx.db)['chan']['join_state'] == 'wanted'
+    assert [row['username'] for row in ctx.db.onboard_pull_active()] == ['chan']
+    ctx.db.close()
+
+
 def test_regular_requested_row_unchanged_by_approval(tmp_path, monkeypatch):
     # Обычная очередь /channels: одобренная заявка — push без догона, как раньше.
     from part_tg_monitor.channel_onboard_io import check_requested

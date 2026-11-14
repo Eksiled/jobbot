@@ -257,10 +257,13 @@ def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_
     name = normalize(username)
     row = next((item for item in onboard_rows if normalize(item['username']) == name), None)
     active = row is not None and row['status'] == 'active'
-    if not active and name not in {normalize(item) for item in monitored}:
+    requested = row is not None and row['status'] == 'requested'
+    if not active and not requested and name not in {normalize(item) for item in monitored}:
         return None
     if name in {normalize(item) for item in config_channels}:
         return 'stop_keep'
+    if requested:
+        return 'request'
     if active and row['mode'] == 'pull':
         return 'stop'
     if active and row['mode'] == 'push':
@@ -557,6 +560,15 @@ def cached_pull(row):
             and row['access_hash'] is not None)
 
 
+def expired_request_fields(row, now):
+    fields = {'mode': 'pull', 'join_state': None, 'last_error': 'request_expired'}
+    if row['peer_id'] is not None and row['access_hash'] is not None:
+        fields.update(status='active', done_at=now)
+    else:
+        fields['status'] = 'queued'
+    return fields
+
+
 def may_activate(row, attempts_today, daily_cap, in_flood):
     return bool(row) and not in_flood and (cached_pull(row) or attempts_today < daily_cap)
 
@@ -629,8 +641,8 @@ def next_onboard_action(start, available):
 def cleanup_sets(onboard_rows, extra_channels):
     known = {normalize(row['username']) for row in onboard_rows}
     queue = {normalize(row['username']) for row in onboard_rows
-             if row['status'] == 'active'
-             and (row['mode'] == 'pull' or not row['was_member'])}
+             if row['status'] == 'requested' or (row['status'] == 'active'
+             and (row['mode'] == 'pull' or not row['was_member']))}
     legacy = {normalize(name) for name in extra_channels if normalize(name)} - known
     return queue, legacy
 

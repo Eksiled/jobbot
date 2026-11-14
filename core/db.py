@@ -190,7 +190,7 @@ SCHEMA: list[str] = [
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
         last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT,
         join_state TEXT, join_attempts INTEGER DEFAULT 0, starter_set TEXT,
-        read_failures INTEGER DEFAULT 0
+        read_failures INTEGER DEFAULT 0, requested_at TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
@@ -227,7 +227,9 @@ _MIGRATIONS = {
                         "join_state": "TEXT", "join_attempts": "INTEGER DEFAULT 0",
                         # #150 К6: id стартового набора (один прогон) и неудачи
                         # подключения на чтение без FloodWait (ожидание набора, 1а).
-                        "starter_set": "TEXT", "read_failures": "INTEGER DEFAULT 0"},
+                        "starter_set": "TEXT", "read_failures": "INTEGER DEFAULT 0",
+                        # #164: когда отправлена заявка на вступление.
+                        "requested_at": "TEXT"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -457,17 +459,23 @@ class DB:
     def _migrate(self) -> None:
         """Идемпотентно доустанавливает недостающие колонки (SQLite не умеет
         ADD COLUMN IF NOT EXISTS)."""
+        requested_at_added = False
         for table, cols in _MIGRATIONS.items():
             existing = {r["name"] for r in
                         self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
             for col, coltype in cols.items():
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
+                    if table == "channel_onboard" and col == "requested_at":
+                        requested_at_added = True
                     if table == "hh_applications" and col == "recommendation_delivered_at":
                         # Legacy matched rows cannot distinguish delivered vs queued.
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        if requested_at_added:
+            self.conn.execute("UPDATE channel_onboard SET requested_at=? WHERE status='requested'",
+                              (utcnow_iso(),))
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_linkedin_status ON linkedin_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
@@ -2019,7 +2027,7 @@ class DB:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
                    'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at',
-                   'join_state', 'join_attempts', 'read_failures'}
+                   'join_state', 'join_attempts', 'read_failures', 'requested_at'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 

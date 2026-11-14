@@ -59,6 +59,30 @@ def test_unlisten_classification_protects_personal_and_pull_channels():
     assert classify_unlisten('missing', rows, monitored, extras) is None
 
 
+def test_requested_unlisten_and_leave_guard(tmp_path, monkeypatch):
+    from part_tg_monitor import _unlisten_may_leave
+
+    ctx = _ctx(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    ctx.db.onboard_enqueue([('pending', 'pull', 1)])
+    ctx.db.onboard_mark('pending', status='requested')
+    row = ctx.db.onboard_list()[0]
+    assert classify_unlisten('pending', [row], [], []) == 'request'
+    assert classify_unlisten('pending', [row], [], [], ['pending']) == 'stop_keep'
+    assert _unlisten_may_leave('pending', row, [])
+
+    async def unlisten(name, leave):
+        assert leave
+        ctx.db.onboard_mark(name, status='left')
+        return 'not_found'
+
+    ctx.tg_unlisten_channel = unlisten
+    asyncio.run(_run_unlisten(ctx, 'pending', 'request', False))
+    assert ctx.db.onboard_list()[0]['status'] == 'left'
+    assert ctx.notifier.send.await_args.args[0] == '✅ @pending убран: заявку больше не жду.'
+    ctx.db.close()
+
+
 def test_reconcile_suspicious_result_makes_no_changes(tmp_path):
     ctx = _ctx(tmp_path)
     ctx.db.onboard_enqueue([(name, 'push', 1) for name in ('aaaa', 'bbbb', 'cccc')])

@@ -21,6 +21,7 @@ from part_tg_monitor.channel_onboard import (
     completion_text,
     counts_as_join_attempt,
     detect_manual_unsubscribes,
+    expired_request_fields,
     final_catch_up,
     join_step,
     may_activate,
@@ -586,7 +587,7 @@ async def process_one(ctx, client, row, join, index_dialogs):
                 await _pause_push(ctx, result.error)
             elif result.error == 'InviteRequestSentError':
                 ctx.db.onboard_mark(name, status='requested', last_error=result.error,
-                                    last_attempt_at=utcnow_iso())
+                                    last_attempt_at=utcnow_iso(), requested_at=utcnow_iso())
             else:
                 _record_error(ctx, row, result.error or result.outcome.value,
                               flood=result.outcome == JoinOutcome.FLOOD,
@@ -657,7 +658,7 @@ async def join_one(ctx, row, join):
             # Ла: the regular "waiting for approval" status, checked every 6 h by
             # check_requested; join_state stays 'wanted' until the approval.
             ctx.db.onboard_mark(name, status='requested', last_error=result.error,
-                                last_attempt_at=utcnow_iso())
+                                last_attempt_at=utcnow_iso(), requested_at=utcnow_iso())
         elif step == 'stop':
             ctx.db.onboard_mark(name, join_state=None,
                                 last_error=result.error or result.outcome.value)
@@ -712,8 +713,23 @@ async def check_requested(ctx, client, index_dialogs, row):
         ctx.db.onboard_mark(row['username'], last_attempt_at=utcnow_iso())
         try:
             with reconnect_cancel_as_network():
-                entity = (await dialogs_index(ctx, client, index_dialogs)).get(row['username'])
+                dialogs = await dialogs_index(ctx, client, index_dialogs)
+                entity = dialogs.get(row['username'])
                 if entity is None:
+                    if not dialogs:
+                        ctx.log.warning('[tg_onboard] empty dialogs snapshot, request check for @%s skipped',
+                                        row['username'])
+                        return
+                    now = datetime.now(UTC)
+                    cutoff = (now - timedelta(days=ctx.app.cfg.onboard.request_wait_days)).isoformat()
+                    if current['requested_at'] is not None and current['requested_at'] <= cutoff:
+                        fields = expired_request_fields(current, now.isoformat())
+                        ctx.db.onboard_mark(row['username'], **fields)
+                        detail = 'pull' if fields['status'] == 'active' else 'queued'
+                        ctx.db.log('tg_onboard', 'request_expired', target=row['username'], detail=detail)
+                        ctx.log.info('[tg_onboard] request expired for @%s: %s', row['username'], detail)
+                    elif current['join_state'] == 'request_only':
+                        ctx.db.onboard_mark(row['username'], join_state='wanted')
                     return
                 settings_ok = await apply_settings(ctx, client, entity)
                 ctx.tg_onboard_listen(row['username'], entity)
@@ -892,17 +908,21 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
             if secs is not None:
                 break
             if type(exc).__name__ == 'ChannelPrivateError':
-                if final_catch_up(row):
-                    # The bot is subscribed: keep the push row active (cleanup / unlisten
-                    # still see it), only drop the catch-up read.
-                    ctx.db.onboard_mark(row['username'], join_state=None, last_error='private')
-                elif row['status'] == 'requested':
-                    # Join request pending: stop reading without subscription, but keep the
-                    # request (check_requested still notices the approval).
-                    ctx.db.onboard_mark(row['username'], join_state='request_only',
-                                        last_error='private')
-                else:
-                    ctx.db.onboard_mark(row['username'], status='failed', last_error='private')
+                async with ctx.tg_onboard_lock:
+                    current = next((item for item in ctx.db.onboard_list()
+                                    if item['username'] == row['username']), None)
+                    if current is None or current['status'] in ('left', 'failed'):
+                        pass
+                    elif final_catch_up(current):
+                        ctx.db.onboard_mark(row['username'], join_state=None, last_error='private')
+                    elif current['status'] == 'requested':
+                        ctx.db.onboard_mark(row['username'], join_state='request_only',
+                                            last_error='private')
+                    elif current['status'] == 'active' and current['mode'] == 'pull':
+                        ctx.db.onboard_mark(row['username'], status='failed', last_error='private')
+                    else:
+                        ctx.log.warning('[tg_pull] @%s changed state during private read',
+                                        row['username'])
         if index + 1 < len(rows):
             await asyncio.sleep(pull_pause(cfg.pull_delay_seconds, cfg.pull_max_requests_per_min, random))
     return read_ok

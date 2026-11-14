@@ -377,7 +377,8 @@ async def setup(ctx: AppContext) -> None:
         row = next((r for r in rows if normalize(r['username']) == uname), None)
         if uname not in queue and uname not in legacy:
             return False
-        if row is not None and (row['was_member'] or row['mode'] == 'pull'):
+        if row is not None and (row['was_member'] or
+                                (row['mode'] == 'pull' and row['status'] != 'requested')):
             leave = False
         if leave and uname in dialogs:
             await client(LeaveChannelRequest(dialogs[uname]))
@@ -541,7 +542,8 @@ async def _reconcile_startup_unsubscribes(ctx, dialogs):
 def _unlisten_may_leave(username, row, config_channels):
     owned = {channel.strip().lstrip('@').lower() for channel in config_channels}
     return (username not in owned and
-            (row is None or (not row['was_member'] and row['mode'] != 'pull')))
+            (row is None or (not row['was_member'] and
+                             (row['mode'] != 'pull' or row['status'] == 'requested'))))
 
 
 async def _leave_from_dialogs(ctx, client, username):

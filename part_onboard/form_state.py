@@ -40,6 +40,7 @@ from core.onboard_form import (
     can_finish,
     format_languages,
     is_filled,
+    list_limit_reject,
     merge_roles,
     missing_fields,
     parse_answer,
@@ -88,8 +89,6 @@ TEXT_STALE = "Эта кнопка устарела"
 TEXT_CORRUPT = "Черновик анкеты повреждён — начни заново."
 TEXT_NO_TRANSLATION = ("Перевод сделать не удалось — роли на втором языке можно добавить "
                        "через «Исправить поле» в конце анкеты.")
-TEXT_TRANSLATION_LIMIT = ("Вместе с переводом получается {count} должностей, а можно не больше {limit}. "
-                          "Напиши список короче или выбери «Без перевода».")
 LABEL_KEEP_TITLES = "Это должность, оставить"
 LABEL_TAKE_SUGGESTION = "Взять предложение"
 LABEL_KEEP_CURRENT = "Оставить как есть"
@@ -102,6 +101,9 @@ _TAKE_SUGGESTION = "t"
 _KEEP_CURRENT = "k"
 _FIELD_INDEX = {item.key: index for index, item in enumerate(FIELDS)}
 _TRANSLATION_OPTIONS = ("Верно", "Без перевода")
+# Follow-ups that take typed text: a rejected answer there is retyped at the same step. Any other follow-up is
+# button-only, so a rejected answer goes back to the field's main question (no dead-end loop).
+_TEXT_FOLLOWUPS = (FOLLOWUP_TRANSLATION, FOLLOWUP_RELOCATION_COUNTRIES)
 
 
 @dataclass
@@ -589,7 +591,14 @@ def _accept(draft: dict, item: Field, value: Any, refs: Refs, assist, notice: st
 
 
 def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | None = None) -> list[Msg]:
-    """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить»."""
+    """Count a failed attempt; offer hint buttons and, after an LLM title verdict, «Это должность, оставить».
+
+    A rejection at a button-only follow-up returns to the field's main question, where the answer can be typed.
+    """
+    followup = draft["followup"]
+    back = followup is not None and followup["step"] not in _TEXT_FOLLOWUPS
+    if back:
+        draft["followup"] = None
     draft["attempts"][item.key] = draft["attempts"].get(item.key, 0) + 1
     draft["hints"] = [x for x in reject.suggestions if isinstance(x, str)]
     # A hint for one item of a list answer replaces only that item (`on_button`, kind "g").
@@ -602,6 +611,8 @@ def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | N
     rows = _chunk(hints)
     if keep_titles:
         rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
+    if back:
+        return [Msg(text, rows), field_view(draft)]
     return [Msg(text, rows + _tail_rows(draft, item))]
 
 
@@ -613,7 +624,12 @@ def _title_reject(bad: list[str], items: list[str]) -> Reject:
 
 
 def _finalize(draft: dict, item: Field, value: Any, refs: Refs, assist, check: bool) -> list[Msg]:
-    """Kind-specific steps after a value was parsed or confirmed, then store it."""
+    """Kind-specific steps after a value was entered (parsed or confirmed), then store it.
+
+    `list_limit` bounds what the user enters; the role translation is added on top of it later (≤ 2 × limit).
+    """
+    if isinstance(value, list) and item.list_limit is not None and len(value) > item.list_limit:
+        return _reject(draft, item, list_limit_reject(item.list_limit))
     if item.key in ("target_roles", "adjacent_roles") and isinstance(value, list) and value \
             and all(isinstance(x, str) for x in value):
         if check:
@@ -681,11 +697,7 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
         corrected = parse_list(text, limit=item.list_limit)
         if isinstance(corrected, Reject):
             return Result(result, _reject(result, item, corrected))
-        merged = merge_roles(followup["roles"], corrected)
-        too_long = _translation_too_long(draft, item, merged)
-        if too_long:
-            return Result(draft, too_long, changed=False)
-        return Result(result, _accept(result, item, merged, refs, assist))
+        return Result(result, _accept(result, item, merge_roles(followup["roles"], corrected), refs, assist))
     if step == FOLLOWUP_RELOCATION_COUNTRIES:
         return Result(result, _handle(result, item, parse_answer(item, text, refs), refs, assist, False))
     if step == FOLLOWUP_CURRENCY:
@@ -694,13 +706,6 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
             return Result(result, _handle(result, item, salary_with_currency(followup["amount"], code, refs),
                                           refs, assist, False))
     return _buttons_only(draft, refs)
-
-
-def _translation_too_long(draft: dict, item: Field, merged: list[str]) -> list[Msg] | None:
-    """Roles with translation over `list_limit`: explain and repeat the translation step (not an attempt)."""
-    if item.list_limit is None or len(merged) <= item.list_limit:
-        return None
-    return [Msg(TEXT_TRANSLATION_LIMIT.format(count=len(merged), limit=item.list_limit)), followup_view(draft)]
 
 
 def _parse_data(data: str) -> list[str]:
@@ -791,6 +796,9 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
         if code == _EXTRA_CODES[BUTTON_CONFIRM]:
             if prefill is None:
                 return _stale(draft, refs)
+            if prefill == draft["answers"].get(item.key) and is_filled(item, prefill, refs):
+                # Fix mode: the stored answer is kept as is; it is not new input (no limit, no new translation).
+                return Result(result, _accept(result, item, copy.deepcopy(prefill), refs, assist))
             return Result(result, _finalize(result, item, copy.deepcopy(prefill), refs, assist, False))
         if code == _EXTRA_CODES[BUTTON_NONE]:
             return Result(result, _finalize(result, item, [], refs, assist, False))
@@ -827,9 +835,6 @@ def _followup_button(draft: dict, result: dict, item: Field, raw: str, refs: Ref
     if step == FOLLOWUP_TRANSLATION:
         value = (merge_roles(followup["roles"], followup["translations"]) if index == 0
                  else list(followup["roles"]))
-        too_long = _translation_too_long(draft, item, value)
-        if too_long:
-            return Result(draft, too_long, changed=False)
         return Result(result, _accept(result, item, value, refs, assist))
     option = spec.options()[index].value
     if step == FOLLOWUP_ADJACENT_PCT:

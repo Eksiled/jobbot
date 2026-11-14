@@ -249,6 +249,9 @@ Telegram и ждёт подтверждения кнопкой.
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
   → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:
   `python -m core.onboard <cv>`.
+  С 14–15.11 (#150): анкета в боте (`form_flow`/`form_state`, напоминания `remind_state`, блок «Включить тень»), шаг «стиль
+  писем» (`style_flow`/`style_state`: примеры → тон → пробные письма → тон во все профили), правило 4б (`core/style_gate.py`:
+  без одобренного тона ручной отклик предупреждает, автопилот не шлёт). Дымовая проверка установки — `scripts/smoke_live_checks.py`.
 
 ### Мультиюзер (per-operator локальный конфиг)
 Движок **profile-driven**: что искать, задаётся полями профиля (`target_sphere`/`relevant_examples`/

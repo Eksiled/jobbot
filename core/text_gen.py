@@ -376,7 +376,8 @@ def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool 
     if not russian or _foreign_pay(vacancy_text):
         return ""
     parts = []
-    if _scoring_attr(profile, "format_preference") == "remote_only":
+    from core.scoring_v2 import FORMAT_PREFERENCES, read_selection
+    if read_selection(_scoring_attr(profile, "format_preference"), FORMAT_PREFERENCES) == ("remote_only",):
         sentence = ('Рассматриваю удалённую, полную занятость.'
                     if _scoring_attr(profile, "employment_preference") == "full_time"
                     else 'Рассматриваю удалённую работу.')
@@ -758,8 +759,8 @@ def _scoring_attr(profile: Any, name: str) -> Any:
 
 
 def _candidate_grade(profile: Any) -> str:
-    grade = _scoring_attr(profile, "grade")
-    return grade.strip() if isinstance(grade, str) else ""
+    from core.scoring_v2 import GRADES, read_selection
+    return ", ".join(read_selection(_scoring_attr(profile, "grade"), GRADES, grade=True))
 
 
 def _adjacent_role_names(profile: Any) -> list[str]:

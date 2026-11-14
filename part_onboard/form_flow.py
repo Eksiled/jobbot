@@ -24,6 +24,7 @@ from core import onboard_llm
 from core.config import Profile, is_single_mode
 from core.cv_read import read_cv
 from core.cv_store import (
+    archive_profile_version,
     clear_draft_cv,
     cv_rel_path,
     cv_target,
@@ -106,6 +107,7 @@ def build_refs(cfg) -> Refs:
         salary_min_usd=form.salary_min_usd,
         salary_max_usd=form.salary_max_usd,
         country_names_ru=dict(form.country_names_ru),
+        language_level_words=dict(form.language_level_words),
     )
 
 
@@ -159,7 +161,7 @@ def load_active(ctx):
     Database read errors propagate.
     """
     status, draft = load_draft(ctx.db)
-    if status != "ok" or draft.get(APPLIED) is None:
+    if status != "ok" or draft.get("redo") or draft.get(APPLIED) is None:
         return status, draft, None
     binding = _applied_binding(ctx, draft)
     if binding is not None:
@@ -346,6 +348,33 @@ async def start(ctx, message) -> None:
         await message.answer(TEXT_ASK_CV)
 
 
+async def start_redo(ctx, cb, key) -> None:
+    owner = ctx.notifier.owner_id
+    async with _lock(owner):
+        try:
+            status, _, _ = load_active(ctx)
+            if status != "none" or owner in _waiting or owner in _processing:
+                await _answer_cb(cb)
+                await _send(cb.message, [fs.corrupt_view() if status == "corrupt" else fs.existing_view()])
+                return
+            binding = next(b for b in ctx.app.cfg.resumes if b.key == key)
+            profile = yaml.safe_load((Path(ctx.app.root) / binding.profile).read_text(encoding="utf-8"))
+            if not isinstance(profile, dict):
+                raise ValueError("Profile is not a mapping")
+            draft = fs.new_draft(profile, [], "", [], "")
+            draft["redo"] = key
+            refs = build_refs(ctx.app.cfg)
+            result = await asyncio.to_thread(fs.start, draft, refs, _assist(ctx, refs, cb.message))
+            save_draft(ctx.db, result.draft)
+        except Exception:
+            _LOG.warning("Could not start profile questionnaire", exc_info=True)
+            await _answer_cb(cb, "Не удалось открыть профиль; проверь лог.", show_alert=True)
+            return
+        _engaged.add(owner)
+        await _answer_cb(cb)
+        await _send(cb.message, result.messages)
+
+
 async def cancel_command(ctx, message) -> None:
     owner = ctx.notifier.owner_id
     async with _lock(owner):
@@ -520,7 +549,7 @@ async def on_callback(ctx, cb) -> None:
                 _engaged.add(owner)
                 await _finish(ctx, cb, draft, refs)
         elif data == fs.CB_REROLES:
-            if draft["step"] != fs.STEP_SUMMARY:
+            if draft["step"] != fs.STEP_SUMMARY or draft.get("redo"):
                 await _stale(ctx, cb, draft, refs)
             else:
                 await _reroles(ctx, cb, draft, refs)
@@ -539,8 +568,16 @@ async def on_callback(ctx, cb) -> None:
                     _LOG.warning("Could not save the onboarding draft", exc_info=True)
                     await cb.message.answer(TEXT_SAVE_FAILED)
                     return
-            await _drop_buttons(cb)
-            await _send(cb.message, result.messages)
+            if result.edit:
+                try:
+                    view = result.messages[0]
+                    await cb.message.edit_text(view.text, reply_markup=_markup(view.rows))
+                except Exception:
+                    _LOG.warning("Could not edit questionnaire toggle message", exc_info=True)
+                    await _send(cb.message, result.messages)
+            else:
+                await _drop_buttons(cb)
+                await _send(cb.message, result.messages)
 
 
 async def _stale(ctx, cb, draft, refs) -> None:
@@ -676,6 +713,9 @@ async def _finish(ctx, cb, draft, refs) -> None:
     if is_single_mode(root):
         await _answer_cb(cb, TEXT_SINGLE_MODE, show_alert=True)
         return
+    if draft.get("redo"):
+        await _finish_redo(ctx, cb, draft, refs)
+        return
     profile = fs.final_profile(draft, refs)
     try:
         Profile.model_validate(profile)
@@ -740,6 +780,63 @@ async def _finish(ctx, cb, draft, refs) -> None:
                               [("Позже", fs.CB_LATER)]]))
     if text and text.strip():
         await cb.message.answer(text)
+
+
+async def _finish_redo(ctx, cb, draft, refs) -> None:
+    po = _po()
+    root = Path(ctx.app.root)
+    binding = next((b for b in ctx.app.cfg.resumes if b.key == draft["redo"]), None)
+    if binding is None or not po._profile_allowed(root, ctx.app.cfg.resumes):
+        await _answer_cb(cb, "Профиль не найден или изменение профилей недоступно в этом режиме.", show_alert=True)
+        return
+    path = root / binding.profile
+    try:
+        original = path.read_text(encoding="utf-8")
+        current = yaml.safe_load(original)
+        if not isinstance(current, dict):
+            raise ValueError("Profile is not a mapping")
+        profile = fs.final_profile_over(current, draft, refs)
+        Profile.model_validate(profile)
+        problems = fs.final_problems(profile)
+        if problems:
+            await _refuse(cb, draft, refs, "Не заполнено: " + ", ".join(problems))
+            return
+    except Exception:
+        _LOG.warning("Could not read or validate current profile before questionnaire update", exc_info=True)
+        await _answer_cb(cb, "Не удалось проверить текущий профиль; профиль не изменён.", show_alert=True)
+        return
+    try:
+        archive = archive_profile_version(root, binding.key, path)
+    except Exception:
+        _LOG.warning("Could not archive profile before questionnaire update", exc_info=True)
+        await _answer_cb(cb, "Не удалось сохранить прежнюю версию; профиль не изменён.", show_alert=True)
+        return
+    try:
+        po._atomic_profile_write(path, yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
+        if not po._reload_profiles(ctx):
+            raise po._InvalidProfileChange()
+    except Exception:
+        _LOG.warning("Could not update profile from questionnaire", exc_info=True)
+        try:
+            po._atomic_profile_write(path, original)
+            po._reload_profiles(ctx)
+        except Exception:
+            _LOG.warning("Could not restore profile after failed update", exc_info=True)
+            await _answer_cb(cb, "Не удалось восстановить профиль; проверь лог.", show_alert=True)
+            return
+        await _answer_cb(cb, "Не удалось обновить профиль — ничего не изменено; проверь лог.", show_alert=True)
+        return
+    # No creation marker: an existing binding proves nothing about this overwrite. If draft deletion
+    # fails, the draft remains resumable rather than falsely reporting a failed write as successful.
+    try:
+        delete_draft(ctx.db)
+    except Exception:
+        _LOG.warning("Profile updated but questionnaire draft could not be deleted", exc_info=True)
+    _engaged.discard(ctx.notifier.owner_id)
+    await _answer_cb(cb)
+    await _drop_buttons(cb)
+    await cb.message.answer(f"✅ Профиль „{binding.title or binding.key}“ обновлён, прежняя версия — в "
+                            f"{archive.relative_to(root.resolve()).as_posix()}/")
 
 
 def _clear_inherited_channels(po, ctx) -> str:

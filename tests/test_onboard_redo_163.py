@@ -1,0 +1,210 @@
+import asyncio
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+
+import part_onboard
+from core.cv_store import archive_profile_version
+from core.onboard_form import FIELDS, Refs
+from part_onboard import form_flow
+from part_onboard import form_state as fs
+
+
+def redo(field, profile):
+    draft = fs.new_draft(profile, [], "", [], "")
+    draft.update(redo="example", step=fs.STEP_FIELD, field=field)
+    return draft
+
+
+def callback(field, code):
+    index = next(i for i, item in enumerate(FIELDS) if item.key == field)
+    return f"oform:x:{index}:{code}"
+
+
+def test_redo_asks_optional_and_prefills_multi():
+    profile = {"target_domains": ["fintech"], "contacts": {"email": "a@example.com"},
+               "scoring": {"grade": ["senior"]}}
+    draft = redo("grade", profile)
+    assert fs.check_draft(draft) is draft
+    labels = [label for row in fs.field_view(draft, Refs()).rows for label, _ in row]
+    assert "✅ Senior" in labels
+    assert fs.LABEL_KEEP_CURRENT in labels
+    draft["answers"] = {item.key: None for item in FIELDS if item.key not in {"target_domains", "contacts"}}
+    assert fs.next_field_key(draft) == "target_domains"
+    draft["answers"]["target_domains"] = ["fintech"]
+    assert fs.next_field_key(draft) == "contacts"
+
+
+def test_redo_keep_ignores_toggles_and_missing_value():
+    draft = redo("grade", {"scoring": {"grade": ["senior"]}})
+    draft["toggles"] = ["lead"]
+    draft["return_to_summary"] = True
+    result = fs.on_button(draft, callback("grade", "k"), Refs(), None)
+    assert result.draft["answers"]["grade"] == ["senior"]
+    rebased = fs.final_profile_over({"scoring": {"grade": ["lead"]}}, result.draft, Refs())
+    assert rebased["scoring"]["grade"] == ["lead"]
+    empty = redo("grade", {})
+    assert fs.LABEL_KEEP_CURRENT not in [label for row in fs.field_view(empty, Refs()).rows for label, _ in row]
+    assert fs.on_button(empty, callback("grade", "k"), Refs(), None).stale
+
+
+def test_archive_copy_and_path_safety(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    source = config / "profile.yaml"
+    source.write_text("old", encoding="utf-8")
+    archive = archive_profile_version(tmp_path, "example", source, datetime(2026, 1, 2, 3, 4, 5))
+    assert archive.name == "example_20260102_030405"
+    assert (archive / source.name).read_text(encoding="utf-8") == "old"
+    assert source.read_text(encoding="utf-8") == "old"
+    with pytest.raises(ValueError):
+        archive_profile_version(tmp_path, "../bad", source)
+    with pytest.raises(ValueError):
+        archive_profile_version(tmp_path, "example", tmp_path / "outside")
+
+
+def test_redo_finish_rollback_and_archive(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    path = config / "profile.yaml"
+    path.write_text("headline: old\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="config/profile.yaml", title="Example")
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=9), db=SimpleNamespace())
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: False)
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
+    monkeypatch.setattr(fs, "final_problems", lambda value: [])
+    draft = redo("target_roles", {})
+    draft["answers"] = {"target_roles": ["new"]}
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    assert path.read_text(encoding="utf-8") == "headline: old\n"
+    assert next((tmp_path / "data" / "archive").glob("*/profile.yaml")).read_text(encoding="utf-8") == "headline: old\n"
+
+
+def test_redo_marker_does_not_claim_existing_binding(monkeypatch):
+    draft = redo("grade", {})
+    draft["applied"] = "example"
+    monkeypatch.setattr(form_flow, "load_draft", lambda db: ("ok", draft))
+    ctx = SimpleNamespace(db=None)
+    assert form_flow.load_active(ctx) == ("ok", draft, None)
+
+
+def test_redo_success_and_archive_failure(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    path = config / "profile.yaml"
+    path.write_text("headline: old\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="config/profile.yaml", title="Example",
+                              cv_path="data/cv/example/cv.txt", professional_role=[11], hh_id="123")
+    db = SimpleNamespace(delete_meta=lambda key: None)
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=9), db=db)
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: True)
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
+    monkeypatch.setattr(fs, "final_problems", lambda value: [])
+    draft = redo("target_roles", {})
+    draft["answers"] = {"target_roles": ["new"]}
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    assert "new" in path.read_text(encoding="utf-8")
+    assert next((tmp_path / "data" / "archive").glob("*/profile.yaml")).read_text(encoding="utf-8") == "headline: old\n"
+    assert (binding.cv_path, binding.professional_role, binding.hh_id) == ("data/cv/example/cv.txt", [11], "123")
+    monkeypatch.setattr(form_flow, "archive_profile_version", lambda *args: (_ for _ in ()).throw(OSError()))
+    before = path.read_text(encoding="utf-8")
+    draft["answers"]["target_roles"] = ["other"]
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_redo_rebases_kept_and_entered_values_on_current_file(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config" / "profile.yaml"
+    path.write_text("headline: edited\ntarget_roles: [current]\nscoring:\n  grade: [lead]\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="config/profile.yaml", title="Example")
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=123987), db=SimpleNamespace(delete_meta=lambda key: None))
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock()))
+    draft = redo("target_roles", {"headline": "old", "target_roles": ["old"], "scoring": {"grade": ["senior"]}})
+    draft["return_to_summary"] = True
+    draft = fs.on_button(draft, callback("target_roles", "c"), Refs(), None).draft
+    draft["answers"]["grade"] = ["middle"]
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: True)
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: value)
+    monkeypatch.setattr(fs, "final_problems", lambda value: [])
+    asyncio.run(form_flow._finish_redo(ctx, cb, draft, Refs()))
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["headline"] == "edited"
+    assert saved["target_roles"] == ["current"]
+    assert saved["scoring"]["grade"] == ["middle"]
+    archived = next((tmp_path / "data" / "archive").glob("*/profile.yaml"))
+    assert yaml.safe_load(archived.read_text(encoding="utf-8"))["target_roles"] == ["current"]
+
+
+def test_redo_rejects_invalid_current_profile_before_archive(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config" / "profile.yaml"
+    path.write_text("headline: current\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="config/profile.yaml", title="Example")
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=123988), db=None)
+    cb = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(answer=AsyncMock()))
+    monkeypatch.setattr(part_onboard, "_profile_allowed", lambda *args: True)
+    monkeypatch.setattr(form_flow.Profile, "model_validate", lambda value: (_ for _ in ()).throw(ValueError()))
+    asyncio.run(form_flow._finish_redo(ctx, cb, redo("grade", {}), Refs()))
+    assert path.read_text(encoding="utf-8") == "headline: current\n"
+    assert not (tmp_path / "data" / "archive").exists()
+
+
+def test_redo_summary_and_reroles_callback(monkeypatch):
+    draft = redo("grade", {})
+    draft["step"] = fs.STEP_SUMMARY
+    draft["hh_roles"] = [{"id": 156, "name": "156"}]
+    view = fs.summary_view(draft, Refs())
+    assert "Роли HH не изменятся" in view.text
+    assert "156" not in view.text
+    assert fs.CB_REROLES not in [data for row in view.rows for _, data in row]
+    monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("ok", draft, None))
+    monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
+    stale = AsyncMock()
+    reroles = AsyncMock()
+    monkeypatch.setattr(form_flow, "_stale", stale)
+    monkeypatch.setattr(form_flow, "_reroles", reroles)
+    ctx = SimpleNamespace(notifier=SimpleNamespace(owner_id=567891), app=SimpleNamespace(cfg=None), db=None)
+    cb = SimpleNamespace(data=fs.CB_REROLES, message=SimpleNamespace(), answer=AsyncMock())
+    asyncio.run(form_flow.on_callback(ctx, cb))
+    stale.assert_awaited_once()
+    reroles.assert_not_awaited()
+
+
+def test_redo_start_does_not_create_fake_hh_roles(tmp_path, monkeypatch):
+    path = tmp_path / "profile.yaml"
+    path.write_text("headline: Example\n", encoding="utf-8")
+    binding = SimpleNamespace(key="example", profile="profile.yaml", professional_role=[156, 69])
+    ctx = SimpleNamespace(app=SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(resumes=[binding])),
+                          notifier=SimpleNamespace(owner_id=567892), db=None)
+    cb = SimpleNamespace(message=SimpleNamespace(), answer=AsyncMock())
+    saved = []
+    monkeypatch.setattr(form_flow, "load_active", lambda ctx: ("none", None, None))
+    monkeypatch.setattr(form_flow, "build_refs", lambda cfg: Refs())
+    monkeypatch.setattr(form_flow, "_assist", lambda *args: None)
+    monkeypatch.setattr(fs, "start", lambda draft, refs, assist: SimpleNamespace(draft=draft, messages=[]))
+    monkeypatch.setattr(form_flow, "save_draft", lambda db, draft: saved.append(draft))
+    monkeypatch.setattr(form_flow, "_send", AsyncMock())
+    asyncio.run(form_flow.start_redo(ctx, cb, "example"))
+    assert saved[0]["hh_roles"] == []
+    assert saved[0]["hh_role_names"] == []
+
+
+def test_redo_question_wording_preserves_prefill():
+    draft = redo("target_roles", {"target_roles": ["Designer"]})
+    text = fs.field_view(draft, Refs()).text
+    assert "Сейчас: Designer" in text
+    assert "Оставить как есть" in text
+    assert "Из резюме я понял" not in text

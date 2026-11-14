@@ -814,7 +814,6 @@ def _default_scoring_presets() -> dict[str, Any]:
                     "remote_only": {"remote": 1.0, "hybrid": 0.2, "office": 0.1},
                     "hybrid": {"remote": 0.6, "hybrid": 1.0, "office": 0.85},
                     "office": {"remote": 0.5, "hybrid": 0.9, "office": 1.0},
-                    "any": {"remote": 1.0, "hybrid": 1.0, "office": 1.0},
                 },
                 # Офис/гибрид в стране, куда кандидат не готов ехать.
                 "format_foreign_office": 0.0,
@@ -885,12 +884,28 @@ class ScoringV2Cfg(BaseModel):
 
 
 class OnboardFormCfg(BaseModel):
+    # Words accepted as language levels; override this dictionary for other vocabularies.
+    language_level_words: dict[str, str] = Field(default_factory=lambda: {
+        "beginner": "A1", "начальный": "A1", "elementary": "A2", "pre-intermediate": "A2",
+        "intermediate": "B1", "средний": "B1", "upper-intermediate": "B2", "выше среднего": "B2",
+        "advanced": "C1", "продвинутый": "C1", "fluent": "C1", "свободный": "C1",
+        "proficient": "C2", "native": "родной", "родной": "родной", "родная": "родной",
+    })
     country_aliases: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_COUNTRY_ALIASES))
     city_hints: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_CITY_HINTS))
     country_names_ru: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_COUNTRY_NAMES_RU))
     generic_keywords: list[str] = Field(default_factory=lambda: list(_DEFAULT_ONBOARD_KEYWORDS))
     salary_min_usd: float = Field(default=100, gt=0, allow_inf_nan=False)
     salary_max_usd: float = Field(default=100000, gt=0, allow_inf_nan=False)
+
+    @field_validator("language_level_words")
+    @classmethod
+    def validate_language_level_words(cls, value):
+        from core.onboard_form import LANGUAGE_LEVELS
+
+        if any(not key.strip() or level not in LANGUAGE_LEVELS for key, level in value.items()):
+            raise ValueError("language level words must have nonempty keys and known levels")
+        return value
 
     @model_validator(mode='after')
     def validate_salary_bounds(self):

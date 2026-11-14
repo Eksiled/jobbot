@@ -49,7 +49,7 @@ def test_profiles_are_independent_and_valid():
     cfg = Config()
     assert validate_scoring_v2_split(cfg, {'owner': owner, 'partner': partner}) == ([], {})
     result = effective_scoring(partner)
-    assert (result.preset, result.grade) == ('neutral', 'middle')
+    assert (result.preset, result.grades) == ('neutral', ('middle',))
     assert result.domain_tiers == {'fintech': 1, 'crypto': 1, 'it': 1}
     assert result.skills == result.relocation_ready == result.adjacent_roles == ()
     assert candidate_languages(partner) != candidate_languages(owner)
@@ -76,7 +76,7 @@ def test_all_remote_only_ignores_incomplete_profiles():
     ('senior/lead', 'lead'), ('team lead or vice president', 'c_level'),
     ('not senior', None), ('mid/unknown', None), ('Executive Search', None), ('midnight', None)])
 def test_explicit_grade_only(value, expected):
-    assert effective_scoring(Profile(scoring={'grade': value}, seniority='head')).grade == expected
+    assert effective_scoring(Profile(scoring={'grade': value}, seniority='head')).grades == ((expected,) if expected else ())
     owner, _ = profiles()
     owner.scoring['grade'] = value
     _, checks = validate_scoring_v2_split(Config(), {'owner': owner})

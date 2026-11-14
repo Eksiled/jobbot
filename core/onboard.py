@@ -261,7 +261,8 @@ def extract_from_cv(cv_text: str, textgen, refs: Refs | None = None, generic_key
         if key in ("languages", "citizenship") and isinstance(value, list) and all(
                 isinstance(item, str) and item.strip() and not re.search(r'[,;\n\r]', item) for item in value):
             text = ', '.join(value)
-            parsed = parse_languages(text, limit=10) if key == "languages" else resolve_countries(text, refs, limit=10)
+            parsed = (parse_languages(text, limit=10, level_words=refs.language_level_words)
+                      if key == "languages" else resolve_countries(text, refs, limit=10))
         elif key == "salary_min" and isinstance(value, str):
             parsed = parse_salary(value, refs, confirmed=True)
         if isinstance(parsed, dict if key == "salary_min" else list) and parsed:

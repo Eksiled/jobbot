@@ -45,13 +45,14 @@ EMPLOYMENTS = ("full_time", "part_time", "contract", "project")
 EMPLOYMENT_PREFERENCES = EMPLOYMENTS + ("any",)
 DETAIL_LEVELS = ("empty", "medium", "full")
 LOCATION_REGIONS = ("abroad", "ru")
-FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
+FORMAT_CHOICES = ("remote_only", "hybrid", "office")
+FORMAT_PREFERENCES = FORMAT_CHOICES + ("any",)
 
 # The single place to change required fields and their conditional requirements.
 REQUIRED_SCORING_FIELDS = ("preset", "grade", "format_preference", "location_region", "location_country",
                            "employment_preference", "salary_expectations", "relocation_ready", "adjacent_roles",
                            "languages", "citizenship", "filter_keywords")
-CONDITIONAL_SCORING_FIELDS = {"location_country": ("format_preference", "remote_only")}
+CONDITIONAL_SCORING_FIELDS = {"location_country": ("format_preference", ("remote_only",))}
 # Own presets for other directions come later (#148 п.7).
 DIRECTION_PRESETS = {"hr": "hr"}
 FALLBACK_PRESET = "neutral"
@@ -91,10 +92,10 @@ class V2Result:
 @dataclass(frozen=True)
 class ScoringProfile:
     preset: str | None = None
-    grade: str | None = None
+    grades: tuple[str, ...] = ()
     location_region: str | None = None
     location_country: str | None = None
-    format_preference: str | None = None
+    format_preferences: tuple[str, ...] = ()
     employment_preference: str | None = None
     relocation_ready: tuple[str, ...] = ()
     salary_expectations: tuple[tuple[float, str, str], ...] = ()
@@ -214,7 +215,7 @@ def derived_scoring_raw(profile: Profile) -> dict:
         direction = _text(getattr(profile, "direction", None))
         if direction:
             raw["preset"] = DIRECTION_PRESETS.get(direction.lower(), FALLBACK_PRESET)
-    if raw.get("grade") is not None:
+    if isinstance(raw.get("grade"), str):
         raw["grade"] = _parse_grade(raw["grade"]) or raw["grade"]
     if raw.get("domain_tiers") is None and raw.get("preset") == FALLBACK_PRESET:
         domains = getattr(profile, "target_domains", None)
@@ -242,18 +243,45 @@ def missing_scoring_fields(profile: Profile) -> list[str]:
     return _missing_from_raw(profile, derived_scoring_raw(profile))
 
 
+def read_selection(value: Any, choices: tuple[str, ...], *, grade: bool = False, drop=None) -> tuple[str, ...]:
+    """Normalize a legacy or list selection into ordered concrete choices."""
+    if value is None:
+        return ()
+    items = value if isinstance(value, list) else [value]
+    found = set()
+    for item in items:
+        parsed = _parse_grade(item) if grade and isinstance(value, str) else (
+            item if isinstance(item, str) and item in choices else None)
+        if parsed is None:
+            if drop is not None:
+                drop(item)
+        elif parsed == "any" and choices == FORMAT_PREFERENCES:
+            found.update(FORMAT_CHOICES)
+        else:
+            found.add(parsed)
+    return tuple(item for item in choices if item in found)
+
+
+def _valid_selection(value: Any, choices: tuple[str, ...], *, grade: bool = False) -> bool:
+    if isinstance(value, str):
+        return bool(_parse_grade(value) if grade else _enum(value, choices))
+    return isinstance(value, list) and bool(value) and all(
+        isinstance(item, str) and item in choices for item in value)
+
+
 def all_remote_only(profiles: dict) -> bool:
     """Whether every complete profile requires remote work."""
     complete = [p for p in profiles.values() if p is not None and not missing_scoring_fields(p)]
-    return bool(complete) and all(effective_scoring(p).format_preference == 'remote_only' for p in complete)
+    return bool(complete) and all(effective_scoring(p).format_preferences == ('remote_only',) for p in complete)
 
 
 def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
     languages = getattr(profile, "languages", None)
     valid = {
         "preset": _text(raw.get("preset")),
-        "grade": _parse_grade(raw.get("grade")),
-        "format_preference": _enum(raw.get("format_preference"), FORMAT_PREFERENCES),
+        "grade": _valid_selection(raw.get("grade"), GRADES, grade=True),
+        "format_preference": (read_selection(raw.get("format_preference"), FORMAT_PREFERENCES)
+                              if _valid_selection(raw.get("format_preference"), FORMAT_PREFERENCES) else ()),
         "location_region": _enum(raw.get("location_region"), LOCATION_REGIONS),
         "employment_preference": _enum(raw.get("employment_preference"), EMPLOYMENT_PREFERENCES),
         "salary_expectations": isinstance(raw.get("salary_expectations"), list) and any(_valid_plank(x) for x in raw["salary_expectations"]),
@@ -293,9 +321,9 @@ def _skills_of(profile: Profile | None) -> tuple[str, ...]:
 def format_accepting_profiles(profiles: dict, cut_format: str | None) -> dict:
     if cut_format is None:
         return dict(profiles)
-    accepted = {'hybrid': {'hybrid', 'office', 'any'}, 'onsite': {'office', 'any'}}
+    accepted = {'hybrid': {'hybrid', 'office'}, 'onsite': {'office'}}
     return {key: profile for key, profile in profiles.items()
-            if profile is not None and effective_scoring(profile).format_preference in accepted.get(cut_format, set())}
+            if profile is not None and set(effective_scoring(profile).format_preferences) & accepted.get(cut_format, set())}
 
 
 def effective_scoring(profile: Profile) -> ScoringProfile:
@@ -364,10 +392,11 @@ def effective_scoring(profile: Profile) -> ScoringProfile:
     own_skills = _skills_of(profile)
     return ScoringProfile(
         preset=text_field("preset"),
-        grade=enum_field("grade", GRADES),
+        grades=read_selection(raw.get("grade"), GRADES, grade=True, drop=lambda v: drop("grade", v)),
         location_region=enum_field("location_region", LOCATION_REGIONS),
         location_country=text_field("location_country"),
-        format_preference=enum_field("format_preference", FORMAT_PREFERENCES),
+        format_preferences=read_selection(raw.get("format_preference"), FORMAT_PREFERENCES,
+                                      drop=lambda v: drop("format_preference", v)),
         employment_preference=enum_field("employment_preference", EMPLOYMENT_PREFERENCES),
         relocation_ready=list_field("relocation_ready", _text),
         salary_expectations=list_field("salary_expectations", _valid_plank),
@@ -486,16 +515,22 @@ def _title_score(kind: str, facts: dict, sp: ScoringProfile, preset: Preset) -> 
     ladder = preset.scales.get("grade_ladder")
     ladder = [g for g in ladder if isinstance(g, str)] if isinstance(ladder, list) else []
     vacancy_grade = _enum(facts.get("vacancy_grade"), GRADES)
-    if vacancy_grade not in ladder or sp.grade not in ladder:
+    selected = [g for g in sp.grades if g in ladder]
+    if vacancy_grade not in ladder or not selected:
         return _scale_value(preset, scale, "role_grade", "grade_unknown"), "грейд не указан"
-    diff = ladder.index(vacancy_grade) - ladder.index(sp.grade)
-    if diff == 0:
-        return _scale_value(preset, scale, "role_grade", "same"), ""
-    if diff > 0:
-        key = "above_1" if diff == 1 else "above_2plus"
-        return _scale_value(preset, scale, "role_grade", key), "грейд вакансии выше"
-    key = "below_1" if diff == -1 else "below_2plus"
-    return _scale_value(preset, scale, "role_grade", key), "грейд вакансии ниже"
+    diffs = [ladder.index(vacancy_grade) - ladder.index(g) for g in selected]
+    distance = min(abs(diff) for diff in diffs)
+    candidates = []
+    for diff in diffs:
+        if abs(diff) != distance:
+            continue
+        key = ("same" if diff == 0 else
+               ("above_1" if diff == 1 else "above_2plus") if diff > 0 else
+               ("below_1" if diff == -1 else "below_2plus"))
+        note = "" if diff == 0 else "грейд вакансии выше" if diff > 0 else "грейд вакансии ниже"
+        value = _scale_value(preset, scale, "role_grade", key)
+        candidates.append((value, note))
+    return max(candidates, key=lambda item: item[0] if item[0] is not None else -1)
 
 
 def _score_tasks(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
@@ -598,7 +633,7 @@ def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
     work_format = _enum(facts.get("work_format"), WORK_FORMATS)
     if work_format is None:
         return None, "формат не указан"
-    if sp.format_preference is None:
+    if not sp.format_preferences:
         return None, ""
     office_country = _text(facts.get("office_country"))
     # Правило «чужой офис» работает только если в профиле вообще задана география:
@@ -615,11 +650,16 @@ def _score_format(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
             if value is None:
                 log.warning("scoring_v2: preset %s scale format_foreign_office missing or invalid", preset.name)
             return value, f"офис в стране вне списка переезда: {office_country}"
-    row = _scale(preset, "format").get(sp.format_preference)
-    if not isinstance(row, dict):
-        log.warning("scoring_v2: preset %s scale format.%s missing", preset.name, sp.format_preference)
-        return None, ""
-    return _scale_value(preset, row, f"format.{sp.format_preference}", work_format), note
+    values = []
+    for preference in sp.format_preferences:
+        row = _scale(preset, "format").get(preference)
+        if not isinstance(row, dict):
+            log.warning("scoring_v2: preset %s scale format.%s missing", preset.name, preference)
+            continue
+        value = _scale_value(preset, row, f"format.{preference}", work_format)
+        if value is not None:
+            values.append(value)
+    return (max(values) if values else None), note
 
 
 def _score_domain(facts: dict, sp: ScoringProfile, preset: Preset) -> _Scored:
@@ -835,7 +875,7 @@ def _check_scales(errors: list[str], where: str, scales: Any) -> None:
         pos_ok, "число > 0",
     )
     formats = _as_dict(scales.get("format"))
-    for preference in FORMAT_PREFERENCES:
+    for preference in FORMAT_CHOICES:
         require(f"format.{preference}", WORK_FORMATS, unit_ok, "число 0..1", source=formats.get(preference))
     if not unit_ok(scales.get("format_foreign_office")):
         errors.append(f"{where}.format_foreign_office: ожидается число 0..1")
@@ -867,8 +907,13 @@ def _check_profile(errors: list[str], where: str, raw: dict, presets: dict) -> N
     if preset is not None and (not isinstance(preset, str) or not isinstance(presets.get(preset), dict)):
         errors.append(f"{where}: неизвестный preset {preset!r}")
 
+    for key, allowed in (("grade", GRADES), ("format_preference", FORMAT_PREFERENCES)):
+        value = raw.get(key)
+        if value is not None and not _valid_selection(value, allowed, grade=key == "grade"):
+            errors.append(f"{where}.{key}: ожидается значение или непустой список значений из {list(allowed)}, получено {value!r}")
+
     for key, allowed in (
-        ("grade", GRADES), ("location_region", LOCATION_REGIONS), ("format_preference", FORMAT_PREFERENCES),
+        ("location_region", LOCATION_REGIONS),
         ("employment_preference", EMPLOYMENT_PREFERENCES),
     ):
         value = raw.get(key)

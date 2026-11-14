@@ -113,8 +113,8 @@ def test_prefill_and_confirmation_buttons():
 def answers():
     return {
         "direction": form.DIRECTION_OTHER, "target_roles": ["Analyst"],
-        "grade": "middle", "adjacent_roles": [], "filter_keywords": ["analytics"],
-        "format_preference": "remote_only", "location_country": "France",
+        "grade": ["middle"], "adjacent_roles": [], "filter_keywords": ["analytics"],
+        "format_preference": ["remote_only"], "location_country": "France",
         "relocation_ready": False, "citizenship": ["France"],
         "employment_preference": "contract",
         "salary_expectations": {"amount": 2000, "currency": "USD", "period": "month"},
@@ -152,7 +152,7 @@ def test_button_options_and_validation(monkeypatch):
     assert set(form.EMPLOYMENT_LABELS) == set(EMPLOYMENT_PREFERENCES)
     assert "Контракт" in [o.label for o in form.field_by_key("employment_preference").options()]
     assert isinstance(form.field_by_key("format_preference").validate("bad", refs()), form.Reject)
-    assert form.field_by_key("format_preference").validate("hybrid", refs()) == "hybrid"
+    assert form.field_by_key("format_preference").validate(["hybrid"], refs()) == ["hybrid"]
 
 
 def test_direction_round_trip():
@@ -190,7 +190,7 @@ def test_direction_change_invalidates_preset():
     ("key", "value", "expected"),
     [
         ("direction", "hr", {}),
-        ("grade", "middle", {"grade": "middle"}),
+        ("grade", "middle", {"grade": ["middle"]}),
         ("location_country", "France", {"location_country": "France", "location_region": form.region_for("France")}),
         ("salary_expectations", {"amount": 2000, "currency": "USD", "period": "month"},
          {"salary_expectations": [{"amount": 2000, "currency": "USD", "period": "month"}]}),

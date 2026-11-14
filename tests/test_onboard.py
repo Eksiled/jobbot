@@ -387,8 +387,8 @@ def test_extracted_form_is_applied_and_prompt_lists_all_options():
     generator = textgen(json.dumps(data))
     extracted = extract_from_cv('CV', generator, Refs(known_countries=('France',), fx_to_usd={'USD': 1}))
     profile = build_profile_yaml(extracted)
-    assert profile['scoring']['grade'] == data['grade']
-    assert profile['scoring']['format_preference'] == data['format_preference']
+    assert profile['scoring']['grade'] == [data['grade']]
+    assert profile['scoring']['format_preference'] == [data['format_preference']]
     assert profile['scoring']['employment_preference'] == data['employment_preference']
     assert profile['scoring']['salary_expectations'] == [{'amount': 2000, 'currency': 'USD', 'period': 'month'}]
     assert profile['languages'] == extracted['form']['languages']

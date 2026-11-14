@@ -93,10 +93,11 @@ style:
 # Скоринг v2: персональные настройки; веса пресета находятся в core/config.py.
 scoring:
   preset: hr
-  grade: lead
+  # Можно указать несколько значений списком; старое одиночное значение тоже работает.
+  grade: [lead]
   location_region: abroad
   location_country: Serbia
-  format_preference: remote_only
+  format_preference: [remote_only]
   employment_preference: full_time
   relocation_ready: [EU]
   salary_expectations:

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
     ("Recruiter, no high-volume", "high-volume"),
     ("Recruiter without cold calling", "cold calling"),
     ("Cold calling is not required", "cold calling"),
+    ("Массовый подбор не нужен", "массов"),                 # после — в той же именной группе
     ("Это не массовый найм", "массов"),
     ("Non-sales recruiter role", "sales"),
 ])
@@ -37,6 +38,11 @@ def test_negated_forbidden_word_is_not_a_hit(text, word):
     ("Офис не нужен; массовый подбор", "массов"),
     ("Удалёнка — не обсуждается — массовый подбор", "массов"),
     ("Not only high-volume hiring", "high-volume"),
+    # решение владельца 14.11 «3б»: «до» — только вплотную, «после» — в той же именной группе
+    ("Не боишься холодных звонков?", "холодн"),
+    ("Без всякого массового подбора", "массов"),
+    ("Массовый подбор опыт не нужен", "массов"),
+    ("High-volume hiring experience not required", "high-volume"),
 ])
 def test_non_negated_forbidden_word_stays_a_hit(text, word):
     assert forbidden_hit(text, word, RULES)
@@ -60,9 +66,10 @@ def test_marker_is_a_whole_word_not_a_prefix():
 
 
 def test_gap_words_are_configurable():
-    strict = NegationCfg(before_gap_words=0)
-    assert forbidden_hit("без всякого массового подбора", "массов", strict)
-    assert not forbidden_hit("без всякого массового подбора", "массов", RULES)
+    wide = NegationCfg(before_gap_words=1, after_gap_words=2)
+    assert not forbidden_hit("без всякого массового подбора", "массов", wide)
+    assert forbidden_hit("без всякого массового подбора", "массов", RULES)
+    assert not forbidden_hit("Массовый подбор опыт не нужен", "массов", wide)
     assert forbidden_hit("Холодные звонки не нужны", "холодн", NegationCfg(after=[]))
 
 
@@ -74,6 +81,14 @@ def test_markers_come_from_config_not_logic():
 
 def test_match_negated_offsets():
     text = "без массового подбора"
+    start = text.index("массового")
+    assert match_negated(text, start, start + len("массового"), RULES)
+
+
+def test_clause_bounds_with_several_breaks():
+    text = "Офис; без массового подбора, холодные звонки — не нужны. Массовый подбор не нужен"
+    assert not forbidden_hit(text, "массов", RULES)
+    assert forbidden_hit(text, "холодн", RULES)               # «— не нужны» в соседней части
     start = text.index("массового")
     assert match_negated(text, start, start + len("массового"), RULES)
 
@@ -107,6 +122,49 @@ def test_stop_words_respect_negation_in_gate_and_keyword_match():
 def test_tg_filter_cfg_carries_negation_rules():
     assert isinstance(TgFilterCfg().negation, NegationCfg)
     assert TgFilterCfg(negation={"before": ["ohne"]}).negation.before == ["ohne"]
+
+
+GATE_FUNCS = {"profile_keyword_gate": 3, "keyword_match": 3, "gate_eligible_profiles": 3}
+
+
+def test_negation_rules_are_required():
+    with pytest.raises(TypeError):
+        profile_keyword_gate("Рекрутер", {"hr": PROFILE}, [])
+    with pytest.raises(TypeError):
+        keyword_match("Рекрутер", ["рекрут"], [])
+
+
+def test_every_gate_call_site_passes_configured_negation():
+    """#158 п.1: each production call passes the negation rules (4th positional or negation=)."""
+    missing = []
+    paths = [*ROOT.glob("core/*.py"), *ROOT.glob("part_*/**/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "main.py"]
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+            if name in GATE_FUNCS and len(node.args) <= GATE_FUNCS[name] and not any(
+                    k.arg == "negation" for k in node.keywords):
+                missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert not missing, missing
+
+
+def test_manual_apply_profiles_uses_configured_negation():
+    from part_hh import runner
+    profile = SimpleNamespace(filter_keywords=["рекрут"], role_exclude=["массов"])
+    other = SimpleNamespace(filter_keywords=["zzz"], role_exclude=[])
+    ohne = NegationCfg(before=["ohne"], after=[], exceptions=[])
+    ctx = SimpleNamespace(app=SimpleNamespace(profile=profile, profiles={"hr": profile, "other": other},
+                                              cfg=SimpleNamespace(tg_monitor=SimpleNamespace(
+                                                  filter=SimpleNamespace(negation=ohne)))))
+    # configured «ohne» negates -> HH text passes for «hr»; with the default rules it would be a
+    # role_exclude hit and fall through to «all profiles» ({"hr", "other"}).
+    got = runner._manual_apply_profiles(ctx, "Рекрутер ohne массового подбора", "", "-")
+    assert set(got) == {"hr"}
+    ctx.app.cfg.tg_monitor.filter.negation = NegationCfg()
+    got = runner._manual_apply_profiles(ctx, "Рекрутер без массового подбора", "", "-")
+    assert set(got) == {"hr"}
 
 
 def _calls(path: str) -> set[str]:

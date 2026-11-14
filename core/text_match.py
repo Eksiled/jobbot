@@ -1,5 +1,6 @@
 """Pure keyword matching helpers."""
 import re
+from bisect import bisect_right
 from functools import lru_cache
 
 TG_SERVICE_PATHS: frozenset[str] = frozenset({
@@ -62,19 +63,29 @@ def _blank(text: str, phrases) -> str:
     return text
 
 
-def match_negated(text: str, start: int, end: int, rules) -> bool:
+def _clause_breaks(text: str) -> tuple[list[int], list[int]]:
+    """Clause break (start, end) offsets of text — computed once per text."""
+    starts, ends = [], []
+    for brk in _CLAUSE_BREAK.finditer(text):
+        starts.append(brk.start())
+        ends.append(brk.end())
+    return starts, ends
+
+
+def match_negated(text: str, start: int, end: int, rules, breaks=None) -> bool:
     """Is text[start:end] (a forbidden-word match) under negation?
 
     `rules` — negation rules from config (`TgFilterCfg.negation`): `before` markers
     («без», «no», «without») may stand at most `before_gap_words` words before the
     match, `after` markers («не нужен», «not required») at most `after_gap_words`
     words after it; both only inside the match's clause. `exceptions` («не только»,
-    «без опыта») are removed first — they look like negation but are not."""
-    left = 0
-    for brk in _CLAUSE_BREAK.finditer(text, 0, start):
-        left = brk.end()
-    brk = _CLAUSE_BREAK.search(text, end)
-    right = brk.start() if brk else len(text)
+    «без опыта») are removed first — they look like negation but are not.
+    `breaks` — precomputed `_clause_breaks(text)` (forbidden_hit passes it once per text)."""
+    starts, ends = breaks if breaks is not None else _clause_breaks(text)
+    i = bisect_right(ends, start)          # breaks that end at or before the match
+    left = ends[i - 1] if i else 0
+    j = bisect_right(starts, end - 1)      # first break that starts at or after the match end
+    right = starts[j] if j < len(starts) else len(text)
     before = _blank(text[left:start], rules.exceptions)
     after = _blank(text[end:right], rules.exceptions)
     for marker in rules.before or ():
@@ -97,8 +108,13 @@ def forbidden_hit(text: str, word: str, rules) -> bool:
     «без массового подбора» is not a hit for 'массов', «массовый подбор» is."""
     if not word or not word.strip() or not text:
         return False
-    return any(not match_negated(text, m.start(), m.end(), rules)
-               for m in forbidden_pattern(word).finditer(text))
+    breaks = None
+    for m in forbidden_pattern(word).finditer(text):
+        if breaks is None:
+            breaks = _clause_breaks(text)
+        if not match_negated(text, m.start(), m.end(), rules, breaks):
+            return True
+    return False
 
 
 def first_forbidden(text: str, words, rules) -> str | None:

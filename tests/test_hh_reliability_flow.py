@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config, Profile
+from core.config import Config, NegationCfg, Profile
 from core.db import DB
 from core.notify import Decision
 from core.onboard_gate import PROFILE_REQUIRED_TEXT
@@ -321,7 +321,7 @@ def test_submit_releases_tg_claim_on_pause(tmp_path, monkeypatch, markup):
 ])
 def test_manual_apply_profiles(title, hh_text, tg_text, expected):
     profiles = {'a': Profile(filter_keywords=['designer']), 'b': Profile(filter_keywords=['developer'])}
-    ctx = NS(app=NS(profile=profiles['a'], profiles=profiles))
+    ctx = NS(app=NS(cfg=NS(tg_monitor=NS(filter=NS(negation=NegationCfg()))), profile=profiles['a'], profiles=profiles))
     assert set(runner._manual_apply_profiles(ctx, hh_text, title, tg_text)) == expected
 
 

@@ -1,3 +1,4 @@
+
 """Discovery: ручной скрининг не берёт больше пачки (N1 — корень FloodWait),
 стоп на флуде. Тиринг «годного» канала — в test_channel_value (v2)."""
 from __future__ import annotations
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import part_tg_monitor.discovery as discovery
+from core.config import NegationCfg
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
@@ -294,7 +296,8 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
                         lambda **kw: float(kw["relevant_posts"]))
     monkeypatch.setattr(discovery.channel_value, "classify_tier", lambda *_: "skip")
     dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=5)
-    filt = SimpleNamespace(keywords=["recruiter"], stop_words=[], role_exclude=["mass hiring"], require_remote=True)
+    filt = SimpleNamespace(negation=NegationCfg(), keywords=["recruiter"], stop_words=[], role_exclude=["mass hiring"],
+                           require_remote=True)
     db = _MetaDB()
     db.update_candidate = lambda _u, **kw: saved.update(kw)
     llm = LLM()

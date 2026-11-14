@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.config import Config, Profile, ResumeBinding
+from core.config import Config, NegationCfg, Profile, ResumeBinding
 from core.db import DB
 from core.relocation import RELOCATION_BADGE
 from core.text_gen import TextGen
@@ -158,5 +158,5 @@ def test_manual_profiles_short_circuits_hh_match(monkeypatch):
     monkeypatch.setattr(runner, 'ctx_profiles', lambda ctx: profiles)
     gate = Mock(return_value=profiles)
     monkeypatch.setattr(runner, 'gate_eligible_profiles', gate)
-    assert runner._manual_apply_profiles(NS(app=NS(profile=profiles['a'])), 'body', 'title', 'post') == profiles
+    assert runner._manual_apply_profiles(NS(app=NS(cfg=NS(tg_monitor=NS(filter=NS(negation=NegationCfg()))), profile=profiles['a'])), 'body', 'title', 'post') == profiles
     assert gate.call_count == 1

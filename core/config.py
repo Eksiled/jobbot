@@ -117,8 +117,12 @@ class NegationCfg(BaseModel):
         'не только', 'не просто', 'не менее', 'не более', 'не меньше', 'не больше', 'не ниже',
         'без опыта', 'нет опыта', 'not only', 'not just', 'no less', 'no more', 'not less',
         'without experience', 'no experience'])
-    before_gap_words: int = Field(default=1, ge=0)   # words allowed between a `before` marker and the match
-    after_gap_words: int = Field(default=3, ge=0)    # words allowed between the match and an `after` marker
+    # Owner decision 14.11 (#158, «3б»): negation only right next to the match —
+    # «без массового», «не массовый» (0 words); after it — within the same noun group:
+    # «массовый подбор не нужен» (1 word: the rest of the phrase), but not
+    # «массовый подбор опыт не нужен» (the marker negates another noun).
+    before_gap_words: int = Field(default=0, ge=0)   # words allowed between a `before` marker and the match
+    after_gap_words: int = Field(default=1, ge=0)    # words allowed between the match and an `after` marker
 
 
 class TgFilterCfg(BaseModel):

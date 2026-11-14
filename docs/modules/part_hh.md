@@ -240,7 +240,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ## Инварианты-грабли (сводно)
 - **Запрещающие слова с отрицанием (#158, 14.11):** `hh.stop_words` (заголовок + компания, через перевод строки — разные части
   предложения) и `role_exclude` профиля (через `profile_keyword_gate`) матчатся ТОЛЬКО `core.text_match.first_forbidden`; правила
-  отрицания — общие с TG: `run_hh_cycle` берёт `tg_monitor.filter.negation` (`NegationCfg`). «Без массового подбора» — не отказ.
+  отрицания — общие с TG: `run_hh_cycle` и `_manual_apply_profiles` (ручной отклик) берут `tg_monitor.filter.negation` (`NegationCfg`). «Без массового подбора» — не отказ.
 - **Пустой профиль (`core.config.profile_is_empty`, 12.11) — блок откликов:** `apply_single`/`apply_from_tg` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (#150 К5)
   до генерации письма; `_submit_locked` — до браузера, захват (`release_claim`) возвращается в `matched`, статус не портится;
   интерактивный цикл `run_hh_cycle` не откликается, уведомление/WARN — раз за процесс (не на каждом тике). dry-run не блокируется.

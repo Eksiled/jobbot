@@ -1655,10 +1655,12 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
 def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
     """Prefer profiles matching HH text, then profiles matching the TG post."""
     profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
-    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False)
+    negation = ctx.app.cfg.tg_monitor.filter.negation   # #158: same rules as the HH cycle
+    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False,
+                                         negation=negation)
     if hh_profiles:
         return hh_profiles
-    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False)
+    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False, negation=negation)
     if tg_profiles:
         return tg_profiles
     # Profiles may have changed since the TG card was sent; allow all as a last resort.

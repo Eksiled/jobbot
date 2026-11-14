@@ -18,7 +18,7 @@ from core.agency import (
     agency_verdict,
     apply_agency_cap,
 )
-from core.config import GeneralCfg, Profile, TgMonitorCfg
+from core.config import GeneralCfg, NegationCfg, Profile, TgMonitorCfg
 from core.db import DB
 from core.relocation import RELOC_ABROAD, apply_relocation_penalty
 from core.scoring import best_key_from_scores
@@ -265,7 +265,7 @@ def test_hh_scores_only_gate_eligible_profiles():
     analyze = Mock(side_effect=lambda text, profile: {'score': 50 if profile is a else 99, 'reason': 'ok'})
     ctx = NS(app=NS(profiles=profiles, cfg=NS(general=GeneralCfg())),
              textgen=NS(analyze_vacancy=analyze))
-    eligible = gate_eligible_profiles('Designer\nRemote position', profiles, (), llm_without_keywords=False)
+    eligible = gate_eligible_profiles('Designer\nRemote position', profiles, (), llm_without_keywords=False, negation=NegationCfg())
     result, _ = asyncio.run(_analyze_profiles(ctx, 'Remote position', eligible))
     assert result.best_key == 'a' and set(result.scores) == {'a'}
     analyze.assert_called_once_with('Remote position', a)

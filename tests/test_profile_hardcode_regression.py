@@ -4,7 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.config import Config, HhCfg, PostSearchDiscoveryCfg, Profile, ResumeBinding, TgFilterCfg
+from core.config import (
+    Config,
+    HhCfg,
+    NegationCfg,
+    PostSearchDiscoveryCfg,
+    Profile,
+    ResumeBinding,
+    TgFilterCfg,
+)
 from core.onboard import build_profile_yaml
 from core.relocation import OFFICE_CUT_REASON, RELOC_ABROAD, RELOC_OK, relocation_verdict
 from core.scoring import build_hh_search, default_queries
@@ -233,25 +241,25 @@ def test_profile_keyword_gate_any_profile_and_union():
     profiles = {'a': Profile(filter_keywords=['designer', 'дизайнер'], role_exclude=['junior']),
                 'b': Profile(filter_keywords=['designer', 'illustrator']),
                 'empty': Profile()}
-    gate = profile_keyword_gate('Senior Designer / Illustrator', profiles, [])
+    gate = profile_keyword_gate('Senior Designer / Illustrator', profiles, [], NegationCfg())
     assert gate.passed and gate.profiles == ('a', 'b')
     assert gate.matched == ('designer', 'illustrator')
-    gate = profile_keyword_gate('Junior designer', profiles, [])
+    gate = profile_keyword_gate('Junior designer', profiles, [], NegationCfg())
     assert gate.profiles == ('b',) and gate.excluded == {'a': 'junior'}
     # role_exclude — с начала слова (как ключи), не подстрокой
-    assert profile_keyword_gate('Designer, nonjunior team', {'a': profiles['a']}, []).passed
-    gate = profile_keyword_gate('Junior designer', {'a': profiles['a']}, [])
+    assert profile_keyword_gate('Designer, nonjunior team', {'a': profiles['a']}, [], NegationCfg()).passed
+    gate = profile_keyword_gate('Junior designer', {'a': profiles['a']}, [], NegationCfg())
     assert not gate.passed and gate.reason == 'role_exclude: junior'
-    gate = profile_keyword_gate('Backend developer', profiles, [])
+    gate = profile_keyword_gate('Backend developer', profiles, [], NegationCfg())
     assert not gate.passed and gate.reason == NO_PROFILE_KEYWORDS_REASON
     # глобальные стоп-слова режут для всех
-    gate = profile_keyword_gate('Designer #resume', profiles, ['#resume'])
+    gate = profile_keyword_gate('Designer #resume', profiles, ['#resume'], NegationCfg())
     assert not gate.passed and gate.stop_word == '#resume' and gate.reason == 'стоп-слово: #resume'
     # профиль без ключей ничего не пропускает (keyword_match пропустил бы пустой список)
-    assert not profile_keyword_gate('Designer', {'empty': Profile()}, []).passed
-    assert not profile_keyword_gate('Designer', {}, []).passed
+    assert not profile_keyword_gate('Designer', {'empty': Profile()}, [], NegationCfg()).passed
+    assert not profile_keyword_gate('Designer', {}, [], NegationCfg()).passed
     # ключи — по началу слова, @упоминания не считаются
-    assert not profile_keyword_gate('Backend, contact @designer_bob', {'b': profiles['b']}, []).passed
+    assert not profile_keyword_gate('Backend, contact @designer_bob', {'b': profiles['b']}, [], NegationCfg()).passed
     assert union_keywords(profiles) == ['designer', 'дизайнер', 'illustrator']
 
 
@@ -259,13 +267,13 @@ def test_gate_excludes_without_keyword_hit_preserving_reason():
     from part_tg_monitor.filtering import NO_PROFILE_KEYWORDS_REASON, profile_keyword_gate
 
     profiles = {'design': Profile(filter_keywords=['designer'], role_exclude=['junior'])}
-    gate = profile_keyword_gate('Junior backend developer', profiles, [])
+    gate = profile_keyword_gate('Junior backend developer', profiles, [], NegationCfg())
     assert not gate.passed
     assert gate.excluded == {'design': 'junior'}
     assert gate.reason == NO_PROFILE_KEYWORDS_REASON
 
     profiles['pm'] = Profile(filter_keywords=['developer'], role_exclude=['backend'])
-    gate = profile_keyword_gate('Junior backend developer', profiles, [])
+    gate = profile_keyword_gate('Junior backend developer', profiles, [], NegationCfg())
     assert gate.excluded == {'design': 'junior', 'pm': 'backend'}
     assert gate.reason == 'role_exclude: backend'
 
@@ -276,7 +284,7 @@ def test_gate_eligible_profiles_fallback_and_stop_words():
     profiles = {'a': Profile(filter_keywords=['designer'], role_exclude=['junior']),
                 'b': Profile(filter_keywords=['developer']), 'empty': Profile()}
     def eligible(text, fallback):
-        return gate_eligible_profiles(text, profiles, ['spam'], llm_without_keywords=fallback)
+        return gate_eligible_profiles(text, profiles, ['spam'], llm_without_keywords=fallback, negation=NegationCfg())
     assert list(eligible('designer developer junior', True)) == ['b']
     assert list(eligible('junior vacancy', True)) == ['b']
     assert eligible('vacancy', False) == {}

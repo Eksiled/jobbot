@@ -945,12 +945,12 @@ async def _run_onboard_cleanup(ctx, block, selected):
             ctx.log.warning('[onboard] cleanup get_dialogs: %s', exc)
             await ctx.notifier.send(f'Очистка не начата: убрано 0, осталось {len(selected)}.')
             return
-        if not dialogs:
-            # Класс B: пустой снимок ≠ «подписок нет» — не отписываем и не снимаем молча.
+        no_dialogs = not dialogs
+        deferred = 0
+        if no_dialogs:
+            # Класс B (#164 Ю2): пустой снимок ≠ «подписок нет». Строки, где отписка не
+            # нужна, снимаем с прослушки; требующие отписки оставляем до появления связи.
             ctx.log.warning('[onboard] cleanup: пустой снимок диалогов')
-            await ctx.notifier.send(f'Не удалось проверить подписки — повтори позже: '
-                                    f'убрано 0, осталось {len(selected)}.')
-            return
         for index, name in enumerate(selected):
             if in_flood_backoff(ctx):
                 break
@@ -964,6 +964,9 @@ async def _run_onboard_cleanup(ctx, block, selected):
                     rows = {r['username']: r for r in ctx.db.onboard_list()}
                     row = rows.get(name)
                     leave = row_may_leave(row)
+                    if leave and no_dialogs:
+                        deferred += 1
+                        continue
                     if await ctx.tg_cleanup_channel(name, leave, dialogs) is False:
                         continue
                     if row is not None:
@@ -981,7 +984,11 @@ async def _run_onboard_cleanup(ctx, block, selected):
             if index + 1 < len(selected) and not in_flood_backoff(ctx):
                 await asyncio.sleep(random.uniform(*ctx.app.cfg.onboard.cleanup_delay_seconds))
         remaining = len(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
-        await ctx.notifier.send(f'Очистка завершена: убрано {done}, осталось {remaining}.')
+        text = f'Очистка завершена: убрано {done}, осталось {remaining}.'
+        if deferred:
+            text += (f'\nОтписку от {deferred} каналов отложил — не удалось проверить '
+                     'подписки, повтори позже.')
+        await ctx.notifier.send(text)
     except Exception:
         ctx.log.exception('[onboard] cleanup failed')
         await ctx.notifier.send(f'Ошибка очистки: убрано {done}, проверь /cleanup.')

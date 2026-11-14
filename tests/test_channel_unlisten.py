@@ -570,23 +570,33 @@ def test_cleanup_channel_leaves_expired_request(tmp_path, monkeypatch):
     ctx.db.close()
 
 
-def test_run_cleanup_empty_dialogs_notifies_owner(tmp_path, monkeypatch):
-    """#164 №3: пустой снимок диалогов — сообщение владельцу, без отписки и без снятия."""
+def test_run_cleanup_empty_dialogs_defers_only_unsubscribes(tmp_path, monkeypatch):
+    """#164 Ю2: пустой снимок — без отписки; строки без отписки снимаются, остальные откладываются."""
     import core.diagnostics as diag
     import part_tg_monitor.channel_onboard_io as io
 
     ctx = _ctx(tmp_path)
+    ctx.app.cfg.onboard.cleanup_delay_seconds = [0, 0]
     monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
     monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
-    _expired(ctx)
+    _expired(ctx, 'late')
+    _expired(ctx, 'mine', member=1)
+    _expired(ctx, 'plain', bot=0, requested_at=None)
     ctx.tg_client = object()
-    ctx.tg_cleanup_channel = AsyncMock()
+    calls = []
+
+    async def cleanup(name, leave, dialogs):
+        calls.append((name, leave))
+        return True
+
+    ctx.tg_cleanup_channel = cleanup
 
     async def empty(*args, **kwargs):
         return {}
 
     monkeypatch.setattr(io, 'dialogs_index', empty)
-    asyncio.run(diag._run_onboard_cleanup(ctx, 'queue', ['late']))
-    ctx.tg_cleanup_channel.assert_not_awaited()
-    assert 'Не удалось проверить подписки' in ctx.notifier.send.call_args.args[0]
+    asyncio.run(diag._run_onboard_cleanup(ctx, 'queue', ['late', 'mine', 'plain']))
+    assert sorted(calls) == [('mine', False), ('plain', False)]
+    text = ctx.notifier.send.call_args.args[0]
+    assert 'убрано 2' in text and 'Отписку от 1 каналов отложил' in text
     ctx.db.close()

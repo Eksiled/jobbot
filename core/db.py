@@ -1829,7 +1829,8 @@ class DB:
         """`batch_only` — без истёкших заявок (pull + `requested_at`, #164 Р1): они
         обрабатываются, но не держат пакет онбординга и не дают «завершён»."""
         return self.conn.execute(
-            "SELECT * FROM channel_onboard WHERE status IN ('queued', 'joining') "
+            f"SELECT *, {EXPIRED_REQUEST_SQL} AS expired_request FROM channel_onboard "
+            "WHERE status IN ('queued', 'joining') "
             f"AND (?=0 OR NOT {EXPIRED_REQUEST_SQL}) "
             "AND (?=0 OR mode='pull') "
             "AND (?=0 OR (mode='pull' AND peer_id IS NOT NULL AND access_hash IS NOT NULL)) "

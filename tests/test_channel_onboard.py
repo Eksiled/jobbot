@@ -1019,6 +1019,7 @@ def test_requested_expiry_after_dialogs_check(tmp_path, monkeypatch):
     assert rows['null']['status'] == 'requested'
     assert rows['error']['status'] == 'requested'
     assert (rows['approved']['status'], rows['approved']['mode']) == ('active', 'push')
+    assert rows['approved']['bot_joined'] == 1  # Ц1: одобрение заявки бота
     assert listened == ['approved']
     actions = ctx.db.conn.execute("SELECT target, detail FROM action_log WHERE action='request_expired'").fetchall()
     assert {(r['target'], r['detail']) for r in actions} == {
@@ -1543,4 +1544,28 @@ def test_onboard_loop_expired_request_alone_gives_no_completion(tmp_path, monkey
     assert ticks == ['expired']
     ctx.notifier.send.assert_not_called()
     assert ctx.db.get_meta('onboard_batch_started') is None
+    ctx.db.close()
+
+
+def test_bot_joined_set_by_process_one(tmp_path):
+    """#164 Ц1: JOINED и отправленная заявка — подписка бота; ALREADY_MEMBER — владельца."""
+    ctx = _runtime_context(tmp_path)
+    ctx.db.onboard_enqueue([('joined', 'push', 3), ('asked', 'push', 2), ('own', 'push', 1)])
+    results = {'joined': JoinResult(JoinOutcome.JOINED, object(), settings_ok=True),
+               'asked': JoinResult(JoinOutcome.JOIN_FAILED, error='InviteRequestSentError'),
+               'own': JoinResult(JoinOutcome.ALREADY_MEMBER, object())}
+
+    async def join(name, **kwargs):
+        return results[name]
+
+    import part_tg_monitor.channel_onboard_io as io
+    orig = io._persist_extra
+    io._persist_extra = lambda ctx, name: None
+    try:
+        for _ in range(3):
+            asyncio.run(process_one(ctx, None, ctx.db.onboard_next_queued(), join, None))
+    finally:
+        io._persist_extra = orig
+    rows = {r['username']: r for r in ctx.db.onboard_list()}
+    assert [rows[n]['bot_joined'] for n in ('joined', 'asked', 'own')] == [1, 1, 0]
     ctx.db.close()

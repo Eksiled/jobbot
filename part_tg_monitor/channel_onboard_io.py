@@ -793,8 +793,10 @@ async def onboard_loop(ctx, client, join, index_dialogs):
         push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
         cached_only = attempts >= cfg.daily_cap
         row = ctx.db.onboard_next_queued(skip_push=push_paused, cached_only=cached_only)
-        if ctx.db.onboard_next_queued(skip_push=push_paused, cached_only=cached_only,
-                                      batch_only=True):
+        # Истёкшая заявка не открывает пакет (Р1); но за ней в очереди может стоять обычная
+        # строка (LIMIT 1 отдал первой истёкшую) — тогда второй запрос по batch_only.
+        if row and (not row['expired_request'] or ctx.db.onboard_next_queued(
+                skip_push=push_paused, cached_only=cached_only, batch_only=True)):
             had_work = True
         if had_work:
             ensure_batch_start()

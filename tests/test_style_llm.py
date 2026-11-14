@@ -21,6 +21,7 @@ from core.voice import (
     Accepted,
     SampleBad,
     SampleOk,
+    StyleDataError,
     StyleUnavailable,
     Tone,
     parse_sample_verdict,
@@ -39,6 +40,41 @@ def _gen(responses):
     gen.fallback = None
     gen._call = Mock(side_effect=responses)
     return gen
+
+
+@pytest.mark.parametrize('method', ['sample', 'tone', 'trial'])
+def test_style_data_error_is_not_llm_failure(monkeypatch, caplog, method):
+    import core.text_gen as module
+    gen = _gen([])
+
+    def fail(*args, **kwargs):
+        raise ValueError('private content')
+
+    if method == 'trial':
+        monkeypatch.setattr(gen, '_cover_with_tone', fail)
+        def invoke():
+            return gen.trial_letters(Profile(target_roles=['Role']),
+                                     Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ()),
+                                     cfg=Config(), languages=('ru',))
+    else:
+        monkeypatch.setattr(module, '_style_prompt', fail)
+        def invoke():
+            if method == 'sample':
+                return gen.check_style_sample(SAMPLE, 'friends', cfg=Config())
+            return gen.infer_tone([('friends', SAMPLE)], cfg=Config())
+    with caplog.at_level(logging.WARNING):
+        assert invoke() == StyleDataError('profile_data')
+    assert len(caplog.records) == 1
+    assert caplog.records[0].exc_info
+    assert 'private content' not in caplog.records[0].message
+
+
+def test_empty_style_and_invalid_style_warning(caplog):
+    with caplog.at_level(logging.WARNING):
+        assert Profile(style=None).style == {}
+        assert not caplog.records
+        assert Profile(style='invalid').style == {}
+    assert len(caplog.records) == 1
 
 
 # --- parse_sample_verdict ---

@@ -386,6 +386,12 @@ class SampleBad:
 
 
 @dataclass(frozen=True)
+class StyleDataError:
+    """Invalid data encountered while preparing or processing the style step."""
+    code: str
+
+
+@dataclass(frozen=True)
 class StyleUnavailable:
     """The LLM could not give a usable answer; neither approval nor rejection."""
     code: str

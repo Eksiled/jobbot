@@ -70,6 +70,7 @@ from core.text_gen import (
     letter_allowed_phrases,
     letter_company_leaks,
     letter_variant,
+    profile_tone,
 )
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
@@ -256,14 +257,15 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
                     await nf.send('✍️ Пишу сопроводительное…')
-                    variant = letter_variant(profile, ctx.app.cfg)
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg)
-                    cover_cache[chosen] = (cover, variant)
-                cover, variant = cover_cache[chosen]
+                    tone = profile_tone(profile, ctx.app.cfg)
+                    variant = letter_variant(tone)
+                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg, tone=tone)
+                    cover_cache[chosen] = (cover, variant, tone)
+                cover, variant, tone = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
-                warns = _guard_cover(ctx, cover, salary, text, profile)
+                warns = _guard_cover(ctx, cover, salary, text, profile, tone=tone)
                 base = phrase_keys(cover, text)
                 header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:
@@ -808,8 +810,10 @@ async def list_hh_resumes(ctx) -> list[tuple[str, str]]:
 
 from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (поздний импорт против циклической зависимости)
 
+_TONE_UNSET = object()
 
-def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "", profile=None) -> list[str]:
+
+def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "", profile=None, *, tone=_TONE_UNSET) -> list[str]:
     """LetterGuard: проверка письма на чужие числа/ссылки/контакты (инъекция из вакансии).
     Возвращает список нарушений (пусто = чисто). Не блокирует — только предупреждает."""
     from core.letter_guard import extract_numbers, from_profile
@@ -820,8 +824,10 @@ def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "",
         ctx.log.exception("[part_hh] LetterGuard check failed")
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
     profile = profile if profile is not None else ctx.app.profile
+    if tone is _TONE_UNSET:
+        tone = profile_tone(profile, getattr(ctx.app, "cfg", None))
     flags = detect_flags(cover, vacancy_text,
-                         letter_allowed_phrases(profile, getattr(ctx.app, "cfg", None)) + safe_phrases(vacancy_text))
+                         letter_allowed_phrases(tone) + safe_phrases(vacancy_text))
     _, phrase_warns = confirm_lines(cover, vacancy_text)
     warns.extend(phrase_warns)
     if cover_gap_warning(cover):

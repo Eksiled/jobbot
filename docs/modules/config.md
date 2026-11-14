@@ -149,3 +149,6 @@
 - `HashtagDiscoveryCfg.direction_tags` и `direction_weights` — теги и доли запросов по направлениям. Для `target_direction` всегда используются `tags`; `direction_tags` задаёт теги остальных направлений.
 - **14.11 (#150 К7б):** `LettersCfg` / `Config.letters` (эксперимент 50/50 base/voice: `variant_mode`, `voice_share`) удалены вместе с голосом владельца; старая секция `letters:` в yaml игнорируется (у `Config` pydantic по умолчанию `extra=ignore`, в коде — комментарий `deprecated 2026-11-14`). Вместо неё — `VoiceCfg` (`Config.voice`, см. выше).
 - **`Profile.style` (14.11, К7б)** — `dict`; ключи: `tone` (словарь `core.voice.tone_to_dict`) + `approved_at` (ISO-8601) — пишет шаг «стиль писем» онбординга (сценарий 7в); без обоих письма пишутся в нейтральном тоне (`core.voice.approved_tone`); `extra_ban_phrases` (`list[str]`) — необязательные запрещённые фразы. Старые ключи `tone`-строка, `max_len_cover`, `max_len_outreach`, `anglicism_max_ratio`, `closing_cover` никто не читает (`deprecated 2026-11-14`). Валидатор `validate_style` (`mode="before"`): не словарь → WARN без значения + `{}`.
+
+
+Пустой YAML style: (None) нормализуется в пустой словарь без предупреждения; другие значения не-словаря дают WARN.

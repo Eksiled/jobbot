@@ -89,7 +89,6 @@ def test_allowed_phrase_requires_whole_word_boundaries():
 
 
 def test_owner_sample_details_are_not_flagged_after_voice_removal():
-    # The owner voice samples and their leak flag were removed (K7b); ordinary words are no longer flagged.
     assert codes('Опыт: филиал в Узбекистане, ASAP.') == []
     with pytest.raises(TypeError):
         detect_flags('Опыт.', profile_text='Опыт.')

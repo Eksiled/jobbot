@@ -135,7 +135,7 @@ def test_deliver_cv_path_resolution_error_stops_send(tmp_path, monkeypatch, erro
     ctx.app.root = tmp_path
     monkeypatch.setattr(outreach, 'cv_path_allowed', Mock(side_effect=error('failure')))
     asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft',
-                                  cv_path='data/cv/a.pdf'))
+                                  cv_path='data/cv/a.pdf', letter_variant='neutral'))
     assert ctx.db.row['outreach_status'] == 'needs_manual'
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
@@ -223,11 +223,11 @@ def test_send_status_order_and_outside_cv(tmp_path):
     async def send(*args):
         assert ctx.db.row['outreach_status'] == 'sending'
     ctx.tg_client.send_message.side_effect = send
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', letter_variant='neutral'))
     assert ctx.db.row['outreach_status'] == 'sent'
     ctx = context()
     ctx.app.root = tmp_path
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='../outside.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='../outside.pdf', letter_variant='neutral'))
     assert ctx.db.row['outreach_status'] == 'needs_manual'
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()

@@ -180,7 +180,6 @@ def test_number_only_violation_is_sent(monkeypatch, caplog):
 
 
 def test_autopilot_sends_former_owner_sample_words(monkeypatch):
-    # The voice-sample leak block was removed with the owner voice (K7b).
     import part_tg_outreach as outreach
 
     ctx = context()
@@ -457,7 +456,7 @@ def test_shadow_unavailable_defers(monkeypatch):
 
 
 @pytest.mark.parametrize('kind,detail,reason', [
-    ('leak', 'detail', 'деталь из образца голоса'),
+    ('company', ['Acme'], 'название компании: Acme'),
     ('phrase', ['warning'], 'кодовая фраза требует проверки'),
     ('blocking', ['bad'], 'подозрительное содержимое: bad'),
 ])
@@ -472,6 +471,24 @@ def test_shadow_uses_shared_draft_block(monkeypatch, kind, detail, reason):
     assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == ('block', 'draft: ' + reason)
 
 
+def test_deliver_requires_variant_and_draft_send_paths_supply_it():
+    import ast
+    import inspect
+
+    import part_tg_outreach as outreach
+
+    with pytest.raises(TypeError):
+        outreach._deliver(None, 1, None, None, 'draft')
+    tree = ast.parse(inspect.getsource(outreach))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == '_deliver']
+    draft_calls = [call for call in calls if any(k.arg == 'bot_draft' for k in call.keywords)]
+    assert len(draft_calls) == 2
+    for call in draft_calls:
+        variant = next(k.value for k in call.keywords if k.arg == 'letter_variant')
+        assert isinstance(variant, ast.Name) and variant.id == 'variant'
+
+
 def test_deliver_rechecks_quiet_hours(monkeypatch):
     import part_tg_outreach as outreach
 
@@ -479,7 +496,7 @@ def test_deliver_rechecks_quiet_hours(monkeypatch):
     ctx.app.cfg.general.autopilot.tg_outreach_mode = 'on'
     monkeypatch.setattr(outreach, 'in_quiet_hours', lambda *args: True)
     before = ctx.db.row.copy()
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True, letter_variant='neutral'))
     assert ctx.db.row == before
     ctx.tg_client.send_message.assert_not_awaited()
 
@@ -496,7 +513,7 @@ def test_auto_counter_written_before_sent_status(monkeypatch):
             assert ctx.db.get_meta(outreach._auto_day_key(ctx)) == '1'
         return original(vac_id, **values)
     ctx.db.update_tg_vacancy = Mock(side_effect=update)
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True, letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once()
 
 

@@ -12,7 +12,7 @@ import yaml
 import core.text_gen as text_gen
 from core.config import Config, Profile
 from core.notify import Decision
-from core.text_gen import TextGen, letter_allowed_phrases, letter_variant, tone_rules
+from core.text_gen import TextGen, letter_allowed_phrases, letter_variant, profile_tone, tone_rules
 from core.voice import Tone, style_record, tone_to_dict
 from part_hh import runner
 
@@ -117,11 +117,29 @@ def test_no_owner_voice_in_module_constants():
 
 def test_variant_label_and_allowed_phrases():
     cfg = Config()
-    assert letter_variant(Profile(style=APPROVED), cfg) == 'tone'
-    assert letter_variant(Profile(), cfg) == 'neutral'
-    assert letter_variant(Profile(style={'tone': APPROVED['tone']}), cfg) == 'neutral'
-    assert letter_allowed_phrases(Profile(style=APPROVED), cfg) == ['Спишемся']
-    assert letter_allowed_phrases(Profile(), cfg) == []
+    assert letter_variant(profile_tone(Profile(style=APPROVED), cfg)) == 'tone'
+    assert letter_variant(profile_tone(Profile(), cfg)) == 'neutral'
+    assert letter_variant(profile_tone(Profile(style={'tone': APPROVED['tone']}), cfg)) == 'neutral'
+    assert letter_allowed_phrases(profile_tone(Profile(style=APPROVED), cfg)) == ['Спишемся']
+    assert letter_allowed_phrases(None) == []
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach_draft'])
+def test_invalid_approved_tone_warns_once_per_letter(method, caplog):
+    gen = _gen()
+    profile = Profile(style={'approved_at': '2026-01-01', 'tone': {'invalid': True}})
+    with caplog.at_level('WARNING'):
+        getattr(gen, method)(RU_VACANCY, profile, cfg=Config())
+    assert sum('Invalid approved tone' in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach_draft'])
+def test_explicit_none_tone_skips_profile_resolution(method, caplog):
+    gen = _gen()
+    profile = Profile(style={'approved_at': '2026-01-01', 'tone': {'invalid': True}})
+    with caplog.at_level(logging.WARNING):
+        getattr(gen, method)(RU_VACANCY, profile, cfg=Config(), tone=None)
+    assert not any('Invalid approved tone' in record.message for record in caplog.records)
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -138,6 +156,7 @@ def test_fallback_gets_same_tone(method):
         gen.fallback.outreach_draft.return_value = text_gen.OutreachDraft('Fallback', [])
         assert gen.outreach(RU_VACANCY, profile, cfg=Config()) == 'Fallback'
         assert gen.fallback.outreach_draft.call_args.args[1] is profile
+        assert gen.fallback.outreach_draft.call_args.kwargs['tone'] == TONE
         assert 'variant' not in gen.fallback.outreach_draft.call_args.kwargs
 
 

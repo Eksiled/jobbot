@@ -38,7 +38,7 @@ def test_tg_autopilot_missing_profile_has_no_side_effects(monkeypatch):
 
 def test_tg_delivery_missing_profile_keeps_status():
     ctx = context(Profile())
-    asyncio.run(outreach._deliver(ctx, 1, 'recipient', '@recipient', 'hello'))
+    asyncio.run(outreach._deliver(ctx, 1, 'recipient', '@recipient', 'hello', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     ctx.db.update_tg_vacancy.assert_not_called()
@@ -69,7 +69,7 @@ def test_tg_nonempty_profile_reaches_normal_delivery_checks(monkeypatch):
     ctx = context(Profile(name='Candidate'))
     monkeypatch.setattr(outreach, '_available', AsyncMock(return_value=True))
     ctx.db.get_tg_vacancy.return_value = None
-    asyncio.run(outreach._deliver(ctx, 1, 'recipient', '@recipient', 'hello'))
+    asyncio.run(outreach._deliver(ctx, 1, 'recipient', '@recipient', 'hello', letter_variant='neutral'))
     ctx.db.get_tg_vacancy.assert_called()
     assert all(call.args[0] != PROFILE_MISSING_NOTICE for call in ctx.notifier.send.await_args_list)
 

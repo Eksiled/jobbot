@@ -380,7 +380,7 @@ def test_smoke_deliver_refuses_other_recipient(tmp_path):
     ctx = context()
     ctx.app.root = tmp_path
     ctx.db.row['is_test'] = 1
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'text'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'text', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.row['outreach_status'] is None
@@ -408,7 +408,7 @@ def test_deliver_with_cv(tmp_path, length):
     path.write_bytes(b'cv')
     ent = User(id=123)
     text = 'x' * length
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     if length <= 1024:
         ctx.tg_client.send_file.assert_awaited_once_with(ent, path, caption=text)
         ctx.tg_client.send_message.assert_not_awaited()
@@ -430,7 +430,7 @@ def test_deliver_cv_caption_uses_utf16_length(tmp_path, count, split):
     path.write_bytes(b'cv')
     ent = User(id=123)
     text = '\U0001f600' * count
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     if split:
         ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
         ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
@@ -479,7 +479,7 @@ def test_deliver_missing_cv_blocks_send(tmp_path):
 
     ctx = context()
     ctx.app.root = tmp_path
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='data/cv/missing.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='data/cv/missing.pdf', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'needs_manual'
@@ -492,7 +492,7 @@ def test_deliver_without_cv_sends_message():
 
     ctx = context()
     ent = User(id=123)
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.meta[outreach._day_key(ctx)] == '1'
@@ -510,7 +510,7 @@ def test_deliver_long_text_records_sent_when_cv_fails(tmp_path, caplog):
     ctx.db.set_meta = Mock(wraps=ctx.db.set_meta)
     ent = User(id=123)
     text = 'x' * 1025
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
     ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
     assert ctx.db.row['outreach_status'] == 'sent'
@@ -556,7 +556,7 @@ def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):
     assert effective_cv_path(ctx, 'lead') == ''
     ent = User(id=123)
     asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft',
-                                  cv_path=effective_cv_path(ctx, 'lead')))
+                                  cv_path=effective_cv_path(ctx, 'lead'), letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
     ctx.tg_client.send_file.assert_not_awaited()
 
@@ -935,7 +935,7 @@ def test_auto_deliver_does_not_send_deferred():
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
     ctx.db.row['outreach_status'] = 'deferred'
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True, letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'deferred'
 

@@ -967,6 +967,8 @@ class Profile(BaseModel):
     @field_validator("style", mode="before")
     @classmethod
     def validate_style(cls, value):
+        if value is None:
+            return {}
         if not isinstance(value, dict):
             logging.getLogger(__name__).warning("Invalid profile style; using empty mapping")
             return {}

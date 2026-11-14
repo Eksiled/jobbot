@@ -40,7 +40,7 @@ def test_outreach_without_signature_and_fallback():
     gen.fallback.outreach_draft.return_value = OutreachDraft('Body', [])
     assert gen.outreach('vacancy', profile, with_signature=False, cfg=cfg) == 'Body'
     gen.fallback.outreach_draft.assert_called_once_with(
-        'vacancy', profile, False, title='', has_cv=True, doubts=[], cfg=cfg)
+        'vacancy', profile, False, title='', has_cv=True, doubts=[], cfg=cfg, tone=None)
 
 
 @pytest.mark.parametrize('phrase', [

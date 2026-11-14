@@ -850,3 +850,26 @@ def test_pause_push_alerts_once(tmp_path, monkeypatch):
         assert 'читаю' not in sent[0] and '/cleanup' in sent[0]
     finally:
         ctx.db.close()
+
+
+def test_join_one_sets_bot_joined_only_for_own_join_or_request(tmp_path, monkeypatch):
+    # #164 Ц1: JOINED и заявка — подписка бота; ALREADY_MEMBER не помечается.
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    monkeypatch.setattr(io, 'append_extra_channel', lambda name: None)
+    try:
+        _starter_rows(ctx.db, [('joined', 5), ('asked', 4), ('own', 3)])
+        for i, name in enumerate(('joined', 'asked', 'own'), 1):
+            ctx.db.onboard_mark(name, status='active', peer_id=i, access_hash=i)
+        results = {'joined': JoinResult(JoinOutcome.JOINED, object(), settings_ok=True),
+                   'asked': JoinResult(JoinOutcome.JOIN_FAILED, None, 'InviteRequestSentError'),
+                   'own': JoinResult(JoinOutcome.ALREADY_MEMBER, object())}
+
+        async def join(name, **kwargs):
+            return results[name]
+
+        for name in ('joined', 'asked', 'own'):
+            asyncio.run(join_one(ctx, _queued(ctx.db)[name], join))
+        rows = _queued(ctx.db)
+        assert [rows[n]['bot_joined'] for n in ('joined', 'asked', 'own')] == [1, 1, 0]
+    finally:
+        ctx.db.close()

@@ -495,3 +495,108 @@ def test_fetch_started_before_strike_cannot_confirm_it(tmp_path):
     asyncio.run(reconcile_manual_unsubscribes(ctx, fresh, remove))
     remove.assert_awaited_once_with('gone')
     ctx.db.close()
+
+
+def _expired(ctx, name='late', member=0, bot=1, requested_at='2000-01-01T00:00:00+00:00'):
+    ctx.db.onboard_enqueue([(name, 'pull', 1)])
+    ctx.db.onboard_mark(name, status='active', mode='pull', peer_id=1, access_hash=2,
+                        was_member=member, requested_at=requested_at, bot_joined=bot,
+                        last_error='request_expired')
+    return next(r for r in ctx.db.onboard_list() if r['username'] == name)
+
+
+def test_expired_request_approved_later_may_leave(tmp_path):
+    """#164 О2/Ц1: отписываемся только от подписки бота; подписку владельца и чистый pull не трогаем."""
+    from part_tg_monitor import _unlisten_may_leave
+    from part_tg_monitor.channel_onboard import row_may_leave
+
+    ctx = _ctx(tmp_path)
+    late = _expired(ctx)
+    owned = _expired(ctx, 'mine', member=1)
+    plain = _expired(ctx, 'plain', bot=0, requested_at=None)
+    assert row_may_leave(late) and not row_may_leave(owned) and not row_may_leave(plain)
+    assert row_may_leave(None)
+    assert _unlisten_may_leave('late', late, []) and not _unlisten_may_leave('late', late, ['@late'])
+    assert not _unlisten_may_leave('mine', owned, []) and not _unlisten_may_leave('plain', plain, [])
+    rows = [late, owned, plain]
+    assert classify_unlisten('late', rows, [], []) == 'leave_if'  # Ш1
+    assert classify_unlisten('mine', rows, [], []) == 'stop'
+    assert classify_unlisten('plain', rows, [], []) == 'stop'
+    ctx.db.close()
+
+
+def test_leave_if_unlisten_not_found_message(tmp_path):
+    """Ш1: нет подписки в диалогах → сообщение «снял с прослушки»; отписка запрошена."""
+    ctx = _ctx(tmp_path)
+    _expired(ctx)
+    ctx.tg_unlisten_channel = AsyncMock(return_value='not_found')
+    asyncio.run(_run_unlisten(ctx, 'late', 'leave_if', False))
+    ctx.tg_unlisten_channel.assert_awaited_once_with('late', True)
+    assert 'подписки в диалогах нет' in ctx.notifier.send.call_args.args[0]
+    ctx.db.close()
+
+
+def test_cleanup_channel_leaves_expired_request(tmp_path, monkeypatch):
+    """Прод-путь /cleanup: отписка от подписки бота, пустой список диалогов ≠ «нет подписки»."""
+    import pytest
+
+    from part_tg_monitor import _cleanup_channel
+
+    ctx = _ctx(tmp_path)
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    _expired(ctx, 'late')
+    _expired(ctx, 'mine', member=1)
+    _expired(ctx, 'plain', bot=0, requested_at=None)
+    client = AsyncMock()
+    removed = []
+    entity = SimpleNamespace(id=1, access_hash=2)
+
+    def remove(name, row):
+        removed.append(name)
+
+    async def run(name, leave, dialogs):
+        return await _cleanup_channel(ctx, client, remove, name, leave, dialogs)
+
+    dialogs = {'late': entity, 'mine': entity, 'plain': entity}
+    assert asyncio.run(run('late', True, dialogs)) is True
+    assert client.await_count == 1 and removed == ['late']
+    client.reset_mock()
+    assert asyncio.run(run('mine', True, dialogs)) is True
+    assert asyncio.run(run('plain', True, dialogs)) is True
+    client.assert_not_awaited()
+    with pytest.raises(RuntimeError):
+        asyncio.run(run('late', True, {}))
+    assert removed == ['late', 'mine', 'plain']
+    ctx.db.close()
+
+
+def test_run_cleanup_empty_dialogs_defers_only_unsubscribes(tmp_path, monkeypatch):
+    """#164 Ю2: пустой снимок — без отписки; строки без отписки снимаются, остальные откладываются."""
+    import core.diagnostics as diag
+    import part_tg_monitor.channel_onboard_io as io
+
+    ctx = _ctx(tmp_path)
+    ctx.app.cfg.onboard.cleanup_delay_seconds = [0, 0]
+    monkeypatch.setattr(config, 'EXTRA_CHANNELS_PATH', tmp_path / 'extra.txt')
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    _expired(ctx, 'late')
+    _expired(ctx, 'mine', member=1)
+    _expired(ctx, 'plain', bot=0, requested_at=None)
+    ctx.tg_client = object()
+    calls = []
+
+    async def cleanup(name, leave, dialogs):
+        calls.append((name, leave))
+        return True
+
+    ctx.tg_cleanup_channel = cleanup
+
+    async def empty(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(io, 'dialogs_index', empty)
+    asyncio.run(diag._run_onboard_cleanup(ctx, 'queue', ['late', 'mine', 'plain']))
+    assert sorted(calls) == [('mine', False), ('plain', False)]
+    text = ctx.notifier.send.call_args.args[0]
+    assert 'убрано 2' in text and 'Отписку от 1 канал отложил' in text
+    ctx.db.close()

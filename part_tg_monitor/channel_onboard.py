@@ -265,7 +265,7 @@ def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_
     if requested:
         return 'request'
     if active and row['mode'] == 'pull':
-        return 'stop'
+        return 'leave_if' if row_may_leave(row) else 'stop'
     if active and row['mode'] == 'push':
         return 'stop_keep' if row['was_member'] else 'leave'
     if row is not None and row['was_member']:
@@ -273,6 +273,23 @@ def classify_unlisten(username, onboard_rows, monitored, extra_channels, config_
     if name in {normalize(item) for item in extra_channels}:
         return 'leave'
     return 'stop_keep'
+
+
+def joined_by_bot(row):
+    """Подписку/заявку оформил бот (`bot_joined`, #164 Ц1), а не владелец."""
+    return 'bot_joined' in row.keys() and bool(row['bot_joined'])
+
+
+def row_may_leave(row):
+    """Можно ли отписаться от канала при /cleanup и /unlisten. Подписку владельца
+    (`was_member`) не трогаем; push без `was_member` и ждущая заявка — подписка бота;
+    pull — только если её оформил бот (`bot_joined`: заявку отправил бот, а одобрили уже
+    после срока, О2); ручная подписка владельца на pull-канале не снимается."""
+    if row is None:
+        return True
+    if row['was_member']:
+        return False
+    return row['status'] == 'requested' or row['mode'] != 'pull' or joined_by_bot(row)
 
 
 def select_candidates(catalog_rows, monitored, removed, already_queued):
@@ -560,13 +577,12 @@ def cached_pull(row):
             and row['access_hash'] is not None)
 
 
-def expired_request_fields(row, now):
-    fields = {'mode': 'pull', 'join_state': None, 'last_error': 'request_expired'}
-    if row['peer_id'] is not None and row['access_hash'] is not None:
-        fields.update(status='active', done_at=now)
-    else:
-        fields['status'] = 'queued'
-    return fields
+def expired_request_fields(row):
+    """Заявка не одобрена в срок: канал на чтение без подписки. `done_at` не ставим и в
+    счётчик «+N новых» такая строка не попадает (Р1, `core.db.EXPIRED_REQUEST_SQL`)."""
+    cached = row['peer_id'] is not None and row['access_hash'] is not None
+    return {'mode': 'pull', 'join_state': None, 'last_error': 'request_expired',
+            'status': 'active' if cached else 'queued'}
 
 
 def may_activate(row, attempts_today, daily_cap, in_flood):

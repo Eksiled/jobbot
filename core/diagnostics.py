@@ -313,6 +313,7 @@ async def setup(ctx: AppContext) -> None:
             await msg.answer('Канал не в прослушке')
             return
         description = {'leave': 'отпишусь и перестану слушать',
+                       'leave_if': 'перестану читать; отпишусь, если подписка есть',
                        'stop': 'перестану читать, подписки не было',
                        'request': ('заявка на вступление ждёт одобрения — перестану её ждать и читать канал; '
                                    'если заявку уже одобрили — отпишусь'),
@@ -887,13 +888,15 @@ async def _run_unlisten(ctx, name, action, legacy):
             if _unlisten_choice(ctx, name) != (action, legacy):
                 await ctx.notifier.send('Состояние канала изменилось; повтори /unlisten.')
                 return
-            if action in ('leave', 'request') and in_flood_backoff(ctx):
+            if action in ('leave', 'leave_if', 'request') and in_flood_backoff(ctx):
                 await ctx.notifier.send('FloodWait: канал не убран, повтори /unlisten позже.')
                 return
-            result = await ctx.tg_unlisten_channel(name, action in ('leave', 'request'))
+            result = await ctx.tg_unlisten_channel(name, action in ('leave', 'leave_if', 'request'))
         if result == 'not_found':
             if action == 'request':
                 await ctx.notifier.send(f'✅ @{name} убран: заявку больше не жду.')
+            elif action == 'leave_if':
+                await ctx.notifier.send(f'✅ @{name} убран: подписки в диалогах нет, снял с прослушки.')
             else:
                 await ctx.notifier.send('Подписку в диалогах не нашёл — снял только с прослушки; '
                                         'если подписка осталась, отпишись вручную.')
@@ -922,6 +925,7 @@ async def _run_onboard_cleanup(ctx, block, selected):
     from core.db import utcnow_iso
     from core.flood import flood_seconds, set_flood_backoff
     from part_tg_monitor import _index_dialogs_by_username
+    from part_tg_monitor.channel_onboard import row_may_leave
     from part_tg_monitor.channel_onboard_io import dialogs_index
 
     selected = sorted(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
@@ -941,6 +945,12 @@ async def _run_onboard_cleanup(ctx, block, selected):
             ctx.log.warning('[onboard] cleanup get_dialogs: %s', exc)
             await ctx.notifier.send(f'Очистка не начата: убрано 0, осталось {len(selected)}.')
             return
+        no_dialogs = not dialogs
+        deferred = 0
+        if no_dialogs:
+            # Класс B (#164 Ю2): пустой снимок ≠ «подписок нет». Строки, где отписка не
+            # нужна, снимаем с прослушки; требующие отписки оставляем до появления связи.
+            ctx.log.warning('[onboard] cleanup: пустой снимок диалогов')
         for index, name in enumerate(selected):
             if in_flood_backoff(ctx):
                 break
@@ -953,8 +963,10 @@ async def _run_onboard_cleanup(ctx, block, selected):
                         continue
                     rows = {r['username']: r for r in ctx.db.onboard_list()}
                     row = rows.get(name)
-                    leave = (row is None or (not row['was_member'] and
-                             (row['mode'] == 'push' or row['status'] == 'requested')))
+                    leave = row_may_leave(row)
+                    if leave and no_dialogs:
+                        deferred += 1
+                        continue
                     if await ctx.tg_cleanup_channel(name, leave, dialogs) is False:
                         continue
                     if row is not None:
@@ -972,7 +984,14 @@ async def _run_onboard_cleanup(ctx, block, selected):
             if index + 1 < len(selected) and not in_flood_backoff(ctx):
                 await asyncio.sleep(random.uniform(*ctx.app.cfg.onboard.cleanup_delay_seconds))
         remaining = len(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
-        await ctx.notifier.send(f'Очистка завершена: убрано {done}, осталось {remaining}.')
+        text = f'Очистка завершена: убрано {done}, осталось {remaining}.'
+        if deferred:
+            tail = deferred % 100
+            word = ('каналов' if 11 <= tail <= 14 else 'канал' if tail % 10 == 1
+                    else 'канала' if 2 <= tail % 10 <= 4 else 'каналов')
+            text += (f'\nОтписку от {deferred} {word} отложил — не удалось проверить '
+                     'подписки, повтори позже.')
+        await ctx.notifier.send(text)
     except Exception:
         ctx.log.exception('[onboard] cleanup failed')
         await ctx.notifier.send(f'Ошибка очистки: убрано {done}, проверь /cleanup.')

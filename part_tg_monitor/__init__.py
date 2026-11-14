@@ -364,28 +364,7 @@ async def setup(ctx: AppContext) -> None:
         return False
 
     async def cleanup_channel(username: str, leave: bool, dialogs: dict) -> bool:
-        from telethon.tl.functions.channels import LeaveChannelRequest
-
-        from core.config import EXTRA_CHANNELS_PATH
-        from part_tg_monitor.channel_onboard import cleanup_sets
-        uname = normalize(username)
-        extras = (EXTRA_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
-                  if EXTRA_CHANNELS_PATH.exists() else [])
-        extras = [line for line in extras if line.strip() and not line.lstrip().startswith('#')]
-        rows = ctx.db.onboard_list()
-        queue, legacy = cleanup_sets(rows, extras)
-        row = next((r for r in rows if normalize(r['username']) == uname), None)
-        if uname not in queue and uname not in legacy:
-            return False
-        if row is not None and (row['was_member'] or
-                                (row['mode'] == 'pull' and row['status'] != 'requested')):
-            leave = False
-        if leave and uname in dialogs:
-            await client(LeaveChannelRequest(dialogs[uname]))
-            from part_tg_monitor.channel_onboard_io import invalidate_dialogs
-            invalidate_dialogs(ctx)
-        remove_listening(uname, row)
-        return True
+        return await _cleanup_channel(ctx, client, remove_listening, username, leave, dialogs)
 
     def remove_listening(uname, row):
         from core.config import add_removed_channel
@@ -539,11 +518,37 @@ async def _reconcile_startup_unsubscribes(ctx, dialogs):
     return await reconcile_manual_unsubscribes(ctx, dialogs, remove)
 
 
+async def _cleanup_channel(ctx, client, remove_listening, username, leave, dialogs):
+    """/cleanup: снять канал с прослушки и, если `row_may_leave`, отписаться (#164 О2).
+    Пустой снимок диалогов ≠ «подписки нет» (класс B) — бросаем, канал остаётся в очереди."""
+    from telethon.tl.functions.channels import LeaveChannelRequest
+
+    from core.config import EXTRA_CHANNELS_PATH
+    from part_tg_monitor.channel_onboard import cleanup_sets, normalize, row_may_leave
+    uname = normalize(username)
+    extras = (EXTRA_CHANNELS_PATH.read_text(encoding='utf-8').splitlines()
+              if EXTRA_CHANNELS_PATH.exists() else [])
+    extras = [line for line in extras if line.strip() and not line.lstrip().startswith('#')]
+    rows = ctx.db.onboard_list()
+    queue, legacy = cleanup_sets(rows, extras)
+    row = next((r for r in rows if normalize(r['username']) == uname), None)
+    if uname not in queue and uname not in legacy:
+        return False
+    leave = leave and row_may_leave(row)
+    if leave and not dialogs:
+        raise RuntimeError('пустой список диалогов — повтори позже')
+    if leave and uname in dialogs:
+        await client(LeaveChannelRequest(dialogs[uname]))
+        from part_tg_monitor.channel_onboard_io import invalidate_dialogs
+        invalidate_dialogs(ctx)
+    remove_listening(uname, row)
+    return True
+
+
 def _unlisten_may_leave(username, row, config_channels):
+    from part_tg_monitor.channel_onboard import row_may_leave
     owned = {channel.strip().lstrip('@').lower() for channel in config_channels}
-    return (username not in owned and
-            (row is None or (not row['was_member'] and
-                             (row['mode'] != 'pull' or row['status'] == 'requested'))))
+    return username not in owned and row_may_leave(row)
 
 
 async def _leave_from_dialogs(ctx, client, username):

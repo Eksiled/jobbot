@@ -190,7 +190,7 @@ SCHEMA: list[str] = [
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
         last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT,
         join_state TEXT, join_attempts INTEGER DEFAULT 0, starter_set TEXT,
-        read_failures INTEGER DEFAULT 0, requested_at TEXT
+        read_failures INTEGER DEFAULT 0, requested_at TEXT, bot_joined INTEGER DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
@@ -229,7 +229,10 @@ _MIGRATIONS = {
                         # подключения на чтение без FloodWait (ожидание набора, 1а).
                         "starter_set": "TEXT", "read_failures": "INTEGER DEFAULT 0",
                         # #164: когда отправлена заявка на вступление.
-                        "requested_at": "TEXT"},
+                        "requested_at": "TEXT",
+                        # #164 Ц1: подписку/заявку оформил БОТ (а не владелец): только от
+                        # таких каналов /cleanup и /unlisten отписываются.
+                        "bot_joined": "INTEGER DEFAULT 0"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -437,6 +440,10 @@ def _db_locked(method):
     return wrapper
 
 
+# #164 Р1: pull-строка с отметкой заявки = истёкшая заявка (единственное место правила).
+EXPIRED_REQUEST_SQL = "(mode='pull' AND requested_at IS NOT NULL)"
+
+
 class DB:
     def __init__(self, path: str | Path):
         self._lock = RLock()
@@ -460,6 +467,7 @@ class DB:
         """Идемпотентно доустанавливает недостающие колонки (SQLite не умеет
         ADD COLUMN IF NOT EXISTS)."""
         requested_at_added = False
+        bot_joined_added = False
         for table, cols in _MIGRATIONS.items():
             existing = {r["name"] for r in
                         self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -468,6 +476,8 @@ class DB:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
                     if table == "channel_onboard" and col == "requested_at":
                         requested_at_added = True
+                    if table == "channel_onboard" and col == "bot_joined":
+                        bot_joined_added = True
                     if table == "hh_applications" and col == "recommendation_delivered_at":
                         # Legacy matched rows cannot distinguish delivered vs queued.
                         # Conservatively avoid re-sending old cards after upgrade.
@@ -476,6 +486,13 @@ class DB:
         if requested_at_added:
             self.conn.execute("UPDATE channel_onboard SET requested_at=? WHERE status='requested'",
                               (utcnow_iso(),))
+        if bot_joined_added:
+            # Консервативно: 1 только там, где подписку/заявку точно оформил бот —
+            # push-вступления онбординга (без was_member) и отправленные заявки.
+            self.conn.execute(
+                "UPDATE channel_onboard SET bot_joined=1 WHERE COALESCE(was_member, 0)=0 AND "
+                "((mode='push' AND status IN ('active', 'requested')) OR status='requested' "
+                "OR requested_at IS NOT NULL)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_linkedin_status ON linkedin_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
@@ -1814,15 +1831,19 @@ class DB:
         self.conn.commit()
 
     @_db_locked
-    def onboard_next_queued(self, skip_push=False, cached_only=False):
+    def onboard_next_queued(self, skip_push=False, cached_only=False, batch_only=False):
+        """`batch_only` — без истёкших заявок (pull + `requested_at`, #164 Р1): они
+        обрабатываются, но не держат пакет онбординга и не дают «завершён»."""
         return self.conn.execute(
-            "SELECT * FROM channel_onboard WHERE status IN ('queued', 'joining') "
+            f"SELECT *, {EXPIRED_REQUEST_SQL} AS expired_request FROM channel_onboard "
+            "WHERE status IN ('queued', 'joining') "
+            f"AND (?=0 OR NOT {EXPIRED_REQUEST_SQL}) "
             "AND (?=0 OR mode='pull') "
             "AND (?=0 OR (mode='pull' AND peer_id IS NOT NULL AND access_hash IS NOT NULL)) "
             "ORDER BY CASE WHEN status='joining' THEN 0 ELSE 1 END, "
             "attempts ASC, CASE WHEN mode='push' THEN 0 ELSE 1 END, "
             "quality_score DESC, queued_at, username LIMIT 1",
-            (int(skip_push), int(cached_only))
+            (int(batch_only), int(skip_push), int(cached_only))
         ).fetchone()
 
     @_db_locked
@@ -2033,7 +2054,7 @@ class DB:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
                    'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at',
-                   'join_state', 'join_attempts', 'read_failures', 'requested_at'}
+                   'join_state', 'join_attempts', 'read_failures', 'requested_at', 'bot_joined'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 
@@ -2060,7 +2081,9 @@ class DB:
     def onboard_done_since(self, iso):
         return self.conn.execute(
             'SELECT COUNT(*) FROM channel_onboard WHERE done_at >= ? AND '
-            '(starter_set IS NULL OR starter_set <> ?)', (iso, EXISTING_SUBS_SET)).fetchone()[0]
+            '(starter_set IS NULL OR starter_set <> ?) AND '
+            f'NOT {EXPIRED_REQUEST_SQL}',
+            (iso, EXISTING_SUBS_SET)).fetchone()[0]
 
     @_db_locked
     def onboard_pull_active(self):

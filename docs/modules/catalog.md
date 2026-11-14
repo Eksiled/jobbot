@@ -135,13 +135,49 @@
   дубль внутри файла → отклонён.
 
 **Скрипты (I/O):**
-- `scripts/catalog_export.py --out <file.json> [--db]` — БД только через `connect_readonly` (`mode=ro`), явный список колонок
-  (пересечение белого списка со схемой, без `SELECT *`); существующий `--out` не перезаписывает (exit 2); запись через temp + replace.
+- `scripts/catalog_export.py --out <file.json> [--db] [--overwrite] [--include-rejected]` — БД только через `connect_readonly`
+  (`mode=ro`), явный список колонок (пересечение белого списка со схемой, без `SELECT *`); запись через temp + replace.
+  **По умолчанию строки `status='rejected'` в файл НЕ идут** (14.11, #156, решение владельца: статус в файл не входит, и мусор
+  после чистки #149 встал бы у другого оператора как `candidate`); `--include-rejected` — выгрузить все строки. Итог:
+  `Exported N rows (rejected skipped: M); …`. Существующий `--out` без `--overwrite` не перезаписывается (exit 2);
+  `--overwrite` заменяет файл атомарно — так обновляется файл каталога в репозитории.
 - `scripts/catalog_import.py <file.json> [--db] [--dry-run]` — битый JSON/чужая версия → exit 2, ничего не записано; схема — через
   `DB(path)` (без своих DDL); вставка `DB.import_catalog_rows` одной транзакцией, `source='import'`, `status` по умолчанию
   `candidate`; `to_fill` — тем же вызовом (`fill=`, `COALESCE`). Итог: `added` / `filled` / пропущено как существующие / отклонено
   (+ до 10 причин); `filled` печатается и в dry-run (по локальным значениям через `connect_readonly`). `--dry-run` БД не создаёт и не пишет.
-- Файл каталога передаётся **вне git** (личный канал владельца → партнёр).
+- Файл каталога с 14.11 (#156) лежит **в репозитории** — `data/catalog/channel_catalog.json`, бот грузит его сам при старте
+  (раздел ниже). `scripts/catalog_import.py` остаётся ручным инструментом (проверка `--dry-run`, загрузка стороннего файла).
+
+## core/catalog_autoload.py — автозагрузка каталога из репозитория при старте (14.11, #156)
+Зачем: партнёр и будущие пользователи получают каталог каналов вместе с кодом (`git pull` + рестарт), без передачи файла из рук в руки.
+- `BUNDLED_CATALOG_PATH` = `<корень>/data/catalog/channel_catalog.json`; `BACKUP_TAG="pre_catalog_autoload"`.
+- kv-ключ **`catalog_autoload`** (`META_KEY`) — отметка последней успешной загрузки, JSON
+  `{sha256, exported_at, loaded_at, added, filled}`. Новых колонок/миграций нет.
+- Чистое: `decide(stored, sha256, exported_at) -> "load" | "skip_same" | "skip_older"` — «файл новее» = sha256 отличается от
+  сохранённого **и** `exported_at` файла строго позже загруженного (решение владельца 14.11); более старый файл (откат кода)
+  не грузится; отметки нет или в ней битая дата → `load`. `parse_exported_at(payload) -> str` — `exported_at` обязан быть ISO-датой,
+  иначе `CatalogFormatError` (дата без зоны = UTC). `parse_stored(raw) -> dict | None` — битая отметка = «ещё не загружали» (WARN в лог).
+- `load_bundled_catalog(db, path=BUNDLED_CATALOG_PATH) -> AutoloadResult(status, added, filled, rejected, backup, error)` —
+  синхронный I/O, зовётся из потока. Порядок: sha256 файла → совпал с отметкой → `skipped_same` **без разбора JSON** (повторный
+  старт ~0,01 с) → `parse_payload` + `parse_exported_at` → `decide` (`skipped_older` — ничего не пишет) → **бэкап БД только перед
+  самой первой загрузкой** (отметки нет; `core.db.backup_database`, `data/backups/db.sqlite.<ts>.pre_catalog_autoload`) →
+  `plan_import` + `DB.import_catalog_rows` (та же логика, что у ручного импорта: новые добавляются, пустые `FILL_COLUMNS`
+  дозаполняются, значения оператора — `status`, свои метки, статистика — не трогаются) → отметка в kv. Снимок имён, импорт и
+  отметка идут под одним локом БД (`db._lock`): канал, вставленный параллельно, не останется без дозаполнения; разбор JSON и бэкап — вне лока.
+- **Класс B:** нет файла / битый JSON / чужой формат или версия / нет `exported_at` / занятая БД / сбой бэкапа → `status="failed"`,
+  исключение наружу не идёт, **отметка НЕ пишется** (следующий старт повторит); сбой бэкапа → импорт не выполняется.
+- `autoload_catalog(ctx, path=BUNDLED_CATALOG_PATH) -> AutoloadResult` — обёртка для `main.py`: `asyncio.to_thread` (не в цикле
+  событий), успех/пропуск — только лог (INFO; отклонённые строки файла — WARN), сбой — WARN + сообщение владельцу «⚠️ Каталог
+  каналов из файла репозитория не загружен: <ошибка>. Бот работает дальше, загрузка повторится при следующем старте.». Никогда
+  не бросает (неожиданное исключение → `log.exception` + то же сообщение). `main.py` запускает её фоновой задачей перед
+  `scheduler.start()`, старт её не ждёт.
+- Первый старт на базе с непустым каталогом: бэкап всей БД (у владельца ~100 МБ, разово), каналы из файла, которых нет в базе,
+  добавляются как `candidate`; локальные `rejected` остаются `rejected`.
+- **Обновление файла — вручную владельцем, не автоматически:**
+  `.\.venv\Scripts\python.exe scripts/catalog_export.py --out data/catalog/channel_catalog.json --overwrite` (база только на
+  чтение, `rejected` не выгружаются) → проверить строку итога → `git add data/catalog/channel_catalog.json` → коммит → пуш.
+  У остальных операторов файл подхватится после `git pull` и рестарта. Каждая версия (~10 МБ) остаётся в истории git;
+  в образцах постов есть контакты из публичных вакансий — допустимо в приватной репе, при открытии репы файл убрать из истории.
 
 **Чистка мусора — `core/catalog_cleanup.py` (чистое) + `scripts/catalog_cleanup.py` (I/O), #149, 13.11:**
 - `classify_junk(row, *, now, network=frozenset(), dead_days=90, spam_min=0.5, no_jobs_min_posts=30) -> list[str]` — причины

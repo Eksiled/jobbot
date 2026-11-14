@@ -113,8 +113,8 @@ async def show_onboard(ctx: AppContext, msg: Message) -> None:
     rows, breakdown, dropped = _onboard_candidates(ctx, with_breakdown=True)
     if not rows:
         if ctx.db.catalog_labeled_count() == 0:
-            await msg.answer('В каталоге нет размеченных каналов — загрузи свежий файл каталога '
-                             '(scripts/catalog_import.py).')
+            await msg.answer('В каталоге нет размеченных каналов — каталог приходит с кодом и '
+                             'загружается при старте бота: обнови код (git pull) и перезапусти бота.')
         else:
             await msg.answer('Подходящих каналов для очереди не найдено.')
         return

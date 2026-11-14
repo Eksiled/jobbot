@@ -18,6 +18,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from functools import wraps
@@ -289,6 +290,24 @@ def connect_readonly(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def backup_database(path: str | Path, tag: str) -> Path:
+    """Create an exclusive SQLite backup, removing a partial copy on failure."""
+    folder = Path(path).parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"db.sqlite.{datetime.now():%Y%m%d-%H%M%S}.{tag}"
+    created = False
+    try:
+        with target.open("xb"):
+            created = True
+        with closing(connect_readonly(path)) as source, closing(sqlite3.connect(target)) as dest:
+            source.backup(dest)
+    except Exception:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def cache_key(*parts: str) -> str:

@@ -101,6 +101,11 @@
   ключ сортировки в `starter_set`; порядок `quality_score DESC, username`; `with_samples=False` — те же строки без
   `sample_posts`, для лёгкой перепроверки по кнопке `onb:go`).
 
+- **Бэкап (14.11, #156):** `backup_database(path, tag) -> Path` (функция модуля) — копия БД через sqlite backup API из
+  read-only соединения в `<папка БД>/backups/db.sqlite.<YYYYmmdd-HHMMSS>.<tag>`; файл создаётся эксклюзивно, при сбое
+  недописанная копия удаляется. Зовёт `core/catalog_autoload` (перед первой автозагрузкой каталога). kv-ключ `catalog_autoload` —
+  отметка автозагрузки каталога (`docs/modules/catalog.md`).
+
 ## Инварианты-грабли
 - **Идемпотентность/дедуп (конвенция проекта):** HH — по `vacancy_id` (`hh_seen`) + канонический
   ключ против регион-дублей; TG — по `content_hash` (дедуп репостов, в т.ч. против истории).

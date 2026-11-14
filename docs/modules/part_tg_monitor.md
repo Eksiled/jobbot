@@ -221,7 +221,7 @@
   NOT_RESOLVED/REMOVED, `settings_ok`, `join_attempt_failed`) · `normalize` · `select_candidates` (минус
   мониторимые/removed/уже в очереди) · `starter_set` / `word_match` / `words_pattern` (стартовый набор, ниже) ·
   `may_process` (дневной кап + флуд) · `next_tick_seconds` · `next_onboard_action(start, available)` →
-  `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested` (чтобы ретрай mute или проверка
+  `(kind, next_start)` — round-robin тика по `activation`/`settings`/`requested`/`join` (#150 К6) (чтобы ретрай mute или проверка
   заявки не голодили подключение новых каналов) · `cleanup_sets` → `(queue_block, legacy_block)` ·
   `progress_text` («Слушаю N из M (push a, pull b) · в очереди K · ошибок F»). `completion_text(new, counts, total)` (12.11) — текст уведомления «Онбординг каналов завершён: +N новых · всего на чтении M · ошибок F» + строка «Подробно: …»; `new` не int → без «+N новых». `new` = `DB.onboard_done_since(<начало пакета>)`, начало пакета хранится в kv `onboard_batch_started` (переживает рестарт посреди пакета; ставится, когда появилась работа, удаляется после уведомления; сбой kv → WARN). Одобренная в этом пакете заявка из прошлого пакета тоже считается новой (осознанно).
 - **Стартовый набор по меткам каталога (#153, 14.11).** `starter_set(candidates, directions, *, words,
@@ -245,6 +245,49 @@
   `word_match(row, pattern) -> (title_hit, post_share)`. Битый `sample_posts` (не JSON-массив строк) = «постов нет»
   + ОДИН WARN на вызов (класс B: не падаем и не считаем вердиктом). Повторный `/channels` даёт следующую партию
   (поставленные в очередь исключает `select_candidates`).
+- **Стартовые каналы после анкеты (#150 К6, 14.11).** Чистое: `STARTER_META_KEY` (kv `onboard_starter` =
+  `{"directions": [...], "general": bool}`) · `parse_starter_state(raw)` (NULL → ничего не выдано; битый JSON —
+  класс B: считаем, что общие уже выданы, WARN) · `starter_quota(state, direction, *, targeted, general)` →
+  `(targeted, general)` или `None` (направление получает целевые один раз; общие — один раз на установку, первому
+  профилю; нехватку целевых второго профиля `starter_set` всё равно добирает общими — уже стоящие в очереди исключены, дублей нет) ·
+  `starter_state_after(state, direction, profile_key, *, targeted_given, general_given)` (направление / общие помечаются выданными,
+  только если реально встал хоть один канал этого вида) · `split_starter(assigned, breakdown, direction)` → (целевые,
+  общие) · `starter_report_text(targeted, general, direction_name, *, tick_minutes, daily_cap)` — отчёт списком ·
+  `starter_already_text(direction_name)` — «уже подключены для другого твоего профиля — новых не добавляю» (2а) ·
+  `starter_same_profile_text()` — повтор анкеты того же профиля: «каналы под этот профиль уже подключены» (2б;
+  состояние хранит `profiles` = {профиль: направление}; `starter_same_profile(state, key, direction)` — «тот же» только при
+  том же направлении: повтор анкеты с ДРУГИМ направлением получает набор под новое, общие не дублируются — Жа) ·
+  `prune_starter_profiles(state, keys)` — удалённые / переименованные профили выпадают из состояния ·
+  `gave_up_line(gave_up)` — «Не удалось подписаться: @x — читаю без подписки; @y — канал закрыт; @z — канал не
+  найден» (группы по причине, Зб) ·
+  `join_step(outcome, error, permanent)` → `push`/`paused`/`requested`/`stop`/`retry` · `counts_as_join_attempt(outcome)` (своя
+  подписка / removed — запроса не было, лимит не тратится) · `final_catch_up(row)` (push-строка ждёт догона). Режим 4а — строка ставится `mode='pull'`, `join_state='wanted'`
+  (`DB.onboard_enqueue_starter`): pull-активация (один резолв за тик, под дневным капом) → чтение без подписки →
+  **вступления — только когда ВСЕ строки набора на чтении** (1в, 14.11: `DB.onboard_next_join(read_wait_attempts)`
+  молчит, пока есть строка ЭТОГО набора — колонка `starter_set`, id одного прогона — в `queued`/`joining`; так
+  вступления не тормозят подключение на чтение, а набор второго профиля не держит первый; строка, не подключившаяся на
+  чтение за `onboard.starter_read_wait_attempts` неудач `read_failures` (их считает `_record_error` только для
+  стартовых строк и без FloodWait), перестаёт держать набор — 1а) →
+  `join_one(ctx, row, join)` (I/O; новое действие `join` в round-robin тика, только при `may_process` и без
+  `onboard_push_paused`; ТОЛЬКО по кэшу `peer_id`+`access_hash` — без резолва; лог `activation_attempt` detail=`join` —
+  общий дневной кап, пишется после результата и только если запрос мог уйти в Telegram) → успех: `mode='push'`, `join_state='final_read'`, живой слушатель (через `join` из `__init__`),
+  не-свой канал → `extra_channels.txt` → следующий `pull_pass` читает строку ОДИН раз (догон дыры с прошлого чтения),
+  ставит `join_state=NULL` — дальше только живой поток. Пересечение догона и живого потока гасит дедуп `tg_seen`.
+  Отказы: `ChannelsTooMuch` → пауза подписок + алерт; `InviteRequestSent` (Ла) → обычный статус `requested`
+  (`join_state` остаётся `wanted`; пока ждёт — канал по-прежнему читается pull, его отдаёт `DB.onboard_pull_active`;
+  `ChannelPrivate` при таком чтении → `join_state='request_only'`, чтение прекращается, заявка остаётся),
+  `check_requested` раз в 6 ч; одобрено → `active` + `mode='push'` + живой слушатель,
+  у стартовой строки `join_state='final_read'` (один догон за время ожидания), `/cleanup`/`/unlisten` видят подписку
+  бота; permanent / removed → `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log
+  tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),
+  повтор позже; на `onboard.starter_join_max_attempts` (3а) — `join_state=NULL` + WARN + `action_log`
+  `tg_onboard/join_gave_up` (detail `attempts`), канал только на чтении; такие каналы пакета
+  (`DB.onboard_join_gave_up_since`) — строкой `gave_up_line` в `completion_text(new, counts, total, gave_up=())`.
+  Закрытый канал на догоне (`ChannelPrivate` при `final_read`) — строка остаётся active push (подписку бота видят
+  `/cleanup`/`/unlisten`), снимается только догон. `onboard_has_work(db)` — есть ли работа для уведомления
+  «онбординг завершён»; вступления на паузе подписок работой не считаются. Пауза подписок и запись в
+  `extra_channels.txt` — общие хелперы `_pause_push` / `_persist_extra` (и `process_one`, и `join_one`).
+  Точка входа — `core.diagnostics.start_starter_channels(ctx, profile_key)` (см. `diagnostics.md`).
 - **I/O (`channel_onboard_io.py`):** `join_channel` (dialogs → ОДИН `get_entity` → `JoinChannelRequest` →
   сразу `apply_settings` = mute навсегда + archive folder_id=1) · `process_one` (ОДИН канал за вызов) ·
   `retry_one_settings` (дозаливка mute/archive из диалогов, без резолва) · `onboard_loop` (фон `tg_onboard`,
@@ -277,7 +320,7 @@
   (entity из диалогов), с паузой и стопом на флуде, `left` только после успешной отписки; кэш индекса
   диалогов `dialogs_index` (TTL 120 с, `invalidate_dialogs` после join/leave); при флуде на join кэшируются
   peer_id+access_hash (повтор без резолва); `InviteRequestSent` → статус `requested`, проверка раз в 6 ч из
-  диалогов; неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
+  диалогов (одобрено → `active` + `mode='push'`); неоднозначная (не-RPC/сетевая) ошибка join оставляет `joining`; обновление строки — под тем же
   локом, что join (`locked=True`, без повторного захвата); снятие слушателя и по channel id; тик — round-robin
   (активация / дозаливка mute+archive / проверка заявок); канал пропал из диалогов → `settings_ok=2`, ретрай
   прекращается; превью `/channels`/`/cleanup` одноразовые и ограничены.

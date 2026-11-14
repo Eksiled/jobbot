@@ -731,25 +731,119 @@ def _onboard_still_eligible(ctx):
             for row in _eligible_catalog_rows(ctx, with_samples=False)}
 
 
-def _onboard_candidates(ctx, *, with_breakdown=False):
-    """Ranked starter set for the /channels preview. `with_breakdown=True` →
-    (assigned, breakdown, dropped) — dropped = general rows irrelevant to profile words."""
+def _onboard_candidates(ctx, *, with_breakdown=False, directions=None, targeted=None,
+                        general=None):
+    """Ranked starter set for the /channels preview (all profile directions, config
+    quotas) or, with explicit `directions`/`targeted`/`general`, for the post-questionnaire
+    starter run (#150 К6). `with_breakdown=True` → (assigned, breakdown, dropped) —
+    dropped = general rows irrelevant to profile words."""
     from core.direction import active_directions, profile_target_domains, profile_word_sets
     from part_tg_monitor.channel_onboard import starter_set
     cfg = ctx.app.cfg.onboard
     selected = _eligible_catalog_rows(ctx, with_samples=True)
-    directions = active_directions(ctx.app)
+    directions = active_directions(ctx.app) if directions is None else directions
     if not directions:
         ctx.log.warning('[onboard] skipping direction-based channel assignment: no profile directions')
         return ([], None, 0) if with_breakdown else []
     assigned, breakdown, dropped = starter_set(
         selected, directions, words=profile_word_sets(ctx.app),
         domain_priority=profile_target_domains(ctx.app),
-        targeted_per_direction=cfg.starter_targeted, general_count=cfg.starter_general,
+        targeted_per_direction=cfg.starter_targeted if targeted is None else targeted,
+        general_count=cfg.starter_general if general is None else general,
         weak_min_posts=cfg.weak_label_min_posts)
     if with_breakdown:
         return assigned, breakdown, dropped
     return assigned
+
+
+def start_starter_channels(ctx, profile_key: str) -> str:
+    """#150 К6 — entry point for the questionnaire right after the summary: queue the
+    starter channels for profile `profile_key` without confirmation and return the
+    report text (lists of channels) for the caller to send.
+
+    Quotas: `onboard.starter_targeted` rows with `purpose_direction` = the profile
+    direction + `onboard.starter_general` general rows, general only once per install;
+    a direction's shortage is filled from general rows. A direction that already got
+    its starter set gets nothing new (2а); a quota counts as given only when at least one
+    channel of it was queued. Joins start after every starter row is on reading (1в).
+    Rows go in as pull (read without subscription, resolved one per onboard tick) with
+    `join_state='wanted'`; the onboard loop joins them in the background within the
+    daily cap. Never calls Telegram."""
+    import json
+
+    from core.direction import direction_label, profile_direction
+    from part_tg_monitor.channel_onboard import (
+        STARTER_META_KEY,
+        parse_starter_state,
+        prune_starter_profiles,
+        split_starter,
+        starter_already_text,
+        starter_quota,
+        starter_report_text,
+        starter_same_profile,
+        starter_same_profile_text,
+        starter_state_after,
+    )
+    cfg = ctx.app.cfg.onboard
+    # Single-profile installation: no `profiles` dict, the one profile is `app.profile`.
+    profiles = getattr(ctx.app, 'profiles', None) or {profile_key: getattr(ctx.app, 'profile', None)}
+    profile = profiles.get(profile_key)
+    direction = profile_direction(profile) if profile is not None else None
+    if direction is None:
+        ctx.log.warning('[onboard] стартовые каналы: у профиля %r нет направления', profile_key)
+        return ('Стартовые каналы не подключил: у профиля не указано направление. '
+                'Добрать каналы можно командой /channels.')
+    # Compare-and-set on the starter meta: a concurrent run for another profile makes
+    # the enqueue return None, then the quotas are recomputed from the fresh state.
+    for _ in range(3):
+        raw = ctx.db.get_meta(STARTER_META_KEY)
+        state = prune_starter_profiles(parse_starter_state(raw), profiles)
+        if starter_same_profile(state, profile_key, direction):
+            return starter_same_profile_text()
+        quota = starter_quota(state, direction, targeted=cfg.starter_targeted,
+                              general=cfg.starter_general)
+        if quota is None:
+            # Another profile of this direction got the set: remember this profile too,
+            # so its own repeat is told apart (2б).
+            covered = json.dumps(starter_state_after(state, direction, profile_key,
+                                                     targeted_given=False, general_given=False))
+            if ctx.db.onboard_enqueue_starter([], meta_key=STARTER_META_KEY, expected_meta=raw,
+                                              meta_value=lambda inserted, covered=covered: covered) is None:
+                continue
+            return starter_already_text(direction_label(direction))
+        targeted_due, general_due = quota
+        assigned, breakdown, _ = _onboard_candidates(
+            ctx, with_breakdown=True, directions=[direction], targeted=targeted_due,
+            general=general_due)
+        if not assigned and ctx.db.catalog_labeled_count() == 0:
+            ctx.log.warning('[onboard] стартовые каналы: в каталоге нет размеченных каналов')
+            return ('Стартовые каналы не подключил: каталог каналов пуст. Обнови код и '
+                    'перезапусти бота, потом добери каналы командой /channels.')
+        targeted, general = split_starter(assigned, breakdown, direction)
+        scores = {name: score for name, _, score in assigned}
+
+        def meta_value(inserted, state=state, targeted=targeted, general=general):
+            done = set(inserted)
+            return json.dumps(starter_state_after(
+                state, direction, profile_key, targeted_given=any(name in done for name in targeted),
+                general_given=any(name in done for name in general)))
+
+        inserted = ctx.db.onboard_enqueue_starter(
+            [(name, scores[name]) for name in targeted + general],
+            meta_key=STARTER_META_KEY, expected_meta=raw, meta_value=meta_value)
+        if inserted is not None:
+            break
+    else:
+        ctx.log.warning('[onboard] стартовые каналы: состояние меняется параллельно, не поставил')
+        return 'Стартовые каналы не подключил — повтори позже или добери командой /channels.'
+    inserted = set(inserted)
+    ctx.db.log('tg_onboard', 'starter_enqueued', target=profile_key,
+               detail=f'dir={direction} targeted={len(targeted)} general={len(general)} '
+                      f'inserted={len(inserted)}')
+    return starter_report_text([name for name in targeted if name in inserted],
+                               [name for name in general if name in inserted],
+                               direction_label(direction), tick_minutes=cfg.tick_minutes,
+                               daily_cap=cfg.daily_cap)
 
 
 def _unlisten_choice(ctx, username):

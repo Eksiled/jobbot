@@ -209,6 +209,141 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
              for row in chosen], breakdown, dropped)
 
 
+# #150 К6: стартовые каналы после анкеты. Состояние — JSON в kv:
+# {"directions": [...направления, получившие целевые...], "general": true|false,
+#  "profiles": {профиль: направление, под которое ему уже подключён набор}}.
+STARTER_META_KEY = 'onboard_starter'
+
+
+def parse_starter_state(raw):
+    """Starter state from meta. NULL -> nothing given yet. Broken JSON -> class B: not
+    a verdict "nothing given" — treat general as already given (never duplicate it)."""
+    if raw is None:
+        return {'directions': [], 'general': False, 'profiles': {}}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        log.warning('[onboard] битое состояние стартовых каналов %r — общие повторно не даю', raw)
+        return {'directions': [], 'general': True, 'profiles': {}}
+
+    directions = data.get('directions')
+    directions = [d for d in directions if isinstance(d, str)] if isinstance(directions, list) else []
+    profiles = data.get('profiles')
+    profiles = ({key: value for key, value in profiles.items()
+                 if isinstance(key, str) and isinstance(value, str)}
+                if isinstance(profiles, dict) else {})
+    return {'directions': directions, 'general': bool(data.get('general', True)),
+            'profiles': profiles}
+
+
+def prune_starter_profiles(state, profile_keys):
+    """Drop deleted / renamed profiles from the starter state (finding 5)."""
+    keys = set(profile_keys)
+    return {**state, 'profiles': {key: value for key, value in state['profiles'].items()
+                                  if key in keys}}
+
+
+def starter_same_profile(state, profile_key, direction):
+    """This profile already got the set for THIS direction (2б); a changed direction
+    on a repeated questionnaire is not "the same" (Жа)."""
+    return state['profiles'].get(profile_key) == direction
+
+
+def starter_quota(state, direction, *, targeted, general):
+    """(targeted, general) quotas for one profile's starter run, or None if nothing is
+    due. A direction gets its targeted quota once; the general quota is given once per
+    installation (the first profile); a later profile's targeted shortage is still
+    filled from general rows inside `starter_set` (rows already queued are excluded)."""
+    targeted_due = 0 if direction in state['directions'] else targeted
+    general_due = 0 if state['general'] else general
+    if not targeted_due and not general_due:
+        return None
+    return targeted_due, general_due
+
+
+def starter_state_after(state, direction, profile_key, *, targeted_given, general_given):
+    """State after a starter run: a direction / the general quota counts as given only
+    if at least one channel of that kind was actually queued; the profile is recorded
+    once its direction is covered (to tell "this profile" from "another profile")."""
+    directions = list(state['directions'])
+    if targeted_given and direction not in directions:
+        directions.append(direction)
+    profiles = dict(state['profiles'])
+    if direction in directions:
+        profiles[profile_key] = direction
+    return {'directions': directions, 'general': bool(state['general'] or general_given),
+            'profiles': profiles}
+
+
+def split_starter(assigned, breakdown, direction):
+    """`starter_set` output -> (targeted names, general names): targeted rows come first."""
+    names = [name for name, _, _ in assigned]
+    count = (breakdown or {}).get(direction, 0)
+    return names[:count], names[count:]
+
+
+def starter_same_profile_text():
+    """Report when the questionnaire of the same profile is confirmed again (2б)."""
+    return ('Каналы под этот профиль уже подключены — новых не добавляю. '
+            'Добрать ещё — командой /channels.')
+
+
+def starter_already_text(direction_name):
+    """Report when another profile of the same direction already got the set (2а)."""
+    return (f'Стартовые каналы под направление «{direction_name}» уже подключены для другого '
+            'твоего профиля — новых не добавляю, этот профиль будет читать те же каналы. '
+            'Добрать ещё — командой /channels.')
+
+
+def starter_report_text(targeted, general, direction_name, *, tick_minutes, daily_cap):
+    """Report for the user after the questionnaire summary: lists of channels."""
+    if not targeted and not general:
+        return ('Новых стартовых каналов под твой профиль не нашлось — '
+                'добрать вручную можно командой /channels.')
+    lines = [f'Подключаю стартовые каналы: {len(targeted) + len(general)}. '
+             'Сначала все поставлю на чтение без подписки, потом подпишусь на них в фоне '
+             f'по одному — не чаще раза в {tick_minutes} мин и не больше {daily_cap} в день.']
+    if targeted:
+        lines.append(f'\nПод направление «{direction_name}» ({len(targeted)}):')
+        lines.extend('• @' + name for name in targeted)
+    if general:
+        lines.append(f'\nОбщие ({len(general)}):')
+        lines.extend('• @' + name for name in general)
+    lines.append('\nХод подключения — /channels_status, добрать ещё — /channels.')
+    return '\n'.join(lines)
+
+
+def counts_as_join_attempt(outcome):
+    """A join result spends a daily-cap slot only if a join request may have reached
+    Telegram: an own subscription (found in dialogs) or a removed channel sends none."""
+    return outcome not in (JoinOutcome.ALREADY_MEMBER, JoinOutcome.REMOVED)
+
+
+def final_catch_up(row):
+    """Push row joined from pull that still needs its one catch-up pull read."""
+    return 'join_state' in row.keys() and row['join_state'] == 'final_read'
+
+
+def join_step(result_outcome, error, permanent_errors):
+    """What the background join of a pull starter row does with the join result:
+    'push' — member now, switch to live reading after one catch-up pull read;
+    'paused' — Telegram subscription limit; 'requested' — join request sent, wait for
+    approval like the regular queue (Ла); 'stop' — never join, keep reading pull;
+    'retry' — transient, try later (FloodWait backoff is set by the I/O layer)."""
+    if result_outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
+        return 'push'
+    if error == 'ChannelsTooMuchError':
+        return 'paused'
+    if error == 'InviteRequestSentError':
+        return 'requested'
+    if (result_outcome == JoinOutcome.REMOVED
+            or (result_outcome != JoinOutcome.FLOOD and error in permanent_errors)):
+        return 'stop'
+    return 'retry'
+
+
 def may_process(attempts_today, daily_cap, in_flood):
     return not in_flood and attempts_today < daily_cap
 
@@ -279,7 +414,7 @@ def next_tick_seconds(tick_minutes, jitter_minutes, rng):
 
 
 def next_onboard_action(start, available):
-    kinds = ('activation', 'settings', 'requested')
+    kinds = ('activation', 'settings', 'requested', 'join')
     for offset in range(len(kinds)):
         index = (start + offset) % len(kinds)
         if kinds[index] in available:
@@ -314,9 +449,32 @@ def progress_text(counts, total):
             f' · ошибок {failed}')
 
 
-def completion_text(new, counts, total):
+_GAVE_UP_REASONS = {
+    'ChannelPrivateError': 'канал закрыт',
+    'UsernameNotOccupiedError': 'канал не найден',
+    'UsernameInvalidError': 'канал не найден',
+    'ChannelInvalidError': 'канал недоступен',
+}
+
+
+def gave_up_line(gave_up):
+    """«Не удалось подписаться: …» for the completion notice: [(username, reason)] grouped
+    by a readable reason; the attempts ceiling / transient errors -> «читаю без подписки»."""
+    groups = {}
+    for name, reason in gave_up:
+        groups.setdefault(_GAVE_UP_REASONS.get(reason, 'читаю без подписки'), []).append(name)
+    parts = [', '.join('@' + name for name in names) + ' — ' + label
+             for label, names in groups.items()]
+    return 'Не удалось подписаться: ' + '; '.join(parts) if parts else ''
+
+
+def completion_text(new, counts, total, gave_up=()):
+    """`gave_up` — [(username, reason)] starter channels the bot did not join (3а, Зб)."""
     push, pull, queued, requested, failed, _ = _progress_counts(counts, total)
     delta = f'+{new} новых · ' if type(new) is int else ''
-    return (f'Онбординг каналов завершён: {delta}всего на чтении {push + pull} · ошибок {failed}\n'
+    text = (f'Онбординг каналов завершён: {delta}всего на чтении {push + pull} · ошибок {failed}\n'
             f'Подробно: push {push} — подписка, pull {pull} — чтение без подписки'
             f' · ждут подключения {queued} · ждут одобрения заявки {requested}')
+    if gave_up:
+        text += '\n' + gave_up_line(gave_up)
+    return text

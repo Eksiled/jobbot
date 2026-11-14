@@ -95,7 +95,17 @@
   (`source_channel` → MAX `created_at` relevant-вакансий; для чистки pull) · хэштег-discovery: `hashtag_action_count_since(action, since)`
   (`action_log tg_hashtag`: `search_call`/`enqueue`), `catalog_names()`, `import_catalog_rows(rows, *, fill=(), source='import') -> (added, ignored, filled)` (перенос каталога, `scripts/catalog_import.py`: INSERT OR IGNORE одной транзакцией через SAVEPOINT — сбой посреди пачки = 0 строк; колонки фильтруются по `catalog_transfer.EXPORT_COLUMNS`; строки `fill` — уже существующие: колонки `catalog_transfer.FILL_COLUMNS` (`sample_posts` + метки `kind`/`purpose`/`purpose_direction`/`liveness`/`labeled_at`) дописываются ТОЛЬКО где локальное значение NULL, по каждой колонке (`COALESCE(local, incoming)`), `filled` — число строк, где дописана хоть одна; 14.11, #153), `set_catalog_samples(samples) -> int` (14.11, #153: `{username: [тексты]}` → `sample_posts` JSON `ensure_ascii=False`, одна транзакция, только существующие строки, возвращает число обновлённых; пишет `scripts/catalog_samples.py`), `insert_hashtag_catalog_channel(username, **fields)` (INSERT OR
   IGNORE — существующую строку каталога не перезаписывает),   `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
-  `onboard_observation_sequence`), `onboard_pull_active`, `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
+  `onboard_observation_sequence`), `onboard_pull_active` (активные pull + push с `join_state='final_read'` — им нужен
+  один догон + стартовые pull в `requested` с `join_state='wanted'` — читаются, пока ждут одобрения, #150 К6), `onboard_enqueue_starter(rows, *, meta_key, expected_meta, meta_value) -> list[str] | None` (#150 К6:
+  `(username, score)` → pull + `join_state='wanted'` + общий для прогона `starter_set` (uuid), INSERT OR IGNORE + запись meta в одной транзакции (SAVEPOINT) с
+  compare-and-set: meta уже не `expected_meta` → ничего не пишет, `None` (вызывающий пересчитывает); `meta_value` —
+  `callable(inserted) -> str`; возвращает вставленные имена), `onboard_next_join(read_wait_attempts)` (следующая активная pull-строка с
+  `join_state='wanted'` и кэшем `peer_id`+`access_hash` — по `join_attempts` ASC, `quality_score` DESC; пусто, пока
+  строка ТОГО ЖЕ набора (тот же `starter_set`) ещё в `queued`/`joining` и у неё меньше `read_wait_attempts`
+  неудач `read_failures` (FloodWait не считается) — 1в/1а), `onboard_join_gave_up_since(since)` → `[(username,
+  reason)]` (последняя причина на канал из `action_log tg_onboard/join_gave_up`: `attempts` — потолок, иначе имя ошибки
+  Telegram — для «онбординг завершён»). Колонки `channel_onboard.join_state` / `join_attempts` / `starter_set` /
+  `read_failures` (миграция `_MIGRATIONS`; индекс `ix_onboard_starter_set` — в `_migrate` после ALTER), `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
   (#153, 14.11 — по меткам каталога: `status <> 'rejected'`, `purpose='vacancies'`, `liveness IN (active_30d,
   active_90d)`, `kind IN (channel, chat)`, `spam_share` NULL или `< cutoff`; `tier` НЕ фильтр — только вторичный
   ключ сортировки в `starter_set`; порядок `quality_score DESC, username`; `with_samples=False` — те же строки без

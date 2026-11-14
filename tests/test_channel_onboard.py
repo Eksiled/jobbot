@@ -1164,7 +1164,9 @@ def test_round_robin_covers_all_available_actions():
         action, index = next_onboard_action(index, available)
         actions.append(action)
     assert actions == ['activation', 'settings', 'requested'] * 2
-    assert next_onboard_action(0, {'requested'}) == ('requested', 0)
+    assert next_onboard_action(0, {'requested'}) == ('requested', 3)
+    assert next_onboard_action(3, {'activation', 'join'}) == ('join', 0)
+    assert next_onboard_action(0, {'join'}) == ('join', 0)
 
 
 def test_settings_missing_dialog_stops_retries(tmp_path):

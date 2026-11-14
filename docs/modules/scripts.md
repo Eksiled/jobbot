@@ -11,12 +11,12 @@
   «сбой проверки: Тип: текст», а не падение скрипта).
 - `Result(status, section, what, detail)` — `ok`/`fail`/`skip`; `⏭` = неприменимо на этой установке.
 - `parse_log(text) -> LogReport` — чистый разбор лога после ПОСЛЕДНЕГО старта (маркер «Jobbot запущен», блок запуска
-  начинается с первой строки «LLM:» прогона): ERROR/Traceback, «профиль … неполный», `[background] started`, строка `Catalog …`.
+  начинается с первой строки «LLM:» прогона; граница не определилась — `boundary=False`, проверки лога ⏭): ERROR/Traceback, «профиль … неполный», `[background] started`, строка `Catalog …`.
 - `check_schema`, `check_rejected_not_queued`, `check_cleanup_and_unlisten` — БД (`open_ro`): колонки/индексы `channel_onboard`
   (включая `requested_at`), каналы `rejected` каталога не в очереди онборда, инварианты `cleanup_sets`/`classify_unlisten`.
 - `load_install(root)` — конфиг и профили установки без побочных эффектов (порядок слияния как `core.config.load_cfg`).
-- `check_negation` (на первом слове `role_exclude` профиля: «без X», «Не нужен X» проходят; «X», «Не боишься X», «X, опыт не нужен»
-  отсекаются; нет слов → ⏭), `check_stop_words`, `check_languages`, `check_countries` (через `part_onboard.form_flow.build_refs`),
+- `check_negation` (на первом ОДНОСЛОВНОМ слове `role_exclude` профиля: «без X», «Не нужен X» проходят; «X», «Не боишься X», «X, опыт не нужен»
+  отсекаются; нет слов или только многословные → ⏭), `check_stop_words`, `check_languages`, `check_countries` (через `part_onboard.form_flow.build_refs`),
   `check_letter_tone` (`text_gen.tone_rules/letter_variant/profile_tone` без нейросети), `check_backup_dry_run`
   (`powershell -ExecutionPolicy Bypass -File scripts/backup_db.ps1 -DryRun`).
 - `format_report`, `json_report`, `exit_code` (0 — нет ❌), `summary_line`.

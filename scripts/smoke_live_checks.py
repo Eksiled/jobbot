@@ -7,6 +7,8 @@
 функции ядра на фиксированных примерах (отрицание в запрещающих словах, уровни языков, разбор стран,
 нейтральное письмо, чистка каналов); `scripts/backup_db.ps1 -DryRun` печатает план бэкапов.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
+Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
+может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
 Вывод: строка на проверку `✅/❌/⏭ раздел — что — детали`, затем итог; код возврата 0, если нет ❌.
 ⏭ — проверка неприменима на этой установке (нет лога/БД/слов в профиле), не ошибка.
 """
@@ -98,7 +100,7 @@ _ERROR_RE = re.compile(r"^\S+ \S+ ERROR\b|^Traceback \(most recent call last\)")
 
 @dataclass
 class LogReport:
-    found_start: bool = False
+    boundary: bool = False
     lines_after_start: int = 0
     background_started: int = 0
     catalog_line: str = ""
@@ -107,24 +109,23 @@ class LogReport:
 
 
 def parse_log(text: str) -> LogReport:
-    """Разбор лога после ПОСЛЕДНЕГО старта. Старт — строка «Jobbot запущен»; если её нет (лог обрезан
-    ротацией) — берётся весь файл и found_start=False."""
+    """Разбор лога после ПОСЛЕДНЕГО старта. Старт — строка «Jobbot запущен»; блок запуска (профили, фоновые
+    задачи) логируется ДО неё и начинается первой строкой процесса («LLM: …»). Если граница не определяется
+    однозначно (нет строки старта; назад до «LLM:» упёрлись в прежний «Jobbot запущен»/«Start|Run polling» или
+    в начало файла — лог обрезан) — boundary=False, чужие прогоны в отчёт не попадают."""
     lines = text.splitlines()
     start = max((i for i, line in enumerate(lines) if _START_MARKER in line), default=None)
+    report = LogReport()
     if start is None:
-        # «[background] started» идёт ДО строки «Jobbot запущен»: откат к первой строке последнего блока
-        marks = [i for i, line in enumerate(lines) if _BACKGROUND_MARKER in line]
-        begin = 0
-        if marks:
-            begin = marks[-1]
-            while begin > 0 and _BACKGROUND_MARKER in lines[begin - 1]:
-                begin -= 1
-    else:
-        # блок запуска начинается раньше маркера: фоновые задачи и профили логируются до «Jobbot запущен»
-        begin = start
-        while begin > 0 and not _is_process_boundary(lines[begin - 1]):
-            begin -= 1
-    report = LogReport(found_start=start is not None)
+        return report
+    begin = start
+    while begin >= 0 and not _is_process_first_line(lines[begin]):
+        if begin < start and _is_previous_run_line(lines[begin]):
+            return report
+        begin -= 1
+    if begin < 0:
+        return report
+    report.boundary = True
     tail = lines[begin:]
     report.lines_after_start = len(tail)
     for line in tail:
@@ -139,9 +140,12 @@ def parse_log(text: str) -> LogReport:
     return report
 
 
-def _is_process_boundary(line: str) -> bool:
-    """Начало прогона: первая строка старта процесса (настройка LLM). Лог не ротируется внутри прогона."""
-    return _START_MARKER in line or ("LLM:" in line and "jobbot" in line)
+def _is_process_first_line(line: str) -> bool:
+    return "LLM:" in line and "jobbot" in line
+
+
+def _is_previous_run_line(line: str) -> bool:
+    return _START_MARKER in line or "Start polling" in line or "Run polling" in line
 
 
 def check_log(path: Path) -> list[Result]:
@@ -149,22 +153,22 @@ def check_log(path: Path) -> list[Result]:
     if not path.is_file():
         return [skip(section, "data/jobbot.log", "лога нет — бот на этой установке ещё не запускался")]
     report = parse_log(path.read_text(encoding="utf-8", errors="replace"))
-    scope = "после последнего старта" if report.found_start else "весь файл (маркер старта не найден)"
+    if not report.boundary:
+        return [skip(section, "граница последнего старта",
+                     "в логе нет строки «Jobbot запущен» с началом процесса (лог обрезан или бот не стартовал)")]
     results = [
-        fail(section, "ошибки ERROR/Traceback", f"{len(report.errors)} {scope}: {'; '.join(report.errors[:3])}")
-        if report.errors else ok(section, "ошибки ERROR/Traceback", f"нет {scope}"),
+        fail(section, "ошибки ERROR/Traceback", f"{len(report.errors)} после последнего старта: "
+             + "; ".join(report.errors[:3]))
+        if report.errors else ok(section, "ошибки ERROR/Traceback", "нет после последнего старта"),
         fail(section, "профиль неполный", "; ".join(report.incomplete[:3]))
         if report.incomplete else ok(section, "профиль неполный", "строк «профиль … неполный» нет"),
+        ok(section, "[background] started", f"запущено фоновых задач: {report.background_started}")
+        if report.background_started else
+        fail(section, "[background] started", "после старта нет ни одной фоновой задачи"
+             " (профиль не заполнен — фон ждёт анкету?)"),
+        ok(section, "автозагрузка каталога", report.catalog_line) if report.catalog_line
+        else skip(section, "автозагрузка каталога", "строки «Catalog loaded/autoload» нет в этом прогоне"),
     ]
-    if report.background_started:
-        results.append(ok(section, "[background] started", f"запущено фоновых задач: {report.background_started}"))
-    elif not report.found_start:
-        results.append(skip(section, "[background] started", "лог без маркера старта — проверить нечего"))
-    else:
-        results.append(fail(section, "[background] started", "после старта нет ни одной фоновой задачи"
-                            " (профиль не заполнен — фон ждёт анкету?)"))
-    results.append(ok(section, "автозагрузка каталога", report.catalog_line) if report.catalog_line
-                   else skip(section, "автозагрузка каталога", "строки «Catalog loaded/autoload» нет в этом прогоне"))
     return results
 
 
@@ -201,7 +205,7 @@ def check_rejected_not_queued(conn: sqlite3.Connection) -> Result:
     if not rejected:
         return skip(section, what, "в каталоге нет каналов со статусом rejected")
     queued = [normalize(row["username"]) for row in
-              conn.execute("SELECT username FROM channel_onboard WHERE status IN ('queued','joining','requested')")]
+              conn.execute("SELECT username FROM channel_onboard WHERE status IN ('queued','joining')")]
     leaked = sorted(name for name in queued if name in rejected)
     if leaked:
         return fail(section, what, f"в очереди {len(leaked)} rejected: {', '.join('@' + n for n in leaked[:5])}")
@@ -280,16 +284,21 @@ def check_profiles(install: Install) -> list[Result]:
 
 
 def check_negation(install: Install) -> list[Result]:
-    """#158: на реальном слове из role_exclude профиля — отрицание снимает отказ, не-отрицание — нет."""
+    """#158: на реальном однословном элементе role_exclude профиля — отрицание снимает отказ, не-отрицание — нет."""
     from core.text_match import forbidden_hit
 
     section = "отрицание"
     rules = install.cfg.tg_monitor.filter.negation
     results = []
     for key, profile in install.profiles.items():
-        words = [w for w in profile.role_exclude if w and w.strip()]
-        if not words:
+        listed = [w.strip() for w in profile.role_exclude if w and w.strip()]
+        if not listed:
             results.append(skip(section, f"профиль {key}", "пропущено: в профиле нет запрещающих слов"))
+            continue
+        # окно «после» (массовый подбор НЕ нужен) действует только для однословного элемента
+        words = [w for w in listed if len(w.split()) == 1]
+        if not words:
+            results.append(skip(section, f"профиль {key}", "пропущено: в профиле нет однословных запрещающих слов"))
             continue
         word = words[0].strip()
         should_pass = [f"Рекрутер, без {word}", f"Не нужен {word}", f"Recruiter without {word}"]
@@ -343,37 +352,45 @@ def check_languages(install: Install) -> list[Result]:
 
 
 def check_countries(install: Install) -> list[Result]:
-    from core.onboard_form import Reject, resolve_countries
+    from core.onboard_form import Reject, field_by_key, resolve_countries
     from part_onboard.form_flow import build_refs
 
     section = "страны"
     refs = build_refs(install.cfg)
+    limit = field_by_key("relocation_ready").list_limit
     results = []
 
-    typo = resolve_countries("Грузия, Вьетнм, Кипр", refs, limit=10)
-    good = resolve_countries("Грузия, Вьетнам, Кипр", refs, limit=10)
+    typo = resolve_countries("Грузия, Вьетнм, Кипр", refs, limit=limit)
+    good = resolve_countries("Грузия, Вьетнам, Кипр", refs, limit=limit)
     what = "опечатка «Вьетнм» → пример и исправление одного пункта"
     if isinstance(typo, Reject) and typo.index == 1 and not isinstance(good, Reject) and len(good) == 3:
         results.append(ok(section, what, f"Reject(index=1), после правки: {', '.join(good)}"))
     else:
         results.append(fail(section, what, f"опечатка → {typo!r}; исправленный → {good!r}"))
 
-    groups = resolve_countries("Европа, Латам", refs, limit=10, allow_groups=True)
+    groups = resolve_countries("Европа, Латам", refs, limit=limit, allow_groups=True)
     results.append(ok(section, "группы по-русски «Европа, Латам»", ", ".join(groups)) if isinstance(groups, list)
                    else fail(section, "группы по-русски «Европа, Латам»", f"отказ: {groups.reason}"))
-    group_typo = resolve_countries("Евросоюзз", refs, limit=10, allow_groups=True)
+    group_typo = resolve_countries("Евросоюзз", refs, limit=limit, allow_groups=True)
     results.append(ok(section, "«Евросоюзз» → отказ с примером", f"пример: {group_typo.example}")
                    if isinstance(group_typo, Reject) else fail(section, "«Евросоюзз» → отказ с примером",
                                                                f"принято: {group_typo!r}"))
 
-    too_many = resolve_countries(", ".join(sorted(refs.known_countries)[:11]), refs, limit=10)
-    results.append(ok(section, "11 стран → отказ по лимиту", "Reject") if isinstance(too_many, Reject)
-                   else fail(section, "11 стран → отказ по лимиту", "принято"))
+    names = sorted(refs.known_countries)[:limit + 1]
+    what = f"{limit + 1} стран → отказ по лимиту"
+    if len(names) <= limit:
+        results.append(skip(section, what, "в справочнике стран слишком мало записей"))
+    else:
+        too_many = resolve_countries(", ".join(names), refs, limit=limit)
+        results.append(ok(section, what, "Reject") if isinstance(too_many, Reject)
+                       else fail(section, what, "принято"))
 
     disputed = ("США", "ОАЭ", "ЮАР", "Кот-д’Ивуар")
-    bad = [name for name in disputed if isinstance(resolve_countries(name, refs, limit=10), Reject)]
+    bad = [name for name in disputed if isinstance(resolve_countries(name, refs, limit=limit), Reject)]
     results.append(fail(section, "спорные написания", f"не распознаны: {', '.join(bad)}") if bad
                    else ok(section, "спорные написания", ", ".join(disputed)))
+    results.append(skip(section, "регион HH для страны",
+                        "локального справочника регионов HH нет (core.catalogs берёт его запросом к HH) — ручной пункт"))
     return results
 
 

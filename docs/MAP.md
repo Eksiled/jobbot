@@ -71,7 +71,7 @@
 `tg_threads` · `tg_autopilot_shadow` · `action_log` · `kv` · `metrics_daily` · `llm_cache`
 
 ## Скрипты вне бота — `scripts/`
-`catalog_build` · `catalog_cleanup` (мягкая пометка мусора) · `catalog_labels` (метки kind/purpose/liveness) · `catalog_collector` (similar — 2-й аккаунт) · `tgstat` · `catalog_label_directions` · `catalog_export` / `catalog_import` (каталог → партнёру) · … · `smoke_live_checks` (дымовая проверка установки, только чтение)
+`catalog_build` · `catalog_cleanup` (мягкая пометка мусора) · `catalog_labels` (метки kind/purpose/liveness) · `catalog_collector` (similar — 2-й аккаунт) · `tgstat` · `catalog_label_directions` · `catalog_export` / `catalog_import` (каталог → партнёру) · …
 
 ## Связи (стрелки карты)
 | Откуда → куда | Что передаётся |

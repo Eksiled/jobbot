@@ -1,9 +1,12 @@
 """scripts/smoke_live_checks.py: чистые части — разбор лога, схема БД, отчёт, код возврата, класс B."""
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 from core.config import NegationCfg
 from scripts import smoke_live_checks as smoke
+
+ROOT = Path(__file__).resolve().parents[1]
 
 OLD_RUN = """\
 2026-11-14 10:00:00 INFO    jobbot: LLM: deepseek (deepseek-chat): да
@@ -21,7 +24,7 @@ NEW_RUN = """\
 
 def test_parse_log_takes_only_last_run():
     report = smoke.parse_log(OLD_RUN + NEW_RUN)
-    assert report.found_start
+    assert report.boundary
     assert report.errors == []
     assert report.background_started == 2
     assert report.catalog_line == "Catalog autoload: skipped_same"
@@ -38,12 +41,18 @@ def test_parse_log_finds_errors_incomplete_and_traceback():
     assert len(report.incomplete) == 1
 
 
-def test_parse_log_without_start_marker_uses_last_background_block():
-    text = ("2026-11-15 01:00:00 ERROR   jobbot: давно\n"
-            "2026-11-15 01:23:01 INFO    jobbot: [background] started tg_pull\n")
-    report = smoke.parse_log(text)
-    assert not report.found_start
-    assert report.errors == [] and report.background_started == 1
+def test_parse_log_without_reliable_boundary_is_skip(tmp_path):
+    # нет строки старта
+    assert not smoke.parse_log("2026-11-15 01:23:01 INFO    jobbot: [background] started tg_pull\n").boundary
+    # перед стартом нет «LLM:» (обрезанный лог): упёрлись в прежний прогон
+    cut = ("2026-11-14 10:00:06 INFO    jobbot: Jobbot запущен.\n"
+           "2026-11-14 10:00:07 ERROR   jobbot: старая\n"
+           "2026-11-15 01:23:01 INFO    jobbot: [background] started habr\n"
+           "2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n")
+    assert not smoke.parse_log(cut).boundary
+    path = tmp_path / "jobbot.log"
+    path.write_text(cut, encoding="utf-8")
+    assert [r.status for r in smoke.check_log(path)] == [smoke.SKIP]
 
 
 def test_check_log_statuses(tmp_path):
@@ -54,7 +63,8 @@ def test_check_log_statuses(tmp_path):
     assert all(r.status == smoke.OK for r in smoke.check_log(path))
     path.write_text(NEW_RUN + "2026-11-15 02:00:00 ERROR   jobbot: boom\n", encoding="utf-8")
     assert [r.status for r in smoke.check_log(path)][0] == smoke.FAIL
-    path.write_text("2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n", encoding="utf-8")
+    path.write_text("2026-11-15 01:22:25 INFO    jobbot: LLM: x\n"
+                    "2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n", encoding="utf-8")
     assert any(r.status == smoke.FAIL and "[background]" in r.what for r in smoke.check_log(path))
 
 
@@ -114,6 +124,13 @@ def test_rejected_not_queued(tmp_path):
     result = smoke.check_rejected_not_queued(ro)
     ro.close()
     assert result.status == smoke.FAIL and "@bad" in result.detail
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE channel_onboard SET status='requested' WHERE username='@BAD'")
+    conn.commit()
+    conn.close()
+    ro = smoke.open_ro(path)
+    assert smoke.check_rejected_not_queued(ro).status == smoke.OK    # заявка — не очередь онборда
+    ro.close()
 
 
 def test_cleanup_and_unlisten_invariants(tmp_path):
@@ -158,8 +175,10 @@ def _install(role_exclude, stop_words=()):
 
 
 def test_negation_uses_profile_word_and_skips_without_words():
+    [result] = smoke.check_negation(_install(["cold calling", "холодн"]))
+    assert result.status == smoke.OK and "холодн" in result.what       # многословные пропускаются
     [result] = smoke.check_negation(_install(["cold calling"]))
-    assert result.status == smoke.OK and "cold calling" in result.what
+    assert result.status == smoke.SKIP and "однословных" in result.detail
     [result] = smoke.check_negation(_install([]))
     assert result.status == smoke.SKIP and "нет запрещающих слов" in result.detail
 
@@ -167,3 +186,55 @@ def test_negation_uses_profile_word_and_skips_without_words():
 def test_stop_words_check():
     assert smoke.check_stop_words(_install([])).status == smoke.SKIP
     assert smoke.check_stop_words(_install([], ["#резюме", "вебинар"])).status == smoke.OK
+
+
+def _real_install(profiles=None):
+    from core.config import Config
+    return SimpleNamespace(root=ROOT, cfg=Config(), profiles=profiles or {})
+
+
+def test_languages_check_on_default_config():
+    results = smoke.check_languages(_real_install())
+    assert [r.status for r in results] == [smoke.OK] * 4
+
+
+def test_languages_skip_when_level_word_removed():
+    install = _real_install()
+    install.cfg.onboard_form.language_level_words = {"basic": "A1"}
+    results = smoke.check_languages(install)
+    assert results[0].status == smoke.SKIP and results[1].status == smoke.OK
+
+
+def test_countries_check_on_default_config():
+    results = smoke.check_countries(_real_install())
+    assert [r.status for r in results if r.what != "регион HH для страны"] == [smoke.OK] * 5
+    hh = next(r for r in results if r.what == "регион HH для страны")
+    assert hh.status == smoke.SKIP
+
+
+def test_countries_limit_comes_from_form_field(monkeypatch):
+    import dataclasses
+
+    import core.onboard_form as form
+    original = form.field_by_key("relocation_ready")
+    monkeypatch.setattr(form, "field_by_key", lambda key: dataclasses.replace(original, list_limit=3))
+    results = smoke.check_countries(_real_install())
+    assert any(r.what == "4 стран → отказ по лимиту" and r.status == smoke.OK for r in results)
+
+
+def test_letter_tone_neutral_without_approved_tone():
+    profile = SimpleNamespace(style=None)
+    results = smoke.check_letter_tone(_real_install({"p": profile}))
+    assert [r.status for r in results] == [smoke.OK, smoke.OK]
+    assert "neutral" in results[1].detail
+
+
+def test_load_install_reads_root_without_writing(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "config" / "config.yaml").write_text((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"),
+                                                     encoding="utf-8")
+    install = smoke.load_install(tmp_path)
+    assert install.profiles == {} and install.root == tmp_path
+    assert smoke.check_profiles(install)[0].status == smoke.SKIP
+    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == []

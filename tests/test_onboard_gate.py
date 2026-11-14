@@ -210,7 +210,8 @@ def test_start_and_button(monkeypatch):
 
     async def scenario():
         dp = NS(message=NS(register=MagicMock()), callback_query=NS(register=MagicMock()))
-        ctx = NS(app=NS(profile=Profile(), profiles={}), notifier=NS(dp=dp, owner_id=1))
+        ctx = NS(app=NS(profile=Profile(), profiles={}, cfg=NS(onboard=NS(remind_check_minutes=30))),
+                 notifier=NS(dp=dp, owner_id=1), scheduler=MagicMock())
         monkeypatch.setattr(form_flow, "register", lambda _: None)
         start_form = AsyncMock()
         monkeypatch.setattr(form_flow, "start", start_form)

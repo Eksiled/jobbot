@@ -124,6 +124,16 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   не нужен. Если профиль потом откатился — каналы всё равно сброшены (на первом профиле ещё ничего не слушается).
 - Текст блокировки `GATE_TEXT` не просит прислать CV, а зовёт нажать «Начать» (или /onboard): CV без входа в анкету не принимается
   (решение владельца 1а).
+- **#150 К3 — напоминание о брошенной анкете (15.11):** задача планировщика `onboard_remind` (`part_onboard.setup`, НЕ через
+  `defer_until_ready` — у первой анкеты профиля ещё нет) раз в `onboard.remind_check_minutes` зовёт `form_flow.remind_tick(ctx)`:
+  под `_lock` читает черновик; ждёт CV / идёт обработка CV / черновик битый → молчит. Решение — чистая `part_onboard/remind_state.due`
+  (черновик не `redo`, без `applied`, не `remind_off`; ≥ `remind_after_hours` с более позднего из `updated_at` / `reminded_at`; местный
+  час (`tz_of`) не в тихих часах `remind_quiet_start..end`, `core.autopilot.in_quiet_hours`); нечитаемое время в черновике → WARN и
+  пропуск. Сообщение — `bot.send_message` (без `confirm()`) с кнопками «Продолжить» (`oform:cont`) / «Не напоминать»
+  (`oform:roff` → `remind_off=true` в черновике, ответ с путём возврата). `reminded_at` пишется только после успешной отправки.
+  После «Не напоминать» в меню «👥 Профили» (`profile_menu("prof")`) появляется «📝 Продолжить анкету» (`oform:cont`,
+  `form_flow.remind_is_off`). Напоминаем только о первой анкете, не о «пройти заново» (`redo`) — решение сессии, к утверждению.
+  Ключи черновика `reminded_at`, `remind_off` — необязательные (`check_draft` их не проверяет).
 
 ## `part_onboard/form_state.py` — чистые переходы анкеты
 Черновик + событие → новый черновик + сообщения (`Result(draft, messages, changed, stale)`, `Msg(text, rows)`); без Telegram,

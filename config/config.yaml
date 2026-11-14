@@ -4,6 +4,10 @@
 # ====================================================================
 
 onboard:
+  # remind_after_hours: 24     # напоминание о брошенной анкете: через сколько часов тишины
+  # remind_quiet_start: 22     # тихие часы напоминаний (местное время)
+  # remind_quiet_end: 9
+  # remind_check_minutes: 30   # как часто проверять
   # Хосты мессенджеров/соцсетей/форм: ссылка в хвосте поста на них — НЕ сторонний сайт для правила «агрегатор».
   aggregator_neutral_hosts: [max.ru, vk.com, vk.ru, vk.cc, vk.me, ok.ru, instagram.com, instagr.am, whatsapp.com, wa.me, x.com, twitter.com, t.co, youtube.com, youtu.be, facebook.com, fb.com, fb.me, m.me, tiktok.com, threads.net, threads.com, discord.gg, discord.com, viber.com, invite.viber.com, forms.gle, docs.google.com/forms, forms.yandex.ru, forms.yandex.com, forms.office.com]
 

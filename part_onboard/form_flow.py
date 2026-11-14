@@ -11,6 +11,7 @@ import json
 import logging
 import tempfile
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -37,7 +38,9 @@ from core.diagnostics import queue_existing_subscriptions, start_starter_channel
 from core.onboard import build_profile_yaml, extract_from_cv, select_hh_roles
 from core.onboard_form import Refs
 from core.onboard_gate import CB_START, DRAFT_KV_KEY
+from core.timeutils import tz_of
 from part_onboard import form_state as fs
+from part_onboard import remind_state as remind
 
 _LOG = logging.getLogger(__name__)
 
@@ -58,6 +61,9 @@ TEXT_ALREADY_APPLIED = "✅ Профиль „{title}“ уже создан п�
 TEXT_CHANNELS_CLEARED = "Каналы из общего config/config.yaml отключены; перезапуск не нужен."
 TEXT_CHANNELS_NOT_CLEARED = ("⚠️ Не удалось отключить каналы из общего config/config.yaml — бот продолжит их "
                              "слушать; проверь лог и подбери свои каналы командой /channels.")
+TEXT_REMIND = "📝 Ты не закончил анкету — без неё бот не ищет вакансии. Продолжим с того же места?"
+TEXT_REMIND_OFF = ("Ок, больше не напоминаю. Вернуться к анкете можно в любой момент: "
+                   "⚙️ Настройки → Профили → «Продолжить анкету» (или /onboard).")
 APPLIED = "applied"
 
 _waiting: dict[int, int] = {}
@@ -548,6 +554,8 @@ async def on_callback(ctx, cb) -> None:
             await _answer_cb(cb)
             await _drop_buttons(cb)
             await _commit(ctx, cb.message, fs.Result(draft, fs.current_view(draft, refs), changed=False))
+        elif data == fs.CB_REMIND_OFF:
+            await _remind_off(ctx, cb, draft)
         elif data == fs.CB_CANCEL:
             await _answer_cb(cb)
             await _drop_buttons(cb)
@@ -942,6 +950,58 @@ def _clear_inherited_channels(po, ctx) -> str:
         _LOG.warning("Could not clear the channels inherited from config.yaml", exc_info=True)
         return TEXT_CHANNELS_NOT_CLEARED
     return TEXT_CHANNELS_CLEARED
+
+
+async def remind_tick(ctx) -> None:
+    """Задача планировщика (#150 К3): напомнить о брошенной анкете. Обычная отправка, без `confirm()`."""
+    owner = ctx.notifier.owner_id
+    cfg = ctx.app.cfg.onboard
+    now = datetime.now(UTC)
+    local_hour = datetime.now(tz_of(ctx.app.cfg)).hour
+    async with _lock(owner):
+        if owner in _waiting or owner in _processing:
+            return
+        try:
+            status, draft = load_draft(ctx.db)
+        except Exception:
+            _LOG.warning("Could not read the onboarding draft for the reminder", exc_info=True)
+            return
+        if status != "ok" or not remind.due(draft, now, cfg.remind_after_hours, local_hour,
+                                           cfg.remind_quiet_start, cfg.remind_quiet_end):
+            return
+        try:
+            await ctx.notifier.bot.send_message(
+                owner, TEXT_REMIND,
+                reply_markup=_markup([[("Продолжить", fs.CB_CONTINUE), ("Не напоминать", fs.CB_REMIND_OFF)]]))
+        except Exception:
+            _LOG.warning("Could not send the questionnaire reminder", exc_info=True)
+            return
+        try:
+            save_draft(ctx.db, remind.mark_reminded(draft, now))
+        except Exception:
+            _LOG.warning("Could not record the questionnaire reminder time", exc_info=True)
+
+
+def remind_is_off(ctx) -> bool:
+    """Есть черновик с «Не напоминать» — в настройках показываем «Продолжить анкету»."""
+    try:
+        status, draft = load_draft(ctx.db)
+    except Exception:
+        _LOG.warning("Could not read the onboarding draft", exc_info=True)
+        return False
+    return status == "ok" and not draft.get("redo") and remind.is_off(draft)
+
+
+async def _remind_off(ctx, cb, draft) -> None:
+    try:
+        save_draft(ctx.db, remind.mark_off(draft))
+    except Exception:
+        _LOG.warning("Could not save the questionnaire reminder switch", exc_info=True)
+        await _answer_cb(cb, TEXT_SAVE_FAILED, show_alert=True)
+        return
+    await _answer_cb(cb)
+    await _drop_buttons(cb)
+    await cb.message.answer(TEXT_REMIND_OFF)
 
 
 def register(ctx) -> None:

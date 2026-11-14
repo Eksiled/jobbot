@@ -553,6 +553,8 @@ class VoiceCfg(BaseModel):
         "work_formal": 1, "work_informal": 2, "friends": 2, "english": 1,
     })
     english_min_level: str = "B1"
+    max_attempts: int = Field(default=3, ge=1)
+    trial_letter_count: int = Field(default=3, ge=1)
     min_chars: int = Field(default=200, ge=0)
     min_words: int = Field(default=30, ge=0)
     max_chars: int = Field(default=3000, gt=0)

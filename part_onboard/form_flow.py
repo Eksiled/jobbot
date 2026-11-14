@@ -142,6 +142,17 @@ def _applied_binding(ctx, draft: dict):
     return next((b for b in ctx.app.cfg.resumes if b.key == key), None) if key is not None else None
 
 
+def is_busy(ctx) -> bool:
+    """Check questionnaire activity without settling or modifying its draft."""
+    owner = ctx.notifier.owner_id
+    if owner in _waiting or owner in _processing:
+        return True
+    status, draft = load_draft(ctx.db)
+    if status == "ok" and not draft.get("redo") and _applied_binding(ctx, draft) is not None:
+        return False
+    return status in ("ok", "corrupt")
+
+
 def _discard_draft(ctx, reason: str) -> None:
     """Delete the draft and its CV; failures are logged, not raised (the profile already exists)."""
     try:
@@ -830,13 +841,19 @@ async def _finish(ctx, cb, draft, refs) -> None:
         await cb.message.answer(text)
     if subs_text and subs_text.strip():
         await cb.message.answer(subs_text)
+    if first_profile:
+        from part_onboard import style_flow
+        try:
+            await style_flow.offer(ctx, cb.message)
+        except Exception as exc:
+            _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
 
 
 async def _finish_redo(ctx, cb, draft, refs) -> None:
     po = _po()
     root = Path(ctx.app.root)
     binding = next((b for b in ctx.app.cfg.resumes if b.key == draft["redo"]), None)
-    if binding is None or not po._profile_allowed(root, ctx.app.cfg.resumes):
+    if binding is None or not po.profile_allowed(root, ctx.app.cfg.resumes):
         await _answer_cb(cb, "Профиль не найден или изменение профилей недоступно в этом режиме.", show_alert=True)
         return
     path = root / binding.profile

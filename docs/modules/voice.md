@@ -5,8 +5,8 @@
 3 письма, пользователь одобряет. Этот модуль — только бесплатная часть «кодом»: план слотов, проверка одного примера,
 маскировка контактов перед хранением, схема тона и её проверка. Без Telethon, БД, aiogram и нейросети.
 Вызовы нейросети (проверка примера, вывод тона, пробные письма) — 7б, `core/text_gen.py` (14.11); одобренный тон уже
-используется во всех письмах (`text_gen.tone_rules`), без него — нейтральный тон. **Сценарий в боте ещё не подключён** — 7в
-(`part_onboard/style_flow.py`); правило «тон не одобрен» для ручного отклика и автопилота — 7г. Решения владельца — в issue #150 (решение о стиле 14.11, ответы 23 и ответы на 7 вопросов К7а).
+используется во всех письмах (`text_gen.tone_rules`), без него — нейтральный тон. Сценарий в боте — 7в
+(`part_onboard/style_flow.py`, 15.11, см. `docs/modules/part_onboard.md`); правило «тон не одобрен» для ручного отклика и автопилота — 7г. Решения владельца — в issue #150 (решение о стиле 14.11, ответы 23 и ответы на 7 вопросов К7а).
 
 ## Публичные имена
 **Слоты.**
@@ -38,6 +38,8 @@
   6. `too_short` — меньше `min_chars` символов ИЛИ меньше `min_words` слов (нужно и то, и другое);
   7. `few_letters` — доля букв среди непробельных символов ниже `min_letter_share`;
   8. `duplicate` — совпадает или похож (`difflib` без `autojunk`, порог `duplicate_ratio`) на уже принятый пример из `accepted`.
+- `mask_text(text) -> str` — та же маскировка контактов и телефонов, что у примеров, без обрезки; для замечания пользователя
+  «Не похоже» перед отправкой в нейросеть и хранением в черновике (7в).
 - `Accepted(text, truncated, masked)` — текст для хранения и отправки в нейросеть (обрезан, контакты замаскированы),
   флаг обрезки, число замаскированных контактов.
 - `Reject(code, reason)` — код отказа и текст для пользователя (на «ты», что не так и что прислать).
@@ -98,7 +100,8 @@
 ## Поля конфига (`Config.voice`, `core.config.VoiceCfg`, 14.11)
 `slot_counts` (`{work_formal: 1, work_informal: 2, friends: 2, english: 1}`) · `english_min_level` (`B1`) · `min_chars` (200) ·
 `min_words` (30) · `max_chars` (3000) · `min_letter_share` (0.5) · `duplicate_ratio` (0.85) · `max_items` (5) ·
-`max_item_chars` (80) · `instruction_words` (ignore, instruction, system, prompt, игнорируй, инструкци, промпт, забудь).
+`max_item_chars` (80) · `max_attempts` (3 — перегенераций тона до «пришли примеры заново», 7в) ·
+`trial_letter_count` (3 — пробных писем, последнее на английском при собранном английском примере, 7в) · `instruction_words` (ignore, instruction, system, prompt, игнорируй, инструкци, промпт, забудь).
 `VoiceCfg.sample_limits()` → `SampleLimits`, `VoiceCfg.tone_limits()` → `ToneLimits`. Секция `voice:` в `config/config.yaml`.
 Запись тона в профиле: `profile.style = {..., "tone": tone_to_dict(...), "approved_at": "<ISO-8601>"}` (готовит
 `style_record`; один и тот же тон 7в пишет во все профили человека).
@@ -108,7 +111,8 @@
   `core.language_req.LANGUAGES`, `core.onboard_form.LANGUAGE_LEVELS`.
 - **Кто зовёт:** `core/config.py` (`VoiceCfg`: `sample_plan`, `SampleLimits`, `ToneLimits` — лениво), `core/text_gen.py`
   (`approved_tone`, `parse_tone`, `parse_sample_verdict`, `strip_json_fences`, `SLOT_TITLES`, поля тона, типы результатов).
-  Будет: 7в `part_onboard/style_flow.py`. Тесты: `tests/test_voice.py`, `tests/test_voice_config_record.py`, `tests/test_style_llm.py`.
+  `part_onboard/style_flow.py` (7в: `check_sample`, `mask_text`, `slot_label`, тон), `part_onboard/style_state.py` (`sample_plan`,
+  `needs_english_sample`). Тесты: `tests/test_voice.py`, `tests/test_voice_config_record.py`, `tests/test_style_llm.py`.
 
 ## Таблицы БД
 Нет. Примеры речи 7в будет хранить в `kv` (`voice_samples:<ключ>`) уже замаскированными.

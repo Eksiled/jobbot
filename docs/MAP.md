@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v56 · 14.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v57 · 15.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -26,8 +26,8 @@
 ## Части (конвейеры)
 ### `part_tg_monitor` — вакансии из TG
 - приём поста: `NewMessage → _classify → _deliver_row → карточка`
-- `filtering` — гейт по ключам профилей (`profile_keyword_gate`) → LLM по прошедшим профилям, `classify_apply`
-- `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки)
+- `filtering` — гейт по ключам профилей (`profile_keyword_gate`, запрещающие слова с отрицанием — `text_match.first_forbidden`) → LLM по прошедшим профилям, `classify_apply`
+- `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки); стартовый набор после анкеты (К6: pull сразу, вступление фоном, `join_state`); имеющиеся подписки (К8: фоновый цикл `tg_existing_subs`, ≤`existing_daily_cap`/сутки)
 - `discovery` · `hashtag` · `post_search` — поиск новых каналов → каталог → pull (авто); `screen_profile` — скрининг по направлению профиля
 - `retry` — повтор при сбое (смоук — локальный набор `local/smoke.py`, вне git)
 - ещё: `channel_value` · `tg_cancel` · `catalog_collector`
@@ -53,7 +53,7 @@
 - `source` → фильтр «страны и формат профилей» → оценка
 
 ### `part_onboard` — настройка по CV
-- `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` → сводка → профиль + роли HH (`select_hh_roles`); черновик в `kv`, продолжение после рестарта; `form_state` — чистые переходы шагов
+- `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` (мультивыбор — переключатели + «Далее») → сводка → профиль + роли HH (`select_hh_roles`) → стартовые каналы (К6) → очередь проверки подписок (К8); повторная анкета из меню профилей (`start_redo`, старая версия в архив); черновик в `kv`; `form_state` — чистые переходы шагов
 - профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
 - `onboard_form` — анкета одним списком полей (`FIELDS`, `parse_answer`, `missing_fields`, `can_finish`) · `onboard_llm` — проверка должности, перевод ролей, предложения смежных ролей и ключевых слов (через `text_gen`) · `cv_store` — CV и черновик CV
 
@@ -90,6 +90,10 @@
 | `main.py` → `core/catalog_autoload` → `core/db` | файл `data/catalog/channel_catalog.json` → каталог (новые каналы, пустые поля) |
 | `main.py` → `core/notify` → `core/onboard_gate` | install_onboard_gate — блокировка команд до профиля |
 | `part_onboard` → `core/background` | release_deferred + refresh_profiles_ready после записи профиля |
+| `part_onboard/form_flow` → `core/diagnostics` → `core/db` | `start_starter_channels` — стартовый набор каналов после анкеты (К6) |
+| `part_onboard/form_flow` → `core/diagnostics` → `part_tg_monitor/channel_onboard_io` | `queue_existing_subscriptions` → `enqueue_existing_subscriptions` — проверка имеющихся подписок в очередь (К8) |
+| `part_tg_monitor` → Telegram (основной аккаунт) | `tg_existing_subs`: `get_dialogs` + чтение подписок по id, без резолвов |
+| `part_hh` → `core/text_match` | стоп-слова и запрещающие слова с отрицанием (`first_forbidden`, правила `tg_monitor.filter.negation`) |
 | все части → ядро | через `AppContext` |
 | `core/text_gen` → LLM (косвенно) | промпты, контакты замаскированы `privacy` |
 | ядро → `core/db` | всё состояние |

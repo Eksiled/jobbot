@@ -67,6 +67,8 @@ FOLLOWUP_LANGUAGE_LEVEL = "language_level"
 FOLLOWUP_ADJACENT_PCT = "adjacent_pct"
 FOLLOWUP_RELOCATION_COUNTRIES = "relocation_countries"
 FOLLOWUP_TRANSLATION = "translation"
+PLACEHOLDER_MAX = 64
+TEXT_TYPE_HINT = "Напиши ответ сообщением"
 KIND_BUTTONS = "buttons"
 KIND_TEXT = "text"
 KIND_LIST = "list"
@@ -432,6 +434,7 @@ class FollowUpSpec:
     step: str
     question: str
     options: Callable[[], tuple[Option, ...]] | None = None
+    placeholder: str = ""
 
 
 @dataclass(frozen=True)
@@ -445,6 +448,7 @@ class Field:
     read: Callable[[Any], Any]
     store: Callable[[dict, Any], None]
     render: Callable[[Any], str]
+    placeholder: str = ""
     question_no_prefill: str = ""
     options: Callable[[], tuple[Option, ...]] | None = None
     extra_buttons: tuple[Option, ...] = ()
@@ -719,6 +723,7 @@ FIELDS = (
     ),
     Field(
         key="target_roles",
+        placeholder="Например: должность один, должность два",
         title="Целевые должности",
         question=(
             "На какие должности откликаемся? Из резюме я понял: {prefill}. "
@@ -750,6 +755,7 @@ FIELDS = (
     ),
     Field(
         key="adjacent_roles",
+        placeholder="Например: должность один, должность два",
         title="Соседние должности",
         question=(
             "Какие соседние должности тоже рассматриваешь? Предлагаю: {prefill}. "
@@ -769,6 +775,7 @@ FIELDS = (
     ),
     Field(
         key="filter_keywords",
+        placeholder="Например: слово один, слово два",
         title="Ключевые слова",
         question=(
             "По этим словам я буду узнавать твои вакансии: {prefill}. "
@@ -798,6 +805,7 @@ FIELDS = (
     ),
     Field(
         key="location_country",
+        placeholder="Например: Сербия",
         title="Страна",
         question="В какой стране ты живёшь?",
         kind=KIND_TEXT,
@@ -819,11 +827,13 @@ FIELDS = (
         options=_relocation_options,
         validate=_validate_relocation,
         parse=lambda t, r, limit: resolve_countries(t, r, limit=limit, allow_groups=True),
-        followups=(FollowUpSpec(FOLLOWUP_RELOCATION_COUNTRIES, "В какие страны? Через запятую"),),
+        followups=(FollowUpSpec(FOLLOWUP_RELOCATION_COUNTRIES, "В какие страны? Через запятую",
+                                placeholder="Например: Сербия, Германия"),),
         list_limit=10,
     ),
     Field(
         key="citizenship",
+        placeholder="Например: Россия, Сербия",
         title="Гражданство",
         question="Какое у тебя гражданство? Если несколько — через запятую",
         kind=KIND_LIST,
@@ -848,6 +858,7 @@ FIELDS = (
     ),
     Field(
         key="salary_expectations",
+        placeholder="Например: 2000 USD",
         title="Зарплата",
         question="От какой суммы в месяц готов рассматривать? Напиши число и валюту, например: 2000 USD",
         kind=KIND_SALARY,
@@ -863,6 +874,7 @@ FIELDS = (
     ),
     Field(
         key="languages",
+        placeholder="Например: русский родной, английский B2",
         title="Языки",
         question="Какими языками владеешь и на каком уровне? Через запятую, например: русский родной, английский B2",
         kind=KIND_LANGUAGES,
@@ -876,6 +888,7 @@ FIELDS = (
     ),
     Field(
         key="target_domains",
+        placeholder="Например: сфера один, сфера два",
         title="Целевые сферы",
         question="В каких сферах бизнеса хочешь работать? Перечисли через запятую или нажми „Пропустить“",
         kind=KIND_LIST,
@@ -891,6 +904,7 @@ FIELDS = (
     ),
     Field(
         key="contacts",
+        placeholder="Например: @username",
         title="Контакты",
         question="Какой контакт указать в подписи к письмам? Напиши Telegram (@имя) или почту, или нажми „Пропустить“",
         kind=KIND_CONTACTS,

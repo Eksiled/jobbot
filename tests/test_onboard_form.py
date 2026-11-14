@@ -28,6 +28,18 @@ def refs():
     )
 
 
+def test_question_placeholders_cover_typed_kinds_and_followups():
+    typed = {form.KIND_TEXT, form.KIND_LIST, form.KIND_ROLES, form.KIND_ADJACENT,
+             form.KIND_SALARY, form.KIND_LANGUAGES, form.KIND_CONTACTS}
+    typed_followups = {form.FOLLOWUP_RELOCATION_COUNTRIES}
+    for item in form.FIELDS:
+        assert bool(item.placeholder) == (item.kind in typed), item.key
+        assert len(item.placeholder) <= form.PLACEHOLDER_MAX
+        for spec in item.followups:
+            assert bool(spec.placeholder) == (spec.step in typed_followups), spec.step
+            assert len(spec.placeholder) <= form.PLACEHOLDER_MAX
+
+
 def test_country_aliases_require_allowed_targets():
     reference = form.Refs(
         known_countries=(None, "France"),

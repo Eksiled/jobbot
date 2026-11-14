@@ -30,6 +30,7 @@ from core.onboard_form import (
     KIND_BUTTONS,
     KIND_RELOCATION,
     LANGUAGE_LEVELS,
+    TEXT_TYPE_HINT,
     Field,
     FollowUp,
     Refs,
@@ -111,6 +112,7 @@ class Msg:
     """One outgoing message: text and rows of (label, callback data) buttons."""
     text: str
     rows: list[list[tuple[str, str]]] = field(default_factory=list)
+    placeholder: str = ""
 
 
 @dataclass
@@ -369,7 +371,9 @@ def field_view(draft: dict) -> Msg:
     if prefill and not choice and BUTTON_CONFIRM not in extra_values:
         extras.append((LABEL_CONFIRM, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[BUTTON_CONFIRM]}"))
     rows += _chunk(extras)
-    return Msg(text, rows + _tail_rows(draft, item))
+    if item.placeholder:
+        text += f"\n{TEXT_TYPE_HINT}."
+    return Msg(text, rows + _tail_rows(draft, item), item.placeholder)
 
 
 def _followup_code(followup: Mapping) -> str | None:
@@ -433,8 +437,10 @@ def followup_view(draft: dict) -> Msg:
     if spec.options is not None:
         labels = [option.label for option in spec.options()]
     text = spec.question.replace("{value}", str(value))
+    if spec.placeholder:
+        text += f"\n{TEXT_TYPE_HINT}."
     rows = _chunk([(label, cb(index)) for index, label in enumerate(labels)])
-    return Msg(text, rows + _tail_rows(draft, item))
+    return Msg(text, rows + _tail_rows(draft, item), spec.placeholder)
 
 
 def summary_view(draft: dict, refs: Refs) -> Msg:
@@ -613,7 +619,8 @@ def _reject(draft: dict, item: Field, reject: Reject, keep_titles: list[str] | N
         rows.append([(LABEL_KEEP_TITLES, f"{PREFIX}x:{_fi(item)}:{_KEEP_TITLES}")])
     if back:
         return [Msg(text, rows), field_view(draft)]
-    return [Msg(text, rows + _tail_rows(draft, item))]
+    placeholder = _spec(item, followup["step"]).placeholder if followup else item.placeholder
+    return [Msg(text, rows + _tail_rows(draft, item), placeholder)]
 
 
 def _title_reject(bad: list[str], items: list[str]) -> Reject:

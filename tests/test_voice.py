@@ -35,6 +35,21 @@ from core.voice import (
 LIMITS = SampleLimits(max_chars=3000, min_letter_share=0.6, duplicate_ratio=0.85, min_chars=0, min_words=0)
 
 
+@pytest.mark.parametrize(("text", "expected", "count"), [
+    ("call 0501234567 or 202-555-0123, please", "call [PHONE] or [PHONE], please", 2),
+    ("call +44 20 7946 0958 or 8 (999) 123-45-67, please", "call [PHONE] or [PHONE], please", 2),
+    ("date 12.03.2024 and amount 10 000 000", "date 12.03.2024 and amount 10 000 000", 0),
+    ("email name@example.com or call 0501234567", "email [EMAIL] or call [PHONE]", 2),
+    ("[PHONE] \ue000 call 0501234567", "[PHONE] \ue000 call [PHONE]", 1),
+    ("amount 1 500 000 and 24/7 in 2024", "amount 1 500 000 and 24/7 in 2024", 0),
+])
+def test_sample_phone_masking(text, expected, count):
+    result = check_sample(SampleInput(text), [], replace(LIMITS, min_letter_share=0))
+    assert isinstance(result, Accepted)
+    assert result.text == expected
+    assert result.masked == count
+
+
 def test_plan_and_progress():
     counts = {WORK_FORMAL: 1, WORK_INFORMAL: 2, FRIENDS: 2, ENGLISH: 1}
     plan = sample_plan(counts, with_english=False)

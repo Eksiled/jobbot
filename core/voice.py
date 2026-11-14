@@ -27,6 +27,9 @@ SLOT_TITLES = {
 _TRAILING_PUNCTUATION = """.,;:!?)»"'"""
 
 
+_PHONE_RUN_RE = re.compile(r"(?<!\d)\+?\d(?:[ ()/.-]*\d)*")
+
+
 @dataclass(frozen=True)
 class Reject:
     """Describe a rejected sample."""
@@ -133,6 +136,15 @@ def _mask(text: str) -> tuple[str, int]:
         protected = protected.replace(token, marker + chr(0xE001 + index) + marker)
     masked, _ = mask_all_contacts(protected)
     count = sum(masked.count(token) for token in tokens)
+
+    def mask_phone(match: re.Match[str]) -> str:
+        nonlocal count
+        if _is_phone_run(match.group()):
+            count += 1
+            return "[PHONE]"
+        return match.group()
+
+    masked = _PHONE_RUN_RE.sub(mask_phone, masked)
     for index, token in enumerate(tokens):
         masked = masked.replace(marker + chr(0xE001 + index) + marker, token)
     return masked, count
@@ -212,8 +224,7 @@ def tone_text_violations(text: str, instruction_words: Collection[str]) -> list[
         violations.append("Убери ссылку из описания.")
     if "@" in text:
         violations.append("Убери адрес или упоминание с @.")
-    phone_runs = list(re.finditer(r"(?<!\d)\+?\d(?:[ ()/.-]*\d)*", text))
-    if any(_is_phone_run(match.group()) for match in phone_runs):
+    if any(_is_phone_run(match.group()) for match in _PHONE_RUN_RE.finditer(text)):
         violations.append("Убери номер телефона.")
     normalized = _instruction_skeleton(text)
     for word in instruction_words:

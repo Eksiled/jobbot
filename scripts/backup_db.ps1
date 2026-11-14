@@ -18,14 +18,14 @@ function Write-BackupLog([string]$Level, [string]$Message) {
     } catch { }
 }
 
-if ($Tag -and $Tag -cnotmatch '^[A-Za-z0-9_-]+$') { Write-Error 'Invalid backup tag'; exit 1 }
-if (-not (Test-Path $py)) { Write-Error "venv python not found: $py"; exit 1 }
+if ($Tag -and $Tag -cnotmatch '^[A-Za-z0-9_-]+$') { Write-BackupLog 'ERROR' 'Invalid backup tag'; Write-Error 'Invalid backup tag'; exit 1 }
+if (-not (Test-Path $py)) { Write-BackupLog 'ERROR' "venv python not found: $py"; Write-Error "venv python not found: $py"; exit 1 }
 
 $rotationArgs = @('-I', (Join-Path $PSScriptRoot 'backup_rotation.py'), '--dir', $dir, '--keep-days', $KeepDays)
 if ($DryRun) {
     $rotationArgs += '--dry-run'
 } else {
-    if (-not (Test-Path $src)) { Write-Error "DB not found: $src"; exit 1 }
+    if (-not (Test-Path $src)) { Write-BackupLog 'ERROR' "DB not found: $src"; Write-Error "DB not found: $src"; exit 1 }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
     if ($Tag) { $name = "db.sqlite.$ts.$Tag" } else { $name = "db.sqlite.daily.$ts" }
@@ -34,8 +34,15 @@ if ($DryRun) {
     # Consistent snapshot including WAL contents via SQLite's online backup API.
     $backupFailure = $null
     try {
-        & $py -I -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$src" "$dst"
-        if ($LASTEXITCODE -ne 0) { $backupFailure = "exit $LASTEXITCODE" }
+        $ErrorActionPreference = 'Continue'
+        try {
+            $backupOutput = @(& $py -I -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$src" "$dst" 2>&1)
+            $backupExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = 'Stop'
+        }
+        $backupOutput | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Output $_.ToString() } else { Write-Output $_ } }
+        if ($backupExit -ne 0) { $backupFailure = "exit $backupExit; " + (($backupOutput | ForEach-Object { $_.ToString() }) -join ' ') }
     } catch {
         $backupFailure = $_.ToString()
     }

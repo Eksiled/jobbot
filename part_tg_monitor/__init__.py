@@ -702,7 +702,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
     f = ctx.app.cfg.tg_monitor.filter
     all_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-    gate = profile_keyword_gate(text, all_profiles, f.stop_words)
+    gate = profile_keyword_gate(text, all_profiles, f.stop_words, f.negation)
     eligible = eligible_from_gate(gate, all_profiles,
                                   llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
 
@@ -1204,7 +1204,7 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     """-> (relevance, matched_str, reason). relevance: relevant/rejected/maybe."""
     f = ctx.app.cfg.tg_monitor.filter
     profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-    gate = profile_keyword_gate(text, profiles, f.stop_words)
+    gate = profile_keyword_gate(text, profiles, f.stop_words, f.negation)
     matched_str = ", ".join(gate.matched)
 
     # стоп-слово — всегда финальный отказ
@@ -1217,7 +1217,8 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
         reason = TG_NO_KEYWORDS_REASON
 
     candidate_profiles = gate_eligible_profiles(text, profiles, f.stop_words,
-                                                 llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
+                                                 llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only,
+                                                 negation=f.negation)
     cut_format = office_format(text)
     if cut_format and candidate_profiles and not format_accepting_profiles(candidate_profiles, cut_format):
         return "rejected", matched_str, OFFICE_CUT_REASON

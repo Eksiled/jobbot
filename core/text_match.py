@@ -1,5 +1,6 @@
 """Pure keyword matching helpers."""
 import re
+from functools import lru_cache
 
 TG_SERVICE_PATHS: frozenset[str] = frozenset({
     'joinchat', 's', 'share', 'addstickers', 'addemoji', 'proxy', 'socks', 'iv',
@@ -27,3 +28,80 @@ def _kw_hit(text: str, kw: str) -> bool:
     return kw_pattern(kw).search(text) is not None
 
 
+
+
+# --- #158: forbidden words (role_exclude, stop words) with negation ---------------
+# Clause = part of a sentence: punctuation, brackets, bullets, line breaks and a
+# spaced dash end it. A marker in a neighbouring clause never negates a match.
+_CLAUSE_BREAK = re.compile(r"[.!?;,\n\r()\[\]{}•|]|\s[-–—]\s")
+_WORD = re.compile(r"\w+")
+
+
+@lru_cache(maxsize=512)
+def _phrase_pattern(phrase: str) -> re.Pattern[str]:
+    """Marker/exception phrase as whole words (no suffix): 'не' never matches 'нет'."""
+    body = r"\s+".join(re.escape(token) for token in phrase.split())
+    return re.compile(r"(?<!\w)" + body + r"(?!\w)", re.IGNORECASE | re.UNICODE)
+
+
+@lru_cache(maxsize=512)
+def forbidden_pattern(word: str) -> re.Pattern[str]:
+    r"""kw_pattern semantics (word start + case suffix, class A); a word that starts
+    with a non-word char (hashtag '#cv') gets a (?<!\w) left boundary instead of \b."""
+    pattern = kw_pattern(word.strip())
+    if _WORD.match(word.strip()):
+        return pattern
+    return re.compile(r"(?<!\w)" + pattern.pattern.removeprefix(r"\b"), pattern.flags)
+
+
+def _blank(text: str, phrases) -> str:
+    """Replace exception phrases with spaces of the same length (offsets stay valid)."""
+    for phrase in phrases or ():
+        if phrase and phrase.strip():
+            text = _phrase_pattern(phrase).sub(lambda m: " " * len(m.group(0)), text)
+    return text
+
+
+def match_negated(text: str, start: int, end: int, rules) -> bool:
+    """Is text[start:end] (a forbidden-word match) under negation?
+
+    `rules` — negation rules from config (`TgFilterCfg.negation`): `before` markers
+    («без», «no», «without») may stand at most `before_gap_words` words before the
+    match, `after` markers («не нужен», «not required») at most `after_gap_words`
+    words after it; both only inside the match's clause. `exceptions` («не только»,
+    «без опыта») are removed first — they look like negation but are not."""
+    left = 0
+    for brk in _CLAUSE_BREAK.finditer(text, 0, start):
+        left = brk.end()
+    brk = _CLAUSE_BREAK.search(text, end)
+    right = brk.start() if brk else len(text)
+    before = _blank(text[left:start], rules.exceptions)
+    after = _blank(text[end:right], rules.exceptions)
+    for marker in rules.before or ():
+        if not marker or not marker.strip():
+            continue
+        hits = list(_phrase_pattern(marker).finditer(before))
+        if hits and len(_WORD.findall(before[hits[-1].end():])) <= rules.before_gap_words:
+            return True
+    for marker in rules.after or ():
+        if not marker or not marker.strip():
+            continue
+        hit = _phrase_pattern(marker).search(after)
+        if hit and len(_WORD.findall(after[:hit.start()])) <= rules.after_gap_words:
+            return True
+    return False
+
+
+def forbidden_hit(text: str, word: str, rules) -> bool:
+    """A forbidden word counts only where it is NOT under negation:
+    «без массового подбора» is not a hit for 'массов', «массовый подбор» is."""
+    if not word or not word.strip() or not text:
+        return False
+    return any(not match_negated(text, m.start(), m.end(), rules)
+               for m in forbidden_pattern(word).finditer(text))
+
+
+def first_forbidden(text: str, words, rules) -> str | None:
+    """The first word of `words` with a non-negated hit in `text`, else None.
+    The single matcher for every forbidden-word list (role_exclude, stop words)."""
+    return next((word for word in words or () if forbidden_hit(text, word, rules)), None)

@@ -44,7 +44,7 @@ def _clean(text: str) -> str:
 def _gate_keyword(text: str, f, profiles) -> tuple[str, list[str], str]:
     """Дешёвая часть _classify до LLM: -> (stage, matched, reason).
     Ключи и role_exclude — из профилей (filter_keywords/role_exclude), стоп-слова — глобальные."""
-    gate = profile_keyword_gate(text, profiles, f.stop_words)
+    gate = profile_keyword_gate(text, profiles, f.stop_words, f.negation)
     matched = list(gate.matched)
     if gate.stop_word:
         return "stop", matched, gate.reason

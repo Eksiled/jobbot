@@ -39,7 +39,7 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     fetch = AsyncMock(return_value='description')
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fetch)
     monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
-    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(side_effect=lambda text, profiles, stops: NS(passed=True, reason='', profiles=list(profiles))))
+    monkeypatch.setattr(runner, 'profile_keyword_gate', Mock(side_effect=lambda text, profiles, stops, negation: NS(passed=True, reason='', profiles=list(profiles))))
     result = NS(best_key=None, best_score=90, best_reason='ok', scores={})
     monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(return_value=(result, {'score': 90, 'salary': 'от 3000 USD'})))
     return ctx, fetch

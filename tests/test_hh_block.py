@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.config import NegationCfg
 from part_hh import parser, runner
 from part_hh.block import report_block
 from part_hh.nanny import run_nanny
@@ -156,6 +157,7 @@ def test_cycle_unknown_skips_without_crash_alert(monkeypatch):
     from contextlib import asynccontextmanager
 
     ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(
+                              tg_monitor=SimpleNamespace(filter=SimpleNamespace(negation=NegationCfg())),
                               hh=SimpleNamespace(search=SimpleNamespace(professional_role=[1])), resumes=[])),
                           notifier=SimpleNamespace(send=AsyncMock()), db=Mock(), log=Mock(),
                           textgen=object(), hh_deferred_active=False, run_id='run')

@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.config import NegationCfg
 from core.db import (
     CONTAINMENT_MIN_LEN,
     DB,
@@ -210,7 +211,7 @@ def test_deliver_row_marks_cross_channel_duplicate(db):
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
         profile=SimpleNamespace(filter_keywords=['talent']),
         cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=SimpleNamespace(
-            stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
+            negation=NegationCfg(), stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
     result = asyncio.run(_deliver_row(
         ctx, vacancy_id, text=incoming, apply_text=incoming, source="forhr", mid=5695,
         matched="", reason="", contact=None, apply_method="none", apply_url=None,
@@ -228,7 +229,7 @@ def test_deliver_row_marks_real_apply_url_pair_duplicate(db):
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
         profile=SimpleNamespace(filter_keywords=['talent']),
         cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=SimpleNamespace(
-            stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
+            negation=NegationCfg(), stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
     result = asyncio.run(_deliver_row(
         ctx, vacancy_id, text=POST_B, apply_text=POST_B, source="forhr", mid=5695,
         matched="", reason="", contact=extract_contact(POST_B), apply_method="site", apply_url=url_b,

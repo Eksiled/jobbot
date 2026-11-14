@@ -238,7 +238,10 @@ _MIGRATIONS = {
                         "category": "TEXT", "language": "TEXT", "country": "TEXT",
                         "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT",
                         "reject_reason": "TEXT", "kind": "TEXT", "purpose": "TEXT",
-                        "purpose_direction": "TEXT", "liveness": "TEXT", "labeled_at": "TEXT"},
+                        "purpose_direction": "TEXT", "liveness": "TEXT", "labeled_at": "TEXT",
+                        # JSON-массив строк: свежие тексты постов из пула (#153, ранжирование
+                        # стартового набора по словам профиля у всех операторов одинаково).
+                        "sample_posts": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -1781,10 +1784,14 @@ class DB:
         return [row[0] for row in self.conn.execute('SELECT username FROM channel_catalog')]
 
     @_db_locked
-    def import_catalog_rows(self, rows: list[dict], *, source: str = "import") -> tuple[int, int]:
-        from core.catalog_transfer import EXPORT_COLUMNS
+    def import_catalog_rows(self, rows: list[dict], *, fill: Iterable[dict] = (),
+                            source: str = "import") -> tuple[int, int, int]:
+        """Insert new rows (existing ones untouched) and, for `fill` rows, set
+        `catalog_transfer.FILL_COLUMNS` only where the local value is NULL.
+        Returns (added, ignored, filled); one SAVEPOINT — a failure writes nothing."""
+        from core.catalog_transfer import EXPORT_COLUMNS, FILL_COLUMNS
 
-        added = 0
+        added = filled = 0
         self.conn.execute("SAVEPOINT catalog_import")
         try:
             for row in rows:
@@ -1796,13 +1803,42 @@ class DB:
                     f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
                     f"VALUES ({', '.join('?' for _ in names)})", values)
                 added += cursor.rowcount
+            for row in fill:
+                columns = [column for column in FILL_COLUMNS if row.get(column) is not None]
+                if not columns:
+                    continue
+                cursor = self.conn.execute(
+                    "UPDATE channel_catalog SET "
+                    + ", ".join(f"{column}=COALESCE({column}, ?)" for column in columns)
+                    + ", updated_at=? WHERE username=? AND ("
+                    + " OR ".join(f"{column} IS NULL" for column in columns) + ")",
+                    [*(row[column] for column in columns), utcnow_iso(), row["username"]])
+                filled += cursor.rowcount
             self.conn.execute("RELEASE SAVEPOINT catalog_import")
         except Exception:
             self.conn.execute("ROLLBACK TO SAVEPOINT catalog_import")
             self.conn.execute("RELEASE SAVEPOINT catalog_import")
             raise
         self.conn.commit()
-        return added, len(rows) - added
+        return added, len(rows) - added, filled
+
+    @_db_locked
+    def set_catalog_samples(self, samples: dict[str, list[str]]) -> int:
+        """Store post samples (JSON array, ensure_ascii=False) on existing catalog rows
+        atomically; returns the number of updated rows."""
+        count = 0
+        try:
+            for username, texts in samples.items():
+                cursor = self.conn.execute(
+                    "UPDATE channel_catalog SET sample_posts=? WHERE username=?",
+                    (json.dumps(list(texts), ensure_ascii=False),
+                     (username or "").strip().lstrip("@").lower()))
+                count += cursor.rowcount
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return count
 
     @_db_locked
     def insert_hashtag_catalog_channel(self, username, **fields):
@@ -1887,9 +1923,12 @@ class DB:
 
     @_db_locked
     def onboard_catalog_candidates(self, spam_cutoff):
+        """Catalog rows eligible for onboarding by labels (#153): vacancies, alive,
+        channel/chat, not rejected, spam below cutoff. `tier` is not a filter."""
         return self.conn.execute(
-            "SELECT * FROM channel_catalog WHERE tier IN ('shortlist','keep') "
-            "AND status <> 'rejected' "
+            "SELECT * FROM channel_catalog WHERE status <> 'rejected' "
+            "AND purpose='vacancies' AND liveness IN ('active_30d','active_90d') "
+            "AND kind IN ('channel','chat') "
             "AND (spam_share IS NULL OR spam_share < ?) ORDER BY quality_score DESC, username",
             (spam_cutoff,)).fetchall()
 

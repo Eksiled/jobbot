@@ -219,10 +219,16 @@ def test_rejected_excluded_from_onboarding_and_optional_listing(tmp_path):
     db = DB(tmp_path / "catalog.sqlite")
     try:
         db.upsert_catalog_channel("rejected", tier="shortlist", status="rejected")
-        db.upsert_catalog_channel("candidate", tier="shortlist")
+        db.upsert_catalog_channel("candidate", tier="drop")
+        db.upsert_catalog_channel("unlabeled", tier="shortlist")
+        db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies', "
+                        "purpose_direction='hr', liveness='active_30d' "
+                        "WHERE username IN ('rejected', 'candidate')")
+        db.conn.commit()
         assert {r["username"] for r in db.onboard_catalog_candidates(0.5)} == {"candidate"}
-        assert {r["username"] for r in db.get_catalog()} == {"candidate", "rejected"}
-        assert {r["username"] for r in db.get_catalog(exclude_rejected=True)} == {"candidate"}
+        assert {r["username"] for r in db.get_catalog()} == {"candidate", "rejected", "unlabeled"}
+        assert {r["username"] for r in db.get_catalog(exclude_rejected=True)} == {
+            "candidate", "unlabeled"}
     finally:
         db.close()
 

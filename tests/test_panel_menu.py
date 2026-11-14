@@ -310,17 +310,20 @@ def test_queue_preview_direction_breakdown(monkeypatch):
                         lambda ctx, with_breakdown=False: (rows, {'hr': 1, 'mixed': 2}))
     message = NS(answer=AsyncMock(return_value=NS(message_id=9124)))
     asyncio.run(diagnostics.show_onboard(ctx, message))
-    assert 'push по направлениям: HR / рекрутинг 1 · Смешанные 2' in message.answer.await_args.args[0]
+    text = message.answer.await_args.args[0]
+    assert 'по направлениям: HR / рекрутинг 1 · Смешанные 2' in text
+    assert 'целевых 1, общих 2 (по меткам каталога: вакансии, живые; spam < ' in text
+    assert 'pull' not in text and 'tier' not in text
 
 
 def test_queue_preview_omits_empty_breakdown(monkeypatch):
     ctx = context()
-    rows = [('example', 'pull', 1)]
+    rows = [('example', 'push', 1)]
     monkeypatch.setattr(diagnostics, '_onboard_candidates',
                         lambda ctx, with_breakdown=False: (rows, {}))
     message = NS(answer=AsyncMock(return_value=NS(message_id=9125)))
     asyncio.run(diagnostics.show_onboard(ctx, message))
-    assert 'push по направлениям:' not in message.answer.await_args.args[0]
+    assert 'по направлениям:' not in message.answer.await_args.args[0]
 
 
 def test_onboard_command_and_panel_share_start(monkeypatch):

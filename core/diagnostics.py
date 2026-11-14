@@ -114,17 +114,20 @@ async def show_onboard(ctx: AppContext, msg: Message) -> None:
     if not rows:
         await msg.answer('Подходящих каналов для очереди не найдено.')
         return
-    push = sum(mode == 'push' for _, mode, _ in rows)
+    breakdown = breakdown or {}
+    general = breakdown.get('mixed', 0)
+    targeted = sum(value for key, value in breakdown.items() if key != 'mixed')
     names = ', '.join('@' + row[0] for row in rows[:10])
     cutoff = ctx.app.cfg.onboard.spam_cutoff
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
         callback_data='onb:go')]])
-    detail = ('push по направлениям: ' + ' · '.join(
+    detail = ('по направлениям: ' + ' · '.join(
         f'{direction_label(key)} {value}' for key, value in breakdown.items()) + '\n'
         if breakdown else '')
-    sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
-                            f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n{detail}'
+    sent = await msg.answer(f'Найдено {len(rows)} каналов: целевых {targeted}, общих {general} '
+                            '(по меткам каталога: вакансии, живые; '
+                            f'spam < {cutoff})\n{names}\n{detail}'
                             'Подключение идёт фоном по одному каналу за тик; '
                             'статус — /channels_status',
                             reply_markup=kb)
@@ -682,11 +685,8 @@ def _channel_file_lines(path):
 
 def _onboard_candidates(ctx, *, with_breakdown=False):
     from core.config import REMOVED_CHANNELS_PATH
-    from core.direction import active_directions, profile_target_domains
-    from part_tg_monitor.channel_onboard import (
-        assign_modes_with_breakdown,
-        select_candidates,
-    )
+    from core.direction import active_directions, profile_target_domains, profile_word_sets
+    from part_tg_monitor.channel_onboard import select_candidates, starter_set
     cfg = ctx.app.cfg.onboard
     selected = select_candidates(ctx.db.onboard_catalog_candidates(cfg.spam_cutoff),
                                  ctx.app.cfg.tg_monitor.channels,
@@ -696,10 +696,11 @@ def _onboard_candidates(ctx, *, with_breakdown=False):
     if not directions:
         ctx.log.warning('[onboard] skipping direction-based channel assignment: no profile directions')
         return ([], None) if with_breakdown else []
-    assigned, breakdown = assign_modes_with_breakdown(
-        selected, directions, push_per_direction=cfg.push_per_direction,
-        mixed_push=cfg.mixed_push, push_count=cfg.push_count,
-        domain_priority=profile_target_domains(ctx.app))
+    assigned, breakdown = starter_set(
+        selected, directions, words=profile_word_sets(ctx.app),
+        domain_priority=profile_target_domains(ctx.app),
+        targeted_per_direction=cfg.starter_targeted, general_count=cfg.starter_general,
+        weak_min_posts=cfg.weak_label_min_posts)
     if with_breakdown:
         return assigned, breakdown
     return assigned

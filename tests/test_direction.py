@@ -469,6 +469,25 @@ def test_profile_domains_and_direction(caplog):
     assert 'IT' in caplog.text
 
 
+def test_profile_word_sets_by_direction_and_union():
+    from types import SimpleNamespace as NS
+
+    from core.direction import profile_word_sets
+
+    qa = NS(direction='engineering', headline='', target_roles=['QA Engineer', ' '],
+            filter_keywords=['qa', 'QA engineer', 'тестировщик'])
+    hr = NS(direction='hr', headline='', target_roles=['Recruiter'], filter_keywords=['рекрут', None])
+    lost = NS(direction='', headline='', target_roles=['Wizard'], filter_keywords=['magic'])
+    app = NS(profiles={'qa': qa, 'hr': hr, 'lost': lost}, profile=None)
+    assert profile_word_sets(app) == {
+        'engineering': ['QA Engineer', 'qa', 'тестировщик'],
+        'hr': ['Recruiter', 'рекрут'],
+        'mixed': ['QA Engineer', 'qa', 'тестировщик', 'Recruiter', 'рекрут']}
+    single = NS(profiles={}, profile=NS(direction='hr', headline='', target_roles=[],
+                                        filter_keywords=[]))
+    assert profile_word_sets(single) == {'hr': [], 'mixed': []}
+
+
 def test_llm_json_validation_and_cache():
     llm = Mock(relevance_model='model')
     llm.db.cache_get.return_value = None

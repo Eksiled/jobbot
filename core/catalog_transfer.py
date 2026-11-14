@@ -1,17 +1,22 @@
 """Pure validation and planning for catalog transfers."""
+import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 FORMAT_NAME = "jobbot.channel_catalog"
 FORMAT_VERSION = 1
 # Owner state and future columns are excluded unless explicitly listed here.
+# Adding a column is backward compatible: old files lack it, old bots ignore it.
 EXPORT_COLUMNS = (
     "username", "channel_id", "title", "subscribers", "peer_type", "category",
     "language", "country", "posts_seen", "job_posts", "job_rate", "spam_share",
     "avg_views", "posts_per_day", "first_post_ts", "last_post_ts", "direction",
-    "domain", "direction_hits", "quality_score", "tier",
+    "domain", "direction_hits", "quality_score", "tier", "sample_posts",
 )
+# Columns also filled on EXISTING rows, only where the local value is NULL.
+# Each must be listed in EXPORT_COLUMNS as well.
+FILL_COLUMNS = ("sample_posts",)
 COLUMN_TYPES = {column: (str,) for column in EXPORT_COLUMNS}
 for _column in ("subscribers", "posts_seen", "job_posts"):
     COLUMN_TYPES[_column] = (int,)
@@ -59,8 +64,25 @@ def normalize_row(raw) -> tuple[dict | None, str | None]:
             continue
         if type(value) not in COLUMN_TYPES[column]:
             return None, f"invalid type for {column}"
+        if column == "sample_posts" and not valid_sample_posts(value):
+            return None, "invalid sample_posts"
         clean[column] = value
     return clean, None
+
+
+def valid_sample_posts(value: str) -> bool:
+    """True when the stored text is a JSON array of strings."""
+    try:
+        texts = json.loads(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(texts, list) and all(isinstance(text, str) for text in texts)
+
+
+def fillable(row: Mapping, local: Mapping) -> bool:
+    """Would importing `row` fill any FILL_COLUMNS value that is NULL in `local`?"""
+    return any(row.get(column) is not None and local.get(column) is None
+               for column in FILL_COLUMNS)
 
 
 @dataclass
@@ -68,6 +90,8 @@ class ImportPlan:
     to_add: list[dict]
     skipped_existing: list[str]
     rejected: list[tuple[int, str]]
+    # Existing usernames carrying non-null FILL_COLUMNS values.
+    to_fill: list[dict] = field(default_factory=list)
 
 
 def plan_import(raw_rows, existing_usernames: Iterable[str]) -> ImportPlan:
@@ -83,7 +107,10 @@ def plan_import(raw_rows, existing_usernames: Iterable[str]) -> ImportPlan:
         if name in seen:
             plan.rejected.append((index, "duplicate in file"))
         elif name in existing:
-            plan.skipped_existing.append(name)
+            if any(row.get(column) is not None for column in FILL_COLUMNS):
+                plan.to_fill.append(row)
+            else:
+                plan.skipped_existing.append(name)
         else:
             plan.to_add.append(row)
         seen.add(name)

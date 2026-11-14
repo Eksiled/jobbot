@@ -110,7 +110,8 @@
 - `FORMAT_NAME="jobbot.channel_catalog"`, `FORMAT_VERSION=1` — конверт файла (`format`, `version`, `exported_at`, `columns`, `rows`).
 - `EXPORT_COLUMNS` — **белый список** публичных полей канала: `username, channel_id, title, subscribers, peer_type,
   category, language, country, posts_seen, job_posts, job_rate, spam_share, avg_views, posts_per_day, first_post_ts,
-  last_post_ts, direction, domain, direction_hits, quality_score, tier`. НЕ выгружаются (состояние/действия владельца):
+  last_post_ts, direction, domain, direction_hits, quality_score, tier, sample_posts` (`sample_posts` — с 14.11, #153: JSON-текст как
+  в БД; `FORMAT_VERSION` не поднят — старые файлы без колонки импортируются, старые боты лишнюю колонку игнорируют). НЕ выгружаются (состояние/действия владельца):
   `source, status, first_seen, updated_at` и **любая будущая колонка** — новое поле попадёт в файл, только если его явно
   вписать сюда (регресс-тест `test_catalog_transfer.py` добавляет колонку в схему и проверяет, что её нет в выгрузке).
   `COLUMN_TYPES` — допустимые python-типы на импорте (bool как int отклоняется).
@@ -118,15 +119,22 @@
 - `parse_payload(payload) -> list` — проверка конверта ДО записи; чужой формат/версия/нет `rows` → `CatalogFormatError` (понятный текст).
 - `normalize_row(raw) -> (row|None, reason|None)` — username `@X`→`x`, regex `^[a-z][a-z0-9_]{3,31}$`; неверный тип → отказ;
   ключи вне белого списка молча отбрасываются (файл не может проставить `status`/`source`/даты).
-- `plan_import(raw_rows, existing_usernames) -> ImportPlan(to_add, skipped_existing, rejected)` — существующие НЕ
-  перезаписываются (пропуск), дубль внутри файла → отклонён.
+- `FILL_COLUMNS = ("sample_posts",)` (14.11, #153) — колонки, которые импорт ДОПИСЫВАЕТ в уже существующие строки, но только
+  где локальное значение NULL. Добавить метки (`kind`, `purpose`, `purpose_direction`, `liveness`, `labeled_at`) позже — одна
+  строка в `EXPORT_COLUMNS` и одна в `FILL_COLUMNS` (решение владельца пока не принято — не добавлены).
+- `valid_sample_posts(value) -> bool` — `sample_posts` должен быть JSON-массивом строк; иначе `normalize_row` отклоняет строку
+  (`invalid sample_posts`). `fillable(row, local) -> bool` — заполнит ли строка файла хоть одну NULL-колонку `FILL_COLUMNS` (для dry-run).
+- `plan_import(raw_rows, existing_usernames) -> ImportPlan(to_add, skipped_existing, rejected, to_fill)` — существующие НЕ
+  перезаписываются; существующие с непустыми `FILL_COLUMNS` → `to_fill` (дозаполнение NULL), остальные — пропуск;
+  дубль внутри файла → отклонён.
 
 **Скрипты (I/O):**
 - `scripts/catalog_export.py --out <file.json> [--db]` — БД только через `connect_readonly` (`mode=ro`), явный список колонок
   (пересечение белого списка со схемой, без `SELECT *`); существующий `--out` не перезаписывает (exit 2); запись через temp + replace.
 - `scripts/catalog_import.py <file.json> [--db] [--dry-run]` — битый JSON/чужая версия → exit 2, ничего не записано; схема — через
   `DB(path)` (без своих DDL); вставка `DB.import_catalog_rows` одной транзакцией, `source='import'`, `status` по умолчанию
-  `candidate`. Итог: добавлено / пропущено как существующие / отклонено (+ до 10 причин). `--dry-run` БД не создаёт и не пишет.
+  `candidate`; `to_fill` — тем же вызовом (`fill=`, `COALESCE`). Итог: `added` / `filled` / пропущено как существующие / отклонено
+  (+ до 10 причин); `filled` печатается и в dry-run (по локальным значениям через `connect_readonly`). `--dry-run` БД не создаёт и не пишет.
 - Файл каталога передаётся **вне git** (личный канал владельца → партнёр).
 
 **Чистка мусора — `core/catalog_cleanup.py` (чистое) + `scripts/catalog_cleanup.py` (I/O), #149, 13.11:**
@@ -185,6 +193,14 @@
   (sqlite backup API; сбой → exit 2, ничего не записано), затем `DB.set_catalog_labels` пачками по 50 (остаток дописывается в `finally` — и при падении посреди прогона). `--usernames`, `--report-json`.
   `status`/`tier`/`direction` не трогаются; направление вакансий от LLM — в отдельной колонке `purpose_direction`
   (`direction` ведёт `catalog_label_directions.py` для онборда). Колонки меток в экспорт каталога (`EXPORT_COLUMNS`) НЕ входят.
+- `sample_posts(pool, *, limit=20, max_chars=500) -> list[str]` (14.11, #153) — свежие разные тексты постов канала для колонки
+  `channel_catalog.sample_posts` (без строки `Links:`), порядок и дедуп — общий хелпер `_fresh_distinct` с `select_samples`;
+  детерминировано. Зачем: ранжирование стартового набора `/channels` по словам профиля (`starter_set`) одинаково у всех операторов.
+
+**Образцы постов в БД — `scripts/catalog_samples.py` (I/O, #153, 14.11):** `--pools` (glob, повторяемый; деф. `POOL_GLOB`), `--db`.
+По умолчанию dry-run через `connect_readonly`: сколько строк каталога (все не-`rejected`) получат образцы / останутся без них.
+`--apply` — сначала бэкап `data/backups/db.sqlite.<ts>.pre_catalog_samples` (sqlite backup API; сбой → exit 2, ничего не записано),
+затем `DB.set_catalog_samples`. `collect_samples(patterns, usernames)` — объединяет пулы всех масок. Без LLM, без Telegram.
 
 ## Связи
 - **Зовёт:** `core.text_match` (`_kw_hit`, `kw_pattern`) — единый движок матча по границе слова (до 08.11 жил в `part_tg_monitor.filtering`, там остался ре-экспорт).

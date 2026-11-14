@@ -1,10 +1,16 @@
 """Pure selection and pacing rules for Telegram channel onboarding."""
 from __future__ import annotations
 
+import json
+import logging
+import re
 from dataclasses import dataclass
 from enum import Enum
 
+from core.text_match import kw_pattern
 from part_tg_monitor.filtering import generic_vacancy, union_keywords
+
+log = logging.getLogger(__name__)
 
 
 class JoinOutcome(Enum):
@@ -74,98 +80,119 @@ def select_candidates(catalog_rows, monitored, removed, already_queued):
     return result
 
 
-def assign_modes(candidates, push_count):
-    return [(normalize(row['username']), 'push' if i < push_count else 'pull',
-             row['quality_score']) for i, row in enumerate(candidates)]
-
-
 def _optional(row, key):
     return row[key] if key in row.keys() else None
 
 
-def _parse_hits(row):
-    import json
+def words_pattern(words):
+    """One compiled alternation for a word set with `kw_pattern` semantics
+    (word-boundary prefix match, class A). Empty set -> None (neutral)."""
+    words = [word for word in dict.fromkeys((word or '').strip() for word in words) if word]
+    if not words:
+        return None
+    # Every kw_pattern starts with \b; factoring it out keeps the semantics and lets
+    # the engine skip non-boundary positions once instead of once per word.
+    branches = [kw_pattern(word).pattern.removeprefix(r'\b') for word in words]
+    firsts = ''.join(sorted({re.escape(word[0]) for word in words}))
+    return re.compile(r'\b(?=[' + firsts + r'])(?:' + '|'.join(branches) + ')',
+                      re.IGNORECASE | re.UNICODE)
 
+
+def _sample_texts(row):
+    """Parsed `sample_posts`: (texts, valid). NULL -> ([], True); broken -> ([], False)."""
+    raw = _optional(row, 'sample_posts')
+    if raw is None:
+        return [], True
     try:
-        hits = json.loads(_optional(row, 'direction_hits'))
-        if isinstance(hits, dict) and all(isinstance(k, str) and type(v) is int
-                                          for k, v in hits.items()):
-            return hits
-    except (ValueError, TypeError):
-        pass
-    return {}
+        texts = json.loads(raw)
+    except (TypeError, ValueError):
+        return [], False
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+        return [], False
+    return texts, True
 
 
-def _direction_mode(candidates, directions):
-    return bool(directions) and any(
-        _optional(row, 'direction') in directions
-        or (_optional(row, 'direction') == 'mixed'
-            and any(_parse_hits(row).get(d, 0) > 0 for d in directions))
-        for row in candidates)
+def _word_match(row, pattern):
+    texts, valid = _sample_texts(row)
+    if pattern is None:
+        return False, 0.0, valid
+    name = normalize(row['username']).replace('_', ' ')
+    title_hit = pattern.search(f"{_optional(row, 'title') or ''} {name}") is not None
+    share = (sum(pattern.search(text) is not None for text in texts) / len(texts)
+             if texts else 0.0)
+    return title_hit, share, valid
 
 
-def assign_modes_by_direction(candidates, directions, *, push_per_direction, mixed_push,
-                              push_count, domain_priority: dict[str, list[str]] | None = None):
-    return assign_modes_with_breakdown(
-        candidates, directions, push_per_direction=push_per_direction, mixed_push=mixed_push,
-        push_count=push_count, domain_priority=domain_priority)[0]
+def word_match(row, pattern):
+    """(title_hit, post_share): profile word in title/username (`_` = space) and the
+    share of sample posts containing any profile word. No pattern/samples -> neutral."""
+    title_hit, share, _ = _word_match(row, pattern)
+    return title_hit, share
 
 
-def assign_modes_with_breakdown(candidates, directions, *, push_per_direction, mixed_push,
-                                push_count, domain_priority: dict[str, list[str]] | None = None):
+_TIER_RANK = {'shortlist': 0, 'keep': 1}
 
-    unique = []
+
+def _rank(rows, pattern, priorities, weak_min_posts, invalid):
+    ranks = {domain: i for i, domain in reversed(list(enumerate(priorities)))}
+
+    def key(row):
+        title_hit, share, valid = _word_match(row, pattern)
+        if not valid:
+            invalid.append(normalize(row['username']))
+        weak = (_optional(row, 'kind') == 'chat'
+                and (_optional(row, 'posts_seen') or 0) < weak_min_posts)
+        return (weak, not title_hit, -share, ranks.get(_optional(row, 'domain'), len(priorities)),
+                _TIER_RANK.get(_optional(row, 'tier'), 2), -(_optional(row, 'quality_score') or 0),
+                normalize(row['username']))
+
+    keyed = [(key(row), row) for row in rows]
+    keyed.sort(key=lambda item: item[0])
+    return [row for _, row in keyed]
+
+
+def starter_set(candidates, directions, *, words=None, domain_priority=None,
+                targeted_per_direction, general_count, weak_min_posts):
+    """Starter channels for onboarding: `targeted_per_direction` rows whose
+    `purpose_direction` equals each profile direction plus `general_count` rows with
+    `purpose_direction='mixed'`; a direction's shortage goes to the general quota.
+    Returns (assigned, breakdown): assigned = [(username, 'push', quality_score)],
+    targeted buckets in direction order, then general; breakdown = {direction: n, 'mixed': n}."""
+    directions = [d for d in dict.fromkeys(directions) if d and d != 'mixed']
+    buckets = {direction: [] for direction in directions}
+    general = []
     seen = set()
     for row in candidates:
         name = normalize(row['username'])
-        if name not in seen:
-            unique.append(row)
-            seen.add(name)
-    candidates = unique
-    directions = list(dict.fromkeys(directions))
-    if not _direction_mode(candidates, directions):
-        return assign_modes(candidates, push_count), None
-    buckets = {direction: [] for direction in directions}
-    buckets['mixed'] = []
-    pulls = []
-    for row in candidates:
-        name = normalize(row['username'])
-        if not name:
+        if not name or name in seen:
             continue
-        direction = _optional(row, 'direction')
-        hits = _parse_hits(row)
-        relevant = any(hits.get(d, 0) > 0 for d in directions)
-        if direction in directions:
+        seen.add(name)
+        direction = _optional(row, 'purpose_direction')
+        if direction in buckets:
             buckets[direction].append(row)
         elif direction == 'mixed':
-            if relevant:
-                buckets['mixed'].append(row)
-        elif direction is None or direction == 'other' or relevant:
-            pulls.append(row)
-    pushes = []
-    for bucket in [*directions, 'mixed']:
-        priorities = (domain_priority or {}).get(bucket) or ()
-        ranks = {domain: i for i, domain in reversed(list(enumerate(priorities)))}
-        ordered = sorted(buckets[bucket], key=lambda row: (
-            ranks.get(_optional(row, 'domain'), len(priorities)), -(row['quality_score'] or 0),
-            normalize(row['username'])))
-        quota = mixed_push if bucket == 'mixed' else push_per_direction
-        pushes.extend(ordered[:quota])
-        pulls.extend(ordered[quota:])
-    pulls.sort(key=lambda row: (-(row['quality_score'] or 0), normalize(row['username'])))
-    assigned = [(normalize(row['username']), mode, row['quality_score'])
-                for mode, rows in (('push', pushes), ('pull', pulls)) for row in rows]
-    return assigned, _push_breakdown(candidates, assigned)
-
-
-def _push_breakdown(candidates, assigned):
-    directions = {normalize(row['username']): _optional(row, 'direction') for row in candidates}
-    counts = {}
-    for name, mode, _ in assigned:
-        if mode == 'push':
-            bucket = directions.get(name) or 'top'
-            counts[bucket] = counts.get(bucket, 0) + 1
-    return counts
+            general.append(row)
+    words = words or {}
+    priority = domain_priority or {}
+    invalid = []
+    chosen, breakdown, shortage = [], {}, 0
+    for direction in directions:
+        ordered = _rank(buckets[direction], words_pattern(words.get(direction) or ()),
+                        priority.get(direction) or (), weak_min_posts, invalid)
+        taken = ordered[:targeted_per_direction]
+        shortage += targeted_per_direction - len(taken)
+        chosen.extend(taken)
+        breakdown[direction] = len(taken)
+    ordered = _rank(general, words_pattern(words.get('mixed') or ()),
+                    priority.get('mixed') or (), weak_min_posts, invalid)
+    taken = ordered[:general_count + shortage]
+    chosen.extend(taken)
+    breakdown['mixed'] = len(taken)
+    if invalid:
+        log.warning('[onboard] sample_posts не JSON-массив строк у %d каналов (считаю без '
+                    'постов): %s', len(invalid), ', '.join(sorted(invalid)[:5]))
+    return ([(normalize(row['username']), 'push', _optional(row, 'quality_score'))
+             for row in chosen], breakdown)
 
 
 def may_process(attempts_today, daily_cap, in_flood):

@@ -59,5 +59,9 @@ marketing/sales/finance/support_ops/legal/content/customer_success/security/ops/
 - `map_target_domains(values)` — распознаёт домены профиля по синонимам, возвращает уникальные коды по порядку и нераспознанные строки.
   Синоним `медиа` совпадает только с отдельным словом, не с `медиабаинг` или `медиабайер`.
 - `profile_target_domains(app)` — объединяет домены по направлениям профилей и в `mixed`, предупреждает о нераспознанных строках.
+- `profile_word_sets(app) -> dict[str, list[str]]` (14.11, #153) — по аналогии: направление → слова профилей этого направления
+  (`target_roles` + `filter_keywords`, без пустых, дедуп без учёта регистра), `mixed` — объединение по всем профилям с направлением;
+  профили без направления не участвуют. Зачем: ранжирование стартового набора `/channels` (`channel_onboard.starter_set`) по словам
+  ИЗ ПРОФИЛЯ, а не по хардкоду.
 - `DIRECTION_LABELS` и `direction_label(direction)` — русские названия для интерфейса; неизвестный код возвращается без изменений.
 - Домены: hft, fintech, crypto, web3, igaming, edtech, healthtech, traveltech, proptech, foodtech, hrtech, legaltech, adtech, ecommerce, gamedev, ai_ml, b2b_saas, marketplace, logistics, telecom, cybersecurity, govtech, media, none. LLM возвращает JSON с независимыми полями `direction` и `domain`.

@@ -3,6 +3,8 @@
 Add a field by adding one Field record to FIELDS, with its callbacks and text.
 """
 
+import copy
+import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -12,6 +14,7 @@ from typing import Any
 from core.direction import DIRECTION_LABELS, MARKERS
 from core.language_req import LANGUAGE_NAMES, LANGUAGES
 from core.scoring_v2 import (
+    DIRECTION_PRESETS,
     EMPLOYMENT_PREFERENCES,
     FALLBACK_PRESET,
     FORMAT_PREFERENCES,
@@ -64,8 +67,10 @@ KIND_ADJACENT = "adjacent"
 KIND_RELOCATION = "relocation"
 KIND_SALARY = "salary"
 KIND_LANGUAGES = "languages"
+KIND_CONTACTS = "contacts"
 BUTTON_CONFIRM = "confirm"
 BUTTON_NONE = "none"
+BUTTON_SKIP = "skip"
 DIRECTION_OTHER = "other"
 NOT_FILLED = "не заполнено"
 REGION_BY_COUNTRY = {"Russia": "ru"}
@@ -82,10 +87,17 @@ LEVEL_NATIVE = "родной"
 ADJACENT_PCT_OPTIONS = (10, 20, 40, 60, 80)
 CURRENCY_ALIASES = {
     "$": "USD", "доллар": "USD", "usd": "USD", "€": "EUR", "евро": "EUR", "eur": "EUR",
-    "₽": "RUB", "руб": "RUB", "rub": "RUB", "rur": "RUB", "usdt": "USDT", "tether": "USDT",
+    "₽": "RUB", "руб": "RUB", "р": "RUB", "rub": "RUB", "rur": "RUB", "usdt": "USDT", "tether": "USDT",
 }
 # Aliases matched as word prefixes.
 CURRENCY_STEMS = ("доллар", "руб")
+SALARY_MONTH_MARKERS = (r"в\s+месяц\w*", r"в\s+мес\.?", r"/\s*месяц\w*", r"/\s*мес\.?",
+                        r"мес\.?", r"per\s+month", r"a\s+month", r"/\s*month", r"/\s*mo", r"monthly")
+SALARY_OTHER_PERIOD_MARKERS = (
+    r"год\w*", r"year\w*", r"annual\w*", r"час\w*", r"hour\w*", r"недел\w*", r"week\w*",
+    r"день", r"дн(?:я|ю|ей|ем|е)\w*", r"day\w*", r"daily",
+)
+SALARY_THOUSAND_MARKERS = (r"тысяч\w*", r"тыс\.?", r"k", r"к")
 
 
 def _norm(value: str) -> str:
@@ -93,7 +105,7 @@ def _norm(value: str) -> str:
 
 
 def parse_list(
-    text: str, *, limit: int, min_len: int = 2, max_len: int = 60, example: str = "пункт один, пункт два"
+    text: str, *, limit: int | None, min_len: int = 2, max_len: int = 60, example: str = "пункт один, пункт два"
 ) -> list[str] | Reject:
     """Parse and validate a list of answers."""
     if not isinstance(text, str):
@@ -104,7 +116,7 @@ def parse_list(
         item = " ".join(piece.split())
         if not item:
             continue
-        if re.search(r"://|www\.|t\.me/|\b[\w-]+\.[a-zа-яё]{2,}/", item, re.I) or "@" in item:
+        if re.search(r"://|\bwww\.|t\.me/", item, re.I) or "@" in item:
             return Reject(f"Убери ссылку или упоминание из «{item}».", example)
         if not min_len <= len(item) <= max_len:
             return Reject(f"Пункт «{item}» должен содержать от {min_len} до {max_len} символов.", example)
@@ -113,7 +125,7 @@ def parse_list(
             seen.add(item.casefold())
     if not result:
         return Reject("Напиши хотя бы один пункт.", example)
-    if len(result) > limit:
+    if limit is not None and len(result) > limit:
         return Reject(f"Можно указать не больше {limit} пунктов.", example)
     return result
 
@@ -145,14 +157,18 @@ def validate_keywords(items: list[str], generic: Collection[str]) -> list[str] |
 
 def resolve_country(text: str, refs: Refs, *, allow_groups: bool = False) -> str | Reject:
     """Resolve a country using the supplied references."""
-    example = refs.known_countries[0] if refs.known_countries else "название страны"
+    example = next((x for x in refs.known_countries if isinstance(x, str)), "название страны")
     if not isinstance(text, str):
         return Reject("Укажи страну текстом.", example)
     key = _norm(text)
-    choices = {_norm(x): x for x in refs.known_countries}
-    choices.update({_norm(k): v for k, v in refs.country_aliases.items()})
+    choices = {_norm(x): x for x in refs.known_countries if isinstance(x, str)}
     if allow_groups:
-        choices.update({_norm(x): x for x in refs.country_groups})
+        choices.update({_norm(x): x for x in refs.country_groups if isinstance(x, str)})
+    targets = dict(choices)
+    choices.update({
+        _norm(k): targets[_norm(v)] for k, v in refs.country_aliases.items()
+        if isinstance(k, str) and isinstance(v, str) and _norm(v) in targets
+    })
     if key in choices:
         return choices[key]
     cities = {_norm(k): v for k, v in refs.city_hints.items()}
@@ -162,7 +178,9 @@ def resolve_country(text: str, refs: Refs, *, allow_groups: bool = False) -> str
     return Reject(f"Не удалось узнать страну «{text}».", example, suggestions)
 
 
-def resolve_countries(text: str, refs: Refs, *, limit: int = 10, allow_groups: bool = False) -> list[str] | Reject:
+def resolve_countries(
+    text: str, refs: Refs, *, limit: int | None = None, allow_groups: bool = False
+) -> list[str] | Reject:
     """Resolve a list of countries using the supplied references."""
     items = parse_list(
         text, limit=limit, example=refs.known_countries[0] if refs.known_countries else "название страны"
@@ -198,9 +216,35 @@ def salary_with_currency(
     amount = int(amount) if amount == int(amount) else amount
     plank = {"amount": amount, "currency": currency, "period": "month"}
     rate = refs.fx_to_usd.get(currency)
-    if rate is not None and not confirmed and not refs.salary_min_usd <= amount * rate <= refs.salary_max_usd:
+    if (not confirmed and _finite_number(rate) and rate > 0
+            and _finite_number(refs.salary_min_usd) and _finite_number(refs.salary_max_usd)
+            and not refs.salary_min_usd <= amount * rate <= refs.salary_max_usd):
         return FollowUp(FOLLOWUP_CONFIRM_AMOUNT, plank, ("yes", "no"))
     return plank
+
+
+def _finite_number(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _salary_periods(text: str) -> str | Reject:
+    if re.search(r"(?<!\w)(?:" + "|".join(SALARY_OTHER_PERIOD_MARKERS) + r")(?!\w)", text, re.I):
+        return Reject("Укажи сумму за месяц.", "2000 USD")
+    pattern = r"(?:(?<!\w)|(?=/))(?:" + "|".join(SALARY_MONTH_MARKERS) + r")(?!\w)"
+    return re.sub(pattern, " ", text, flags=re.I)
+
+
+def _salary_multiplier(text: str, end: int) -> tuple[int, str]:
+    pattern = r"\s*(?:" + "|".join(SALARY_THOUSAND_MARKERS) + r")(?!\w)"
+    match = re.match(pattern, text[end:], re.I)
+    if match:
+        return 1000, text[:end] + " " + text[end + match.end():]
+    return 1, text
 
 
 def parse_salary(text: str, refs: Refs, *, confirmed: bool = False) -> dict | Reject | FollowUp:
@@ -208,12 +252,17 @@ def parse_salary(text: str, refs: Refs, *, confirmed: bool = False) -> dict | Re
     example = "2000 USD"
     if not isinstance(text, str):
         return Reject("Напиши одну сумму и валюту.", example)
+    text = _salary_periods(text)
+    if isinstance(text, Reject):
+        return text
+    text = re.sub(r"^\s*(?:от|from)(?!\w)\s*", "", text, flags=re.I)
     # Grouped digits may use spaces, apostrophes or punctuation; a final short group is decimal.
     pattern = r"\d{1,3}(?:[ \u00a0\u2009']\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*"
     numbers = list(re.finditer(pattern, text))
     if len(numbers) != 1 or re.search(r"-\s*\d", text):
         return Reject("Укажи одно положительное число — минимальную сумму.", example)
     match = numbers[0]
+    multiplier, text = _salary_multiplier(text, match.end())
     raw = re.sub(r"[ \u00a0\u2009']", "", match.group())
     if not re.fullmatch(r"\d+(?:[.,]\d+)*", raw):
         return Reject("Не удалось прочитать сумму.", example)
@@ -228,7 +277,7 @@ def parse_salary(text: str, refs: Refs, *, confirmed: bool = False) -> dict | Re
         else:
             return Reject("Не удалось прочитать сумму.", example)
     try:
-        amount = float(raw)
+        amount = float(raw) * multiplier
     except (ValueError, OverflowError):
         return Reject("Не удалось прочитать сумму.", example)
     if not 0 < amount < float("inf"):
@@ -257,13 +306,15 @@ def parse_salary(text: str, refs: Refs, *, confirmed: bool = False) -> dict | Re
     return salary_with_currency(amount, found[0], refs, confirmed=confirmed)
 
 
-def _language_name(name: str) -> str:
+def _language_codes(name: str) -> list[str]:
+    result = []
     for code, aliases in LANGUAGES.items():
         for alias in aliases:
             suffix = r"\w*" if re.search(r"[а-яё]", alias, re.I) else ""
             if re.search(r"(?<!\w)" + re.escape(alias) + suffix + r"(?!\w)", name, re.I):
-                return LANGUAGE_NAMES[code]
-    return name
+                result.append(code)
+                break
+    return result
 
 
 def format_languages(pairs: Iterable[tuple[str, str]]) -> list[str] | Reject:
@@ -278,7 +329,7 @@ def format_languages(pairs: Iterable[tuple[str, str]]) -> list[str] | Reject:
     return result
 
 
-def parse_languages(text: str, *, limit: int = 10) -> list[str] | Reject | FollowUp:
+def parse_languages(text: str, *, limit: int | None = None) -> list[str] | Reject | FollowUp:
     """Parse languages and proficiency levels."""
     items = parse_list(text, limit=limit, example="русский родной, английский B2")
     if isinstance(items, Reject):
@@ -298,7 +349,10 @@ def parse_languages(text: str, *, limit: int = 10) -> list[str] | Reject | Follo
             name = (item[:match.start()] + " " + item[match.end():]).strip(" -—:()\t")
         if not name:
             return Reject("Укажи язык вместе с уровнем.", "английский B2")
-        name = _language_name(name)
+        codes = _language_codes(name)
+        if len(codes) > 1:
+            return Reject("Укажи один язык в пункте, разделяя языки запятыми.", "английский B2, немецкий B1")
+        name = LANGUAGE_NAMES[codes[0]] if codes else name
         if _norm(name) not in seen:
             pairs.append((name, level))
             seen.add(_norm(name))
@@ -357,13 +411,14 @@ class Field:
     options: Callable[[], tuple[Option, ...]] | None = None
     extra_buttons: tuple[Option, ...] = ()
     prefill: Callable[[Any], Any] | None = None
-    parse: Callable[[str, Refs], Any] | None = None
+    parse: Callable[[str, Refs, int | None], Any] | None = None
     validate: Callable[[Any, Refs], Any] | None = None
     followups: tuple[FollowUpSpec, ...] = ()
     list_limit: int | None = None
     llm_check: bool = False
     required: bool = True
     condition: Callable[[Any], bool] | None = None
+    ask_if: Callable[[Any], bool] | None = None
     max_attempts: int = 3
 
 
@@ -404,7 +459,11 @@ def _read_direction(obj: Any) -> Any:
     value = _get(obj, "direction")
     if isinstance(value, str) and value in MARKERS:
         return value
-    return DIRECTION_OTHER if _scoring(obj).get("preset") == FALLBACK_PRESET else None
+    preset = _scoring(obj).get("preset")
+    if preset == FALLBACK_PRESET:
+        return DIRECTION_OTHER
+    matches = [direction for direction, mapped in DIRECTION_PRESETS.items() if mapped == preset]
+    return matches[0] if len(matches) == 1 and matches[0] in MARKERS else None
 
 
 def _store_direction(obj: dict, value: Any) -> None:
@@ -472,6 +531,20 @@ def _store_salary(obj: dict, value: dict) -> None:
     _scoring_for_write(obj)["salary_expectations"] = [value]
 
 
+def _store_relocation(obj: dict, value: Any) -> None:
+    if value is False or (isinstance(value, list) and value
+                          and all(isinstance(x, str) and x.strip() for x in value)):
+        _scoring_for_write(obj)["relocation_ready"] = value
+
+
+def _validate_relocation(value: Any, refs: Refs) -> Any:
+    if value is True:
+        return FollowUp(FOLLOWUP_RELOCATION_COUNTRIES, None)
+    if value is False:
+        return False
+    return Reject("Выбери вариант из списка.", "Выбери кнопку")
+
+
 def _options(reference: tuple, labels: dict) -> tuple[Option, ...]:
     if set(labels) - set(reference):
         raise ValueError("Labels contain unknown reference values")
@@ -508,8 +581,8 @@ def _validate_options(options: Callable) -> Callable:
     return validate
 
 
-def _parse_keywords(text: str, refs: Refs) -> Any:
-    result = parse_list(text, limit=60)
+def _parse_keywords(text: str, refs: Refs, limit: int | None) -> Any:
+    result = parse_list(text, limit=limit)
     return result if isinstance(result, Reject) else validate_keywords(result, refs.generic_keywords)
 
 
@@ -524,6 +597,51 @@ def _render_list(value: list) -> str:
 
 def _render_adjacent(value: list) -> str:
     return ", ".join(f"{x['name']} ({x['pct']} %)" for x in value) if value else "Нет таких"
+
+
+def parse_contacts(text: str) -> dict | Reject:
+    """Parse Telegram and email contacts."""
+    example = "@username, name@example.com"
+    result = {}
+    if not isinstance(text, str) or not text.strip():
+        return Reject("Укажи контакт.", example)
+    for token in re.split(r"[,;\s]+", text.strip()):
+        if not token:
+            continue
+        handle = re.fullmatch(r"(?:@|(?:https://)?t\.me/)([a-z][a-z0-9_]{4,31})", token, re.I)
+        email = re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}",
+                             token, re.I)
+        if handle:
+            key, value = "telegram", "@" + handle.group(1)
+        elif email:
+            key, value = "email", token
+        else:
+            return Reject(f"Не удалось распознать контакт «{token}».", example)
+        if key in result:
+            return Reject("Укажи не больше одного контакта каждого вида.", example)
+        result[key] = value
+    return result or Reject("Укажи контакт.", example)
+
+
+def _read_contacts(obj: Any) -> dict | None:
+    contacts = _get(obj, "contacts")
+    if not isinstance(contacts, dict):
+        return None
+    result = {key: contacts[key] for key in ("telegram", "email")
+              if isinstance(contacts.get(key), str) and contacts[key].strip()}
+    return result or None
+
+
+def _store_contacts(obj: dict, value: dict) -> None:
+    contacts = obj.get("contacts")
+    if not isinstance(contacts, dict):
+        contacts = {}
+        obj["contacts"] = contacts
+    contacts.update(value)
+
+
+def _render_contacts(value: dict) -> str:
+    return ", ".join(value[key] for key in ("telegram", "email") if value.get(key))
 
 
 def _pct_options() -> tuple[Option, ...]:
@@ -569,7 +687,7 @@ FIELDS = (
         render=_render_list,
         question_no_prefill="На какие должности откликаемся? Перечисли через запятую",
         extra_buttons=(Option(BUTTON_CONFIRM, "Всё верно"),),
-        parse=lambda t, r: parse_list(t, limit=10),
+        parse=lambda t, r, limit: parse_list(t, limit=limit),
         followups=(FollowUpSpec(FOLLOWUP_TRANSLATION, "Добавил перевод на английский/русский: {value}. Верно?"),),
         list_limit=10,
         llm_check=True,
@@ -600,7 +718,7 @@ FIELDS = (
         render=_render_adjacent,
         question_no_prefill="Какие соседние должности тоже рассматриваешь? Перечисли через запятую",
         extra_buttons=(Option(BUTTON_NONE, "Нет таких"),),
-        parse=lambda t, r: parse_list(t, limit=10),
+        parse=lambda t, r, limit: parse_list(t, limit=limit),
         followups=(FollowUpSpec(FOLLOWUP_ADJACENT_PCT, "Насколько подходит „{value}“?", _pct_options),),
         list_limit=10,
         llm_check=True,
@@ -642,7 +760,7 @@ FIELDS = (
         read=_read_country,
         store=_store_country,
         render=str,
-        parse=lambda t, r: resolve_country(t, r),
+        parse=lambda t, r, limit: resolve_country(t, r),
     ),
     Field(
         key="relocation_ready",
@@ -651,12 +769,13 @@ FIELDS = (
         kind=KIND_RELOCATION,
         covers=("relocation_ready",),
         read=_read_relocation,
-        store=_store_scoring("relocation_ready"),
+        store=_store_relocation,
         render=lambda v: "Нет" if v is False else ", ".join(v),
         options=_relocation_options,
-        validate=_validate_options(_relocation_options),
-        parse=lambda t, r: resolve_countries(t, r, allow_groups=True),
+        validate=_validate_relocation,
+        parse=lambda t, r, limit: resolve_countries(t, r, limit=limit, allow_groups=True),
         followups=(FollowUpSpec(FOLLOWUP_RELOCATION_COUNTRIES, "В какие страны? Через запятую"),),
+        list_limit=10,
     ),
     Field(
         key="citizenship",
@@ -667,7 +786,7 @@ FIELDS = (
         read=lambda p: _read_list(p, "citizenship"),
         store=_store_top("citizenship"),
         render=_render_list,
-        parse=lambda t, r: resolve_countries(t, r),
+        parse=lambda t, r, limit: resolve_countries(t, r, limit=limit),
         list_limit=10,
     ),
     Field(
@@ -691,7 +810,7 @@ FIELDS = (
         read=_read_salary,
         store=_store_salary,
         render=_render_salary,
-        parse=parse_salary,
+        parse=lambda t, r, limit: parse_salary(t, r),
         followups=(
             FollowUpSpec(FOLLOWUP_CURRENCY, "В какой валюте?", _currency_options),
             FollowUpSpec(FOLLOWUP_CONFIRM_AMOUNT, "{value} в месяц — точно?", _yes_no_options),
@@ -706,9 +825,38 @@ FIELDS = (
         read=lambda p: _read_list(p, "languages"),
         store=_store_top("languages"),
         render=_render_list,
-        parse=lambda t, r: parse_languages(t),
+        parse=lambda t, r, limit: parse_languages(t, limit=limit),
         followups=(FollowUpSpec(FOLLOWUP_LANGUAGE_LEVEL, "Какой уровень — {value}?", _level_options),),
         list_limit=10,
+    ),
+    Field(
+        key="target_domains",
+        title="Целевые сферы",
+        question="В каких сферах бизнеса хочешь работать? Перечисли через запятую или нажми „Пропустить“",
+        kind=KIND_LIST,
+        covers=(),
+        read=lambda p: _read_list(p, "target_domains"),
+        store=_store_top("target_domains"),
+        render=_render_list,
+        extra_buttons=(Option(BUTTON_SKIP, "Пропустить"),),
+        parse=lambda t, r, limit: parse_list(t, limit=limit),
+        list_limit=10,
+        required=False,
+        ask_if=lambda p: not _read_list(p, "target_domains"),
+    ),
+    Field(
+        key="contacts",
+        title="Контакты",
+        question="Какой контакт указать в подписи к письмам? Напиши Telegram (@имя) или почту, или нажми „Пропустить“",
+        kind=KIND_CONTACTS,
+        covers=(),
+        read=_read_contacts,
+        store=_store_contacts,
+        render=_render_contacts,
+        extra_buttons=(Option(BUTTON_SKIP, "Пропустить"),),
+        parse=lambda t, r, limit: parse_contacts(t),
+        required=False,
+        ask_if=lambda p: _read_contacts(p) is None,
     ),
 )
 
@@ -726,6 +874,18 @@ def active_fields(draft: Any) -> list[Field]:
     return [item for item in FIELDS if item.condition is None or item.condition(draft)]
 
 
+def question_fields(draft: Any) -> list[Field]:
+    """Return active fields whose questions are needed for the draft."""
+    return [item for item in active_fields(draft) if item.ask_if is None or item.ask_if(draft)]
+
+
+def parse_answer(field: Field, text: str, refs: Refs) -> Any:
+    """Parse text using the field's configured list limit."""
+    if field.parse is None:
+        return Reject("Выбери кнопку.", "Выбери кнопку")
+    return field.parse(text, refs, field.list_limit)
+
+
 def question_text(field: Field, draft: Any) -> str:
     """Render a question with an available prefill."""
     value = (field.prefill or field.read)(draft)
@@ -734,9 +894,21 @@ def question_text(field: Field, draft: Any) -> str:
     return (field.question_no_prefill or field.question).replace("{prefill}", "")
 
 
+def _rendered(field: Field, value: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        return field.render(value)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+
+
 def unfilled_required(values: Mapping[str, Any], draft: Any = None) -> list[str]:
     """Return active required field keys with no answer."""
-    return [item.key for item in active_fields(draft) if item.required and values.get(item.key) is None]
+    return [
+        item.key for item in active_fields(draft)
+        if item.required and _rendered(item, values.get(item.key)) is None
+    ]
 
 
 def can_finish(values: Mapping[str, Any], draft: Any = None) -> bool:
@@ -756,27 +928,18 @@ def profile_values(profile: Any) -> dict[str, Any]:
 
 def summary_lines(values: Mapping[str, Any], draft: Any = None) -> list[str]:
     """Render summary lines for active fields."""
-    return [
-        f"{item.title}: {NOT_FILLED if values.get(item.key) is None else item.render(values[item.key])}"
-        for item in active_fields(draft)
-    ]
-
-
-def _copy_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _copy_value(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_copy_value(v) for v in value]
-    if isinstance(value, tuple):
-        return tuple(_copy_value(v) for v in value)
-    return value
+    lines = []
+    for item in active_fields(draft):
+        value = _rendered(item, values.get(item.key))
+        lines.append(f"{item.title}: {value if value is not None else NOT_FILLED}")
+    return lines
 
 
 def apply_answers(profile_dict: dict, values: Mapping[str, Any]) -> dict:
     """Return a profile copy with answered fields applied."""
-    result = _copy_value(profile_dict)
+    result = copy.deepcopy(profile_dict)
     for item in FIELDS:
         value = values.get(item.key)
         if value is not None:
-            item.store(result, _copy_value(value))
+            item.store(result, copy.deepcopy(value))
     return result

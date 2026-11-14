@@ -28,6 +28,25 @@ def refs():
     )
 
 
+def test_country_aliases_require_allowed_targets():
+    reference = form.Refs(
+        known_countries=(None, "France"),
+        country_groups=(None, "EU"),
+        country_aliases={"European Union": "EU", "French": "france", 1: "France", "bad": None},
+    )
+    assert form.resolve_country("French", reference) == "France"
+    result = form.resolve_country("European Union", reference)
+    assert isinstance(result, form.Reject)
+    assert "EU" not in result.suggestions
+    assert form.resolve_country("European Union", reference, allow_groups=True) == "EU"
+
+
+def test_list_link_detection_allows_technology_names():
+    assert form.parse_list("node.js/typescript, ASP.NET/C#", limit=10) == ["node.js/typescript", "ASP.NET/C#"]
+    for link in ("https://x.io", "www.x.io", "t.me/abc"):
+        assert isinstance(form.parse_list(link, limit=10), form.Reject)
+
+
 def answers():
     return {
         "direction": form.DIRECTION_OTHER, "target_roles": ["Analyst"],
@@ -44,7 +63,7 @@ def test_fields_and_coverage():
     keys = [
         "direction", "target_roles", "grade", "adjacent_roles", "filter_keywords", "format_preference",
         "location_country", "relocation_ready", "citizenship", "employment_preference", "salary_expectations",
-        "languages",
+        "languages", "target_domains", "contacts",
     ]
     assert [f.key for f in form.FIELDS] == keys
     assert len(set(keys)) == len(keys)
@@ -159,8 +178,8 @@ def test_keywords_and_limit():
     rejected = form.validate_keywords(["hr", "менеджер"], {"МЕНЕДЖЕР"})
     assert "hr" in rejected.reason and "менеджер" in rejected.reason
     assert form.validate_keywords(["менеджер"], ()) == ["менеджер"]
-    parse = form.field_by_key("filter_keywords").parse
-    assert isinstance(parse(",".join(f"keyword{i}" for i in range(61)), refs()), form.Reject)
+    field = form.field_by_key("filter_keywords")
+    assert isinstance(form.parse_answer(field, ",".join(f"keyword{i}" for i in range(61)), refs()), form.Reject)
 
 
 def test_countries():
@@ -225,7 +244,7 @@ def test_adjacent_and_roles():
 
 
 def test_profile_round_trip_and_summary():
-    assert form.missing_fields({}) == [f.key for f in form.FIELDS]
+    assert form.missing_fields({}) == [f.key for f in form.FIELDS if f.required]
     original = {"scoring": {"unrelated": [1]}}
     profile = form.apply_answers(original, answers())
     assert original == {"scoring": {"unrelated": [1]}}
@@ -256,7 +275,7 @@ def test_question_prefill():
 
 
 def test_required_readiness(monkeypatch):
-    keys = [field.key for field in form.FIELDS]
+    keys = [field.key for field in form.FIELDS if field.required]
     assert form.unfilled_required({}) == keys
     assert not form.can_finish({})
     values = answers()
@@ -302,7 +321,7 @@ def test_salary_punctuation_and_currency_rejections():
         ("2000 USD,", 2000, "USD"),
     ):
         assert form.parse_salary(text, refs()) == {"amount": amount, "currency": currency, "period": "month"}
-    assert "Поддерживаются валюты" in form.parse_salary("2000 USD/мес", refs()).reason
+    assert form.parse_salary("2000 USD/мес", refs())["amount"] == 2000
     assert "одну валюту" in form.parse_salary("2000 USD EUR", refs()).reason
     assert form.parse_salary("1 USDT", form.Refs()) == {"amount": 1, "currency": "USDT", "period": "month"}
 
@@ -327,3 +346,122 @@ def test_language_dedup_and_salary_round_trip():
 def test_apply_answers_skips_none():
     profile = {"scoring": {"grade": "senior"}}
     assert form.apply_answers(profile, {"grade": None}) == profile
+
+
+@pytest.mark.parametrize("text,amount,currency", [
+    ("от 150 тыс руб в месяц", 150000, "RUB"), ("from 2k usd per month", 2000, "USD"),
+    ("150к р.", 150000, "RUB"), ("150 тысяч р", 150000, "RUB"),
+    ("2000$ monthly", 2000, "USD"), ("$2000 /mo", 2000, "USD"),
+])
+def test_salary_natural_answers(text, amount, currency):
+    assert form.parse_salary(text, refs()) == {"amount": amount, "currency": currency, "period": "month"}
+
+
+@pytest.mark.parametrize("marker", ["в месяц", "в мес", "в мес.", "/мес", "/месяц", "мес",
+                                    "per month", "a month", "/month", "/mo", "monthly"])
+def test_salary_month_markers(marker):
+    assert form.parse_salary("2000 USD " + marker, refs())["amount"] == 2000
+
+
+@pytest.mark.parametrize("marker", ["в год", "года", "year", "yearly", "annual", "annually", "час",
+                                    "hour", "hourly", "неделя", "в неделю", "week", "weekly", "день",
+                                    "в день", "day", "daily"])
+def test_salary_other_periods_rejected(marker):
+    result = form.parse_salary("2000 USD " + marker, refs())
+    assert isinstance(result, form.Reject) and "месяц" in result.reason and result.example == "2000 USD"
+
+
+@pytest.mark.parametrize("bad", [None, "bad", True, float("nan"), float("inf"), 0, -1])
+def test_salary_invalid_fx_is_ignored(bad):
+    assert isinstance(form.parse_salary("1 USD", replace(refs(), fx_to_usd={"USD": bad})), dict)
+
+
+@pytest.mark.parametrize("key", ["salary_min_usd", "salary_max_usd"])
+def test_salary_invalid_threshold_is_ignored(key):
+    assert isinstance(form.parse_salary("1 USD", replace(refs(), **{key: "bad"})), dict)
+
+
+@pytest.mark.parametrize("key,text", [
+    ("target_roles", "Analyst, Engineer, Manager"), ("filter_keywords", "analyst, engineer, manager"),
+    ("citizenship", "France, Germany, Russia"), ("languages", "English B2, русский B2, немецкий B1"),
+    ("relocation_ready", "France, Germany, Russia"),
+])
+def test_field_list_limit_controls_parse(key, text):
+    field = replace(form.field_by_key(key), list_limit=2)
+    assert isinstance(form.parse_answer(field, text, refs()), form.Reject)
+
+
+def test_button_field_has_no_text_parser():
+    assert isinstance(form.parse_answer(form.field_by_key("grade"), "middle", refs()), form.Reject)
+
+
+def test_direction_preset_reverse_lookup(monkeypatch):
+    read = form.field_by_key("direction").read
+    assert read({"scoring": {"preset": "hr"}}) == "hr"
+    assert read({"scoring": {"preset": form.FALLBACK_PRESET}}) == form.DIRECTION_OTHER
+    assert read({"scoring": {"preset": "unknown"}}) is None
+    monkeypatch.setattr(form, "DIRECTION_PRESETS", {"hr": "shared", "other": "shared"})
+    assert read({"scoring": {"preset": "shared"}}) is None
+
+
+def test_relocation_yes_requires_countries_and_is_not_stored():
+    field = form.field_by_key("relocation_ready")
+    assert field.validate(True, refs()) == form.FollowUp(form.FOLLOWUP_RELOCATION_COUNTRIES, None)
+    assert field.validate(False, refs()) is False
+    for value in (True, [], [""], [1], "France"):
+        assert "relocation_ready" not in form.apply_answers({}, {"relocation_ready": value}).get("scoring", {})
+    assert form.apply_answers({}, {"relocation_ready": ["France"]})["scoring"]["relocation_ready"] == ["France"]
+
+
+def test_languages_reject_multiple_languages_per_item():
+    result = form.parse_languages("немецкий и английский B2")
+    assert isinstance(result, form.Reject) and "запятыми" in result.reason
+    assert form.parse_languages("немецкий B1, английский B2") == ["немецкий B1", "английский B2"]
+
+
+def test_malformed_answers_are_unfilled():
+    values = {"salary_expectations": 2000, "adjacent_roles": ["x"]}
+    lines = form.summary_lines(values)
+    assert "Зарплата: не заполнено" in lines and "Соседние должности: не заполнено" in lines
+    assert {"salary_expectations", "adjacent_roles"} <= set(form.unfilled_required(values))
+
+
+def test_apply_answers_deepcopies_nested_mutable_objects():
+    original = {"other": ({"nested": [1]},)}
+    result = form.apply_answers(original, {})
+    result["other"][0]["nested"].append(2)
+    assert original["other"][0]["nested"] == [1]
+
+
+def test_optional_questions_and_summary():
+    keys = {"target_domains", "contacts"}
+    draft = {"target_domains": ["finance"], "contacts": {"telegram": "@username"}}
+    assert keys <= {f.key for f in form.question_fields({})}
+    assert keys.isdisjoint({f.key for f in form.question_fields(draft)})
+    assert keys <= {f.key for f in form.active_fields(draft)}
+    assert all(any(line.startswith(form.field_by_key(key).title + ":") for line in form.summary_lines({}))
+               for key in keys)
+    assert keys.isdisjoint(form.missing_fields({}))
+    assert form.can_finish(answers())
+    assert all(not form.field_by_key(key).required and not form.field_by_key(key).covers for key in keys)
+
+
+def test_contacts_parsing_and_profile_round_trip():
+    assert form.parse_contacts("https://t.me/username; name@example.com") == {
+        "telegram": "@username", "email": "name@example.com",
+    }
+    assert form.parse_contacts("t.me/username") == {"telegram": "@username"}
+    for text in ("", "@abc", "@12345", "bad", "@username @othername", "a@b.io c@d.io"):
+        assert isinstance(form.parse_contacts(text), form.Reject)
+    assert "wrong" in form.parse_contacts("wrong").reason
+    original = {"contacts": {"phone": "123", "linkedin": "profile"}}
+    values = {"contacts": form.parse_contacts("@username name@example.com"), "target_domains": ["finance"]}
+    profile = form.apply_answers(original, values)
+    assert profile["contacts"]["phone"] == "123" and profile["contacts"]["linkedin"] == "profile"
+    assert form.field_by_key("contacts").render(form.field_by_key("contacts").read(profile)) == (
+        "@username, name@example.com"
+    )
+    parsed = Profile.model_validate(profile)
+    assert form.field_by_key("contacts").read(parsed) == values["contacts"]
+    assert form.field_by_key("target_domains").read(parsed) == ["finance"]
+    assert form.apply_answers({"contacts": "bad"}, values)["contacts"] == values["contacts"]

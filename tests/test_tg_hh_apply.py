@@ -286,6 +286,35 @@ def test_submit_exception_releases_only_drafted_claim(tmp_path, monkeypatch, sta
         db.close()
 
 
+def test_style_exit_releases_claim(tmp_path, monkeypatch):
+    """Rule 4b: «Настроить стиль» / «Не сейчас» returns the claimed vacancy to `matched` and submits nothing."""
+    db = DB(tmp_path / 'db.sqlite')
+    db.get_tg_vacancy = Mock(return_value={'text': 'post'})
+    ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()),
+        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter'])),
+        textgen=object(), hh_stop_requested=False, run_id='run')
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, 'paused', lambda _: False)
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='text'))
+    monkeypatch.setattr(runner.parser, 'read_vacancy_header', AsyncMock(return_value=('Title', 'Company')))
+    monkeypatch.setattr(runner, '_analyze_profiles', AsyncMock(side_effect=RuntimeError('scoring')))
+    monkeypatch.setattr(runner, '_link_check', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, 'run_apply_dialog', AsyncMock(return_value=runner.ApplyDialogOutcome('style')))
+    monkeypatch.setattr(runner, '_submit_locked', AsyncMock())
+    try:
+        asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
+        assert db.hh_get('42')['status'] == 'matched'
+        runner._submit_locked.assert_not_awaited()
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize('running, deferred, expected', [
     (False, False, False), (True, False, True), (False, True, True), (True, True, True),
 ])
@@ -323,3 +352,6 @@ def test_claim_release_failure_is_logged(tmp_path, monkeypatch, caplog):
         assert db.hh_get('42')['status'] == 'drafted'
     finally:
         db.close()
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

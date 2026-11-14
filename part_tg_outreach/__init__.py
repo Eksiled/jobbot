@@ -11,6 +11,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.types import User
 
+from core import style_gate
 from core.agency import AGENCY, AGENCY_BADGE, agency_verdict
 from core.autopilot import (
     Check,
@@ -57,7 +58,6 @@ from core.text_gen import (
     letter_allowed_phrases,
     letter_company_leaks,
     letter_variant,
-    profile_tone,
 )
 from core.timeutils import local_day_bounds_utc, tz_of
 from part_tg_outreach.locks import send_lock
@@ -70,6 +70,7 @@ _last_resolve = 0.0
 _active = set()
 _reply_tasks = set()
 _profile_missing_logged = False
+_style_missing_logged = False
 TG_TRIAGE_OPTIONS = [("write", "✍️ Написать"), ("defer", "📌 Отложить"),
                      ("decline", "🚫 Не интересно")]
 
@@ -101,7 +102,7 @@ _TONE_UNSET = object()
 
 def _draft_warnings(ctx, profile, draft, vacancy_text, *, tone=_TONE_UNSET):
     if tone is _TONE_UNSET:
-        tone = profile_tone(profile, ctx.app.cfg)
+        tone = style_gate.effective_tone(ctx, profile)
     flags = detect_flags(draft, vacancy_text,
                          letter_allowed_phrases(tone) + safe_phrases(vacancy_text))
     _, phrase_warns = confirm_lines(draft, vacancy_text)
@@ -315,10 +316,12 @@ async def outreach_task(ctx, vac_id):
                                            default_key=default_key, allow_cancel=True, allow_back=False)
         if chosen != CHOOSE_CANCEL:
             profile = ctx.app.profile_for(chosen)
-            tone = profile_tone(profile, ctx.app.cfg)
+            tone = style_gate.effective_tone(ctx, profile)
+            if tone is None and await style_gate.ask(ctx) != style_gate.GO:
+                return
             variant = letter_variant(tone)
             cv_path = effective_cv_path(ctx, chosen)
-            result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
+            result =await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                              with_signature=False, has_cv=bool(cv_path), cfg=ctx.app.cfg, tone=tone)
             draft = result.text
             draft_header = (company_leak_warning(result.company_leak)
@@ -477,7 +480,7 @@ _shadow_attempts = {}
 
 def _autopilot_draft_block(ctx, profile, draft, vacancy_text, username=None, *, tone=_TONE_UNSET):
     if tone is _TONE_UNSET:
-        tone = profile_tone(profile, ctx.app.cfg)
+        tone = style_gate.effective_tone(ctx, profile)
     companies = letter_company_leaks(draft, profile)
     if companies:
         return 'company', companies
@@ -550,7 +553,7 @@ async def _shadow_tick(ctx):
         return
     draft = None
     if reason is None and not first_failure([c for c in checks if c.name != 'match']):
-        tone = profile_tone(profile, ctx.app.cfg)
+        tone = style_gate.effective_tone(ctx, profile)
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, text, profile,
                                             with_signature=False,
@@ -586,8 +589,43 @@ def _warn_skipped_profile(ctx, warned, key, detail):
                         key, detail or 'профиль-победитель не найден')
 
 
+STYLE_NOTICE_KEY = 'tg_autopilot_style_notice'          # last successful notice
+STYLE_NOTICE_TRY_KEY = 'tg_autopilot_style_notice_try'    # last attempt (backoff after a send failure)
+STYLE_NOTICE_RETRY = timedelta(hours=1)
+
+
+def _stamp_age_ok(ctx, key, limit):
+    """True when the stamp under `key` is absent or older than `limit` (a bad stamp is WARNed and ignored)."""
+    value = ctx.db.get_meta(key)
+    if not value:
+        return True
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(value) >= limit
+    except ValueError:
+        ctx.log.warning('[tg_outreach] bad %s value; ignoring it', key)
+        return True
+
+
+async def _style_idle_notice(ctx):
+    """Tell the owner once per `autopilot_style_notice_hours` that the live autopilot idles for lack of a style.
+
+    A send failure is not «sent» (no success stamp) but is retried no sooner than `STYLE_NOTICE_RETRY`.
+    """
+    hours = ctx.app.cfg.tg_outreach.autopilot_style_notice_hours
+    if not (_stamp_age_ok(ctx, STYLE_NOTICE_KEY, timedelta(hours=hours))
+            and _stamp_age_ok(ctx, STYLE_NOTICE_TRY_KEY, STYLE_NOTICE_RETRY)):
+        return
+    ctx.db.set_meta(STYLE_NOTICE_TRY_KEY, utcnow_iso())
+    try:
+        await ctx.notifier.send(style_gate.AUTOPILOT_NOTICE_TEXT, reply_markup=style_gate.style_menu_keyboard())
+    except Exception as exc:
+        ctx.log.warning('[tg_outreach] could not send the style notice: %s', type(exc).__name__)
+        return
+    ctx.db.set_meta(STYLE_NOTICE_KEY, utcnow_iso())
+
+
 async def autopilot_tick(ctx):
-    global _profile_missing_logged
+    global _profile_missing_logged, _style_missing_logged
     if profile_is_empty(ctx.app.profile):
         if not _profile_missing_logged:
             ctx.log.warning('[tg_outreach] автопилот заблокирован: профиль отсутствует')
@@ -605,6 +643,14 @@ async def autopilot_tick(ctx):
             return
         if not _can_send(ctx) or _count(ctx, _auto_day_key(ctx)) >= cfg.autopilot_daily_limit:
             return
+        if style_gate.person_style_missing(ctx):
+            # правило 4б: без одобренного стиля автопилот не шлёт (статусы вакансий не меняем; тень это не гейтит)
+            if not _style_missing_logged:
+                ctx.log.warning('[tg_outreach] автопилот не отправляет: стиль писем не одобрен')
+                _style_missing_logged = True
+            await _style_idle_notice(ctx)
+            return
+        _style_missing_logged = False
         rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)
         warned = set()
         for vacancy in rows:
@@ -655,7 +701,7 @@ async def autopilot_tick(ctx):
         if ctx.db.get_meta("tg_outreach_contacted:" + contact_key(username)) is not None:
             ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
             return
-        tone = profile_tone(profile, ctx.app.cfg)
+        tone = style_gate.effective_tone(ctx, profile)
         variant = letter_variant(tone)
         cv_path = effective_cv_path(ctx, best_key)
         try:
@@ -711,7 +757,9 @@ async def mail_task(ctx, vac_id):
         await ctx.notifier.send("Email-вакансия не найдена.")
         return
     profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
-    tone = profile_tone(profile, ctx.app.cfg)
+    tone = style_gate.effective_tone(ctx, profile)
+    if tone is None and await style_gate.ask(ctx) != style_gate.GO:
+        return
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                      has_cv=True, cfg=ctx.app.cfg, tone=tone)
     draft = result.text

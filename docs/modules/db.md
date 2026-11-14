@@ -34,7 +34,7 @@
   `tg_deferred` (список `outreach_status='deferred'` для единого `/deferred`; `tg_no_contact_list` отложенные исключает), `tg_status_counts`.
   Статусы аутрича: `pending`/`sent`/`skipped`/`needs_manual`/`no_contact` + **триаж отмены: `deferred`/`declined`**.
 - **HH-отклики:** `hh_seen`/`hh_get`, `add_hh`/`update_hh`, дедуп региональных дублей
-  (`hh_canonical_seen`/`mark_hh_canonical_delivered`), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
+  (`hh_canonical_seen`/`mark_hh_canonical_delivered`/`unmark_hh_canonical_delivered` — правило 4б: карточка, отложенная на предупреждении о стиле, возвращается в поток), доставка карточек (`hh_delivered`/`mark_hh_delivered`),
   машина отправки (`hh_update_pre_send`, `hh_begin_apply`, `hh_defer_if_matched`, `hh_decline_if_pre_send`, `hh_set_apply_status`,
   `hh_save_cover_draft(vacancy_id, cover_letter, variant=None)` — пишет и `bot_draft`/`letter_variant`), отложенные (`hh_deferred` — список `status='deferred'`), канарейка разметки (09.11, read-only: `hh_canary_candidates(limit)` — свежие vacancy_id без отклика в статусах matched/skipped/declined/deferred, кроме «уже откликались»; `hh_has_sent()` — есть ли хоть один `sent`, иначе пустые «Мои отклики» ≠ смена разметки), восстановление
   (`hh_recovery_candidates`, `hh_release_unsent_batch`, `recover_interrupted_outbound`), лимиты

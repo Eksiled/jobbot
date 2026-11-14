@@ -301,6 +301,7 @@ class TgOutreachCfg(BaseModel):
     autopilot_daily_limit: int = Field(default=4, ge=0)
     autopilot_quiet_start: int = Field(default=22, ge=0, le=23)
     autopilot_quiet_end: int = Field(default=9, ge=0, le=23)
+    autopilot_style_notice_hours: int = Field(default=24, ge=1)  # how often to say «autopilot idle: style not approved»
     shadow_silence_days: int = Field(default=3, ge=1)
     shadow_window_days: int = Field(default=7, ge=1)
     shadow_min_samples: int = Field(default=10, ge=1)

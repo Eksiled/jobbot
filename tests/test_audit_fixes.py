@@ -231,3 +231,6 @@ def test_send_status_order_and_outside_cv(tmp_path):
     assert ctx.db.row['outreach_status'] == 'needs_manual'
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

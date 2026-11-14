@@ -342,3 +342,6 @@ def test_empty_description_uses_title_gate(tmp_path, monkeypatch):
     assert not any(call.kwargs.get('status') == 'found' and
                    'last_attempt_run' in call.kwargs for call in update.call_args_list)
     ctx.db.close()
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

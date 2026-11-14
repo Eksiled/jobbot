@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from core import style_gate
 from core.text_gen import SampleBad, SampleOk, StyleDataError, StyleUnavailable
 from core.voice import (
     Accepted,
@@ -376,6 +377,7 @@ async def on_callback(ctx, cb):
 
 def register(ctx):
     owner = ctx.notifier.owner_id
+    style_gate.set_menu_opener(menu)
 
     async def message_handler(message):
         await on_message(ctx, message)

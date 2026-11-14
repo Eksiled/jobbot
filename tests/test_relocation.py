@@ -439,3 +439,6 @@ def test_trailing_relocation_negations():
                  "Visa sponsorship we can't provide", "Visa sponsorship we won't sponsor",
                  'Visa sponsorship will not be provided', 'Visa sponsorship not offered'):
         assert not has_relocation(text), text
+
+
+pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py

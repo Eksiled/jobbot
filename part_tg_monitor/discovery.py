@@ -124,6 +124,10 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
         # (класс B: не выносить «нерелевантен» по отсутствию данных; резолв не тратим).
         ctx.log.warning('[discovery] %s screening deferred: no profile filter_keywords', username)
         return {"username": username, "status": "candidate", "retry": True}
+    profile = neutral_screen_profile(discovery_directions(ctx.app)) if ctx.textgen is not None else None
+    if ctx.textgen is not None and profile is None:
+        ctx.log.warning('[discovery] %s screening deferred: no profile direction', username)
+        return {"username": username, "status": "candidate", "retry": True}
     client = ctx.tg_client
     cached = peer_row is not None
     try:
@@ -193,10 +197,6 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
 
     posts = [m.message for m in msgs if m and (m.message or "").strip()]
     relevant = 0
-    profile = neutral_screen_profile(discovery_directions(ctx.app)) if ctx.textgen is not None else None
-    if ctx.textgen is not None and profile is None:
-        ctx.log.warning('[discovery] %s screening deferred: no profile direction', username)
-        return {"username": username, "status": "candidate", "retry": True}
     for text in posts:
         if not generic_vacancy(text, f, kw_profiles):
             continue
@@ -353,6 +353,9 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     if not union_keywords(gate_profiles(ctx)):
         # без ключей профилей скрининг отложен целиком: не резервируем резолвы впустую
         ctx.log.warning('[discovery] screening skipped: no profile filter_keywords')
+        return []
+    if getattr(ctx, 'textgen', None) is not None and neutral_screen_profile(discovery_directions(ctx.app)) is None:
+        ctx.log.warning('[discovery] screening skipped: no profile direction')
         return []
     resolve_limit = dcfg.max_candidates if limit is None else max(0, limit)
     hash_limit = max(0, dcfg.screen_hashed_per_tick)

@@ -82,6 +82,53 @@ def test_relocation_cache_reuses_and_invalidates_preset(caplog, monkeypatch):
     assert caplog.text.count('Unknown relocation country') == 1
 
 
+def test_relocation_cache_builds_config_key_once_and_reloads(monkeypatch):
+    from core import remote_geo
+    first = Config()
+    first.scoring_v2.country_groups = {'custom': ['Germany']}
+    second = Config()
+    second.scoring_v2.country_groups = {'custom': ['France']}
+    profile = Profile(scoring={'relocation_ready': ['custom']})
+    build = Mock(wraps=remote_geo._casefold_resolver)
+    monkeypatch.setattr(remote_geo, '_casefold_resolver', build)
+    remote_geo._relocation_config_cache.clear()
+    german = remote_geo.relocation_ready_codes(profile, first)
+    assert remote_geo.relocation_ready_codes(profile, first) == german
+    assert build.call_count == 1
+    assert remote_geo.relocation_ready_codes(profile, second) != german
+    assert build.call_count == 2
+    assert remote_geo.relocation_ready_codes(profile, first) == german
+    assert build.call_count == 2
+
+
+def test_relocation_requires_config_and_accepts_unhashable_preset():
+    from core import remote_geo
+    profile = Profile(scoring={'relocation_ready': ['Germany']})
+    with pytest.raises(ValueError, match='requires an app config'):
+        remote_geo.relocation_ready_codes(profile, None)
+    cfg = Config()
+    cfg.scoring_v2.country_groups = {'broken': {'nested': ['bad']}}
+    assert 'DE' in remote_geo.relocation_ready_codes(profile, cfg)
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach', 'outreach_draft'])
+def test_letter_methods_require_config(method):
+    gen = TextGen.__new__(TextGen)
+    with pytest.raises(TypeError, match='cfg'):
+        getattr(gen, method)('vacancy', Profile())
+
+
+def test_internal_letter_config_is_required_keyword_only():
+    import inspect
+
+    from core.text_gen import _location_rules
+
+    for method in (_location_rules, TextGen._outreach_with_doubts):
+        parameter = inspect.signature(method).parameters['cfg']
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is inspect.Parameter.empty
+
+
 @pytest.mark.parametrize('use_llm', [False, True])
 def test_delivery_records_global_stop_word(tmp_path, use_llm):
     import part_tg_monitor as monitor

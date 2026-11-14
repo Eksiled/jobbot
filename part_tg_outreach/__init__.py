@@ -550,7 +550,7 @@ async def _shadow_tick(ctx):
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, text, profile,
                                             with_signature=False, variant=variant,
-                                            has_cv=bool(effective_cv_path(ctx, best_key)))
+                                            has_cv=bool(effective_cv_path(ctx, best_key)), cfg=ctx.app.cfg)
         except RuntimeError:
             ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
         if not draft or not draft.strip():
@@ -658,7 +658,7 @@ async def autopilot_tick(ctx):
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
                                             profile, with_signature=False, variant=variant,
-                                            has_cv=bool(cv_path))
+                                            has_cv=bool(cv_path), cfg=ctx.app.cfg)
         except RuntimeError as exc:
             ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
             draft = ""

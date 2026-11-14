@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.config import Profile
+from core.config import Config, Profile
 from core.text_gen import OutreachDraft, TextGen, localize_cv_phrase, outreach_cv_instruction
 
 
@@ -21,7 +21,7 @@ def generator(draft):
 def test_russian_prompt_and_draft(has_cv, example, english, caplog):
     gen = generator(f'Здравствуйте.\n\n{english}.')
     with caplog.at_level(logging.WARNING, logger='jobbot'):
-        result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False, has_cv=has_cv)
+        result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False, has_cv=has_cv, cfg=Config())
     prompt = gen._draft.call_args.args[0]
     assert example in prompt
     assert english not in prompt
@@ -36,7 +36,7 @@ def test_russian_prompt_and_draft(has_cv, example, english, caplog):
 def test_english_prompt_and_draft(has_cv, example):
     draft = f'Hello.\n\n{example}.'
     gen = generator(draft)
-    result = gen.outreach_draft('Recruiter vacancy', Profile(), with_signature=False, has_cv=has_cv)
+    result = gen.outreach_draft('Recruiter vacancy', Profile(), with_signature=False, has_cv=has_cv, cfg=Config())
     assert example in gen._draft.call_args.args[0]
     assert result.text == draft
 
@@ -69,7 +69,7 @@ def test_fallback_localizes_cv_phrase():
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = generator('Здравствуйте.\n\nCV attached.')
     gen.fallback.outreach_draft = Mock(return_value=OutreachDraft(text='Здравствуйте.\n\nCV attached.', doubts=[]))
-    result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False, has_cv=True)
+    result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False, has_cv=True, cfg=Config())
     assert result.text == 'Здравствуйте.\n\nРезюме во вложении.'
 
 
@@ -82,6 +82,6 @@ def test_russian_draft_preserves_cv_code_phrase(monkeypatch, fallback):
         gen.fallback = Mock()
         gen.fallback.outreach_draft.return_value = OutreachDraft(text='Здравствуйте.', doubts=[])
 
-    result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False)
+    result = gen.outreach_draft('Вакансия рекрутера', Profile(), with_signature=False, cfg=Config())
 
     assert 'CV attached' in result.text

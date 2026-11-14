@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.config import Profile
+from core.config import Config, Profile
 from core.letter_guard import LetterGuard, extract_numbers
 from core.text_gen import (
     OUTREACH_DOUBTS_PROMPT,
@@ -88,7 +88,7 @@ def test_letter_with_minimal_profile(monkeypatch, method):
     assert profile_company_names(profile) == []
     assert company_product_type("Unknown", profile) == ""
     assert render_profile_for_letter(profile) == "(профиль не заполнен)"
-    assert getattr(gen, method)("Recruiter", profile) == "Draft"
+    assert getattr(gen, method)("Recruiter", profile, cfg=Config()) == "Draft"
 
 
 def test_recruiter_doubts_receives_original_profile(monkeypatch, profile):
@@ -125,10 +125,10 @@ def test_letter_retries_and_reports_residual_names(monkeypatch, profile, method,
     monkeypatch.setattr("core.text_gen.detect_flags", lambda *a, **kw: [])
     monkeypatch.setattr("core.text_gen.cover_gap_warning", lambda text: False)
     if method == "cover_letter":
-        text = gen.cover_letter("Требуется нанимать DevOps", profile)
+        text = gen.cover_letter("Требуется нанимать DevOps", profile, cfg=Config())
         leaks = letter_company_leaks(text, profile)
     else:
-        result = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[])
+        result = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[], cfg=Config())
         text, leaks = result.text, result.company_leak
     assert len(calls) == 2
     assert "SoftConstruct" not in calls[0] and "Fastex" not in calls[0]
@@ -195,8 +195,8 @@ def test_final_letter_reports_names_including_fallback(monkeypatch, method, fall
         return "Worked at Acme"
     monkeypatch.setattr(gen, "_letter_draft", draft)
     monkeypatch.setattr("core.text_gen.safe_phrases", lambda _: ["Acme code phrase"])
-    text = (gen.cover_letter("Recruiter", profile) if method == "cover_letter" else
-            gen.outreach_draft("Recruiter", profile, doubts=[]).text)
+    text = (gen.cover_letter("Recruiter", profile, cfg=Config()) if method == "cover_letter" else
+            gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config()).text)
     assert "Worked at Acme" in text
     assert letter_company_leaks(text, profile) == ["Acme"]
     if fallback:
@@ -227,9 +227,9 @@ def test_flag_check_uses_original_profile_facts(monkeypatch, method):
         return "Hired 25 people."
     monkeypatch.setattr(gen, "_draft", draft)
     if method == "cover_letter":
-        gen.cover_letter("Recruiter", profile)
+        gen.cover_letter("Recruiter", profile, cfg=Config())
     else:
-        gen.outreach_draft("Recruiter", profile, doubts=[])
+        gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config())
     assert "25 hires" not in seen[0][0]
     assert "25 hires" in seen[0][1]
     assert not LetterGuard(allowed_numbers=extract_numbers(seen[0][1])).check("Hired 25 people.")

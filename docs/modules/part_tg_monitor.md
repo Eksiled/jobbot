@@ -166,7 +166,7 @@
   ProfileGateResult` (`profiles` прошедших по порядку, `matched` — объединение, `stop_word`, `excluded` профиль→слово, `reason`, `.passed`).
   Текст проходит, если для ХОТЯ БЫ ОДНОГО профиля есть его ключ (`Profile.filter_keywords`) и нет его `role_exclude`; профиль без
   `filter_keywords` ничего не пропускает (он неполный, `filter_keywords` — в `REQUIRED_SCORING_FIELDS`). Глобальные `stop_words` —
-  подстрока, для всех; ключи и `role_exclude` — по границе слова (`role_exclude` раньше был подстрокой). Причины: «стоп-слово: X»,
+  подстрока, для всех; ключи и `role_exclude` — по началу слова (`role_exclude` раньше был подстрокой — принято 14.11: вхождение внутри слова больше не ловится, учитывать при переносе списков). Причины: «стоп-слово: X»,
   «role_exclude: X», `NO_PROFILE_KEYWORDS_REASON`; TG показывает `TG_NO_KEYWORDS_REASON` «в посте нет ключевых слов профиля».
   **Скорятся и режутся по формату ТОЛЬКО профили, прошедшие гейт** (решение владельца 14.11, HH и TG): `gate_eligible_profiles(text,
   profiles, stop_words, *, llm_without_keywords) -> dict` — прошедшие; если никто и `llm_without_keywords` (TG `llm_on_keyword_match_only=False`)

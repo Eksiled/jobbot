@@ -236,7 +236,7 @@ def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool 
             + ' и '.join(parts) + '.\n')
 
 
-def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None = None, cfg=None) -> tuple[str, str]:
+def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None = None, cfg) -> tuple[str, str]:
     location = getattr(profile, 'location', '') or ''
     if relocation_verdict(vacancy_text, location, relocation_ready_codes(profile, cfg)) == RELOC_ABROAD:
         return '', RELOCATION_ASK_RULE.format(city=candidate_city(location))
@@ -1093,7 +1093,7 @@ class TextGen:
         return result
 
     def cover_letter(self, vacancy_text: str, profile: Profile, variant: str = LETTER_VARIANT,
-                     title: str = "", salary: str = "", *, cfg=None) -> str:
+                     title: str = "", salary: str = "", *, cfg) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
         closing = (profile.style or {}).get(
@@ -1177,15 +1177,15 @@ class TextGen:
             return []
 
     def outreach(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
-                 variant: str = LETTER_VARIANT, title: str = "", has_cv: bool = True, *, cfg=None) -> str:
+                 variant: str = LETTER_VARIANT, title: str = "", has_cv: bool = True, *, cfg) -> str:
         return self.outreach_draft(vacancy_text, profile, with_signature, variant, title, has_cv, cfg=cfg).text
 
     def outreach_draft(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
                        variant: str = LETTER_VARIANT, title: str = "", has_cv: bool = True,
-                       *, doubts: list[tuple[str, str]] | None = None, cfg=None) -> OutreachDraft:
+                       *, doubts: list[tuple[str, str]] | None = None, cfg) -> OutreachDraft:
         if doubts is None:
             doubts = self.recruiter_doubts(vacancy_text, profile)
-        text = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, doubts, cfg)
+        text = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, doubts, cfg=cfg)
         normalized = [" ".join(doubt.casefold().split()) for doubt, _ in doubts]
         normalized = [doubt for doubt in normalized if len(doubt) >= 12]
         patterns = [re.compile(r"(?<!\w)" + re.escape(doubt) + r"(?!\w)") for doubt in normalized]
@@ -1204,7 +1204,7 @@ class TextGen:
                     paragraphs.append(cleaned)
             cleaned = "\n\n".join(paragraphs)
             if not re.search(r"\w", cleaned) or leaks(cleaned):
-                regenerated = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, [], cfg)
+                regenerated = self._outreach_with_doubts(vacancy_text, profile, with_signature, variant, title, has_cv, [], cfg=cfg)
                 if re.search(r"\w", regenerated):
                     text = regenerated
                 else:
@@ -1217,7 +1217,7 @@ class TextGen:
 
     def _outreach_with_doubts(self, vacancy_text: str, profile: Profile, with_signature: bool,
                               variant: str, title: str, has_cv: bool,
-                              doubts: list[tuple[str, str]], cfg=None) -> str:
+                              doubts: list[tuple[str, str]], *, cfg) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
         russian = _russian_vacancy(vacancy_text)

@@ -284,7 +284,7 @@ def test_letter_prompt(method, text, expected):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Draft')
     gen.fallback = None
-    getattr(gen, method)(text, Profile(location=LOCATION))
+    getattr(gen, method)(text, Profile(location=LOCATION), cfg=Config())
     prompt = gen._draft.call_args.args[0]
     assert ('предусмотрена ли помощь с релокацией?' in prompt) is expected
 
@@ -300,7 +300,7 @@ def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch)
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Draft')
     gen.fallback = None
-    getattr(gen, method)(POST, profile)
+    getattr(gen, method)(POST, profile, cfg=Config())
     assert gen._draft.called
 
 

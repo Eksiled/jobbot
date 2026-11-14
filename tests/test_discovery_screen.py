@@ -444,7 +444,7 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
-        tg_client=Client(), tg_flood_until=0.0,
+        tg_client=Client(), tg_flood_until=0.0, textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
     )
@@ -467,7 +467,7 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
             discovery=SimpleNamespace(screen_posts=10))),
-        tg_client=Client(),
+        tg_client=Client(), textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
     )
@@ -598,6 +598,7 @@ def test_cached_screen_flood_preserves_peer_and_budget(tmp_path):
         ctx = _ctx(0)
         ctx.db = db
         ctx.tg_client = Client()
+        ctx.textgen = None
         ctx.log.warning = lambda *args: None
         ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
         ctx.app.cfg.discovery.screen_posts = 10
@@ -636,6 +637,7 @@ def test_cached_peer_rejection_is_remembered(tmp_path, monkeypatch, error_name, 
                          channel_id=10, access_hash=11)
         ctx = _ctx(0)
         ctx.db, ctx.tg_client = db, Client()
+        ctx.textgen = None
         ctx.log.warning = lambda *args: None
         ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
         ctx.app.cfg.discovery.screen_posts = 10
@@ -761,3 +763,35 @@ def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
     batch.log = SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)
     assert asyncio.run(screen_candidates(batch)) == []
     assert batch.db.resolves_used == 0
+
+
+def test_screen_deferred_without_direction_before_network_and_budget(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from core.scoring import gate_profiles
+
+    monkeypatch.setattr(discovery, 'gate_profiles', gate_profiles)
+    ctx = _ctx(3)
+    ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+    ctx.app.profiles = {}
+    ctx.app.profile = SimpleNamespace(
+        direction='', headline='', target_roles=[], filter_keywords=['recruiter'], role_exclude=[])
+    ctx.textgen = Mock()
+    ctx.tg_client = SimpleNamespace(get_entity=AsyncMock(), get_messages=AsyncMock())
+    ctx.log = SimpleNamespace(info=Mock(), warning=Mock())
+    reserve = Mock(wraps=ctx.db.reserve_discovery_screen_resolve)
+    ctx.db.reserve_discovery_screen_resolve = reserve
+    result = asyncio.run(discovery.screen_channel(ctx, 'test_channel'))
+    assert result == {'username': 'test_channel', 'status': 'candidate', 'retry': True}
+    ctx.log.warning.assert_called_once_with(
+        '[discovery] %s screening deferred: no profile direction', 'test_channel')
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.get_messages.assert_not_awaited()
+    reserve.assert_not_called()
+
+    ctx.log.warning.reset_mock()
+    assert asyncio.run(screen_candidates(ctx)) == []
+    ctx.log.warning.assert_called_once_with('[discovery] screening skipped: no profile direction')
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.get_messages.assert_not_awaited()
+    reserve.assert_not_called()

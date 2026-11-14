@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections import OrderedDict
 from functools import lru_cache
 
 from core.relocation import COUNTRY_ALIASES, alias_pattern, vacancy_countries
@@ -288,7 +289,8 @@ def _relocation_alias_codes(resolver_items):
 
 
 @lru_cache(maxsize=512)
-def _relocation_codes(entries, resolver_items, groups, aliases, known, country_aliases):
+def _relocation_codes(entries, key):
+    resolver_items, groups, aliases, known = key.data
     preset = Preset(name='geo', weights={}, bonuses={}, scales={},
                     country_groups={k: list(v) if is_list else v for k, is_list, v in groups},
                     country_aliases=dict(aliases), known_countries=known)
@@ -317,13 +319,43 @@ def _relocation_codes(entries, resolver_items, groups, aliases, known, country_a
     return frozenset(result), frozenset(unknown)
 
 
-def relocation_ready_codes(profile, cfg) -> frozenset[str]:
+_relocation_config_cache = OrderedDict()
+
+
+class _RelocationConfigKey:
+    def __init__(self, data):
+        self.data = data
+
+
+def _relocation_config_key(cfg):
+    section = getattr(cfg, 'scoring_v2', None)
+    sources = (getattr(section, 'country_groups', None),
+               getattr(section, 'country_aliases', None),
+               getattr(section, 'known_countries', None))
+    config_id = id(cfg)
+    cached = _relocation_config_cache.get(config_id)
+    if cached is not None and cached[0] is cfg and all(a is b for a, b in zip(cached[1], sources, strict=True)):
+        _relocation_config_cache.move_to_end(config_id)
+        return cached[2]
     preset = _geo_preset(cfg)
-    result, unknown = _relocation_codes(
-        tuple(effective_scoring(profile).relocation_ready),
+    key = _RelocationConfigKey((
         tuple(_casefold_resolver(cfg).items()),
         tuple((k, isinstance(v, list), _freeze(v)) for k, v in preset.country_groups.items()),
-        _freeze(preset.country_aliases), _freeze(preset.known_countries), _freeze(COUNTRY_ALIASES),
+        _freeze(preset.country_aliases), _freeze(preset.known_countries),
+    ))
+    _relocation_config_cache[config_id] = (cfg, sources, key)
+    _relocation_config_cache.move_to_end(config_id)
+    if len(_relocation_config_cache) > 32:
+        _relocation_config_cache.popitem(last=False)
+    return key
+
+
+def relocation_ready_codes(profile, cfg) -> frozenset[str]:
+    if cfg is None:
+        raise ValueError('relocation_ready_codes requires an app config')
+    result, unknown = _relocation_codes(
+        tuple(effective_scoring(profile).relocation_ready),
+        _relocation_config_key(cfg),
     )
     for country in unknown:
         if country not in _warned_relocation:

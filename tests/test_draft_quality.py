@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.config import Profile
+from core.config import Config, Profile
 from core.text_gen import (
     COVER_PROMPT,
     IC_FRAMING_RULE,
@@ -31,13 +31,14 @@ def test_outreach_without_signature_and_fallback():
     gen.fallback = None
     gen.recruiter_doubts = Mock(return_value=[])
     profile = Profile(contacts={'telegram': '@own'})
-    assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
+    cfg = Config()
+    assert gen.outreach('vacancy', profile, with_signature=False, cfg=cfg) == 'Body'
     gen._draft.side_effect = RuntimeError('unavailable')
     gen.fallback = Mock()
     gen.fallback.outreach_draft.return_value = OutreachDraft('Body', [])
-    assert gen.outreach('vacancy', profile, with_signature=False) == 'Body'
+    assert gen.outreach('vacancy', profile, with_signature=False, cfg=cfg) == 'Body'
     gen.fallback.outreach_draft.assert_called_once_with(
-        'vacancy', profile, False, variant='base', title='', has_cv=True, doubts=[], cfg=None)
+        'vacancy', profile, False, variant='base', title='', has_cv=True, doubts=[], cfg=cfg)
 
 
 @pytest.mark.parametrize('phrase', [
@@ -63,7 +64,7 @@ def test_drafts_retry_once_and_normalize(method):
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(side_effect=['Это значит, что опыт важен.', 'А не просто «опыт» — ещё; →'])
-    assert getattr(gen, method)('vacancy', Profile()) == 'А не просто "опыт" - еще, /'
+    assert getattr(gen, method)('vacancy', Profile(), cfg=Config()) == 'А не просто "опыт" - еще, /'
     assert gen._call.call_count == 2
     assert 'Предыдущий вариант' in gen._call.call_args_list[1].args[1]
 
@@ -74,7 +75,7 @@ def test_drafts_without_warning_do_not_retry(method):
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Опыт подбора специалистов.')
-    assert getattr(gen, method)('vacancy', Profile()) == 'Опыт подбора специалистов.'
+    assert getattr(gen, method)('vacancy', Profile(), cfg=Config()) == 'Опыт подбора специалистов.'
     assert gen._call.call_count == 1
 
 
@@ -87,7 +88,7 @@ def test_code_phrase_generation_and_mirror_allowance(method, present):
     phrase = 'Умею находить лучших специалистов для команды'
     vacancy = f'В отклике укажите «{phrase}».'
     gen._call = Mock(return_value='Здравствуйте!\n\n' + (phrase if present else 'Я рекрутер.'))
-    result = getattr(gen, method)(vacancy, Profile())
+    result = getattr(gen, method)(vacancy, Profile(), cfg=Config())
     assert result.count(phrase) == 1
     assert result.index(phrase) > result.index('Здравствуйте!')
     gen._call.assert_called_once()
@@ -101,7 +102,7 @@ def test_unquoted_code_phrase_is_not_inserted(method):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Здравствуйте!\nТекст письма.')
     gen.fallback = None
-    result = getattr(gen, method)('В отклике укажите: ожидания по зарплате', Profile())
+    result = getattr(gen, method)('В отклике укажите: ожидания по зарплате', Profile(), cfg=Config())
     assert 'ожидания по зарплате' not in result
 
 
@@ -111,7 +112,7 @@ def test_code_phrase_fallback_does_not_duplicate(method):
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
     getattr(gen.fallback, method).return_value = 'Здравствуйте!\nбанан'
-    assert getattr(gen, method)('В отклике укажите «банан»', Profile()).count('банан') == 1
+    assert getattr(gen, method)('В отклике укажите «банан»', Profile(), cfg=Config()).count('банан') == 1
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -128,7 +129,7 @@ def test_code_phrase_is_normalized_on_insertion_and_not_duplicated(method, fallb
     gen.fallback = Mock() if fallback else None
     if fallback:
         getattr(gen.fallback, method).return_value = draft
-    result = getattr(gen, method)(vacancy, Profile())
+    result = getattr(gen, method)(vacancy, Profile(), cfg=Config())
     assert result.count(normalized) == 1
     assert phrase not in result
 
@@ -150,11 +151,11 @@ def test_sample_leak_rewrite_and_profile_exemption(method):
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(side_effect=['Работал в Узбекистане.', 'Занимался подбором.'])
-    assert getattr(gen, method)('vacancy', Profile(), variant='voice') == 'Занимался подбором.'
+    assert getattr(gen, method)('vacancy', Profile(), variant='voice', cfg=Config()) == 'Занимался подбором.'
     assert gen._call.call_count == 2
     assert 'Убери детали из образцов голоса (они не относятся к кандидату).' in gen._call.call_args.args[1]
     gen._call = Mock(return_value='Работал в Узбекистане.')
-    getattr(gen, method)('vacancy', Profile(summary='Работал в Узбекистане'))
+    getattr(gen, method)('vacancy', Profile(summary='Работал в Узбекистане'), cfg=Config())
     gen._call.assert_called_once()
 
 
@@ -163,7 +164,7 @@ def test_cover_closing_is_allowed_during_detection():
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Буду рад обсудить детали.')
-    gen.cover_letter('vacancy', Profile(style={'closing_cover': 'Буду рад обсудить детали.'}))
+    gen.cover_letter('vacancy', Profile(style={'closing_cover': 'Буду рад обсудить детали.'}), cfg=Config())
     gen._call.assert_called_once()
 
 
@@ -174,7 +175,7 @@ def test_retry_failure_keeps_normalized_first_draft(method, caplog):
     gen._call = Mock(side_effect=['по сути я — ёж', RuntimeError('unavailable')])
     gen.fallback = Mock()
     getattr(gen.fallback, method).return_value = 'Ёж — опыт;'
-    assert getattr(gen, method)('vacancy', Profile()) == 'по сути я - еж'
+    assert getattr(gen, method)('vacancy', Profile(), cfg=Config()) == 'по сути я - еж'
     getattr(gen.fallback, method).assert_not_called()
     assert 'повторная генерация не удалась' in caplog.text
 
@@ -273,7 +274,7 @@ def test_primary_finalizes_contacts(method):
     gen.generation_model = 'test'
     gen._draft = Mock(return_value='Body @invented')
     gen.fallback = None
-    assert getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own'})) == 'Body\n\nTelegram: @own'
+    assert getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own'}), cfg=Config()) == 'Body\n\nTelegram: @own'
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -283,7 +284,7 @@ def test_fallback_result_is_normalized_without_finalizing_again(method):
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
     getattr(gen.fallback, method).return_value = 'Ёж — опыт;\n\nTelegram: @own\nEmail: user@example.com'
-    result = getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own', 'email': 'user@example.com'}))
+    result = getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own', 'email': 'user@example.com'}), cfg=Config())
     assert result == 'Еж - опыт,\n\nTelegram: @own\nEmail: user@example.com'
 
 
@@ -305,10 +306,10 @@ def test_fallback_company_cleanup_preserves_contact_lines(method):
                       contacts={'telegram': '@acme', 'email': 'me@acme.com'})
 
     if method == 'outreach':
-        draft = gen.outreach_draft('vacancy', profile)
+        draft = gen.outreach_draft('vacancy', profile, cfg=Config())
         result, leaks = draft.text, draft.company_leak
     else:
-        result = gen.cover_letter('vacancy', profile)
+        result = gen.cover_letter('vacancy', profile, cfg=Config())
         leaks = letter_company_leaks(result, profile)
 
     assert result == ('Experience at Acme.\n\nTelegram: @acme\n'
@@ -333,7 +334,7 @@ def test_deterministic_contact_signature(method, contacts, draft, expected):
     gen.fallback = None
     if method == 'cover_letter':
         expected = expected.replace('\nEmail: user@example.com', '')
-    assert getattr(gen, method)('vacancy', Profile(contacts=contacts)) == expected
+    assert getattr(gen, method)('vacancy', Profile(contacts=contacts), cfg=Config()) == expected
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -346,7 +347,7 @@ def test_model_email_is_removed(method, contacts, draft, signature):
     gen.generation_model = 'test'
     gen._draft = Mock(return_value=draft)
     gen.fallback = None
-    result = getattr(gen, method)('vacancy', Profile(contacts=contacts))
+    result = getattr(gen, method)('vacancy', Profile(contacts=contacts), cfg=Config())
     assert result.startswith('Body')
     assert 'fake@corp.com' not in result
     if method == 'cover_letter' and 'email' in contacts:
@@ -363,11 +364,11 @@ def test_cover_signature_excludes_email_and_strips_model_email():
     gen.fallback = None
     profile = Profile(contacts={'telegram': '@own', 'email': 'own@example.com'})
     assert _contact_signature(profile, include_email=False) == 'Telegram: @own'
-    assert gen.cover_letter('vacancy', profile) == 'Body\n\nTelegram: @own'
-    assert gen.outreach('vacancy', profile) == 'Body\n\nTelegram: @own\nEmail: own@example.com'
-    assert gen.cover_letter('vacancy', Profile(contacts={'email': 'own@example.com'})) == 'Body'
+    assert gen.cover_letter('vacancy', profile, cfg=Config()) == 'Body\n\nTelegram: @own'
+    assert gen.outreach('vacancy', profile, cfg=Config()) == 'Body\n\nTelegram: @own\nEmail: own@example.com'
+    assert gen.cover_letter('vacancy', Profile(contacts={'email': 'own@example.com'}), cfg=Config()) == 'Body'
     gen._draft.return_value = 'fake@example.com'
-    assert gen.cover_letter('vacancy', profile) == ''
+    assert gen.cover_letter('vacancy', profile, cfg=Config()) == ''
 
 
 @pytest.mark.parametrize(('method', 'vacancy', 'title', 'lead'), [
@@ -381,7 +382,7 @@ def test_grade_framing_in_generated_prompt(method, vacancy, title, lead):
     gen.generation_model = 'test'
     gen._call = Mock(return_value='Body')
     gen.fallback = None
-    getattr(gen, method)(vacancy, Profile(), title=title)
+    getattr(gen, method)(vacancy, Profile(), title=title, cfg=Config())
     prompt = gen._call.call_args.args[1]
     assert (IC_FRAMING_RULE in prompt) is (not lead)
     assert (LEAD_FRAMING_RULE in prompt) is (lead and method == 'cover_letter')
@@ -393,7 +394,7 @@ def test_fallback_receives_title(method):
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
     getattr(gen.fallback, method).return_value = 'Body'
-    getattr(gen, method)('vacancy', Profile(), title='Head of Recruitment')
+    getattr(gen, method)('vacancy', Profile(), title='Head of Recruitment', cfg=Config())
     assert getattr(gen.fallback, method).call_args.kwargs['title'] == 'Head of Recruitment'
 
 

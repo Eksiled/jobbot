@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.agency import AGENCY
+from core.config import Config
 from core.db import DB
 from core.relocation import RELOC_ABROAD, RELOC_OK
 from scripts import rescore_tg_legacy as rescore
@@ -64,13 +65,13 @@ def test_scoring_applies_caps_penalty_and_chooses_best(monkeypatch):
                         lambda text, location, ready: RELOC_ABROAD if location == 'abroad' else RELOC_OK)
     monkeypatch.setattr(rescore, 'low_info_post', lambda text: True)
     scores, key, score, reason = rescore.score_row(
-        'text', profiles, lambda text, profile: (90, 'reason'), 15, 70)
+        'text', profiles, lambda text, profile: (90, 'reason'), 15, 70, cfg=Config())
     assert scores['a']['score'] == 65
     assert scores['b']['score'] == 60
     assert (key, score, reason) == ('a', 65, scores['a']['reason'])
     assert scores['a']['raw_score'] == 90
     scores, key, score, _ = rescore.score_row(
-        'text', profiles, lambda text, profile: (90, 'reason'), 0, 50)
+        'text', profiles, lambda text, profile: (90, 'reason'), 0, 50, cfg=Config())
     assert all(entry['score'] == 50 for entry in scores.values())
     assert key == 'a' and score == 50
 
@@ -82,10 +83,10 @@ def test_dry_run_and_apply_only_score_fields(db):
     profile = {'default': SimpleNamespace(location='', agency_cap=None)}
     def score_fn(text, profile):
         return 90, 'new'
-    result = rescore.process_rows(db, rows, profile, score_fn, 15, 50)
+    result = rescore.process_rows(db, rows, profile, score_fn, 15, 50, cfg=Config())
     assert result['written'] == 0
     assert dict(get_row(db, vac_id)) == before
-    result = rescore.process_rows(db, rows, profile, score_fn, 15, 50, apply=True)
+    result = rescore.process_rows(db, rows, profile, score_fn, 15, 50, apply=True, cfg=Config())
     after = dict(get_row(db, vac_id))
     assert result['written'] == 1
     assert {key for key in before if before[key] != after[key]} == {
@@ -137,7 +138,7 @@ def test_changed_row_skipped_and_scoring_failure_continues(db, caplog):
         return 80, 'ok'
 
     counts = rescore.process_rows(db, rows, {'default': SimpleNamespace(location='', agency_cap=None)},
-                                  score, 15, 50, apply=True)
+                                  score, 15, 50, apply=True, cfg=Config())
     assert counts == {'selected': 3, 'scored': 2, 'failed': 1, 'written': 1}
     assert get_row(db, changed)['match_scores'] is None
     assert dict(get_row(db, failed)) == failed_before

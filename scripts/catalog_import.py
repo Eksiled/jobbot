@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.catalog_transfer import parse_payload, plan_import  # noqa: E402
+from core.catalog_transfer import FILL_COLUMNS, fillable, parse_payload, plan_import  # noqa: E402
 from core.config import DB_PATH  # noqa: E402
 from core.db import DB, connect_readonly  # noqa: E402
 
@@ -30,29 +30,32 @@ def main(argv=None) -> int:
 
     try:
         if args.dry_run:
-            existing = []
+            local = {}
             if args.db.exists():
                 with closing(connect_readonly(args.db)) as conn:
-                    has_table = conn.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_catalog'"
-                    ).fetchone()
-                    if has_table:
-                        existing = [row[0] for row in conn.execute(
-                            "SELECT username FROM channel_catalog")]
-            plan = plan_import(rows, existing)
+                    available = {row[1] for row in conn.execute(
+                        "PRAGMA table_info(channel_catalog)")}
+                    if "username" in available:
+                        columns = ["username", *(c for c in FILL_COLUMNS if c in available)]
+                        query = f"SELECT {', '.join(columns)} FROM channel_catalog"
+                        local = {row["username"].strip().lstrip("@").lower(): dict(row)
+                                 for row in conn.execute(query)}
+            plan = plan_import(rows, local)
             added, ignored = len(plan.to_add), 0
+            filled = sum(fillable(row, local[row["username"]]) for row in plan.to_fill)
         else:
             db = DB(args.db)
             try:
                 plan = plan_import(rows, db.catalog_names())
-                added, ignored = db.import_catalog_rows(plan.to_add)
+                added, ignored, filled = db.import_catalog_rows(plan.to_add, fill=plan.to_fill)
             finally:
                 db.close()
     except (sqlite3.Error, OverflowError, ValueError) as exc:
         print(f"Import failed: {exc}", file=sys.stderr)
         return 2
-    print(f"{'Dry run: ' if args.dry_run else ''}added: {added}; "
-          f"skipped as existing: {len(plan.skipped_existing) + ignored}; "
+    skipped = len(plan.skipped_existing) + ignored + len(plan.to_fill) - filled
+    print(f"{'Dry run: ' if args.dry_run else ''}added: {added}; filled: {filled}; "
+          f"skipped as existing: {skipped}; "
           f"rejected: {len(plan.rejected)}")
     for index, reason in plan.rejected[:10]:
         print(f"  row {index}: {reason}")

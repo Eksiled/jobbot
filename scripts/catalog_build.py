@@ -52,6 +52,14 @@ from core.db import DB, connect_readonly  # noqa: E402
 
 _TAGS = re.compile(r"<[^>]+>")
 POOL_GLOB = str(ROOT / "data" / "tgstat_pool" / "*.jsonl")
+# Все папки, куда проект пишет тексты постов: TGStat-поиск, хэштег-поиск/коллектор
+# (`scripts/tg_hashtag.py`, `scripts/catalog_collector.py`) и пробы HR-чатов
+# (`scripts/probe_hr_chats.py`). Нет папки — просто нет файлов.
+ALL_POOL_GLOBS = (
+    POOL_GLOB,
+    str(ROOT / "data" / "tg_hashtag_pool" / "*.jsonl"),
+    str(ROOT / "data" / "hr_chats_probe" / "*.jsonl"),
+)
 # Minimum pool sample for rating discovery candidates with no relevant posts.
 MIN_PREVIEW_POSTS = 5
 log = logging.getLogger(__name__)
@@ -82,8 +90,35 @@ def _integer(value: object) -> int | None:
     return int(value)
 
 
+def _as_pool_record(it: dict) -> dict:
+    """Строка Telegram-пула → форма TGStat-пула (`link`, целочисленная `date`, `links`).
+
+    Хэштег-пул/коллектор пишут `username` + `msg_id`, пробы HR-чатов — `chat` + `id`;
+    дата у обоих ISO-строкой. Строки с `link` (TGStat, превью) и строки без канала/номера
+    поста (отчёты `similar_*.jsonl`) возвращаются как есть. Номер поста у Telegram
+    уникален только внутри канала, поэтому id — сама ссылка. Плохая дата → ValueError.
+    """
+    if it.get("link"):
+        return it
+    name = it.get("username") or it.get("chat")
+    post = it.get("msg_id") if it.get("msg_id") is not None else it.get("id")
+    if not isinstance(name, str) or not name.strip().lstrip("@") or post in (None, ""):
+        return it
+    link = f"t.me/{name.strip().lstrip('@')}/{post}"
+    date = it.get("date")
+    if isinstance(date, str) and date:
+        date = int(datetime.fromisoformat(date).timestamp())
+    urls = it.get("hidden_urls") or []
+    return {"id": link, "link": link, "text": it.get("text"), "date": date,
+            "views": it.get("views"), "channel_id": it.get("channel_id"),
+            "links": [{"url": url} for url in urls if isinstance(url, str)]}
+
+
 def collect_from_pools(pattern: str) -> dict[str, dict]:
-    """jsonl-пулы → агрегаты по каналу. Дедуп постов по id (пулы пересекаются)."""
+    """jsonl-пулы → агрегаты по каналу. Дедуп постов по id (пулы пересекаются).
+
+    Понимает и строки Telegram-пулов (хэштег-пул, пробы HR-чатов) — см. `_as_pool_record`.
+    """
     seen_posts: set[str] = set()
     seen_preview: set[str] = set()
     seen_idless_preview: set[tuple] = set()
@@ -96,6 +131,7 @@ def collect_from_pools(pattern: str) -> dict[str, dict]:
                     it = json.loads(line)
                     if not isinstance(it, dict):
                         raise ValueError("ожидался JSON-объект")
+                    it = _as_pool_record(it)
                     link = it.get("link") or ""
                     text = it.get("text") or ""
                     if not isinstance(link, str) or not isinstance(text, str):

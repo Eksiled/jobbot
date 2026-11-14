@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -15,9 +16,6 @@ from part_tg_monitor import _entity_matches_channel, _index_dialogs_by_username,
 from part_tg_monitor.channel_onboard import (
     JoinOutcome,
     JoinResult,
-    assign_modes,
-    assign_modes_by_direction,
-    assign_modes_with_breakdown,
     cleanup_sets,
     completion_text,
     may_process,
@@ -25,6 +23,9 @@ from part_tg_monitor.channel_onboard import (
     next_tick_seconds,
     progress_text,
     select_candidates,
+    starter_set,
+    word_match,
+    words_pattern,
 )
 from part_tg_monitor.channel_onboard_io import (
     check_requested,
@@ -49,84 +50,202 @@ def test_channel_commands_do_not_claim_cv_onboard():
     assert all('onboard' not in names for names in commands.values())
 
 
-def test_selection_and_modes():
+def _crow(name, direction='mixed', score=0, **fields):
+    row = dict(username=name, purpose_direction=direction, quality_score=score, kind='channel',
+               posts_seen=50, tier='keep', domain=None, title=None, sample_posts=None)
+    row.update(fields)
+    return row
+
+
+def _pick3(rows, directions=('hr',), *, words=None, priority=None, targeted=10, general=20, weak=5):
+    return starter_set(rows, list(directions), words=words, domain_priority=priority,
+                       targeted_per_direction=targeted, general_count=general,
+                       weak_min_posts=weak)
+
+
+def _pick(*args, **kwargs):
+    """(assigned, breakdown) — most tests do not care about the dropped count."""
+    return _pick3(*args, **kwargs)[:2]
+
+
+def _names(result):
+    return [name for name, _, _ in result[0]]
+
+
+def test_select_candidates_excludes_monitored_removed_queued():
     rows = [{'username': n, 'quality_score': s} for n, s in [('@A', 9), ('b', 8), ('C', 7), ('d', 6)]]
-    selected = select_candidates(rows, {'a'}, {'@B'}, {'c'})
-    assert assign_modes(selected, 1) == [('d', 'push', 6)]
-    assert assign_modes(rows[:2], 1) == [('a', 'push', 9), ('b', 'pull', 8)]
+    assert [row['username'] for row in select_candidates(rows, {'a'}, {'@B'}, {'c'})] == ['d']
 
 
-def test_direction_modes_and_fallback():
-    def row(name, score, direction=None, domain=None, hits=None):
-        return dict(username=name, quality_score=score, direction=direction,
-                    domain=domain, direction_hits=hits)
-    rows = [row('hr1', 10, 'hr'), row('hr2', 8, 'hr', 'crypto'),
-            row('product', 9, 'product'), row('mix', 7, 'mixed', hits='{"hr": 1}'),
-            row('mixbad', 6, 'mixed', hits='{"sales": 2}'),
-            row('mixunknown', 5, 'mixed', hits='invalid'),
-            row('mixnull', 5, 'mixed'), row('mixwrongtype', 5, 'mixed', hits='{"hr": "1"}'),
-            row('mixzero', 5, 'mixed', hits='{"hr": 0}'),
-            row('foreign', 4, 'engineering', hits='{"hr": 1}'),
-            row('excluded', 3, 'sales'), row('none', 2), row('other', 1, 'other'),
-            row('@HR2', 0, 'hr')]
-    result = assign_modes_by_direction(rows, ['hr', 'product'], push_per_direction=1,
-                                       mixed_push=1, push_count=2)
-    assert result == [('hr1', 'push', 10), ('product', 'push', 9), ('mix', 'push', 7),
-                      ('hr2', 'pull', 8),
-                      ('foreign', 'pull', 4), ('none', 'pull', 2), ('other', 'pull', 1)]
-    single = assign_modes_by_direction(rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=2)
-    assert 'product' not in [name for name, _, _ in single]
-    plain = [row('a', 2), row('b', 1)]
-    for directions in ([], ['hr']):
-        assert assign_modes_by_direction(plain, directions, push_per_direction=1, mixed_push=1,
-                                         push_count=1) == assign_modes(plain, 1)
+def test_starter_set_targeted_mixed_and_other():
+    rows = [_crow('hr1', 'hr', 1), _crow('prod', 'product', 9), _crow('mix', 'mixed', 2),
+            _crow('oth', 'other', 99), _crow('none', None, 99), _crow('sales', 'sales', 99)]
+    result = _pick(rows, ['hr'])
+    assert result == ([('hr1', 'push', 1), ('mix', 'push', 2)], {'hr': 1, 'mixed': 1})
+    assert _names(_pick(rows, ['hr', 'product'])) == ['hr1', 'prod', 'mix']
+    # 'mixed' is never a targeted direction.
+    assert _pick(rows, ['mixed', 'hr'])[1] == {'hr': 1, 'mixed': 1}
 
 
-def test_direction_domain_priorities_without_default_domains():
-    rows = [dict(username=name, quality_score=score, direction=direction, domain=domain)
-            for name, score, direction, domain in [
-                ('pm_sa', 100, 'product', 'b2b_saas'), ('pm_hr', 5, 'product', 'hrtech'),
-                ('hr_crypto', 90, 'hr', 'crypto'), ('hr_fintech', 1, 'hr', 'fintech')]]
-    def pushes(priority):
-        result = assign_modes_by_direction(rows, ['product', 'hr'], push_per_direction=1,
-                                           mixed_push=0, push_count=0, domain_priority=priority)
-        return [name for name, mode, _ in result if mode == 'push']
-    assert pushes({'product': ['hrtech', 'b2b_saas'], 'hr': ['fintech', 'crypto']}) == ['pm_hr', 'hr_fintech']
-    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_crypto']
-    assert pushes({}) == ['pm_sa', 'hr_crypto']
+def test_starter_set_quota_per_direction():
+    rows = [_crow('hr_a', 'hr', 3), _crow('hr_b', 'hr', 2), _crow('hr_c', 'hr', 1),
+            _crow('pm_a', 'product', 2), _crow('pm_b', 'product', 1),
+            _crow('mix_a', 'mixed', 3), _crow('mix_b', 'mixed', 2), _crow('mix_c', 'mixed', 1)]
+    assigned, breakdown = _pick(rows, ['hr', 'product'], targeted=2, general=1)
+    assert [name for name, _, _ in assigned] == ['hr_a', 'hr_b', 'pm_a', 'pm_b', 'mix_a']
+    assert {mode for _, mode, _ in assigned} == {'push'}
+    assert breakdown == {'hr': 2, 'product': 2, 'mixed': 1}
 
 
-def test_direction_fallback_deduplicates_normalized_usernames():
-    rows = [dict(username=' @Alpha ', quality_score=3),
-            dict(username='alpha', quality_score=2),
-            dict(username='Beta', quality_score=1)]
-    for directions in ([], ['hr']):
-        assert assign_modes_by_direction(rows, directions, push_per_direction=1, mixed_push=1,
-                                         push_count=1) == [('alpha', 'push', 3),
-                                                           ('beta', 'pull', 1)]
+def test_starter_set_shortage_grows_general():
+    rows = [_crow('hr_a', 'hr', 1)] + [_crow(f'mix_{i}', 'mixed', 10 - i) for i in range(5)]
+    assigned, breakdown = _pick(rows, ['hr'], targeted=3, general=1)
+    assert [name for name, _, _ in assigned] == ['hr_a', 'mix_0', 'mix_1', 'mix_2']
+    assert breakdown == {'hr': 1, 'mixed': 3}
 
 
-def test_irrelevant_mixed_rows_use_exact_fallback():
-    rows = [dict(username='mixed', quality_score=3, direction='mixed',
-                 direction_hits='{"sales": 2}'),
-            dict(username='plain', quality_score=2, direction=None, direction_hits=None)]
-    assigned, breakdown = assign_modes_with_breakdown(
-        rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=1)
-    assert assigned == assign_modes(rows, 1)
-    assert breakdown is None
+def test_starter_set_general_short_gives_fewer():
+    rows = [_crow('mix_a', 'mixed', 2), _crow('mix_b', 'mixed', 1), _crow('oth', 'other', 5)]
+    assert _pick(rows, ['hr'], targeted=3, general=1) == (
+        [('mix_a', 'push', 2), ('mix_b', 'push', 1)], {'hr': 0, 'mixed': 2})
 
 
-def test_direction_modes_sqlite_rows(tmp_path):
+def test_starter_set_weak_chat_last_but_selected_when_room():
+    rows = [_crow('weak_chat', score=100, kind='chat', posts_seen=2),
+            _crow('solid_chat', score=50, kind='chat', posts_seen=5),
+            _crow('channel', score=1)]
+    assert _names(_pick(rows, targeted=0, general=2)) == ['solid_chat', 'channel']
+    assert _names(_pick(rows, targeted=0, general=3)) == ['solid_chat', 'channel', 'weak_chat']
+    # A channel with few posts is not a weak label: only chats are.
+    rows = [_crow('few_posts', score=100, posts_seen=0), _crow('other', score=1)]
+    assert _names(_pick(rows, targeted=0, general=1)) == ['few_posts']
+
+
+def test_starter_set_order_title_share_domain_tier_score():
+    hit = json.dumps(['Recruiter wanted', 'Senior recruiter'])
+    half = json.dumps(['Recruiter wanted', 'Designer wanted'])
+    rows = [_crow('chan_q2', score=10, tier='keep'),
+            _crow('chan_q', score=50, tier='keep'),
+            _crow('chan_tier', score=0, tier='shortlist'),
+            _crow('chan_dom', score=0, tier='drop', domain='crypto'),
+            _crow('chan_half', score=100, tier='shortlist', domain='crypto', sample_posts=half),
+            _crow('chan_full', score=0, tier='drop', sample_posts=hit),
+            _crow('chan_title', score=0, tier='drop', title='Recruiter jobs')]
+    result = _pick(rows, words={'mixed': ['recruiter']}, priority={'mixed': ['crypto']})
+    assert _names(result) == ['chan_title', 'chan_full', 'chan_half', 'chan_dom', 'chan_tier',
+                              'chan_q', 'chan_q2']
+
+
+def test_starter_set_targeted_bucket_uses_direction_words():
+    rows = [_crow('dev_jobs', 'engineering', 9), _crow('qa_hub', 'engineering', 1),
+            _crow('mix_dev', 'mixed', 9), _crow('mix_qa', 'mixed', 1)]
+    words = {'engineering': ['qa'], 'mixed': ['qa']}
+    assert _names(_pick(rows, ['engineering'], words=words, targeted=1, general=1)) == [
+        'qa_hub', 'mix_qa']
+
+
+def test_word_match_is_word_boundary_not_substring():
+    pattern = words_pattern(['qa', 'hr', 'ta manager', 'рекрут'])
+    row = _crow('aquarium_squad', title='Aquarium squad walks through',
+                sample_posts=json.dumps(['aquarium', 'squad', 'through', 'task manager']))
+    assert word_match(row, pattern) == (False, 0.0)
+    assert word_match(_crow('jun_qa'), pattern) == (True, 0.0)
+    assert word_match(_crow('x', title='HRBP вакансии'), pattern)[0]
+    row = _crow('x', sample_posts=json.dumps(['Ищем рекрутера', 'QA engineer', 'nothing', 'TA Manager']))
+    assert word_match(row, pattern) == (False, 0.75)
+
+
+def test_words_pattern_empty_is_neutral():
+    assert words_pattern([]) is None
+    assert words_pattern(['', '  ']) is None
+    row = _crow('qa', title='qa', sample_posts=json.dumps(['qa']))
+    assert word_match(row, None) == (False, 0.0)
+    rows = [_crow('b_qa', score=1), _crow('a_plain', score=2)]
+    assert _names(_pick(rows, words={'mixed': []})) == ['a_plain', 'b_qa']
+    assert _names(_pick(rows)) == ['a_plain', 'b_qa']
+
+
+def test_bad_sample_posts_treated_as_none_with_one_warning(caplog):
+    rows = [_crow('bad_json', score=3, sample_posts='not json'),
+            _crow('bad_shape', score=2, sample_posts='{"a": 1}'),
+            _crow('bad_items', score=1, sample_posts='[1, 2]'),
+            _crow('good', score=0, sample_posts=json.dumps(['qa needed']))]
+    with caplog.at_level(logging.WARNING):
+        result = _pick(rows, words={'mixed': ['qa']})
+    assert _names(result) == ['good', 'bad_json', 'bad_shape', 'bad_items']
+    warnings = [r for r in caplog.records if 'sample_posts' in r.getMessage()]
+    assert len(warnings) == 1 and 'bad_json' in warnings[0].getMessage()
+    assert word_match(rows[0], words_pattern(['qa'])) == (False, 0.0)
+
+
+def test_starter_set_deduplicates_normalized_usernames():
+    rows = [_crow(' @Alpha ', score=3), _crow('alpha', score=9), _crow('', score=99)]
+    assert _pick(rows) == ([('alpha', 'push', 3)], {'hr': 0, 'mixed': 1})
+
+
+def test_second_call_gives_next_batch():
+    rows = [_crow(f'mix_{i}', score=10 - i) for i in range(4)]
+    first = _pick(select_candidates(rows, [], [], []), targeted=0, general=2)[0]
+    assert [name for name, _, _ in first] == ['mix_0', 'mix_1']
+    queued = [{'username': name} for name, _, _ in first]
+    second = _pick(select_candidates(rows, [], [], queued), targeted=0, general=2)[0]
+    assert [name for name, _, _ in second] == ['mix_2', 'mix_3']
+
+
+def test_starter_set_sqlite_rows(tmp_path):
     db = DB(tmp_path / 'catalog.sqlite')
     try:
-        db.upsert_catalog_channel('a', direction='hr', domain='fintech', direction_hits='{"hr": 2}',
-                                  quality_score=5)
-        row = db.get_catalog()[0]
-        assert row['domain'] == 'fintech' and row['direction_hits'] == '{"hr": 2}'
-        assert assign_modes_by_direction([row], ['hr'], push_per_direction=1, mixed_push=0,
-                                         push_count=0) == [('a', 'push', 5)]
+        db.upsert_catalog_channel('qa_jobs', domain='fintech', quality_score=5, posts_seen=30)
+        db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies', "
+                        "purpose_direction='engineering', liveness='active_30d'")
+        db.conn.commit()
+        db.set_catalog_samples({'qa_jobs': ['QA engineer']})
+        rows = db.onboard_catalog_candidates(0.5)
+        assert _pick(rows, ['engineering'], words={'engineering': ['qa']}) == (
+            [('qa_jobs', 'push', 5)], {'engineering': 1, 'mixed': 0})
+        assert word_match(rows[0], words_pattern(['qa'])) == (True, 1.0)
     finally:
         db.close()
+
+
+def test_onboard_candidates_uses_labels_profile_words_and_quotas(tmp_path, monkeypatch):
+    from core.diagnostics import _onboard_candidates
+
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    db = DB(tmp_path / 'catalog.sqlite')
+    cfg = Config()
+    cfg.tg_monitor.channels = []
+    cfg.onboard.starter_targeted = 1
+    cfg.onboard.starter_general = 1
+    profile = Profile(direction='engineering', target_roles=['QA Engineer'], filter_keywords=['qa'])
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, profiles={'qa': profile}, profile=profile),
+                          log=logging.getLogger('test-onboard'))
+    try:
+        for name, direction, score in [('dev_jobs', 'engineering', 9), ('qa_jobs', 'engineering', 1),
+                                       ('all_jobs', 'mixed', 9), ('hr_jobs', 'hr', 99)]:
+            db.upsert_catalog_channel(name, tier='drop', quality_score=score, posts_seen=30)
+            db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies', "
+                            "purpose_direction=?, liveness='active_30d' WHERE username=?",
+                            (direction, name))
+        db.conn.commit()
+        assigned, breakdown, dropped = _onboard_candidates(ctx, with_breakdown=True)
+        assert assigned == [('qa_jobs', 'push', 1), ('all_jobs', 'push', 9)]
+        assert breakdown == {'engineering': 1, 'mixed': 1} and dropped == 0
+        db.onboard_enqueue(assigned)
+        assert _onboard_candidates(ctx) == [('dev_jobs', 'push', 9)]
+    finally:
+        db.close()
+
+
+def test_starter_set_ranking_is_fast_enough():
+    import time
+
+    words = [f'word{i}' for i in range(70)]
+    posts = json.dumps(['Lorem ipsum dolor sit amet, consectetur adipiscing elit ' * 8] * 20)
+    rows = [_crow(f'chan_{i}', score=i, sample_posts=posts) for i in range(1000)]
+    started = time.perf_counter()
+    _pick(rows, words={'mixed': words})
+    assert time.perf_counter() - started < 5
 
 
 def test_mixed_target_direction_rejected():
@@ -1086,3 +1205,95 @@ def test_pruners_skip_without_profile_keywords(tmp_path, monkeypatch, caplog):
     rows = [dict(username='silent', mode='pull', status='active', done_at='2000-01-01T00:00:00+00:00')]
     assert silent_pull_rows(rows, {}, datetime.now(UTC), recent_posts={}, profiles={'a': Profile()}) == []
     ctx.db.close()
+
+
+# --- #153 второй заход: общие (mixed) каналы — только релевантные словам профиля ---
+
+def test_general_with_samples_and_post_hit_taken():
+    rows = [_crow('mix_hit', score=1, sample_posts=json.dumps(['Ищем QA', 'Designer']))]
+    assert _pick3(rows, words={'mixed': ['qa']}) == ([('mix_hit', 'push', 1)],
+                                                    {'hr': 0, 'mixed': 1}, 0)
+
+
+def test_general_with_samples_no_hit_excluded():
+    rows = [_crow('mix_miss', score=99, sample_posts=json.dumps(['Designer', 'Barista'])),
+            _crow('mix_hit', score=1, sample_posts=json.dumps(['QA lead']))]
+    assigned, breakdown, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['mix_hit']
+    assert breakdown == {'hr': 0, 'mixed': 1} and dropped == 1
+
+
+def test_general_without_samples_taken_by_quality():
+    rows = [_crow('null_low', score=1), _crow('empty_hi', score=9, sample_posts='[]'),
+            _crow('broken_mid', score=5, sample_posts='not json')]
+    assigned, _, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['empty_hi', 'broken_mid', 'null_low']
+    assert dropped == 0
+
+
+def test_general_title_hit_without_post_hit_taken():
+    rows = [_crow('mix_t', title='QA вакансии', sample_posts=json.dumps(['Designer'])),
+            _crow('qa_jobs', sample_posts=json.dumps(['Barista']))]
+    assigned, _, dropped = _pick3(rows, words={'mixed': ['qa']})
+    assert {name for name, _, _ in assigned} == {'mix_t', 'qa_jobs'} and dropped == 0
+
+
+def test_general_shortfall_allowed_no_fallback():
+    rows = [_crow('hr_a', 'hr', 1)] + [
+        _crow(f'mix_{i}', score=i, sample_posts=json.dumps(['Barista'])) for i in range(5)]
+    assigned, breakdown, dropped = _pick3(rows, words={'mixed': ['qa']}, targeted=3, general=2)
+    assert [name for name, _, _ in assigned] == ['hr_a']
+    assert breakdown == {'hr': 1, 'mixed': 0} and dropped == 5
+
+
+def test_general_empty_word_set_no_filtering():
+    rows = [_crow('mix_a', score=2, sample_posts=json.dumps(['Barista'])),
+            _crow('mix_b', score=1, sample_posts=json.dumps(['Designer']))]
+    for words in (None, {'mixed': []}, {'mixed': ['  ']}, {'hr': ['qa']}):
+        assigned, _, dropped = _pick3(rows, words=words)
+        assert [name for name, _, _ in assigned] == ['mix_a', 'mix_b'] and dropped == 0
+
+
+def test_targeted_bucket_not_filtered_by_words():
+    rows = [_crow('hr_miss', 'hr', 1, sample_posts=json.dumps(['Barista']))]
+    assigned, _, dropped = _pick3(rows, words={'hr': ['qa'], 'mixed': ['qa']})
+    assert [name for name, _, _ in assigned] == ['hr_miss'] and dropped == 0
+
+
+def test_onb_go_enqueues_previewed_rows_still_eligible(tmp_path, monkeypatch):
+    import core.diagnostics as diagnostics
+
+    monkeypatch.setattr(config, 'REMOVED_CHANNELS_PATH', tmp_path / 'removed.txt')
+    db = DB(tmp_path / 'catalog.sqlite')
+    cfg = Config()
+    cfg.tg_monitor.channels = []
+    dp = MagicMock()
+    ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg),
+                          notifier=SimpleNamespace(dp=dp, owner_id=1),
+                          log=logging.getLogger('test-onboard'))
+    try:
+        for name in ('keep_a', 'queued_b', 'removed_c', 'rejected_d', 'new_e'):
+            db.upsert_catalog_channel(name, quality_score=1, posts_seen=30)
+            db.conn.execute("UPDATE channel_catalog SET kind='channel', purpose='vacancies', "
+                            "purpose_direction='mixed', liveness='active_30d' WHERE username=?",
+                            (name,))
+        db.conn.commit()
+        db.set_catalog_samples({'keep_a': ['Ищем QA']})
+        preview = [(name, 'push', 1) for name in ('keep_a', 'queued_b', 'removed_c', 'rejected_d')]
+        _remember_preview(diagnostics._previews, 4242, preview)
+        # Meanwhile: queued elsewhere, removed by the owner, rejected by cleanup.
+        db.onboard_enqueue([('queued_b', 'pull', 7)])
+        config.REMOVED_CHANNELS_PATH.write_text('@removed_c\n', encoding='utf-8')
+        db.upsert_catalog_channel('rejected_d', status='rejected')
+        asyncio.run(setup(ctx))
+        callback = next(call.args[0] for call in dp.callback_query.register.call_args_list
+                        if call.args[0].__name__ == 'on_onboard_cb')
+        cb = SimpleNamespace(data='onb:go', answer=AsyncMock(),
+                             message=SimpleNamespace(message_id=4242, edit_reply_markup=AsyncMock()))
+        asyncio.run(callback(cb))
+        rows = {row['username']: row['mode'] for row in db.onboard_list()}
+        # keep_a enqueued from the preview; queued_b keeps its own earlier entry;
+        # removed/rejected dropped; new_e was never shown, so it is not enqueued.
+        assert rows == {'keep_a': 'push', 'queued_b': 'pull'}
+    finally:
+        db.close()

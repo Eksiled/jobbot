@@ -341,9 +341,12 @@ class OnboardCfg(BaseModel):
         return [name.strip().lstrip('@').lower() for name in value]
     # Доля job-постов среди просмотренных, ниже — direction=other.
     direction_min_job_share: float = Field(default=0.3, ge=0, le=1)
-    push_count: int = 30
-    push_per_direction: int = Field(default=15, ge=0)
-    mixed_push: int = Field(default=10, ge=0)
+    # Стартовый набор /channels (#153): целевых каналов на каждое направление профилей +
+    # общих (purpose_direction=mixed) на всех; нехватка целевых добавляется к общим.
+    starter_targeted: int = Field(default=10, ge=0)
+    starter_general: int = Field(default=20, ge=0)
+    # Чат с меньшим числом просмотренных постов — метка ненадёжна, в конец очереди.
+    weak_label_min_posts: int = Field(default=5, ge=0)
     daily_cap: int = Field(default=30, ge=1, le=60)
     tick_minutes: int = 40
     tick_jitter_minutes: int = 10

@@ -30,7 +30,6 @@ from core.direction import (  # noqa: E402
     apply_job_share,
     classify_direction,
     classify_domain,
-    direction_scores,
 )
 from core.text_gen import TextGen  # noqa: E402
 from scripts.catalog_build import POOL_GLOB, collect_from_pools  # noqa: E402
@@ -170,8 +169,6 @@ def main() -> None:
             no_jobs += not job_texts
             label, confidence = classify_direction(job_texts)
             domain = classify_domain(job_texts, row['category'] if 'category' in row.keys() else None)
-            hits = json.dumps({key: value for key, value in direction_scores(job_texts).items() if value},
-                              ensure_ascii=False, sort_keys=True)
             wants_llm = job_texts and llm is not None and (args.llm_all or (args.llm and row["tier"] == "shortlist"))
             if wants_llm and args.llm_all and llm_attempts >= args.llm_cap:
                 if not cap_hit:
@@ -205,7 +202,7 @@ def main() -> None:
             print(f"@{uname}: {label}, domain={domain} (keyword confidence={confidence:.2f}, "
                   f"job share={job_posts}/{total_posts}={job_posts / total_posts if total_posts else 0:.2%})")
             if db is not None:
-                db.upsert_catalog_channel(uname, direction=label, domain=domain, direction_hits=hits)
+                db.upsert_catalog_channel(uname, direction=label, domain=domain)
     finally:
         if db is not None:
             db.close()

@@ -334,6 +334,22 @@ def test_load_cfg_merges_without_settings_or_profiles(tmp_path, monkeypatch):
     assert cfg.onboard.aggregator_allow_channels == ['local']
 
 
+def test_onboard_starter_fields_and_removed_keys(tmp_path, monkeypatch):
+    cfg = OnboardCfg()
+    assert (cfg.starter_targeted, cfg.starter_general, cfg.weak_label_min_posts) == (10, 20, 5)
+    for removed in ('push_count', 'push_per_direction', 'mixed_push'):
+        assert removed not in OnboardCfg.model_fields
+    with pytest.raises(ValueError):
+        OnboardCfg(starter_targeted=-1)
+    base = tmp_path / 'base.yaml'
+    base.write_text('onboard:\n  push_count: 30\n  push_per_direction: 15\n  mixed_push: 10\n'
+                    '  starter_general: 7\n', encoding='utf-8')
+    monkeypatch.setattr(config, 'OVERRIDES_PATH', tmp_path / 'missing-overrides.yaml')
+    loaded = config.load_cfg(base, tmp_path / 'missing-local.yaml').onboard
+    assert loaded.starter_general == 7 and loaded.starter_targeted == 10
+    assert not hasattr(loaded, 'push_count')
+
+
 def test_shared_config_loads_neutral_hosts_and_other_defaults(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'OVERRIDES_PATH', tmp_path / 'missing-overrides.yaml')
     cfg = config.load_cfg(config.CONFIG_PATH, tmp_path / 'missing-local.yaml')

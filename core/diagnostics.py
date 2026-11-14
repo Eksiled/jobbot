@@ -110,21 +110,36 @@ _cleanup_previews = {}
 
 async def show_onboard(ctx: AppContext, msg: Message) -> None:
     from core.direction import direction_label
-    rows, breakdown = _onboard_candidates(ctx, with_breakdown=True)
+    rows, breakdown, dropped = _onboard_candidates(ctx, with_breakdown=True)
     if not rows:
-        await msg.answer('Подходящих каналов для очереди не найдено.')
+        if ctx.db.catalog_labeled_count() == 0:
+            await msg.answer('В каталоге нет размеченных каналов — загрузи свежий файл каталога '
+                             '(scripts/catalog_import.py).')
+        else:
+            await msg.answer('Подходящих каналов для очереди не найдено.')
         return
-    push = sum(mode == 'push' for _, mode, _ in rows)
+    breakdown = breakdown or {}
+    general = breakdown.get('mixed', 0)
+    targeted = sum(value for key, value in breakdown.items() if key != 'mixed')
     names = ', '.join('@' + row[0] for row in rows[:10])
-    cutoff = ctx.app.cfg.onboard.spam_cutoff
+    cfg = ctx.app.cfg.onboard
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text=f'✅ Подключать эти каналы по одному (~{ctx.app.cfg.onboard.daily_cap}/день)',
+        text=f'✅ Подключать эти каналы по одному (~{cfg.daily_cap}/день)',
         callback_data='onb:go')]])
-    detail = ('push по направлениям: ' + ' · '.join(
-        f'{direction_label(key)} {value}' for key, value in breakdown.items()) + '\n'
-        if breakdown else '')
-    sent = await msg.answer(f'Найдено {len(rows)} каналов: push {push}, pull {len(rows)-push} '
-                            f'(из каталога, tier shortlist/keep, spam < {cutoff})\n{names}\n{detail}'
+    shown = {key: value for key, value in breakdown.items() if value}
+    detail = ('по направлениям: ' + ' · '.join(
+        f'{direction_label(key)} {value}' for key, value in shown.items()) + '\n'
+        if shown else '')
+    quota = cfg.starter_general
+    if general > quota:
+        detail += (f'Общих больше {quota}: целевых каналов не хватило, '
+                   f'недостающие {general - quota} добраны общими.\n')
+    elif general < quota and dropped:
+        detail += (f'Общих меньше {quota}: в остальных общих каналах нет вакансий '
+                   'по словам профиля.\n')
+    sent = await msg.answer(f'Найдено {len(rows)} каналов: целевых {targeted}, общих {general} '
+                            '(по меткам каталога: вакансии, живые; '
+                            f'spam < {cfg.spam_cutoff})\n{names}\n{detail}'
                             'Подключение идёт фоном по одному каналу за тик; '
                             'статус — /channels_status',
                             reply_markup=kb)
@@ -327,7 +342,7 @@ async def setup(ctx: AppContext) -> None:
                 await cb.answer('Предпросмотр устарел; открой заново: Панель → Telegram → Очередь каналов (или /channels).', show_alert=True)
                 return
             # Revalidate exclusions, but only enqueue exactly the previously shown choices.
-            allowed = {name for name, _, _ in _onboard_candidates(ctx)}
+            allowed = _onboard_still_eligible(ctx)
             ctx.db.onboard_enqueue([row for row in preview if row[0] in allowed])
             await cb.answer('Каналы поставлены в очередь')
             try:
@@ -680,28 +695,43 @@ def _channel_file_lines(path):
             if line.strip() and not line.lstrip().startswith('#')]
 
 
-def _onboard_candidates(ctx, *, with_breakdown=False):
+def _eligible_catalog_rows(ctx, *, with_samples):
+    """Catalog rows eligible by labels minus monitored / removed / already queued."""
     from core.config import REMOVED_CHANNELS_PATH
-    from core.direction import active_directions, profile_target_domains
-    from part_tg_monitor.channel_onboard import (
-        assign_modes_with_breakdown,
-        select_candidates,
-    )
+    from part_tg_monitor.channel_onboard import select_candidates
+    return select_candidates(
+        ctx.db.onboard_catalog_candidates(ctx.app.cfg.onboard.spam_cutoff,
+                                          with_samples=with_samples),
+        ctx.app.cfg.tg_monitor.channels, _channel_file_lines(REMOVED_CHANNELS_PATH),
+        ctx.db.onboard_list())
+
+
+def _onboard_still_eligible(ctx):
+    """Usernames still eligible for the queue — light re-check for `onb:go`:
+    no ranking, no `sample_posts`, no word regex."""
+    from part_tg_monitor.channel_onboard import normalize
+    return {normalize(row['username'])
+            for row in _eligible_catalog_rows(ctx, with_samples=False)}
+
+
+def _onboard_candidates(ctx, *, with_breakdown=False):
+    """Ranked starter set for the /channels preview. `with_breakdown=True` →
+    (assigned, breakdown, dropped) — dropped = general rows irrelevant to profile words."""
+    from core.direction import active_directions, profile_target_domains, profile_word_sets
+    from part_tg_monitor.channel_onboard import starter_set
     cfg = ctx.app.cfg.onboard
-    selected = select_candidates(ctx.db.onboard_catalog_candidates(cfg.spam_cutoff),
-                                 ctx.app.cfg.tg_monitor.channels,
-                                 _channel_file_lines(REMOVED_CHANNELS_PATH),
-                                 ctx.db.onboard_list())
+    selected = _eligible_catalog_rows(ctx, with_samples=True)
     directions = active_directions(ctx.app)
     if not directions:
         ctx.log.warning('[onboard] skipping direction-based channel assignment: no profile directions')
-        return ([], None) if with_breakdown else []
-    assigned, breakdown = assign_modes_with_breakdown(
-        selected, directions, push_per_direction=cfg.push_per_direction,
-        mixed_push=cfg.mixed_push, push_count=cfg.push_count,
-        domain_priority=profile_target_domains(ctx.app))
+        return ([], None, 0) if with_breakdown else []
+    assigned, breakdown, dropped = starter_set(
+        selected, directions, words=profile_word_sets(ctx.app),
+        domain_priority=profile_target_domains(ctx.app),
+        targeted_per_direction=cfg.starter_targeted, general_count=cfg.starter_general,
+        weak_min_posts=cfg.weak_label_min_posts)
     if with_breakdown:
-        return assigned, breakdown
+        return assigned, breakdown, dropped
     return assigned
 
 

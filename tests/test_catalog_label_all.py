@@ -60,7 +60,7 @@ def test_writes_and_demotion(monkeypatch):
     label.main()
     calls = db.upsert_catalog_channel.call_args_list
     assert [call.kwargs["direction"] for call in calls] == ["hr", "hr", "other"]
-    assert all(set(call.kwargs) == {"direction", "domain", "direction_hits"} for call in calls)
+    assert all(set(call.kwargs) == {"direction", "domain"} for call in calls)
 
 
 def test_llm_cap_and_failure(monkeypatch, caplog):

@@ -34,34 +34,58 @@ def liveness(post_dates: list[int], last_post_ts: str | None, *, now: datetime,
     return "active_30d" if age <= active_days else "active_90d" if age <= recent_days else "dead"
 
 
-def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
-    """Select the freshest distinct post texts and their linked hosts."""
-    if limit <= 0:
-        return []
+def _normalized(text):
+    return ' '.join(text.lower().split())
 
-    def normalized(text):
-        return ' '.join(text.lower().split())
 
+def _fresh_distinct(pool: dict):
+    """Yield (post | None, text): pool posts newest first, then plain pool texts,
+    skipping texts already seen after whitespace/case normalization. Deterministic."""
     def tie_breaker(post):
         urls = tuple(item['url'] for item in (post.get('links') or []) +
                      (post.get('buttons') or []) if isinstance(item, dict)
                      and isinstance(item.get('url'), str))
-        return str(post.get('id')), normalized(post['text']), post['text'], urls
+        return str(post.get('id')), _normalized(post['text']), post['text'], urls
 
     posts = [post for post in pool.get('posts', []) if isinstance(post, dict)
              and isinstance(post.get('text'), str) and post['text'].strip()]
     # Stable secondary ordering also resolves otherwise identical normalized texts.
     posts.sort(key=tie_breaker)
     posts.sort(key=lambda post: (post.get('date') is not None, post.get('date') or 0), reverse=True)
-    samples = []
     seen = set()
     for post in posts:
-        text = post['text']
-        key = normalized(text)
-        if key in seen:
+        key = _normalized(post['text'])
+        if key not in seen:
+            seen.add(key)
+            yield post, post['text']
+    for text in pool.get('texts', []):
+        if not isinstance(text, str) or not text.strip() or _normalized(text) in seen:
             continue
-        seen.add(key)
+        seen.add(_normalized(text))
+        yield None, text
+
+
+def sample_posts(pool: dict, *, limit: int = 20, max_chars: int = 500) -> list[str]:
+    """Newest distinct post texts of a pool aggregate for `channel_catalog.sample_posts`
+    (no `Links:` line), each cut to `max_chars`."""
+    if limit <= 0:
+        return []
+    samples = []
+    for _, text in _fresh_distinct(pool):
+        samples.append(text[:max_chars])
+        if len(samples) == limit:
+            break
+    return samples
+
+
+def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
+    """Select the freshest distinct post texts and their linked hosts."""
+    if limit <= 0:
+        return []
+    samples = []
+    for post, text in _fresh_distinct(pool):
         hosts = []
+        post = post or {}
         for item in (post.get('links') or []) + (post.get('buttons') or []):
             if not isinstance(item, dict) or not isinstance(item.get('url'), str):
                 continue
@@ -86,13 +110,6 @@ def select_samples(pool: dict, *, limit: int = 6) -> list[str]:
         samples.append(sample)
         if len(samples) == limit:
             break
-    for text in pool.get('texts', []):
-        if len(samples) == limit:
-            break
-        if not isinstance(text, str) or not text.strip() or normalized(text) in seen:
-            continue
-        seen.add(normalized(text))
-        samples.append(text[:500])
     return samples
 
 

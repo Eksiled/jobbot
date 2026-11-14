@@ -236,9 +236,15 @@ _MIGRATIONS = {
     # channel_catalog уже могла быть создана предыдущей версией без этих колонок.
     "channel_catalog": {"subscribers": "INTEGER", "peer_type": "TEXT",
                         "category": "TEXT", "language": "TEXT", "country": "TEXT",
-                        "spam_share": "REAL", "domain": "TEXT", "direction_hits": "TEXT",
+                        "spam_share": "REAL", "domain": "TEXT",
+                        # deprecated 14.11 (#153): никем не читается, раскладка онборда идёт
+                        # по purpose_direction. Колонку не удаляем: старые БД её уже имеют.
+                        "direction_hits": "TEXT",
                         "reject_reason": "TEXT", "kind": "TEXT", "purpose": "TEXT",
-                        "purpose_direction": "TEXT", "liveness": "TEXT", "labeled_at": "TEXT"},
+                        "purpose_direction": "TEXT", "liveness": "TEXT", "labeled_at": "TEXT",
+                        # JSON-массив строк: свежие тексты постов из пула (#153, ранжирование
+                        # стартового набора по словам профиля у всех операторов одинаково).
+                        "sample_posts": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
@@ -249,7 +255,29 @@ _CATALOG_UPDATABLE = {"channel_id", "title", "source", "posts_seen", "job_posts"
                       "job_rate", "avg_views", "posts_per_day", "first_post_ts",
                       "last_post_ts", "direction", "quality_score", "tier", "status",
                       "subscribers", "peer_type", "category", "language", "country", "spam_share",
-                      "domain", "direction_hits", "reject_reason"}
+                      "domain", "reject_reason"}
+
+
+def _catalog_columns_without_samples() -> tuple[str, ...]:
+    """Все колонки channel_catalog (SCHEMA + `_MIGRATIONS`) кроме `sample_posts`.
+
+    `sample_posts` до ~10 КБ на строку и нужен только ранжированию предпросмотра онборда,
+    поэтому обычные выборки каталога его не тянут. Список строится из самой схемы, чтобы
+    новая колонка не потерялась молча (тест сверяет с реальной таблицей).
+    """
+    statement = next(item for item in SCHEMA if "TABLE IF NOT EXISTS channel_catalog " in item)
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(statement)
+        base = [row[1] for row in conn.execute("PRAGMA table_info(channel_catalog)")]
+    finally:
+        conn.close()
+    columns = [*base, *(column for column in _MIGRATIONS["channel_catalog"] if column not in base)]
+    return tuple(column for column in columns if column != "sample_posts")
+
+
+CATALOG_COLUMNS_NO_SAMPLES = _catalog_columns_without_samples()
+_CATALOG_SELECT_LIGHT = ", ".join(CATALOG_COLUMNS_NO_SAMPLES)
 
 
 def utcnow_iso() -> str:
@@ -1575,7 +1603,8 @@ class DB:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             before_result = before() if before is not None else None
-            rows = [dict(row) for row in self.conn.execute("SELECT * FROM channel_catalog")]
+            rows = [dict(row) for row in self.conn.execute(
+                f"SELECT {_CATALOG_SELECT_LIGHT} FROM channel_catalog")]
             marks = select(rows)
             now = utcnow_iso()
             count = 0
@@ -1696,7 +1725,7 @@ class DB:
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         params.append(limit)
         return self.conn.execute(
-            f"SELECT * FROM channel_catalog{clause} "
+            f"SELECT {_CATALOG_SELECT_LIGHT} FROM channel_catalog{clause} "
             "ORDER BY quality_score DESC, job_posts DESC LIMIT ?", params).fetchall()
 
     @_db_locked
@@ -1777,14 +1806,26 @@ class DB:
             'SELECT direction, COUNT(*) FROM channel_catalog' + clause + ' GROUP BY direction', params)}
 
     @_db_locked
+    def catalog_labeled_count(self) -> int:
+        """Сколько строк каталога (кроме rejected) размечено: `purpose` заполнен.
+        0 — каталог без меток, онборду выбирать не из чего (подсказка в /channels)."""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM channel_catalog WHERE status <> 'rejected' "
+            "AND purpose IS NOT NULL").fetchone()[0]
+
+    @_db_locked
     def catalog_names(self):
         return [row[0] for row in self.conn.execute('SELECT username FROM channel_catalog')]
 
     @_db_locked
-    def import_catalog_rows(self, rows: list[dict], *, source: str = "import") -> tuple[int, int]:
-        from core.catalog_transfer import EXPORT_COLUMNS
+    def import_catalog_rows(self, rows: list[dict], *, fill: Iterable[dict] = (),
+                            source: str = "import") -> tuple[int, int, int]:
+        """Insert new rows (existing ones untouched) and, for `fill` rows, set
+        `catalog_transfer.FILL_COLUMNS` only where the local value is NULL.
+        Returns (added, ignored, filled); one SAVEPOINT — a failure writes nothing."""
+        from core.catalog_transfer import EXPORT_COLUMNS, FILL_COLUMNS
 
-        added = 0
+        added = filled = 0
         self.conn.execute("SAVEPOINT catalog_import")
         try:
             for row in rows:
@@ -1796,13 +1837,42 @@ class DB:
                     f"INSERT OR IGNORE INTO channel_catalog ({', '.join(names)}) "
                     f"VALUES ({', '.join('?' for _ in names)})", values)
                 added += cursor.rowcount
+            for row in fill:
+                columns = [column for column in FILL_COLUMNS if row.get(column) is not None]
+                if not columns:
+                    continue
+                cursor = self.conn.execute(
+                    "UPDATE channel_catalog SET "
+                    + ", ".join(f"{column}=COALESCE({column}, ?)" for column in columns)
+                    + ", updated_at=? WHERE username=? AND ("
+                    + " OR ".join(f"{column} IS NULL" for column in columns) + ")",
+                    [*(row[column] for column in columns), utcnow_iso(), row["username"]])
+                filled += cursor.rowcount
             self.conn.execute("RELEASE SAVEPOINT catalog_import")
         except Exception:
             self.conn.execute("ROLLBACK TO SAVEPOINT catalog_import")
             self.conn.execute("RELEASE SAVEPOINT catalog_import")
             raise
         self.conn.commit()
-        return added, len(rows) - added
+        return added, len(rows) - added, filled
+
+    @_db_locked
+    def set_catalog_samples(self, samples: dict[str, list[str]]) -> int:
+        """Store post samples (JSON array, ensure_ascii=False) on existing catalog rows
+        atomically; returns the number of updated rows."""
+        count = 0
+        try:
+            for username, texts in samples.items():
+                cursor = self.conn.execute(
+                    "UPDATE channel_catalog SET sample_posts=? WHERE username=?",
+                    (json.dumps(list(texts), ensure_ascii=False),
+                     (username or "").strip().lstrip("@").lower()))
+                count += cursor.rowcount
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return count
 
     @_db_locked
     def insert_hashtag_catalog_channel(self, username, **fields):
@@ -1886,10 +1956,16 @@ class DB:
         return self.onboard_list(status='active', mode='pull')
 
     @_db_locked
-    def onboard_catalog_candidates(self, spam_cutoff):
+    def onboard_catalog_candidates(self, spam_cutoff, *, with_samples=True):
+        """Catalog rows eligible for onboarding by labels (#153): vacancies, alive,
+        channel/chat, not rejected, spam below cutoff. `tier` is not a filter.
+        `with_samples=False` — те же строки без тяжёлой колонки `sample_posts`
+        (перепроверка выбора без ранжирования)."""
+        columns = "*" if with_samples else _CATALOG_SELECT_LIGHT
         return self.conn.execute(
-            "SELECT * FROM channel_catalog WHERE tier IN ('shortlist','keep') "
-            "AND status <> 'rejected' "
+            f"SELECT {columns} FROM channel_catalog WHERE status <> 'rejected' "
+            "AND purpose='vacancies' AND liveness IN ('active_30d','active_90d') "
+            "AND kind IN ('channel','chat') "
             "AND (spam_share IS NULL OR spam_share < ?) ORDER BY quality_score DESC, username",
             (spam_cutoff,)).fetchall()
 

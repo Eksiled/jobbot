@@ -136,9 +136,10 @@ Telegram и ждёт подтверждения кнопкой.
   Источник — `channel_catalog` (tier shortlist/keep, `spam_share < 0.5`, минус мониторимые/removed). Топ-30 →
   **push** (join + mute навсегда + archive в одной операции), хвост → **pull** (чтение без подписки по кэшу
   peer_id+access_hash, опрос раз в 30 мин, `min_id`-курсор). **09.11 (P0 1c п.3):** топ-30 заменён на отбор по НАПРАВЛЕНИЯМ
-  (`assign_modes_with_breakdown`): `onboard.push_per_direction`=15 на каждое активное направление + `mixed_push`=10 (mixed только
-  с hr/product-хитами), внутри квоты сначала целевые домены из `target_domains` профилей этого направления, потом quality;
-  NULL/other → pull; чужие направления → pull только с хитами активного; без меток — старый топ-30. Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
+  (с 14.11, #153 — `starter_set` по МЕТКАМ каталога: vacancies + живые + channel/chat, tier не фильтр): `onboard.starter_targeted`=10
+  целевых (`purpose_direction` = направление профиля) на каждое направление + `starter_general`=20 общих (`mixed`; нехватка целевых
+  уходит сюда; общий канал с образцами постов берётся, только если слово профиля есть в названии или хоть в одном посте —
+  без образцов берётся по качеству); все стартовые — push, повторный `/channels` даёт следующую партию; порядок — слова профиля в названии/постах, домены, tier, quality. Темп: фон `tg_onboard` — 1 канал/тик (~40 мин ± jitter),
   кап 30 попыток/день, FloodWait → бэкофф, лимит подписок (`ChannelsTooMuchError`) → пауза push + алерт. Канал,
   бывший в диалогах до попытки (`was_member`), не трогается. **Ручная отписка владельцем** определяется на старте и
   раз в 6 ч (канал снимается, только если его нет в двух разных снапшотах диалогов подряд). Команды `/channels`,
@@ -184,7 +185,7 @@ Telegram и ждёт подтверждения кнопкой.
   вырезаются `strip_contacts`. Домены (`classify_domain`, колонка `domain`): crypto/fintech/hft/web3/igaming + edtech/healthtech/
   traveltech/proptech/foodtech/hrtech/legaltech/adtech/ecommerce/gamedev/ai_ml/b2b_saas/marketplace/logistics/telecom/
   cybersecurity/govtech/media/none — по отрасли компании, не по навыку; TGStat category — запасной сигнал. `map_target_domains`/
-  `profile_target_domains` — `target_domains` профиля → коды. `direction_hits` (JSON) хранит хиты по направлениям. Используется `scripts/catalog_label_directions.py`
+  `profile_target_domains` — `target_domains` профиля → коды. Колонка `direction_hits` — deprecated 14.11 (#153): не пишется и не читается. Используется `scripts/catalog_label_directions.py`
   (keyword + LLM-уточнение shortlist через DeepSeek с кэшем — ответ JSON {direction, domain}; пропуск спам-релеев и каналов без job-постов).
 - Наполняется скриптом `scripts/catalog_build.py` из `data/tgstat_pool/*.jsonl` и `discovered_channels`
   (0 запросов к TGStat, 0 LLM). Каналы без текстов заносятся БЕЗ тира — в очередь на дочитывание.
@@ -391,7 +392,7 @@ headless с временным профилем и перехватом всех
 - Анти-флуд: `manual_screen_cap: 25`, `startup_resolve_cap: 10` (точечные резолвы НЕ-из-диалогов на старте), `manual_add_cap: 5`, `screen_per_tick: 8`, `auto_add_delay_seconds: [8,20]`.
 - `similar_every_hours: 6`, `similar_source_cap: 5` (кап источников bulk similar-harvest за тик, троттл FloodWait), `prune_enabled: true`, `prune_days: 17.5`, `prune_every_hours: 24`, `min_subscribers: 500`.
 
-**onboard (очередь каналов, 07.11):** `enabled`, `push_count: 30`, `daily_cap: 30` (1..60), `tick_minutes: 40` ±
+**onboard (очередь каналов, 07.11):** `enabled`, `starter_targeted: 10`, `starter_general: 20`, `weak_label_min_posts: 5`, `daily_cap: 30` (1..60), `tick_minutes: 40` ±
 `tick_jitter_minutes: 10`, `pull_interval_min: 30`, `pull_first_hours: 24`, `pull_read_limit: 50`, `spam_cutoff: 0.5`,
 `cleanup_delay_seconds: [5,15]`, `pull_delay_seconds: [2,5]`.
 

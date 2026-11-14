@@ -298,6 +298,30 @@ def profile_target_domains(app) -> dict[str, list[str]]:
     return result
 
 
+def profile_word_sets(app) -> dict[str, list[str]]:
+    """Profile words (`target_roles` + `filter_keywords`) by direction; 'mixed' = union
+    over all profiles with a direction. Deduped case-insensitively, blanks dropped."""
+    result = {direction: [] for direction in active_directions(app)}
+    result['mixed'] = []
+    profiles = app.profiles.values() if app.profiles else [app.profile]
+    for profile in profiles:
+        direction = profile_direction(profile)
+        if direction is None:
+            continue
+        words = [*(getattr(profile, 'target_roles', None) or []),
+                 *(getattr(profile, 'filter_keywords', None) or [])]
+        for bucket in dict.fromkeys((direction, 'mixed')):
+            if bucket not in result:
+                continue
+            known = {word.lower() for word in result[bucket]}
+            for word in words:
+                word = (word or '').strip() if isinstance(word, str) else ''
+                if word and word.lower() not in known:
+                    result[bucket].append(word)
+                    known.add(word.lower())
+    return result
+
+
 def domain_scores(posts: list[str]) -> dict[str, int]:
     posts = _distinct_posts(posts)
     return {domain: sum(any(_kw_hit(post, marker) for marker in markers)

@@ -1,9 +1,9 @@
-"""Pure validation and planning; mask whole samples before truncation and quality checks."""
+"""Pure validation and planning for writing samples and tones."""
 
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, make_dataclass
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -24,6 +24,7 @@ SLOT_TITLES = {
     FRIENDS: "разговорная переписка с друзьями",
     ENGLISH: "сообщение на английском",
 }
+_TRAILING_PUNCTUATION = """.,;:!?)»"'"""
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,16 @@ def _mask(text: str) -> tuple[str, int]:
     return masked, count
 
 
+def _truncate(text: str, max_chars: int) -> tuple[str, bool]:
+    if len(text) <= max_chars:
+        return text, False
+    text = text[:max_chars]
+    spaces = [i for i, char in enumerate(text) if char.isspace()]
+    if spaces and spaces[-1] >= max_chars / 2:
+        text = text[:spaces[-1]]
+    return text.rstrip(), True
+
+
 def check_sample(sample: SampleInput, accepted: Sequence[str], limits: SampleLimits) -> Accepted | Reject:
     """Validate and sanitize one writing sample."""
     _validate_limits(limits)
@@ -147,36 +158,48 @@ def check_sample(sample: SampleInput, accepted: Sequence[str], limits: SampleLim
     if not isinstance(sample.text, str) or not sample.text.strip():
         return Reject("empty", "Напиши свой текст: пример не должен быть пустым.")
     emails = [match.span() for match in EMAIL_RE.finditer(sample.text)]
-    if any(not any(start <= match.start() and match.end() <= end for start, end in emails)
-           for match in URL_RE.finditer(sample.text)):
-        return Reject("has_link", "В примере есть ссылка. Пришли текст без ссылок.")
-    text, masked = _mask(sample.text.strip())
-    truncated = len(text) > limits.max_chars
-    if truncated:
-        text = text[:limits.max_chars]
-        spaces = [i for i, char in enumerate(text) if char.isspace()]
-        if spaces and spaces[-1] >= limits.max_chars / 2:
-            text = text[:spaces[-1]]
-        text = text.rstrip()
-    words = sum(any(char.isalpha() for char in token) for token in re.findall(r"\w+", text))
-    if len(text) < limits.min_chars or words < limits.min_words:
+    for match in URL_RE.finditer(sample.text):
+        if any(start <= match.start() < end and not sample.text[end:match.end()].strip(_TRAILING_PUNCTUATION)
+               for start, end in emails):
+            continue
+        fragment = match.group().rstrip(_TRAILING_PUNCTUATION)[:60]
+        return Reject("has_link", f"В примере есть ссылка: «{fragment}». Пришли текст без ссылок.")
+    original = sample.text.strip()
+    visible, _ = _truncate(original, limits.max_chars)
+    text, masked = _mask(original)
+    text, truncated = _truncate(text, limits.max_chars)
+    words = sum(any(char.isalpha() for char in token) for token in re.findall(r"\w+", visible))
+    if len(visible) < limits.min_chars or words < limits.min_words:
         return Reject("too_short", f"Нужно минимум {limits.min_chars} символов и {limits.min_words} слов; "
-                      f"сейчас {len(text)} символов и {words} слов. Пришли пример длиннее.")
-    nonspace = [char for char in text if not char.isspace()]
+                      f"сейчас {len(visible)} символов и {words} слов. Пришли пример длиннее.")
+    nonspace = [char for char in visible if not char.isspace()]
     if not nonspace or sum(char.isalpha() for char in nonspace) / len(nonspace) < limits.min_letter_share:
-        return Reject("few_letters", "Слишком много ссылок, цифр или кода. Пришли пример живой переписки.")
+        return Reject("few_letters", "Слишком много цифр, символов или кода. Пришли пример живой переписки.")
     normalized = _normalize(text)
     for previous in accepted:
         if not isinstance(previous, str):
             return Reject("invalid_accepted", "Не удалось проверить повторы. Пришли пример ещё раз.")
         other = _normalize(previous)
-        if normalized == other or SequenceMatcher(None, normalized, other).ratio() >= limits.duplicate_ratio:
+        if (normalized == other
+                or SequenceMatcher(None, normalized, other, autojunk=False).ratio() >= limits.duplicate_ratio):
             return Reject("duplicate", "Этот пример похож на предыдущий. Пришли другой текст.")
     return Accepted(text, truncated, masked)
 
 
 def _remove_format_chars(text: str) -> str:
     return "".join(char for char in text if unicodedata.category(char) != "Cf")
+
+
+def _instruction_skeleton(text: str) -> str:
+    folded = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
+    return folded.translate(str.maketrans("авекмнорстухіјѕ", "abekmhopctyxijs"))
+
+
+def _is_phone_run(run: str) -> bool:
+    if not run.startswith("+") and (re.fullmatch(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}", run)
+                                    or re.fullmatch(r"\d{1,3}(?: \d{3})+", run)):
+        return False
+    return bool(PHONE_RE.search(run) or ("/" not in run and sum(c.isdigit() for c in run) >= 7))
 
 
 def tone_text_violations(text: str, instruction_words: Collection[str]) -> list[str]:
@@ -189,15 +212,15 @@ def tone_text_violations(text: str, instruction_words: Collection[str]) -> list[
         violations.append("Убери ссылку из описания.")
     if "@" in text:
         violations.append("Убери адрес или упоминание с @.")
-    phone_runs = re.finditer(r"(?<!\w)\+?\d(?:[ ().-]*\d)*", text)
-    if PHONE_RE.search(text) or any(sum(char.isdigit() for char in match.group()) >= 7 for match in phone_runs):
+    phone_runs = list(re.finditer(r"(?<!\d)\+?\d(?:[ ()/.-]*\d)*", text))
+    if any(_is_phone_run(match.group()) for match in phone_runs):
         violations.append("Убери номер телефона.")
-    normalized = _normalize(text)
+    normalized = _instruction_skeleton(text)
     for word in instruction_words:
         if not isinstance(word, str) or not word.strip():
             violations.append("Не удалось проверить список инструкций.")
             break
-        if re.search(r"\b" + re.escape(_normalize(word)) + r"\w*", normalized):
+        if re.search(r"\b" + re.escape(_instruction_skeleton(word).strip()) + r"\w*", normalized):
             violations.append("Убери инструкцию из описания.")
             break
     return violations
@@ -222,14 +245,23 @@ TONE_LABELS = {
 }
 TONE_LIST_LABELS = {"phrases": "Обороты", "openings": "Начала", "closings": "Концовки"}
 
-Tone = make_dataclass(
-    "Tone", [(name, str) for name in TONE_ENUM_FIELDS] + [(name, tuple[str, ...]) for name in TONE_LIST_FIELDS],
-    frozen=True,
-)
+
+@dataclass(frozen=True)
+class Tone:
+    """Hold a validated tone description."""
+    formality: str
+    sentence_length: str
+    emoji: str
+    address: str
+    gender: str
+    phrases: tuple[str, ...]
+    openings: tuple[str, ...]
+    closings: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class ToneLimits:
+    """Hold caller-supplied tone limits."""
     max_items: int
     max_item_chars: int
     instruction_words: Collection[str]
@@ -237,6 +269,7 @@ class ToneLimits:
 
 @dataclass(frozen=True)
 class ToneReject:
+    """Describe a rejected tone."""
     errors: tuple[str, ...]
 
 

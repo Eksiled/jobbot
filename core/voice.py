@@ -1,5 +1,7 @@
 """Pure validation and planning for writing samples and tones."""
 
+import json
+import logging
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -348,3 +350,86 @@ def describe_tone(tone: Tone) -> list[str]:
     lines.extend(f"{TONE_LIST_LABELS[name]}: {', '.join(getattr(tone, name))}"
                  for name in TONE_LIST_FIELDS if getattr(tone, name))
     return lines
+
+
+def style_record(tone: Tone, approved_at: str) -> dict[str, Any]:
+    """Build the approved part of a profile style record."""
+    return {"tone": tone_to_dict(tone), "approved_at": approved_at}
+
+
+def approved_tone(style: Mapping | None, limits: ToneLimits) -> Tone | None:
+    """Return a strictly validated, explicitly approved tone."""
+    if not isinstance(style, Mapping):
+        return None
+    raw = style.get("tone")
+    approved_at = style.get("approved_at")
+    if not isinstance(raw, dict) or not isinstance(approved_at, str) or not approved_at.strip():
+        return None
+    result = parse_tone(raw, limits)
+    if isinstance(result, ToneReject):
+        # Unknown keys can themselves contain private text; log only known field names.
+        fields = [name for name in (*TONE_ENUM_FIELDS, *TONE_LIST_FIELDS) if name in raw]
+        logging.getLogger(__name__).warning("Invalid approved tone; present fields: %s", ", ".join(fields))
+        return None
+    return result
+
+
+@dataclass(frozen=True)
+class SampleOk:
+    """LLM verdict: the sample is the person's own live writing."""
+
+
+@dataclass(frozen=True)
+class SampleBad:
+    """LLM verdict: the sample is rejected; `reason` is shown to the user."""
+    reason: str
+
+
+@dataclass(frozen=True)
+class StyleDataError:
+    """Invalid data encountered while preparing or processing the style step."""
+    code: str
+
+
+@dataclass(frozen=True)
+class StyleUnavailable:
+    """The LLM could not give a usable answer; neither approval nor rejection."""
+    code: str
+
+
+SAMPLE_BAD_GENERIC = "Пример не прошёл проверку. Пришли другой пример своей живой переписки."
+SAMPLE_REASON_MAX_CHARS = 200
+
+
+def strip_json_fences(raw: str) -> str:
+    """Remove a surrounding ``` / ```json fence from an LLM answer."""
+    text = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.IGNORECASE)
+    return re.sub(r"\s*```$", "", text)
+
+
+def _cut_reason(text: str, max_chars: int) -> str:
+    text = " ".join(text.split())
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars]
+    space = cut.rfind(" ")
+    if space >= max_chars // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+def parse_sample_verdict(raw: Any, instruction_words: Collection[str]) -> SampleOk | SampleBad:
+    """Parse the strict JSON verdict of the sample check; anything invalid counts as not passed."""
+    try:
+        data = json.loads(strip_json_fences(raw)) if isinstance(raw, str) else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or type(data.get("ok")) is not bool or not isinstance(data.get("reason"), str):
+        logging.getLogger(__name__).warning("Invalid style sample verdict from LLM; treated as not passed")
+        return SampleBad(SAMPLE_BAD_GENERIC)
+    if data["ok"]:
+        return SampleOk()
+    reason = _cut_reason(data["reason"].strip(), SAMPLE_REASON_MAX_CHARS)
+    if not reason or tone_text_violations(reason, instruction_words):
+        return SampleBad(SAMPLE_BAD_GENERIC)
+    return SampleBad(reason)

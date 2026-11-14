@@ -71,11 +71,12 @@
   не слать молча без обещанного CV). Длина caption меряется в UTF-16 (`_tg_len`, лимит Telegram 1024): при
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
   при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
-- **Вариант письма (09.11, шаг 5):** `outreach_task`/`autopilot_tick`/`mail_task` выбирают `pick_variant(cfg.letters…)` на каждую
-  генерацию, `_deliver(letter_variant=)` пишет его в БД; в confirm не показывается. Автопилот: флаг `sample_leak` (деталь образца
-  голоса) → НЕ отправляет, needs_manual + уведомление.
-- **Пара черновик→итог (09.11):** `_deliver(..., bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
-  при `sent` пишутся `bot_draft` + `letter_variant=LETTER_VARIANT` (итог — `outreach_text`); `mail_task` не пишет.
+- **Метка письма (14.11, К7б; было — `pick_variant` 50/50 base/voice):** `outreach_task`/`autopilot_tick` берут
+  `text_gen.letter_variant(tone)` (`tone` — есть одобренный тон, `neutral` — нет), `_deliver(letter_variant=)` пишет её в
+  БД; в confirm не показывается; `mail_task` метку не пишет. Детектор флагов (`_draft_warnings`, `_autopilot_draft_block`) не трогает концовки одобренного тона
+  (`text_gen.letter_allowed_phrases`).
+- **Пара черновик→итог (09.11):** `_deliver(..., *, letter_variant, bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
+  при `sent` пишутся `bot_draft` + `letter_variant` (обязательная метка из вызова; итог — `outreach_text`); `mail_task` не пишет.
 - **🧪 Тестовые вакансии (`is_test=1`, исторические строки; `/smoke` удалён 13.11):** `outreach_task` не зовёт `_prepare`/`_resolve` — адресат `me`
   (Избранное), заголовок confirm «🧪 Смоук: письмо уйдёт в Избранное (Saved Messages), НЕ рекрутёру»; `_available(skip_limit=True)`
   (спам-флаг и флуд проверяются, дневной лимит — нет); при `sent` НЕ пишутся `tg_outreach_contacted:*` и дневной счётчик. Второй
@@ -180,3 +181,6 @@
 Shadow рассматривает вакансии от 70, сохраняет все проверки и проверяет черновик при
 успешных детерминированных проверках кроме мэтча. `/shadow` показывает сравнение порогов
 70/75/80/85 и разбивку отказов; фактический порог отправки остаётся настроечным.
+
+
+Тон через profile_tone(profile, cfg) разрешается один раз и передаётся генерации, проверкам и метке.

@@ -16,6 +16,8 @@ from core.text_gen import (
     strip_foreign_contacts,
 )
 
+FALLBACK = {'cover_letter': '_cover_with_tone', 'outreach': 'outreach'}
+
 
 def test_finalize_contacts_can_omit_signature():
     profile = Profile(contacts={'telegram': '@own', 'email': 'own@example.com'})
@@ -38,7 +40,7 @@ def test_outreach_without_signature_and_fallback():
     gen.fallback.outreach_draft.return_value = OutreachDraft('Body', [])
     assert gen.outreach('vacancy', profile, with_signature=False, cfg=cfg) == 'Body'
     gen.fallback.outreach_draft.assert_called_once_with(
-        'vacancy', profile, False, variant='base', title='', has_cv=True, doubts=[], cfg=cfg)
+        'vacancy', profile, False, title='', has_cv=True, doubts=[], cfg=cfg, tone=None)
 
 
 @pytest.mark.parametrize('phrase', [
@@ -111,7 +113,7 @@ def test_code_phrase_fallback_does_not_duplicate(method):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
-    getattr(gen.fallback, method).return_value = 'Здравствуйте!\nбанан'
+    getattr(gen.fallback, FALLBACK[method]).return_value = 'Здравствуйте!\nбанан'
     assert getattr(gen, method)('В отклике укажите «банан»', Profile(), cfg=Config()).count('банан') == 1
 
 
@@ -128,7 +130,7 @@ def test_code_phrase_is_normalized_on_insertion_and_not_duplicated(method, fallb
                       return_value=draft)
     gen.fallback = Mock() if fallback else None
     if fallback:
-        getattr(gen.fallback, method).return_value = draft
+        getattr(gen.fallback, FALLBACK[method]).return_value = draft
     result = getattr(gen, method)(vacancy, Profile(), cfg=Config())
     assert result.count(normalized) == 1
     assert phrase not in result
@@ -145,27 +147,18 @@ def test_flagged_draft_is_rewritten_once_with_previous_text_and_label():
     assert 'притянутая привязка к компании' in prompt
 
 
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
-def test_sample_leak_rewrite_and_profile_exemption(method):
+def test_tone_closing_is_allowed_during_detection():
+    from core.voice import Tone, style_record
+    tone = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ('Спасибо за внимание',))
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
-    gen._call = Mock(side_effect=['Работал в Узбекистане.', 'Занимался подбором.'])
-    assert getattr(gen, method)('vacancy', Profile(), variant='voice', cfg=Config()) == 'Занимался подбором.'
+    gen._call = Mock(return_value='Опыт в найме. Спасибо за внимание')
+    gen.cover_letter('vacancy', Profile(style=style_record(tone, '2026-11-14T00:00:00Z')), cfg=Config())
+    gen._call.assert_called_once()
+    gen._call = Mock(return_value='Опыт в найме. Спасибо за внимание')
+    gen.cover_letter('vacancy', Profile(), cfg=Config())
     assert gen._call.call_count == 2
-    assert 'Убери детали из образцов голоса (они не относятся к кандидату).' in gen._call.call_args.args[1]
-    gen._call = Mock(return_value='Работал в Узбекистане.')
-    getattr(gen, method)('vacancy', Profile(summary='Работал в Узбекистане'), cfg=Config())
-    gen._call.assert_called_once()
-
-
-def test_cover_closing_is_allowed_during_detection():
-    gen = TextGen.__new__(TextGen)
-    gen.generation_model = 'model'
-    gen.fallback = None
-    gen._call = Mock(return_value='Буду рад обсудить детали.')
-    gen.cover_letter('vacancy', Profile(style={'closing_cover': 'Буду рад обсудить детали.'}), cfg=Config())
-    gen._call.assert_called_once()
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -174,9 +167,9 @@ def test_retry_failure_keeps_normalized_first_draft(method, caplog):
     gen.generation_model = 'model'
     gen._call = Mock(side_effect=['по сути я — ёж', RuntimeError('unavailable')])
     gen.fallback = Mock()
-    getattr(gen.fallback, method).return_value = 'Ёж — опыт;'
+    getattr(gen.fallback, FALLBACK[method]).return_value = 'Ёж — опыт;'
     assert getattr(gen, method)('vacancy', Profile(), cfg=Config()) == 'по сути я - еж'
-    getattr(gen.fallback, method).assert_not_called()
+    getattr(gen.fallback, FALLBACK[method]).assert_not_called()
     assert 'повторная генерация не удалась' in caplog.text
 
 
@@ -283,7 +276,7 @@ def test_fallback_result_is_normalized_without_finalizing_again(method):
     gen.generation_model = 'test'
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
-    getattr(gen.fallback, method).return_value = 'Ёж — опыт;\n\nTelegram: @own\nEmail: user@example.com'
+    getattr(gen.fallback, FALLBACK[method]).return_value = 'Ёж — опыт;\n\nTelegram: @own\nEmail: user@example.com'
     result = getattr(gen, method)('vacancy', Profile(contacts={'telegram': '@own', 'email': 'user@example.com'}), cfg=Config())
     assert result == 'Еж - опыт,\n\nTelegram: @own\nEmail: user@example.com'
 
@@ -300,7 +293,7 @@ def test_fallback_company_cleanup_preserves_contact_lines(method):
     fallback_text = (
         'Experience at Acme.\n\nTelegram: @acme\nEmail: me@acme.com\n'
         'Телефон: Acme phone\nContact: @acme')
-    gen.fallback.cover_letter.return_value = fallback_text
+    gen.fallback._cover_with_tone.return_value = fallback_text
     gen.fallback.outreach_draft.return_value = OutreachDraft(fallback_text, [])
     profile = Profile(experience=[{'company': 'Acme'}],
                       contacts={'telegram': '@acme', 'email': 'me@acme.com'})
@@ -393,9 +386,9 @@ def test_fallback_receives_title(method):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = Mock()
-    getattr(gen.fallback, method).return_value = 'Body'
+    getattr(gen.fallback, FALLBACK[method]).return_value = 'Body'
     getattr(gen, method)('vacancy', Profile(), title='Head of Recruitment', cfg=Config())
-    assert getattr(gen.fallback, method).call_args.kwargs['title'] == 'Head of Recruitment'
+    assert getattr(gen.fallback, FALLBACK[method]).call_args.kwargs['title'] == 'Head of Recruitment'
 
 
 def test_draft_prompts_forbid_contacts():

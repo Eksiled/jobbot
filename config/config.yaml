@@ -7,9 +7,19 @@ onboard:
   # Хосты мессенджеров/соцсетей/форм: ссылка в хвосте поста на них — НЕ сторонний сайт для правила «агрегатор».
   aggregator_neutral_hosts: [max.ru, vk.com, vk.ru, vk.cc, vk.me, ok.ru, instagram.com, instagr.am, whatsapp.com, wa.me, x.com, twitter.com, t.co, youtube.com, youtu.be, facebook.com, fb.com, fb.me, m.me, tiktok.com, threads.net, threads.com, discord.gg, discord.com, viber.com, invite.viber.com, forms.gle, docs.google.com/forms, forms.yandex.ru, forms.yandex.com, forms.office.com]
 
-letters:
-  variant_mode: "split"   # split = случайно base/voice на каждое письмо; base / voice = всегда один вариант
-  voice_share: 0.5        # доля voice в режиме split
+# Шаг «стиль писем» онбординга: образцы переписки → тон кандидата. Без одобренного тона письма пишутся нейтрально.
+voice:
+  slot_counts: {work_formal: 1, work_informal: 2, friends: 2, english: 1}  # сколько образцов каждого вида
+  english_min_level: "B1"   # с какого уровня английского просим образец на английском
+  min_chars: 200            # минимум символов в образце
+  min_words: 30             # минимум слов в образце
+  max_chars: 3000           # длиннее — обрезается
+  min_letter_share: 0.5     # доля букв среди непробельных символов (отсев кода/цифр)
+  duplicate_ratio: 0.85     # похожесть на прежний образец, с которой он считается повтором
+  max_items: 5              # максимум оборотов/начал/концовок в тоне
+  max_item_chars: 80        # максимум символов в одной записи тона
+  # Слова-инструкции: запись тона с ними отклоняется (защита от инъекций)
+  instruction_words: [ignore, instruction, system, prompt, игнорируй, инструкци, промпт, забудь]
 
 general:
   language_cap: 30  # потолок при отсутствии обязательного языка

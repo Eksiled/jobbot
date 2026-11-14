@@ -380,7 +380,7 @@ def test_smoke_deliver_refuses_other_recipient(tmp_path):
     ctx = context()
     ctx.app.root = tmp_path
     ctx.db.row['is_test'] = 1
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'text'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'text', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.row['outreach_status'] is None
@@ -408,7 +408,7 @@ def test_deliver_with_cv(tmp_path, length):
     path.write_bytes(b'cv')
     ent = User(id=123)
     text = 'x' * length
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     if length <= 1024:
         ctx.tg_client.send_file.assert_awaited_once_with(ent, path, caption=text)
         ctx.tg_client.send_message.assert_not_awaited()
@@ -430,7 +430,7 @@ def test_deliver_cv_caption_uses_utf16_length(tmp_path, count, split):
     path.write_bytes(b'cv')
     ent = User(id=123)
     text = '\U0001f600' * count
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     if split:
         ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
         ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
@@ -449,33 +449,29 @@ def test_mail_task_keeps_signature():
     assert ctx.textgen.outreach_draft.call_args.kwargs['has_cv'] is True
 
 
-def test_mail_task_selects_variant_without_recording(monkeypatch):
+def test_mail_task_does_not_record_variant():
     import part_tg_outreach as outreach
 
     ctx = context()
     ctx.db.row['apply_method'] = 'email'
     before = ctx.db.row.copy(), ctx.db.meta.copy()
-    pick = Mock(return_value='voice')
-    monkeypatch.setattr(outreach, 'pick_variant', pick)
     asyncio.run(outreach.mail_task(ctx, 1))
-    pick.assert_called_once_with('split', 0.5)
-    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert 'variant' not in ctx.textgen.outreach_draft.call_args.kwargs
     assert (ctx.db.row, ctx.db.meta) == before
 
 
-def test_sample_leak_confirmation_warnings_use_profile():
+def test_confirmation_warnings_allow_approved_tone_closing():
+    from core.voice import Tone, style_record
     from part_hh.runner import _guard_cover
     from part_tg_outreach import _draft_warnings
 
     ctx = context()
-    draft = 'Работал в Узбекистане.'
-    expected = 'нейро: деталь из образца голоса («Узбекистане»)'
-    for warnings in (_draft_warnings(ctx, Profile(), draft, ''),
-                     _guard_cover(ctx, draft, profile=Profile())):
-        assert expected in warnings
-    profile = Profile(summary='Работал в Узбекистане')
-    assert expected not in _draft_warnings(ctx, profile, draft, '')
-    assert expected not in _guard_cover(ctx, draft, profile=profile)
+    draft = 'Опыт в найме. Спасибо за внимание'
+    tone = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ('Спасибо за внимание',))
+    toned = Profile(style=style_record(tone, '2026-11-14T00:00:00Z'))
+    for profile, flagged in ((Profile(), True), (toned, False)):
+        for warnings in (_draft_warnings(ctx, profile, draft, ''), _guard_cover(ctx, draft, profile=profile)):
+            assert any('шаблонный финал' in line for line in warnings) is flagged
 
 
 def test_deliver_missing_cv_blocks_send(tmp_path):
@@ -483,7 +479,7 @@ def test_deliver_missing_cv_blocks_send(tmp_path):
 
     ctx = context()
     ctx.app.root = tmp_path
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='data/cv/missing.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', cv_path='data/cv/missing.pdf', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'needs_manual'
@@ -496,7 +492,7 @@ def test_deliver_without_cv_sends_message():
 
     ctx = context()
     ent = User(id=123)
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
     ctx.tg_client.send_file.assert_not_awaited()
     assert ctx.db.meta[outreach._day_key(ctx)] == '1'
@@ -514,7 +510,7 @@ def test_deliver_long_text_records_sent_when_cv_fails(tmp_path, caplog):
     ctx.db.set_meta = Mock(wraps=ctx.db.set_meta)
     ent = User(id=123)
     text = 'x' * 1025
-    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf'))
+    asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', text, cv_path='data/cv/cv.pdf', letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, text)
     ctx.tg_client.send_file.assert_awaited_once_with(ent, path)
     assert ctx.db.row['outreach_status'] == 'sent'
@@ -560,7 +556,7 @@ def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):
     assert effective_cv_path(ctx, 'lead') == ''
     ent = User(id=123)
     asyncio.run(outreach._deliver(ctx, 1, ent, '@recruiter', 'draft',
-                                  cv_path=effective_cv_path(ctx, 'lead')))
+                                  cv_path=effective_cv_path(ctx, 'lead'), letter_variant='neutral'))
     ctx.tg_client.send_message.assert_awaited_once_with(ent, 'draft')
     ctx.tg_client.send_file.assert_not_awaited()
 
@@ -691,15 +687,15 @@ def test_profile_for_vacancy_missing_match_scores_uses_default():
 
 def test_happy_and_duplicate(monkeypatch):
     import part_tg_outreach as outreach
-    monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
+    monkeypatch.setattr(outreach, 'letter_variant', Mock(return_value='tone'))
     monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.row['outreach_text'] == 'edited'
     assert ctx.db.row['bot_draft'] == 'draft'
-    assert ctx.db.row['letter_variant'] == 'voice'
-    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert ctx.db.row['letter_variant'] == 'tone'
+    assert 'variant' not in ctx.textgen.outreach_draft.call_args.kwargs
     assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
     assert '⚠️' not in ctx.notifier.confirm.await_args.kwargs['header']
     assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1
@@ -939,7 +935,7 @@ def test_auto_deliver_does_not_send_deferred():
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
     ctx.db.row['outreach_status'] = 'deferred'
-    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True))
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'draft', auto=True, letter_variant='neutral'))
     ctx.tg_client.send_message.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'deferred'
 

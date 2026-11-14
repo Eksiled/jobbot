@@ -64,9 +64,8 @@ def test_cover_separate_salary(salary, expected):
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
-@pytest.mark.parametrize('variant', ['base', 'voice'])
-def test_content_rules(method, variant):
-    prompt = render(method, variant=variant)
+def test_content_rules(method):
+    prompt = render(method)
     for phrase in ('явное жёсткое требование', 'Если подходящего факта в профиле нет',
                    'не относятся к требованиям или роли', 'Не пересказывай и не повторяй обязанности вакансии'):
         assert phrase in prompt
@@ -109,7 +108,8 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     assert ('Рассматриваю удалённую, полную занятость.' in prompt) == vacancy.startswith('Ищем')
     assert ('город кандидата — «Белград»' in prompt) == vacancy.startswith('Ищем')
     assert 'сферу и бизнес работодателя' in prompt
-    assert 'конкретные типы закрытых ролей' in prompt
+    assert 'конкретные направления работы из профиля' in prompt
+    assert 'закрытых ролей' not in prompt and 'C-level' not in prompt
 
 
 @pytest.mark.parametrize(('vacancy', 'expected'), [

@@ -219,7 +219,7 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
 
     cover_letter.assert_called_once()
     assert cover_letter.call_args.args == ("description", app.profiles["project"])
-    assert cover_letter.call_args.kwargs['variant'] in ('base', 'voice')
+    assert 'variant' not in cover_letter.call_args.kwargs
     assert cover_letter.call_args.kwargs['title'] == 'Project manager'
     assert cover_letter.call_args.args[1] is project
     assert cover_letter.call_args.args[1] is not app.profile
@@ -268,7 +268,7 @@ def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
     monkeypatch.setattr(runner, 'apply_to_vacancy', apply)
     asyncio.run(runner.apply_single(ctx, '123', dry_run=True))
     assert cover.call_args.args == ('description', app.profiles['project'])
-    assert cover.call_args.kwargs['variant'] in ('base', 'voice')
+    assert 'variant' not in cover.call_args.kwargs
     assert nf.choose.await_args.kwargs['default_key'] == 'lead'
     assert (apply.await_args.kwargs['resume_hash'], apply.await_args.kwargs['resume_title']) == ('project-id', 'project-hh')
 
@@ -318,8 +318,11 @@ def test_guard_cover_exposes_style_warning_in_header():
 
 
 def test_guard_cover_flags_letter_but_allows_selected_profile_closing():
-    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile()), log=logging.getLogger('test'))
-    profile = Profile(style={'closing_cover': 'Буду рад обсудить детали.'})
+    from core.config import Config
+    from core.voice import Tone, style_record
+    ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile(), cfg=Config()), log=logging.getLogger('test'))
+    tone = Tone('neutral', 'short', 'none', 'vy', 'male', (), (), ('Буду рад обсудить детали.',))
+    profile = Profile(style=style_record(tone, '2026-11-14T00:00:00Z'))
     warns = runner._guard_cover(ctx, 'Мне близка ваша миссия. Буду рад обсудить детали.', '', '', profile)
     assert any('нейро: притянутая привязка' in line for line in warns)
     assert not any('шаблонный финал' in line for line in warns)
@@ -541,7 +544,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
 
     apply = AsyncMock(return_value={'status': 'dry_run', 'detail': 'ok'})
     binding = Mock(return_value=('hash-a', 'title-a'))
-    monkeypatch.setattr(runner, 'pick_variant', Mock(return_value='voice'))
+    monkeypatch.setattr(runner, 'letter_variant', Mock(return_value='tone'))
     monkeypatch.setattr(runner, '_guarded_page', page_context)
     monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[]))
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value='description'))
@@ -556,12 +559,12 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
         assert sum(call.kwargs.get('header') == 'Откликнуться на эту вакансию?'
                    for call in nf.triage.await_args_list) == 2
         assert cover.call_args.args == ('description', 'a')
-        assert cover.call_args.kwargs['variant'] == 'voice'
+        assert 'variant' not in cover.call_args.kwargs
         assert sum(call.args == ('✍️ Пишу сопроводительное…',)
                    for call in nf.send.await_args_list) == 1
         assert save.call_count == 2
         assert all(call.args == ('1', 'cover') for call in save.call_args_list)
-        assert all(call.kwargs == {'variant': 'voice'} for call in save.call_args_list)
+        assert all(call.kwargs == {'variant': 'tone'} for call in save.call_args_list)
         mark.assert_called_once_with(runner.hh_canonical_key('Example', 'Recruiter'))
         binding.assert_called_once_with(ctx, 'a')
         apply.assert_awaited_once()

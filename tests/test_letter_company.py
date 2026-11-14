@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import pytest
 
 from core.config import Config, Profile
-from core.letter_guard import LetterGuard, extract_numbers
 from core.text_gen import (
     OUTREACH_DOUBTS_PROMPT,
     TextGen,
@@ -186,7 +185,7 @@ def test_final_letter_reports_names_including_fallback(monkeypatch, method, fall
     profile = Profile(experience=[{"company": "Acme"}], contacts={"telegram": "@Acme", "email": "acme@example.com"})
     gen = object.__new__(TextGen)
     gen.fallback = SimpleNamespace(
-        cover_letter=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
+        _cover_with_tone=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
         outreach=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme\nEmail: acme@example.com",
     ) if fallback else None
     def draft(*args, **kwargs):
@@ -217,19 +216,20 @@ def test_doubts_prompt_specifies_languages():
 
 
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
-def test_flag_check_uses_original_profile_facts(monkeypatch, method):
+def test_prompt_hides_profile_companies(monkeypatch, method):
     profile = Profile(metrics=["25 hires"], experience=[{"company": "25 hires"}])
     gen = object.__new__(TextGen)
     gen.fallback = None
     seen = []
+    kwargs_seen = []
     def draft(prompt, **kwargs):
-        seen.append((prompt, kwargs["profile_text"]))
+        kwargs_seen.append(kwargs)
+        seen.append(prompt)
         return "Hired 25 people."
     monkeypatch.setattr(gen, "_draft", draft)
     if method == "cover_letter":
         gen.cover_letter("Recruiter", profile, cfg=Config())
     else:
         gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config())
-    assert "25 hires" not in seen[0][0]
-    assert "25 hires" in seen[0][1]
-    assert not LetterGuard(allowed_numbers=extract_numbers(seen[0][1])).check("Hired 25 people.")
+    assert "25 hires" not in seen[0]
+    assert "profile_text" not in kwargs_seen[0]

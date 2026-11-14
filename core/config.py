@@ -484,9 +484,61 @@ class MetricsCfg(BaseModel):
         return value
 
 
-class LettersCfg(BaseModel):
-    variant_mode: Literal["split", "base", "voice"] = "split"
-    voice_share: float = Field(0.5, ge=0, le=1)
+class VoiceCfg(BaseModel):
+    """Limits for the letter-style onboarding step (samples and tone), see core.voice."""
+    slot_counts: dict[str, int] = Field(default_factory=lambda: {
+        "work_formal": 1, "work_informal": 2, "friends": 2, "english": 1,
+    })
+    english_min_level: str = "B1"
+    min_chars: int = Field(default=200, ge=0)
+    min_words: int = Field(default=30, ge=0)
+    max_chars: int = Field(default=3000, gt=0)
+    min_letter_share: float = Field(default=0.5, ge=0, le=1)
+    duplicate_ratio: float = Field(default=0.85, ge=0, le=1)
+    max_items: int = Field(default=5, ge=1)
+    max_item_chars: int = Field(default=80, ge=1)
+    instruction_words: list[str] = Field(default_factory=lambda: [
+        "ignore", "instruction", "system", "prompt", "игнорируй", "инструкци", "промпт", "забудь",
+    ])
+
+    @field_validator("slot_counts", mode="before")
+    @classmethod
+    def validate_slots(cls, value):
+        from core.voice import sample_plan
+        if not isinstance(value, dict):
+            raise ValueError("slot_counts must be a mapping")
+        sample_plan(value, with_english=True)
+        return value
+
+    @field_validator("english_min_level")
+    @classmethod
+    def validate_english_level(cls, value):
+        from core.onboard_form import LANGUAGE_LEVELS
+        if value not in LANGUAGE_LEVELS:
+            raise ValueError("unknown language level")
+        return value
+
+    @field_validator("instruction_words")
+    @classmethod
+    def validate_instruction_words(cls, value):
+        if any(not word.strip() for word in value):
+            raise ValueError("instruction words must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def validate_lengths(self):
+        if self.min_chars >= self.max_chars:
+            raise ValueError("min_chars must be less than max_chars")
+        return self
+
+    def sample_limits(self):
+        from core.voice import SampleLimits
+        return SampleLimits(self.max_chars, self.min_letter_share, self.duplicate_ratio,
+                            self.min_chars, self.min_words)
+
+    def tone_limits(self):
+        from core.voice import ToneLimits
+        return ToneLimits(self.max_items, self.max_item_chars, self.instruction_words)
 
 
 # --------------------------- Скоринг v2 (веса считает код) ---------------------------
@@ -808,6 +860,7 @@ class OnboardFormCfg(BaseModel):
 
 
 class Config(BaseModel):
+    voice: VoiceCfg = Field(default_factory=VoiceCfg)
     scoring_v2: ScoringV2Cfg = Field(default_factory=ScoringV2Cfg)
     onboard_form: OnboardFormCfg = Field(default_factory=OnboardFormCfg)
 
@@ -819,7 +872,8 @@ class Config(BaseModel):
         logging.getLogger(__name__).warning("Invalid config scoring_v2 %r; using defaults", value)
         return ScoringV2Cfg()
 
-    letters: LettersCfg = Field(default_factory=LettersCfg)
+    # deprecated 2026-11-14: the `letters:` section (variant_mode/voice_share of the removed 50/50 voice
+    # experiment) is no longer a field; old yaml keys are ignored (Config uses pydantic's default extra=ignore).
     metrics: MetricsCfg = Field(default_factory=MetricsCfg)
     cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
@@ -839,7 +893,6 @@ class Config(BaseModel):
     _cv_path_validator = field_validator("cv_path")(_validate_cv_path)
 
 
-PROFILE_MISSING_NOTICE = "⚠️ Профиль кандидата не найден — пройди /onboard (или создай config/profile.local.yaml из config/profile.example.yaml) и перезапусти бота. До этого отправка откликов и автопилот заблокированы; мониторинг и карточки работают."
 
 
 def profile_is_empty(profile) -> bool:
@@ -901,9 +954,24 @@ class Profile(BaseModel):
     languages: list[str] = Field(default_factory=list)
     # Страны гражданства кандидата; пусто = неизвестно.
     citizenship: list[str] = Field(default_factory=list)
+    # Letter style. Keys: `tone` (dict from core.voice.tone_to_dict) + `approved_at` (ISO-8601) — written by the
+    # onboarding style step; without both, letters use a neutral tone (core.voice.approved_tone).
+    # `extra_ban_phrases` (list[str]) — optional extra banned phrases.
+    # deprecated 2026-11-14: legacy keys `tone` as a plain string, `max_len_cover`, `max_len_outreach`,
+    # `anglicism_max_ratio`, `closing_cover` are ignored — nothing reads them (kept only so old yaml loads).
     style: dict[str, Any] = Field(default_factory=dict)
     # Скоринг v2: пресет, грейд, ожидания и т.п. (разбирает core.scoring_v2, мягко).
     scoring: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("style", mode="before")
+    @classmethod
+    def validate_style(cls, value):
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            logging.getLogger(__name__).warning("Invalid profile style; using empty mapping")
+            return {}
+        return value
 
     @field_validator('citizenship', mode='before')
     @classmethod

@@ -302,7 +302,7 @@ CV, загруженный в бот, сохраняется как файл д�
 - `status_line(*, ready, draft_exists)` — строка `/status`: «Профиль не настроен — начни с /start» / «Анкета профиля не закончена —
   продолжить: /onboard» + «Фоновые задачи ждут профиль»; при готовности — `None`.
 - Константы: `FORM_CALLBACK_PREFIX`, `CB_START` (`oform:start`), `DRAFT_KV_KEY` (`onboard_draft`), `ALLOWED_COMMANDS`, тексты
-  `GATE_TEXT`, `START_LABEL`, `WELCOME_TEXT`, `READY_HELP_TEXT`, `PROFILE_REQUIRED_TEXT` (замена `PROFILE_MISSING_NOTICE` в
+  `GATE_TEXT`, `START_LABEL`, `WELCOME_TEXT`, `READY_HELP_TEXT`, `PROFILE_REQUIRED_TEXT` (текст блокировки в
   guard'ах HH и аутрича; сама константа в `core/config.py` пока осталась без ссылок — удалить после свода К7б).
 
 ## `core/onboard_form.py` — ядро анкеты онборда (#150 К1, 14.11)

@@ -115,10 +115,10 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
-- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<pick_variant по cfg.letters>)` (вариант
+- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(tone)>)` (`tone`/`neutral`; метка
   кэшируется вместе с письмом на профиль, в confirm скрыт); при `sent` (`run_hh_cycle` и
   `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог;
-  письмо генерится `textgen.cover_letter(text, profile, variant=, title=title)` — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
+  письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=, tone=)` (тон — из `profile.style`, К7б) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
   + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в
@@ -238,7 +238,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 ### `login.py` — разовая интерактивная авторизация в профиль HH.
 
 ## Инварианты-грабли (сводно)
-- **Пустой профиль (`core.config.profile_is_empty`, 12.11) — блок откликов:** `apply_single`/`apply_from_tg` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (до 14.11 — `PROFILE_MISSING_NOTICE`, #150 К5)
+- **Пустой профиль (`core.config.profile_is_empty`, 12.11) — блок откликов:** `apply_single`/`apply_from_tg` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (#150 К5)
   до генерации письма; `_submit_locked` — до браузера, захват (`release_claim`) возвращается в `matched`, статус не портится;
   интерактивный цикл `run_hh_cycle` не откликается, уведомление/WARN — раз за процесс (не на каждом тике). dry-run не блокируется.
 - Няня распознаёт отклики по действиям карточки (`negotiations-delete`, `open_chat`, `negotiations-decline`) или точной надписи кнопки; текст описания не является признаком отклика. Статус извлекается внутри той же карточки.
@@ -295,3 +295,6 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   только кнопки выбора).
 - **Известное ограничение (не чинится):** восстановленная после рестарта карточка (анализ взят из `recommendation_data`,
   текста вакансии нет) без сохранённого v2 его не получает — страницу HH ради v2 не открываем. Со сохранённым v2 — берёт его.
+
+
+Тон письма через profile_tone(profile, cfg) вычисляется один раз для генерации, метки и проверки.

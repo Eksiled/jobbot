@@ -389,6 +389,23 @@ class OnboardCfg(BaseModel):
     pull_first_hours: int = 24
     pull_read_limit: int = 50
     spam_cutoff: float = 0.5
+    # Проверка каналов, на которые пользователь уже подписан.
+    existing_job_words: list[str] = Field(default_factory=lambda: [
+        'вакансия', 'вакансии', 'вакансий', 'вакан*', 'работа', 'работу',
+        'job', 'jobs', 'hiring', 'vacancy', 'vacancies', 'career', 'careers',
+        'удаленка', 'удалёнка', 'remote', 'найм', 'рекрутинг', 'hr'])
+    existing_read_posts: int = Field(default=30, ge=5, le=100)
+    existing_min_posts: int = Field(default=5, ge=1)
+    existing_delay_seconds: IntPair = Field(default_factory=lambda: [20, 60])
+    existing_max_attempts: int = Field(default=3, ge=1)
+
+    @field_validator('existing_delay_seconds')
+    @classmethod
+    def validate_existing_delay(cls, value):
+        if value[0] < 0:
+            raise ValueError('existing delay must be nonnegative')
+        return value
+
     cleanup_delay_seconds: IntPair = Field(default_factory=lambda: [5, 15])
     pull_delay_seconds: IntPair = Field(default_factory=lambda: [2, 5])
     pull_max_requests_per_min: float = Field(default=3.0, gt=0)

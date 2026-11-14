@@ -420,6 +420,12 @@ async def setup(ctx: AppContext) -> None:
     ctx.tg_cleanup_channel = cleanup_channel
     ctx.tg_unlisten_channel = unlisten_channel
 
+    async def existing_subscriptions(profile_key):
+        from part_tg_monitor.channel_onboard_io import start_existing_subscriptions
+        return await start_existing_subscriptions(ctx, client, _index_dialogs_by_username, profile_key)
+
+    ctx.tg_existing_subscriptions = existing_subscriptions
+
     # Убрать канал из пула (авто-пруннинг): снять с прослушки, исключить при старте, отписаться.
     async def remove_channel(username: str) -> bool:
         uname = username.lstrip("@").lower()
@@ -510,7 +516,9 @@ async def setup(ctx: AppContext) -> None:
         from part_tg_monitor.post_search_io import post_search_loop
         start_background_loop(ctx, 'tg_post_search', lambda: post_search_loop(ctx, client))
     if ctx.app.cfg.onboard.enabled:
-        from part_tg_monitor.channel_onboard_io import onboard_loop, pull_loop
+        from part_tg_monitor.channel_onboard_io import existing_subs_loop, onboard_loop, pull_loop
+        start_background_loop(ctx, 'tg_existing_subs',
+                              lambda: existing_subs_loop(ctx, client, _index_dialogs_by_username))
         start_background_loop(ctx, 'tg_onboard',
                               lambda: onboard_loop(ctx, client, join_channel, _index_dialogs_by_username))
         start_background_loop(ctx, 'tg_pull',

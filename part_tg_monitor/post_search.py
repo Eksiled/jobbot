@@ -54,11 +54,18 @@ def aggregate_hits(rows, filter_cfg, *, profiles, monitored=(), queued=(), remov
     return sorted(result, key=lambda c: (-c['distinct_queries'], -c['hits'], c['username']))
 
 
+_AD_RE = re.compile(r'\b(?:casino|казино|freebet|фрибет|букмекер|ставки\s+на\s+спорт|'
+                    r'loans?|займ|за[её]м|микрозайм)\w*', re.I)
+
+
+def ad_share(posts):
+    """Share of posts matching the discovery advertising pattern."""
+    return sum(bool(_AD_RE.search(post.get('text', ''))) for post in posts) / len(posts) if posts else 0
+
+
 def preview_stats(posts, filter_cfg, *, profiles, employer_hosts=DEFAULT_EMPLOYER_HOSTS):
     """Summarize generic vacancy, remote and advertising shares in public posts."""
     hr = [post for post in posts if generic_vacancy(post.get('text', ''), filter_cfg, profiles)]
-    ad = re.compile(r'\b(?:casino|казино|freebet|фрибет|букмекер|ставки\s+на\s+спорт|'
-                    r'loans?|займ|за[её]м|микрозайм)\w*', re.I)
     texts = ' '.join(post.get('text', '') for post in posts)
     ru = len(re.findall(r'[а-яё]', texts, re.I))
     en = len(re.findall(r'[a-z]', texts, re.I))
@@ -67,8 +74,7 @@ def preview_stats(posts, filter_cfg, *, profiles, employer_hosts=DEFAULT_EMPLOYE
                 posts_in_preview=len(posts), hr_vacancy_share=len(hr) / len(posts) if posts else 0,
                 remote_share=sum(work_format(post.get('text', '')) == 'remote' for post in hr)
                 / len(hr) if hr else 0,
-                ad_share=sum(bool(ad.search(post.get('text', ''))) for post in posts)
-                / len(posts) if posts else 0,
+                ad_share=ad_share(posts),
                 language='ru' if ru > en else 'en' if en else 'other',
                 last_post_date=datetime.fromtimestamp(max(dates), UTC).isoformat() if dates else None)
 

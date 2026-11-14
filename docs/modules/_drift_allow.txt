@@ -15,6 +15,5 @@ part_tg_monitor/channel_onboard_io.py:check_manual_unsubscribes # folded helper
 part_tg_monitor/channel_onboard_io.py:check_requested # folded helper
 part_tg_monitor/channel_value.py:count_domain_posts # folded helper
 part_tg_outreach/replies.py:to_utc # folded helper
-part_tg_outreach/replies.py:Msg # folded type
 part_tg_outreach/replies.py:Incoming # folded type
 part_tg_outreach/replies_io.py:replies_config # folded helper

@@ -7,6 +7,33 @@ import core.config as config
 from core.timeutils import tz_of
 
 
+def test_onboard_form_defaults_cover_countries_and_have_valid_targets():
+    cfg = config.Config()
+    form = cfg.onboard_form
+    countries = set(config._KNOWN_COUNTRIES)
+    groups = set(cfg.scoring_v2.country_groups)
+    assert countries <= set(form.country_aliases.values())
+    assert set(form.country_aliases.values()) <= countries | groups
+    assert set(form.city_hints.values()) <= countries
+    folded = {}
+    for key, target in form.country_aliases.items():
+        assert folded.setdefault(key.casefold(), target) == target
+    assert {'работа', 'вакансия', 'job', 'work', 'vacancy'} <= set(form.generic_keywords)
+    assert (form.salary_min_usd, form.salary_max_usd) == (100, 100000)
+    assert cfg.scoring_v2.country_aliases is not form.country_aliases
+
+
+@pytest.mark.parametrize('bounds', [
+    {'salary_min_usd': 0}, {'salary_max_usd': -1},
+    {'salary_min_usd': 1000, 'salary_max_usd': 1000},
+    {'salary_min_usd': 1001, 'salary_max_usd': 1000},
+    {'salary_max_usd': float('inf')},
+])
+def test_onboard_form_rejects_invalid_salary_bounds(bounds):
+    with pytest.raises(ValueError):
+        config.Config(onboard_form=bounds)
+
+
 def test_load_and_reload_profiles_atomically(tmp_path):
     directory = tmp_path / 'config'
     directory.mkdir()
@@ -21,6 +48,7 @@ def test_load_and_reload_profiles_atomically(tmp_path):
     app = config.App(settings=config.Settings(), cfg=config.Config(resumes=[first]),
                      profile=config.Profile(), root=tmp_path)
     assert config.reload_profiles(app)
+    assert app.profile.headline == 'First'
     old = app.profiles
     app.cfg.resumes.append(second)
     assert config.reload_profiles(app) and app.profiles is not old
@@ -35,6 +63,7 @@ def test_load_and_reload_profiles_atomically(tmp_path):
     (directory / 'one.yaml').write_text('headline: Updated', encoding='utf-8')
     assert config.reload_profiles(app) and app.profiles is not old
     assert list(app.profiles) == ['one'] and app.profile_for('one').headline == 'Updated'
+    assert app.profile.headline == 'First'
 
 
 def write_yaml(path, data):

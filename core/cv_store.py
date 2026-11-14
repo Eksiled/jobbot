@@ -7,6 +7,8 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
+DRAFT_CV_KEY = "_draft"
+
 
 def cv_path_allowed(root: Path, rel: str) -> Path | None:
     """Resolve a CV path only if it remains under the project's data/cv directory."""
@@ -69,6 +71,29 @@ def write_cv_atomic(path: Path, data: bytes):
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def clear_draft_cv(root: Path) -> None:
+    directory = cv_target(root, DRAFT_CV_KEY, "placeholder").parent
+    if directory.exists():
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+
+
+def write_draft_cv(root: Path, filename: str, data: bytes) -> Path:
+    target = cv_target(root, DRAFT_CV_KEY, filename)
+    clear_draft_cv(root)
+    write_cv_atomic(target, data)
+    return target
+
+
+def read_draft_cv(root: Path, filename: str) -> bytes | None:
+    target = cv_target(root, DRAFT_CV_KEY, filename)
+    try:
+        return target.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def plan_profile_archive(root, key, profile, remaining, now=None):

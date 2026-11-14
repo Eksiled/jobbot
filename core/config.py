@@ -540,6 +540,154 @@ _COUNTRY_ALIASES = {
     "European Union": "EU",
 }
 
+# Questionnaire-only names: these must not enter vacancy-text matching.
+_ONBOARD_COUNTRY_ALIASES = {
+    "Афганистан": "Afghanistan", "Албания": "Albania", "Алжир": "Algeria", "Андорра": "Andorra",
+    "Ангола": "Angola", "Антигуа и Барбуда": "Antigua and Barbuda", "Аргентина": "Argentina",
+    "Армения": "Armenia", "Австралия": "Australia", "Австрия": "Austria", "Азербайджан": "Azerbaijan",
+    "Багамы": "Bahamas", "Бахрейн": "Bahrain", "Бангладеш": "Bangladesh", "Барбадос": "Barbados",
+    "Беларусь": "Belarus", "Белоруссия": "Belarus", "Бельгия": "Belgium", "Белиз": "Belize",
+    "Бенин": "Benin", "Бутан": "Bhutan", "Боливия": "Bolivia", "Босния и Герцеговина": "Bosnia and Herzegovina",
+    "Ботсвана": "Botswana", "Бразилия": "Brazil", "Бруней": "Brunei", "Болгария": "Bulgaria",
+    "Буркина-Фасо": "Burkina Faso", "Бурунди": "Burundi", "Кабо-Верде": "Cabo Verde", "Камбоджа": "Cambodia",
+    "Камерун": "Cameroon", "Канада": "Canada", "Центральноафриканская Республика": "Central African Republic",
+    "Чад": "Chad", "Чили": "Chile", "Китай": "China", "Колумбия": "Colombia", "Коморы": "Comoros",
+    "Конго": "Congo", "Коста-Рика": "Costa Rica", "Хорватия": "Croatia", "Куба": "Cuba", "Кипр": "Cyprus",
+    "Чехия": "Czechia", "Чешская Республика": "Czechia", "Демократическая Республика Конго": "Democratic Republic of the Congo",
+    "Дания": "Denmark", "Джибути": "Djibouti", "Доминика": "Dominica", "Доминикана": "Dominican Republic",
+    "Доминиканская Республика": "Dominican Republic", "Эквадор": "Ecuador", "Египет": "Egypt",
+    "Сальвадор": "El Salvador", "Экваториальная Гвинея": "Equatorial Guinea", "Эритрея": "Eritrea",
+    "Эстония": "Estonia", "Эсватини": "Eswatini", "Эфиопия": "Ethiopia", "Фиджи": "Fiji",
+    "Финляндия": "Finland", "Франция": "France", "Габон": "Gabon", "Гамбия": "Gambia",
+    "Грузия": "Georgia", "Германия": "Germany", "Гана": "Ghana", "Греция": "Greece", "Гренада": "Grenada",
+    "Гватемала": "Guatemala", "Гвинея": "Guinea", "Гвинея-Бисау": "Guinea-Bissau", "Гайана": "Guyana",
+    "Гаити": "Haiti", "Гондурас": "Honduras", "Гонконг": "Hong Kong", "Венгрия": "Hungary",
+    "Исландия": "Iceland", "Индия": "India", "Индонезия": "Indonesia", "Иран": "Iran", "Ирак": "Iraq",
+    "Ирландия": "Ireland", "Израиль": "Israel", "Италия": "Italy", "Кот-д’Ивуар": "Ivory Coast",
+    "Кот-д'Ивуар": "Ivory Coast", "Ямайка": "Jamaica", "Япония": "Japan", "Иордания": "Jordan",
+    "Казахстан": "Kazakhstan", "Кения": "Kenya", "Кирибати": "Kiribati", "Косово": "Kosovo",
+    "Кувейт": "Kuwait", "Кыргызстан": "Kyrgyzstan", "Киргизия": "Kyrgyzstan", "Лаос": "Laos",
+    "Латвия": "Latvia", "Ливан": "Lebanon", "Лесото": "Lesotho", "Либерия": "Liberia", "Ливия": "Libya",
+    "Лихтенштейн": "Liechtenstein", "Литва": "Lithuania", "Люксембург": "Luxembourg", "Мадагаскар": "Madagascar",
+    "Малави": "Malawi", "Малайзия": "Malaysia", "Мальдивы": "Maldives", "Мали": "Mali", "Мальта": "Malta",
+    "Маршалловы Острова": "Marshall Islands", "Мавритания": "Mauritania", "Маврикий": "Mauritius",
+    "Мексика": "Mexico", "Микронезия": "Micronesia", "Молдова": "Moldova", "Молдавия": "Moldova",
+    "Монако": "Monaco", "Монголия": "Mongolia", "Черногория": "Montenegro", "Марокко": "Morocco",
+    "Мозамбик": "Mozambique", "Мьянма": "Myanmar", "Намибия": "Namibia", "Науру": "Nauru", "Непал": "Nepal",
+    "Нидерланды": "Netherlands", "Голландия": "Netherlands", "Новая Зеландия": "New Zealand",
+    "Никарагуа": "Nicaragua", "Нигер": "Niger", "Нигерия": "Nigeria", "Северная Корея": "North Korea",
+    "Северная Македония": "North Macedonia", "Норвегия": "Norway", "Оман": "Oman", "Пакистан": "Pakistan",
+    "Палау": "Palau", "Палестина": "Palestine", "Панама": "Panama", "Папуа — Новая Гвинея": "Papua New Guinea",
+    "Парагвай": "Paraguay", "Перу": "Peru", "Филиппины": "Philippines", "Польша": "Poland",
+    "Португалия": "Portugal", "Катар": "Qatar", "Румыния": "Romania", "Россия": "Russia", "РФ": "Russia",
+    "Российская Федерация": "Russia", "Руанда": "Rwanda", "Сент-Китс и Невис": "Saint Kitts and Nevis",
+    "Сент-Люсия": "Saint Lucia", "Сент-Винсент и Гренадины": "Saint Vincent and the Grenadines",
+    "Самоа": "Samoa", "Сан-Марино": "San Marino", "Сан-Томе и Принсипи": "Sao Tome and Principe",
+    "Саудовская Аравия": "Saudi Arabia", "Сенегал": "Senegal", "Сербия": "Serbia", "Сейшелы": "Seychelles",
+    "Сьерра-Леоне": "Sierra Leone", "Сингапур": "Singapore", "Словакия": "Slovakia", "Словения": "Slovenia",
+    "Соломоновы Острова": "Solomon Islands", "Сомали": "Somalia", "ЮАР": "South Africa",
+    "Южно-Африканская Республика": "South Africa", "Южная Корея": "South Korea", "Южный Судан": "South Sudan",
+    "Испания": "Spain", "Шри-Ланка": "Sri Lanka", "Судан": "Sudan", "Суринам": "Suriname",
+    "Швеция": "Sweden", "Швейцария": "Switzerland", "Сирия": "Syria", "Тайвань": "Taiwan",
+    "Таджикистан": "Tajikistan", "Танзания": "Tanzania", "Таиланд": "Thailand", "Тимор-Лешти": "Timor-Leste",
+    "Того": "Togo", "Тонга": "Tonga", "Тринидад и Тобаго": "Trinidad and Tobago", "Тунис": "Tunisia",
+    "Турция": "Turkey", "Туркменистан": "Turkmenistan", "Тувалу": "Tuvalu", "ОАЭ": "UAE", "Эмираты": "UAE",
+    "Объединённые Арабские Эмираты": "UAE", "Уганда": "Uganda", "Украина": "Ukraine",
+    "Великобритания": "United Kingdom", "Англия": "United Kingdom", "Британия": "United Kingdom",
+    "США": "United States", "Штаты": "United States", "Америка": "United States",
+    "Соединённые Штаты Америки": "United States", "Уругвай": "Uruguay", "Узбекистан": "Uzbekistan",
+    "Вануату": "Vanuatu", "Ватикан": "Vatican City", "Венесуэла": "Venezuela", "Вьетнам": "Vietnam",
+    "Йемен": "Yemen", "Замбия": "Zambia", "Зимбабве": "Zimbabwe",
+    "ЕС": "EU", "Евросоюз": "EU", "Европейский союз": "EU", "Латинская Америка": "LATAM",
+    "Азиатско-Тихоокеанский регион": "APAC", "Ближний Восток и Северная Африка": "MENA",
+}
+
+# Russian display name of each known country (one per country, unlike the aliases above): the questionnaire
+# writes it into the free-text `location`, which the HH area lookup matches against Russian area names.
+_ONBOARD_COUNTRY_NAMES_RU = {
+    "Afghanistan": "Афганистан", "Albania": "Албания", "Algeria": "Алжир", "Andorra": "Андорра", "Angola": "Ангола",
+    "Antigua and Barbuda": "Антигуа и Барбуда", "Argentina": "Аргентина", "Armenia": "Армения",
+    "Australia": "Австралия", "Austria": "Австрия", "Azerbaijan": "Азербайджан", "Bahamas": "Багамы",
+    "Bahrain": "Бахрейн", "Bangladesh": "Бангладеш", "Barbados": "Барбадос", "Belarus": "Беларусь",
+    "Belgium": "Бельгия", "Belize": "Белиз", "Benin": "Бенин", "Bhutan": "Бутан", "Bolivia": "Боливия",
+    "Bosnia and Herzegovina": "Босния и Герцеговина", "Botswana": "Ботсвана", "Brazil": "Бразилия",
+    "Brunei": "Бруней", "Bulgaria": "Болгария", "Burkina Faso": "Буркина-Фасо", "Burundi": "Бурунди",
+    "Cabo Verde": "Кабо-Верде", "Cambodia": "Камбоджа", "Cameroon": "Камерун", "Canada": "Канада",
+    "Central African Republic": "Центральноафриканская Республика", "Chad": "Чад", "Chile": "Чили", "China": "Китай",
+    "Colombia": "Колумбия", "Comoros": "Коморы", "Congo": "Конго", "Costa Rica": "Коста-Рика", "Croatia": "Хорватия",
+    "Cuba": "Куба", "Cyprus": "Кипр", "Czechia": "Чехия",
+    "Democratic Republic of the Congo": "Демократическая Республика Конго", "Denmark": "Дания",
+    "Djibouti": "Джибути", "Dominica": "Доминика", "Dominican Republic": "Доминиканская Республика",
+    "Ecuador": "Эквадор", "Egypt": "Египет", "El Salvador": "Сальвадор",
+    "Equatorial Guinea": "Экваториальная Гвинея", "Eritrea": "Эритрея", "Estonia": "Эстония", "Eswatini": "Эсватини",
+    "Ethiopia": "Эфиопия", "Fiji": "Фиджи", "Finland": "Финляндия", "France": "Франция", "Gabon": "Габон",
+    "Gambia": "Гамбия", "Georgia": "Грузия", "Germany": "Германия", "Ghana": "Гана", "Greece": "Греция",
+    "Grenada": "Гренада", "Guatemala": "Гватемала", "Guinea": "Гвинея", "Guinea-Bissau": "Гвинея-Бисау",
+    "Guyana": "Гайана", "Haiti": "Гаити", "Honduras": "Гондурас", "Hong Kong": "Гонконг", "Hungary": "Венгрия",
+    "Iceland": "Исландия", "India": "Индия", "Indonesia": "Индонезия", "Iran": "Иран", "Iraq": "Ирак",
+    "Ireland": "Ирландия", "Israel": "Израиль", "Italy": "Италия", "Ivory Coast": "Кот-д’Ивуар", "Jamaica": "Ямайка",
+    "Japan": "Япония", "Jordan": "Иордания", "Kazakhstan": "Казахстан", "Kenya": "Кения", "Kiribati": "Кирибати",
+    "Kosovo": "Косово", "Kuwait": "Кувейт", "Kyrgyzstan": "Кыргызстан", "Laos": "Лаос", "Latvia": "Латвия",
+    "Lebanon": "Ливан", "Lesotho": "Лесото", "Liberia": "Либерия", "Libya": "Ливия", "Liechtenstein": "Лихтенштейн",
+    "Lithuania": "Литва", "Luxembourg": "Люксембург", "Madagascar": "Мадагаскар", "Malawi": "Малави",
+    "Malaysia": "Малайзия", "Maldives": "Мальдивы", "Mali": "Мали", "Malta": "Мальта",
+    "Marshall Islands": "Маршалловы Острова", "Mauritania": "Мавритания", "Mauritius": "Маврикий",
+    "Mexico": "Мексика", "Micronesia": "Микронезия", "Moldova": "Молдова", "Monaco": "Монако",
+    "Mongolia": "Монголия", "Montenegro": "Черногория", "Morocco": "Марокко", "Mozambique": "Мозамбик",
+    "Myanmar": "Мьянма", "Namibia": "Намибия", "Nauru": "Науру", "Nepal": "Непал", "Netherlands": "Нидерланды",
+    "New Zealand": "Новая Зеландия", "Nicaragua": "Никарагуа", "Niger": "Нигер", "Nigeria": "Нигерия",
+    "North Korea": "Северная Корея", "North Macedonia": "Северная Македония", "Norway": "Норвегия", "Oman": "Оман",
+    "Pakistan": "Пакистан", "Palau": "Палау", "Palestine": "Палестина", "Panama": "Панама",
+    "Papua New Guinea": "Папуа — Новая Гвинея", "Paraguay": "Парагвай", "Peru": "Перу", "Philippines": "Филиппины",
+    "Poland": "Польша", "Portugal": "Португалия", "Qatar": "Катар", "Romania": "Румыния", "Russia": "Россия",
+    "Rwanda": "Руанда", "Saint Kitts and Nevis": "Сент-Китс и Невис", "Saint Lucia": "Сент-Люсия",
+    "Saint Vincent and the Grenadines": "Сент-Винсент и Гренадины", "Samoa": "Самоа", "San Marino": "Сан-Марино",
+    "Sao Tome and Principe": "Сан-Томе и Принсипи", "Saudi Arabia": "Саудовская Аравия", "Senegal": "Сенегал",
+    "Serbia": "Сербия", "Seychelles": "Сейшелы", "Sierra Leone": "Сьерра-Леоне", "Singapore": "Сингапур",
+    "Slovakia": "Словакия", "Slovenia": "Словения", "Solomon Islands": "Соломоновы Острова", "Somalia": "Сомали",
+    "South Africa": "ЮАР", "South Korea": "Южная Корея", "South Sudan": "Южный Судан", "Spain": "Испания",
+    "Sri Lanka": "Шри-Ланка", "Sudan": "Судан", "Suriname": "Суринам", "Sweden": "Швеция",
+    "Switzerland": "Швейцария", "Syria": "Сирия", "Taiwan": "Тайвань", "Tajikistan": "Таджикистан",
+    "Tanzania": "Танзания", "Thailand": "Таиланд", "Timor-Leste": "Тимор-Лешти", "Togo": "Того", "Tonga": "Тонга",
+    "Trinidad and Tobago": "Тринидад и Тобаго", "Tunisia": "Тунис", "Turkey": "Турция",
+    "Turkmenistan": "Туркменистан", "Tuvalu": "Тувалу", "UAE": "ОАЭ", "Uganda": "Уганда", "Ukraine": "Украина",
+    "United Kingdom": "Великобритания", "United States": "США", "Uruguay": "Уругвай", "Uzbekistan": "Узбекистан",
+    "Vanuatu": "Вануату", "Vatican City": "Ватикан", "Venezuela": "Венесуэла", "Vietnam": "Вьетнам",
+    "Yemen": "Йемен", "Zambia": "Замбия", "Zimbabwe": "Зимбабве",
+}
+
+_ONBOARD_CITY_HINTS = {
+    "Москва": "Russia", "Moscow": "Russia", "Санкт-Петербург": "Russia", "Питер": "Russia", "Saint Petersburg": "Russia",
+    "Белград": "Serbia", "Belgrade": "Serbia", "Берлин": "Germany", "Berlin": "Germany",
+    "Лондон": "United Kingdom", "London": "United Kingdom", "Дубай": "UAE", "Dubai": "UAE",
+    "Тбилиси": "Georgia", "Tbilisi": "Georgia", "Ереван": "Armenia", "Yerevan": "Armenia",
+    "Алматы": "Kazakhstan", "Almaty": "Kazakhstan", "Астана": "Kazakhstan", "Astana": "Kazakhstan",
+    "Минск": "Belarus", "Minsk": "Belarus", "Киев": "Ukraine", "Kyiv": "Ukraine",
+    "Варшава": "Poland", "Warsaw": "Poland", "Лиссабон": "Portugal", "Lisbon": "Portugal",
+    "Стамбул": "Turkey", "Istanbul": "Turkey", "Нью-Йорк": "United States", "New York": "United States",
+    "Париж": "France", "Paris": "France", "Рим": "Italy", "Rome": "Italy", "Мадрид": "Spain", "Madrid": "Spain",
+    "Амстердам": "Netherlands", "Amsterdam": "Netherlands", "Прага": "Czechia", "Prague": "Czechia",
+    "Вена": "Austria", "Vienna": "Austria", "Токио": "Japan", "Tokyo": "Japan", "Сеул": "South Korea", "Seoul": "South Korea",
+    "Пекин": "China", "Beijing": "China", "Шанхай": "China", "Shanghai": "China", "Дели": "India", "Delhi": "India",
+    "Торонто": "Canada", "Toronto": "Canada", "Сидней": "Australia", "Sydney": "Australia",
+    "Баку": "Azerbaijan", "Baku": "Azerbaijan", "Ташкент": "Uzbekistan", "Tashkent": "Uzbekistan",
+    "Бишкек": "Kyrgyzstan", "Bishkek": "Kyrgyzstan", "Рига": "Latvia", "Riga": "Latvia",
+    "Вильнюс": "Lithuania", "Vilnius": "Lithuania", "Таллин": "Estonia", "Tallinn": "Estonia",
+    "Хельсинки": "Finland", "Helsinki": "Finland", "Стокгольм": "Sweden", "Stockholm": "Sweden",
+    "Бангкок": "Thailand", "Bangkok": "Thailand", "Мехико": "Mexico", "Mexico City": "Mexico",
+    "Буэнос-Айрес": "Argentina", "Buenos Aires": "Argentina", "Сан-Паулу": "Brazil", "São Paulo": "Brazil",
+}
+
+_DEFAULT_ONBOARD_KEYWORDS = [
+    'product', 'продукт', 'project', 'проект', 'manager', 'менеджер', 'metrics', 'метрики',
+    'roadmap', 'discovery', 'analytics', 'аналитика', 'e-commerce', 'ecommerce', 'growth',
+    'strategy', 'стратегия', 'management', 'управление', 'маркетинг', 'marketing', 'дизайн', 'design',
+    'finance', 'финансы', 'финанс', 'trading', 'торговля', 'sales', 'продажи', 'ux', 'ui',
+    'accounting', 'бухгалтерия', 'data', 'данные', 'security', 'безопасность', 'support', 'поддержка',
+    'legal', 'content', 'контент', 'education', 'образование', 'operations',
+    'работа', 'вакансия', 'job', 'work', 'vacancy',
+]
+
 
 def _default_scoring_presets() -> dict[str, Any]:
     """Пресеты скоринга v2 по ролям. Все числа шкал живут ЗДЕСЬ, не в core/scoring_v2.py.
@@ -644,8 +792,24 @@ class ScoringV2Cfg(BaseModel):
     known_countries: Any = Field(default_factory=lambda: list(_KNOWN_COUNTRIES))
 
 
+class OnboardFormCfg(BaseModel):
+    country_aliases: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_COUNTRY_ALIASES))
+    city_hints: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_CITY_HINTS))
+    country_names_ru: dict[str, str] = Field(default_factory=lambda: dict(_ONBOARD_COUNTRY_NAMES_RU))
+    generic_keywords: list[str] = Field(default_factory=lambda: list(_DEFAULT_ONBOARD_KEYWORDS))
+    salary_min_usd: float = Field(default=100, gt=0, allow_inf_nan=False)
+    salary_max_usd: float = Field(default=100000, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def validate_salary_bounds(self):
+        if self.salary_min_usd >= self.salary_max_usd:
+            raise ValueError('salary_min_usd must be less than salary_max_usd')
+        return self
+
+
 class Config(BaseModel):
     scoring_v2: ScoringV2Cfg = Field(default_factory=ScoringV2Cfg)
+    onboard_form: OnboardFormCfg = Field(default_factory=OnboardFormCfg)
 
     @field_validator("scoring_v2", mode="before")
     @classmethod
@@ -720,7 +884,7 @@ class Profile(BaseModel):
         return ''
     summary: str = ""
     location: str = ""
-    work_format: str = ""
+    # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
     salary_expectation: str = ""     # учитывается в match-скоринге HH
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""
@@ -827,6 +991,20 @@ def set_override(keys: list[str], value: Any) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+def operator_defines_channels(config_local_path: Path, overrides_path: Path) -> bool:
+    """True when the operator's own settings set `tg_monitor.channels` (an empty list counts).
+
+    Only the raw files are checked for the key: the shared `config.yaml` is not the operator's own list.
+    Read errors propagate to the caller.
+    """
+    for path in (config_local_path, overrides_path):
+        data = _read_yaml(path)
+        monitor = data.get("tg_monitor") if isinstance(data, dict) else None
+        if isinstance(monitor, dict) and "channels" in monitor:
+            return True
+    return False
+
+
 def load_profiles(root: Path, resumes) -> dict[str, Profile]:
     profiles = {}
     for binding in resumes:
@@ -851,6 +1029,8 @@ def reload_profiles(app, textgen=None) -> bool:
             return True
         profiles = load_profiles(app.root, app.cfg.resumes)
         app.profiles = profiles
+        if profile_is_empty(app.profile) and app.cfg.resumes:
+            app.profile = profiles[app.cfg.resumes[0].key]
         refresh_private_values(textgen, [app.profile, *profiles.values()])
         return True
     except Exception:

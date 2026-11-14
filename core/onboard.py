@@ -1,18 +1,13 @@
 """Подготовка предложений профиля и настроек по резюме."""
-import argparse
 import json
 import logging
 import re
-from pathlib import Path
-
-import yaml
 
 from core.catalogs import all_hh_roles
-from core.config import CONFIG_DIR, load_app
-from core.cv_read import read_cv
 from core.direction import MARKERS, map_target_domains
+from core.onboard_form import Refs, apply_answers, parse_languages, parse_salary, resolve_countries
 from core.privacy import mask_all_contacts
-from core.text_gen import build_textgen
+from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, GRADES
 from core.text_match import TG_SERVICE_PATHS, _kw_hit
 
 _LOG = logging.getLogger(__name__)
@@ -33,10 +28,15 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
 {{
  "name": "<имя>",
  "headline": "<позиционирование одной строкой>",
- "direction": "<one of: hr, engineering, data, product, design, marketing, sales, finance, support_ops>",
+ "direction": "<one of: {directions}>",
+ "languages": ["<язык уровень A1–C2 или родной>"],
+ "grade": "<one of: {grades}>",
+ "format_preference": "<one of: {formats}>",
+ "citizenship": ["<страна>"],
+ "employment_preference": "<one of: {employment}>",
+ "salary_min": "<число и валюта в месяц, например 2000 USD>",
  "summary": "<2-3 предложения о кандидате>",
  "location": "<город; готовность к релокации/удалёнке если есть>",
- "work_format": "<remote, office или hybrid; если неизвестно — пусто>",
  "salary_expectation": "<вилка если указана в CV, иначе пусто>",
  "target_roles": ["<желаемые роли, 3-7>"],
  "target_sphere": "<1-3 предложения: ЦЕЛЕВАЯ сфера/направление ролей, которые искать>",
@@ -52,6 +52,7 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "role_exclude": ["<слова для жёсткого отсева нецелевого, если явно; иначе пусто>"],
  "hh_role_names": ["<2-5 названий ролей для поиска на HH, строго ПО-РУССКИ как в справочнике hh.ru, напр. 'Руководитель проектов', 'Менеджер по персоналу', 'Специалист по подбору персонала'>"]
 }}
+Поля languages, grade, format_preference, citizenship, employment_preference, salary_min заполняй только если явно указаны в CV, иначе пусто; никогда не угадывай.
 Правила: target_* = ЦЕЛЬ (что искать); experience_domains/skills = ОПЫТ. В reject_examples включай смежные
 роли, которые легко спутать, но кандидат их НЕ ищет.
 Никогда не включай в reject_examples роли из опыта, заголовка или целевые роли.
@@ -62,20 +63,11 @@ filter_keywords: только названия целевых ролей/про�
 Опыт перечисляй от последнего места работы к более ранним. Один факт = одно место работы: никогда не объединяй
 достижения разных компаний в одном пункте и не переноси тип бизнеса или продукт одной компании на другую.'''
 
-_STRINGS = ("name", "headline", "summary", "location", "work_format", "salary_expectation",
+_STRINGS = ("name", "headline", "summary", "location", "salary_expectation",
             "target_sphere", "seniority")
 _LISTS = ("target_roles", "relevant_examples", "reject_examples", "target_domains",
           "experience_domains", "skills", "filter_keywords", "role_exclude", "hh_role_names")
 
-_GENERIC_KEYWORDS = frozenset({
-    'product', 'продукт', 'project', 'проект', 'manager', 'менеджер', 'metrics', 'метрики',
-    'roadmap', 'discovery', 'analytics', 'аналитика', 'e-commerce', 'ecommerce', 'growth',
-    'strategy', 'стратегия', 'management', 'управление',
-    'маркетинг', 'marketing', 'дизайн', 'design', 'finance', 'финансы', 'финанс',
-    'trading', 'торговля', 'sales', 'продажи', 'ux', 'ui', 'accounting', 'бухгалтерия',
-    'data', 'данные', 'security', 'безопасность', 'support', 'поддержка', 'legal',
-    'content', 'контент', 'education', 'образование', 'operations',
-})
 _HANDLE = r"[A-Za-z][A-Za-z0-9_]{4,31}"
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w-]|\.(?=[\w.-]))")
 _TG_RESERVED = r"(?:" + '|'.join(map(re.escape, sorted(TG_SERVICE_PATHS))) + r")"
@@ -132,7 +124,8 @@ def _clean_rejects(rejects: list[str], roles: list[str]) -> list[str]:
     return result
 
 
-def _clean_keywords(data: dict) -> list[str]:
+def _clean_keywords(data: dict, generic_keywords=()) -> list[str]:
+    generic_keywords = {item.casefold().strip() for item in generic_keywords}
     excluded = {x.casefold().strip() for key in ('skills', 'target_domains', 'experience_domains')
                 for x in data.get(key, [])}
     roles = {x.casefold().strip() for key in ('target_roles', 'relevant_examples') for x in data.get(key, [])}
@@ -140,7 +133,7 @@ def _clean_keywords(data: dict) -> list[str]:
     for keyword in data.get('filter_keywords', []):
         kw = keyword.casefold().strip()
         role_marker = kw in roles or any(_kw_hit(kw, marker) for markers in MARKERS.values() for marker in markers)
-        if not kw or (kw not in roles and (kw in _GENERIC_KEYWORDS or
+        if not kw or (kw not in roles and (kw in generic_keywords or
                 (not role_marker and (kw in excluded or map_target_domains([kw])[0])))):
             _LOG.warning("Non-role filter keyword discarded: %r", keyword)
         else:
@@ -213,9 +206,11 @@ def _clean_experience(items, cv_text: str) -> list:
     return result
 
 
-def extract_from_cv(cv_text: str, textgen) -> dict:
+def extract_from_cv(cv_text: str, textgen, refs: Refs | None = None, generic_keywords=()) -> dict:
     masked_cv, contacts = mask_all_contacts(cv_text)
-    prompt = ONBOARD_PROMPT.format(cv_text=masked_cv)
+    prompt = ONBOARD_PROMPT.format(cv_text=masked_cv, directions=', '.join(MARKERS),
+                                   grades=', '.join(GRADES), formats=', '.join(FORMAT_PREFERENCES),
+                                   employment=', '.join(EMPLOYMENT_PREFERENCES))
     raw = textgen._call(textgen.relevance_model, prompt, max_tokens=4000,
                         effort="low", temperature=0.2)
     if not isinstance(raw, str):
@@ -241,6 +236,31 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
             data.pop("contacts")
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Некорректный ответ LLM: {raw[:200]}") from exc
+    refs = refs or Refs()
+    form = {}
+    for key, allowed in (("grade", GRADES), ("format_preference", FORMAT_PREFERENCES),
+                         ("employment_preference", EMPLOYMENT_PREFERENCES)):
+        value = data.get(key)
+        if value not in (None, ""):
+            if isinstance(value, str) and value in allowed:
+                form[key] = value
+            else:
+                _LOG.warning("Invalid optional CV field %s; discarded", key)
+    for key in ("languages", "citizenship", "salary_min"):
+        value = data.get(key)
+        if value is None or value == "" or value == []:
+            continue
+        parsed = None
+        if key in ("languages", "citizenship") and isinstance(value, list) and all(
+                isinstance(item, str) and item.strip() and not re.search(r'[,;\n\r]', item) for item in value):
+            text = ', '.join(value)
+            parsed = parse_languages(text, limit=10) if key == "languages" else resolve_countries(text, refs, limit=10)
+        elif key == "salary_min" and isinstance(value, str):
+            parsed = parse_salary(value, refs, confirmed=True)
+        if isinstance(parsed, dict if key == "salary_min" else list) and parsed:
+            form["salary_expectations" if key == "salary_min" else key] = parsed
+        else:
+            _LOG.warning("Invalid optional CV field %s; discarded", key)
     experience = _clean_experience(data.get("experience", []), cv_text)
     roles = [data.get('headline', ''), *(entry['role'] for entry in experience),
              *data.get('target_roles', []), *data.get('relevant_examples', [])]
@@ -251,38 +271,21 @@ def extract_from_cv(cv_text: str, textgen) -> dict:
             "metrics": _clean_metrics(data.get("metrics", []), cv_text),
             "experience": experience,
             "reject_examples": _clean_rejects(data.get('reject_examples', []), roles),
-            "filter_keywords": _clean_keywords(data),
+            "filter_keywords": _clean_keywords(data, generic_keywords),
+            "form": form,
             "contacts": contacts}
 
 
-def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
+def build_profile_yaml(data: dict) -> dict:
     result = {key: data.get(key, "") for key in _STRINGS}
     direction = data.get('direction')
     result['direction'] = direction if isinstance(direction, str) and direction in MARKERS else ''
-    if result["work_format"] in ("office", "hybrid") and not result["location"].strip():
-        result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
                    ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills",
                     "metrics", "experience", "filter_keywords", "role_exclude")})
     result["domains"] = data.get("experience_domains", [])
-    result["contacts"] = dict(data.get("contacts") or (base_contacts if isinstance(base_contacts, dict) else {}))
-    return result
-
-
-def build_config_suggestions(data: dict, hh_roles=None) -> dict:
-    ids = []
-    for item in hh_roles or []:
-        try:
-            ids.append(int(item["id"]))
-        except (KeyError, TypeError, ValueError, OverflowError):
-            logging.getLogger(__name__).warning("Invalid HH role candidate id", exc_info=True)
-    ids = list(dict.fromkeys(ids))
-    return {"resumes": [{"key": "default", "title": "Основное резюме",
-                         "profile": "config/profile.local.yaml", "professional_role": ids}],
-        # Ключи keyword-гейта живут только в профиле (build_profile_yaml: filter_keywords/
-        # role_exclude); глобальный tg_monitor.filter.keywords устарел и не пишется.
-        "tg_monitor": {"channels": []},
-        "hh": {"search": {"professional_role": []}}}
+    result["contacts"] = dict(data.get("contacts") or {})
+    return apply_answers(result, data.get("form") or {})
 
 
 def _hh_catalog(catalog):
@@ -409,53 +412,3 @@ def select_hh_roles(target_roles: list[str], hh_role_names: list[str], textgen,
     return {"roles": [{"id": rid, "name": name} for rid, name in by_id.items()
                       if any(_fallback_hh_role_matches(query, name) for query in queries)],
             "source": "fallback"}
-
-
-def onboard(cv_path, out_dir=CONFIG_DIR, textgen=None) -> dict:
-    cv_text = read_cv(cv_path)
-    if textgen is None:
-        app = load_app()
-        textgen = build_textgen(app.cfg.models, app.settings, profiles=[app.profile, *app.profiles.values()])
-    if textgen is None:
-        raise RuntimeError("LLM недоступна: проверьте настройки и ключ провайдера")
-    data = extract_from_cv(cv_text, textgen)
-    profile = build_profile_yaml(data)
-    selection = select_hh_roles(data["target_roles"], data["hh_role_names"], textgen)
-    hh_roles = selection["roles"]
-    config = build_config_suggestions(data, hh_roles)
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths = [out_dir / "profile.local.proposed.yaml", out_dir / "config.local.proposed.yaml"]
-    for path, content in zip(paths, (profile, config), strict=False):
-        with path.open("w", encoding="utf-8") as fh:
-            yaml.safe_dump(content, fh, allow_unicode=True, sort_keys=False)
-    return {"profile": profile, "config": config,
-            "hh_roles": hh_roles, "hh_roles_source": selection["source"],
-            "hh_role_names": data["hh_role_names"], "proposed_paths": paths}
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Подготовить профиль и настройки по CV")
-    parser.add_argument("cv_path", help="Путь к резюме")
-    args = parser.parse_args()
-    result = onboard(args.cv_path, CONFIG_DIR)
-    for path in result["proposed_paths"]:
-        print(f"Записано: {path}")
-    profile = result["profile"]
-    print(f"Целевая сфера: {profile['target_sphere']}")
-    print(f"Направление: {profile['direction'] or 'авто'}")
-    print(f"Целевые роли: {', '.join(profile['target_roles'])}")
-    print(f"Целевые домены: {', '.join(profile['target_domains'])}")
-    for item in result["hh_roles"]:
-        print(f"HH — {item['name']} (ID: {item['id']})")
-    print(f"Источник подбора ролей HH: {result['hh_roles_source']}")
-    print("Проверь предложенные роли и .proposed.yaml, при согласии переименуй в "
-          "config/profile.local.yaml / config/config.local.yaml.")
-    if profile["location"].startswith("TODO:"):
-        print("Укажи город или страну в location профиля для определения региона HH.")
-    print("Каналы Telegram не наследуются от чужого конфига: после запуска бота подбери их командой /channels "
-          "(выборка из каталога по направлению профиля).")
-
-
-if __name__ == "__main__":
-    main()

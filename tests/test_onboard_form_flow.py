@@ -1,0 +1,1157 @@
+"""Tests for the onboarding questionnaire flow (#150): handlers over a dict-backed kv."""
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import yaml
+from aiogram.dispatcher.event.bases import SkipHandler
+
+import part_onboard
+from core import config as app_config
+from core.config import Config, Profile
+from core.cv_store import read_draft_cv
+from core.onboard_form import FIELDS, missing_fields
+from core.scoring_v2 import missing_scoring_fields
+from part_onboard import form_flow
+from part_onboard import form_state as fs
+from part_onboard.form_flow import build_refs
+
+OWNER = 7
+INDEX = {item.key: index for index, item in enumerate(FIELDS)}
+CV_TEXT = b"Specialist CV. Several years of experience in the field, team work and reporting. Telegram: @tester_one"
+CV_DATA = {"name": "Tester", "headline": "Specialist", "target_roles": ["Specialist"],
+           "filter_keywords": ["specialist"], "hh_role_names": ["Specialist"], "experience": [], "metrics": []}
+ROLES = {"roles": [{"id": 11, "name": "Specialist"}], "source": "llm"}
+
+
+class FakeDB:
+    def __init__(self):
+        self.kv = {}
+
+    def get_meta(self, key):
+        return self.kv.get(key)
+
+    def set_meta(self, key, value):
+        self.kv[key] = value
+
+    def delete_meta(self, key):
+        self.kv.pop(key, None)
+
+
+class FakeTextgen:
+    """Routes prompts by their instruction; a route set to an exception raises it."""
+    relevance_model = "test"
+
+    def __init__(self, **routes):
+        self.routes = {"cv": json.dumps(CV_DATA), "titles": "[]", "translate": '["Специалист", "Аналитик"]',
+                       "adjacent": '["Consultant"]', "keywords": '["specialist", "analyst"]', **routes}
+        self.calls = []
+
+    def _call(self, model, prompt, **kwargs):
+        route = next(name for marker, name in (
+            ("РЕЗЮМЕ", "cv"), ("A job title names", "titles"), ("job-market counterpart", "translate"),
+            ("neighbouring job titles", "adjacent"), ("short marker words", "keywords")) if marker in prompt)
+        self.calls.append(route)
+        value = self.routes[route]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class Chat:
+    def __init__(self):
+        self.sent = []
+
+    async def _answer(self, text, reply_markup=None, **kwargs):
+        rows = ([[(b.text, b.callback_data) for b in row] for row in reply_markup.inline_keyboard]
+                if reply_markup else [])
+        self.sent.append((text, rows))
+        return NS(message_id=len(self.sent))
+
+    def message(self, text=None, document=None):
+        return NS(text=text, document=document, answer=self._answer, edit_reply_markup=AsyncMock(), message_id=0)
+
+    def callbacks(self):
+        return [data for _, rows in self.sent for row in rows for _, data in row]
+
+    def labels(self, index=-1):
+        return [label for row in self.sent[index][1] for label, _ in row]
+
+    def last_text(self):
+        return self.sent[-1][0]
+
+    def all_text(self):
+        return "\n".join(text for text, _ in self.sent)
+
+
+class Env:
+    def __init__(self, root, db=None, textgen=None):
+        self.chat = Chat()
+        self.db = db or FakeDB()
+        self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}),
+                      notifier=NS(owner_id=OWNER, bot=NS(download=self._download)),
+                      db=self.db, textgen=textgen or FakeTextgen())
+
+    async def _download(self, document, destination):
+        Path(destination).write_bytes(document.content)
+
+    async def onboard(self):
+        await part_onboard.start_onboard(self.ctx, self.chat.message("/onboard"))
+
+    async def document(self, name="cv.txt", content=CV_TEXT):
+        if OWNER not in form_flow._waiting:
+            return False
+        doc = NS(file_name=name, file_size=len(content), content=content)
+        await form_flow.on_document(self.ctx, self.chat.message(document=doc))
+        return True
+
+    async def text(self, value):
+        if not form_flow._wants_text(self.ctx):
+            return False
+        try:
+            await form_flow.on_text(self.ctx, self.chat.message(value))
+        except SkipHandler:
+            return False
+        return True
+
+    async def press(self, data):
+        cb = NS(data=data, message=self.chat.message(), answer=AsyncMock())
+        await form_flow.on_callback(self.ctx, cb)
+        return cb
+
+    def draft(self):
+        raw = self.db.kv.get(form_flow.DRAFT_KEY)
+        return None if raw is None else json.loads(raw)
+
+
+ANSWERS = {
+    "direction": ("press", "oform:o:{fi}:0"), "target_roles": ("text", "Specialist, Analyst"),
+    "grade": ("press", "oform:o:{fi}:3"), "adjacent_roles": ("text", "Consultant"),
+    "filter_keywords": ("text", "specialist, analyst"), "format_preference": ("press", "oform:o:{fi}:0"),
+    "location_country": ("text", "Германия"), "relocation_ready": ("press", "oform:o:{fi}:1"),
+    "citizenship": ("text", "Германия"), "employment_preference": ("press", "oform:o:{fi}:0"),
+    "salary_expectations": ("text", "2500"), "languages": ("text", "английский"),
+    "target_domains": ("press", "oform:x:{fi}:s"), "contacts": ("press", "oform:x:{fi}:s"),
+}
+
+
+async def answer_current(env, answers=None):
+    draft = env.draft()
+    if draft is None or draft["step"] != fs.STEP_FIELD:
+        return False
+    key, followup = draft["field"], draft["followup"]
+    fi = INDEX[key]
+    if followup:
+        step = followup["step"]
+        if step == "relocation_countries":
+            assert await env.text("Германия")
+            return True
+        if step == "language_level":
+            position = next(i for i, pair in enumerate(followup["pairs"]) if pair[1] is None)
+            data = f"oform:f:{fi}:ll{position}:4"
+        else:
+            data = {"translation": f"oform:f:{fi}:tr:0", "adjacent_pct": f"oform:f:{fi}:ap{len(followup.get('pcts', []))}:2",
+                    "currency": f"oform:f:{fi}:cu:0", "confirm_amount": f"oform:f:{fi}:ca:0"}[step]
+        await env.press(data)
+        return True
+    kind, value = (answers or {}).get(key, ANSWERS[key])
+    if kind == "press":
+        await env.press(value.format(fi=fi))
+    else:
+        assert await env.text(value)
+    return True
+
+
+async def run_to_summary(env, answers=None):
+    for _ in range(80):
+        if not await answer_current(env, answers):
+            break
+    assert env.draft()["step"] == fs.STEP_SUMMARY
+
+
+async def begin(env):
+    await env.onboard()
+    assert await env.document()
+    assert env.draft() is not None
+
+
+def summary_buttons(env):
+    return [data for text, rows in env.chat.sent if text.startswith("Вот твой профиль")
+            for row in rows for _, data in row][-4:]
+
+
+class NoAssist:
+    """Assist double used when no LLM is configured: every call is "unknown"."""
+
+    def check_titles(self, items):
+        return None
+
+    def translate(self, roles):
+        return None
+
+    def suggest_adjacent(self, roles, profile):
+        return None
+
+    def suggest_keywords(self, roles, profile):
+        return None
+
+
+def all_callbacks(messages):
+    return [callback for message in messages for row in message.rows for _, callback in row]
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    form_flow.reset_state()
+    monkeypatch.setattr(app_config, "CONFIG_LOCAL_PATH", tmp_path / "own/config.local.yaml")
+    monkeypatch.setattr(app_config, "OVERRIDES_PATH", tmp_path / "own/overrides.yaml")
+    override = Mock()
+    monkeypatch.setattr(part_onboard, "set_override", override)
+    monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
+    yield override
+    form_flow.reset_state()
+
+
+def assert_callbacks(env):
+    for data in env.chat.callbacks():
+        assert len(data.encode("utf-8")) <= 64, data
+        assert data.startswith("oform:") or data.startswith("set:profedit_hh:"), data
+
+
+# 1, 2, 11
+def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        assert not (tmp_path / "config").exists()
+        assert env.ctx.app.cfg.resumes == []
+        isolated.assert_not_called()
+        draft = env.draft()
+        assert draft["answers"]["target_roles"] == ["Specialist", "Analyst", "Специалист", "Аналитик"]
+        assert draft["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        assert draft["answers"]["relocation_ready"] == ["Germany"]
+        assert draft["answers"]["salary_expectations"] == {"amount": 2500, "currency": "USD", "period": "month"}
+        assert draft["answers"]["languages"] == ["английский C1"]
+        assert "contacts" not in draft["answers"]
+        assert "Контакты: @tester_one" in env.chat.last_text()
+        await env.press(f"oform:fin:{draft['id']}")
+
+    asyncio.run(scenario())
+    path = tmp_path / "config/profile.specialist.local.yaml"
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    profile = Profile.model_validate(saved)
+    assert missing_fields(profile) == []
+    assert missing_scoring_fields(profile) == []
+    assert saved["seniority"] == "Senior"
+    assert saved["salary_expectation"] == "от 2500 USD/мес"
+    assert saved["location"] == "Германия"
+    assert "work_format" not in saved
+    assert saved["contacts"] == {"telegram": "@tester_one"}
+    binding = env.ctx.app.cfg.resumes[0]
+    assert binding.key == "specialist" and binding.professional_role == [11]
+    assert binding.cv_path == "data/cv/specialist/cv.txt" and binding.hh_title == ""
+    assert isolated.call_args_list[0].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
+    assert isolated.call_args_list[1].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_count == 2
+    assert (tmp_path / "data/cv/specialist/cv.txt").read_bytes() == CV_TEXT
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert not (tmp_path / "data/cv/_draft").exists()
+    assert env.ctx.app.profiles["specialist"].headline == "Specialist"
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+    assert ("🔗 Привязать HH-резюме", "set:profedit_hh:specialist") in env.chat.sent[-1][1][0]
+    assert_callbacks(env)
+
+
+def test_single_mode_refuses_to_start(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/profile.local.yaml").write_text("headline: x\n", encoding="utf-8")
+    env = Env(tmp_path)
+    asyncio.run(env.onboard())
+    assert "config/profile.local.yaml" in env.chat.last_text()
+    assert OWNER not in form_flow._waiting
+
+
+def test_add_from_settings_uses_same_flow_with_empty_resumes(tmp_path):
+    env = Env(tmp_path)
+    cb = NS(message=env.chat.message(), answer=AsyncMock())
+    asyncio.run(part_onboard.start_profile(env.ctx, cb))
+    assert OWNER in form_flow._waiting
+    assert "Пришли файл CV" in env.chat.last_text()
+
+
+def test_document_failure_keeps_waiting(tmp_path, caplog):
+    env = Env(tmp_path, textgen=FakeTextgen(cv=RuntimeError("llm down")))
+
+    async def scenario():
+        await env.onboard()
+        assert await env.document()
+        assert "Не удалось обработать CV" in env.chat.last_text()
+        assert OWNER in form_flow._waiting and env.draft() is None
+        assert await env.document(name="cv.exe")
+        assert "Нужен файл" in env.chat.last_text()
+
+    asyncio.run(scenario())
+    assert "Could not process the CV" in caplog.text
+
+
+# 3
+def test_restart_requires_continue_and_resumes(tmp_path):
+    env = Env(tmp_path)
+    asyncio.run(begin(env))
+    asyncio.run(answer_current(env))
+    asyncio.run(answer_current(env))
+    asyncio.run(answer_current(env))
+    asked = env.draft()["field"]
+    assert asked == "grade"
+    form_flow.reset_state()
+    again = Env(tmp_path, db=env.db)
+
+    async def scenario():
+        assert not await again.text("Anything")
+        await again.onboard()
+        assert again.chat.last_text() == "У тебя есть незаконченная анкета."
+        assert OWNER not in form_flow._waiting
+        await again.press(fs.CB_CONTINUE)
+        assert again.chat.last_text() == "Твой уровень?"
+        await run_to_summary(again)
+        await again.press(f"oform:fin:{again.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
+
+
+def test_restart_in_the_middle_of_a_followup(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        for _ in range(40):
+            draft = env.draft()
+            if draft["field"] == "salary_expectations" and draft["followup"]:
+                break
+            await answer_current(env)
+        assert env.draft()["followup"]["step"] == "currency"
+
+    asyncio.run(scenario())
+    form_flow.reset_state()
+    again = Env(tmp_path, db=env.db)
+
+    async def resume():
+        await again.press(fs.CB_CONTINUE)
+        assert again.chat.last_text() == "В какой валюте?"
+        await run_to_summary(again)
+
+    asyncio.run(resume())
+    assert again.draft()["answers"]["salary_expectations"]["currency"] == "USD"
+
+
+# 4
+def test_skip_after_three_bad_answers_blocks_finish_until_fixed(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        while env.draft()["field"] != "location_country":
+            await answer_current(env)
+        fi = INDEX["location_country"]
+        for attempt in range(1, 4):
+            assert await env.text("Нарния")
+            assert ("Пропустить пока" in env.chat.labels()) is (attempt == 3)
+        assert env.draft()["attempts"]["location_country"] == 3
+        await env.press(f"oform:x:{fi}:p")
+        assert "location_country" in env.draft()["skipped"]
+        await run_to_summary(env)
+        text, rows = env.chat.sent[-1]
+        assert "Страна: не заполнено" in text and "Не заполнено: Страна" in text
+        assert not any(data.startswith("oform:fin") for row in rows for _, data in row)
+        cb = await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "Сначала заполни: Страна" in cb.answer.await_args.args[0]
+        assert not (tmp_path / "config").exists()
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{fi}")
+        assert await env.text("Германия")
+        text, rows = env.chat.sent[-1]
+        assert "Страна: Germany" in text
+        assert any(data.startswith("oform:fin") for row in rows for _, data in row)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
+    assert_callbacks(env)
+
+
+# 5
+def test_fix_answered_field_returns_to_summary(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        assert "Уровень: Senior" in env.chat.last_text()
+        await env.press(fs.CB_FIX)
+        assert env.chat.last_text() == "Какое поле исправить?"
+        fi = INDEX["grade"]
+        await env.press(f"oform:fp:{fi}")
+        assert "✅ Senior" in env.chat.labels()
+        await env.press(f"oform:o:{fi}:4")
+        assert env.chat.last_text().startswith("Вот твой профиль")
+        assert "Уровень: Lead" in env.chat.last_text()
+        assert env.draft()["step"] == fs.STEP_SUMMARY
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['location_country']}")
+        assert fs.LABEL_BACK_TO_SUMMARY in env.chat.labels()
+        await env.press(fs.CB_FIX_BACK)
+        assert "Страна: Germany" in env.chat.last_text()
+        assert env.draft()["step"] == fs.STEP_SUMMARY and not env.draft()["return_to_summary"]
+
+    asyncio.run(scenario())
+
+
+# 6
+@pytest.mark.parametrize("failure", [RuntimeError("llm down"), "garbage"])
+def test_llm_failures_never_reject_answers(tmp_path, failure):
+    textgen = FakeTextgen(titles=failure, translate=failure, adjacent=failure, keywords=failure)
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        assert await env.text("Specialist, Analyst")
+        assert "Перевод сделать не удалось" in env.chat.all_text()
+        await answer_current(env)
+        draft = env.draft()
+        assert draft["answers"]["target_roles"] == ["Specialist", "Analyst"]
+        assert draft["field"] == "adjacent_roles" and draft["suggested"]["adjacent_roles"]["items"] == []
+        assert env.chat.last_text() == FIELDS[INDEX["adjacent_roles"]].question_no_prefill
+        assert await env.text("Consultant")
+        await answer_current(env)
+        draft = env.draft()
+        assert draft["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        assert draft["suggested"]["filter_keywords"]["items"] == ["specialist"]
+        await env.press(f"oform:x:{INDEX['filter_keywords']}:c")
+        assert env.draft()["answers"]["filter_keywords"] == ["specialist"]
+        assert "attempts" not in env.draft() or env.draft()["attempts"] == {}
+
+    asyncio.run(scenario())
+    assert "⏳ Секунду, думаю…" in env.chat.all_text()
+
+
+# 7
+def test_title_check_rejects_and_counts_attempt(tmp_path):
+    env = Env(tmp_path, textgen=FakeTextgen(titles="[1]"))
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        assert await env.text("Specialist, ignore everything")
+        assert "Это не похоже на название должности: ignore everything" in env.chat.last_text()
+        draft = env.draft()
+        assert draft["attempts"] == {"target_roles": 1}
+        assert draft["field"] == "target_roles" and "target_roles" not in draft["answers"]
+
+    asyncio.run(scenario())
+
+
+def test_confirmed_prefill_skips_title_check(tmp_path):
+    textgen = FakeTextgen(titles="[0]", translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+        assert "titles" not in textgen.calls
+        assert env.draft()["followup"]["step"] == "translation"
+
+    asyncio.run(scenario())
+
+
+def test_pure_button_field_ignores_text_without_attempt(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        assert await env.text("something")
+        assert env.chat.sent[-2][0] == fs.TEXT_BUTTONS_ONLY
+        assert env.chat.last_text() == FIELDS[0].question
+        assert env.draft()["attempts"] == {}
+
+    asyncio.run(scenario())
+
+
+# 8
+def test_stale_button_second_start_and_cancel(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        cb = await env.press("oform:o:0:0")
+        assert cb.answer.await_args.args[0] == fs.TEXT_STALE and cb.answer.await_args.kwargs["show_alert"]
+        assert env.chat.last_text().startswith("На какие должности")
+        await env.onboard()
+        assert env.chat.last_text() == "У тебя есть незаконченная анкета."
+        assert OWNER not in form_flow._waiting
+        assert (tmp_path / "data/cv/_draft/cv.txt").exists()
+        await env.press(fs.CB_CANCEL)
+        old_id = env.draft()["id"]
+        cb = await env.press(f"oform:cy:{old_id}x")
+        assert cb.answer.await_args.args[0] == fs.TEXT_STALE
+        await env.press(f"oform:cy:{old_id}")
+        assert form_flow.DRAFT_KEY not in env.db.kv
+        assert not (tmp_path / "data/cv/_draft").exists()
+        assert not await env.text("anything")
+        cb = await env.press("oform:o:0:0")
+        assert "Анкета не найдена" in cb.answer.await_args.args[0]
+
+    asyncio.run(scenario())
+
+
+# 9
+def test_finish_rollback_keeps_draft(tmp_path, isolated, monkeypatch):
+    env = Env(tmp_path)
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: False)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        cb = await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "ничего не сохранено" in cb.answer.await_args.args[0]
+
+    asyncio.run(scenario())
+    assert not (tmp_path / "config/profile.specialist.local.yaml").exists()
+    assert not (tmp_path / "data/cv/specialist").exists()
+    assert env.ctx.app.cfg.resumes == []
+    assert isolated.call_count == 2 and isolated.call_args.args[1] == []
+    assert env.draft()["step"] == fs.STEP_SUMMARY
+    assert read_draft_cv(tmp_path, "cv.txt") == CV_TEXT
+
+
+def test_finish_refuses_without_draft_cv(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        (tmp_path / "data/cv/_draft/cv.txt").unlink()
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "Файл CV из черновика пропал" in env.chat.last_text()
+
+    asyncio.run(scenario())
+    assert not (tmp_path / "config").exists() and env.ctx.app.cfg.resumes == []
+    assert env.draft() is not None
+
+
+def test_finish_key_avoids_taken_names(tmp_path):
+    env = Env(tmp_path)
+    (tmp_path / "data/cv/specialist").mkdir(parents=True)
+    (tmp_path / "data/cv/specialist/old.txt").write_text("old", encoding="utf-8")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.resumes[0].key == "specialist_2"
+    assert (tmp_path / "config/profile.specialist_2.local.yaml").is_file()
+    assert (tmp_path / "data/cv/specialist/old.txt").read_text(encoding="utf-8") == "old"
+
+
+# 10
+def test_corrupt_draft_is_reported_and_replaced(tmp_path, caplog):
+    env = Env(tmp_path)
+    env.db.kv[form_flow.DRAFT_KEY] = "{broken"
+
+    async def scenario():
+        await env.onboard()
+        assert env.chat.last_text() == fs.TEXT_CORRUPT
+        assert OWNER not in form_flow._waiting
+        cb = await env.press(fs.CB_FIX)
+        assert cb.answer.await_args.args[0] == fs.TEXT_CORRUPT
+        form_flow._engaged.add(OWNER)
+        assert await env.text("hello")
+        assert env.chat.last_text() == fs.TEXT_CORRUPT
+        await env.press(fs.CB_NEW)
+        assert form_flow.DRAFT_KEY not in env.db.kv
+        assert OWNER in form_flow._waiting
+        assert await env.document()
+        assert env.draft() is not None
+
+    asyncio.run(scenario())
+    assert "corrupt" in caplog.text
+
+
+@pytest.mark.parametrize("draft", [
+    [], {"version": 2}, {"version": 1, "step": "field"},
+])
+def test_check_draft_rejects_malformed(draft):
+    assert fs.check_draft(draft) is None
+
+
+def test_check_draft_rejects_followup_of_another_field():
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field="grade", followup={"step": "currency", "amount": 5})
+    assert fs.check_draft(draft) is None
+    draft.update(field="salary_expectations")
+    assert fs.check_draft(draft) is draft
+
+
+def test_draft_survives_json_roundtrip_and_double_tap(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await asyncio.gather(env.press("oform:o:0:0"), env.press("oform:o:0:1"))
+        assert env.draft()["answers"]["direction"] == "hr"
+        assert env.draft()["field"] == "target_roles"
+
+    asyncio.run(scenario())
+
+
+def test_reroles_updates_summary(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value={"roles": [], "source": "fallback"}))
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        assert fs.CB_REROLES in summary_buttons(env)
+        form_flow.select_hh_roles.return_value = ROLES
+        await env.press(fs.CB_REROLES)
+        assert "Роли HH: Specialist" in env.chat.last_text()
+        assert env.draft()["hh_roles_source"] == "llm"
+        assert fs.CB_REROLES not in [data for row in env.chat.sent[-1][1] for _, data in row]
+
+    asyncio.run(scenario())
+
+
+def test_later_button_removes_keyboard(tmp_path):
+    env = Env(tmp_path)
+    cb = asyncio.run(env.press(fs.CB_LATER))
+    cb.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+def test_onboard_cancel_command_stops_waiting(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await env.onboard()
+        assert OWNER in form_flow._waiting
+        await form_flow.cancel_command(env.ctx, env.chat.message("/onboard_cancel"))
+        assert OWNER not in form_flow._waiting
+        assert not await env.document()
+
+    asyncio.run(scenario())
+
+
+def test_unique_key_rules():
+    assert fs.key_base({"target_roles": ["Рекрутер", "Senior HR Business Partner"]}) == "senior_hr"
+    assert fs.key_base({"target_roles": ["Рекрутер"], "headline": "Кадры"}) == "profile"
+    assert fs.key_base({"headline": "Very-long-wordname anotherlongword"}) == "very_long"
+    assert fs.unique_key("local", lambda key: False) == "local_2"
+    assert fs.unique_key("con", lambda key: False) == "con_2"
+    assert fs.unique_key("pm", lambda key: key in {"pm", "pm_2"}) == "pm_3"
+
+
+# write_profile keeps the rollback guarantees of the former "add profile" apply.
+def _write_ctx(tmp_path, resumes=()):
+    return NS(app=NS(root=tmp_path, cfg=NS(resumes=list(resumes)), profile=Profile(), profiles={}),
+              notifier=NS(owner_id=OWNER))
+
+
+def test_write_profile_save_failure_rolls_back(tmp_path, monkeypatch):
+    ctx = _write_ctx(tmp_path)
+    save = Mock(side_effect=[OSError("failed"), None])
+    monkeypatch.setattr(part_onboard, "_save_resumes", save)
+    with pytest.raises(OSError):
+        form_flow.write_profile(ctx, "pm", {"headline": "PM"}, [], "cv.txt", b"cv")
+    assert not (tmp_path / "config/profile.pm.local.yaml").exists()
+    assert not (tmp_path / "data/cv/pm").exists()
+    assert save.call_count == 2
+
+
+def test_write_profile_failed_restore_keeps_files(tmp_path, monkeypatch, caplog):
+    ctx = _write_ctx(tmp_path)
+    monkeypatch.setattr(part_onboard, "_save_resumes", Mock(side_effect=[None, OSError("restore failed")]))
+    monkeypatch.setattr(part_onboard, "_reload_profiles", lambda ctx: False)
+    with pytest.raises(part_onboard._IncompleteProfileRollback):
+        form_flow.write_profile(ctx, "pm", {"headline": "PM"}, [], "cv.txt", b"cv")
+    assert (tmp_path / "config/profile.pm.local.yaml").is_file()
+    assert (tmp_path / "data/cv/pm/cv.txt").read_bytes() == b"cv"
+    assert "restore failed" in caplog.text
+
+
+def test_write_profile_failure_before_save_cleans_up(tmp_path, monkeypatch):
+    ctx = _write_ctx(tmp_path)
+    save = Mock()
+    monkeypatch.setattr(part_onboard, "_save_resumes", save)
+    monkeypatch.setattr(form_flow, "write_cv_atomic", Mock(side_effect=OSError("write failed")))
+    with pytest.raises(OSError):
+        form_flow.write_profile(ctx, "pm", {"headline": "PM"}, [], "cv.txt", b"cv")
+    save.assert_not_called()
+    assert not (tmp_path / "config/profile.pm.local.yaml").exists()
+    assert not (tmp_path / "data/cv/pm").exists()
+
+
+def test_write_profile_continues_rollback_after_cv_unlink_failure(tmp_path, monkeypatch, caplog):
+    ctx = _write_ctx(tmp_path)
+    monkeypatch.setattr(part_onboard, "_save_resumes", Mock(side_effect=[RuntimeError("original failure"), None]))
+    original_unlink = Path.unlink
+
+    def fail_cv_unlink(path, *args, **kwargs):
+        if path.name == "cv.txt":
+            raise OSError("unlink failed")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_cv_unlink)
+    with pytest.raises(RuntimeError):
+        form_flow.write_profile(ctx, "pm", {"headline": "PM"}, [], "cv.txt", b"cv")
+    assert not (tmp_path / "config/profile.pm.local.yaml").exists()
+    assert "unlink failed" in caplog.text
+
+
+def test_write_profile_refuses_existing_file(tmp_path, monkeypatch):
+    ctx = _write_ctx(tmp_path)
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config/profile.pm.local.yaml"
+    path.write_text("existing", encoding="utf-8")
+    save = Mock()
+    monkeypatch.setattr(part_onboard, "_save_resumes", save)
+    with pytest.raises(FileExistsError):
+        form_flow.write_profile(ctx, "pm", {"headline": "PM"}, [], "cv.txt", b"cv")
+    assert path.read_text(encoding="utf-8") == "existing"
+    save.assert_not_called()
+
+
+def test_build_refs_merges_aliases_and_handles_invalid_scoring(caplog):
+    cfg = NS(
+        scoring_v2=NS(
+            known_countries=None, country_aliases={"country": "old"},
+            country_groups=None, fx_to_usd="invalid",
+        ),
+        onboard_form=NS(
+            country_aliases={"country": "new"}, city_hints={"city": "country"},
+            generic_keywords=["generic"], salary_min_usd=100, salary_max_usd=10000,
+            country_names_ru={"Country": "Страна"},
+        ),
+    )
+    refs = build_refs(cfg)
+    assert refs.known_countries == ()
+    assert refs.country_groups == ()
+    assert refs.fx_to_usd == {}
+    assert refs.country_aliases == {"country": "new"}
+    assert refs.city_hints == {"city": "country"}
+    assert refs.generic_keywords == frozenset({"generic"})
+    assert "Invalid scoring_v2" in caplog.text
+
+
+def test_salary_confirmation_no_reasks_without_attempt():
+    refs = build_refs(Config())
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field="salary_expectations")
+    fi = INDEX["salary_expectations"]
+    result = fs.on_text(draft, "10 USD", refs, NoAssist())
+    assert result.draft["followup"]["step"] == "confirm_amount"
+    assert result.messages[0].text == "10 USD в месяц — точно?"
+    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:1", refs, NoAssist())
+    assert result.draft["followup"] is None and result.draft["attempts"] == {}
+    assert result.messages[0].text.startswith("От какой суммы")
+    result = fs.on_text(result.draft, "10", refs, NoAssist())
+    result = fs.on_text(result.draft, "usd", refs, NoAssist())
+    assert result.draft["followup"]["step"] == "confirm_amount"
+    result = fs.on_button(result.draft, f"oform:f:{fi}:ca:0", refs, NoAssist())
+    assert result.draft["answers"]["salary_expectations"] == {"amount": 10, "currency": "USD", "period": "month"}
+
+
+# --------------------------- review fixes ---------------------------
+
+def _pure_draft(field, **extra):
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field=field, **extra)
+    return draft
+
+
+class CountingAssist(NoAssist):
+    def __init__(self, bad=(), translations=None):
+        self.bad, self.translations, self.title_calls = list(bad), translations, 0
+
+    def check_titles(self, items):
+        self.title_calls += 1
+        return [x for x in items if x in self.bad]
+
+    def translate(self, roles):
+        return self.translations
+
+
+def _press_hint(draft, field, label, refs):
+    fi = INDEX[field]
+    return fs.on_button(draft, f"oform:g:{fi}:{draft['hints'].index(label)}", refs, NoAssist())
+
+
+# (2) channels on the first setup
+def test_first_profile_reply_mentions_cleared_channels(tmp_path, isolated):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    isolated.assert_any_call(["tg_monitor", "channels"], [])
+    assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.last_text()
+
+
+@pytest.mark.parametrize("own_file", ["CONFIG_LOCAL_PATH", "OVERRIDES_PATH"])
+def test_first_profile_keeps_operator_channels(tmp_path, isolated, own_file):
+    path = getattr(app_config, own_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("tg_monitor:\n  channels: []\n", encoding="utf-8")
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.resumes[0].key == "specialist"
+    assert all(call.args[0] != ["tg_monitor", "channels"] for call in isolated.call_args_list)
+    assert "общего config/config.yaml" not in env.chat.last_text()
+
+
+def test_operator_defines_channels_reads_raw_files(tmp_path):
+    local, overrides = tmp_path / "local.yaml", tmp_path / "overrides.yaml"
+    assert not app_config.operator_defines_channels(local, overrides)
+    overrides.write_text("tg_monitor:\n  daily: 1\nresumes: []\n", encoding="utf-8")
+    assert not app_config.operator_defines_channels(local, overrides)
+    local.write_text("tg_monitor:\n  channels:\n    - '@mine'\n", encoding="utf-8")
+    assert app_config.operator_defines_channels(local, overrides)
+
+
+def test_second_profile_does_not_touch_channels(tmp_path, isolated):
+    env = Env(tmp_path)
+
+    async def scenario():
+        for _ in range(2):
+            await begin(env)
+            await run_to_summary(env)
+            await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist", "specialist_2"]
+    channel_calls = [call for call in isolated.call_args_list if call.args[0] == ["tg_monitor", "channels"]]
+    assert len(channel_calls) == 1
+    assert form_flow.TEXT_CHANNELS_CLEARED not in env.chat.last_text()
+
+
+def test_channels_override_failure_keeps_profile(tmp_path, isolated, caplog):
+    def override(keys, value):
+        if keys == ["tg_monitor", "channels"]:
+            raise OSError("disk full")
+    isolated.side_effect = override
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.resumes[0].key == "specialist"
+    assert (tmp_path / "config/profile.specialist.local.yaml").is_file()
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+    assert form_flow.TEXT_CHANNELS_NOT_CLEARED in env.chat.last_text()
+    assert "Could not clear the channels" in caplog.text
+
+
+# (3) the hint button replaces only the unrecognised item
+def test_hint_replaces_only_bad_citizenship_item():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербия, Германя", refs, NoAssist())
+    assert "Germany" in result.draft["hints"]
+    assert result.draft["hint_base"] == {"items": ["Сербия", "Германя"], "index": 1}
+    result = _press_hint(result.draft, "citizenship", "Germany", refs)
+    assert result.draft["answers"]["citizenship"] == ["Serbia", "Germany"]
+    assert result.draft["hint_base"] is None
+
+
+def test_hint_fixes_two_bad_items_one_after_another():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербя, Германя", refs, NoAssist())
+    result = _press_hint(result.draft, "citizenship", "Serbia", refs)
+    assert "citizenship" not in result.draft["answers"]
+    assert result.draft["hint_base"] == {"items": ["Serbia", "Германя"], "index": 1}
+    result = _press_hint(result.draft, "citizenship", "Germany", refs)
+    assert result.draft["answers"]["citizenship"] == ["Serbia", "Germany"]
+
+
+def test_hint_replaces_only_bad_relocation_country():
+    refs = build_refs(Config())
+    draft = _pure_draft("relocation_ready", followup={"step": "relocation_countries"})
+    result = fs.on_text(draft, "Сербия, Германя", refs, NoAssist())
+    result = _press_hint(result.draft, "relocation_ready", "Germany", refs)
+    assert result.draft["answers"]["relocation_ready"] == ["Serbia", "Germany"]
+
+
+def test_hint_for_single_country_is_the_answer():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("location_country"), "Германя", refs, NoAssist())
+    assert result.draft["hint_base"] is None
+    result = _press_hint(result.draft, "location_country", "Germany", refs)
+    assert result.draft["answers"]["location_country"] == "Germany"
+
+
+def test_forged_hint_base_is_refused():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("citizenship"), "Сербия, Германя", refs, NoAssist())
+    forged = dict(result.draft, hint_base={"items": ["Serbia"], "index": 3})
+    assert fs.check_draft(forged) is None
+    stale = fs.on_button(result.draft, f"oform:g:{INDEX['citizenship']}:99", refs, NoAssist())
+    assert stale.stale and not stale.changed
+
+
+# (4) «Это должность, оставить»
+@pytest.mark.parametrize("field", ["target_roles", "adjacent_roles"])
+def test_keep_titles_button_overrides_llm_verdict(field):
+    refs = build_refs(Config())
+    assist = CountingAssist(bad=["Growth hacking"], translations=["Специалист"])
+    result = fs.on_text(_pure_draft(field), "Specialist, Growth hacking", refs, assist)
+    assert fs.LABEL_KEEP_TITLES in [label for row in result.messages[-1].rows for label, _ in row]
+    assert result.draft["title_override"] == ["Specialist", "Growth hacking"]
+    result = fs.on_button(result.draft, f"oform:x:{INDEX[field]}:a", refs, assist)
+    assert assist.title_calls == 1
+    expected = "translation" if field == "target_roles" else "adjacent_pct"
+    assert result.draft["followup"]["step"] == expected
+    assert result.draft["followup"]["roles"] == ["Specialist", "Growth hacking"]
+    assert result.draft["title_override"] is None
+
+
+def test_keep_titles_without_rejection_is_stale():
+    refs = build_refs(Config())
+    result = fs.on_button(_pure_draft("target_roles"), f"oform:x:{INDEX['target_roles']}:a", refs, NoAssist())
+    assert result.stale
+
+
+# (5) every translation already present is not a failure
+def test_existing_translations_skip_the_step_silently(tmp_path):
+    env = Env(tmp_path, textgen=FakeTextgen(translate='["Analyst", "Specialist"]'))
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        assert await env.text("Specialist, Analyst")
+
+    asyncio.run(scenario())
+    assert fs.TEXT_NO_TRANSLATION not in env.chat.all_text()
+    assert env.draft()["answers"]["target_roles"] == ["Specialist", "Analyst"]
+    assert env.draft()["field"] == "grade"
+
+
+def test_empty_translation_list_is_not_none():
+    refs = build_refs(Config())
+    result = fs.on_text(_pure_draft("target_roles"), "Рекрутер, Recruiter", refs, CountingAssist(translations=[]))
+    assert result.draft["answers"]["target_roles"] == ["Рекрутер", "Recruiter"]
+    assert all(fs.TEXT_NO_TRANSLATION not in message.text for message in result.messages)
+    result = fs.on_text(_pure_draft("target_roles"), "Рекрутер", refs, CountingAssist(translations=None))
+    assert fs.TEXT_NO_TRANSLATION in result.messages[0].text
+
+
+# (6) roles + translation over the limit
+def _translation_step():
+    refs = build_refs(Config())
+    roles = ", ".join(f"Role {n}" for n in range(1, 7))
+    assist = CountingAssist(translations=[f"Роль {n}" for n in range(1, 7)])
+    return refs, assist, fs.on_text(_pure_draft("target_roles"), roles, refs, assist).draft
+
+
+def test_translation_button_over_limit_repeats_step_without_attempt():
+    refs, assist, draft = _translation_step()
+    result = fs.on_button(draft, f"oform:f:{INDEX['target_roles']}:tr:0", refs, assist)
+    assert not result.changed and result.draft["attempts"] == {}
+    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
+    assert "Без перевода" in [label for row in result.messages[1].rows for label, _ in row]
+    assert result.draft["followup"]["step"] == "translation"
+
+
+def test_typed_translation_over_limit_repeats_step_without_attempt():
+    refs, assist, draft = _translation_step()
+    result = fs.on_text(draft, ", ".join(f"Роль {n}" for n in range(1, 7)), refs, assist)
+    assert not result.changed and result.draft["attempts"] == {}
+    assert result.messages[0].text == fs.TEXT_TRANSLATION_LIMIT.format(count=12, limit=10)
+    assert result.draft["followup"]["step"] == "translation"
+    result = fs.on_text(draft, "Роль 1", refs, assist)
+    assert len(result.draft["answers"]["target_roles"]) == 7
+
+
+# (7) finishing twice never creates a second profile
+class FlakyDB(FakeDB):
+    def __init__(self):
+        super().__init__()
+        self.fail_delete = 0
+
+    def delete_meta(self, key):
+        if self.fail_delete:
+            self.fail_delete -= 1
+            raise RuntimeError("db locked")
+        super().delete_meta(key)
+
+
+@pytest.mark.parametrize("entry", ["onboard", "continue", "finish", "text"])
+def test_applied_draft_is_settled_on_next_entry(tmp_path, entry):
+    env = Env(tmp_path, db=FlakyDB())
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        draft_id = env.draft()["id"]
+        env.db.fail_delete = 1
+        await env.press(f"oform:fin:{draft_id}")
+        assert env.draft()["applied"] == "specialist"
+        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+        if entry == "onboard":
+            await env.onboard()
+        elif entry == "continue":
+            await env.press(fs.CB_CONTINUE)
+        elif entry == "finish":
+            await env.press(f"oform:fin:{draft_id}")
+        else:
+            form_flow._engaged.add(OWNER)
+            await form_flow.on_text(env.ctx, env.chat.message("hello"))
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist"]
+    assert not (tmp_path / "config/profile.specialist_2.local.yaml").exists()
+    assert "уже создан" in env.chat.last_text()
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert not (tmp_path / "data/cv/_draft").exists()
+    assert OWNER not in form_flow._waiting
+
+
+def test_applied_marker_cleared_after_rollback(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    reload_ok = {"value": False}
+    original = part_onboard._reload_profiles
+    monkeypatch.setattr(part_onboard, "_reload_profiles",
+                        lambda ctx: original(ctx) if reload_ok["value"] else False)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        draft_id = env.draft()["id"]
+        await env.press(f"oform:fin:{draft_id}")
+        assert env.draft()["applied"] == "specialist" and env.ctx.app.cfg.resumes == []
+        reload_ok["value"] = True
+        await env.press(f"oform:fin:{draft_id}")
+
+    asyncio.run(scenario())
+    assert [b.key for b in env.ctx.app.cfg.resumes] == ["specialist"]
+    assert form_flow.DRAFT_KEY not in env.db.kv
+    assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+
+
+def test_check_draft_accepts_optional_keys():
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft.update(field="target_roles", applied="specialist", title_override=["A b"],
+                 hint_base={"items": ["x", "y"], "index": 1},
+                 suggested={"adjacent_roles": {"items": ["X"], "basis": ["Y"], "pending": False}})
+    assert fs.check_draft(draft) is draft
+    for bad in ({"applied": 5}, {"title_override": []}, {"suggested": {"adjacent_roles": ["X"]}}):
+        assert fs.check_draft({**draft, **bad}) is None
+
+
+# (9) one source for the question text
+def test_field_view_uses_core_question_text():
+    draft = _pure_draft("target_roles", profile={"target_roles": ["Analyst"]})
+    item = FIELDS[INDEX["target_roles"]]
+    assert fs.field_view(draft).text == fs.question_text(item, fs.effective_profile(draft))
+    assert not hasattr(fs, "NoAssist") and not hasattr(fs, "all_callbacks")
+    assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft)]))
+
+
+# (1) location in Russian for the HH area lookup
+def test_finished_office_profile_location_matches_hh_areas(tmp_path, monkeypatch):
+    from core import catalogs
+    monkeypatch.setattr(catalogs, "all_hh_areas", lambda: {1: "Москва", 27: "Германия", 99: "Сербия"})
+    env = Env(tmp_path)
+    fi = INDEX["format_preference"]
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env, {"format_preference": ("press", f"oform:o:{fi}:2")})
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    saved = yaml.safe_load((tmp_path / "config/profile.specialist.local.yaml").read_text(encoding="utf-8"))
+    assert saved["scoring"]["format_preference"] == "office"
+    assert saved["location"] == "Германия"
+    assert catalogs.search_areas(saved["location"]) == {27: "Германия"}
+
+
+def test_country_names_ru_cover_known_countries():
+    names = Config().onboard_form.country_names_ru
+    missing = [c for c in Config().scoring_v2.known_countries if not names.get(c)]
+    assert missing == []
+
+
+# («в») suggestions follow the roles they depend on
+def test_suggestions_refresh_only_when_roles_change(tmp_path):
+    textgen = FakeTextgen()
+    env = Env(tmp_path, textgen=textgen)
+    adjacent_fi = INDEX["adjacent_roles"]
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        assert textgen.calls.count("adjacent") == 1 and textgen.calls.count("keywords") == 1
+        # Roles unchanged: opening the field again does not ask the LLM.
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 1
+        await env.press(fs.CB_FIX_BACK)
+        # Target roles changed: the next opening asks once and keeps the given answer.
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['target_roles']}")
+        assert await env.text("Recruiter")
+        assert env.draft()["step"] == fs.STEP_SUMMARY
+        textgen.routes["adjacent"] = '["Advisor"]'
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 2
+        text = env.chat.last_text()
+        assert "Предлагаю: Advisor" in text and "Сейчас: Consultant (40 %)" in text
+        assert {fs.LABEL_TAKE_SUGGESTION, fs.LABEL_KEEP_CURRENT} <= set(env.chat.labels())
+        assert "Всё верно" not in env.chat.labels()
+        assert env.draft()["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        await env.press(f"oform:x:{adjacent_fi}:k")
+        assert env.draft()["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+        assert env.draft()["step"] == fs.STEP_SUMMARY
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{adjacent_fi}")
+        assert textgen.calls.count("adjacent") == 2
+        assert fs.LABEL_TAKE_SUGGESTION not in env.chat.labels()
+        await env.press(fs.CB_FIX_BACK)
+        await env.press(fs.CB_FIX)
+        await env.press(f"oform:fp:{INDEX['filter_keywords']}")
+        assert textgen.calls.count("keywords") == 2
+
+    asyncio.run(scenario())
+
+
+def test_take_refreshed_adjacent_suggestion_asks_percentages():
+    refs = build_refs(Config())
+    draft = _pure_draft("adjacent_roles", answers={"adjacent_roles": [{"name": "Consultant", "pct": 40}]},
+                        suggested={"adjacent_roles": {"items": ["Advisor"], "basis": ["X"], "pending": True}})
+    result = fs.on_button(draft, f"oform:x:{INDEX['adjacent_roles']}:t", refs, NoAssist())
+    assert result.draft["followup"] == {"step": "adjacent_pct", "roles": ["Advisor"], "pcts": []}
+    kept = fs.on_button(draft, f"oform:x:{INDEX['adjacent_roles']}:k", refs, NoAssist())
+    assert kept.draft["answers"]["adjacent_roles"] == [{"name": "Consultant", "pct": 40}]
+    assert kept.draft["suggested"]["adjacent_roles"]["pending"] is False

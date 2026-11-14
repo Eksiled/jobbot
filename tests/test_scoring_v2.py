@@ -44,6 +44,14 @@ def _profile(**over) -> Profile:
                    languages=["English"], citizenship=["Russia"], filter_keywords=["recruit"])
 
 
+def test_unknown_language_counts_as_filled():
+    from core.scoring_v2 import missing_scoring_fields
+
+    profile = _profile()
+    profile.languages = ["Klingon B2"]
+    assert "languages" not in missing_scoring_fields(profile)
+
+
 def _setup(cfg: Config | None = None, **over) -> tuple[ScoringProfile, Preset]:
     sp = effective_scoring(_profile(**over))
     preset = resolve_preset(cfg or Config(), sp)

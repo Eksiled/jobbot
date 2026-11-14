@@ -249,8 +249,7 @@ def all_remote_only(profiles: dict) -> bool:
 
 
 def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
-    from core.language_req import candidate_languages
-
+    languages = getattr(profile, "languages", None)
     valid = {
         "preset": _text(raw.get("preset")),
         "grade": _parse_grade(raw.get("grade")),
@@ -263,7 +262,7 @@ def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
             isinstance(raw.get("relocation_ready"), list) and all(_text(x) for x in raw["relocation_ready"])),
         "adjacent_roles": isinstance(raw.get("adjacent_roles"), list) and all(
             _valid_adjacent(x) for x in raw["adjacent_roles"]),
-        "languages": candidate_languages(profile) is not None,
+        "languages": isinstance(languages, list) and any(_text(item) for item in languages),
         "citizenship": any(_text(item) for item in (getattr(profile, "citizenship", None) or [])),
         # top-level Profile field (like citizenship): the only source of keyword-gate keys;
         # role_exclude is optional (an empty list is a valid answer).

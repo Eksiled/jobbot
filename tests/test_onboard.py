@@ -7,40 +7,19 @@ import pytest
 import yaml
 from docx import Document
 
-from core.config import Profile
+from core.config import OnboardFormCfg, Profile
 from core.cv_read import read_cv
+from core.direction import MARKERS
 from core.onboard import (
     ONBOARD_PROMPT,
     _clean_experience,
-    build_config_suggestions,
     build_profile_yaml,
     extract_from_cv,
-    onboard,
     resolve_hh_roles,
 )
+from core.onboard_form import Refs
+from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, GRADES
 from part_onboard import _profiles_text
-
-
-def test_new_operator_channels_do_not_inherit(tmp_path, monkeypatch):
-    import core.config as config_module
-    from part_onboard import summary_text
-
-    for name in ('EXTRA_CHANNELS_PATH', 'REMOVED_CHANNELS_PATH', 'OVERRIDES_PATH'):
-        monkeypatch.setattr(config_module, name, tmp_path / name)
-    proposal = build_config_suggestions({})
-    assert proposal['tg_monitor']['channels'] == []
-    config = tmp_path / 'config.yaml'
-    local = tmp_path / 'local.yaml'
-    profile = tmp_path / 'profile.yaml'
-    profile_local = tmp_path / 'profile.local.yaml'
-    config.write_text(yaml.safe_dump({'tg_monitor': {'channels': ['@owner']}}), encoding='utf-8')
-    local.write_text(yaml.safe_dump(proposal, allow_unicode=True), encoding='utf-8')
-    profile.write_text('{}', encoding='utf-8')
-    profile_local.write_text('{}', encoding='utf-8')
-    app = config_module.load_app(config, profile, local, profile_local)
-    assert app.cfg.tg_monitor.channels == []
-    assert '/channels' in summary_text({'config': proposal})
-    assert '/channels' not in summary_text({'config': {}})
 
 
 def test_product_cv_cleanup_and_contacts(caplog):
@@ -49,7 +28,7 @@ def test_product_cv_cleanup_and_contacts(caplog):
             'reject_examples': ['Project Manager', 'Recruiter'],
             'filter_keywords': ['product manager', 'product', 'метрики', 'финтех', 'e-commerce',
                                 'discovery', 'roadmap', 'продакт менеджер']}
-    result = extract_from_cv('Telegram: @pm_ivanov', textgen(json.dumps(data)))
+    result = extract_from_cv('Telegram: @pm_ivanov', textgen(json.dumps(data)), generic_keywords=OnboardFormCfg().generic_keywords)
     assert result['contacts']['telegram'] == '@pm_ivanov'
     assert result['reject_examples'] == ['Recruiter']
     assert result['filter_keywords'] == ['product manager', 'продакт менеджер']
@@ -119,8 +98,12 @@ def test_broad_keywords_do_not_override_role_markers():
 
     roles = ['hr', 'recruiter', 'рекрутер', 'маркетолог', 'дизайнер', 'бухгалтер',
              'трейдер', 'разработчик', 'developer', 'designer']
-    assert _clean_keywords({'filter_keywords': ['маркетинг', 'trading', 'finance', 'ux', *roles]}) == roles
+    generic = OnboardFormCfg().generic_keywords
+    assert _clean_keywords({'filter_keywords': ['маркетинг', 'trading', 'finance', 'ux', *roles]}, generic) == roles
     assert _clean_keywords({'target_roles': ['finance'], 'filter_keywords': ['finance']}) == ['finance']
+    assert _clean_keywords({'filter_keywords': ['работа', 'вакансия', 'job', 'work', 'vacancy', 'developer']}, generic) == [
+        'developer',
+    ]
 
 
 def test_telegram_service_paths_share_the_core_set():
@@ -163,7 +146,7 @@ def test_keyword_fallback_and_role_boundary():
     data = {'headline': 'Senior Project Manager', 'target_roles': ['Recruiter'],
             'reject_examples': ['Project Manager', 'Sales Manager', 'Recruiter'],
             'filter_keywords': ['product', 'fintech']}
-    result = extract_from_cv('CV', textgen(json.dumps(data)))
+    result = extract_from_cv('CV', textgen(json.dumps(data)), generic_keywords=OnboardFormCfg().generic_keywords)
     assert result['filter_keywords'] == ['Recruiter']
     assert result['reject_examples'] == ['Sales Manager']
     result = extract_from_cv('CV', textgen(json.dumps({'filter_keywords': ['crypto recruiter']})))
@@ -267,7 +250,9 @@ def test_extract(fenced):
     assert result["name"] == "Test"
     assert result["target_roles"] == ["Recruiter"]
     assert result["skills"] == [] and result["summary"] == ""
-    generator._call.assert_called_once_with("model", ONBOARD_PROMPT.format(cv_text="CV {text}"),
+    generator._call.assert_called_once_with("model", ONBOARD_PROMPT.format(
+        cv_text="CV {text}", directions=", ".join(MARKERS), grades=", ".join(GRADES),
+        formats=", ".join(FORMAT_PREFERENCES), employment=", ".join(EMPLOYMENT_PREFERENCES)),
                                             max_tokens=4000, effort="low", temperature=0.2)
 
 
@@ -355,25 +340,6 @@ def test_extract_rejects_bad_response(raw):
         extract_from_cv("CV", textgen(raw))
 
 
-def test_build_and_onboard(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.onboard.select_hh_roles", lambda *args: {"roles": [], "source": "llm"})
-    cv = tmp_path / "cv.md"
-    cv.write_text("Experience " * 10, encoding="utf-8")
-    real_profile = tmp_path / "profile.local.yaml"
-    real_config = tmp_path / "config.local.yaml"
-    real_profile.write_text("original", encoding="utf-8")
-    real_config.write_text("original", encoding="utf-8")
-    data = {"experience_domains": ["crypto"], "filter_keywords": ["hr"], "role_exclude": ["sales"]}
-    result = onboard(cv, tmp_path, textgen(json.dumps(data)))
-    assert result["profile"] == build_profile_yaml(data)
-    assert result["profile"]["domains"] == ["crypto"]
-    assert result["config"] == build_config_suggestions(data)
-    assert result["config"]["resumes"][0]["professional_role"] == []
-    assert result["config"]["hh"]["search"] == {"professional_role": []}
-    assert yaml.safe_load(result["proposed_paths"][0].read_text(encoding="utf-8")) == result["profile"]
-    assert real_profile.read_text() == real_config.read_text() == "original"
-
-
 def test_roles_offline(monkeypatch):
     monkeypatch.setattr("core.onboard.all_hh_roles", Mock(side_effect=AssertionError("network")))
     catalog = {"categories": [{"roles": [{"id": "1", "name": "Руководитель проектов"},
@@ -397,27 +363,6 @@ def test_network_error(monkeypatch):
     assert resolve_hh_roles(["role"]) == []
 
 
-def test_onboard_roles_and_work_format(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.onboard.select_hh_roles", lambda *args: {"roles": [
-        {"id": 12, "name": "Role"}, {"id": 13, "name": "Other"}], "source": "llm"})
-    cv = tmp_path / "cv.txt"
-    cv.write_text("experience " * 20, encoding="utf-8")
-    result = onboard(cv, tmp_path, textgen(json.dumps({"work_format": "office"})))
-    assert result["config"]["resumes"][0]["professional_role"] == [12, 13]
-    assert result["profile"]["work_format"] == "office"
-    assert result["profile"]["location"].startswith("TODO:")
-    assert build_profile_yaml({})["work_format"] == ""
-
-
-def test_profile_inherits_base_contacts_only_when_empty():
-    base = {"telegram": "@base", "email": "base@example.com"}
-    assert build_profile_yaml({}, base)["contacts"] == base
-    assert build_profile_yaml({"contacts": {}}, base)["contacts"] == base
-    assert build_profile_yaml({"contacts": {"telegram": "@cv"}}, base)["contacts"] == {"telegram": "@cv"}
-    extracted = extract_from_cv("cv Telegram: @valid_user", textgen(json.dumps({"contacts": {"telegram": "@valid_user"}})))
-    assert build_profile_yaml(extracted, base)["contacts"] == {"telegram": "@valid_user"}
-
-
 @pytest.mark.parametrize('direction, expected', [('product', 'product'), ('other', ''), ([], ''), (None, '')])
 def test_onboard_direction(direction, expected):
     extracted = extract_from_cv('cv', textgen(json.dumps({'direction': direction})))
@@ -432,21 +377,36 @@ def test_extract_ignores_malformed_optional_contacts(contacts):
     })))
     assert extracted['contacts'] == {}
     assert extracted['target_roles'] == ['Recruiter'] and extracted['skills'] == ['Hiring']
-    assert build_profile_yaml(extracted, {'telegram': '@base'})['contacts'] == {'telegram': '@base'}
+    assert build_profile_yaml(extracted)['contacts'] == {}
 
 
-@pytest.mark.parametrize('base', ['invalid', ['invalid'], 42])
-def test_profile_ignores_non_dict_base_contacts(base):
-    assert build_profile_yaml({}, base)['contacts'] == {}
+def test_extracted_form_is_applied_and_prompt_lists_all_options():
+    data = {'grade': GRADES[0], 'format_preference': FORMAT_PREFERENCES[0],
+            'employment_preference': EMPLOYMENT_PREFERENCES[0], 'languages': ['English B2'],
+            'citizenship': ['France'], 'salary_min': '2000 USD'}
+    generator = textgen(json.dumps(data))
+    extracted = extract_from_cv('CV', generator, Refs(known_countries=('France',), fx_to_usd={'USD': 1}))
+    profile = build_profile_yaml(extracted)
+    assert profile['scoring']['grade'] == data['grade']
+    assert profile['scoring']['format_preference'] == data['format_preference']
+    assert profile['scoring']['employment_preference'] == data['employment_preference']
+    assert profile['scoring']['salary_expectations'] == [{'amount': 2000, 'currency': 'USD', 'period': 'month'}]
+    assert profile['languages'] == extracted['form']['languages']
+    assert profile['citizenship'] == ['France']
+    prompt = generator._call.call_args.args[1]
+    assert all(direction in prompt for direction in MARKERS)
+    assert all(value in prompt for values in (GRADES, FORMAT_PREFERENCES, EMPLOYMENT_PREFERENCES) for value in values)
 
 
-def test_config_suggestions_skip_invalid_role_ids(caplog):
-    roles = [
-        {"id": "12"}, {"id": "invalid"}, {}, {"id": None}, {"id": "12"},
-    ]
-    result = build_config_suggestions({}, roles)
-    assert result["resumes"][0]["professional_role"] == [12]
-    assert "Invalid HH role candidate id" in caplog.text
+@pytest.mark.parametrize('key,value', [
+    ('grade', []), ('format_preference', 'garbage'), ('employment_preference', 3),
+    ('languages', ['English']), ('languages', ['English B2', 42]),
+    ('citizenship', ['Unknown']), ('citizenship', 'France'), ('salary_min', 'garbage'),
+])
+def test_invalid_extracted_form_values_are_discarded(key, value, caplog):
+    extracted = extract_from_cv('CV', textgen(json.dumps({key: value})), Refs(known_countries=('France',)))
+    assert extracted['form'] == {}
+    assert key in caplog.text
 
 
 def test_select_hh_roles_closed_catalog_and_fenced_json(caplog):

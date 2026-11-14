@@ -308,6 +308,30 @@ def test_requirement_kinds_and_citizenship_resolution():
     assert Profile(citizenship='Russia').citizenship == []
 
 
+@pytest.mark.parametrize(('canonical', 'russian', 'requirement', 'other_requirement'), [
+    ('Russia', 'Россия', 'только для граждан РФ', 'US citizens only'),
+    ('United States', 'США', 'US citizens only', 'только для граждан РФ'),
+    ('Serbia', 'Сербия', 'US citizens only', 'только для граждан РФ'),
+])
+def test_citizenship_questionnaire_aliases_match_canonical(canonical, russian, requirement, other_requirement):
+    cfg = Config()
+    profiles = [Profile(citizenship=[name], scoring={'location_country': 'Armenia'})
+                for name in (canonical, russian)]
+    assert geo.candidate_citizenship(profiles[0], cfg) == geo.candidate_citizenship(profiles[1], cfg)
+    assert geo.candidate_citizenship(profiles[0], cfg) is not None
+    for text in (requirement, other_requirement):
+        assert geo.remote_geo_requirements(text, countries=country_resolver(cfg))
+        assert geo_locked_out(text, profiles[0], cfg) == geo_locked_out(text, profiles[1], cfg)
+        assert geo.geo_confirmed_eligible(text, profiles[0], cfg) == geo.geo_confirmed_eligible(text, profiles[1], cfg)
+
+
+def test_custom_questionnaire_alias_is_profile_only():
+    cfg = Config(onboard_form={'country_aliases': {'Моя страна': 'Serbia'}})
+    profile = Profile(citizenship=['МОЯ СТРАНА'])
+    assert geo.candidate_citizenship(profile, cfg) == {'serbia'}
+    assert 'Моя страна' not in country_resolver(cfg)
+
+
 def test_russian_kind_pairing_and_residence_participle():
     cfg = Config()
     countries = country_resolver(cfg)
@@ -446,3 +470,18 @@ def test_other_region_groups(text, country, group):
     profile = Profile(scoring={'location_country': country})
     assert remote_geo_lock(text, countries=country_resolver(cfg)) == {group}
     assert geo_locked_out(text, profile, cfg) is None
+
+
+def test_citizenship_aliases_cached_per_config(monkeypatch):
+    monkeypatch.setattr(geo, '_citizenship_alias_source', None)
+    monkeypatch.setattr(geo, '_citizenship_alias_value', {})
+    cfg = Config()
+    first = geo._citizenship_aliases(cfg)
+    assert geo._citizenship_aliases(cfg) is first
+    assert geo.candidate_citizenship(Profile(citizenship=['Сербия']), cfg) == {'serbia'}
+    assert geo._citizenship_aliases(cfg) is first
+    other = Config()
+    other.onboard_form.country_aliases = {'Тестландия': 'Serbia'}
+    rebuilt = geo._citizenship_aliases(other)
+    assert rebuilt is not first and rebuilt == {'тестландия': 'serbia'}
+    assert geo.candidate_citizenship(Profile(citizenship=['Тестландия']), other) == {'serbia'}

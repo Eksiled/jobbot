@@ -598,5 +598,5 @@ def test_run_cleanup_empty_dialogs_defers_only_unsubscribes(tmp_path, monkeypatc
     asyncio.run(diag._run_onboard_cleanup(ctx, 'queue', ['late', 'mine', 'plain']))
     assert sorted(calls) == [('mine', False), ('plain', False)]
     text = ctx.notifier.send.call_args.args[0]
-    assert 'убрано 2' in text and 'Отписку от 1 каналов отложил' in text
+    assert 'убрано 2' in text and 'Отписку от 1 канал отложил' in text
     ctx.db.close()

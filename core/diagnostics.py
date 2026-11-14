@@ -986,7 +986,10 @@ async def _run_onboard_cleanup(ctx, block, selected):
         remaining = len(set(selected) & _cleanup_blocks(ctx)[0 if block == 'queue' else 1])
         text = f'Очистка завершена: убрано {done}, осталось {remaining}.'
         if deferred:
-            text += (f'\nОтписку от {deferred} каналов отложил — не удалось проверить '
+            tail = deferred % 100
+            word = ('каналов' if 11 <= tail <= 14 else 'канал' if tail % 10 == 1
+                    else 'канала' if 2 <= tail % 10 <= 4 else 'каналов')
+            text += (f'\nОтписку от {deferred} {word} отложил — не удалось проверить '
                      'подписки, повтори позже.')
         await ctx.notifier.send(text)
     except Exception:

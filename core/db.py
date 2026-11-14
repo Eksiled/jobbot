@@ -187,7 +187,8 @@ SCHEMA: list[str] = [
         peer_id INTEGER, access_hash INTEGER, last_msg_id INTEGER, quality_score REAL,
         queued_at TEXT, done_at TEXT, left_at TEXT, settings_ok INTEGER DEFAULT 0,
         last_attempt_at TEXT, missing_in_dialogs INTEGER DEFAULT 0, missing_observed_at TEXT,
-        join_state TEXT, join_attempts INTEGER DEFAULT 0
+        join_state TEXT, join_attempts INTEGER DEFAULT 0, starter_set TEXT,
+        read_failures INTEGER DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS tg_autopilot_shadow (
         id INTEGER PRIMARY KEY, vacancy_id INTEGER NOT NULL UNIQUE,
@@ -221,7 +222,10 @@ _MIGRATIONS = {
                         # #150 К6: стартовый канал читается pull, вступление — фоном:
                         # NULL — не вступать; 'wanted' — вступить; 'final_read' — вступил,
                         # нужен один догон pull до перехода на живое чтение.
-                        "join_state": "TEXT", "join_attempts": "INTEGER DEFAULT 0"},
+                        "join_state": "TEXT", "join_attempts": "INTEGER DEFAULT 0",
+                        # #150 К6: id стартового набора (один прогон) и неудачи
+                        # подключения на чтение без FloodWait (ожидание набора, 1а).
+                        "starter_set": "TEXT", "read_failures": "INTEGER DEFAULT 0"},
     "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
@@ -466,6 +470,8 @@ class DB:
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_onboard_starter_set "
+                          "ON channel_onboard(starter_set)")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():
             self.conn.execute("UPDATE tg_vacancies SET outreach_by=CASE WHEN COALESCE(outreach_text,'')<>'' THEN 'bot' ELSE 'manual' END WHERE outreach_status='sent' AND outreach_by IS NULL")
             self.conn.execute("INSERT INTO kv(key,value,updated_at) VALUES (?,?,?)", ("migr_tg_outreach_by_v1", "1", utcnow_iso()))
@@ -1981,7 +1987,7 @@ class DB:
         allowed = {'mode', 'status', 'was_member', 'attempts', 'last_error', 'peer_id',
                    'access_hash', 'last_msg_id', 'quality_score', 'queued_at', 'done_at', 'left_at',
                    'settings_ok', 'last_attempt_at', 'missing_in_dialogs', 'missing_observed_at',
-                   'join_state', 'join_attempts'}
+                   'join_state', 'join_attempts', 'read_failures'}
         self._update('channel_onboard', allowed, username.strip().lstrip('@').lower(),
                      fields, 'username')
 
@@ -2025,7 +2031,10 @@ class DB:
         `expected_meta` (another starter run won the race), nothing is written and None
         is returned so the caller recomputes. Otherwise returns the inserted usernames
         (existing rows are left untouched). `meta_value` is a callable(inserted) -> str."""
+        import uuid
+
         now = utcnow_iso()
+        starter_set = uuid.uuid4().hex
         inserted = []
         self.conn.execute("SAVEPOINT onboard_starter")
         try:
@@ -2037,8 +2046,8 @@ class DB:
                 name = name.strip().lstrip('@').lower()
                 cursor = self.conn.execute(
                     "INSERT OR IGNORE INTO channel_onboard (username, mode, status, quality_score, "
-                    "queued_at, join_state) VALUES (?, 'pull', 'queued', ?, ?, 'wanted')",
-                    (name, score, now))
+                    "queued_at, join_state, starter_set) VALUES (?, 'pull', 'queued', ?, ?, 'wanted', ?)",
+                    (name, score, now, starter_set))
                 if cursor.rowcount:
                     inserted.append(name)
             self._write_meta(meta_key, meta_value(inserted))
@@ -2055,25 +2064,29 @@ class DB:
         """Next pull row waiting for the background join (#150 К6): already read via a
         cached peer, so the join needs no username resolve. Joins of a starter set start
         only after every row of THAT set is on reading (1в, 14.11); a set = rows of one
-        starter run (same `queued_at`), so a later profile's set does not hold back an
+        starter run (`starter_set` id), so a later profile's set does not hold back an
         earlier one. A row still waiting for its pull activation stops blocking after
-        `read_wait_attempts` failed attempts (1а)."""
+        `read_wait_attempts` failures that were not FloodWait (`read_failures`, 1а)."""
         return self.conn.execute(
             "SELECT * FROM channel_onboard AS c WHERE c.status='active' AND c.mode='pull' "
             "AND c.join_state='wanted' AND c.peer_id IS NOT NULL AND c.access_hash IS NOT NULL "
             "AND NOT EXISTS (SELECT 1 FROM channel_onboard AS w WHERE w.join_state='wanted' "
-            "AND w.status IN ('queued', 'joining') AND w.queued_at=c.queued_at "
-            "AND COALESCE(w.attempts, 0) < ?) "
+            "AND w.status IN ('queued', 'joining') AND w.starter_set=c.starter_set "
+            "AND COALESCE(w.read_failures, 0) < ?) "
             "ORDER BY c.join_attempts ASC, c.quality_score DESC, c.queued_at, c.username LIMIT 1",
             (read_wait_attempts,)).fetchone()
 
     @_db_locked
     def onboard_join_gave_up_since(self, since):
-        """Starter channels whose join was given up after the attempts ceiling (#150 К6,
-        3а) since `since` — for the batch completion notice."""
-        return [row[0] for row in self.conn.execute(
-            "SELECT DISTINCT target FROM action_log WHERE module='tg_onboard' "
-            "AND action='join_gave_up' AND ts >= ? ORDER BY target", (since,))]
+        """Starter channels the bot did not join since `since` (#150 К6: attempts ceiling —
+        3а, permanent join error — Зб) as [(username, reason)], the latest reason per
+        channel, sorted by username — for the batch completion notice."""
+        latest = {}
+        for target, detail in self.conn.execute(
+                "SELECT target, detail FROM action_log WHERE module='tg_onboard' "
+                "AND action='join_gave_up' AND ts >= ? ORDER BY ts, id", (since,)):
+            latest[target] = detail
+        return sorted(latest.items())
 
     @_db_locked
     def onboard_catalog_candidates(self, spam_cutoff, *, with_samples=True):

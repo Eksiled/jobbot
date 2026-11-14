@@ -775,10 +775,12 @@ def start_starter_channels(ctx, profile_key: str) -> str:
     from part_tg_monitor.channel_onboard import (
         STARTER_META_KEY,
         parse_starter_state,
+        prune_starter_profiles,
         split_starter,
         starter_already_text,
         starter_quota,
         starter_report_text,
+        starter_same_profile,
         starter_same_profile_text,
         starter_state_after,
     )
@@ -794,8 +796,8 @@ def start_starter_channels(ctx, profile_key: str) -> str:
     # the enqueue return None, then the quotas are recomputed from the fresh state.
     for _ in range(3):
         raw = ctx.db.get_meta(STARTER_META_KEY)
-        state = parse_starter_state(raw)
-        if profile_key in state['profiles']:
+        state = prune_starter_profiles(parse_starter_state(raw), profiles)
+        if starter_same_profile(state, profile_key, direction):
             return starter_same_profile_text()
         quota = starter_quota(state, direction, targeted=cfg.starter_targeted,
                               general=cfg.starter_general)

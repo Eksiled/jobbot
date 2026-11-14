@@ -256,7 +256,12 @@ async def _pause_push(ctx, error):
 def _record_error(ctx, row, reason, *, flood=False, joining=False):
     attempts = (row['attempts'] or 0) + 1
     status = 'failed' if not flood and reason in _PERMANENT else ('joining' if joining else 'queued')
-    ctx.db.onboard_mark(row['username'], attempts=attempts, status=status, last_error=reason)
+    fields = {}
+    if not flood and 'join_state' in row.keys() and row['join_state'] == 'wanted':
+        # Starter row (#150 К6, 1а): only real failures count toward the set's wait.
+        fields['read_failures'] = (row['read_failures'] or 0) + 1
+    ctx.db.onboard_mark(row['username'], attempts=attempts, status=status, last_error=reason,
+                        **fields)
 
 
 async def process_one(ctx, client, row, join, index_dialogs):
@@ -363,6 +368,10 @@ async def join_one(ctx, row, join):
         elif step == 'stop':
             ctx.db.onboard_mark(name, join_state=None,
                                 last_error=result.error or result.outcome.value)
+            if result.outcome != JoinOutcome.REMOVED:
+                # Зб: a permanent refusal is listed in the completion notice too.
+                ctx.db.log('tg_onboard', 'join_gave_up', target=name,
+                           detail=result.error or result.outcome.value)
         else:
             attempts = (current['join_attempts'] or 0) + 1
             exhausted = attempts >= ctx.app.cfg.onboard.starter_join_max_attempts
@@ -370,8 +379,7 @@ async def join_one(ctx, row, join):
                 ctx.log.warning('[tg_onboard] @%s: вступить не удалось за %d попыток (%s) — '
                                 'оставляю чтение без подписки', name, attempts,
                                 result.error or result.outcome.value)
-                ctx.db.log('tg_onboard', 'join_gave_up', target=name,
-                           detail=result.error or result.outcome.value)
+                ctx.db.log('tg_onboard', 'join_gave_up', target=name, detail='attempts')
             ctx.db.onboard_mark(name, join_attempts=attempts,
                                 join_state=None if exhausted else 'wanted',
                                 last_error=result.error or result.outcome.value)

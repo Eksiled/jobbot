@@ -243,24 +243,29 @@
   общие) · `starter_report_text(targeted, general, direction_name, *, tick_minutes, daily_cap)` — отчёт списком ·
   `starter_already_text(direction_name)` — «уже подключены для другого твоего профиля — новых не добавляю» (2а) ·
   `starter_same_profile_text()` — повтор анкеты того же профиля: «каналы под этот профиль уже подключены» (2б;
-  состояние хранит `profiles` — профили, чьё направление покрыто) ·
+  состояние хранит `profiles` = {профиль: направление}; `starter_same_profile(state, key, direction)` — «тот же» только при
+  том же направлении: повтор анкеты с ДРУГИМ направлением получает набор под новое, общие не дублируются — Жа) ·
+  `prune_starter_profiles(state, keys)` — удалённые / переименованные профили выпадают из состояния ·
+  `gave_up_line(gave_up)` — «Не удалось подписаться: @x — читаю без подписки; @y — канал закрыт; @z — отправил заявку
+  на вступление» (группы по причине, Зб) ·
   `join_step(outcome, error, permanent)` → `push`/`paused`/`stop`/`retry` · `counts_as_join_attempt(outcome)` (своя
   подписка / removed — запроса не было, лимит не тратится) · `final_catch_up(row)` (push-строка ждёт догона). Режим 4а — строка ставится `mode='pull'`, `join_state='wanted'`
   (`DB.onboard_enqueue_starter`): pull-активация (один резолв за тик, под дневным капом) → чтение без подписки →
   **вступления — только когда ВСЕ строки набора на чтении** (1в, 14.11: `DB.onboard_next_join(read_wait_attempts)`
-  молчит, пока есть строка ЭТОГО набора — тот же `queued_at` одного прогона — в `queued`/`joining`; так вступления
-  не тормозят подключение на чтение, а набор второго профиля не держит первый; строка, не подключившаяся на чтение за
-  `onboard.starter_read_wait_attempts` попыток, перестаёт держать набор — 1а) →
+  молчит, пока есть строка ЭТОГО набора — колонка `starter_set`, id одного прогона — в `queued`/`joining`; так
+  вступления не тормозят подключение на чтение, а набор второго профиля не держит первый; строка, не подключившаяся на
+  чтение за `onboard.starter_read_wait_attempts` неудач `read_failures` (их считает `_record_error` только для
+  стартовых строк и без FloodWait), перестаёт держать набор — 1а) →
   `join_one(ctx, row, join)` (I/O; новое действие `join` в round-robin тика, только при `may_process` и без
   `onboard_push_paused`; ТОЛЬКО по кэшу `peer_id`+`access_hash` — без резолва; лог `activation_attempt` detail=`join` —
   общий дневной кап, пишется после результата и только если запрос мог уйти в Telegram) → успех: `mode='push'`, `join_state='final_read'`, живой слушатель (через `join` из `__init__`),
   не-свой канал → `extra_channels.txt` → следующий `pull_pass` читает строку ОДИН раз (догон дыры с прошлого чтения),
   ставит `join_state=NULL` — дальше только живой поток. Пересечение догона и живого потока гасит дедуп `tg_seen`.
-  Отказы: `ChannelsTooMuch` → пауза подписок + алерт (чтение pull идёт); permanent / `InviteRequestSent` / removed →
-  `join_state=NULL`, канал остаётся в pull; транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),
+  Отказы: `ChannelsTooMuch` → пауза подписок + алерт; permanent / `InviteRequestSent` / removed →
+  `join_state=NULL`, канал остаётся в pull (кроме removed — `action_log tg_onboard/join_gave_up` с именем ошибки, Зб); транзиентная → `join_attempts+1` (свой счётчик, не `attempts` резолва),
   повтор позже; на `onboard.starter_join_max_attempts` (3а) — `join_state=NULL` + WARN + `action_log`
-  `tg_onboard/join_gave_up`, канал только на чтении; такие каналы пакета (`DB.onboard_join_gave_up_since`) — строкой
-  «Не удалось подписаться: @x, @y — читаю без подписки» в `completion_text(new, counts, total, gave_up=())`.
+  `tg_onboard/join_gave_up` (detail `attempts`), канал только на чтении; такие каналы пакета
+  (`DB.onboard_join_gave_up_since`) — строкой `gave_up_line` в `completion_text(new, counts, total, gave_up=())`.
   Закрытый канал на догоне (`ChannelPrivate` при `final_read`) — строка остаётся active push (подписку бота видят
   `/cleanup`/`/unlisten`), снимается только догон. `onboard_has_work(db)` — есть ли работа для уведомления
   «онбординг завершён»; вступления на паузе подписок работой не считаются. Пауза подписок и запись в

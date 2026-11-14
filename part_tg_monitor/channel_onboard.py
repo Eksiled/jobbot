@@ -211,7 +211,7 @@ def starter_set(candidates, directions, *, words=None, domain_priority=None,
 
 # #150 К6: стартовые каналы после анкеты. Состояние — JSON в kv:
 # {"directions": [...направления, получившие целевые...], "general": true|false,
-#  "profiles": [...профили, чьё направление уже покрыто...]}.
+#  "profiles": {профиль: направление, под которое ему уже подключён набор}}.
 STARTER_META_KEY = 'onboard_starter'
 
 
@@ -219,21 +219,36 @@ def parse_starter_state(raw):
     """Starter state from meta. NULL -> nothing given yet. Broken JSON -> class B: not
     a verdict "nothing given" — treat general as already given (never duplicate it)."""
     if raw is None:
-        return {'directions': [], 'general': False, 'profiles': []}
+        return {'directions': [], 'general': False, 'profiles': {}}
     try:
         data = json.loads(raw)
     except (TypeError, ValueError):
         data = None
     if not isinstance(data, dict):
         log.warning('[onboard] битое состояние стартовых каналов %r — общие повторно не даю', raw)
-        return {'directions': [], 'general': True, 'profiles': []}
+        return {'directions': [], 'general': True, 'profiles': {}}
 
-    def names(key):
-        value = data.get(key)
-        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+    directions = data.get('directions')
+    directions = [d for d in directions if isinstance(d, str)] if isinstance(directions, list) else []
+    profiles = data.get('profiles')
+    profiles = ({key: value for key, value in profiles.items()
+                 if isinstance(key, str) and isinstance(value, str)}
+                if isinstance(profiles, dict) else {})
+    return {'directions': directions, 'general': bool(data.get('general', True)),
+            'profiles': profiles}
 
-    return {'directions': names('directions'), 'general': bool(data.get('general', True)),
-            'profiles': names('profiles')}
+
+def prune_starter_profiles(state, profile_keys):
+    """Drop deleted / renamed profiles from the starter state (finding 5)."""
+    keys = set(profile_keys)
+    return {**state, 'profiles': {key: value for key, value in state['profiles'].items()
+                                  if key in keys}}
+
+
+def starter_same_profile(state, profile_key, direction):
+    """This profile already got the set for THIS direction (2б); a changed direction
+    on a repeated questionnaire is not "the same" (Жа)."""
+    return state['profiles'].get(profile_key) == direction
 
 
 def starter_quota(state, direction, *, targeted, general):
@@ -255,9 +270,9 @@ def starter_state_after(state, direction, profile_key, *, targeted_given, genera
     directions = list(state['directions'])
     if targeted_given and direction not in directions:
         directions.append(direction)
-    profiles = list(state.get('profiles', []))
-    if direction in directions and profile_key not in profiles:
-        profiles.append(profile_key)
+    profiles = dict(state['profiles'])
+    if direction in directions:
+        profiles[profile_key] = direction
     return {'directions': directions, 'general': bool(state['general'] or general_given),
             'profiles': profiles}
 
@@ -431,14 +446,33 @@ def progress_text(counts, total):
             f' · ошибок {failed}')
 
 
+_GAVE_UP_REASONS = {
+    'ChannelPrivateError': 'канал закрыт',
+    'InviteRequestSentError': 'отправил заявку на вступление',
+    'UsernameNotOccupiedError': 'канал не найден',
+    'UsernameInvalidError': 'канал не найден',
+    'ChannelInvalidError': 'канал недоступен',
+}
+
+
+def gave_up_line(gave_up):
+    """«Не удалось подписаться: …» for the completion notice: [(username, reason)] grouped
+    by a readable reason; the attempts ceiling / transient errors -> «читаю без подписки»."""
+    groups = {}
+    for name, reason in gave_up:
+        groups.setdefault(_GAVE_UP_REASONS.get(reason, 'читаю без подписки'), []).append(name)
+    parts = [', '.join('@' + name for name in names) + ' — ' + label
+             for label, names in groups.items()]
+    return 'Не удалось подписаться: ' + '; '.join(parts) if parts else ''
+
+
 def completion_text(new, counts, total, gave_up=()):
-    """`gave_up` — starter channels not joined after the attempts ceiling (3а)."""
+    """`gave_up` — [(username, reason)] starter channels the bot did not join (3а, Зб)."""
     push, pull, queued, requested, failed, _ = _progress_counts(counts, total)
     delta = f'+{new} новых · ' if type(new) is int else ''
     text = (f'Онбординг каналов завершён: {delta}всего на чтении {push + pull} · ошибок {failed}\n'
             f'Подробно: push {push} — подписка, pull {pull} — чтение без подписки'
             f' · ждут подключения {queued} · ждут одобрения заявки {requested}')
     if gave_up:
-        text += ('\nНе удалось подписаться: ' + ', '.join('@' + name for name in gave_up)
-                 + ' — читаю без подписки')
+        text += '\n' + gave_up_line(gave_up)
     return text

@@ -74,7 +74,7 @@ def test_starter_quota_general_once_and_direction_once():
     empty = parse_starter_state(None)
     assert starter_quota(empty, 'hr', targeted=10, general=20) == (10, 20)
     after = starter_state_after(empty, 'hr', 'p1', targeted_given=True, general_given=True)
-    assert after == {'directions': ['hr'], 'general': True, 'profiles': ['p1']}
+    assert after == {'directions': ['hr'], 'general': True, 'profiles': {'p1': 'hr'}}
     assert starter_quota(after, 'engineering', targeted=10, general=20) == (10, 0)
     assert starter_quota(after, 'hr', targeted=10, general=20) is None
 
@@ -84,15 +84,15 @@ def test_starter_state_after_marks_only_what_was_queued():
     assert starter_state_after(empty, 'hr', 'p', targeted_given=False,
                                general_given=False) == empty
     assert starter_state_after(empty, 'hr', 'p', targeted_given=False, general_given=True) == {
-        'directions': [], 'general': True, 'profiles': []}
+        'directions': [], 'general': True, 'profiles': {}}
 
 
 def test_parse_starter_state_broken_is_not_nothing_given():
     # Класс B: битое состояние ≠ «ничего не выдано» — общие повторно не даём.
-    assert parse_starter_state('{oops') == {'directions': [], 'general': True, 'profiles': []}
-    assert parse_starter_state('[1]') == {'directions': [], 'general': True, 'profiles': []}
+    assert parse_starter_state('{oops') == {'directions': [], 'general': True, 'profiles': {}}
+    assert parse_starter_state('[1]') == {'directions': [], 'general': True, 'profiles': {}}
     assert parse_starter_state(json.dumps({'directions': ['hr', 3], 'general': False})) == {
-        'directions': ['hr'], 'general': False, 'profiles': []}
+        'directions': ['hr'], 'general': False, 'profiles': {}}
 
 
 def test_split_starter_and_report_lists():
@@ -135,7 +135,7 @@ def test_first_profile_gets_targeted_plus_general_as_pull(tmp_path, monkeypatch)
         assert '• @hr_a\n• @hr_b' in text and '• @all_c' in text and 'dev_a' not in text
         assert json.loads(ctx.db.get_meta(STARTER_META_KEY)) == {'directions': ['hr'],
                                                                  'general': True,
-                                                                 'profiles': ['hr']}
+                                                                 'profiles': {'hr': 'hr'}}
     finally:
         ctx.db.close()
 
@@ -188,6 +188,42 @@ def test_same_direction_again_adds_nothing(tmp_path, monkeypatch):
         ctx.db.close()
 
 
+def test_repeat_with_changed_direction_gets_new_targeted_only(tmp_path, monkeypatch):
+    # Жа: повторная анкета с другим направлением — набор под новое, общие не дублируем.
+    profiles = {'me': _hr()}
+    ctx = _ctx(tmp_path, monkeypatch, profiles, targeted=1, general=1)
+    try:
+        _catalog(ctx.db, [('hr_a', 'hr', 9), ('dev_a', 'engineering', 9),
+                          ('dev_b', 'engineering', 8), ('all_a', 'mixed', 9), ('all_b', 'mixed', 8)])
+        start_starter_channels(ctx, 'me')
+        assert set(_queued(ctx.db)) == {'hr_a', 'all_a'}
+        profiles['me'] = _eng()
+        text = start_starter_channels(ctx, 'me')
+        assert set(_queued(ctx.db)) == {'hr_a', 'all_a', 'dev_a'} and '• @dev_a' in text
+        assert json.loads(ctx.db.get_meta(STARTER_META_KEY))['profiles'] == {'me': 'engineering'}
+        assert 'под этот профиль уже подключены' in start_starter_channels(ctx, 'me')
+    finally:
+        ctx.db.close()
+
+
+def test_deleted_or_renamed_profiles_pruned_from_state(tmp_path, monkeypatch):
+    # Находка 5: удалённый / переименованный профиль не числится в состоянии.
+    from part_tg_monitor.channel_onboard import prune_starter_profiles
+    state = {'directions': ['hr'], 'general': True, 'profiles': {'old': 'hr', 'me': 'hr'}}
+    assert prune_starter_profiles(state, {'me'})['profiles'] == {'me': 'hr'}
+    profiles = {'old': _hr()}
+    ctx = _ctx(tmp_path, monkeypatch, profiles, targeted=1, general=1)
+    try:
+        _catalog(ctx.db, [('hr_a', 'hr', 9), ('all_a', 'mixed', 9)])
+        start_starter_channels(ctx, 'old')
+        profiles['new'] = profiles.pop('old')   # переименовали
+        text = start_starter_channels(ctx, 'new')
+        assert 'для другого твоего профиля' in text
+        assert json.loads(ctx.db.get_meta(STARTER_META_KEY))['profiles'] == {'new': 'hr'}
+    finally:
+        ctx.db.close()
+
+
 def test_already_listened_or_queued_channels_are_skipped(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()}, targeted=1, general=1)
     try:
@@ -231,14 +267,12 @@ def _active_pull(db, name, *, was_member=0):
 def test_next_join_needs_cached_peer(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
     try:
-        _starter_rows(ctx.db, [('queued', 5)])
+        _starter_rows(ctx.db, [('queued', 5), ('ready', 5)])
         assert ctx.db.onboard_next_join(3) is None   # ещё не прочитан pull — резолва не делаем
-        _active_pull(ctx.db, 'ready')
+        ctx.db.onboard_mark('ready', status='active', peer_id=11, access_hash=22)
         ctx.db.onboard_enqueue([('plain', 'pull', 9)])
         ctx.db.onboard_mark('plain', status='active', peer_id=1, access_hash=2)
         # 1в: пока хоть один стартовый канал набора не на чтении — не вступаем ни в один.
-        ctx.db.conn.execute("UPDATE channel_onboard SET queued_at='2026-01-01T00:00:00+00:00'")
-        ctx.db.conn.commit()
         assert ctx.db.onboard_next_join(3) is None
         ctx.db.onboard_mark('queued', status='joining')
         assert ctx.db.onboard_next_join(3) is None
@@ -254,10 +288,29 @@ def test_stuck_read_row_stops_blocking_after_wait_attempts(tmp_path, monkeypatch
     try:
         _starter_rows(ctx.db, [('stuck', 5), ('ready', 4)])
         ctx.db.onboard_mark('ready', status='active', peer_id=1, access_hash=2)
-        ctx.db.onboard_mark('stuck', attempts=2)
+        ctx.db.onboard_mark('stuck', read_failures=2, attempts=9)
         assert ctx.db.onboard_next_join(3) is None
-        ctx.db.onboard_mark('stuck', attempts=3)
+        ctx.db.onboard_mark('stuck', read_failures=3)
         assert ctx.db.onboard_next_join(3)['username'] == 'ready'
+    finally:
+        ctx.db.close()
+
+
+def test_floodwait_does_not_count_as_read_failure(tmp_path, monkeypatch):
+    # Находка 4: ожидание FloodWait — не неудача подключения на чтение.
+    from part_tg_monitor.channel_onboard_io import _record_error
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    try:
+        _starter_rows(ctx.db, [('stuck', 5)])
+        for _ in range(3):
+            _record_error(ctx, _queued(ctx.db)['stuck'], 'FloodWaitError', flood=True)
+        row = _queued(ctx.db)['stuck']
+        assert (row['attempts'], row['read_failures']) == (3, 0)
+        _record_error(ctx, row, 'TimeoutError')
+        assert _queued(ctx.db)['stuck']['read_failures'] == 1
+        ctx.db.onboard_enqueue([('plain', 'pull', 1)])
+        _record_error(ctx, _queued(ctx.db)['plain'], 'TimeoutError')
+        assert _queued(ctx.db)['plain']['read_failures'] == 0   # не стартовый — не трогаем
     finally:
         ctx.db.close()
 
@@ -267,9 +320,10 @@ def test_second_profile_set_does_not_block_first_set_joins(tmp_path, monkeypatch
     ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
     try:
         _starter_rows(ctx.db, [('first', 5)])
-        ctx.db.onboard_mark('first', status='active', peer_id=1, access_hash=2,
-                            queued_at='2026-01-01T00:00:00+00:00')
+        ctx.db.onboard_mark('first', status='active', peer_id=1, access_hash=2)
         _starter_rows(ctx.db, [('second', 5)])   # другой набор, ещё не на чтении
+        rows = _queued(ctx.db)
+        assert rows['first']['starter_set'] and rows['first']['starter_set'] != rows['second']['starter_set']
         assert ctx.db.onboard_next_join(3)['username'] == 'first'
     finally:
         ctx.db.close()
@@ -288,10 +342,71 @@ def test_completion_lists_channels_not_joined_after_ceiling(tmp_path, monkeypatc
 
         asyncio.run(join_one(ctx, ctx.db.onboard_next_join(3), join))
         gave_up = ctx.db.onboard_join_gave_up_since('2000-01-01')
-        assert gave_up == ['xchan']
+        assert gave_up == [('xchan', 'attempts')]
         text = completion_text(0, {('pull', 'active'): 1}, 1, gave_up)
         assert text.endswith('\nНе удалось подписаться: @xchan — читаю без подписки')
         assert 'Не удалось' not in completion_text(0, {('pull', 'active'): 1}, 1)
+    finally:
+        ctx.db.close()
+
+
+def test_permanent_join_refusals_listed_with_reason(tmp_path, monkeypatch):
+    # Зб: закрытый канал / заявка — тоже в строке, с понятной пометкой; removed — нет.
+    from part_tg_monitor.channel_onboard import gave_up_line
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    try:
+        _starter_rows(ctx.db, [('closed', 5), ('asked', 4), ('gone', 3)])
+        for i, name in enumerate(('closed', 'asked', 'gone'), 1):
+            ctx.db.onboard_mark(name, status='active', peer_id=i, access_hash=i)
+        results = {'closed': JoinResult(JoinOutcome.JOIN_FAILED, None, 'ChannelPrivateError'),
+                   'asked': JoinResult(JoinOutcome.JOIN_FAILED, None, 'InviteRequestSentError'),
+                   'gone': JoinResult(JoinOutcome.REMOVED)}
+
+        async def join(name, **kwargs):
+            return results[name]
+
+        for name in ('closed', 'asked', 'gone'):
+            asyncio.run(join_one(ctx, _queued(ctx.db)[name], join))
+        gave_up = ctx.db.onboard_join_gave_up_since('2000-01-01')
+        assert gave_up == [('asked', 'InviteRequestSentError'), ('closed', 'ChannelPrivateError')]
+        assert gave_up_line(gave_up + [('slow', 'attempts')]) == (
+            'Не удалось подписаться: @asked — отправил заявку на вступление; '
+            '@closed — канал закрыт; @slow — читаю без подписки')
+    finally:
+        ctx.db.close()
+
+
+def test_loop_completion_notice_lists_not_joined(tmp_path, monkeypatch):
+    # Находка 6: сквозной путь цикл → «онбординг завершён» со строкой «Не удалось подписаться».
+    ctx = _ctx(tmp_path, monkeypatch, {'hr': _hr()})
+    ctx.app.cfg.onboard.starter_join_max_attempts = 1
+    sent = []
+
+    async def send(text):
+        sent.append(text)
+
+    class Stop(Exception):
+        pass
+
+    async def stop_sleep(*args, **kwargs):
+        raise Stop
+
+    async def no_check(*args, **kwargs):
+        return False
+
+    ctx.notifier = SimpleNamespace(send=send)
+    monkeypatch.setattr(io, 'background_sleep', stop_sleep)
+    monkeypatch.setattr(io, 'maybe_check_manual_unsubscribes', no_check)
+    try:
+        _active_pull(ctx.db, 'xchan')
+
+        async def join(name, **kwargs):
+            return JoinResult(JoinOutcome.JOIN_FAILED, None, 'TimeoutError')
+
+        with pytest.raises(Stop):
+            asyncio.run(io.onboard_loop(ctx, None, join, None))
+        assert len(sent) == 1 and sent[0].startswith('Онбординг каналов завершён')
+        assert sent[0].endswith('Не удалось подписаться: @xchan — читаю без подписки')
     finally:
         ctx.db.close()
 
@@ -511,7 +626,7 @@ def test_nothing_queued_does_not_mark_quota_given(tmp_path, monkeypatch):
         start_starter_channels(ctx, 'hr')
         assert json.loads(ctx.db.get_meta(STARTER_META_KEY)) == {'directions': [],
                                                                  'general': False,
-                                                                 'profiles': []}
+                                                                 'profiles': {}}
         ctx.app.cfg.tg_monitor.channels = []
         start_starter_channels(ctx, 'hr')
         assert set(_queued(ctx.db)) == {'hr_a', 'all_a'}
@@ -554,7 +669,7 @@ def test_concurrent_run_does_not_duplicate_general(tmp_path, monkeypatch):
         start_starter_channels(ctx, 'qa')
         assert set(_queued(ctx.db)) == {'dev_a'}
         assert json.loads(real_get(STARTER_META_KEY)) == {'directions': ['hr', 'engineering'],
-                                                          'general': True, 'profiles': ['qa']}
+                                                          'general': True, 'profiles': {'qa': 'engineering'}}
     finally:
         ctx.db.close()
 

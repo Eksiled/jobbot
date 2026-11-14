@@ -97,13 +97,15 @@
   IGNORE — существующую строку каталога не перезаписывает),   `onboard_requested_due` (заявки на вступление к проверке), `next_onboard_observation` (монотонный номер снапшота диалогов для правила двух проверок, meta
   `onboard_observation_sequence`), `onboard_pull_active` (активные pull + push с `join_state='final_read'` — им нужен
   один догон, #150 К6), `onboard_enqueue_starter(rows, *, meta_key, expected_meta, meta_value) -> list[str] | None` (#150 К6:
-  `(username, score)` → pull + `join_state='wanted'`, INSERT OR IGNORE + запись meta в одной транзакции (SAVEPOINT) с
+  `(username, score)` → pull + `join_state='wanted'` + общий для прогона `starter_set` (uuid), INSERT OR IGNORE + запись meta в одной транзакции (SAVEPOINT) с
   compare-and-set: meta уже не `expected_meta` → ничего не пишет, `None` (вызывающий пересчитывает); `meta_value` —
   `callable(inserted) -> str`; возвращает вставленные имена), `onboard_next_join(read_wait_attempts)` (следующая активная pull-строка с
   `join_state='wanted'` и кэшем `peer_id`+`access_hash` — по `join_attempts` ASC, `quality_score` DESC; пусто, пока
-  строка ТОГО ЖЕ набора (тот же `queued_at`) ещё в `queued`/`joining` и у неё меньше `read_wait_attempts` попыток —
-  1в/1а), `onboard_join_gave_up_since(since)` (каналы `action_log tg_onboard/join_gave_up` — для «онбординг завершён»). Колонки `channel_onboard.join_state` / `join_attempts`
-  (миграция `_MIGRATIONS`), `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
+  строка ТОГО ЖЕ набора (тот же `starter_set`) ещё в `queued`/`joining` и у неё меньше `read_wait_attempts`
+  неудач `read_failures` (FloodWait не считается) — 1в/1а), `onboard_join_gave_up_since(since)` → `[(username,
+  reason)]` (последняя причина на канал из `action_log tg_onboard/join_gave_up`: `attempts` — потолок, иначе имя ошибки
+  Telegram — для «онбординг завершён»). Колонки `channel_onboard.join_state` / `join_attempts` / `starter_set` /
+  `read_failures` (миграция `_MIGRATIONS`; индекс `ix_onboard_starter_set` — в `_migrate` после ALTER), `onboard_catalog_candidates(spam_cutoff, *, with_samples=True)`
   (#153, 14.11 — по меткам каталога: `status <> 'rejected'`, `purpose='vacancies'`, `liveness IN (active_30d,
   active_90d)`, `kind IN (channel, chat)`, `spam_share` NULL или `< cutoff`; `tier` НЕ фильтр — только вторичный
   ключ сортировки в `starter_set`; порядок `quality_score DESC, username`; `with_samples=False` — те же строки без

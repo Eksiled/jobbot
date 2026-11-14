@@ -85,6 +85,17 @@ class ModelsCfg(BaseModel):
     generation: str = "qwen2.5:7b"        # для провайдера: модель генерации
     relevance: str = "qwen2.5:7b"         # модель фильтра релевантности
     ollama_host: str = "http://localhost:11434"
+    request_timeout_sec: float = Field(default=60, gt=0)  # cloud request timeout
+    request_attempts: int = Field(default=3, ge=1)  # total cloud attempts
+    retry_pauses_sec: list[float] = Field(default_factory=lambda: [2, 6])
+    ollama_timeout_sec: float = Field(default=300, gt=0)  # local cold load
+
+    @field_validator("retry_pauses_sec")
+    @classmethod
+    def _validate_retry_pauses(cls, values: list[float]) -> list[float]:
+        if any(not value >= 0 for value in values):
+            raise ValueError("retry pauses must be nonnegative")
+        return values
 
 
 _GLOBAL_KEYWORDS_WARNED = False

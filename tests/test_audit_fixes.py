@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -47,6 +48,10 @@ def test_empty_deepseek_falls_back():
     fallback = SimpleNamespace(relevance=Mock(return_value=(True, 'fallback')))
     gen = generator('', fallback)
     gen.provider = 'deepseek'
+    gen.request_attempts = 1
+    gen.request_timeout_sec = 1
+    gen._abandoned_lock = threading.Lock()
+    gen._abandoned_workers = []
     gen.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
         create=Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))])))))
     gen._call = TextGen._call.__get__(gen)

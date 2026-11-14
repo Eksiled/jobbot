@@ -16,6 +16,7 @@ import math
 import random
 import re
 import threading
+import time
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from typing import Any
 
 from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
-from core.config import Profile
+from core.config import ModelsCfg, Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.language_req import LANGUAGES
 from core.letter_flags import detect_flags, flags_instruction
@@ -37,6 +38,8 @@ from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
 
 LETTER_VARIANT = "base"
 VOICE_VARIANT = "voice"
+# Technical safety limit for timed-out requests still holding threads/connections.
+MAX_ABANDONED_CALLS = 8
 
 
 def pick_variant(mode, voice_share=0.5, rand=random.random):
@@ -888,7 +891,23 @@ def render_profile_short(profile: Profile) -> str:
 class TextGen:
     def __init__(self, provider: str, generation_model: str, relevance_model: str,
                  api_key: str = "", ollama_host: str = "http://localhost:11434",
-                 db: Any | None = None, fallback: TextGen | None = None):
+                 db: Any | None = None, fallback: TextGen | None = None, *,
+                 request_timeout_sec: float | None = None, request_attempts: int | None = None,
+                 retry_pauses_sec: list[float] | None = None, ollama_timeout_sec: float | None = None):
+        defaults = ModelsCfg()
+        self.request_timeout_sec = defaults.request_timeout_sec if request_timeout_sec is None else request_timeout_sec
+        self.request_attempts = defaults.request_attempts if request_attempts is None else request_attempts
+        self.retry_pauses_sec = list(defaults.retry_pauses_sec if retry_pauses_sec is None else retry_pauses_sec)
+        self.ollama_timeout_sec = defaults.ollama_timeout_sec if ollama_timeout_sec is None else ollama_timeout_sec
+        if self.request_attempts < 1:
+            raise ValueError("request_attempts must be at least 1")
+        if self.request_timeout_sec <= 0 or self.ollama_timeout_sec <= 0:
+            raise ValueError("request timeouts must be positive")
+        if any(pause < 0 for pause in self.retry_pauses_sec):
+            raise ValueError("retry pauses must be non-negative")
+        self._sleep = time.sleep
+        self._abandoned_lock = threading.Lock()
+        self._abandoned_workers = []
         self.provider = provider
         self.generation_model = generation_model
         self.relevance_model = relevance_model
@@ -901,22 +920,25 @@ class TextGen:
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
             import anthropic
-            self._anthropic = anthropic
-            self.client = anthropic.Anthropic(api_key=api_key)
+            self.client = anthropic.Anthropic(api_key=api_key, timeout=self.request_timeout_sec, max_retries=0)
         elif provider == "ollama":
             import ollama
             # большой таймаут: холодная загрузка 7B в VRAM может занять ~2-3 мин
-            self.client = ollama.Client(host=ollama_host, timeout=300)
+            self.client = ollama.Client(host=ollama_host, timeout=self.ollama_timeout_sec)
         elif provider == "gemini":
             if not api_key:
                 raise ValueError("GEMINI_API_KEY не задан (см. .env)")
             from google import genai
-            self.client = genai.Client(api_key=api_key)
+            from google.genai import types
+            self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
+                timeout=max(1, math.ceil(self.request_timeout_sec * 1000)),
+                retry_options=types.HttpRetryOptions(attempts=1)))
         elif provider == "deepseek":
             if not api_key:
                 raise ValueError("DEEPSEEK_API_KEY не задан (см. .env)")
             from openai import OpenAI
-            self.client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+            self.client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com",
+                                 timeout=self.request_timeout_sec, max_retries=0)
         else:
             raise ValueError(f"Неизвестный models.provider: {provider!r}")
 
@@ -930,6 +952,77 @@ class TextGen:
         self.set_private_values([*self.private_values, *private_values(profiles)])
 
     # ---------------- низкоуровневый вызов ----------------
+    def _is_transient(self, exc: Exception) -> bool:
+        for attr in ("status_code", "code"):
+            status = getattr(exc, attr, None)
+            if type(status) is int:
+                return status in (408, 429) or 500 <= status < 600
+        import httpx
+        if isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError)):
+            return True
+        if self.provider == "deepseek":
+            from openai import APIConnectionError
+            return isinstance(exc, APIConnectionError)
+        if self.provider == "anthropic":
+            from anthropic import APIConnectionError
+            return isinstance(exc, APIConnectionError)
+        return False
+
+    def _run_with_deadline(self, call):
+        result = []
+        errors = []
+
+        def run():
+            try:
+                result.append(call())
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(self.request_timeout_sec)
+        if worker.is_alive():
+            # The abandoned daemon can finish when the server closes the connection.
+            with self._abandoned_lock:
+                self._abandoned_workers.append(worker)
+            raise TimeoutError(f"no complete response in {self.request_timeout_sec} s")
+        if errors:
+            raise errors[0]
+        return result[0]
+
+    def _retry_cloud(self, provider: str, model: str, call):
+        def hanging_count():
+            with self._abandoned_lock:
+                self._abandoned_workers = [worker for worker in self._abandoned_workers if worker.is_alive()]
+                return len(self._abandoned_workers)
+
+        def check_stalled():
+            hanging = hanging_count()
+            if hanging >= MAX_ABANDONED_CALLS:
+                message = f"{provider} skipped because {hanging} timed-out requests are still hanging"
+                logging.getLogger("jobbot").warning(message)
+                raise RuntimeError(message)
+
+        for attempt in range(1, self.request_attempts + 1):
+            check_stalled()
+            if attempt > 1 and self.retry_pauses_sec:
+                delay = self.retry_pauses_sec[min(attempt - 2, len(self.retry_pauses_sec) - 1)]
+                self._sleep(delay)
+                check_stalled()
+            try:
+                return self._run_with_deadline(call)
+            except Exception as exc:
+                transient = self._is_transient(exc)
+                stalled = hanging_count() >= MAX_ABANDONED_CALLS
+                retry = transient and attempt < self.request_attempts and not stalled
+                logging.getLogger("jobbot").warning(
+                    "%s model=%s attempt %s/%s: %s: %s; retry=%s", provider, model,
+                    attempt, self.request_attempts, type(exc).__name__, exc, retry)
+                if stalled and transient and attempt < self.request_attempts:
+                    check_stalled()
+                if not retry:
+                    raise RuntimeError(f"{provider} недоступен: {exc}") from exc
+
     def _call(self, model: str, prompt: str, max_tokens: int,
               effort: str | None = None, temperature: float = 0.3) -> str:
         if self.provider == "ollama":
@@ -945,14 +1038,11 @@ class TextGen:
 
     def _call_deepseek(self, model: str, prompt: str, max_tokens: int,
                        temperature: float) -> str:
-        try:
-            resp = self.client.chat.completions.create(
+        resp = self._retry_cloud("DeepSeek", model, lambda: self.client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=max_tokens, temperature=temperature,
-            )
-        except Exception as e:
-            raise RuntimeError(f"DeepSeek недоступен: {e}") from e
+            ))
         result = (resp.choices[0].message.content or "").strip()
         if not result:
             raise RuntimeError("DeepSeek вернул пустой ответ")
@@ -967,14 +1057,11 @@ class TextGen:
         try:
             cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         except Exception:
-            pass
-        try:
-            resp = self.client.models.generate_content(
+            logging.getLogger("jobbot").warning("Gemini: thinking configuration unavailable", exc_info=True)
+        resp = self._retry_cloud("Gemini", model, lambda: self.client.models.generate_content(
                 model=model, contents=prompt,
                 config=types.GenerateContentConfig(**cfg_kwargs),
-            )
-        except Exception as e:
-            raise RuntimeError(f"Gemini недоступен: {e}") from e
+            ))
         result = (resp.text or "").strip()
         if not result:
             raise RuntimeError("Gemini вернул пустой ответ")
@@ -990,13 +1077,7 @@ class TextGen:
         }
         if effort:
             kwargs["output_config"] = {"effort": effort}
-        try:
-            msg = self.client.messages.create(**kwargs)
-        except self._anthropic.APIStatusError as e:
-            code = getattr(e, "status_code", "?")
-            raise RuntimeError(f"Claude API ошибка {code}: {e}") from e
-        except self._anthropic.APIConnectionError as e:
-            raise RuntimeError(f"Claude API недоступен: {e}") from e
+        msg = self._retry_cloud("Claude API", model, lambda: self.client.messages.create(**kwargs))
         result = self._extract_text(msg)
         if not result:
             raise RuntimeError("Claude вернул пустой ответ")
@@ -1551,6 +1632,10 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
     import logging
     m = models_cfg
     log = log or logging.getLogger("jobbot")
+    request_options = dict(request_timeout_sec=m.request_timeout_sec,
+                           request_attempts=m.request_attempts,
+                           retry_pauses_sec=m.retry_pauses_sec,
+                           ollama_timeout_sec=m.ollama_timeout_sec)
     def guarded(generator):
         if profiles is not None:
             generator.refresh_private_values(profiles)
@@ -1558,7 +1643,7 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
     try:
         if m.provider == "ollama":
             tg = TextGen(provider="ollama", generation_model=m.generation,
-                         relevance_model=m.relevance, ollama_host=m.ollama_host, db=db)
+                         relevance_model=m.relevance, ollama_host=m.ollama_host, db=db, **request_options)
             log.info("LLM: ollama (%s), фильтр релевантности включён", m.relevance)
             return guarded(tg)
         if m.provider in ("gemini", "deepseek"):
@@ -1571,11 +1656,12 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
             fb = None
             try:   # локальный фолбэк на случай сбоя/лимита облака
                 fb = TextGen(provider="ollama", generation_model="qwen2.5:7b",
-                             relevance_model="qwen2.5:7b", ollama_host=m.ollama_host, db=db)
+                             relevance_model="qwen2.5:7b", ollama_host=m.ollama_host, db=db, **request_options)
             except Exception:
+                log.warning("LLM: не удалось инициализировать ollama fallback", exc_info=True)
                 fb = None
             tg = TextGen(provider=m.provider, generation_model=m.generation,
-                         relevance_model=m.relevance, api_key=key, db=db, fallback=fb)
+                         relevance_model=m.relevance, api_key=key, db=db, fallback=fb, **request_options)
             log.info("LLM: %s (%s) + фолбэк ollama(qwen2.5:7b): %s",
                      m.provider, m.relevance, "да" if fb else "нет")
             return guarded(tg)
@@ -1585,7 +1671,7 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
                 return None
             tg = TextGen(provider="anthropic", generation_model=m.generation,
                          relevance_model=m.relevance,
-                         api_key=settings.anthropic_api_key, db=db)
+                         api_key=settings.anthropic_api_key, db=db, **request_options)
             log.info("LLM: anthropic (%s)", m.relevance)
             return guarded(tg)
         log.warning("LLM недоступна (неизвестный provider=%s) — только ключевые слова", m.provider)

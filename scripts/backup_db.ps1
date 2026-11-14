@@ -9,6 +9,15 @@ $src  = Join-Path $proj 'data\db.sqlite'
 $dir  = Join-Path $proj 'data\backups'
 $py   = Join-Path $proj '.venv\Scripts\python.exe'
 
+function Write-BackupLog([string]$Level, [string]$Message) {
+    try {
+        New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
+        $messageLine = $Message -replace '[\r\n]+', ' ' -replace '[^\x20-\x7e]', '?'
+        $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + " $Level $messageLine"
+        Add-Content -LiteralPath (Join-Path $dir 'backup.log') -Value $line -Encoding ASCII -ErrorAction Stop
+    } catch { }
+}
+
 if ($Tag -and $Tag -cnotmatch '^[A-Za-z0-9_-]+$') { Write-Error 'Invalid backup tag'; exit 1 }
 if (-not (Test-Path $py)) { Write-Error "venv python not found: $py"; exit 1 }
 
@@ -23,17 +32,37 @@ if ($DryRun) {
     $dst = Join-Path $dir $name
 
     # Consistent snapshot including WAL contents via SQLite's online backup API.
-    & $py -I -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$src" "$dst"
-    if ($LASTEXITCODE -ne 0) { Write-Error "sqlite backup failed (exit $LASTEXITCODE)"; exit 1 }
+    $backupFailure = $null
+    try {
+        & $py -I -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$src" "$dst"
+        if ($LASTEXITCODE -ne 0) { $backupFailure = "exit $LASTEXITCODE" }
+    } catch {
+        $backupFailure = $_.ToString()
+    }
+    if ($null -ne $backupFailure) {
+        foreach ($path in @($dst, "$dst-journal", "$dst-wal", "$dst-shm")) {
+            try { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        Write-BackupLog 'ERROR' "backup failed: $backupFailure"
+        Write-Error "sqlite backup failed: $backupFailure" -ErrorAction Continue
+        exit 1
+    }
     $rotationArgs += @('--protect', $name)
 }
 
 # Rotation must never fail a backup that already succeeded: no Stop on native stderr, catch launch errors.
 $ErrorActionPreference = 'Continue'
 try {
-    & $py @rotationArgs
-    if ($LASTEXITCODE -ne 0) { Write-Warning "backup rotation failed (exit $LASTEXITCODE)" }
+    $rotationOutput = @(& $py @rotationArgs 2>&1)
+    $rotationExit = $LASTEXITCODE
+    $rotationOutput | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Output $_.ToString() } else { Write-Output $_ } }
+    if ($rotationExit -ne 0) {
+        $details = "exit $rotationExit; " + (($rotationOutput | ForEach-Object { $_.ToString() }) -join ' ')
+        Write-BackupLog 'ERROR' "rotation failed: $details"
+        Write-Warning "backup rotation failed (exit $rotationExit)"
+    }
 } catch {
+    Write-BackupLog 'ERROR' ("rotation failed: " + $_.ToString())
     Write-Warning ("backup rotation failed: " + $_)
 }
 

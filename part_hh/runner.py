@@ -27,7 +27,7 @@ from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
 from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, LettersCfg, profile_is_empty
 from core.context import AppContext
 from core.db import utcnow_iso
-from core.hh_dedup import hh_canonical_key
+from core.hh_dedup import dedup_roles, hh_canonical_key
 from core.hh_delivery import tg_hh_block_reason
 from core.language_req import (
     cap_profiles,
@@ -45,12 +45,13 @@ from core.relocation import (
     office_format,
     relocation_verdict,
 )
-from core.remote_geo import geo_eligible_profiles
+from core.remote_geo import geo_eligible_profiles, relocation_ready_codes
 from core.scoring import (
     ProfileScores,
     best_key_from_scores,
     build_hh_search,
     ctx_profiles,
+    gate_profiles,
     match_lines,
     profile_choices_for_vacancy,
     profile_for_vacancy,
@@ -77,7 +78,7 @@ from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
-from part_tg_monitor.filtering import keyword_match
+from part_tg_monitor.filtering import gate_eligible_profiles, profile_keyword_gate
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
 TRIAGE_OPTIONS = [("apply", "✍️ Откликнуться"), ("defer", "📌 Отложить"),
@@ -90,7 +91,7 @@ _ANALYSIS_FAILS: dict[str, int] = {}
 _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
 _profile_missing_logged = False
-_roles_missing_notified = False
+_missing_roles_alert_lock = asyncio.Lock()
 
 
 class HHAnalysisUnparsed(Exception):
@@ -111,8 +112,9 @@ class HHOfficeCut(Exception):
     pass
 
 
-async def _analyze_profiles(ctx, text):
-    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+async def _analyze_profiles(ctx, text, profiles=None):
+    if profiles is None:
+        profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
     cfg = getattr(ctx.app, 'cfg', None)
     cap = language_settings(cfg, profiles)
     cut_format = office_format(text) if getattr(text, 'description_found', True) else None
@@ -134,7 +136,7 @@ async def _analyze_profiles(ctx, text):
         return analysis.get('score', 0), analysis.get('reason', '')
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
@@ -257,7 +259,7 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     await nf.send('✍️ Пишу сопроводительное…')
                     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
                     variant = pick_variant(letters.variant_mode, letters.voice_share)
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title, salary=salary)
+                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title, salary=salary, cfg=ctx.app.cfg)
                     cover_cache[chosen] = (cover, variant)
                 cover, variant = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant):
@@ -328,18 +330,19 @@ async def _human_delay(pair) -> None:
     await asyncio.sleep(random.uniform(lo, hi))
 
 
-def gate_skip_reason(kw_reason: str) -> str:
-    """Человекочитаемая причина среза HH-гейта из reason от keyword_match.
+HH_NO_KEYWORDS_REASON = "в вакансии нет ключевых слов профиля"
 
-    В HH-контексте role_exclude передаётся в слот stop_words, поэтому вердикт
-    'стоп-слово: X' здесь — это всегда role_exclude (нецелевая роль, напр.
-    массовый подбор). Разделяем два разных исхода, чтобы перескрин был
-    самодиагностируемым и 'правильно выкинули массовку' не путалось с
-    'потеряли HR-роль' (класс B: не схлопывать разные вердикты в один)."""
-    if kw_reason.startswith("стоп-слово"):
+
+def gate_skip_reason(kw_reason: str) -> str:
+    """Человекочитаемая причина среза HH-гейта из reason keyword-гейта по профилям.
+
+    'role_exclude: X' (у профиля был ключ, но роль нецелевая) отделяем от «нет ключей
+    профиля», чтобы перескрин был самодиагностируемым (класс B: не схлопывать разные
+    вердикты в один). HH-гейт глобальные стоп-слова не применяет."""
+    if kw_reason.startswith("role_exclude"):
         token = kw_reason.split(":", 1)[1].strip() if ":" in kw_reason else ""
         return f"role_exclude: {token}".strip().rstrip(":")
-    return "не HR-роль (нет ключа)"
+    return HH_NO_KEYWORDS_REASON
 
 
 def _fmt_pub(published_iso: str | None) -> str | None:
@@ -532,7 +535,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)), tg_deferred_options(cur),
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -679,7 +682,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             options = ([('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
                        if previous_status == 'needs_manual' else tg_deferred_options(cur))
             choice = await nf.triage(
-                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx)),
+                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg),
                 options, header="Без реакции:")
             if ctx.hh_stop_requested:
                 break
@@ -795,7 +798,7 @@ async def _guarded_page(ctx):
     async with _HH_LOCK:
         if paused(ctx):
             raise HHPaused
-        async with hh_page() as page:
+        async with hh_page(cfg=ctx.app.cfg.hh) as page:
             yield page
 
 
@@ -916,7 +919,12 @@ async def _ensure_v2(ctx, vac_id, text, required=None) -> bool:
         return False
 
 
-def _screen_card_pending(ctx, v, cfg) -> bool:
+def _dedup_roles(ctx) -> tuple[str, ...]:
+    """Роли всех профилей (target_roles + adjacent_roles) для hh_canonical_key."""
+    return dedup_roles(gate_profiles(ctx))
+
+
+def _screen_card_pending(ctx, v, cfg, roles=()) -> bool:
     """Пойдёт ли карточка скрининга владельцу — те же условия, что под локом, но без записей в БД."""
     try:
         row = ctx.db.hh_get(v["id"])
@@ -924,17 +932,20 @@ def _screen_card_pending(ctx, v, cfg) -> bool:
             return False
         if ctx.db.hh_delivered(v["id"]):
             return False
-        return not ctx.db.hh_canonical_seen(hh_canonical_key(v["company"], v["title"]), cfg.dedup_region_days)
+        return not ctx.db.hh_canonical_seen(hh_canonical_key(v["company"], v["title"], roles),
+                                            cfg.dedup_region_days)
     except Exception as exc:
         ctx.log.warning('[part_hh] проверка карточки перед v2 не удалась: %s', type(exc).__name__)
         return False
 
 
-async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
+async def _send_screen_results(ctx: AppContext, cards: list, cfg, roles=None) -> int:
     """Разослать карточки скрининга в порядке приоритета: сперва «горящие» (свежие+высокий
     мэтч) мгновенным пингом, затем остальные по убыванию свежесть×мэтч. Квоту НЕ используем
     как блокатор показа — только для пометки «сверх лимита» у горящих."""
     nf = ctx.notifier
+    if roles is None:
+        roles = _dedup_roles(ctx)
     hot, rest = ranking.split_and_sort(cards)
 
     over_quota = False
@@ -948,7 +959,7 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
         text = tail[0] if tail else ''
         # Скоринг v2 в тени — ДО лока доставки: LLM-вызов не держит другие карточки (TG/HH).
         # Сначала дешёвая проверка «карточка ещё пойдёт» (без записей), полные проверки — ниже под локом.
-        if text and _screen_card_pending(ctx, v, cfg):
+        if text and _screen_card_pending(ctx, v, cfg, roles):
             required = info.get('_required_languages') if info else None
             await _ensure_v2(
                 ctx, v["id"], text, required=set(required) if required is not None else None,
@@ -970,7 +981,7 @@ async def _send_screen_results(ctx: AppContext, cards: list, cfg) -> int:
             if ctx.db.hh_delivered(v["id"]):
                 ctx.db.hh_update_pre_send(v["id"], recommendation_delivered_at=utcnow_iso())
                 continue
-            key = hh_canonical_key(v["company"], v["title"])
+            key = hh_canonical_key(v["company"], v["title"], roles)
             if ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
                 ctx.db.hh_update_pre_send(v["id"], status="skipped",
                                           skip_reason="дубль вакансии (другой регион)")
@@ -991,12 +1002,56 @@ def _hh_search_has_roles(search) -> bool:
     return bool(search.professional_role)
 
 
+def missing_roles_alert_decision(bindings, single_roles, alerted):
+    missing = ({b.key for b in bindings if not b.professional_role} if bindings
+               else ({'__single__'} if not single_roles else set()))
+    return missing - set(alerted), set(alerted) - missing
+
+
+async def _alert_missing_roles(ctx):
+    async with _missing_roles_alert_lock:
+        await _alert_missing_roles_locked(ctx)
+
+
+async def _alert_missing_roles_locked(ctx):
+    key = 'hh_roles_missing_alerted'
+    raw = ctx.db.get_meta(key)
+    try:
+        alerted = json.loads(raw) if raw else []
+        if not isinstance(alerted, list) or not all(isinstance(x, str) for x in alerted):
+            raise ValueError('expected list of keys')
+    except (ValueError, TypeError):
+        ctx.log.warning('[part_hh] invalid missing roles alert state', exc_info=True)
+        alerted = []
+    bindings = ctx.app.cfg.resumes
+    pending, cleared = missing_roles_alert_decision(bindings, ctx.app.cfg.hh.search.professional_role, alerted)
+    saved = set(alerted) - cleared
+    if cleared:
+        ctx.db.set_meta(key, json.dumps(sorted(saved), ensure_ascii=False))
+    labels = {b.key: b.title or b.key for b in bindings}
+    for binding_key in sorted(pending):
+        if binding_key == '__single__' and not bindings:
+            message = '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли'
+        else:
+            message = (f'⚠️ У профиля «{labels[binding_key]}» не заданы роли HH — на HH он не ищется. '
+                       'Задай в /panel → HH → 👔 Роли')
+        try:
+            sent = await ctx.notifier.send(message)
+            if sent is None:
+                raise ValueError('notification was not sent')
+        except Exception:
+            ctx.log.warning('[part_hh] failed to send missing roles alert for %s', binding_key, exc_info=True)
+            continue
+        saved.add(binding_key)
+        ctx.db.set_meta(key, json.dumps(sorted(saved), ensure_ascii=False))
+
+
 async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                        max_apply: int | None = None, preview: bool = False,
                        screen_only: bool = False, max_scan: int | None = None) -> None:
     """screen_only=True — фоновый режим: НЕ блокируем подтверждением, а шлём карточку
     мэтча с кнопкой «Откликнуться» и идём дальше (max_scan — размер батча)."""
-    global _profile_missing_logged, _roles_missing_notified
+    global _profile_missing_logged
     if not dry_run and not screen_only and block.markup_paused(ctx):
         await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE)
         return
@@ -1004,6 +1059,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         return
     cfg = ctx.app.cfg.hh
     nf = ctx.notifier
+    await _alert_missing_roles(ctx)
 
     if ctx.textgen is None:
         if not screen_only:
@@ -1033,6 +1089,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     interactive_cards: list = []
     matched_cards: list = []        # screen_only: копим прошедших порог → сортируем свежесть×мэтч
     batch_keys: set = set()         # канон-ключи уже накопленных карточек (дедуп регион-дублей в батче)
+    dedup_role_names = _dedup_roles(ctx)   # роли всех профилей для регион-дедупа (раз на цикл)
     delivery_started = False
     consecutive_analysis_failures = 0
     try:
@@ -1043,13 +1100,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
-                if not _roles_missing_notified:
-                    try:
-                        await nf.send("⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли")
-                    except Exception:
-                        ctx.log.warning("[part_hh] не удалось отправить уведомление об отсутствии ролей", exc_info=True)
-                    else:
-                        _roles_missing_notified = True
                 return
             vacs = await parser.collect_vacancies(page, cfg.base_url, search)
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
@@ -1109,7 +1159,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # Пред-скоринг дедуп регион-дублей (до LLM): batch_keys ловит дубль внутри текущего
                 # батча (ещё не доставленного), hh_canonical_seen — доставленный в прошлом батче/скане.
                 # Не дробим глобальную сортировку свежесть×мэтч (в отличие от раннего флуша).
-                key = hh_canonical_key(v["company"], v["title"])
+                key = hh_canonical_key(v["company"], v["title"], dedup_role_names)
                 if key in batch_keys or ctx.db.hh_canonical_seen(key, cfg.dedup_region_days):
                     ctx.db.add_hh(v["id"], v["title"], v["company"], v["url"], status="found")
                     ctx.db.hh_update_pre_send(v["id"], status="skipped",
@@ -1137,22 +1187,23 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                     text = await parser.fetch_vacancy_text(page, v["url"])
                     description_found = getattr(text, 'description_found', True)
                     published_at = await parser.parse_published_at(page)   # для ранжирования свежесть×мэтч
-                if info is None and text:
-                    kw = ctx.app.cfg.tg_monitor.filter
-                    # HR-ключ в заголовке или описании и отсев нецелевых ролей.
-                    decision, _, kw_reason = keyword_match(
-                        f"{v.get('title', '')}\n{text}", kw.keywords, kw.role_exclude
-                    )
-                    if decision != "pass":
-                        skip = gate_skip_reason(kw_reason)
+                profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+                if info is None:
+                    # Ключ профиля в заголовке или описании и отсев нецелевых ролей
+                    # этого профиля. HH-поиск общий на все резюме -> вакансия проходит,
+                    # если проходит хотя бы для одного профиля (глобальные стоп-слова
+                    # TG здесь не применяются, как и раньше).
+                    gate = profile_keyword_gate(f"{v.get('title', '')}\n{text}", profiles, ())
+                    if not gate.passed:
+                        skip = gate_skip_reason(gate.reason)
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=skip
                         ):
                             continue
                         ctx.log.info("[part_hh] пропуск «%s» (%s)", v["title"], skip)
                         continue
+                    profiles = {key: profiles[key] for key in gate.profiles}
                     cut_format = office_format(text) if description_found else None
-                    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
                     if cut_format and not format_accepting_profiles(profiles, cut_format):
                         if not ctx.db.hh_update_pre_send(
                             v["id"], status="skipped", skip_reason=OFFICE_CUT_REASON
@@ -1173,7 +1224,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 best_key = _recovered_best_key(recovery, ctx.log) if info is not None else None
                 if info is None:
                     try:
-                        result, info = await _analyze_profiles(ctx, text)
+                        result, info = await _analyze_profiles(ctx, text, profiles)
                     except HHOfficeCut:
                         ctx.db.hh_update_pre_send(v['id'], status='skipped', skip_reason=OFFICE_CUT_REASON)
                         continue
@@ -1364,7 +1415,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         # Браузер и лок уже освобождены — теперь шлём отсортированные карточки скрининга.
         if screen_only and matched_cards:
             delivery_started = True
-            delivered = await _send_screen_results(ctx, matched_cards, cfg)
+            delivered = await _send_screen_results(ctx, matched_cards, cfg, dedup_role_names)
             await nf.send(f"🔎 Скрининг HH: показал {delivered} подходящих "
                           f"(просмотрено {scanned}).")
     except HHPaused:
@@ -1595,6 +1646,18 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         await block.report_markup_broken(ctx, source='modal', text=canary.format_modal_alert(url, res.get('screenshot', '')))
 
 
+def _manual_apply_profiles(ctx, hh_text, title, tg_text) -> dict:
+    """Prefer profiles matching HH text, then profiles matching the TG post."""
+    profiles = ctx_profiles(ctx) or {'default': ctx.app.profile}
+    hh_profiles = gate_eligible_profiles(f"{title}\n{hh_text}", profiles, (), llm_without_keywords=False)
+    if hh_profiles:
+        return hh_profiles
+    tg_profiles = gate_eligible_profiles(tg_text, profiles, (), llm_without_keywords=False)
+    if tg_profiles:
+        return tg_profiles
+    # Profiles may have changed since the TG card was sent; allow all as a last resort.
+    return profiles
+
 async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
     if profile_is_empty(ctx.app.profile):
         await ctx.notifier.send(PROFILE_MISSING_NOTICE)
@@ -1662,7 +1725,8 @@ async def apply_from_tg(ctx, tg_vac_id: int, hh_id: str) -> None:
                 ctx.db.update_hh(hh_id, **updates)
         info, score, scores = {}, None, None
         try:
-            result, info = await _analyze_profiles(ctx, text)
+            profiles = _manual_apply_profiles(ctx, text, title, tg['text'])
+            result, info = await _analyze_profiles(ctx, text, profiles)
             scores = result.scores
             score = result.best_score
             if not ctx.db.hh_update_pre_send(

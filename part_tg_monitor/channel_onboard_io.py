@@ -11,6 +11,7 @@ from core.background import background_sleep, mark_progress
 from core.config import add_removed_channel, append_extra_channel
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.scoring import gate_profiles
 from core.timeutils import local_day_start_utc
 from part_tg_monitor.channel_onboard import (
     JoinOutcome,
@@ -531,7 +532,8 @@ async def prune_silent_pull(ctx, read_ok):
             if key:
                 recent.setdefault(str(key).strip().lstrip('@').lower(), []).extend(posts)
         rows = silent_pull_rows(ctx.db.onboard_list(status='active', mode='pull'), relevant, cutoff,
-                                read_ok, recent_posts=recent, filter_cfg=ctx.app.cfg.tg_monitor.filter)
+                                read_ok, recent_posts=recent, filter_cfg=ctx.app.cfg.tg_monitor.filter,
+                                profiles=gate_profiles(ctx))
         for row in rows:
             add_removed_channel(row['username'])
             ctx.db.onboard_mark(row['username'], status='left', left_at=now.isoformat(),

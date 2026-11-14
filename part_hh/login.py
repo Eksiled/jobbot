@@ -17,7 +17,7 @@ from part_hh.browser import HH_PROFILE_DIR, is_logged_in, launch_hh
 
 async def main() -> None:
     app = load_app()
-    pw, ctx = await launch_hh(headless=False, slow_mo=50)
+    pw, ctx = await launch_hh(headless=False, slow_mo=50, cfg=app.cfg.hh)
     page = ctx.pages[0] if ctx.pages else await ctx.new_page()
     try:
         await page.goto(app.cfg.hh.base_url + "/account/login", timeout=60000)

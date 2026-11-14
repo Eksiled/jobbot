@@ -203,13 +203,13 @@ def test_relocation_question_has_no_letter_warnings(letter):
 def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
-    profile = Profile(location='Белград; готов к переезду: Кипр')
+    profile = Profile(location='Белград; готов к переезду: Кипр', filter_keywords=['подбор'])
     sent = AsyncMock()
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=sent),
         textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
         app=SimpleNamespace(profile=profile, profiles={'default': profile}, cfg=SimpleNamespace(
             general=SimpleNamespace(timezone='UTC', relocation_penalty=15),
-            tg_monitor=SimpleNamespace(min_match_score=40, low_info_cap=30))))
+            tg_monitor=SimpleNamespace(min_match_score=40, low_info_cap=30, filter=SimpleNamespace(stop_words=[], use_llm=False, llm_on_keyword_match_only=True)))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     try:
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
@@ -284,7 +284,7 @@ def test_letter_prompt(method, text, expected):
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Draft')
     gen.fallback = None
-    getattr(gen, method)(text, Profile(location=LOCATION))
+    getattr(gen, method)(text, Profile(location=LOCATION), cfg=Config())
     prompt = gen._draft.call_args.args[0]
     assert ('предусмотрена ли помощь с релокацией?' in prompt) is expected
 
@@ -300,7 +300,7 @@ def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch)
     gen = TextGen.__new__(TextGen)
     gen._draft = Mock(return_value='Draft')
     gen.fallback = None
-    getattr(gen, method)(POST, profile)
+    getattr(gen, method)(POST, profile, cfg=Config())
     assert gen._draft.called
 
 

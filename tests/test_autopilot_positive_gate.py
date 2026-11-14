@@ -5,7 +5,7 @@ import pytest
 from test_scoring_v2_profiles import profiles
 
 from core.autopilot import autopilot_checks, extract_salary, first_failure, shadow_threshold_table
-from core.config import Config, TgOutreachCfg
+from core.config import Config, Profile, TgOutreachCfg
 
 
 def checks(text, score=80, username='recruiter', cfg=None):
@@ -90,6 +90,26 @@ def test_grade_and_language_boundaries():
     assert not checks('Recruiter\nRemote', username='SomeBot')['no_scam'].ok
     assert not checks('Recruiter\nRemote', score=None)['match'].ok
     assert first_failure(list(checks('Recruiter\nRemote', score=79).values())).name == 'match'
+
+
+def test_location_restriction_does_not_accept_unknown_candidate_geography():
+    profile = Profile()
+    config = Config()
+    result = autopilot_checks('Must be based in the US', profile, config,
+                              profiles={'p': profile}, score=80)
+    assert not next(c for c in result if c.name == 'no_location_restriction').ok
+
+
+def test_location_restriction_requires_known_matching_residence():
+    config = Config()
+    profile = Profile(scoring={'location_country': 'United States'})
+    def passes(candidate):
+        result = autopilot_checks('Must be based in the US', candidate, config,
+                                  profiles={'p': candidate}, score=80)
+        return next(c for c in result if c.name == 'no_location_restriction').ok
+    assert passes(profile)
+    assert not passes(Profile(scoring={'location_country': 'Germany',
+                                        'relocation_ready': ['United States']}))
 
 
 @pytest.mark.parametrize('text', [

@@ -391,7 +391,7 @@ def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monk
         return {"score": 80}
 
     @asynccontextmanager
-    async def page_context():
+    async def page_context(cfg=None):
         yield object()
 
     async def no_sleep(_seconds):
@@ -405,7 +405,7 @@ def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monk
     monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="description"))
     monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
     send = AsyncMock()
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile=Profile(filter_keywords=['recruit'])),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
         hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))
@@ -438,7 +438,7 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     analyze = Mock(return_value={"score": 80})
 
     @asynccontextmanager
-    async def page_context():
+    async def page_context(cfg=None):
         yield object()
 
     monkeypatch.setattr(runner, "hh_page", page_context)
@@ -449,7 +449,7 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.parser, "fetch_vacancy_text", AsyncMock(return_value="recruiter"))
     monkeypatch.setattr(runner.parser, "parse_published_at", AsyncMock(return_value=None))
     send = AsyncMock()
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile={}),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile=Profile(filter_keywords=['recruit'])),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
         hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))

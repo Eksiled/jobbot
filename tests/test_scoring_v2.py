@@ -41,7 +41,7 @@ SCORING = {
 
 def _profile(**over) -> Profile:
     return Profile(scoring={**copy.deepcopy(SCORING), **over}, skills=["Python", "Executive Search"],
-                   languages=["English"], citizenship=["Russia"])
+                   languages=["English"], citizenship=["Russia"], filter_keywords=["recruit"])
 
 
 def _setup(cfg: Config | None = None, **over) -> tuple[ScoringProfile, Preset]:

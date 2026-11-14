@@ -18,7 +18,7 @@ from core.agency import (
     agency_verdict,
     apply_agency_cap,
 )
-from core.config import GeneralCfg, Profile
+from core.config import GeneralCfg, Profile, TgMonitorCfg
 from core.db import DB
 from core.relocation import RELOC_ABROAD, apply_relocation_penalty
 from core.scoring import best_key_from_scores
@@ -248,12 +248,106 @@ def test_hh_analysis_and_cards():
 
 
 def test_hh_language_cap_sets_gate():
-    profile = Profile(languages=['Russian native', 'English C1'])
+    profile = Profile(languages=['Russian native', 'English C1'], filter_keywords=['recruiting'])
     ctx = NS(app=NS(profiles={'one': profile}, cfg=NS(general=GeneralCfg())),
              textgen=NS(analyze_vacancy=lambda *_: {'score': 80, 'reason': 'ok'}))
     scores, info = asyncio.run(_analyze_profiles(ctx, 'German is required'))
     assert scores.best_score == 30
     assert info['language_gate_score'] == 30
+
+
+def test_hh_scores_only_gate_eligible_profiles():
+    from part_tg_monitor.filtering import gate_eligible_profiles
+
+    a = Profile(filter_keywords=['designer'])
+    b = Profile(filter_keywords=['developer'])
+    profiles = {'a': a, 'b': b}
+    analyze = Mock(side_effect=lambda text, profile: {'score': 50 if profile is a else 99, 'reason': 'ok'})
+    ctx = NS(app=NS(profiles=profiles, cfg=NS(general=GeneralCfg())),
+             textgen=NS(analyze_vacancy=analyze))
+    eligible = gate_eligible_profiles('Designer\nRemote position', profiles, (), llm_without_keywords=False)
+    result, _ = asyncio.run(_analyze_profiles(ctx, 'Remote position', eligible))
+    assert result.best_key == 'a' and set(result.scores) == {'a'}
+    analyze.assert_called_once_with('Remote position', a)
+
+
+@pytest.mark.parametrize(('title', 'description', 'expected'), [
+    ('Designer', 'Remote position with design responsibilities', 'scored'),
+    ('Designer', 'Работа в офисе, обязанности: дизайн', 'office'),
+    ('Analyst', 'Remote position with analytics responsibilities', 'empty'),
+])
+def test_hh_cycle_gates_profiles_before_scoring(tmp_path, monkeypatch, title, description, expected):
+    from core.config import Config, ResumeBinding
+
+    db = DB(tmp_path / 'hh_gate.sqlite')
+    cfg = Config()
+    cfg.resumes = [ResumeBinding(key=key, title=key, profile=f'{key}.yaml', professional_role=[118])
+                   for key in ('a', 'b')]
+    profiles = {'a': Profile(filter_keywords=['designer'], scoring={'format_preference': 'remote_only'}),
+                'b': Profile(filter_keywords=['developer'], scoring={'format_preference': 'office'})}
+    analyze = Mock(side_effect=lambda text, profile: {'score': 50 if profile is profiles['a'] else 99,
+                                                       'reason': 'ok'})
+    vacancy = {'id': '1', 'title': title, 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
+
+    @asynccontextmanager
+    async def page(_ctx):
+        yield object()
+
+    monkeypatch.setattr(runner, '_guarded_page', page)
+    monkeypatch.setattr(runner, 'ensure_resume_ids', AsyncMock())
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', AsyncMock(return_value=[vacancy]))
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(return_value=description))
+    monkeypatch.setattr(runner.parser, 'parse_published_at', AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, '_send_screen_results', AsyncMock(return_value=0))
+    ctx = NS(db=db, log=logging.getLogger('test'), app=NS(cfg=cfg, profiles=profiles),
+             textgen=NS(analyze_vacancy=analyze), notifier=NS(send=AsyncMock()), run_id='run',
+             hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+    try:
+        asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+        row = db.hh_get('1')
+        if expected == 'scored':
+            assert set(json.loads(row['match_scores'])) == {'a'}
+            analyze.assert_called_once_with(description, profiles['a'])
+        else:
+            analyze.assert_not_called()
+            assert row['status'] == 'skipped'
+            if expected == 'office':
+                assert row['skip_reason'] == runner.OFFICE_CUT_REASON
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('retry', [False, True])
+@pytest.mark.parametrize('text, expected', [
+    ('Designer remote. Responsibilities: design and product.', 'scored'),
+    ('Designer работа в офисе. Responsibilities: design.', 'office'),
+    ('Unrelated vacancy with no matching keywords.', 'empty'),
+])
+def test_tg_delivery_reconstructs_gate_profiles(tmp_path, monkeypatch, retry, text, expected):
+    db = DB(tmp_path / 'gate.sqlite')
+    a = Profile(filter_keywords=['designer'], scoring={'format_preference': 'remote_only'})
+    b = Profile(filter_keywords=['developer'], scoring={'format_preference': 'office'})
+    scorer = Mock(side_effect=lambda text, profile: (50 if profile is a else 99, 'match'))
+    ctx = NS(db=db, log=Mock(), notifier=NS(send=AsyncMock()), textgen=NS(match_score=scorer),
+             app=NS(profile=a, profiles={'a': a, 'b': b}, cfg=NS(
+                 general=GeneralCfg(), tg_monitor=TgMonitorCfg(min_match_score=100))))
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    try:
+        vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
+        asyncio.run(monitor._deliver_row(ctx, vac_id, text=text, apply_text=text, source='@jobs', mid=1,
+            matched='', reason='', contact='', apply_method='none', apply_url=None, sender_id=None,
+            sender_username=None, origin_kind='channel', origin_label='jobs', published_dt=None, retry=retry))
+        row = db.get_tg_vacancy(vac_id)
+        if expected == 'scored':
+            assert set(json.loads(row['match_scores'])) == {'a'}
+            scorer.assert_called_once_with(text, a)
+        else:
+            scorer.assert_not_called()
+            assert row['relevance'] == 'rejected'
+            if expected == 'office':
+                assert row['matched_keywords'] == monitor.OFFICE_CUT_REASON
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize(
@@ -269,12 +363,12 @@ def test_hh_language_cap_changed_winner_uses_winner_gate(
     cfg = Config()
     cfg.hh.search.professional_role = [118]
     cfg.resumes = [
-        ResumeBinding(key='a', title='A', profile='a.yaml', min_match_score=50),
-        ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50),
+        ResumeBinding(key='a', title='A', profile='a.yaml', min_match_score=50, professional_role=[118]),
+        ResumeBinding(key='b', title='B', profile='b.yaml', min_match_score=50, professional_role=[118]),
     ]
     profiles = {
-        'a': Profile(languages=['English C1']),
-        'b': Profile(languages=['German C1'], agency_cap=agency_cap),
+        'a': Profile(languages=['English C1'], filter_keywords=['recruit']),
+        'b': Profile(languages=['German C1'], agency_cap=agency_cap, filter_keywords=['recruit']),
     }
     vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
 
@@ -318,8 +412,8 @@ def test_monitor_language_cap_changed_winner_uses_winner_gate(
 ):
     db = DB(tmp_path / 'language_winner.sqlite')
     profiles = {
-        'a': Profile(languages=['English C1']),
-        'b': Profile(languages=['German C1'], agency_cap=agency_cap),
+        'a': Profile(languages=['English C1'], filter_keywords=['recruiting']),
+        'b': Profile(languages=['German C1'], agency_cap=agency_cap, filter_keywords=['recruiting']),
     }
     sent = AsyncMock()
     ctx = NS(
@@ -329,7 +423,7 @@ def test_monitor_language_cap_changed_winner_uses_winner_gate(
             profile=profiles['a'], profiles=profiles,
             cfg=NS(
                 general=NS(timezone='UTC', relocation_penalty=15, language_cap=30),
-                tg_monitor=NS(min_match_score=50, low_info_cap=30),
+                tg_monitor=TgMonitorCfg(min_match_score=50, low_info_cap=30),
             ),
         ),
     )
@@ -359,13 +453,13 @@ def test_monitor_language_cap_changed_winner_uses_winner_gate(
 
 def test_monitor_language_cap_stops_delivery(tmp_path, monkeypatch):
     db = DB(tmp_path / 'language.sqlite')
-    profile = Profile(languages=['Russian native', 'English C1'])
+    profile = Profile(languages=['Russian native', 'English C1'], filter_keywords=['recruiting'])
     sent = AsyncMock()
     ctx = NS(db=db, log=Mock(), notifier=NS(send=sent),
              textgen=NS(match_score=Mock(return_value=(80, 'ok'))),
              app=NS(profile=profile, profiles={'default': profile}, cfg=NS(
                  general=NS(timezone='UTC', relocation_penalty=15, language_cap=30),
-                 tg_monitor=NS(min_match_score=50, low_info_cap=30))))
+                 tg_monitor=TgMonitorCfg(min_match_score=50, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     text = 'German is required. Responsibilities: recruiting and interviewing candidates.'
     try:
@@ -384,11 +478,11 @@ def test_monitor_language_cap_stops_delivery(tmp_path, monkeypatch):
 def test_monitor_caps_after_raw_gate(tmp_path, monkeypatch, text, expected, badge):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'agency.sqlite')
-    profile = Profile(agency_cap=75)
+    profile = Profile(agency_cap=75, filter_keywords=['подбор'])
     sent = AsyncMock()
     ctx = NS(db=db, log=Mock(), notifier=NS(send=sent), textgen=NS(match_score=Mock(return_value=(92, 'ok'))),
              app=NS(profile=profile, profiles={'default': profile}, cfg=NS(
-                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90, low_info_cap=30))))
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=TgMonitorCfg(min_match_score=90, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     try:
         vac_id = db.add_tg_vacancy('@jobs', 1, text, relevance='relevant', apply_method='none')
@@ -405,11 +499,11 @@ def test_monitor_caps_after_raw_gate(tmp_path, monkeypatch, text, expected, badg
 
 def test_monitor_capped_tie_persists_best_profile(tmp_path, monkeypatch):
     db = DB(tmp_path / 'tie.sqlite')
-    low, high = Profile(agency_cap=75), Profile(agency_cap=75)
+    low, high = Profile(agency_cap=75, filter_keywords=['подбор']), Profile(agency_cap=75, filter_keywords=['подбор'])
     ctx = NS(db=db, log=Mock(), notifier=NS(send=AsyncMock()),
              textgen=NS(match_score=Mock(side_effect=[(80, 'low'), (95, 'high')])),
              app=NS(profile=low, profiles={'low': low, 'high': high}, cfg=NS(
-                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=NS(min_match_score=90, low_info_cap=30))))
+                 general=NS(timezone='UTC', relocation_penalty=15), tg_monitor=TgMonitorCfg(min_match_score=90, low_info_cap=30))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
     text = POST + '\nОбязанности: подбор'
     try:
@@ -430,7 +524,7 @@ def test_apply_from_tg_scoring_failure_shows_text_agency(tmp_path, monkeypatch):
     db = DB(tmp_path / 'failure.sqlite')
     db.get_tg_vacancy = Mock(return_value={'text': 'Telegram post'})
     nf = NS(send=AsyncMock())
-    ctx = NS(db=db, notifier=nf, log=logging.getLogger('test'), app=NS(cfg=Config(), profile=Profile(headline='Recruiter')),
+    ctx = NS(db=db, notifier=nf, log=logging.getLogger('test'), app=NS(cfg=Config(), profile=Profile(headline='Recruiter', filter_keywords=['recruiter'])),
              textgen=object(), hh_stop_requested=False, run_id='run')
 
     @asynccontextmanager
@@ -464,9 +558,10 @@ def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch, caps, raw_s
     db = DB(tmp_path / 'gate.sqlite')
     cfg = Config()
     cfg.hh.search.professional_role = [118]
-    cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=threshold),
-                   ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=threshold)]
-    profiles = {'low': Profile(agency_cap=caps[0]), 'high': Profile(agency_cap=caps[1])}
+    cfg.resumes = [ResumeBinding(key='low', title='Low', profile='low.yaml', min_match_score=threshold, professional_role=[118]),
+                   ResumeBinding(key='high', title='High', profile='high.yaml', min_match_score=threshold, professional_role=[118])]
+    profiles = {'low': Profile(agency_cap=caps[0], filter_keywords=['recruit']),
+                'high': Profile(agency_cap=caps[1], filter_keywords=['recruit'])}
     vacancy = {'id': '1', 'title': 'Recruiter', 'company': 'Example', 'url': 'https://hh.ru/vacancy/1'}
 
     @asynccontextmanager

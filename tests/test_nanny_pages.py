@@ -100,7 +100,7 @@ class FakePage:
 def setup(monkeypatch, pages, *, max_pages=6, failure=None, outcomes=None):
     page = FakePage(pages, failure)
     @asynccontextmanager
-    async def fake_page():
+    async def fake_page(cfg=None):
         yield page
     monkeypatch.setattr(nanny, 'hh_page', fake_page)
     monkeypatch.setattr(nanny, 'paused', lambda ctx: False)

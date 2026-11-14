@@ -20,7 +20,13 @@ from core.relocation import (
     work_format,
     work_format_signals,
 )
-from core.remote_geo import allowed_countries, country_resolver, expand_countries
+from core.remote_geo import (
+    allowed_countries,
+    country_resolver,
+    expand_countries,
+    geo_confirmed_eligible,
+    relocation_ready_codes,
+)
 from core.scoring_v2 import effective_scoring, format_accepting_profiles, missing_scoring_fields
 
 _MASS = re.compile(
@@ -146,7 +152,8 @@ def _format_block(text: str, profile, cfg) -> str | None:
         return None
     if preference == 'remote_only' and has_relocation(text):
         return None
-    reason = autopilot_relocation_block(relocation_verdict(text, getattr(profile, 'location', '')))
+    reason = autopilot_relocation_block(relocation_verdict(
+        text, getattr(profile, 'location', ''), relocation_ready_codes(profile, cfg)))
     if reason:
         return reason
     if negated:
@@ -335,11 +342,17 @@ def autopilot_checks(text: str, profile, cfg, *, profiles: dict, score: int | No
     clauses = re.split(r'[;.!?\n]', text)
     scam = bool(_SCAM.search(text) or any(_APPLY_TASK.search(c) and _APPLY_MARKER.search(c) for c in clauses)
                 or (username and username.lower().rstrip().endswith('bot')))
-    location_block = any(_LOCATION.search(c) and not (_WORK_AUTH.search(c) and _SPONSOR.search(c)
-                         and all(_WORK_AUTH.match(m.group()) for m in _LOCATION.finditer(c))) for c in clauses)
+    location_block = any(
+        _LOCATION.search(c)
+        and not (_WORK_AUTH.search(c) and _SPONSOR.search(c)
+                 and all(_WORK_AUTH.match(m.group()) for m in _LOCATION.finditer(c)))
+        and not geo_confirmed_eligible(c, profile, cfg)
+        for c in clauses
+    )
     return [
         Check('profile_complete', not missing, 'профиль неполный: ' + ', '.join(missing) if missing else 'профиль заполнен'),
-        Check('full_time', not _PART.search(text) or bool(_FULL.search(text)), 'неполная занятость'),
+        Check('full_time', effective_scoring(profile).employment_preference != 'full_time'
+              or not _PART.search(text) or bool(_FULL.search(text)), 'неполная занятость'),
         Check('not_mass', not is_mass_hiring(text), 'массовый подбор'),
         Check('format', fmt_reason is None, fmt_reason or 'удалёнка или релокация'),
         Check('grade', not grade_block, 'начальный уровень'),

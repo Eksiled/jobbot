@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from core.config import Profile
+from core.config import Config, Profile
 from core.text_gen import TextGen, _is_russian
 
 
@@ -38,7 +38,7 @@ def test_draft_prompt_and_wrapper(has_cv, instruction):
     gen = generator()
     gen.recruiter_doubts = Mock(return_value=[('Hidden question', 'five years recruiting')])
     gen._draft = Mock(return_value='A short message')
-    result = gen.outreach_draft('Recruiter vacancy', Profile(), with_signature=False, has_cv=has_cv)
+    result = gen.outreach_draft('Recruiter vacancy', Profile(), with_signature=False, has_cv=has_cv, cfg=Config())
     prompt = gen._draft.call_args.args[0]
     assert 'five years recruiting' in prompt
     assert 'Hidden question' not in prompt
@@ -46,21 +46,21 @@ def test_draft_prompt_and_wrapper(has_cv, instruction):
     assert instruction in prompt
     assert 'Hidden question' not in result.text
     assert result.doubts == [('Hidden question', 'five years recruiting')]
-    assert isinstance(gen.outreach('Recruiter vacancy', Profile(), with_signature=False), str)
+    assert isinstance(gen.outreach('Recruiter vacancy', Profile(), with_signature=False, cfg=Config()), str)
 
 
 def test_empty_doubts_and_fallback_reuses_map():
     gen = generator()
     gen.recruiter_doubts = Mock(return_value=[])
     gen._draft = Mock(return_value='draft')
-    assert gen.outreach_draft('vacancy', Profile(), with_signature=False).text == 'draft'
+    assert gen.outreach_draft('vacancy', Profile(), with_signature=False, cfg=Config()).text == 'draft'
     assert '(пусто)' in gen._draft.call_args.args[0]
     gen.recruiter_doubts = Mock(return_value=[('question', 'profile fact')])
     gen._draft = Mock(side_effect=RuntimeError('unavailable'))
     gen.fallback = generator()
     gen.fallback.recruiter_doubts = Mock(side_effect=AssertionError('second call'))
     gen.fallback._draft = Mock(return_value='fallback draft')
-    result = gen.outreach_draft('vacancy', Profile(), with_signature=False, has_cv=False)
+    result = gen.outreach_draft('vacancy', Profile(), with_signature=False, has_cv=False, cfg=Config())
     assert result.text == 'fallback draft'
     assert 'profile fact' in gen.fallback._draft.call_args.args[0]
     assert 'можешь прислать CV' in gen.fallback._draft.call_args.args[0]
@@ -73,7 +73,7 @@ def test_echoed_doubt_is_removed(caplog):
     gen.recruiter_doubts = Mock(return_value=[('Does the candidate have experience?', 'Five years')])
     gen._draft = Mock(return_value='Hello. DOES the candidate have experience?\nFive years recruiting.')
     with caplog.at_level(logging.WARNING):
-        result = gen.outreach_draft('vacancy', Profile(), with_signature=False)
+        result = gen.outreach_draft('vacancy', Profile(), with_signature=False, cfg=Config())
     assert 'candidate have experience' not in result.text.lower()
     assert 'Five years recruiting' in result.text
     assert 'removed from draft' in caplog.text
@@ -85,7 +85,7 @@ def test_doubt_removal_preserves_paragraphs_and_other_sentences():
     gen._outreach_with_doubts = Mock(return_value=(
         'Hello there.\n\nI have experience. Hidden question here? Another fact.\n\nCV attached.'
     ))
-    result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')])
+    result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')], cfg=Config())
     assert result.text == 'Hello there.\n\nI have experience. Another fact.\n\nCV attached.'
 
 
@@ -93,14 +93,14 @@ def test_doubt_does_not_match_inside_longer_words():
     gen = generator()
     text = 'Our microrecruitmentexperience is relevant.\n\nCV attached.'
     gen._outreach_with_doubts = Mock(return_value=text)
-    assert gen.outreach_draft('vacancy', Profile(), doubts=[('recruitmentexperience', 'fact')]).text == text
+    assert gen.outreach_draft('vacancy', Profile(), doubts=[('recruitmentexperience', 'fact')], cfg=Config()).text == text
 
 
 def test_empty_guard_result_regenerates_once_without_doubts(caplog):
     gen = generator()
     gen._outreach_with_doubts = Mock(side_effect=['Hidden question here?', 'Hidden question here?'])
     with caplog.at_level(logging.WARNING):
-        result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')])
+        result = gen.outreach_draft('vacancy', Profile(), doubts=[('hidden question here', 'fact')], cfg=Config())
     assert result.text == 'Hidden question here?'
     assert gen._outreach_with_doubts.call_count == 2
     assert gen._outreach_with_doubts.call_args.args[-1] == []
@@ -233,5 +233,5 @@ def test_legacy_fallback_receives_cv_flag(has_method):
     if has_method:
         gen.fallback.outreach_draft.return_value = 'legacy'
     gen.fallback.outreach.return_value = 'fallback draft'
-    gen.outreach_draft('vacancy', Profile(), has_cv=False)
+    gen.outreach_draft('vacancy', Profile(), has_cv=False, cfg=Config())
     assert gen.fallback.outreach.call_args.kwargs['has_cv'] is False

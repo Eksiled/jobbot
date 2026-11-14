@@ -35,8 +35,8 @@ def test_live_and_backfill_do_not_send_same_post_twice(tmp_path, monkeypatch, se
     scorer = Mock(side_effect=score)
     ctx = SimpleNamespace(db=db, textgen=SimpleNamespace(match_score=scorer), notifier=SimpleNamespace(send=send),
         app=SimpleNamespace(cfg=SimpleNamespace(general=SimpleNamespace(timezone="UTC"),
-            discovery=SimpleNamespace(enabled=False), tg_monitor=SimpleNamespace(min_match_score=0, low_info_cap=30)),
-            profile=object()),
+            discovery=SimpleNamespace(enabled=False), tg_monitor=SimpleNamespace(min_match_score=0, low_info_cap=30, filter=SimpleNamespace(stop_words=[], use_llm=False, llm_on_keyword_match_only=True))),
+            profile=SimpleNamespace(filter_keywords=['recruiter'])),
         log=SimpleNamespace(info=lambda *args: None, exception=lambda *args: None))
     chat = SimpleNamespace(username="cyprusithr")
     msg = SimpleNamespace(id=1, message="Recruiter remote @recruiter", entities=[], date=None)

@@ -50,7 +50,7 @@ FORMAT_PREFERENCES = ("remote_only", "hybrid", "office", "any")
 # The single place to change required fields and their conditional requirements.
 REQUIRED_SCORING_FIELDS = ("preset", "grade", "format_preference", "location_region", "location_country",
                            "employment_preference", "salary_expectations", "relocation_ready", "adjacent_roles",
-                           "languages", "citizenship")
+                           "languages", "citizenship", "filter_keywords")
 CONDITIONAL_SCORING_FIELDS = {"location_country": ("format_preference", "remote_only")}
 # Own presets for other directions come later (#148 п.7).
 DIRECTION_PRESETS = {"hr": "hr"}
@@ -265,6 +265,9 @@ def _missing_from_raw(profile: Profile, raw: dict) -> list[str]:
             _valid_adjacent(x) for x in raw["adjacent_roles"]),
         "languages": candidate_languages(profile) is not None,
         "citizenship": any(_text(item) for item in (getattr(profile, "citizenship", None) or [])),
+        # top-level Profile field (like citizenship): the only source of keyword-gate keys;
+        # role_exclude is optional (an empty list is a valid answer).
+        "filter_keywords": any(_text(item) for item in (getattr(profile, "filter_keywords", None) or [])),
     }
     return [key for key in REQUIRED_SCORING_FIELDS if not valid[key] and not (
         key in CONDITIONAL_SCORING_FIELDS and

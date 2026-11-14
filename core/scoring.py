@@ -11,6 +11,17 @@ from core.scoring_v2 import all_remote_only
 
 ProfileT = TypeVar("ProfileT")
 LOW_INFO_BADGE = '⚠️ мало данных'
+_warned_empty_roles = set()
+
+
+def default_queries(profiles):
+    result, seen = [], set()
+    for profile in profiles.values():
+        for role in profile.target_roles:
+            if role.casefold() not in seen:
+                seen.add(role.casefold())
+                result.append(role)
+    return result
 
 
 def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dict:
@@ -24,12 +35,16 @@ def apply_low_info_cap(scores: dict[str, dict], low_info: bool, cap: int) -> dic
     return result
 
 
-def effective_roles(binding, hh_cfg) -> list[int]:
-    return list(dict.fromkeys(binding.professional_role or hh_cfg.search.professional_role))
+def effective_roles(binding) -> list[int]:
+    roles = list(dict.fromkeys(binding.professional_role))
+    if not roles and binding.key not in _warned_empty_roles:
+        _warned_empty_roles.add(binding.key)
+        logging.getLogger(__name__).warning("Profile %s has no HH professional roles; not searched on HH", binding.key)
+    return roles
 
 
 def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
-    roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b, hh_cfg)))
+    roles = (list(dict.fromkeys(role for b in resumes for role in effective_roles(b)))
              if resumes else list(hh_cfg.search.professional_role))
     active = list(profiles.values()) or [None]
     remote = all_remote_only(profiles)
@@ -89,6 +104,15 @@ def best_key_from_scores(scores: dict | None) -> str | None:
 
 def ctx_profiles(ctx):
     return getattr(getattr(ctx, 'app', None), 'profiles', None)
+
+
+def gate_profiles(ctx) -> dict:
+    """Профили для keyword-гейтов: мульти-профиль или {'default': профиль} в single-режиме."""
+    return app_gate_profiles(getattr(ctx, 'app', None))
+
+
+def app_gate_profiles(app) -> dict:
+    return getattr(app, 'profiles', None) or {'default': getattr(app, 'profile', None)}
 
 
 def reason_line(reason) -> str:

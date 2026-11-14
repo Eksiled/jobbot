@@ -16,7 +16,6 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parent.parent
 MAX_BYTES = 20 * 1024 * 1024
 OUTPUT = ROOT / 'data' / 'ats_probe'
-DEFAULT_XLSX = r'C:\Users\1\Desktop\Доноры\itrelocate_companies.xlsx'
 HOSTS = {
     'boards.greenhouse.io': 'greenhouse', 'job-boards.greenhouse.io': 'greenhouse',
     'job-boards.eu.greenhouse.io': 'greenhouse', 'jobs.lever.co': 'lever',
@@ -245,7 +244,7 @@ def normalize(ats, slug, company, job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--xlsx', default=DEFAULT_XLSX)
+    parser.add_argument('--xlsx', required=True)
     parser.add_argument('--limit', type=int, help='Maximum number of boards')
     args = parser.parse_args()
     if args.limit is not None and args.limit < 0:

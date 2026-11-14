@@ -126,7 +126,7 @@ def test_config_default():
 
 def test_delivery_caps_scores_and_keeps_raw_gate(tmp_path, monkeypatch):
     db = DB(tmp_path / 'low_info.sqlite')
-    profile = Profile()
+    profile = Profile(filter_keywords=['рекрут'])
     sent = AsyncMock()
     ctx = NS(db=db, log=Mock(), notifier=NS(send=sent), textgen=NS(match_score=Mock(return_value=(72, 'ok'))),
              app=NS(profile=profile, profiles={'one': profile, 'two': profile}, cfg=NS(
@@ -148,7 +148,7 @@ def test_delivery_caps_scores_and_keeps_raw_gate(tmp_path, monkeypatch):
 
 def test_delivery_linkedin_link_does_not_cap_or_badge(tmp_path, monkeypatch):
     db = DB(tmp_path / 'linkedin.sqlite')
-    profile = Profile()
+    profile = Profile(filter_keywords=['рекрут'])
     sent = AsyncMock()
     ctx = NS(db=db, log=Mock(), notifier=NS(send=sent), textgen=NS(match_score=Mock(return_value=(72, 'ok'))),
              app=NS(profile=profile, profiles={'one': profile, 'two': profile}, cfg=NS(

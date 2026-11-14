@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 
 from core.catalog import states_salary
-from core.config import Profile
+from core.config import Config, Profile
 from core.text_gen import NO_SALARY_RULE, OUTREACH_PROMPT, SALARY_LINE_RULE, TextGen
 
 PAYTERIA = (
@@ -35,7 +35,7 @@ def render(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', **kwarg
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте. Работал рекрутером.')
-    getattr(gen, method)(vacancy, Profile(salary_expectation=expectation), **kwargs)
+    getattr(gen, method)(vacancy, Profile(salary_expectation=expectation), **kwargs, cfg=Config())
     return gen._call.call_args.args[1]
 
 
@@ -102,7 +102,7 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте.')
-    getattr(gen, method)(vacancy, profile)
+    getattr(gen, method)(vacancy, profile, cfg=Config())
     prompt = gen._call.call_args.args[1]
     assert SALARY_LINE_RULE.format(salary=expected) in prompt
     assert SALARY_LINE_RULE.format(salary=excluded) not in prompt
@@ -182,7 +182,7 @@ def test_location_and_relocation_rules(method, vacancy, location_line, relocatio
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте.')
     profile = Profile(location='Белград', scoring={'format_preference': 'remote_only'})
-    getattr(gen, method)(vacancy, profile)
+    getattr(gen, method)(vacancy, profile, cfg=Config())
     prompt = gen._call.call_args.args[1]
     assert ('город кандидата — «Белград»' in prompt) is location_line
     rule = OUTREACH_RELOCATION_ASK_RULE if method == 'outreach' else RELOCATION_ASK_RULE
@@ -229,7 +229,7 @@ def test_currency_controls_plank_and_location(method, vacancy, expected, locatio
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте.')
-    getattr(gen, method)(vacancy, profile)
+    getattr(gen, method)(vacancy, profile, cfg=Config())
     prompt = gen._call.call_args.args[1]
     assert SALARY_LINE_RULE.format(salary=expected) in prompt
     assert ('город кандидата — «Белград»' in prompt) is location

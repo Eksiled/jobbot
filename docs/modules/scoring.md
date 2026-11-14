@@ -127,17 +127,29 @@
 - `allowed_countries(profile, cfg)` — допустимые страны кандидата: СВОИ (без наследования) `location_country` + `relocation_ready` с группами через
   общий `core.scoring_v2.allowed_scoring_countries` (его же зовёт v2 `_score_format`). Пустая география → правило не применяется.
 - `geo_locked_out(text, profile, cfg, location=None)` — набор привязки, если профиль надо исключить (ни одна страна/группа не пересекается
-  с допустимыми), иначе None. `geo_eligible_profiles(profiles, text, cfg, location=None) -> (profiles, lock)` — оставшиеся профили + привязка.
+  с допустимыми), иначе None (в т.ч. когда география кандидата неизвестна). `geo_confirmed_eligible(text, profile, cfg) -> bool`
+  (#148 п.9, 14.11) — True ТОЛЬКО если ограничение распознано до конкретных стран И гражданство/`location_country` кандидата известны
+  и подходят; зовёт автопилот (`no_location_restriction`): иначе блок как раньше (неизвестно ≠ подходит, класс B). `geo_eligible_profiles(profiles, text, cfg, location=None) -> (profiles, lock)` — оставшиеся профили + привязка.
 - Встраивание (одна реализация на все источники): TG `_deliver_row` — ДО LLM и ДО `_sender_username`/ResolveUsername (анти-бан), всех исключило →
   `status='low_match'`, `match_reason` «удалёнка только …», без карточки. HH `_analyze_profiles` — исключение `HHGeoLocked(countries)` → пропуск
   с `skip_reason` «удалёнка только …» без LLM. Хабр/LinkedIn — `filtered`, счётчик `geo_cut`, INFO «удалёнка только …» (LinkedIn — после
   фильтра удалёнки, `location=vac.location`; в итоге ручного прохода «· отсечено по стране N» при N > 0).
 
 ### Profile-driven HH-поиск (шаг 8, чистое)
-- `effective_roles(binding, hh_cfg) -> list[int]` — роли биндинга с **наследованием**: его
-  `professional_role`, а если пусто — глобальный `hh_cfg.search.professional_role` (дефолт-наследование);
-  результат дедуплицирован (`dict.fromkeys`), свежий список. **Модель:** per-binding роли — источник
-  истины; пустой биндинг наследует глобальную базу; правка из меню «материализует» набор на биндинг.
+- `effective_roles(binding) -> list[int]` — ТОЛЬКО свои `professional_role` биндинга, дедуп (`dict.fromkeys`).
+  **#148 п.2/9 (14.11): наследования глобального `hh.search.professional_role` нет** — пустой биндинг не ищется на HH
+  (однократный WARN на ключ). Глобальный список работает только в single-режиме (нет `resumes`). Итоговый список ролей пуст →
+  цикл HH поиск не запускает (WARN в лог, без Telegram), чтобы не искать по всему HH без фильтра.
+- `gate_profiles(ctx) -> dict` / `app_gate_profiles(app) -> dict` — профили для keyword-гейтов (мульти-профиль или `{'default': профиль}`;
+  вторая — по `app`, её зовёт post_search).
+- `relocation_ready_codes(profile, cfg) -> frozenset[str]` (`core/remote_geo.py`, 14.11) — `scoring.relocation_ready` → v1-коды стран
+  (`core/relocation.py`) с раскрытием групп гео-пресета («EU» → страны ЕС) и алиасов; нераспознанное — WARN один раз на значение; результат и обратная карта алиасов кэшируются: ключ конфига считается один раз на объект `cfg` (новый объект или замена контейнера
+  пресета → новый ключ). **Известное ограничение (14.11):** правка вложенных списков/словарей гео-пресета НА МЕСТЕ кэш не сбрасывает — бот
+  такие поля на лету не меняет. `cfg=None` → `ValueError`. v1-справочник `COUNTRY_ALIASES` содержит все 27 стран ЕС (14.11; столицы
+  добавлены только новым странам — «София»/«Рим» как имена дали бы ложные срабатывания). Тот же
+  `relocation_ready` учитывают письма (`core/text_gen`) и бейдж релокации в аутриче/отложенных карточках (`tg_deferred_card(..., cfg=)`).
+  Передаётся в `relocation_verdict(text, location, relocation_ready=codes)` (HH `_analyze_profiles`, TG доставка, автопилот, rescore):
+  страна вакансии в наборе → `RELOC_OK` (без штрафа/блока).
 - `build_hh_search(hh_cfg, resumes, profiles, resolve_area=None) -> HhSearchCfg` — собирает
   ЭФФЕКТИВНЫЙ поиск: `professional_role` = объединение `effective_roles` по всем биндингам (пустой
   `resumes` → глобальный список). `area`/`schedule` **производны от формата работы** (#148 п.5, 13.11: только из

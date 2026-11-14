@@ -21,7 +21,7 @@ def phrase_matches(text, query):
                                for word in words)
 
 
-def aggregate_hits(rows, filter_cfg, *, monitored=(), queued=(), removed=(), rejected=(),
+def aggregate_hits(rows, filter_cfg, *, profiles, monitored=(), queued=(), removed=(), rejected=(),
                    min_views=20, broadcast_min_channels=3):
     """Group eligible hits, excluding known channels and cross-channel relays."""
     excluded = {normalize(item if isinstance(item, str) else item['username'])
@@ -35,7 +35,7 @@ def aggregate_hits(rows, filter_cfg, *, monitored=(), queued=(), removed=(), rej
                 or (row.get('views') or 0) <= min_views
                 or norm_text(row.get('text')) in spam
                 or not phrase_matches(row.get('text'), row.get('query'))
-                or not generic_vacancy(row.get('text', ''), filter_cfg)):
+                or not generic_vacancy(row.get('text', ''), filter_cfg, profiles)):
             continue
         groups[name].append(row)
     result = []
@@ -54,9 +54,9 @@ def aggregate_hits(rows, filter_cfg, *, monitored=(), queued=(), removed=(), rej
     return sorted(result, key=lambda c: (-c['distinct_queries'], -c['hits'], c['username']))
 
 
-def preview_stats(posts, filter_cfg, *, employer_hosts=DEFAULT_EMPLOYER_HOSTS):
+def preview_stats(posts, filter_cfg, *, profiles, employer_hosts=DEFAULT_EMPLOYER_HOSTS):
     """Summarize generic vacancy, remote and advertising shares in public posts."""
-    hr = [post for post in posts if generic_vacancy(post.get('text', ''), filter_cfg)]
+    hr = [post for post in posts if generic_vacancy(post.get('text', ''), filter_cfg, profiles)]
     ad = re.compile(r'\b(?:casino|казино|freebet|фрибет|букмекер|ставки\s+на\s+спорт|'
                     r'loans?|займ|за[её]м|микрозайм)\w*', re.I)
     texts = ' '.join(post.get('text', '') for post in posts)
@@ -92,7 +92,7 @@ def _channel_lines(c):
     tier = f" · каталог: {html.escape(str(c['tier']))}" if c.get('tier') else ''
     lines = [f"\n@{html.escape(c['username'])} · {html.escape((c.get('title') or '')[:80])} · "
              f"подписчиков: {html.escape(str(subscribers))}{tier}\n"
-             f"по фразам: {c['distinct_queries']} · HR-постов в превью: "
+             f"по фразам: {c['distinct_queries']} · вакансий по профилю в превью: "
              f"{c['hr_vacancy_share']:.0%} · удалёнка: {c['remote_share']:.0%} (инфо) · "
              f"реклама: {c['ad_share']:.0%} · язык: {html.escape(str(c.get('language', 'other')))} · последний пост: "
              f"{(c.get('last_post_date') or '')[:10]}"]
@@ -109,7 +109,7 @@ def card_order(candidates, card_max):
 def build_card(candidates, card_max=10):
     """Legacy approval card: escaped message text and add/reject button specifications."""
     selected = card_order(candidates, card_max)
-    lines = [f'🔎 Новые каналы с HR-вакансиями (поиск по постам): {len(selected)}']
+    lines = [f'🔎 Новые каналы с вакансиями по профилю (поиск по постам): {len(selected)}']
     buttons = []
     for c in selected:
         name = c['username']

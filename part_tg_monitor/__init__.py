@@ -47,7 +47,7 @@ from core.relocation import (
     office_format,
     relocation_verdict,
 )
-from core.remote_geo import geo_eligible_profiles
+from core.remote_geo import geo_eligible_profiles, relocation_ready_codes
 from core.scoring import (
     LOW_INFO_BADGE,
     apply_low_info_cap,
@@ -63,10 +63,14 @@ from core.scoring_v2_shadow_io import (
     with_v2,
 )
 from part_tg_monitor.filtering import (
+    NO_PROFILE_KEYWORDS_REASON,
+    TG_NO_KEYWORDS_REASON,
     classify_apply,
+    eligible_from_gate,
     extract_contact,
     first_telegram_contact,
-    keyword_match,
+    gate_eligible_profiles,
+    profile_keyword_gate,
 )
 from part_tg_monitor.retry import retry_decision
 from part_tg_outreach.routing import (
@@ -675,13 +679,28 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                        contact, apply_method, apply_url, sender_id, sender_username,
                        origin_kind, origin_label, published_dt, msg=None, retry=False):
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
+    f = ctx.app.cfg.tg_monitor.filter
+    all_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
+    gate = profile_keyword_gate(text, all_profiles, f.stop_words)
+    eligible = eligible_from_gate(gate, all_profiles,
+                                  llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
+
+    def _row_pending():
+        current = ctx.db.get_tg_vacancy(vac_id)
+        return current is not None and current['status'] == 'new' and vac_id not in _sent_ids
+
+    if not eligible:
+        async with _delivery_lock:
+            if _row_pending():
+                ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=gate.reason if gate.stop_word else TG_NO_KEYWORDS_REASON)
+        return 'terminal'
     if retry:
         cut_format = office_format(text)
         if cut_format:
-            retry_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-            if not format_accepting_profiles(retry_profiles, cut_format):
+            if not format_accepting_profiles(eligible, cut_format):
                 async with _delivery_lock:
-                    ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
+                    if _row_pending():
+                        ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
                 return 'terminal'
     hh_ids = extract_hh_ids(apply_text)
     from core.db import content_hash
@@ -708,32 +727,33 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     precheck = _dedup(write=False)
     if precheck is None:
         async with _delivery_lock:
+            if not _row_pending():
+                return 'terminal'
             if _dedup() is None:
                 return "terminal"
             ctx.log.warning("[tg_monitor] duplicate precheck changed for vacancy %s", vac_id)
     score = None
     match_reason = None
-    default_profile = getattr(ctx.app, 'profile', None)
+    default_profile = next(iter(eligible.values()))
     agency = agency_verdict(apply_text)
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
-    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''))
-    all_profiles = ctx_profiles(ctx) or {"default": default_profile}
+    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''), relocation_ready_codes(default_profile, ctx.app.cfg))
     cut_format = office_format(text)
-    format_profiles = format_accepting_profiles(all_profiles, cut_format) if cut_format else None
-    profiles = all_profiles
+    format_profiles = format_accepting_profiles(eligible, cut_format) if cut_format else None
+    profiles = eligible
     cap = language_settings(ctx.app.cfg, profiles)
     profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
     if cut_format and profiles:
         profiles = {key: profile for key, profile in profiles.items() if key in format_profiles}
         if not profiles:
             async with _delivery_lock:
-                if _dedup() is not None:
+                if _row_pending() and _dedup() is not None:
                     ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
             return 'terminal'
     if not profiles:
         async with _delivery_lock:
-            if _dedup() is not None:
+            if _row_pending() and _dedup() is not None:
                 ctx.db.update_tg_vacancy(
                     vac_id, status="low_match",
                     match_reason=f"удалёнка только {', '.join(sorted(geo_lock))}",
@@ -746,7 +766,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', '')) for key, profile in profiles.items()}
+            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', ''), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
             required = required_languages(apply_text)
             language_scores = cap_profiles(result.scores, required, profiles, cap)
@@ -769,6 +789,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         resolved_username = await _sender_username(ctx, msg, sender_id, sender_username)
 
     async with _delivery_lock:
+        if not _row_pending():
+            return 'terminal'
         checked = _dedup()
         if checked is None:
             return "terminal"
@@ -797,7 +819,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             entry = v2_of(shadow) or {}
             llm_format = entry.get('work_format')
             llm_cut = office_format(apply_text, llm_format=llm_format, fmt='unclear') if llm_format else None
-            if llm_cut and best_key not in format_accepting_profiles(all_profiles, llm_cut):
+            if llm_cut and best_key not in format_accepting_profiles(eligible, llm_cut):
                 ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
                 ctx.log.info('[part_tg_monitor] пропуск %s (%s)', vac_id, OFFICE_CUT_REASON)
                 return 'terminal'
@@ -1160,18 +1182,23 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
 async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     """-> (relevance, matched_str, reason). relevance: relevant/rejected/maybe."""
     f = ctx.app.cfg.tg_monitor.filter
-    decision, matched, reason = keyword_match(text, f.keywords, f.stop_words + f.role_exclude)
-    matched_str = ", ".join(matched)
+    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
+    gate = profile_keyword_gate(text, profiles, f.stop_words)
+    matched_str = ", ".join(gate.matched)
 
     # стоп-слово — всегда финальный отказ
-    if decision == "reject" and reason.startswith("стоп-слово"):
-        return "rejected", matched_str, reason
+    if gate.stop_word:
+        return "rejected", matched_str, gate.reason
 
-    keyword_passed = decision == "pass"
+    keyword_passed = gate.passed
+    reason = gate.reason
+    if reason == NO_PROFILE_KEYWORDS_REASON:
+        reason = TG_NO_KEYWORDS_REASON
 
+    candidate_profiles = gate_eligible_profiles(text, profiles, f.stop_words,
+                                                 llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
     cut_format = office_format(text)
-    profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-    if cut_format and not format_accepting_profiles(profiles, cut_format):
+    if cut_format and candidate_profiles and not format_accepting_profiles(candidate_profiles, cut_format):
         return "rejected", matched_str, OFFICE_CUT_REASON
 
     run_llm = f.use_llm and (keyword_passed or not f.llm_on_keyword_match_only)
@@ -1179,24 +1206,35 @@ async def _classify(ctx: AppContext, text: str) -> tuple[str, str, str]:
     if not run_llm:
         return ("relevant" if keyword_passed else "rejected"), matched_str, reason
 
+    if not candidate_profiles:
+        return "rejected", matched_str, reason
+
     if ctx.textgen is None:
         # LLM хотели, но ключа нет: прошедшие по ключам помечаем maybe (не теряем)
         return ("maybe" if keyword_passed else "rejected"), matched_str, "LLM недоступен (нет ключа)"
 
     # LLM с одной повторной попыткой. При устойчивом сбое — status 'error'
     # (НЕ пересылаем, чтобы не мусорить в дайджест непрофильтрованным).
-    for attempt in (1, 2):
-        try:
-            rel, llm_reason = await asyncio.to_thread(
-                ctx.textgen.relevance, text, ctx.app.profile
-            )
-            return ("relevant" if rel else "rejected"), matched_str, llm_reason
-        except Exception as e:
-            ctx.log.warning("[part_tg_monitor] LLM relevance сбой (попытка %d): %s",
-                            attempt, e)
-            if attempt == 1:
-                await asyncio.sleep(3)
-    return "error", matched_str, "LLM недоступен — вакансия не переслана"
+    failed = False
+    llm_reason = reason
+    for profile in candidate_profiles.values():
+        for attempt in (1, 2):
+            try:
+                rel, llm_reason = await asyncio.to_thread(ctx.textgen.relevance, text, profile)
+                if rel is None:
+                    raise ValueError('unknown relevance verdict')
+                if rel:
+                    return "relevant", matched_str, llm_reason
+                break
+            except Exception as e:
+                ctx.log.warning("[part_tg_monitor] LLM relevance сбой (попытка %d): %s", attempt, e)
+                if attempt == 1:
+                    await asyncio.sleep(3)
+                else:
+                    failed = True
+    if failed:
+        return "error", matched_str, "LLM недоступен — вакансия не переслана"
+    return "rejected", matched_str, llm_reason
 
 
 # --------------------------- вспомогательное ---------------------------

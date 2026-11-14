@@ -144,14 +144,19 @@ def profile_direction(profile) -> str | None:
     return winners[0] if best and len(winners) == 1 else None
 
 
+_warned_no_directions = False
+
+
 def active_directions(app) -> list[str]:
+    global _warned_no_directions
     directions = []
     for profile in app.profiles.values() if app.profiles else [app.profile]:
         direction = profile_direction(profile)
         if direction and direction not in directions:
             directions.append(direction)
-    if not directions and app.cfg.hashtag.target_direction is not None:
-        directions.append(app.cfg.hashtag.target_direction)
+    if not directions and not _warned_no_directions:
+        logging.getLogger(__name__).warning('[direction] no profile direction configured')
+        _warned_no_directions = True
     return directions
 
 
@@ -206,7 +211,6 @@ def classify_direction(
 
 
 DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "edtech", "healthtech", "traveltech", "proptech", "foodtech", "hrtech", "legaltech", "adtech", "ecommerce", "gamedev", "ai_ml", "b2b_saas", "marketplace", "logistics", "telecom", "cybersecurity", "govtech", "media", "none")
-TARGET_DOMAINS = ("hft", "fintech", "crypto", "web3")
 # Bare "defi" also matches "definition" under prefix matching.
 DOMAIN_MARKERS = {
     "hft": ("hft", "high-frequency", "high frequency", "algorithmic trading", "алготрейдинг", "алгоритмическая торговля", "quantitative trading", "quantitative trader", "quant trader", "quant developer", "quant researcher", "market making", "market maker", "маркет-мейкер", "маркетмейкер", "prop trading", "проп-трейдинг"),

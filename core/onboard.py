@@ -263,7 +263,7 @@ def build_profile_yaml(data: dict, base_contacts: dict | None = None) -> dict:
         result["location"] = "TODO: укажите город или страну для HH"
     result.update({key: data.get(key, []) for key in
                    ("target_roles", "relevant_examples", "reject_examples", "target_domains", "skills",
-                    "metrics", "experience")})
+                    "metrics", "experience", "filter_keywords", "role_exclude")})
     result["domains"] = data.get("experience_domains", [])
     result["contacts"] = dict(data.get("contacts") or (base_contacts if isinstance(base_contacts, dict) else {}))
     return result
@@ -279,8 +279,9 @@ def build_config_suggestions(data: dict, hh_roles=None) -> dict:
     ids = list(dict.fromkeys(ids))
     return {"resumes": [{"key": "default", "title": "Основное резюме",
                          "profile": "config/profile.local.yaml", "professional_role": ids}],
-        "tg_monitor": {"channels": [], "filter": {
-        "keywords": data.get("filter_keywords", []), "role_exclude": data.get("role_exclude", [])}},
+        # Ключи keyword-гейта живут только в профиле (build_profile_yaml: filter_keywords/
+        # role_exclude); глобальный tg_monitor.filter.keywords устарел и не пишется.
+        "tg_monitor": {"channels": []},
         "hh": {"search": {"professional_role": []}}}
 
 

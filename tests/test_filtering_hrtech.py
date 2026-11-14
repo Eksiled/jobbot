@@ -5,12 +5,35 @@ import yaml
 
 from part_tg_monitor.filtering import _kw_hit, keyword_match
 
+# Ключи HR-профиля (бывший глобальный список tg_monitor.filter.keywords, #148 п.2):
+# ключи теперь живут только в профиле (filter_keywords / role_exclude). Здесь —
+# реалистичный HR-набор для проверки семантики матча; стоп-слова — глобальные из config.yaml.
+HR_KEYWORDS = [
+    "recruit", "рекрут", "talent acquisition", "hr менеджер", "hr специалист", "hr-специалист",
+    "менеджер по персоналу", "менеджер по подбору", "специалист по подбору", "специалист по персоналу",
+    "подбор сотрудник", "поиск персонала", "поиск кандидатов", "хайринг", "наём", "ресёчер", "hiring",
+    "staffing", "ta manager", "ta lead", "ta specialist", "talent partner", "talent sourcer", "sourcer",
+    "найм", "sourcing", "headhunt", "хедхантер", "ресечер", "подбор персонала", "подбор кадров", "hrbp",
+    "hr manager", "hr generalist", "hr business partner", "hr lead", "head of hr", "hr-менеджер", "эйчар",
+    "people partner", "recruitment automation", "recruiting automation", "sourcing automation",
+    "hr automation", "hr tech", "hrtech", "hr-tech", "ta operations", "talent acquisition operations",
+    "recruiting operations", "recruitment operations", "автоматизация подбора", "автоматизация рекрут",
+    "hr-технологии",
+]
+HR_ROLE_EXCLUDE = ["массов", "mass hiring", "volume hiring", "mass recruit"]
+
 
 @pytest.fixture
 def tg_filter():
     config_path = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
     with config_path.open(encoding="utf-8") as config_file:
-        return yaml.safe_load(config_file)["tg_monitor"]["filter"]
+        stop_words = yaml.safe_load(config_file)["tg_monitor"]["filter"]["stop_words"]
+    return {"keywords": list(HR_KEYWORDS), "role_exclude": list(HR_ROLE_EXCLUDE), "stop_words": stop_words}
+
+
+def _hr_profile():
+    from core.config import Profile
+    return Profile(filter_keywords=list(HR_KEYWORDS), role_exclude=list(HR_ROLE_EXCLUDE))
 
 
 @pytest.mark.parametrize(
@@ -138,11 +161,12 @@ def test_tg_classify_rejects_role_before_llm(tg_filter):
     from core.config import TgFilterCfg
     from part_tg_monitor import _classify
 
-    f = TgFilterCfg(**{**tg_filter, "llm_on_keyword_match_only": False})
-    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f))))
+    f = TgFilterCfg(stop_words=tg_filter["stop_words"], llm_on_keyword_match_only=False)
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f)),
+                                              profile=_hr_profile()))
     result = asyncio.run(_classify(ctx, "Рекрутер на массовый подбор"))
     assert result[0] == "rejected"
-    assert result[2].startswith("стоп-слово:")
+    assert result[2] == "role_exclude: массов"
 
 
 def test_tg_classify_cuts_hybrid_without_remote_requirement(tg_filter):
@@ -153,7 +177,8 @@ def test_tg_classify_cuts_hybrid_without_remote_requirement(tg_filter):
     from core.relocation import OFFICE_CUT_REASON
     from part_tg_monitor import _classify
 
-    f = TgFilterCfg(**{**tg_filter, 'require_remote': False})
-    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f))))
+    f = TgFilterCfg(stop_words=tg_filter['stop_words'], require_remote=False)
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=SimpleNamespace(filter=f)),
+                                              profile=_hr_profile()))
     result = asyncio.run(_classify(ctx, 'Рекрутер, гибридный формат'))
     assert result[0] == 'rejected' and result[2] == OFFICE_CUT_REASON

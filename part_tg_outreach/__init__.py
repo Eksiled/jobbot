@@ -38,6 +38,7 @@ from core.relocation import (
     RELOCATION_BADGE,
     relocation_verdict,
 )
+from core.remote_geo import relocation_ready_codes
 from core.scoring import (
     LOW_INFO_BADGE,
     _scores_of,
@@ -110,7 +111,7 @@ def _blocking_violations(violations):
     return [violation for violation in violations if violation.startswith(prefixes)]
 
 
-def tg_deferred_card(row, candidate_location: str = "", profiles=None):
+def tg_deferred_card(row, candidate_location: str = "", profiles=None, *, profile=None, cfg=None):
     keys = row.keys()
     parts = [f"#{str(row['id'])[:500]}" if 'id' in keys else "Вакансия"]
     scores = None
@@ -121,7 +122,8 @@ def tg_deferred_card(row, candidate_location: str = "", profiles=None):
             pass
     score = row['match_score'] if 'match_score' in keys else None
     parts.extend(match_lines(scores, profiles, score))
-    if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location) == RELOC_ABROAD:
+    if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location,
+                          relocation_ready_codes(profile, cfg) if profile is not None else ()) == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)
     if agency_verdict(row['text'] if 'text' in keys and row['text'] else '') == AGENCY:
         parts.append(AGENCY_BADGE)
@@ -285,6 +287,7 @@ async def outreach_task(ctx, vac_id):
     if vacancy is None:
         await ctx.notifier.send('Вакансия не найдена.')
         return
+    # нужно local/smoke (вне git), не удалять
     is_test = vacancy is not None and bool(dict(vacancy).get('is_test', 0))
     if is_test and (vacancy['apply_method'] != 'telegram' or vacancy['origin_kind'] == 'forward'
                     or vacancy['outreach_status'] in ('sent', 'needs_manual', 'declined')):
@@ -310,7 +313,7 @@ async def outreach_task(ctx, vac_id):
             variant = pick_variant(letters.variant_mode, letters.voice_share)
             cv_path = effective_cv_path(ctx, chosen)
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                             with_signature=False, variant=variant, has_cv=bool(cv_path))
+                                             with_signature=False, variant=variant, has_cv=bool(cv_path), cfg=ctx.app.cfg)
             draft = result.text
             draft_header = (company_leak_warning(result.company_leak)
                             + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
@@ -326,7 +329,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
                 return
-        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx)), TG_TRIAGE_OPTIONS,
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, vacancy), cfg=ctx.app.cfg), TG_TRIAGE_OPTIONS,
                                           header="Аутрич отменён — что делаем с вакансией?")
         if choice == "write":
             continue
@@ -366,6 +369,7 @@ async def _deliver(ctx, vac_id, ent, username, text, *, auto=False, expected_sta
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
         current = ctx.db.get_tg_vacancy(vac_id)
+        # нужно local/smoke (вне git), не удалять
         is_test = current is not None and bool(dict(current).get('is_test', 0))
         if is_test and (ent != 'me' or auto):
             ctx.log.error('[tg_outreach] refused unsafe test vacancy target')
@@ -546,7 +550,7 @@ async def _shadow_tick(ctx):
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, text, profile,
                                             with_signature=False, variant=variant,
-                                            has_cv=bool(effective_cv_path(ctx, best_key)))
+                                            has_cv=bool(effective_cv_path(ctx, best_key)), cfg=ctx.app.cfg)
         except RuntimeError:
             ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
         if not draft or not draft.strip():
@@ -601,6 +605,7 @@ async def autopilot_tick(ctx):
         rows = _candidate_batches(ctx.db.tg_outreach_autopilot_candidates, cfg.autopilot_min_match)
         warned = set()
         for vacancy in rows:
+            # нужно local/smoke (вне git), не удалять
             if dict(vacancy).get('is_test', 0):
                 ctx.log.error('[tg_outreach] test vacancy returned by autopilot query')
                 return
@@ -653,7 +658,7 @@ async def autopilot_tick(ctx):
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],
                                             profile, with_signature=False, variant=variant,
-                                            has_cv=bool(cv_path))
+                                            has_cv=bool(cv_path), cfg=ctx.app.cfg)
         except RuntimeError as exc:
             ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
             draft = ""
@@ -708,7 +713,7 @@ async def mail_task(ctx, vac_id):
     letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
     variant = pick_variant(letters.variant_mode, letters.voice_share)
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                     variant=variant, has_cv=True)
+                                     variant=variant, has_cv=True, cfg=ctx.app.cfg)
     draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])
@@ -870,6 +875,7 @@ async def setup(ctx):
                 ctx.log.warning("[tg_outreach] не удалось сохранить отзыв", exc_info=True)
                 await cb.answer("Не удалось сохранить отметку, попробуйте ещё раз")
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "declined", target=str(vac_id), result="ok")
@@ -923,6 +929,7 @@ async def setup(ctx):
             if result == "changed":
                 await cb.answer("Статус уже изменился; не откладываю.", show_alert=True)
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "deferred", target=str(vac_id), result="ok")
@@ -982,6 +989,7 @@ async def setup(ctx):
             if result == "hh":
                 await cb.answer("На HH уже есть отклик — не дублирую")
                 return
+            # нужно local/smoke (вне git), не удалять
             if not dict(vacancy).get('is_test', 0):
                 try:
                     ctx.db.log("tg", "applied_manual", target=str(vac_id), result="ok")

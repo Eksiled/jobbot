@@ -63,7 +63,7 @@ def test_profile_and_active_directions(caplog):
     assert Profile(direction='other').direction == ''
     assert 'Invalid profile direction' in caplog.text
     app = NS(profile=Profile(), profiles={}, cfg=Config())
-    assert active_directions(app) == ['hr']
+    assert active_directions(app) == []
     app.profiles = {'p': Profile(direction='product'), 'h': Profile(direction='hr')}
     assert active_directions(app) == ['product', 'hr']
     app.profile = Profile(direction='hr')
@@ -136,23 +136,25 @@ def test_target_direction_uses_legacy_tags(tmp_path, monkeypatch):
     assert run.await_args.args[-1] == 'hr'
 
 
-def test_no_direction_uses_legacy_rotation_and_filter(tmp_path, monkeypatch):
+def test_no_direction_skips_hashtag_search(tmp_path, monkeypatch):
     import part_tg_monitor.hashtag_discovery_io as io
 
     ctx = context(tmp_path)
+    ctx.app.profile = Profile()
     ctx.app.cfg.hashtag.target_direction = None
     ctx.app.cfg.hashtag.tags = ['one', 'two', 'three']
     ctx.db.set_meta('hashtag_next_index', '1')
-    monkeypatch.setattr(io, 'check_remains', AsyncMock(return_value=10))
+    quota = AsyncMock(return_value=10)
+    monkeypatch.setattr(io, 'check_remains', quota)
     search = AsyncMock(return_value=([], 1, False, None, [10]))
     monkeypatch.setattr(io, 'search_tag', search)
     filter_rows = Mock(wraps=io.real_rows)
     monkeypatch.setattr(io, 'real_rows', filter_rows)
     asyncio.run(hashtag_tick(ctx, None))
-    assert search.await_args.args[2] == 'two'
-    assert search.await_args.args[-1] is None
-    assert filter_rows.call_args.kwargs['direction'] is None
-    assert ctx.db.get_meta('hashtag_next_index') == '2'
+    search.assert_not_awaited()
+    quota.assert_not_awaited()
+    filter_rows.assert_not_called()
+    assert ctx.db.get_meta('hashtag_next_index') == '1'
     assert ctx.db.get_meta('hashtag_next_index:None') is None
 
 
@@ -291,7 +293,7 @@ def context(tmp_path):
     cfg.hashtag.enabled = True
     cfg.hashtag.tags = ['job']
     cfg.hashtag.page_delay_seconds = [0, 0]
-    return NS(db=db, app=NS(cfg=cfg, profile=Profile(), profiles={}), monitoring_active=True, tg_flood_until=0,
+    return NS(db=db, app=NS(cfg=cfg, profile=Profile(direction='hr'), profiles={}), monitoring_active=True, tg_flood_until=0,
               tg_onboard_lock=asyncio.Lock(), log=logging.getLogger('test-hashtag'),
               notifier=NS(send=AsyncMock()))
 

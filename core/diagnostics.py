@@ -97,6 +97,13 @@ _HELP = (
 )
 
 
+def help_text(cfg):
+    if getattr(cfg, 'resumes', None):
+        return _HELP.replace('/addrole <слово> — добавить роль HH в пул (поиск по справочнику)',
+                             '/panel → HH → 👔 Роли → профиль — добавить роль HH в пул (поиск по справочнику)')
+    return _HELP
+
+
 _previews = {}
 _cleanup_previews = {}
 
@@ -169,7 +176,7 @@ async def setup(ctx: AppContext) -> None:
             [InlineKeyboardButton(text="📊 Статус", callback_data="set:do_status"),
              InlineKeyboardButton(text="🧪 HH-тест", callback_data="set:do_hhtest")],
         ])
-        await msg.answer(_HELP, reply_markup=kb)
+        await msg.answer(help_text(ctx.app.cfg), reply_markup=kb)
 
     async def on_test(msg: Message) -> None:
         await msg.answer("Отправляю тестовый черновик…")
@@ -686,6 +693,9 @@ def _onboard_candidates(ctx, *, with_breakdown=False):
                                  _channel_file_lines(REMOVED_CHANNELS_PATH),
                                  ctx.db.onboard_list())
     directions = active_directions(ctx.app)
+    if not directions:
+        ctx.log.warning('[onboard] skipping direction-based channel assignment: no profile directions')
+        return ([], None) if with_breakdown else []
     assigned, breakdown = assign_modes_with_breakdown(
         selected, directions, push_per_direction=cfg.push_per_direction,
         mixed_push=cfg.mixed_push, push_count=cfg.push_count,

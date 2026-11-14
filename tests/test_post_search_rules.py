@@ -11,8 +11,11 @@ from part_tg_monitor.post_search import (
     preview_stats,
 )
 
-FILTER = SimpleNamespace(keywords=['рекрут', 'recruit'], stop_words=['курс'],
-                         role_exclude=['массовый'], require_remote=True)
+FILTER = SimpleNamespace(stop_words=['курс'], require_remote=True)
+# Ключи generic-гейта — объединение filter_keywords профилей (#148 п.2); role_exclude
+# профиля в generic-гейт не входит.
+PROFILES = {'hr': SimpleNamespace(filter_keywords=['рекрут'], role_exclude=['массовый']),
+            'other': SimpleNamespace(filter_keywords=['recruit'], role_exclude=[])}
 
 
 def test_phrase_requires_each_word_at_word_boundary_and_normalizes_yo():
@@ -24,25 +27,25 @@ def test_phrase_requires_each_word_at_word_boundary_and_normalizes_yo():
 
 
 def test_generic_gate_ignores_personal_filters():
-    assert generic_vacancy('Вакансия: рекрутер, массовый подбор, офис', FILTER)
-    assert not generic_vacancy('Курс: вакансия рекрутер', FILTER)
+    assert generic_vacancy('Вакансия: рекрутер, массовый подбор, офис', FILTER, PROFILES)
+    assert not generic_vacancy('Курс: вакансия рекрутер', FILTER, PROFILES)
 
 
 def test_aggregation_deduplicates_posts_and_excludes_known():
     row = dict(username='JobsHR', channel_id=12, access_hash=34, is_broadcast=True,
                views=50, msg_id=1, date='2026-11-01', text='Вакансия рекрутер в офис',
                query='рекрут')
-    hits = aggregate_hits([row, {**row, 'query': 'вакансия'}], FILTER)
+    hits = aggregate_hits([row, {**row, 'query': 'вакансия'}], FILTER, profiles=PROFILES)
     assert len(hits) == 1
     assert hits[0]['hits'] == 1 and hits[0]['distinct_queries'] == 2
     assert hits[0]['peer_id'] == 12 and hits[0]['access_hash'] == 34
-    assert not aggregate_hits([row], FILTER, rejected=['@jobshr'])
-    assert not aggregate_hits([row], FILTER, queued=[{'username': 'JobsHR'}])
+    assert not aggregate_hits([row], FILTER, profiles=PROFILES, rejected=['@jobshr'])
+    assert not aggregate_hits([row], FILTER, profiles=PROFILES, queued=[{'username': 'JobsHR'}])
 
 
 def test_preview_remote_is_informational():
     now = datetime(2026, 11, 10, tzinfo=UTC)
-    stats = preview_stats([{'text': 'Вакансия рекрутер, офис', 'date': now.timestamp()}], FILTER)
+    stats = preview_stats([{'text': 'Вакансия рекрутер, офис', 'date': now.timestamp()}], FILTER, profiles=PROFILES)
     cfg = SimpleNamespace(max_silence_days=30, min_hr_share=0.15, max_ad_share=0.5)
     assert stats['remote_share'] == 0
     assert preview_eligible(stats, cfg, now)
@@ -51,18 +54,18 @@ def test_preview_remote_is_informational():
 
 def test_ad_markers_distinguish_vacancy_rates_from_betting():
     for text in ('Вакансия рекрутер: полная ставка', 'Вакансия: ставка 150к'):
-        assert preview_stats([{'text': text}], FILTER)['ad_share'] == 0
+        assert preview_stats([{'text': text}], FILTER, profiles=PROFILES)['ad_share'] == 0
     for text in ('ставки на спорт', 'фрибет', 'казино', 'букмекер', 'микрозайм', 'заём'):
-        assert preview_stats([{'text': text}], FILTER)['ad_share'] == 1
+        assert preview_stats([{'text': text}], FILTER, profiles=PROFILES)['ad_share'] == 1
 
 
 def test_preview_rejects_stale_or_low_hr_share():
     now = datetime(2026, 11, 10, tzinfo=UTC)
     cfg = SimpleNamespace(max_silence_days=30, min_hr_share=0.15, max_ad_share=0.5)
-    stats = preview_stats([{'text': 'Вакансия рекрутер, офис', 'date': now.timestamp()}], FILTER)
+    stats = preview_stats([{'text': 'Вакансия рекрутер, офис', 'date': now.timestamp()}], FILTER, profiles=PROFILES)
     assert not preview_eligible({**stats, 'hr_vacancy_share': 0.1}, cfg, now)
     assert not preview_eligible({**stats, 'last_post_date': '2026-01-01T00:00:00+00:00'}, cfg, now)
-    assert not preview_eligible(preview_stats([], FILTER), cfg, now)
+    assert not preview_eligible(preview_stats([], FILTER, profiles=PROFILES), cfg, now)
 
 
 def notice_candidate(name, queries=1):
@@ -116,3 +119,12 @@ def test_notice_truncates_long_failure_reason():
     """Regression: a long failure reason cannot push the notice past the Telegram limit."""
     text, _ = build_notice([notice_candidate('bad')], {'bad': 'x' * 500})
     assert 'x' * 60 in text and 'x' * 61 not in text
+
+
+def test_generic_gate_uses_union_of_profile_keywords_and_never_global():
+    assert generic_vacancy('Vacancy: recruiter', FILTER, {'other': PROFILES['other']})
+    assert not generic_vacancy('Vacancy: recruiter', FILTER, {'hr': PROFILES['hr']})
+    # профили без ключей: generic-гейт ничего не пропускает (никакого глобального списка)
+    legacy = SimpleNamespace(keywords=['recruit'], stop_words=[], role_exclude=[])
+    assert not generic_vacancy('Vacancy: recruiter', legacy, {'a': SimpleNamespace(filter_keywords=[])})
+    assert not generic_vacancy('Vacancy: recruiter', legacy, {})

@@ -15,6 +15,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from core import config
 from core.background import mark_progress
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.scoring import app_gate_profiles, default_queries, gate_profiles
 from core.timeutils import local_day_start_utc, tz_of
 from part_tg_monitor.channel_onboard import normalize
 from part_tg_monitor.channel_preview import fetch_preview, parse_preview_html
@@ -36,11 +37,19 @@ _REMOVE_TASKS = set()
 _FAIL_REASON_MAX = 60
 _PARTIAL_STOPS = ('network', 'error')
 _ALERT_RETRY_SECONDS = 600
+
+
 _ALERT_MAX_ENTRIES = 10
 _ALERT_MAX_CHARS = 3500
 _ALERT_HEADER = '…и ещё '
 _ALERT_HEADER_END = ' более ранних уведомлений'
 _RETRY_KEY = 'post_search_retry_at'
+
+
+def _profile_queries(app, configured):
+    if configured:
+        return [q.strip() for q in configured if q.strip()]
+    return default_queries({key: profile for key, profile in app_gate_profiles(app).items() if profile is not None})
 
 
 def _read_json(ctx, key, expected):
@@ -289,7 +298,9 @@ async def run_post_search(ctx, client):
                 stats['stopped'] = 'paid_guard'
                 return stats
             cfg = ctx.app.cfg.post_search
-            queries = [q.strip() for q in cfg.queries if q.strip()]
+            queries = _profile_queries(ctx.app, cfg.queries)
+            if not queries:
+                ctx.log.warning('[tg_post_search] no target_roles in profiles')
             if queries:
                 day = datetime.now(tz_of(ctx.app.cfg)).date().toordinal()
                 start = (day * cfg.daily_queries) % len(queries)
@@ -313,7 +324,8 @@ async def run_post_search(ctx, client):
                     'card_sent', local_day_start_utc(ctx.app.cfg)))
                 return stats
             rejected = _read_json(ctx, 'post_search_rejected', list)
-            candidates = aggregate_hits(rows, ctx.app.cfg.tg_monitor.filter,
+            kw_profiles = gate_profiles(ctx)
+            candidates = aggregate_hits(rows, ctx.app.cfg.tg_monitor.filter, profiles=kw_profiles,
                 monitored=ctx.app.cfg.tg_monitor.channels, queued=ctx.db.onboard_list(),
                 removed=removed, rejected=rejected, min_views=ctx.app.cfg.hashtag.min_views,
                 broadcast_min_channels=ctx.app.cfg.hashtag.broadcast_min_channels)
@@ -338,7 +350,7 @@ async def run_post_search(ctx, client):
                     posts = parse_preview_html(html)
                     stats['previewed'] += 1
                     onboard = ctx.app.cfg.onboard
-                    info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter,
+                    info = preview_stats(posts, ctx.app.cfg.tg_monitor.filter, profiles=kw_profiles,
                                          employer_hosts=onboard.aggregator_link_hosts)
                     limit = (None if normalize(candidate['username']) in onboard.aggregator_allow_channels
                              else onboard.aggregator_streak)

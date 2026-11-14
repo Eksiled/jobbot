@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
     ctx = NS(db=db, tg_client=client, textgen=None, notifier=NS(send=send),
              log=logging.getLogger("test.sender"),
-             app=NS(cfg=NS(general=NS(timezone="UTC"), discovery=NS(enabled=False),
+             app=NS(profile=NS(filter_keywords=['recruiter']), cfg=NS(general=NS(timezone="UTC"), discovery=NS(enabled=False),
                            tg_monitor=TgMonitorCfg())))
 
     def deliver(mid, sender=None, sender_id=123, peer=None, text=None, forward=None):
@@ -113,7 +113,7 @@ def test_message_username_does_not_repeat_database_update(env, monkeypatch):
 
 def test_low_match_skips_sender_resolution(env, monkeypatch):
     ctx, client, sent, deliver = env
-    ctx.app.profile = {}
+    ctx.app.profile = NS(filter_keywords=['recruiter'])
     ctx.app.cfg.tg_monitor.min_match_score = 50
     ctx.textgen = NS(match_score=lambda *_: (10, "low"))
     resolve = AsyncMock()
@@ -219,6 +219,6 @@ def test_channel_missing_id_forward_and_duplicate_skip_resolve(env):
     assert deliver(1, sender_id=-100123, peer=PeerChannel(123))
     assert deliver(2, sender_id=None)
     assert deliver(3, User(id=123), forward=NS(chat=None, sender=None, from_name="Original"))
-    assert deliver(4, User(id=123, username="known"), text="Identical vacancy")
-    assert not deliver(5, User(id=123), text="Identical vacancy")
+    assert deliver(4, User(id=123, username="known"), text="Identical recruiter vacancy")
+    assert not deliver(5, User(id=123), text="Identical recruiter vacancy")
     client.get_entity.assert_not_awaited()

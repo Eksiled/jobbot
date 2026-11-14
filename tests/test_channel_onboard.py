@@ -8,7 +8,7 @@ from telethon.errors import FloodWaitError
 from telethon.tl.types import InputPeerChannel
 
 import core.config as config
-from core.config import Config
+from core.config import Config, Profile
 from core.db import DB
 from core.diagnostics import _CLEANUP_LEGACY_WARNING, _remember_preview, _run_onboard_cleanup, setup
 from part_tg_monitor import _entity_matches_channel, _index_dialogs_by_username, _prune_membership
@@ -71,8 +71,8 @@ def test_direction_modes_and_fallback():
             row('@HR2', 0, 'hr')]
     result = assign_modes_by_direction(rows, ['hr', 'product'], push_per_direction=1,
                                        mixed_push=1, push_count=2)
-    assert result == [('hr2', 'push', 8), ('product', 'push', 9), ('mix', 'push', 7),
-                      ('hr1', 'pull', 10),
+    assert result == [('hr1', 'push', 10), ('product', 'push', 9), ('mix', 'push', 7),
+                      ('hr2', 'pull', 8),
                       ('foreign', 'pull', 4), ('none', 'pull', 2), ('other', 'pull', 1)]
     single = assign_modes_by_direction(rows, ['hr'], push_per_direction=1, mixed_push=1, push_count=2)
     assert 'product' not in [name for name, _, _ in single]
@@ -82,7 +82,7 @@ def test_direction_modes_and_fallback():
                                          push_count=1) == assign_modes(plain, 1)
 
 
-def test_direction_domain_priorities_and_fallback():
+def test_direction_domain_priorities_without_default_domains():
     rows = [dict(username=name, quality_score=score, direction=direction, domain=domain)
             for name, score, direction, domain in [
                 ('pm_sa', 100, 'product', 'b2b_saas'), ('pm_hr', 5, 'product', 'hrtech'),
@@ -92,8 +92,8 @@ def test_direction_domain_priorities_and_fallback():
                                            mixed_push=0, push_count=0, domain_priority=priority)
         return [name for name, mode, _ in result if mode == 'push']
     assert pushes({'product': ['hrtech', 'b2b_saas'], 'hr': ['fintech', 'crypto']}) == ['pm_hr', 'hr_fintech']
-    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_fintech']
-    assert pushes({}) == ['pm_sa', 'hr_fintech']
+    assert pushes({'product': [], 'hr': []}) == ['pm_sa', 'hr_crypto']
+    assert pushes({}) == ['pm_sa', 'hr_crypto']
 
 
 def test_direction_fallback_deduplicates_normalized_usernames():
@@ -838,6 +838,7 @@ def test_dialog_cache_flood_sets_backoff(tmp_path):
 def test_prune_paces_and_stops_on_flood(tmp_path, monkeypatch):
     import part_tg_monitor.discovery as discovery
     ctx = _runtime_context(tmp_path)
+    ctx.app.profile = Profile(filter_keywords=['recruiter'])
     ctx.app.cfg.tg_monitor.channels = ['one', 'two', 'three']
     ctx.app.cfg.discovery.auto_add_delay_seconds = [1, 1]
     ctx.db.tg_channel_activity = lambda source: ('2000', None)
@@ -864,18 +865,20 @@ def test_generic_liveness_and_both_pruners(tmp_path, monkeypatch):
 
     ctx = _runtime_context(tmp_path)
     filt = ctx.app.cfg.tg_monitor.filter
-    filt.keywords = ['recruiter']
     filt.stop_words = []
-    filt.role_exclude = ['mass hiring']
+    profiles = {'default': Profile(filter_keywords=['recruiter'], role_exclude=['mass hiring'])}
+    ctx.app.profile = profiles['default']
     now = datetime.now(UTC)
     cutoff = now - timedelta(days=14)
     vacancy = 'Vacancy: recruiter, mass hiring, onsite office'
-    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff, filt)
-    assert not has_recent_generic_vacancy([(now.isoformat(), 'recruiter says hello')], cutoff, filt)
-    assert not has_recent_generic_vacancy([((cutoff - timedelta(days=1)).isoformat(), vacancy)], cutoff, filt)
-    assert has_recent_generic_vacancy([(now.replace(tzinfo=None).isoformat(), vacancy)], cutoff, filt)
-    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff.replace(tzinfo=None), filt)
-    assert not has_recent_generic_vacancy([('invalid', vacancy), (None, vacancy)], cutoff, filt)
+    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff, filt, profiles)
+    assert not has_recent_generic_vacancy([(now.isoformat(), 'recruiter says hello')], cutoff, filt, profiles)
+    assert not has_recent_generic_vacancy([((cutoff - timedelta(days=1)).isoformat(), vacancy)], cutoff, filt,
+                                          profiles)
+    assert has_recent_generic_vacancy([(now.replace(tzinfo=None).isoformat(), vacancy)], cutoff, filt, profiles)
+    assert has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff.replace(tzinfo=None), filt, profiles)
+    assert not has_recent_generic_vacancy([('invalid', vacancy), (None, vacancy)], cutoff, filt, profiles)
+    assert not has_recent_generic_vacancy([(now.isoformat(), vacancy)], cutoff, filt, {'x': Profile()})
 
     ctx.app.cfg.tg_monitor.channels = ['alive', 'silent']
     ctx.db.tg_channel_activity = lambda _: ('2000', None)
@@ -1062,4 +1065,24 @@ def test_settings_missing_dialog_stops_retries(tmp_path):
     asyncio.run(run())
     assert ctx.db.onboard_list()[0]['settings_ok'] == 2
     assert client.calls == 1
+    ctx.db.close()
+
+
+def test_pruners_skip_without_profile_keywords(tmp_path, monkeypatch, caplog):
+    """Без filter_keywords ни у одного профиля «нет вакансий» не вердикт: ничего не снимаем (класс B)."""
+    import part_tg_monitor.discovery as discovery
+    from part_tg_monitor.channel_onboard import silent_pull_rows
+
+    ctx = _runtime_context(tmp_path)
+    ctx.app.profile = Profile()
+    ctx.app.cfg.tg_monitor.channels = ['silent']
+    ctx.db.tg_channel_activity = lambda _: ('2000', None)
+    ctx.db.tg_recent_texts_by_source = lambda _: {}
+    ctx.tg_remove_channel = AsyncMock()
+    assert asyncio.run(discovery.prune_stale_channels(ctx)) == {'pruned': 0}
+    ctx.tg_remove_channel.assert_not_awaited()
+    assert 'no profile filter_keywords' in caplog.text
+
+    rows = [dict(username='silent', mode='pull', status='active', done_at='2000-01-01T00:00:00+00:00')]
+    assert silent_pull_rows(rows, {}, datetime.now(UTC), recent_posts={}, profiles={'a': Profile()}) == []
     ctx.db.close()

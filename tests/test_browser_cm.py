@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import part_hh.browser as browser
+from core.config import HhCfg
 from part_hh.browser import hh_page
 
 
@@ -34,7 +37,7 @@ class _FakeBctx:
 def _patch(monkeypatch, pages):
     pw, bctx = _FakePw(), _FakeBctx(pages)
 
-    async def fake_launch(headless=True):
+    async def fake_launch(headless=True, cfg=None):
         return pw, bctx
 
     monkeypatch.setattr(browser, "launch_hh", fake_launch)
@@ -78,3 +81,20 @@ def test_hh_page_tears_down_on_exception(monkeypatch):
     except RuntimeError:
         pass
     assert bctx.closed and pw.stopped   # teardown случился несмотря на исключение
+
+
+def test_browser_locale_and_timezone_overrides(monkeypatch, tmp_path, caplog):
+    context = SimpleNamespace(add_init_script=AsyncMock())
+    launch = AsyncMock(return_value=context)
+    pw = SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))
+    monkeypatch.setattr(browser, 'HH_PROFILE_DIR', tmp_path)
+    monkeypatch.setattr(browser, 'async_playwright', lambda: SimpleNamespace(start=AsyncMock(return_value=pw)))
+    asyncio.run(browser.launch_hh(cfg=HhCfg()))
+    assert 'locale' not in launch.call_args.kwargs
+    assert 'timezone_id' not in launch.call_args.kwargs
+    cfg = HhCfg(browser_locale='en-US', browser_timezone='UTC')
+    asyncio.run(browser.launch_hh(cfg=cfg))
+    assert launch.call_args.kwargs['locale'] == 'en-US'
+    assert launch.call_args.kwargs['timezone_id'] == 'UTC'
+    assert HhCfg(browser_timezone='Invalid/Zone').browser_timezone == ''
+    assert 'Invalid HH browser timezone' in caplog.text

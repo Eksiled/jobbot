@@ -202,6 +202,9 @@ async def hashtag_tick(ctx, client):
                 ctx.db.hashtag_action_count_since('search_call', since), cfg.daily_call_cap)):
         return None
     directions = active_directions(ctx.app)
+    if not directions:
+        ctx.log.warning('[tg_hashtag] skipping search: no profile directions')
+        return None
     available = direction_tag_lists(cfg, directions)
     for direction in directions:
         if direction not in available and direction not in _warned_missing_tags:
@@ -209,9 +212,8 @@ async def hashtag_tick(ctx, client):
             _warned_missing_tags.add(direction)
     direction = pick_direction(list(available), cfg.direction_weights,
         ctx.db.hashtag_action_count_by_direction_since('search_call', since, cfg.target_direction))
-    legacy = not directions and cfg.target_direction is None
-    tags = cfg.tags if legacy else available.get(direction, [])
-    index_key = 'hashtag_next_index' if legacy else f'hashtag_next_index:{direction}'
+    tags = available.get(direction, [])
+    index_key = f'hashtag_next_index:{direction}'
     raw_index = ctx.db.get_meta(index_key)
     if direction is not None and raw_index is None and direction == cfg.target_direction:
         raw_index = ctx.db.get_meta('hashtag_next_index')
@@ -236,7 +238,7 @@ async def hashtag_tick(ctx, client):
             ctx.log.warning('[tg_hashtag] quota dropped outside our calls: baseline=%s before=%s',
                             baseline, before)
     ctx.db.set_meta('hashtag_quota_baseline', str(before))
-    if direction is None and not legacy:
+    if direction is None:
         return None
     for raw in tags:
         if not clean_tag(raw):

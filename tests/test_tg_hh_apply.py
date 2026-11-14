@@ -115,7 +115,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
     classifier = Mock(side_effect=RuntimeError('secret') if scenario == 'error' else None,
                       return_value='DIFFERENT\nРоли отличаются' if scenario == 'different' else 'SAME\nДа')
     ctx = SimpleNamespace(db=db, notifier=nf, log=logging.getLogger('test'),
-        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: key),
+        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter']), profile_for=lambda key: key),
         textgen=SimpleNamespace(classify_short=classifier, cover_letter=Mock(return_value='cover')),
         hh_stop_requested=False, run_id='run-1')
     opened = Mock()
@@ -132,7 +132,8 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
         return_value='' if scenario == 'empty' else 'HH description'))
     monkeypatch.setattr(runner.parser, 'read_vacancy_header', AsyncMock(return_value=('Title', 'Company')))
     claims = []
-    async def analyze(_ctx, _text):
+    async def analyze(_ctx, _text, profiles):
+        assert set(profiles) == {'default'}
         claims.append((db.hh_get('42')['status'], db.hh_defer_if_matched('42')))
         if scenario == 'unparsed':
             raise runner.HHAnalysisUnparsed()
@@ -216,7 +217,7 @@ def test_claim_recovery(tmp_path, monkeypatch, failure, after_submit):
     db = DB(tmp_path / 'db.sqlite')
     db.get_tg_vacancy = Mock(return_value={'text': 'post'})
     ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()),
-        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter')),
+        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter'])),
         textgen=object(), hh_stop_requested=False, run_id='run')
 
     @asynccontextmanager
@@ -255,7 +256,7 @@ def test_submit_exception_releases_only_drafted_claim(tmp_path, monkeypatch, sta
     db = DB(tmp_path / 'db.sqlite')
     db.get_tg_vacancy = Mock(return_value={'text': 'post'})
     ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()),
-        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter')),
+        log=logging.getLogger('test'), app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter'])),
         textgen=object(), hh_stop_requested=False, run_id='run')
 
     @asynccontextmanager
@@ -291,7 +292,7 @@ def test_submit_exception_releases_only_drafted_claim(tmp_path, monkeypatch, sta
 def test_apply_resets_only_stale_stop(monkeypatch, running, deferred, expected):
     ctx = SimpleNamespace(hh_running=running, hh_deferred_active=deferred,
         hh_stop_requested=True, notifier=SimpleNamespace(send=AsyncMock()),
-        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter')), textgen=None, db=SimpleNamespace(get_meta=lambda _: None))
+        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter'])), textgen=None, db=SimpleNamespace(get_meta=lambda _: None))
     monkeypatch.setattr(runner, 'paused', lambda _: False)
     asyncio.run(runner.apply_from_tg(ctx, 7, '42'))
     assert ctx.hh_stop_requested is expected
@@ -303,7 +304,7 @@ def test_claim_release_failure_is_logged(tmp_path, monkeypatch, caplog):
     update = db.hh_update_pre_send
     db.hh_update_pre_send = Mock(side_effect=lambda hh_id, **kw: False if kw == {'status': 'matched'} else update(hh_id, **kw))
     ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger('test'),
-        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter')), textgen=object(), hh_stop_requested=False, run_id='run')
+        app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter'])), textgen=object(), hh_stop_requested=False, run_id='run')
     @asynccontextmanager
     async def page(_ctx):
         yield object()

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.config import Config
 from core.scoring_v2 import format_accepting_profiles
 from part_hh import runner
 
@@ -17,7 +18,7 @@ def test_missing_profile_is_remote_only_for_office_cut():
 def test_hh_non_office_keeps_geo_selected_profiles(monkeypatch):
     profile = SimpleNamespace(location='')
     ctx = SimpleNamespace(
-        app=SimpleNamespace(profiles={'original': profile}, cfg=None),
+        app=SimpleNamespace(profiles={'original': profile}, cfg=Config()),
         textgen=SimpleNamespace(analyze_vacancy=lambda text, profile: {'score': 50, 'reason': 'match'}),
     )
     monkeypatch.setattr(runner, 'geo_eligible_profiles', lambda *args: ({'selected': profile}, None))

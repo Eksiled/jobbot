@@ -136,7 +136,7 @@ async def run_nanny(ctx: AppContext, announce: bool = False) -> dict:
         if paused(ctx):
             return {"items": 0, "changes": 0, "blocked": True}
         try:
-            async with hh_page() as page:   # launch + гарантированный teardown браузера
+            async with hh_page(cfg=ctx.app.cfg.hh) as page:   # launch + гарантированный teardown браузера
                 collected = {}
                 pages = 0
                 blocked = partial = False

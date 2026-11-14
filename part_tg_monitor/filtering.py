@@ -6,6 +6,8 @@ extract_contact — извлечение контакта рекрутера (д
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
 from core.catalog import job_signal
@@ -14,10 +16,127 @@ from core.relocation import work_format as work_format
 from core.text_match import _kw_hit as _kw_hit
 from core.text_match import kw_pattern as kw_pattern
 
+NO_PROFILE_KEYWORDS_REASON = "нет ключевых слов профиля"
+TG_NO_KEYWORDS_REASON = "в посте нет ключевых слов профиля"
 
-def generic_vacancy(text, filter_cfg):
-    """Apply only generic keyword, stop-word and job-signal gates."""
-    return (keyword_match(text, filter_cfg.keywords, filter_cfg.stop_words)[0] == 'pass'
+
+@dataclass(frozen=True)
+class ProfileGateResult:
+    """Итог keyword-гейта по профилям (чистый, без I/O).
+
+    profiles — ключи прошедших профилей (в порядке mapping); matched — объединение
+    совпавших ключей прошедших профилей (без дублей); stop_word — сработавшее
+    глобальное стоп-слово ("" если нет); excluded — профиль -> сработавшее слово
+    role_exclude; reason — причина отказа
+    ("" если прошёл хотя бы один профиль)."""
+    profiles: tuple[str, ...] = ()
+    matched: tuple[str, ...] = ()
+    stop_word: str = ""
+    excluded: dict = field(default_factory=dict)
+    reason: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.profiles)
+
+
+def _profile_list(profile, name: str) -> list[str]:
+    value = getattr(profile, name, None) or []
+    if isinstance(value, str):
+        value = [value]
+    return [str(item) for item in value if isinstance(item, str) and item.strip()]
+
+
+def profile_filter_keywords(profile) -> list[str]:
+    return _profile_list(profile, "filter_keywords")
+
+
+def profile_role_exclude(profile) -> list[str]:
+    return _profile_list(profile, "role_exclude")
+
+
+def profiles_with_keywords(profiles: Mapping) -> dict:
+    """Профили с непустыми filter_keywords (без ключей профиль неполный и ничего не пропускает)."""
+    return {key: p for key, p in (profiles or {}).items() if profile_filter_keywords(p)}
+
+
+def union_keywords(profiles: Mapping) -> list[str]:
+    """Объединение filter_keywords всех профилей (порядок первого появления, без дублей)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for profile in (profiles or {}).values():
+        for kw in profile_filter_keywords(profile):
+            low = kw.lower()
+            if low not in seen:
+                seen.add(low)
+                out.append(kw)
+    return out
+
+
+def profile_keyword_gate(text: str, profiles: Mapping, stop_words) -> ProfileGateResult:
+    """Keyword-гейт по профилям: текст проходит, если проходит ХОТЯ БЫ ДЛЯ ОДНОГО
+    профиля — есть ключ из его filter_keywords И нет слова из его role_exclude.
+    Профиль с пустыми filter_keywords ничего не пропускает (он неполный).
+    Глобальные стоп-слова отклоняют для всех (простая подстрока, как в keyword_match);
+    ключи и role_exclude — по границе слова (_kw_hit)."""
+    low = (text or "").lower()
+    for sw in stop_words or ():
+        if sw and sw.lower() in low:
+            return ProfileGateResult(stop_word=sw, reason=f"стоп-слово: {sw}")
+    # @упоминания — контакты, а не описание роли (как в keyword_match)
+    text_for_kw = re.sub(r"@\w+", " ", text or "")
+    passed: list[str] = []
+    matched: list[str] = []
+    excluded: dict = {}
+    excluded_with_hit = None
+    for key, profile in (profiles or {}).items():
+        keywords = profile_filter_keywords(profile)
+        hits = [kw for kw in keywords if _kw_hit(text_for_kw, kw)]
+        bad = next((w for w in profile_role_exclude(profile) if _kw_hit(text_for_kw, w)), None)
+        if bad is not None:
+            excluded[key] = bad
+            if hits and excluded_with_hit is None:
+                excluded_with_hit = bad
+            continue
+        if not hits:
+            continue
+        passed.append(key)
+        for kw in hits:
+            if kw not in matched:
+                matched.append(kw)
+    if passed:
+        return ProfileGateResult(profiles=tuple(passed), matched=tuple(matched), excluded=excluded)
+    if excluded_with_hit is not None:
+        return ProfileGateResult(excluded=excluded,
+                                 reason=f"role_exclude: {excluded_with_hit}")
+    return ProfileGateResult(excluded=excluded, reason=NO_PROFILE_KEYWORDS_REASON)
+
+
+def gate_eligible_profiles(text: str, profiles: Mapping, stop_words, *, llm_without_keywords: bool) -> dict:
+    """Profiles eligible for classification and scoring under the keyword gate."""
+    gate = profile_keyword_gate(text, profiles, stop_words)
+    return eligible_from_gate(gate, profiles, llm_without_keywords=llm_without_keywords)
+
+
+def eligible_from_gate(gate: ProfileGateResult, profiles: Mapping, *, llm_without_keywords: bool) -> dict:
+    if gate.stop_word:
+        return {}
+    if gate.passed:
+        return {key: profiles[key] for key in gate.profiles}
+    if llm_without_keywords:
+        return {key: p for key, p in profiles_with_keywords(profiles).items()
+                if key not in gate.excluded}
+    return {}
+
+
+def generic_vacancy(text, filter_cfg, profiles: Mapping) -> bool:
+    """Generic-гейт (discovery/прунинг/pull/post_search): ключ ЛЮБОГО профиля
+    (объединение filter_keywords), глобальные стоп-слова и job_signal >= 1.
+    role_exclude сюда не входит. Нет ни одного ключа у профилей -> False."""
+    keywords = union_keywords(profiles)
+    if not keywords:
+        return False
+    return (keyword_match(text, keywords, filter_cfg.stop_words)[0] == 'pass'
             and job_signal(text) >= 1)
 
 # @username (Telegram: 5-32 символа, начинается с буквы)

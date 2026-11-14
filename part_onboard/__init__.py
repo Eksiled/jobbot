@@ -276,11 +276,11 @@ async def _fetch_hh_resumes(ctx, message, flow):
             _profile_flow.pop(owner, None)
 
 
-def _profiles_text(resumes, hh):
+def _profiles_text(resumes):
     lines = [f"👥 Профили ({len(resumes)})"]
     for binding in resumes:
         title = binding.hh_title or "⚠️ резюме не привязано"
-        lines.append(f"\n{binding.title}\n   HH: {title} · ролей {len(effective_roles(binding, hh))}")
+        lines.append(f"\n{binding.title}\n   HH: {title} · ролей {len(effective_roles(binding))}")
     return "\n".join(lines)
 
 
@@ -306,7 +306,7 @@ async def profile_menu(ctx, cb, action):
         return
     if action == "prof":
         _profile_flow.pop(ctx.notifier.owner_id, None)
-        await cb.message.edit_text(_profiles_text(cfg.resumes, cfg.hh), reply_markup=_kb([
+        await cb.message.edit_text(_profiles_text(cfg.resumes), reply_markup=_kb([
             [("➕ Добавить из CV", "set:profadd"), ("✏️ Редактировать", "set:profedit"),
              ("🗑 Удалить", "set:profdel")],
             [("⬅ Назад", "set:menu")]]))
@@ -542,7 +542,7 @@ async def _profile_review(ctx, message, hh_title, edit=False):
     b = _binding(flow["key"], flow["data"], flow["roles"], hh_title)
     roles = [f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in flow["roles"]]
     if not b.professional_role:
-        roles = ["⚠️ Не подобраны: будут использованы базовые роли HH; поправь в /panel → HH → 👔 Роли или /addrole"]
+        roles = ["⚠️ Не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли"]
     warning = _roles_warning(flow.get("roles_source"))
     rows = [[("✅ Добавить", "profile:apply"), ("✖ Отмена", "profile:cancel")]]
     if warning:
@@ -722,10 +722,10 @@ def apply_onboard(result: dict, out_dir=CONFIG_DIR, cv_path: str = "") -> list[P
     return paths
 
 
-def summary_text(result: dict) -> str:
+def summary_text(result: dict, *, multi_profile=False) -> str:
     profile = result.get("profile") or {}
     config = result.get("config") or {}
-    keywords = ((config.get("tg_monitor") or {}).get("filter") or {}).get("keywords") or []
+    keywords = profile.get("filter_keywords") or []
     def items(values):
         return ", ".join(str(value) for value in (values or [])) or "—"
     lines = ["📋 Предложенные настройки", f"Целевая сфера: {profile.get('target_sphere') or '—'}",
@@ -740,7 +740,8 @@ def summary_text(result: dict) -> str:
         lines.append("HH — назначенные роли: " + ", ".join(
             f"{role.get('name', '—')} (ID: {role.get('id', '—')})" for role in roles))
     else:
-        lines.append("HH — роли не подобраны: добавь /addrole <слово>")
+        lines.append("HH — роли не подобраны: добавь /panel → HH → 👔 Роли" if multi_profile
+                     else "HH — роли не подобраны: добавь /addrole <слово>")
     warning = _roles_warning(result.get("hh_roles_source"))
     if warning:
         lines.append(warning)
@@ -839,7 +840,7 @@ async def setup(ctx) -> None:
             return
         result["_cv"] = (safe_cv_filename(document.file_name, suffix), cv_bytes)
         _pending[owner] = result
-        sent = await message.answer(summary_text(result), reply_markup=_keyboard(source=result.get("hh_roles_source")))
+        sent = await message.answer(summary_text(result, multi_profile=bool(app.cfg.resumes)), reply_markup=_keyboard(source=result.get("hh_roles_source")))
         result["_summary_id"] = sent.message_id
 
     async def on_reroles(cb):
@@ -866,7 +867,7 @@ async def setup(ctx) -> None:
             return
         data["hh_roles"], data["hh_roles_source"] = selection["roles"], selection["source"]
         data["config"]["resumes"] = build_config_suggestions({}, selection["roles"])["resumes"]
-        await cb.message.edit_text(summary_text(data), reply_markup=_keyboard(source=selection["source"]))
+        await cb.message.edit_text(summary_text(data, multi_profile=bool(app.cfg.resumes)), reply_markup=_keyboard(source=selection["source"]))
 
     async def on_apply(cb):
         data = _pending.get(owner)
@@ -930,9 +931,10 @@ async def setup(ctx) -> None:
         except Exception:
             _LOG.warning("Не удалось обновить защиту контактов профиля")
         _pending.pop(owner, None)
+        roles_path = "/panel → HH → 👔 Роли" + ("" if app.cfg.resumes else " или /addrole")
         await cb.message.edit_text("✅ Применено: config/profile.local.yaml / config/config.local.yaml. Перезапусти бота "
                                    "(stop_bot.bat → start_bot.bat), чтобы загрузить новый профиль. "
-                                   "Роли HH назначены автоматически — поправить можно в /panel → HH → 👔 Роли или /addrole. Каналы подбери командой /channels.")
+                                   f"Роли HH назначены автоматически — поправить можно в {roles_path}. Каналы подбери командой /channels.")
         await cb.answer()
 
     async def on_cancel(cb):

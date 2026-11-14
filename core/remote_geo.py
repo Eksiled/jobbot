@@ -2,9 +2,10 @@
 
 import logging
 import re
+from collections import OrderedDict
 from functools import lru_cache
 
-from core.relocation import COUNTRY_ALIASES, alias_pattern
+from core.relocation import COUNTRY_ALIASES, alias_pattern, vacancy_countries
 from core.scoring_v2 import (
     Preset,
     allowed_scoring_countries,
@@ -15,6 +16,7 @@ from core.text_norm import split_clauses
 
 logger = logging.getLogger(__name__)
 _warned_citizenship = set()
+_warned_relocation = set()
 
 
 def _geo_preset(cfg):
@@ -278,6 +280,90 @@ def expand_countries(countries, cfg):
     return _expand_lock(countries, cfg)
 
 
+@lru_cache(maxsize=32)
+def _relocation_alias_codes(resolver_items):
+    reverse = {}
+    for name, target in resolver_items:
+        reverse.setdefault(target, []).append(name)
+    return {country: tuple(names) for country, names in reverse.items()}
+
+
+@lru_cache(maxsize=512)
+def _relocation_codes(entries, key):
+    resolver_items, groups, aliases, known = key.data
+    preset = Preset(name='geo', weights={}, bonuses={}, scales={},
+                    country_groups={k: list(v) if is_list else v for k, is_list, v in groups},
+                    country_aliases=dict(aliases), known_countries=known)
+    resolver = dict(resolver_items)
+    reverse = _relocation_alias_codes(resolver_items)
+    result = set()
+    unknown = set()
+    for entry in entries:
+        value = entry.strip()
+        key = resolver.get(value.casefold(), country_key(value, preset))
+        expanded = {key}
+        for group, members in preset.country_groups.items():
+            if country_key(group, preset) in expanded and isinstance(members, list):
+                expanded.update(country_key(member, preset) for member in members if isinstance(member, str))
+        if len(expanded) > 1:
+            expanded.discard(key)
+        for country in expanded:
+            codes = set()
+            names = [country, *reverse.get(country, ())]
+            for name in names:
+                codes.update(code for code in COUNTRY_ALIASES if code.casefold() == name.casefold())
+                codes.update(vacancy_countries(name))
+            if not codes:
+                unknown.add(country)
+            result.update(codes)
+    return frozenset(result), frozenset(unknown)
+
+
+_relocation_config_cache = OrderedDict()
+
+
+class _RelocationConfigKey:
+    def __init__(self, data):
+        self.data = data
+
+
+def _relocation_config_key(cfg):
+    section = getattr(cfg, 'scoring_v2', None)
+    sources = (getattr(section, 'country_groups', None),
+               getattr(section, 'country_aliases', None),
+               getattr(section, 'known_countries', None))
+    config_id = id(cfg)
+    cached = _relocation_config_cache.get(config_id)
+    if cached is not None and cached[0] is cfg and all(a is b for a, b in zip(cached[1], sources, strict=True)):
+        _relocation_config_cache.move_to_end(config_id)
+        return cached[2]
+    preset = _geo_preset(cfg)
+    key = _RelocationConfigKey((
+        tuple(_casefold_resolver(cfg).items()),
+        tuple((k, isinstance(v, list), _freeze(v)) for k, v in preset.country_groups.items()),
+        _freeze(preset.country_aliases), _freeze(preset.known_countries),
+    ))
+    _relocation_config_cache[config_id] = (cfg, sources, key)
+    _relocation_config_cache.move_to_end(config_id)
+    if len(_relocation_config_cache) > 32:
+        _relocation_config_cache.popitem(last=False)
+    return key
+
+
+def relocation_ready_codes(profile, cfg) -> frozenset[str]:
+    if cfg is None:
+        raise ValueError('relocation_ready_codes requires an app config')
+    result, unknown = _relocation_codes(
+        tuple(effective_scoring(profile).relocation_ready),
+        _relocation_config_key(cfg),
+    )
+    for country in unknown:
+        if country not in _warned_relocation:
+            logger.warning('Unknown relocation country %r', country)
+            _warned_relocation.add(country)
+    return result
+
+
 def candidate_citizenship(profile, cfg):
     entries = getattr(profile, 'citizenship', None) or []
     if not isinstance(entries, list):
@@ -328,6 +414,29 @@ def geo_locked_out(text, profile, cfg, location=None):
     requirements = remote_geo_requirements(text, location, countries=country_resolver(cfg))
     expanded = {country: _expand_lock({country}, cfg) for country in requirements or {}}
     return _locked_out(requirements, expanded, profile, cfg)
+
+
+def geo_confirmed_eligible(text, profile, cfg):
+    """Return true only when a recognized restriction has a positive match."""
+    requirements = remote_geo_requirements(text, countries=country_resolver(cfg))
+    if not requirements:
+        return False
+    location = effective_scoring(profile).location_country
+    resolver = _casefold_resolver(cfg)
+    resolved_location = resolver.get(location.casefold()) if location else None
+    residence = _expand_lock({resolved_location}, cfg) if resolved_location else set()
+    citizenship = candidate_citizenship(profile, cfg)
+    for country, kinds in requirements.items():
+        countries = _expand_lock({country}, cfg)
+        checks = {
+            'residence': bool(residence and countries & residence),
+            'citizenship': bool(citizenship and countries & citizenship),
+            'either': bool((residence and countries & residence)
+                           or (citizenship and countries & citizenship)),
+        }
+        if all(checks[kind] for kind in kinds):
+            return True
+    return False
 
 
 def geo_eligible_profiles(profiles, text, cfg, location=None):

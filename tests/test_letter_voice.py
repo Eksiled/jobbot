@@ -36,7 +36,7 @@ def test_voice_prompt_and_fallback(method, variant):
     gen._draft = Mock(return_value='Draft')
     gen.fallback = Mock()
     profile = Profile()
-    assert getattr(gen, method)('vacancy', profile, variant=variant) == 'Draft'
+    assert getattr(gen, method)('vacancy', profile, variant=variant, cfg=Config()) == 'Draft'
     prompt = gen._draft.call_args.args[0]
     assert (VOICE_BLOCK in prompt) == (variant == 'voice')
     if variant == 'voice':
@@ -44,7 +44,7 @@ def test_voice_prompt_and_fallback(method, variant):
         assert 'Цифры и детали из образцов к кандидату НЕ относятся.' in prompt
     gen._draft.side_effect = RuntimeError('offline')
     getattr(gen.fallback, method).return_value = 'Fallback'
-    assert getattr(gen, method)('vacancy', profile, variant=variant) == 'Fallback'
+    assert getattr(gen, method)('vacancy', profile, variant=variant, cfg=Config()) == 'Fallback'
     assert getattr(gen.fallback, method).call_args.kwargs['variant'] == variant
 
 

@@ -30,14 +30,14 @@ def test_resolve_hh_area_uses_first_location_segment(monkeypatch):
 def test_add_role_targets_binding_only(monkeypatch):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[9])),
                           resumes=[binding("a", professional_role=[1]), binding("b")])
-    updated = _add_binding_role(cfg.resumes, "a", 2, cfg.hh)
+    updated = _add_binding_role(cfg.resumes, "a", 2)
     assert updated[0].professional_role == [1, 2]
     assert updated[1].professional_role == []
     assert cfg.resumes[0].professional_role == [1]
     assert cfg.hh.search.professional_role == [9]
-    assert _add_binding_role(updated, "a", 2, cfg.hh)[0].professional_role == [1, 2]
-    assert _add_binding_role(updated, "missing", 2, cfg.hh) is None
-    assert _add_binding_role(cfg.resumes, "b", 2, cfg.hh)[1].professional_role == [9, 2]
+    assert _add_binding_role(updated, "a", 2)[0].professional_role == [1, 2]
+    assert _add_binding_role(updated, "missing", 2) is None
+    assert _add_binding_role(cfg.resumes, "b", 2)[1].professional_role == [2]
     assert cfg.resumes[1].professional_role == []
     monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {})
@@ -75,44 +75,42 @@ def test_derived_schedule_wins_over_legacy_extra_params(preference, legacy, expe
 
 
 def test_effective_roles_are_independent_copies():
-    cfg = HhCfg(search=HhSearchCfg(professional_role=[3, 2]))
     explicit = binding("a", professional_role=[4])
-    inherited = binding("b")
-    roles = effective_roles(explicit, cfg)
+    empty = binding("b")
+    roles = effective_roles(explicit)
     assert roles == [4]
     roles.append(5)
     assert explicit.professional_role == [4]
-    roles = effective_roles(inherited, cfg)
-    assert roles == [3, 2]
+    roles = effective_roles(empty)
+    assert roles == []
     roles.append(5)
-    assert cfg.search.professional_role == [3, 2]
+    assert empty.professional_role == []
 
 
-def test_effective_roles_deduplicates_explicit_and_inherited_roles():
-    cfg = HhCfg(search=HhSearchCfg(professional_role=[3, 2, 3, 2]))
-    assert effective_roles(binding("a", professional_role=[4, 1, 4, 1]), cfg) == [4, 1]
-    assert effective_roles(binding("b"), cfg) == [3, 2]
+def test_effective_roles_deduplicates_own_roles():
+    assert effective_roles(binding("a", professional_role=[4, 1, 4, 1])) == [4, 1]
+    assert effective_roles(binding("b")) == []
 
 
-def test_search_roles_inherit_override_and_mix():
+def test_search_roles_union_of_bindings_without_global_fallback():
     cfg = HhCfg(search=HhSearchCfg(professional_role=[3, 2]))
     empty = binding("a")
     explicit = binding("b", professional_role=[2, 4])
-    assert build_hh_search(cfg, [empty, binding("c")], {}).professional_role == [3, 2]
+    assert build_hh_search(cfg, [empty, binding("c")], {}).professional_role == []
     assert build_hh_search(cfg, [explicit], {}).professional_role == [2, 4]
-    assert build_hh_search(cfg, [empty, explicit], {}).professional_role == [3, 2, 4]
+    assert build_hh_search(cfg, [empty, explicit], {}).professional_role == [2, 4]
     assert build_hh_search(cfg, [], {}).professional_role == [3, 2]
 
 
-def test_inherited_roles_menu_and_toggle(monkeypatch):
+def test_empty_binding_roles_menu_and_toggle(monkeypatch):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[1, 2, 3])),
                           resumes=[binding("a")])
     monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {1: "one", 2: "two", 3: "three"})
     override = Mock()
     monkeypatch.setattr("core.settings_menu.set_override", override)
-    assert _binding_picker_kb(cfg).inline_keyboard[0][0].text == "a (3)"
+    assert _binding_picker_kb(cfg).inline_keyboard[0][0].text == "a (0)"
     kb = _binding_roles_kb(cfg.resumes[0], cfg)
-    assert all(row[0].text.startswith("✅") for row in kb.inline_keyboard[:3])
+    assert all(row[0].text.startswith("⬜") for row in kb.inline_keyboard[:3])
 
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
                          callback_query=SimpleNamespace(register=Mock()))
@@ -123,7 +121,7 @@ def test_inherited_roles_menu_and_toggle(monkeypatch):
     cb = SimpleNamespace(data="set:roleb:a:2", answer=AsyncMock(),
                          message=SimpleNamespace(edit_reply_markup=AsyncMock()))
     asyncio.run(callback(cb))
-    assert cfg.resumes[0].professional_role == [1, 3]
+    assert cfg.resumes[0].professional_role == [2]
     override.assert_called_once_with(["resumes"], [cfg.resumes[0].model_dump()])
     assert cfg.hh.search.professional_role == [1, 2, 3]
 
@@ -216,12 +214,16 @@ def test_binding_key_validation():
 
 def test_extra_selected_roles_are_visible_and_fallback(monkeypatch, caplog):
     cfg = SimpleNamespace(hh=HhCfg(search=HhSearchCfg(professional_role=[107])),
-                          resumes=[binding("a")])
+                          resumes=[binding("a", professional_role=[107]), binding("b")])
     monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {38: "HR"})
     monkeypatch.setattr("core.settings_menu.catalogs.all_hh_roles", lambda: {107: "Руководитель проектов"})
     kb = _binding_roles_kb(cfg.resumes[0], cfg)
     assert [(row[0].text, row[0].callback_data) for row in kb.inline_keyboard[:2]] == [
         ("⬜ HR", "set:roleb:a:38"), ("✅ Руководитель проектов", "set:roleb:a:107")]
+    # binding without roles: the global hh.search roles are NOT shown as its roles
+    kb_b = _binding_roles_kb(cfg.resumes[1], cfg)
+    texts = [row[0].text for row in kb_b.inline_keyboard]
+    assert "⬜ HR" in texts and not any("Руководитель" in t or t.startswith("✅") for t in texts)
 
     def offline():
         raise OSError("offline")
@@ -254,8 +256,8 @@ def test_roles_callbacks_with_local_profile(monkeypatch):
     assert kb.inline_keyboard[0][0].callback_data == "set:rolesp:default"
     cb = call("roleb:default:107")
     assert cfg.resumes[0].professional_role == []
-    assert effective_roles(cfg.resumes[0], cfg.hh) == [1, 2]
-    assert "наследует базовые роли (2)" in cb.answer.call_args.args[0]
+    assert effective_roles(cfg.resumes[0]) == []
+    assert "профиль не ищется на HH" in cb.answer.call_args.args[0]
     for data in ("roleb:default:²", "pickroleb:default:²"):
         cb = call(data)
         assert "Некоррект" in cb.answer.call_args.args[0]
@@ -309,7 +311,7 @@ def test_addrole_consumes_binding_target(monkeypatch):
     dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
                          callback_query=SimpleNamespace(register=Mock()))
     ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=1),
-                          app=SimpleNamespace(cfg=SimpleNamespace(), profiles={}), log=Mock())
+                          app=SimpleNamespace(cfg=SimpleNamespace(resumes=[binding("a")]), profiles={}), log=Mock())
     asyncio.run(setup(ctx))
     handler = next(call.args[0] for call in dp.message.register.call_args_list
                    if call.args[0].__name__ == "on_addrole")
@@ -320,8 +322,7 @@ def test_addrole_consumes_binding_target(monkeypatch):
     assert menu._role_add_target is None
 
     asyncio.run(handler(msg))
-    kb = msg.answer.call_args.kwargs["reply_markup"]
-    assert kb.inline_keyboard[0][0].callback_data == "set:pickrole:7"
+    assert "/panel" in msg.answer.call_args.args[0]
 
 
 def test_role_callbacks_handle_catalog_failure_and_bad_ids(monkeypatch, caplog):
@@ -353,10 +354,15 @@ def test_role_callbacks_handle_catalog_failure_and_bad_ids(monkeypatch, caplog):
     assert "роль 7" in cb.message.answer.call_args.args[0]
     add_role.assert_called_with(7, "роль 7")
     cb = call("pickrole:8")
-    assert cfg.hh.search.professional_role == [1, 8]
-    assert "роль 8" in cb.message.edit_text.call_args.args[0]
+    assert cfg.hh.search.professional_role == [1]
+    assert "/panel" in cb.answer.call_args.args[0]
     assert "HH role catalog lookup failed" in caplog.text
-    for data in ("role:nope", "role:", "pickrole:nope", "pickrole:"):
+    for data in ("role:nope", "role:"):
+        call(data).answer.assert_awaited_once_with("Некорректно")
+    cfg.resumes = []
+    cb = call("pickrole:8")
+    assert cfg.hh.search.professional_role == [1, 8]
+    for data in ("pickrole:nope", "pickrole:"):
         call(data).answer.assert_awaited_once_with("Некорректно")
 
 

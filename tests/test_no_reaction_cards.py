@@ -7,6 +7,7 @@ import pytest
 
 import part_tg_outreach
 from core import daily_summary
+from core.config import Config
 from core.db import DB
 from part_hh import runner
 from part_tg_outreach import tg_deferred_card, tg_deferred_options
@@ -38,7 +39,7 @@ def add_hh(db, vid, score, status='matched'):
 
 def context(db, choices=()):
     return SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=choices)),
-                           app=SimpleNamespace(profile_for=lambda key: SimpleNamespace(location='Белград')),
+                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: SimpleNamespace(location='Белград')),
                            hh_running=False, hh_deferred_active=False, hh_stop_requested=False,
                            log=logging.getLogger('test'))
 

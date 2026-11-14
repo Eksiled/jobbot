@@ -12,8 +12,17 @@ import part_tg_monitor.discovery as discovery
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
+# Ключи generic-гейта — из профилей (#148 п.2). Тестовые контексты здесь без профилей,
+# поэтому по умолчанию подставляем профиль с ключом "recruiter".
+_KW_PROFILES = {'p': SimpleNamespace(filter_keywords=['recruiter'], role_exclude=[])}
 
-def test_discovery_directions_primary_and_fallback(caplog):
+
+@pytest.fixture(autouse=True)
+def _profile_keywords(monkeypatch):
+    monkeypatch.setattr(discovery, 'gate_profiles', lambda _ctx: _KW_PROFILES)
+
+
+def test_discovery_directions_all_profiles_without_fallback(caplog):
     from part_tg_monitor.screen_profile import _WARNED, discovery_directions, neutral_screen_profile
 
     hr = SimpleNamespace(direction='hr')
@@ -21,17 +30,18 @@ def test_discovery_directions_primary_and_fallback(caplog):
     unknown = SimpleNamespace(direction='', headline='', target_roles=[])
     app = SimpleNamespace(profiles={'lead': hr, 'pm': product}, profile=product,
                           cfg=SimpleNamespace(hashtag=SimpleNamespace(target_direction=None)))
-    assert discovery_directions(app) == ['hr']
+    assert discovery_directions(app) == ['hr', 'product']
     app.profiles = {}
     assert discovery_directions(app) == ['product']
     app.profiles = {'lead': unknown, 'pm': product}
-    assert discovery_directions(app) == []
+    assert discovery_directions(app) == ['product']
+    app.profiles = {'lead': unknown}
     _WARNED.discard(())
     with caplog.at_level('WARNING'):
-        assert neutral_screen_profile(discovery_directions(app)) == discovery.NEUTRAL_HR_PROFILE
-    assert 'falling back to HR' in caplog.text
+        assert neutral_screen_profile(discovery_directions(app)) is None
+    assert 'No valid discovery screening directions' in caplog.text
     app.cfg.hashtag.target_direction = 'product'
-    assert discovery_directions(app) == ['product']
+    assert discovery_directions(app) == []
 
 
 def test_neutral_screen_profiles_and_warn_once(caplog):
@@ -60,9 +70,9 @@ def test_neutral_screen_profiles_and_warn_once(caplog):
     for invalid in ([], ['mixed'], ['other'], ['unknown']):
         _WARNED.discard(tuple(invalid))
         with caplog.at_level('WARNING'):
-            assert neutral_screen_profile(invalid) == original
-            assert neutral_screen_profile(invalid) == original
-    assert caplog.text.count('falling back to HR') == 4
+            assert neutral_screen_profile(invalid) is None
+            assert neutral_screen_profile(invalid) is None
+    assert caplog.text.count('No valid discovery screening directions') == 4
 
 
 def test_all_directions_have_screening_roles():
@@ -72,15 +82,15 @@ def test_all_directions_have_screening_roles():
     assert set(MARKERS) <= set(_ROLES)
 
 
-def test_direction_without_screening_roles_falls_back(monkeypatch, caplog):
+def test_direction_without_screening_roles_is_not_screened(monkeypatch, caplog):
     from part_tg_monitor import screen_profile
 
     monkeypatch.setitem(screen_profile.MARKERS, 'new_direction', [])
     screen_profile._WARNED.discard(('new_direction',))
     with caplog.at_level('WARNING'):
-        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
-        assert screen_profile.neutral_screen_profile(['new_direction']) == screen_profile.NEUTRAL_HR_PROFILE
-    assert caplog.text.count('falling back to HR') == 1
+        assert screen_profile.neutral_screen_profile(['new_direction']) is None
+        assert screen_profile.neutral_screen_profile(['new_direction']) is None
+    assert caplog.text.count('No valid discovery screening directions') == 1
 
 
 @pytest.mark.parametrize('unknown', ['mixed', 'bogus'])
@@ -307,10 +317,13 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
     peer = {"channel_id": 1, "access_hash": 2, "title": "Test", "subscribers": 1000}
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel", peer if cached else None))
 
-    expected = discovery.neutral_screen_profile([direction]) if direction != 'unknown' else discovery.NEUTRAL_HR_PROFILE
-    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", expected)]
     if direction == 'unknown':
-        assert 'falling back to HR' in caplog.text
+        assert llm.calls == []
+        assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+        assert not saved
+        return
+    expected = discovery.neutral_screen_profile(['hr', 'product'] if direction == 'hr' else [direction])
+    assert llm.calls == [("Vacancy: recruiter, mass hiring, onsite", expected)]
     assert llm.calls[0][1] is not ctx.app.profile
     if verdict is None:
         assert result == {"username": "test_channel", "status": "candidate", "retry": True}
@@ -344,7 +357,7 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
         tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
         db=db, log=SimpleNamespace(warning=lambda *args: None),
     )
-    monkeypatch.setattr(discovery, "generic_vacancy", lambda text, _: text.startswith("vacancy"))
+    monkeypatch.setattr(discovery, "generic_vacancy", lambda text, *_: text.startswith("vacancy"))
     profile_calls = []
     original_profile = discovery.neutral_screen_profile
 
@@ -431,7 +444,7 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
-        tg_client=Client(), tg_flood_until=0.0,
+        tg_client=Client(), tg_flood_until=0.0, textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
     )
@@ -454,7 +467,7 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
             discovery=SimpleNamespace(screen_posts=10))),
-        tg_client=Client(),
+        tg_client=Client(), textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
     )
@@ -585,6 +598,7 @@ def test_cached_screen_flood_preserves_peer_and_budget(tmp_path):
         ctx = _ctx(0)
         ctx.db = db
         ctx.tg_client = Client()
+        ctx.textgen = None
         ctx.log.warning = lambda *args: None
         ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
         ctx.app.cfg.discovery.screen_posts = 10
@@ -623,6 +637,7 @@ def test_cached_peer_rejection_is_remembered(tmp_path, monkeypatch, error_name, 
                          channel_id=10, access_hash=11)
         ctx = _ctx(0)
         ctx.db, ctx.tg_client = db, Client()
+        ctx.textgen = None
         ctx.log.warning = lambda *args: None
         ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
         ctx.app.cfg.discovery.screen_posts = 10
@@ -716,3 +731,67 @@ def test_recommendations_cache_only_broadcast_channels(tmp_path):
             assert rows[name]["channel_id"] is None and rows[name]["access_hash"] is None
     finally:
         db.close()
+
+
+def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
+    """Нет filter_keywords ни у одного профиля: скрининг откладывается до резолва
+    (класс B, анти-бан: не тратим get_entity и не пишем «нерелевантен»)."""
+    from core.scoring import gate_profiles
+    monkeypatch.setattr(discovery, 'gate_profiles', gate_profiles)   # реальные профили контекста
+
+    class Client:
+        async def get_entity(self, _):
+            raise AssertionError("must not resolve")
+
+    updates = []
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            discovery=SimpleNamespace(screen_posts=10)), profiles={},
+            profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
+        tg_client=Client(),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        log=SimpleNamespace(warning=lambda *args: None),
+    )
+    result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert updates == []
+
+    batch = _ctx(3)
+    batch.app.profile = SimpleNamespace(filter_keywords=[])
+    batch.app.profiles = {}
+    batch.log = SimpleNamespace(info=lambda *a: None, warning=lambda *a: None)
+    assert asyncio.run(screen_candidates(batch)) == []
+    assert batch.db.resolves_used == 0
+
+
+def test_screen_deferred_without_direction_before_network_and_budget(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from core.scoring import gate_profiles
+
+    monkeypatch.setattr(discovery, 'gate_profiles', gate_profiles)
+    ctx = _ctx(3)
+    ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+    ctx.app.profiles = {}
+    ctx.app.profile = SimpleNamespace(
+        direction='', headline='', target_roles=[], filter_keywords=['recruiter'], role_exclude=[])
+    ctx.textgen = Mock()
+    ctx.tg_client = SimpleNamespace(get_entity=AsyncMock(), get_messages=AsyncMock())
+    ctx.log = SimpleNamespace(info=Mock(), warning=Mock())
+    reserve = Mock(wraps=ctx.db.reserve_discovery_screen_resolve)
+    ctx.db.reserve_discovery_screen_resolve = reserve
+    result = asyncio.run(discovery.screen_channel(ctx, 'test_channel'))
+    assert result == {'username': 'test_channel', 'status': 'candidate', 'retry': True}
+    ctx.log.warning.assert_called_once_with(
+        '[discovery] %s screening deferred: no profile direction', 'test_channel')
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.get_messages.assert_not_awaited()
+    reserve.assert_not_called()
+
+    ctx.log.warning.reset_mock()
+    assert asyncio.run(screen_candidates(ctx)) == []
+    ctx.log.warning.assert_called_once_with('[discovery] screening skipped: no profile direction')
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.get_messages.assert_not_awaited()
+    reserve.assert_not_called()

@@ -23,7 +23,8 @@ class MetaDB:
 
 def context():
     return SimpleNamespace(db=MetaDB(), log=logging.getLogger(__name__),
-                           notifier=SimpleNamespace(send=AsyncMock()))
+                           notifier=SimpleNamespace(send=AsyncMock()),
+                           app=SimpleNamespace(cfg=SimpleNamespace(hh=None)))
 
 
 @pytest.mark.parametrize("url,body", [
@@ -124,7 +125,7 @@ def test_block_alert_deduplicated():
 
 def test_paused_ticks_do_not_open_hh(monkeypatch):
     ctx = context()
-    ctx.app = SimpleNamespace(profile=SimpleNamespace(headline='Recruiter'))
+    ctx.app = SimpleNamespace(profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter']))
     ctx.db.set_meta("hh_blocked", "now")
     browser = AsyncMock(side_effect=AssertionError("HH called"))
     monkeypatch.setattr(runner, "hh_page", browser)
@@ -154,9 +155,11 @@ def test_guarded_navigation_stops_on_unknown(monkeypatch):
 def test_cycle_unknown_skips_without_crash_alert(monkeypatch):
     from contextlib import asynccontextmanager
 
-    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(hh=object())),
+    ctx = SimpleNamespace(app=SimpleNamespace(cfg=SimpleNamespace(
+                              hh=SimpleNamespace(search=SimpleNamespace(professional_role=[1])), resumes=[])),
                           notifier=SimpleNamespace(send=AsyncMock()), db=Mock(), log=Mock(),
                           textgen=object(), hh_deferred_active=False, run_id='run')
+    ctx.db.get_meta.return_value = None
     @asynccontextmanager
     async def page(_ctx):
         yield object()
@@ -187,7 +190,7 @@ def test_guarded_page_propagates_block_without_reporting(monkeypatch):
     ctx = context()
 
     @asynccontextmanager
-    async def page():
+    async def page(cfg=None):
         yield object()
 
     monkeypatch.setattr(runner, "hh_page", page)

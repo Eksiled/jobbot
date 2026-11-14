@@ -27,6 +27,18 @@ _NEG_AFTER = re.compile(r"^(?:[\s,]+\w+){0,2}[\s,]+(?:не\s+(?:предусмо
 _LINKS = re.compile(r"(?:https?://|www\.|(?:t|telegram)\.me/)\S+|@\w+", re.I)
 
 COUNTRY_ALIASES = {
+    'AT': ('Австрия', 'Австрии', 'Austria', 'Vienna'),
+    'BE': ('Бельгия', 'Бельгии', 'Брюссель', 'Брюсселе', 'Belgium', 'Brussels'),
+    'HR': ('Хорватия', 'Хорватии', 'Загреб', 'Croatia', 'Zagreb'),
+    'DK': ('Дания', 'Дании', 'Копенгаген', 'Denmark', 'Copenhagen'),
+    'FI': ('Финляндия', 'Финляндии', 'Хельсинки', 'Finland', 'Helsinki'),
+    'GR': ('Греция', 'Греции', 'Афины', 'Афинах', 'Greece', 'Athens'),
+    'HU': ('Венгрия', 'Венгрии', 'Будапешт', 'Hungary', 'Budapest'),
+    'LU': ('Люксембург', 'Luxembourg'),
+    'RO': ('Румыния', 'Румынии', 'Бухарест', 'Romania', 'Bucharest'),
+    'SK': ('Словакия', 'Словакии', 'Братислава', 'Братиславе', 'Slovakia', 'Bratislava'),
+    'SI': ('Словения', 'Словении', 'Любляна', 'Любляне', 'Slovenia', 'Ljubljana'),
+    'SE': ('Швеция', 'Швеции', 'Стокгольм', 'Sweden', 'Stockholm'),
     'AM': ('Армения', 'Армении', 'Ереван', 'Armenia', 'Yerevan'),
     'GE': ('Грузия', 'Грузии', 'Тбилиси', 'Батуми', 'Georgia', 'Tbilisi', 'Batumi'),
     'CY': ('Кипр', 'Лимассол', 'Лимасол', 'Никосия', 'Никосии', 'Ларнака', 'Ларнаке', 'Пафос', 'Cyprus', 'Limassol', 'Nicosia', 'Larnaca', 'Paphos'),
@@ -45,7 +57,7 @@ COUNTRY_ALIASES = {
     'ES': ('Испания', 'Испании', 'Барселона', 'Барселоне', 'Мадрид', 'Spain'), 'PT': ('Португалия', 'Португалии', 'Лиссабон', 'Portugal', 'Lisbon'),
     'MT': ('Мальта', 'Мальте', 'Malta'), 'EE': ('Эстония', 'Эстонии', 'Таллин', 'Estonia', 'Tallinn'),
     'LT': ('Литва', 'Литве', 'Lithuania', 'Vilnius', 'Вильнюс'), 'LV': ('Латвия', 'Латвии', 'Latvia', 'Рига', 'Риге', 'Riga'),
-    'CZ': ('Чехия', 'Чехии', 'Прага', 'Праге', 'Czech Republic', 'Prague'), 'FR': ('Франция', 'Франции', 'Париж', 'France', 'Paris'),
+    'CZ': ('Чехия', 'Чехии', 'Прага', 'Праге', 'Czechia', 'Czech Republic', 'Prague'), 'FR': ('Франция', 'Франции', 'Париж', 'France', 'Paris'),
     'IT': ('Италия', 'Италии', 'Italy'), 'CH': ('Швейцария', 'Швейцарии', 'Switzerland'), 'IE': ('Ирландия', 'Ирландии', 'Ireland'),
     'BG': ('Болгария', 'Болгарии', 'Bulgaria'), 'VN': ('Вьетнам', 'Хошимин', 'Ханой', 'Ханое', 'Дананг', 'Vietnam'),
     'TH': ('Таиланд', 'Таиланде', 'Бангкок', 'Пхукет', 'Thailand'), 'SG': ('Сингапур', 'Singapore'), 'HK': ('Гонконг', 'Hong Kong'),
@@ -65,6 +77,10 @@ _COUNTRY_PATTERNS = {
     code: tuple(alias_pattern(a) for a in aliases)
     for code, aliases in COUNTRY_ALIASES.items()
 }
+# «Вена/вене» also denotes a vein; require an explicit workplace/city context.
+_COUNTRY_PATTERNS['AT'] += (re.compile(
+    r'(?<!\w)(?:(?:офис|работа|вакансия)\s+в\s+вене|(?:город|г\.)\s*вена)(?!\w)', re.I
+),)
 
 def _valid_onsite_match(text, match):
     if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
@@ -137,10 +153,18 @@ def candidate_country(location: str) -> str | None:
     countries = vacancy_countries(candidate_city(location))
     return next(iter(countries)) if len(countries) == 1 else None
 
-def relocation_verdict(text: str, candidate_location: str) -> str:
+def relocation_verdict(text: str, candidate_location: str, relocation_ready=()) -> str:
     if work_format(text) in ('remote', 'unclear') or has_relocation(text):
         return RELOC_OK
     country, countries = candidate_country(candidate_location), vacancy_countries(text)
+    ready = set()
+    for entry in relocation_ready or ():
+        value = entry.strip()
+        codes = {code for code in COUNTRY_ALIASES if code.casefold() == value.casefold()}
+        codes |= vacancy_countries(value)
+        ready.update(codes)
+    if countries & ready:
+        return RELOC_OK
     if country and country in countries:
         return RELOC_OK
     return RELOC_ABROAD if country and countries else RELOC_UNKNOWN

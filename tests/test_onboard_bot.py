@@ -133,8 +133,10 @@ def test_add_profile_uses_current_default_binding_contacts(tmp_path, monkeypatch
 
 
 def test_apply_and_summary(tmp_path):
-    result = {"profile": {"target_sphere": "HR", "target_roles": ["Рекрутер"], "target_domains": []},
-              "config": {"tg_monitor": {"filter": {"keywords": ["подбор"]}}},
+    # ключи keyword-гейта — в профиле (filter_keywords), не в tg_monitor.filter.keywords (#148 п.2)
+    result = {"profile": {"target_sphere": "HR", "target_roles": ["Рекрутер"], "target_domains": [],
+                          "filter_keywords": ["подбор"]},
+              "config": {"tg_monitor": {"channels": []}},
               "hh_roles": [{"name": "Подбор", "id": 1}]}
     paths = module.apply_onboard(result, tmp_path)
     assert paths == [tmp_path / "profile.local.yaml", tmp_path / "config.local.yaml"]
@@ -142,6 +144,9 @@ def test_apply_and_summary(tmp_path):
     text = module.summary_text(result)
     assert all(value in text for value in ("HR", "Рекрутер", "подбор", "Подбор", "ID: 1"))
     assert "HH — назначенные роли: Подбор (ID: 1)" in text
+    # устаревший глобальный список в сводке не показывается
+    legacy = {"profile": {}, "config": {"tg_monitor": {"filter": {"keywords": ["устаревш"]}}}}
+    assert "устаревш" not in module.summary_text(legacy)
     assert "HH — роли не подобраны: добавь /addrole <слово>" in module.summary_text({"hh_roles": []})
     module.apply_onboard(result, tmp_path, "data/cv/local/cv.txt")
     assert "cv_path" not in result["config"]

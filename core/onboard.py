@@ -5,7 +5,14 @@ import re
 
 from core.catalogs import all_hh_roles
 from core.direction import MARKERS, map_target_domains
-from core.onboard_form import Refs, apply_answers, parse_languages, parse_salary, resolve_countries
+from core.onboard_form import (
+    TARGET_ROLES_TOTAL_LIMIT,
+    Refs,
+    apply_answers,
+    parse_languages,
+    parse_salary,
+    resolve_countries,
+)
 from core.privacy import mask_all_contacts
 from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, GRADES
 from core.text_match import TG_SERVICE_PATHS, _kw_hit
@@ -368,7 +375,7 @@ def select_hh_roles(target_roles: list[str], hh_role_names: list[str], textgen,
     except (TypeError, ValueError, OverflowError) as exc:
         _LOG.warning("Invalid HH role catalog: %s", exc)
         return {"roles": [], "source": "unavailable"}
-    targets = [item[:80] for item in target_roles[:10]]
+    targets = [item[:80] for item in target_roles[:TARGET_ROLES_TOTAL_LIMIT]]
     hints = [item[:80] for item in hh_role_names[:10]]
     listing = "\n".join(f"{rid}: {name}" for rid, name in by_id.items())
     prompt = ("Select ALL HH catalog roles matching the candidate's target positions. "

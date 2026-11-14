@@ -78,6 +78,7 @@ def match_negated(text: str, start: int, end: int, rules, breaks=None) -> bool:
     `rules` — negation rules from config (`TgFilterCfg.negation`): `before` markers
     («без», «no», «without») may stand at most `before_gap_words` words before the
     match, `after` markers («не нужен», «not required») at most `after_gap_words`
+    (0 for a multi-word match — a phrase is the whole noun group, decision «Да»)
     words after it; both only inside the match's clause. `exceptions` («не только»,
     «без опыта») are removed first — they look like negation but are not.
     `breaks` — precomputed `_clause_breaks(text)` (forbidden_hit passes it once per text)."""
@@ -88,6 +89,8 @@ def match_negated(text: str, start: int, end: int, rules, breaks=None) -> bool:
     right = starts[j] if j < len(starts) else len(text)
     before = _blank(text[left:start], rules.exceptions)
     after = _blank(text[end:right], rules.exceptions)
+    # A multi-word match (phrase) is already the whole noun group: no words after it.
+    after_gap = 0 if re.search(r"\s", text[start:end]) else rules.after_gap_words
     for marker in rules.before or ():
         if not marker or not marker.strip():
             continue
@@ -98,7 +101,7 @@ def match_negated(text: str, start: int, end: int, rules, breaks=None) -> bool:
         if not marker or not marker.strip():
             continue
         hit = _phrase_pattern(marker).search(after)
-        if hit and len(_WORD.findall(after[:hit.start()])) <= rules.after_gap_words:
+        if hit and len(_WORD.findall(after[:hit.start()])) <= after_gap:
             return True
     return False
 

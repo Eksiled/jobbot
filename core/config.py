@@ -108,7 +108,9 @@ class NegationCfg(BaseModel):
     core.text_match.match_negated; markers and exceptions are language data, not logic."""
     before: list[str] = Field(default_factory=lambda: [
         'без', 'не', 'нет', 'ни', 'никаких', 'никакого', 'никакой', 'никакие',
-        'no', 'not', 'non', 'without', 'never'])
+        # owner decision 14.11 «Га»: «Не нужен массовый подбор» (window 0 needs the whole phrase)
+        'не нужен', 'не нужна', 'не нужно', 'не нужны', 'не требуется', 'не требуются',
+        'no', 'not', 'non', 'without', 'never', 'not required', 'not needed'])
     after: list[str] = Field(default_factory=lambda: [
         'не нужен', 'не нужна', 'не нужно', 'не нужны', 'не требуется', 'не требуются',
         'не будет', 'нет', 'not required', 'not needed', 'not expected'])
@@ -121,8 +123,11 @@ class NegationCfg(BaseModel):
     # «без массового», «не массовый» (0 words); after it — within the same noun group:
     # «массовый подбор не нужен» (1 word: the rest of the phrase), but not
     # «массовый подбор опыт не нужен» (the marker negates another noun).
+    # «Да»: the after-window applies only to a one-word forbidden element; a phrase
+    # («mass hiring») is already the whole noun group -> after-window 0
+    # («Mass hiring experience not required» stays a reject).
     before_gap_words: int = Field(default=0, ge=0)   # words allowed between a `before` marker and the match
-    after_gap_words: int = Field(default=1, ge=0)    # words allowed between the match and an `after` marker
+    after_gap_words: int = Field(default=1, ge=0)    # one-word element: words between the match and an `after` marker
 
 
 class TgFilterCfg(BaseModel):

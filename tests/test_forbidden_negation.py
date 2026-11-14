@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
     ("Никаких холодных звонков", "холодн"),
     ("Recruiter, no high-volume", "high-volume"),
     ("Recruiter without cold calling", "cold calling"),
-    ("Cold calling is not required", "cold calling"),
+    ("Cold calling not required", "cold calling"),
+    ("Не нужен массовый подбор", "массов"),                 # решение «Га»: маркер «до» целиком
+    ("Не требуется холодных звонков", "холодн"),
+    ("Холодные звонки не нужны", "холодн"),                 # однословный элемент: окно «после» = 1
     ("Массовый подбор не нужен", "массов"),                 # после — в той же именной группе
     ("Это не массовый найм", "массов"),
     ("Non-sales recruiter role", "sales"),
@@ -43,6 +46,9 @@ def test_negated_forbidden_word_is_not_a_hit(text, word):
     ("Без всякого массового подбора", "массов"),
     ("Массовый подбор опыт не нужен", "массов"),
     ("High-volume hiring experience not required", "high-volume"),
+    # решение «Да»: у фразы окно «после» = 0
+    ("Mass hiring experience not required", "mass hiring"),
+    ("Cold calling is not required", "cold calling"),
 ])
 def test_non_negated_forbidden_word_stays_a_hit(text, word):
     assert forbidden_hit(text, word, RULES)
@@ -125,6 +131,52 @@ def test_tg_filter_cfg_carries_negation_rules():
 
 
 GATE_FUNCS = {"profile_keyword_gate": 3, "keyword_match": 3, "gate_eligible_profiles": 3}
+GATE_MODULE = "part_tg_monitor.filtering"
+
+
+def _gate_calls_without_negation(tree: ast.Module, *, defining: bool = False) -> list[int]:
+    """Lines of gate calls that pass no negation rules. Resolves imports: `from filtering
+    import f as g` and `import ...filtering as m` / `from part_tg_monitor import filtering`;
+    a same-named method of another object is not a gate call."""
+    names = {name: name for name in GATE_FUNCS} if defining else {}
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module == GATE_MODULE or (node.level and node.module == "filtering")):
+            names.update({a.asname or a.name: a.name for a in node.names if a.name in GATE_FUNCS})
+        elif isinstance(node, ast.ImportFrom) and node.module == "part_tg_monitor":
+            modules.update(a.asname or a.name for a in node.names if a.name == "filtering")
+        elif isinstance(node, ast.Import):
+            modules.update(a.asname for a in node.names if a.name == GATE_MODULE and a.asname)
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            real = names.get(func.id)
+        elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+              and func.value.id in modules):
+            real = func.attr if func.attr in GATE_FUNCS else None
+        else:
+            real = None
+        if real and len(node.args) <= GATE_FUNCS[real] and not any(k.arg == "negation" for k in node.keywords):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_gate_call_guard_resolves_aliases_and_ignores_foreign_methods():
+    src = """
+from part_tg_monitor.filtering import profile_keyword_gate as gate
+from part_tg_monitor import filtering as flt
+gate(t, p, s)
+flt.keyword_match(t, k, s)
+gate(t, p, s, rules)
+other.keyword_match(t, k)
+keyword_match(t, k, s)
+"""
+    assert _gate_calls_without_negation(ast.parse(src)) == [4, 5]
+    relative = "from .filtering import keyword_match as km\nkm(t, k, s)"
+    assert _gate_calls_without_negation(ast.parse(relative)) == [2]
 
 
 def test_negation_rules_are_required():
@@ -138,15 +190,11 @@ def test_every_gate_call_site_passes_configured_negation():
     """#158 п.1: each production call passes the negation rules (4th positional or negation=)."""
     missing = []
     paths = [*ROOT.glob("core/*.py"), *ROOT.glob("part_*/**/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "main.py"]
+    defining = ROOT / "part_tg_monitor" / "filtering.py"
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
-            if name in GATE_FUNCS and len(node.args) <= GATE_FUNCS[name] and not any(
-                    k.arg == "negation" for k in node.keywords):
-                missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+        missing += [f"{path.relative_to(ROOT)}:{line}"
+                    for line in _gate_calls_without_negation(tree, defining=path == defining)]
     assert not missing, missing
 
 

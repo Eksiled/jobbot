@@ -1,8 +1,10 @@
+import asyncio
 import logging
+import socketserver
 import threading
-import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -19,30 +21,47 @@ def make_gen(monkeypatch):
     from google import genai
 
     constructors = {name: Mock() for name in ("deepseek", "gemini", "anthropic", "ollama")}
-    monkeypatch.setattr(openai, "OpenAI", constructors["deepseek"])
+    monkeypatch.setattr(openai, "AsyncOpenAI", constructors["deepseek"])
     monkeypatch.setattr(genai, "Client", constructors["gemini"])
-    monkeypatch.setattr(anthropic, "Anthropic", constructors["anthropic"])
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", constructors["anthropic"])
     monkeypatch.setattr(ollama, "Client", constructors["ollama"])
 
     def make(provider, **kwargs):
         gen = TextGen(provider, "gen", "rel", api_key="key", **kwargs)
+        if provider != "ollama":
+            gen.client = constructors[provider].return_value
+            target = (gen.client.chat.completions if provider == "deepseek" else
+                      gen.client.aio.models if provider == "gemini" else gen.client.messages)
+            setattr(target, "generate_content" if provider == "gemini" else "create", AsyncMock())
         gen._sleep = Mock()
         return gen
     return make, constructors
 
 
 @pytest.mark.parametrize("provider", ["deepseek", "gemini", "anthropic", "ollama"])
-def test_construction(make_gen, provider):
+def test_construction(make_gen, provider, monkeypatch):
+    import httpx
+    async_client = Mock(wraps=httpx.AsyncClient)
+    if provider == "gemini":
+        monkeypatch.setattr(httpx, "AsyncClient", async_client)
     make, constructors = make_gen
-    make(provider, request_timeout_sec=12.5, ollama_timeout_sec=123)
+    gen = make(provider, request_timeout_sec=12.5, connect_timeout_sec=3, ollama_timeout_sec=123)
+    if provider != "ollama":
+        del gen.client
+        gen._retry_cloud(provider, "model", AsyncMock(return_value=None))
     args = constructors[provider].call_args.kwargs
     if provider == "ollama":
         assert args["timeout"] == 123
     elif provider == "gemini":
         assert args["http_options"].timeout == 12500
+        client = args["http_options"].httpx_async_client
+        assert client.trust_env
+        assert not args["http_options"].async_client_args
+        async_client.assert_called_once_with()
         assert args["http_options"].retry_options.attempts == 1
     else:
-        assert args["timeout"] == 12.5
+        assert args["timeout"].read == 12.5
+        assert args["timeout"].connect == 3
         assert args["max_retries"] == 0
 
 
@@ -50,7 +69,7 @@ def endpoint(gen):
     if gen.provider == "deepseek":
         return gen.client.chat.completions.create
     if gen.provider == "gemini":
-        return gen.client.models.generate_content
+        return gen.client.aio.models.generate_content
     if gen.provider == "anthropic":
         return gen.client.messages.create
     return gen.client.chat
@@ -106,60 +125,6 @@ def test_non_transient(make_gen, provider, status, caplog):
     assert len(records) == 1
     assert records[0].levelno == logging.WARNING
     assert "retry=False" in records[0].message
-
-
-def test_abandoned_worker_limit_and_recovery(make_gen, monkeypatch, caplog):
-    from core import text_gen
-
-    monkeypatch.setattr(text_gen, "MAX_ABANDONED_CALLS", 2)
-    make, _ = make_gen
-    gen = make("deepseek", request_attempts=1, request_timeout_sec=0.05)
-    release = threading.Event()
-    call = endpoint(gen)
-    call.side_effect = lambda **kwargs: release.wait()
-    try:
-        for _ in range(2):
-            with pytest.raises(RuntimeError):
-                gen._call("model", "prompt", 20)
-        workers = list(gen._abandoned_workers)
-        assert len(workers) == 2
-        caplog.clear()
-        with pytest.raises(RuntimeError, match="2 timed-out requests are still hanging"):
-            gen._call("model", "prompt", 20)
-        assert call.call_count == 2
-        gen._sleep.assert_not_called()
-        records = [record for record in caplog.records if record.name == "jobbot"]
-        assert len(records) == 1 and records[0].levelno == logging.WARNING
-        assert "skipped" in records[0].message
-    finally:
-        release.set()
-        for worker in gen._abandoned_workers:
-            worker.join(timeout=2)
-    assert all(not worker.is_alive() for worker in workers)
-    call.side_effect = None
-    call.return_value = response("deepseek")
-    assert gen._call("model", "prompt", 20) == "ok"
-    assert call.call_count == 3
-
-
-def test_limit_stops_retries_without_pause(make_gen, monkeypatch, caplog):
-    from core import text_gen
-
-    monkeypatch.setattr(text_gen, "MAX_ABANDONED_CALLS", 1)
-    make, _ = make_gen
-    gen = make("deepseek", request_attempts=3, request_timeout_sec=0.05, retry_pauses_sec=[1])
-    release = threading.Event()
-    endpoint(gen).side_effect = lambda **kwargs: release.wait()
-    try:
-        with pytest.raises(RuntimeError, match="skipped"):
-            gen._call("model", "prompt", 20)
-        endpoint(gen).assert_called_once()
-        gen._sleep.assert_not_called()
-        assert "retry=False" in caplog.text
-    finally:
-        release.set()
-        for worker in gen._abandoned_workers:
-            worker.join(timeout=2)
 
 
 @pytest.mark.parametrize("status", [408, 429, 500])
@@ -245,48 +210,6 @@ def test_ollama_never_retries(make_gen):
     gen._sleep.assert_not_called()
 
 
-@pytest.mark.parametrize("provider", ["deepseek", "gemini", "anthropic"])
-def test_hard_deadline_exhausts_attempts(make_gen, provider, caplog):
-    make, _ = make_gen
-    gen = make(provider, request_attempts=3, request_timeout_sec=0.05, retry_pauses_sec=[])
-    release = threading.Event()
-    endpoint(gen).side_effect = lambda **kwargs: release.wait()
-    started = time.monotonic()
-    try:
-        with caplog.at_level(logging.WARNING, logger="jobbot"):
-            with pytest.raises(RuntimeError) as error:
-                gen._call("model", "prompt", 20)
-        assert isinstance(error.value.__cause__, TimeoutError)
-        assert "no complete response" in str(error.value.__cause__)
-        assert endpoint(gen).call_count == 3
-        assert "attempt 3/3" in caplog.text
-        assert time.monotonic() - started < 2
-    finally:
-        release.set()
-
-
-def test_hard_deadline_then_success(make_gen):
-    make, _ = make_gen
-    gen = make("deepseek", request_attempts=2, request_timeout_sec=0.05, retry_pauses_sec=[])
-    release = threading.Event()
-    call = endpoint(gen)
-
-    def first(**kwargs):
-        release.wait()
-        return response("deepseek")
-
-    def invoke(**kwargs):
-        if call.call_count == 1:
-            return first(**kwargs)
-        return response("deepseek")
-    call.side_effect = invoke
-    try:
-        assert gen._call("model", "prompt", 20) == "ok"
-        assert call.call_count == 2
-    finally:
-        release.set()
-
-
 def test_worker_exception_preserves_cause(make_gen):
     make, _ = make_gen
     gen = make("deepseek")
@@ -300,7 +223,7 @@ def test_worker_exception_preserves_cause(make_gen):
 
 @pytest.mark.parametrize("values", [
     {"request_attempts": 0}, {"request_attempts": -1},
-    {"request_timeout_sec": 0}, {"request_timeout_sec": -1},
+    {"request_timeout_sec": 0}, {"request_timeout_sec": -1}, {"connect_timeout_sec": 0},
     {"ollama_timeout_sec": 0}, {"ollama_timeout_sec": -1},
     {"retry_pauses_sec": [0, -0.1]},
 ])
@@ -311,8 +234,8 @@ def test_direct_constructor_rejects_invalid_values(values):
 
 def test_config_defaults_and_validation():
     cfg = ModelsCfg()
-    assert (cfg.request_timeout_sec, cfg.request_attempts, cfg.retry_pauses_sec, cfg.ollama_timeout_sec) == (60, 3, [2, 6], 300)
-    for values in ({"request_timeout_sec": 0}, {"ollama_timeout_sec": -1},
+    assert (cfg.request_timeout_sec, cfg.connect_timeout_sec, cfg.request_attempts, cfg.retry_pauses_sec, cfg.ollama_timeout_sec) == (60, 5, 3, [2, 6], 300)
+    for values in ({"request_timeout_sec": 0}, {"connect_timeout_sec": 0}, {"ollama_timeout_sec": -1},
                    {"request_attempts": 0}, {"retry_pauses_sec": [-0.1]}):
         with pytest.raises(ValidationError):
             ModelsCfg(**values)
@@ -322,11 +245,158 @@ def test_factory_passes_options_to_both_providers(monkeypatch):
     from core import text_gen
     constructor = Mock(side_effect=[NS(), NS()])
     monkeypatch.setattr(text_gen, "TextGen", constructor)
-    cfg = ModelsCfg(provider="deepseek", request_timeout_sec=5, request_attempts=2,
+    cfg = ModelsCfg(provider="deepseek", request_timeout_sec=5, connect_timeout_sec=2, request_attempts=2,
                     retry_pauses_sec=[0.5], ollama_timeout_sec=44)
     build_textgen(cfg, NS(deepseek_api_key="key"))
     assert constructor.call_count == 2
     for call in constructor.call_args_list:
-        assert {key: call.kwargs[key] for key in ("request_timeout_sec", "request_attempts", "retry_pauses_sec", "ollama_timeout_sec")} == {
-            "request_timeout_sec": 5, "request_attempts": 2,
+        assert {key: call.kwargs[key] for key in ("request_timeout_sec", "connect_timeout_sec", "request_attempts", "retry_pauses_sec", "ollama_timeout_sec")} == {
+            "request_timeout_sec": 5, "connect_timeout_sec": 2, "request_attempts": 2,
             "retry_pauses_sec": [0.5], "ollama_timeout_sec": 44}
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "gemini"])
+def test_deadline_closes_each_connection(monkeypatch, provider):
+    from core import text_gen
+
+    closed = []
+    all_closed = threading.Event()
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(10)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += self.request.recv(4096)
+            headers, body = data.split(b"\r\n\r\n", 1)
+            length = next(int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
+                          if line.lower().startswith(b"content-length:"))
+            while len(body) < length:
+                body += self.request.recv(4096)
+            self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                 b"Content-Length: 999999\r\n\r\n")
+            self.request.settimeout(0.05)
+            while True:
+                try:
+                    if self.request.recv(1) == b"":
+                        closed.append(True)
+                        if len(closed) == 2:
+                            all_closed.set()
+                        return
+                except TimeoutError:
+                    try:
+                        self.request.sendall(b"\n")
+                    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                        closed.append(True)
+                        if len(closed) == 2:
+                            all_closed.set()
+                        return
+                except (ConnectionResetError, ConnectionAbortedError):
+                    closed.append(True)
+                    if len(closed) == 2:
+                        all_closed.set()
+                    return
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    before = {t for t in threading.enumerate() if not t.daemon}
+    with Server(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        if provider == "deepseek":
+            monkeypatch.setattr(text_gen, "DEEPSEEK_BASE_URL", base_url)
+        else:
+            from google import genai
+            original = genai.Client
+
+            def local_client(**kwargs):
+                kwargs["http_options"].base_url = base_url
+                return original(**kwargs)
+
+            monkeypatch.setattr(genai, "Client", local_client)
+        gen = TextGen(provider, "gen", "rel", api_key="test", request_timeout_sec=1,
+                      request_attempts=2, retry_pauses_sec=[])
+        try:
+            with pytest.raises(RuntimeError) as error:
+                gen._call("model", "prompt", 20)
+            assert isinstance(error.value.__cause__, TimeoutError)
+            # wait_for completes only after the transport cancellation has unwound.
+            assert all_closed.wait(10)
+            server.shutdown()
+            thread.join()
+            assert len(closed) == 2
+            assert {t for t in threading.enumerate() if not t.daemon} <= before
+        finally:
+            if thread.is_alive():
+                server.shutdown()
+                thread.join()
+
+
+def test_gemini_thinking_warning_once(monkeypatch, caplog, make_gen):
+    from google.genai import types
+    monkeypatch.setattr(types, "ThinkingConfig", Mock(side_effect=ValueError("unsupported")))
+    make, _ = make_gen
+    with caplog.at_level(logging.WARNING, logger="jobbot"):
+        gen = make("gemini")
+        endpoint(gen).return_value = response("gemini")
+        assert gen._call("model", "prompt", 20) == "ok"
+        assert gen._call("model", "prompt", 20) == "ok"
+    warnings = [r for r in caplog.records if "thinking configuration unavailable" in r.message]
+    assert len(warnings) == 1 and "ValueError: unsupported" in warnings[0].message
+    assert warnings[0].exc_info is None
+
+
+def test_calls_from_running_loop_and_concurrent_threads_share_loop(make_gen):
+    make, _ = make_gen
+    gen = make("deepseek")
+    endpoint(gen).return_value = response("deepseek")
+
+    async def invoke():
+        return gen._call("model", "prompt", 20)
+
+    assert asyncio.run(invoke()) == "ok"
+    loop = gen._cloud_loop()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(lambda _: gen._call("model", "prompt", 20), range(8)))
+    assert results == ["ok"] * 8
+    assert gen._cloud_loop() is loop
+
+
+def test_cloud_loop_shared_between_instances(make_gen):
+    make, _ = make_gen
+    before = len([t for t in threading.enumerate() if t.name == "textgen-async"])
+    first, second = make("deepseek"), make("deepseek")
+    for gen in (first, second):
+        endpoint(gen).return_value = response("deepseek")
+        assert gen._call("model", "prompt", 20) == "ok"
+    assert first._cloud_loop() is second._cloud_loop()
+    assert len([t for t in threading.enumerate() if t.name == "textgen-async"]) <= max(before, 1)
+
+
+def test_concurrent_first_calls_construct_one_client(monkeypatch):
+    import openai
+
+    client = NS(chat=NS(completions=NS(create=AsyncMock(return_value=response("deepseek")))))
+    constructor = Mock(return_value=client)
+    monkeypatch.setattr(openai, "AsyncOpenAI", constructor)
+    gen = TextGen("deepseek", "gen", "rel", api_key="key")
+    barrier = threading.Barrier(8)
+
+    def invoke(_):
+        barrier.wait()
+        return gen._call("model", "prompt", 20)
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        assert list(executor.map(invoke, range(8))) == ["ok"] * 8
+    constructor.assert_called_once()
+
+
+def test_httpx2_transport_error_is_retried(make_gen):
+    httpx2 = pytest.importorskip("httpx2")
+    make, _ = make_gen
+    gen = make("deepseek", request_attempts=2, retry_pauses_sec=[])
+    endpoint(gen).side_effect = [httpx2.TransportError("reset"), response("deepseek")]
+    assert gen._call("model", "prompt", 20) == "ok"
+    assert endpoint(gen).call_count == 2

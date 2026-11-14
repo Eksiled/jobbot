@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -38,8 +39,13 @@ from core.vacancy_grade import GRADE_LEAD, grade_source, vacancy_grade
 
 LETTER_VARIANT = "base"
 VOICE_VARIANT = "voice"
-# Technical safety limit for timed-out requests still holding threads/connections.
-MAX_ABANDONED_CALLS = 8
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_CLOUD_LOOP = None
+_CLOUD_LOOP_LOCK = threading.Lock()
+
+
+def _sdk_httpx(base_client):
+    return vars(base_client).get("httpx2") or vars(base_client)["httpx"]
 
 
 def pick_variant(mode, voice_share=0.5, rand=random.random):
@@ -892,22 +898,23 @@ class TextGen:
     def __init__(self, provider: str, generation_model: str, relevance_model: str,
                  api_key: str = "", ollama_host: str = "http://localhost:11434",
                  db: Any | None = None, fallback: TextGen | None = None, *,
-                 request_timeout_sec: float | None = None, request_attempts: int | None = None,
+                 request_timeout_sec: float | None = None, connect_timeout_sec: float | None = None,
+                 request_attempts: int | None = None,
                  retry_pauses_sec: list[float] | None = None, ollama_timeout_sec: float | None = None):
         defaults = ModelsCfg()
         self.request_timeout_sec = defaults.request_timeout_sec if request_timeout_sec is None else request_timeout_sec
+        self.connect_timeout_sec = defaults.connect_timeout_sec if connect_timeout_sec is None else connect_timeout_sec
         self.request_attempts = defaults.request_attempts if request_attempts is None else request_attempts
         self.retry_pauses_sec = list(defaults.retry_pauses_sec if retry_pauses_sec is None else retry_pauses_sec)
         self.ollama_timeout_sec = defaults.ollama_timeout_sec if ollama_timeout_sec is None else ollama_timeout_sec
         if self.request_attempts < 1:
             raise ValueError("request_attempts must be at least 1")
-        if self.request_timeout_sec <= 0 or self.ollama_timeout_sec <= 0:
+        if self.request_timeout_sec <= 0 or self.connect_timeout_sec <= 0 or self.ollama_timeout_sec <= 0:
             raise ValueError("request timeouts must be positive")
         if any(pause < 0 for pause in self.retry_pauses_sec):
             raise ValueError("retry pauses must be non-negative")
         self._sleep = time.sleep
-        self._abandoned_lock = threading.Lock()
-        self._abandoned_workers = []
+        self._api_key = api_key
         self.provider = provider
         self.generation_model = generation_model
         self.relevance_model = relevance_model
@@ -919,8 +926,6 @@ class TextGen:
         if provider == "anthropic":
             if not api_key:
                 raise ValueError("ANTHROPIC_API_KEY не задан (см. .env)")
-            import anthropic
-            self.client = anthropic.Anthropic(api_key=api_key, timeout=self.request_timeout_sec, max_retries=0)
         elif provider == "ollama":
             import ollama
             # большой таймаут: холодная загрузка 7B в VRAM может занять ~2-3 мин
@@ -928,17 +933,16 @@ class TextGen:
         elif provider == "gemini":
             if not api_key:
                 raise ValueError("GEMINI_API_KEY не задан (см. .env)")
-            from google import genai
             from google.genai import types
-            self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
-                timeout=max(1, math.ceil(self.request_timeout_sec * 1000)),
-                retry_options=types.HttpRetryOptions(attempts=1)))
+            try:
+                self._thinking_config = types.ThinkingConfig(thinking_budget=0)
+            except Exception as exc:
+                self._thinking_config = None
+                logging.getLogger("jobbot").warning("Gemini: thinking configuration unavailable: %s: %s",
+                                                    type(exc).__name__, exc)
         elif provider == "deepseek":
             if not api_key:
                 raise ValueError("DEEPSEEK_API_KEY не задан (см. .env)")
-            from openai import OpenAI
-            self.client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com",
-                                 timeout=self.request_timeout_sec, max_retries=0)
         else:
             raise ValueError(f"Неизвестный models.provider: {provider!r}")
 
@@ -958,7 +962,14 @@ class TextGen:
             if type(status) is int:
                 return status in (408, 429) or 500 <= status < 600
         import httpx
-        if isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError)):
+        try:
+            import httpx2
+        except ImportError:
+            httpx2 = None
+        transport_errors = (httpx.TransportError,)
+        if httpx2 is not None:
+            transport_errors += (httpx2.TransportError,)
+        if isinstance(exc, (TimeoutError, ConnectionError, *transport_errors)):
             return True
         if self.provider == "deepseek":
             from openai import APIConnectionError
@@ -968,60 +979,55 @@ class TextGen:
             return isinstance(exc, APIConnectionError)
         return False
 
-    def _run_with_deadline(self, call):
-        result = []
-        errors = []
+    def _cloud_loop(self):
+        global _CLOUD_LOOP
+        with _CLOUD_LOOP_LOCK:
+            if _CLOUD_LOOP is None:
+                _CLOUD_LOOP = asyncio.new_event_loop()
+                threading.Thread(target=_CLOUD_LOOP.run_forever, daemon=True, name="textgen-async").start()
+            return _CLOUD_LOOP
 
-        def run():
-            try:
-                result.append(call())
-            except BaseException as exc:
-                errors.append(exc)
+    async def _cloud_attempt(self, call):
+        if not hasattr(self, "client"):
+            import httpx
+            if self.provider == "deepseek":
+                from openai import AsyncOpenAI, _base_client
+                transport = _sdk_httpx(_base_client)
+                self.client = AsyncOpenAI(api_key=self._api_key, base_url=DEEPSEEK_BASE_URL,
+                                          timeout=transport.Timeout(self.request_timeout_sec,
+                                                                    connect=self.connect_timeout_sec), max_retries=0)
+            elif self.provider == "anthropic":
+                import anthropic
 
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-        worker.join(self.request_timeout_sec)
-        if worker.is_alive():
-            # The abandoned daemon can finish when the server closes the connection.
-            with self._abandoned_lock:
-                self._abandoned_workers.append(worker)
-            raise TimeoutError(f"no complete response in {self.request_timeout_sec} s")
-        if errors:
-            raise errors[0]
-        return result[0]
+                # Newer Anthropic SDKs use httpx2 and explicitly reject httpx objects.
+                from anthropic import _base_client
+                transport = _sdk_httpx(_base_client)
+                self.client = anthropic.AsyncAnthropic(
+                    api_key=self._api_key,
+                    timeout=transport.Timeout(self.request_timeout_sec, connect=self.connect_timeout_sec),
+                    max_retries=0)
+            else:
+                from google import genai
+                from google.genai import types
+                self.client = genai.Client(api_key=self._api_key, http_options=types.HttpOptions(
+                    timeout=max(1, math.ceil(self.request_timeout_sec * 1000)),
+                    httpx_async_client=httpx.AsyncClient(),
+                    retry_options=types.HttpRetryOptions(attempts=1)))
+        return await asyncio.wait_for(call(), timeout=self.request_timeout_sec)
 
     def _retry_cloud(self, provider: str, model: str, call):
-        def hanging_count():
-            with self._abandoned_lock:
-                self._abandoned_workers = [worker for worker in self._abandoned_workers if worker.is_alive()]
-                return len(self._abandoned_workers)
-
-        def check_stalled():
-            hanging = hanging_count()
-            if hanging >= MAX_ABANDONED_CALLS:
-                message = f"{provider} skipped because {hanging} timed-out requests are still hanging"
-                logging.getLogger("jobbot").warning(message)
-                raise RuntimeError(message)
-
         for attempt in range(1, self.request_attempts + 1):
-            check_stalled()
-            if attempt > 1 and self.retry_pauses_sec:
-                delay = self.retry_pauses_sec[min(attempt - 2, len(self.retry_pauses_sec) - 1)]
-                self._sleep(delay)
-                check_stalled()
             try:
-                return self._run_with_deadline(call)
+                return asyncio.run_coroutine_threadsafe(self._cloud_attempt(call), self._cloud_loop()).result()
             except Exception as exc:
-                transient = self._is_transient(exc)
-                stalled = hanging_count() >= MAX_ABANDONED_CALLS
-                retry = transient and attempt < self.request_attempts and not stalled
+                retry = self._is_transient(exc) and attempt < self.request_attempts
                 logging.getLogger("jobbot").warning(
                     "%s model=%s attempt %s/%s: %s: %s; retry=%s", provider, model,
                     attempt, self.request_attempts, type(exc).__name__, exc, retry)
-                if stalled and transient and attempt < self.request_attempts:
-                    check_stalled()
                 if not retry:
                     raise RuntimeError(f"{provider} недоступен: {exc}") from exc
+                if self.retry_pauses_sec:
+                    self._sleep(self.retry_pauses_sec[min(attempt - 1, len(self.retry_pauses_sec) - 1)])
 
     def _call(self, model: str, prompt: str, max_tokens: int,
               effort: str | None = None, temperature: float = 0.3) -> str:
@@ -1054,11 +1060,9 @@ class TextGen:
         cfg_kwargs = dict(max_output_tokens=max(max_tokens, 512),
                           temperature=temperature)
         # отключаем «thinking» — для классификации не нужен, иначе задержка 10-20с
-        try:
-            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        except Exception:
-            logging.getLogger("jobbot").warning("Gemini: thinking configuration unavailable", exc_info=True)
-        resp = self._retry_cloud("Gemini", model, lambda: self.client.models.generate_content(
+        if self._thinking_config is not None:
+            cfg_kwargs["thinking_config"] = self._thinking_config
+        resp = self._retry_cloud("Gemini", model, lambda: self.client.aio.models.generate_content(
                 model=model, contents=prompt,
                 config=types.GenerateContentConfig(**cfg_kwargs),
             ))
@@ -1633,6 +1637,7 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
     m = models_cfg
     log = log or logging.getLogger("jobbot")
     request_options = dict(request_timeout_sec=m.request_timeout_sec,
+                           connect_timeout_sec=m.connect_timeout_sec,
                            request_attempts=m.request_attempts,
                            retry_pauses_sec=m.retry_pauses_sec,
                            ollama_timeout_sec=m.ollama_timeout_sec)

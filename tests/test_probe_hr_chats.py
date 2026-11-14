@@ -309,3 +309,19 @@ def test_llm_retry_failure_counts_both_attempts(monkeypatch):
                                                       llm_cap=2, log=logging.getLogger(__name__)))
     assert calls == fake.calls == 2
     assert rows[0]["status"] == "not_evaluated"
+
+
+def test_probe_builds_single_attempt_provider(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from core.config import ModelsCfg
+
+    builder = Mock()
+    monkeypatch.setattr(probe, "build_textgen", builder)
+    cfg = ModelsCfg(request_attempts=3)
+    app = SimpleNamespace(cfg=SimpleNamespace(models=cfg), settings=object(),
+                          profile=object(), profiles={})
+    probe._build_probe_textgen(app, object())
+    assert builder.call_args.args[0].request_attempts == 1
+    assert cfg.request_attempts == 3

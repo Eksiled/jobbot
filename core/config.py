@@ -86,6 +86,7 @@ class ModelsCfg(BaseModel):
     relevance: str = "qwen2.5:7b"         # модель фильтра релевантности
     ollama_host: str = "http://localhost:11434"
     request_timeout_sec: float = Field(default=60, gt=0)  # cloud request timeout
+    connect_timeout_sec: float = Field(default=5, gt=0)
     request_attempts: int = Field(default=3, ge=1)  # total cloud attempts
     retry_pauses_sec: list[float] = Field(default_factory=lambda: [2, 6])
     ollama_timeout_sec: float = Field(default=300, gt=0)  # local cold load

@@ -64,6 +64,12 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   пустой текст — ничего не шлёт. Вызов — только после успешной записи профиля (откат / отказ — не
   зовётся). Сбой → WARN «Could not start the starter channels» + `TEXT_STARTER_FAILED` («добери их командой /channels», автоповтора нет — решение владельца 14.11 «1а»),
   профиль остаётся. Строка «Каналы подбери командой /channels» из ответа убрана — её заменил отчёт.
+- **Имеющиеся подписки после стартовых каналов (#150 К8, 14.11):** последним шагом `_finish` — ПОСЛЕ отправки отчёта К6 —
+  `await core.diagnostics.start_existing_subscriptions(ctx, key)`; возвращённый текст — отдельным сообщением (пустой — не
+  шлётся), итог фоновой проверки подписок приходит потом сам. Функция сама не бросает; на всякий случай вызов в
+  try/except → WARN «Could not check existing subscriptions» + `TEXT_SUBSCRIPTIONS_FAILED` («Проверку твоих подписок запущу
+  позже — или /channels»), профиль и отчёт К6 уже на месте. Сбой отправки «Профиль добавлен» / отчёта К6 обрывает хендлер
+  до К8 (повтор — /channels). Повторная анкета (`_finish_redo`) не зовёт ни К6, ни К8.
   Нет файла CV в черновике → профиль не пишется, предлагается удалить анкету и начать заново.
 - **Повторное завершение не создаёт второй профиль:** `load_active(ctx) -> (status, draft, binding)` — `load_draft` для
   всех входов (`/onboard`, `/onboard_cancel`, текст, любая кнопка анкеты): черновик с меткой `applied`, у которого
@@ -491,6 +497,7 @@ CV, загруженный в бот, сохраняется как файл д�
 - **Зовёт:** `core/onboard` (движок), `core/onboard_form` + `core/onboard_llm` (анкета), `core/db` (`kv`: `onboard_draft`), `core/config.reload_profiles` (hot-reload), `part_hh.runner.list_hh_resumes` +
   `part_hh.block.report_block/report_relogin` (привязка HH-резюме), `core/cv_store` (санитизация/путь/атомарная запись CV),
   `core/text_gen` (extract), `core/config` (`PROJECT_ROOT`, пути local),
+  `core/diagnostics` (`start_starter_channels` К6, `start_existing_subscriptions` К8 — из `form_flow._finish`),
   `api.hh.ru/professional_roles` (каталог ролей), `ctx.notifier` (кнопки).
 - **Кто зовёт:** `main.PARTS` (первым — ставит `/onboard`), `core/settings_menu` (`start_onboard`, `start_profile`, `profile_menu`).
   Профиль подхватывается сразу (`reload_profiles`).

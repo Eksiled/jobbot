@@ -262,6 +262,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(part_onboard, "set_override", override)
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=""))
+    monkeypatch.setattr(form_flow, "start_existing_subscriptions", AsyncMock(return_value=""))
     yield override
     form_flow.reset_state()
 
@@ -681,6 +682,98 @@ def test_finish_starts_channels_after_saving_and_sends_report(tmp_path, monkeypa
     assert "Профиль „Specialist“ добавлен" in success[0]
     assert "Каналы подбери командой /channels." not in success[0]
     assert report == ("Starter channels report", [])
+
+
+def test_finish_checks_subscriptions_after_starter_channels(tmp_path, monkeypatch):
+    env = Env(tmp_path)
+    order = []
+
+    def start(ctx, key):
+        order.append("starter")
+        return "Starter report"
+
+    async def subscriptions(ctx, key):
+        order.append("subscriptions")
+        return "Subscriptions report"
+
+    starter = Mock(side_effect=start)
+    subs = AsyncMock(side_effect=subscriptions)
+    monkeypatch.setattr(form_flow, "start_starter_channels", starter)
+    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    key = env.ctx.app.cfg.resumes[0].key
+    starter.assert_called_once_with(env.ctx, key)
+    subs.assert_awaited_once_with(env.ctx, key)
+    assert order == ["starter", "subscriptions"]
+    assert env.chat.sent[-2:] == [("Starter report", []), ("Subscriptions report", [])]
+
+
+def test_finish_subscriptions_failure_keeps_profile(tmp_path, monkeypatch, caplog):
+    env = Env(tmp_path)
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value="Starter report"))
+    subs = AsyncMock(side_effect=RuntimeError("failed"))
+    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    key = env.ctx.app.cfg.resumes[0].key
+    assert (tmp_path / f"config/profile.{key}.local.yaml").is_file()
+    subs.assert_awaited_once_with(env.ctx, key)
+    assert env.chat.sent[-2:] == [("Starter report", []), (form_flow.TEXT_SUBSCRIPTIONS_FAILED, [])]
+    assert "Could not check existing subscriptions" in caplog.text
+
+
+@pytest.mark.parametrize("report", ["", " \n "])
+@pytest.mark.parametrize("starter_report", ["Starter report", ""])
+def test_finish_empty_subscriptions_report_sends_nothing(tmp_path, monkeypatch, report, starter_report):
+    env = Env(tmp_path)
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=starter_report))
+    subs = AsyncMock(return_value=report)
+    monkeypatch.setattr(form_flow, "start_existing_subscriptions", subs)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    subs.assert_awaited_once_with(env.ctx, env.ctx.app.cfg.resumes[0].key)
+    if starter_report:
+        assert env.chat.sent[-1] == (starter_report, [])
+    else:
+        assert "Профиль „Specialist“ добавлен" in env.chat.last_text()
+
+
+def test_finish_redo_does_not_start_channels_or_check_subscriptions(tmp_path):
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        key = env.ctx.app.cfg.resumes[0].key
+        form_flow.start_starter_channels.reset_mock()
+        form_flow.start_existing_subscriptions.reset_mock()
+        cb = NS(message=env.chat.message(), answer=AiogramMethod())
+        await form_flow.start_redo(env.ctx, cb, key)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+        assert "обновлён" in env.chat.last_text()
+
+    asyncio.run(scenario())
+    form_flow.start_starter_channels.assert_not_called()
+    form_flow.start_existing_subscriptions.assert_not_awaited()
 
 
 def test_finish_starts_channels_when_success_message_fails(tmp_path, monkeypatch):

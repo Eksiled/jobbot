@@ -74,14 +74,22 @@ languages:
   - "английский B2"
 # Страны гражданства: «граждан <страна>» проверяется по ним, проживание — по location_country/relocation_ready.
 citizenship: [Russia]
-# Стилевые правила генерации.
+# Стиль писем. `tone` и `approved_at` записывает шаг «стиль писем» онбординга (образцы переписки → тон →
+# пробные письма → одобрение); вручную их не заполняют. Без них письма пишутся в нейтральном деловом тоне.
+# `extra_ban_phrases` — необязательный список фраз, которые нельзя использовать в письмах.
 style:
-  tone: "деловой, живой, без канцелярита"
-  max_len_cover: 1200
-  max_len_outreach: 400
-  anglicism_max_ratio: 0.4
   extra_ban_phrases: []
-  closing_cover: "Буду рад созвону, если мой профиль подойдёт."
+  # Структура, которую пишет онбординг (пример значений):
+  # tone:
+  #   formality: neutral        # formal | neutral | casual
+  #   sentence_length: short    # short | medium | long
+  #   emoji: none               # none | rare | often
+  #   address: vy               # ty | vy | mixed
+  #   gender: neutral           # male | female | neutral — род, в котором кандидат пишет о себе
+  #   phrases: []               # характерные обороты
+  #   openings: []              # типичные начала сообщений
+  #   closings: []              # типичные концовки
+  # approved_at: "2026-01-01T12:00:00+00:00"
 # Скоринг v2: персональные настройки; веса пресета находятся в core/config.py.
 scoring:
   preset: hr

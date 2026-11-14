@@ -115,10 +115,10 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
-- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<pick_variant по cfg.letters>)` (вариант
+- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(profile, cfg)>)` (`tone`/`neutral`; метка
   кэшируется вместе с письмом на профиль, в confirm скрыт); при `sent` (`run_hh_cycle` и
   `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог;
-  письмо генерится `textgen.cover_letter(text, profile, variant=, title=title)` — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
+  письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=)` (тон — из `profile.style`, К7б) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
   + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в

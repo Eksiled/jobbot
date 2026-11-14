@@ -449,33 +449,29 @@ def test_mail_task_keeps_signature():
     assert ctx.textgen.outreach_draft.call_args.kwargs['has_cv'] is True
 
 
-def test_mail_task_selects_variant_without_recording(monkeypatch):
+def test_mail_task_does_not_record_variant():
     import part_tg_outreach as outreach
 
     ctx = context()
     ctx.db.row['apply_method'] = 'email'
     before = ctx.db.row.copy(), ctx.db.meta.copy()
-    pick = Mock(return_value='voice')
-    monkeypatch.setattr(outreach, 'pick_variant', pick)
     asyncio.run(outreach.mail_task(ctx, 1))
-    pick.assert_called_once_with('split', 0.5)
-    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert 'variant' not in ctx.textgen.outreach_draft.call_args.kwargs
     assert (ctx.db.row, ctx.db.meta) == before
 
 
-def test_sample_leak_confirmation_warnings_use_profile():
+def test_confirmation_warnings_allow_approved_tone_closing():
+    from core.voice import Tone, style_record
     from part_hh.runner import _guard_cover
     from part_tg_outreach import _draft_warnings
 
     ctx = context()
-    draft = 'Работал в Узбекистане.'
-    expected = 'нейро: деталь из образца голоса («Узбекистане»)'
-    for warnings in (_draft_warnings(ctx, Profile(), draft, ''),
-                     _guard_cover(ctx, draft, profile=Profile())):
-        assert expected in warnings
-    profile = Profile(summary='Работал в Узбекистане')
-    assert expected not in _draft_warnings(ctx, profile, draft, '')
-    assert expected not in _guard_cover(ctx, draft, profile=profile)
+    draft = 'Опыт в найме. Спасибо за внимание'
+    tone = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ('Спасибо за внимание',))
+    toned = Profile(style=style_record(tone, '2026-11-14T00:00:00Z'))
+    for profile, flagged in ((Profile(), True), (toned, False)):
+        for warnings in (_draft_warnings(ctx, profile, draft, ''), _guard_cover(ctx, draft, profile=profile)):
+            assert any('шаблонный финал' in line for line in warnings) is flagged
 
 
 def test_deliver_missing_cv_blocks_send(tmp_path):
@@ -691,15 +687,15 @@ def test_profile_for_vacancy_missing_match_scores_uses_default():
 
 def test_happy_and_duplicate(monkeypatch):
     import part_tg_outreach as outreach
-    monkeypatch.setattr(outreach, 'pick_variant', Mock(return_value='voice'))
+    monkeypatch.setattr(outreach, 'letter_variant', Mock(return_value='tone'))
     monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
     assert ctx.db.row['outreach_text'] == 'edited'
     assert ctx.db.row['bot_draft'] == 'draft'
-    assert ctx.db.row['letter_variant'] == 'voice'
-    assert ctx.textgen.outreach.call_args.kwargs['variant'] == 'voice'
+    assert ctx.db.row['letter_variant'] == 'tone'
+    assert 'variant' not in ctx.textgen.outreach_draft.call_args.kwargs
     assert ctx.db.meta['tg_outreach_contacted:recruiter'] == '1'
     assert '⚠️' not in ctx.notifier.confirm.await_args.kwargs['header']
     assert sum(int(v) for k, v in ctx.db.meta.items() if k.startswith('tg_outreach_sent:')) == 1

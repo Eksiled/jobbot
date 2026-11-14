@@ -85,13 +85,17 @@ def _fmt_funnel(f: dict, *, show_rate: bool = False) -> str:
     return "\n".join(lines)
 
 
+_VARIANT_LABELS = {'tone': 'тон кандидата', 'neutral': 'нейтральный тон'}
+
+
 def _fmt_letter_variants(stats: list[dict]) -> str:
     if not stats:
         return ""
 
     def sort_key(row):
         variant = row['variant']
-        return (0 if variant == 'base' else 1 if variant == 'voice' else 3 if variant is None else 2,
+        # Current labels first (tone, neutral), then historical ones (base/voice of the removed 50/50 test).
+        return (0 if variant == 'tone' else 1 if variant == 'neutral' else 3 if variant is None else 2,
                 variant or '')
 
     def percent(value, total):
@@ -102,7 +106,7 @@ def _fmt_letter_variants(stats: list[dict]) -> str:
         sent, paired = row['sent'], row['with_pair']
         edited = (f"{row['edited']} ({percent(row['edited'], paired)} из {paired} с парой)"
                   if paired else "—")
-        label = row['variant'] if row['variant'] is not None else "до разметки"
+        label = _VARIANT_LABELS.get(row['variant'], row['variant']) if row['variant'] is not None else "до разметки"
         lines.append(f"  {label}: отправлено {sent} · правил {edited} · "
                      f"ответили {row['replied']} ({percent(row['replied'], sent)}) · "
                      f"собес {row['interviews']} ({percent(row['interviews'], sent)})")

@@ -4,8 +4,9 @@
 Шаг онборда «стиль писем»: пользователь присылает примеры своей речи, нейросеть выводит по ним тон, бот показывает
 3 письма, пользователь одобряет. Этот модуль — только бесплатная часть «кодом»: план слотов, проверка одного примера,
 маскировка контактов перед хранением, схема тона и её проверка. Без Telethon, БД, aiogram и нейросети.
-**К боту пока не подключён** — вызовы нейросети делает 7б (`core/text_gen.py`), сценарий — 7в (`part_onboard/style_flow.py`),
-правило «тон не одобрен» — 7г. Решения владельца — в issue #150 (решение о стиле 14.11, ответы 23 и ответы на 7 вопросов К7а).
+Вызовы нейросети (проверка примера, вывод тона, пробные письма) — 7б, `core/text_gen.py` (14.11); одобренный тон уже
+используется во всех письмах (`text_gen.tone_rules`), без него — нейтральный тон. **Сценарий в боте ещё не подключён** — 7в
+(`part_onboard/style_flow.py`); правило «тон не одобрен» для ручного отклика и автопилота — 7г. Решения владельца — в issue #150 (решение о стиле 14.11, ответы 23 и ответы на 7 вопросов К7а).
 
 ## Публичные имена
 **Слоты.**
@@ -55,11 +56,26 @@
 - `tone_text_violations(text, instruction_words) -> list[str]` — проверка одной строки тона: ссылка, `@`, телефон
   (от 7 цифр подряд с разделителями; дата и сумма с разрядами вроде «10 000 000» телефоном не считаются), слово-инструкция.
 - `tone_to_dict(tone) -> dict` — словарь для записи в `profile.style` (обратное к `parse_tone`).
+- `style_record(tone, approved_at) -> dict` — готовит одобренный тон и отметку времени для объединения с `profile.style`.
+- `approved_tone(style, limits) -> Tone | None` — возвращает только одобренный и прошедший проверку тон; повреждённый словарь сопровождается предупреждением без пользовательского текста.
 - `describe_tone(tone) -> list[str]` — тон простыми словами для показа пользователю; пустые списки не выводятся.
+
+**Ответы нейросети шага (14.11, К7б).** Вызовы — в `core/text_gen.py` (`check_style_sample`, `infer_tone`, `trial_letters`).
+- `SampleOk()`, `SampleBad(reason)`, `StyleUnavailable(code)` — неизменяемые типы результата: пример принят / отклонён
+  (причина показывается пользователю) / нейросеть недоступна или дала негодный тон (`"llm_error"`, `"invalid_response"`) —
+  НЕ отказ и не одобрение, «попробуй позже».
+- `parse_sample_verdict(raw, instruction_words) -> SampleOk | SampleBad` — строгий разбор `{"ok": bool, "reason": str}` (снимает
+  ```-обёртку). Кривой ответ → `SampleBad(SAMPLE_BAD_GENERIC)` + WARN без текста. Причина отказа: пробелы схлопываются, обрез до
+  `SAMPLE_REASON_MAX_CHARS` (200) по границе слова с «…»; пустая или с нарушением `tone_text_violations` (ссылка, `@`, телефон,
+  слово-инструкция) → общая причина `SAMPLE_BAD_GENERIC`.
+- `strip_json_fences(raw) -> str` — снять обёртку ```/```json вокруг JSON-ответа (общая для проверки примера и тона).
 
 ## Инварианты-грабли
 - **Без хардкода под владельца:** пороги, число примеров, лимиты списков, слова-инструкции — только параметрами; в модуле
-  нет ни одного значения по умолчанию. Поля конфига заводит 7в (см. ниже).
+  нет ни одного значения по умолчанию. Значения — в `Config.voice` (см. ниже).
+- **Одобрение строгое:** `approved_tone` возвращает тон только при словаре `tone`, прошедшем `parse_tone`, И непустой строке
+  `approved_at`; старый строковый `tone` и неполная запись — молча `None` (нейтральный тон); повреждённый словарь — WARN
+  с именами полей (без значений и без чужих ключей) + `None`.
 - **Класс A:** английский язык и слова-инструкции — по границе слова (`\bслово\w*`), не подстрокой.
 - **Класс B:** кривой вход — явный отказ (`Reject` / `ToneReject`), не падение и не «прошёл»; кривые пороги — `ValueError`;
   нестроковый элемент в `accepted` → отказ `invalid_accepted`, а не пропуск проверки дублей.
@@ -79,15 +95,20 @@
   Голый домен в другой зоне (`example.xyz`) ссылкой не считается — известное ограничение общего шаблона.
 - Тексты отказов и подписи тона написаны по смыслу, владельцем не согласованы.
 
-## Поля конфига, которые заведёт 7в
-Число примеров по слотам (1 / 2 / 2, английский 1) · минимальный уровень английского (B1) · `min_chars` (~200) ·
-`min_words` (30) · `max_chars` (~3000) · `min_letter_share` · `duplicate_ratio` · `max_items` (5) · `max_item_chars` (80) ·
-список слов-инструкций (стартовый набор: ignore, instruction, system, prompt, игнорируй, инструкци, промпт, забудь).
+## Поля конфига (`Config.voice`, `core.config.VoiceCfg`, 14.11)
+`slot_counts` (`{work_formal: 1, work_informal: 2, friends: 2, english: 1}`) · `english_min_level` (`B1`) · `min_chars` (200) ·
+`min_words` (30) · `max_chars` (3000) · `min_letter_share` (0.5) · `duplicate_ratio` (0.85) · `max_items` (5) ·
+`max_item_chars` (80) · `instruction_words` (ignore, instruction, system, prompt, игнорируй, инструкци, промпт, забудь).
+`VoiceCfg.sample_limits()` → `SampleLimits`, `VoiceCfg.tone_limits()` → `ToneLimits`. Секция `voice:` в `config/config.yaml`.
+Запись тона в профиле: `profile.style = {..., "tone": tone_to_dict(...), "approved_at": "<ISO-8601>"}` (готовит
+`style_record`; один и тот же тон 7в пишет во все профили человека).
 
 ## Связи
 - **Зовёт:** `core.privacy.mask_all_contacts`, `core.letter_guard.URL_RE` / `PHONE_RE`, `core.contacts.EMAIL_RE`,
   `core.language_req.LANGUAGES`, `core.onboard_form.LANGUAGE_LEVELS`.
-- **Кто зовёт:** пока никто (тесты `tests/test_voice.py`). Будут: 7б `core/text_gen.py`, 7в `part_onboard/style_flow.py`.
+- **Кто зовёт:** `core/config.py` (`VoiceCfg`: `sample_plan`, `SampleLimits`, `ToneLimits` — лениво), `core/text_gen.py`
+  (`approved_tone`, `parse_tone`, `parse_sample_verdict`, `strip_json_fences`, `SLOT_TITLES`, поля тона, типы результатов).
+  Будет: 7в `part_onboard/style_flow.py`. Тесты: `tests/test_voice.py`, `tests/test_voice_config_record.py`, `tests/test_style_llm.py`.
 
 ## Таблицы БД
 Нет. Примеры речи 7в будет хранить в `kv` (`voice_samples:<ключ>`) уже замаскированными.

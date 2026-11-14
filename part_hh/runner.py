@@ -24,7 +24,7 @@ from core.agency import (
     apply_agency_cap,
 )
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, LettersCfg, profile_is_empty
+from core.config import PROFILE_MISSING_NOTICE, PROJECT_ROOT, profile_is_empty
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.hh_dedup import dedup_roles, hh_canonical_key
@@ -65,12 +65,11 @@ from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import (
-    DEFAULT_COVER_CLOSING,
     company_leak_warning,
     cover_gap_warning,
+    letter_allowed_phrases,
     letter_company_leaks,
-    pick_variant,
-    render_profile,
+    letter_variant,
 )
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
@@ -257,9 +256,8 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
                     await nf.send('✍️ Пишу сопроводительное…')
-                    letters = getattr(getattr(ctx.app, "cfg", None), "letters", None) or LettersCfg()
-                    variant = pick_variant(letters.variant_mode, letters.voice_share)
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, variant=variant, title=title, salary=salary, cfg=ctx.app.cfg)
+                    variant = letter_variant(profile, ctx.app.cfg)
+                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg)
                     cover_cache[chosen] = (cover, variant)
                 cover, variant = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant):
@@ -822,9 +820,8 @@ def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "",
         ctx.log.exception("[part_hh] LetterGuard check failed")
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
     profile = profile if profile is not None else ctx.app.profile
-    closing = (profile.style or {}).get("closing_cover", DEFAULT_COVER_CLOSING)
-    flags = detect_flags(cover, vacancy_text, [closing] + safe_phrases(vacancy_text),
-                         profile_text=render_profile(profile))
+    flags = detect_flags(cover, vacancy_text,
+                         letter_allowed_phrases(profile, getattr(ctx.app, "cfg", None)) + safe_phrases(vacancy_text))
     _, phrase_warns = confirm_lines(cover, vacancy_text)
     warns.extend(phrase_warns)
     if cover_gap_warning(cover):

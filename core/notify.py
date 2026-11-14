@@ -11,17 +11,21 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
-from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.dispatcher.event.bases import UNHANDLED, SkipHandler
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
+
+from core.onboard_gate import ALLOW_IF_HANDLED, BLOCK, CB_START, GATE_TEXT, START_LABEL, decide
 
 _TG_LIMIT = 4096
 CHOOSE_CANCEL = "\x00choose_cancel"
@@ -61,6 +65,56 @@ class _OwnerOnlyMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+def onboard_gate_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=START_LABEL, callback_data=CB_START)]])
+
+
+class _OnboardGateMiddleware(BaseMiddleware):
+    def __init__(self, is_ready: Callable[[], bool]):
+        self.is_ready = is_ready
+
+    async def __call__(self, handler, event, data):
+        try:
+            ready = self.is_ready()
+        except Exception:
+            logging.getLogger(__name__).warning("Could not check onboarding readiness", exc_info=True)
+            ready = False
+        message = getattr(event, "message", None) or getattr(event, "edited_message", None)
+        callback = getattr(event, "callback_query", None)
+        kind = "message" if message else "callback" if callback else "other"
+        verdict = decide(ready=ready, kind=kind,
+                         text=getattr(message, "text", None) or getattr(message, "caption", None),
+                         callback_data=getattr(callback, "data", None))
+        if verdict == BLOCK:
+            if callback:
+                try:
+                    await callback.answer(GATE_TEXT[:200], show_alert=True)
+                except Exception:
+                    logging.getLogger(__name__).warning("Could not answer blocked callback", exc_info=True)
+                message = getattr(callback, "message", None)
+            if message:
+                await _answer_gate_message(message)
+            elif callback:
+                logging.getLogger(__name__).info("Blocked callback has no accessible message")
+            return None
+        result = await handler(event, data)
+        if verdict == ALLOW_IF_HANDLED and result is UNHANDLED:
+            await _answer_gate_message(message)
+        return result
+
+
+async def _answer_gate_message(message):
+    answer = getattr(message, "answer", None)
+    if not callable(answer):
+        logging.getLogger(__name__).info("Blocked update has no answerable message")
+        return
+    try:
+        await answer(GATE_TEXT, reply_markup=onboard_gate_keyboard())
+    except Exception:
+        logging.getLogger(__name__).warning("Could not answer blocked message", exc_info=True)
+
+
 @dataclass
 class Decision:
     action: str   # "send" | "skip" | "back"
@@ -83,6 +137,14 @@ class Notifier:
         self._register()
 
     # ---------------- публичное API ----------------
+    def install_onboard_gate(self, is_ready: Callable[[], bool]) -> None:
+        gate = getattr(self, "_onboard_gate", None)
+        if gate is None:
+            self._onboard_gate = _OnboardGateMiddleware(is_ready)
+            self.dp.update.outer_middleware(self._onboard_gate)
+        else:
+            gate.is_ready = is_ready
+
     async def send(self, text: str, parse_mode: str | None = None, reply_markup=None) -> int | None:
         """Одностороннее уведомление владельцу. parse_mode=None — обычный текст
         (дефолт, безопасно для произвольных строк); "HTML" — для карточек с разметкой,

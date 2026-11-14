@@ -62,6 +62,44 @@ class FakeTextgen:
         return value
 
 
+class AiogramCall:
+    """What an aiogram bound method returns (a `TelegramMethod`): awaitable through `__await__`, NOT a coroutine.
+
+    `run_coroutine_threadsafe` / `create_task` reject it, as they do in production; `AsyncMock` would hide that.
+    """
+
+    def __init__(self, mock, args, kwargs):
+        self._mock, self._args, self._kwargs = mock, args, kwargs
+
+    def __await__(self):
+        return self._mock(*self._args, **self._kwargs).__await__()
+
+
+class AiogramMethod:
+    """Fake of `message.answer` / `cb.answer` / `edit_reply_markup`; asserts go to the inner `AsyncMock`
+    (recorded only when the returned object is actually awaited)."""
+
+    def __init__(self, impl=None):
+        self.mock = AsyncMock(side_effect=impl) if impl is not None else AsyncMock()
+
+    def __call__(self, *args, **kwargs):
+        return AiogramCall(self.mock, args, kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.mock, name)
+
+
+def test_aiogram_fake_is_not_a_coroutine():
+    call = AiogramMethod()("x")
+    assert not asyncio.iscoroutine(call)
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(TypeError):
+            asyncio.run_coroutine_threadsafe(call, loop)
+    finally:
+        loop.close()
+
+
 class Chat:
     def __init__(self):
         self.sent = []
@@ -73,7 +111,8 @@ class Chat:
         return NS(message_id=len(self.sent))
 
     def message(self, text=None, document=None):
-        return NS(text=text, document=document, answer=self._answer, edit_reply_markup=AsyncMock(), message_id=0)
+        return NS(text=text, document=document, answer=AiogramMethod(self._answer),
+                  edit_reply_markup=AiogramMethod(), message_id=0)
 
     def callbacks(self):
         return [data for _, rows in self.sent for row in rows for _, data in row]
@@ -92,7 +131,7 @@ class Env:
     def __init__(self, root, db=None, textgen=None):
         self.chat = Chat()
         self.db = db or FakeDB()
-        self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}),
+        self.ctx = NS(app=NS(root=root, cfg=Config(), profile=Profile(), profiles={}, config_file_channels=set()),
                       notifier=NS(owner_id=OWNER, bot=NS(download=self._download)),
                       db=self.db, textgen=textgen or FakeTextgen())
 
@@ -119,7 +158,7 @@ class Env:
         return True
 
     async def press(self, data):
-        cb = NS(data=data, message=self.chat.message(), answer=AsyncMock())
+        cb = NS(data=data, message=self.chat.message(), answer=AiogramMethod())
         await form_flow.on_callback(self.ctx, cb)
         return cb
 
@@ -256,8 +295,8 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     binding = env.ctx.app.cfg.resumes[0]
     assert binding.key == "specialist" and binding.professional_role == [11]
     assert binding.cv_path == "data/cv/specialist/cv.txt" and binding.hh_title == ""
-    assert isolated.call_args_list[0].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
-    assert isolated.call_args_list[1].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_args_list[0].args == (["tg_monitor", "channels"], [])
+    assert isolated.call_args_list[1].args == (["resumes"], [b.model_dump() for b in env.ctx.app.cfg.resumes])
     assert isolated.call_count == 2
     assert (tmp_path / "data/cv/specialist/cv.txt").read_bytes() == CV_TEXT
     assert form_flow.DRAFT_KEY not in env.db.kv
@@ -279,7 +318,7 @@ def test_single_mode_refuses_to_start(tmp_path):
 
 def test_add_from_settings_uses_same_flow_with_empty_resumes(tmp_path):
     env = Env(tmp_path)
-    cb = NS(message=env.chat.message(), answer=AsyncMock())
+    cb = NS(message=env.chat.message(), answer=AiogramMethod())
     asyncio.run(part_onboard.start_profile(env.ctx, cb))
     assert OWNER in form_flow._waiting
     assert "Пришли файл CV" in env.chat.last_text()
@@ -442,6 +481,77 @@ def test_llm_failures_never_reject_answers(tmp_path, failure):
     assert "⏳ Секунду, думаю…" in env.chat.all_text()
 
 
+# Live bug 14.11: aiogram's message.answer() is not a coroutine -> run_coroutine_threadsafe raised TypeError
+# inside the worker thread and every LLM-backed step crashed.
+def test_wait_notice_with_aiogram_awaitable_from_worker_thread(tmp_path):
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        # on_callback -> fs.on_button (asyncio.to_thread) -> translate -> _Assist._run -> _notify
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert [text for text, _ in env.chat.sent].count(form_flow.TEXT_WAIT) == 1
+
+
+def test_failed_wait_notice_never_breaks_the_step(tmp_path, caplog):
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+    deliver = env.chat._answer
+
+    async def answer(text, reply_markup=None, **kwargs):
+        if text == form_flow.TEXT_WAIT:
+            raise RuntimeError("telegram down")
+        return await deliver(text, reply_markup=reply_markup, **kwargs)
+    env.chat._answer = answer
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert form_flow.TEXT_WAIT not in env.chat.all_text()
+    assert any(r.levelname == "WARNING" and "Could not send the wait notice" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_unschedulable_wait_notice_never_breaks_the_step(tmp_path, caplog, monkeypatch, recwarn):
+    import gc
+
+    def refuse(coro, loop):
+        raise RuntimeError("loop closed")
+    monkeypatch.setattr(form_flow.asyncio, "run_coroutine_threadsafe", refuse)
+    textgen = FakeTextgen(translate='["Специалист"]')
+    env = Env(tmp_path, textgen=textgen)
+
+    async def scenario():
+        await begin(env)
+        await answer_current(env)
+        await env.press(f"oform:x:{INDEX['target_roles']}:c")
+
+    with caplog.at_level("WARNING", logger=form_flow.__name__):
+        asyncio.run(scenario())
+    gc.collect()
+    assert "translate" in textgen.calls
+    assert env.draft()["followup"]["step"] == "translation"
+    assert any(r.levelname == "WARNING" and "Could not schedule the wait notice" in r.getMessage()
+               for r in caplog.records)
+    assert not [w for w in recwarn if "never awaited" in str(w.message)]
+
+
 # 7
 def test_title_check_rejects_and_counts_attempt(tmp_path):
     env = Env(tmp_path, textgen=FakeTextgen(titles="[1]"))
@@ -528,7 +638,9 @@ def test_finish_rollback_keeps_draft(tmp_path, isolated, monkeypatch):
     assert not (tmp_path / "config/profile.specialist.local.yaml").exists()
     assert not (tmp_path / "data/cv/specialist").exists()
     assert env.ctx.app.cfg.resumes == []
-    assert isolated.call_count == 2 and isolated.call_args.args[1] == []
+    # First-profile inherited channels are cleared before the save, even if it rolls back.
+    assert isolated.call_count == 3 and isolated.call_args.args[1] == []
+    assert isolated.call_args_list[0].args == (["tg_monitor", "channels"], [])
     assert env.draft()["step"] == fs.STEP_SUMMARY
     assert read_draft_cv(tmp_path, "cv.txt") == CV_TEXT
 
@@ -807,6 +919,53 @@ def test_first_profile_reply_mentions_cleared_channels(tmp_path, isolated):
     asyncio.run(scenario())
     isolated.assert_any_call(["tg_monitor", "channels"], [])
     assert form_flow.TEXT_CHANNELS_CLEARED in env.chat.last_text()
+
+
+def test_first_profile_clears_before_deferred_registration(tmp_path, monkeypatch):
+    import logging
+
+    from core.background import defer_until_ready, release_deferred
+    from part_tg_monitor import _filter_inherited_channels
+
+    env = Env(tmp_path)
+    ctx = env.ctx
+    ctx.app.config_file_channels = {"inherited"}
+    ctx.app.cfg.tg_monitor.channels = ["@Inherited", "@extra"]
+    ctx.background_ready = False
+    ctx.background_deferred = {}
+    ctx.background_tasks = {}
+    ctx.background_status = {}
+    ctx.log = logging.getLogger("test.order")
+    entities = [NS(username="inherited"), NS(username="extra")]
+    registered = []
+    def register():
+        kept, monitored = _filter_inherited_channels(
+            entities, {"inherited", "extra"}, ctx.app.config_file_channels,
+            ctx.app.cfg.tg_monitor.channels)
+        registered.append(([entity.username for entity in kept], monitored))
+    defer_until_ready(ctx, "tg_live_handler", register)
+    original = form_flow.write_profile
+    def write(*args):
+        assert ctx.app.cfg.tg_monitor.channels == ["@extra"]
+        ctx.profiles_ready_cached = True
+        release_deferred(ctx)
+        return original(*args)
+    monkeypatch.setattr(form_flow, "write_profile", write)
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+    asyncio.run(scenario())
+    assert registered == [(["extra"], {"extra"})]
+
+
+def test_filter_inherited_channels_preserves_runtime_channels():
+    from part_tg_monitor import _filter_inherited_channels
+    entities = [NS(username="Old"), NS(username="extra"), NS(username="later")]
+    kept, monitored = _filter_inherited_channels(
+        entities, {"old", "extra", "later"}, {"old"}, ["@extra"])
+    assert [entity.username for entity in kept] == ["extra", "later"]
+    assert monitored == {"extra", "later"}
 
 
 @pytest.mark.parametrize("own_file", ["CONFIG_LOCAL_PATH", "OVERRIDES_PATH"])

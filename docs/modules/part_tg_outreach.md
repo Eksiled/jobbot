@@ -153,7 +153,7 @@
 
 ## Инварианты-грабли
 - **Пустой профиль (`core.config.profile_is_empty(ctx.app.profile)`, 12.11) — блок отправки:** кнопки `tgout:`/`tgmail:` →
-  алерт «Профиль не найден — пройди /onboard» (без LLM); `outreach_task`/`mail_task`/`_deliver` → `PROFILE_MISSING_NOTICE`,
+  алерт «Профиль не найден — пройди /onboard» (без LLM); `outreach_task`/`mail_task`/`_deliver` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (#150 К5),
   `outreach_status` НЕ меняется; `autopilot_tick` (тень и вкл) — тихий выход, WARN раз за процесс (`_profile_missing_logged`).
 - **Анти-бан:** резолв троттлится (2с + лок, `_resolve`); отправка под `_send_lock`; дневной лимит
   (`_limited`); FloodWait → общий бэкофф; PeerFlood → жёсткий стоп аутрича до ручного включения.

@@ -255,9 +255,10 @@ async def setup(ctx):
         ctx.log.info('[daily_summary] disabled')
         return
     hour, minute = map(int, cfg.metrics.daily_summary_time.split(':'))
-    ctx.scheduler.add_job(send_daily_summary, 'cron', hour=hour, minute=minute, timezone=tz_of(cfg), args=[ctx], id='daily_summary', replace_existing=True)
-    ctx.scheduler.add_job(send_daily_summary, 'interval', minutes=30, args=[ctx], id='daily_summary_catchup', replace_existing=True)
-    asyncio.get_running_loop().call_later(60, lambda: _start_task(send_daily_summary(ctx)))
+    from core.background import defer_until_ready
+    defer_until_ready(ctx, 'job:daily_summary', lambda: ctx.scheduler.add_job(send_daily_summary, 'cron', hour=hour, minute=minute, timezone=tz_of(cfg), args=[ctx], id='daily_summary', replace_existing=True))
+    defer_until_ready(ctx, 'job:daily_summary_catchup', lambda: ctx.scheduler.add_job(send_daily_summary, 'interval', minutes=30, args=[ctx], id='daily_summary_catchup', replace_existing=True))
+    defer_until_ready(ctx, 'daily_summary_initial', lambda: asyncio.get_running_loop().call_later(60, lambda: _start_task(send_daily_summary(ctx))))
     dp = ctx.notifier.dp
     owner = F.from_user.id == ctx.notifier.owner_id
 

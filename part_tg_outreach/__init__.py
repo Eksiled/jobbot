@@ -25,7 +25,7 @@ from core.autopilot import (
 )
 from core.catalog import low_info_post
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import PROFILE_MISSING_NOTICE, profile_is_empty
+from core.config import profile_is_empty
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -33,6 +33,7 @@ from core.hh_delivery import extract_hh_ids, hh_already_applied
 from core.letter_flags import detect_flags, display_warnings, flag_lines
 from core.letter_guard import from_profile
 from core.notify import CHOOSE_CANCEL
+from core.onboard_gate import PROFILE_REQUIRED_TEXT
 from core.relocation import (
     RELOC_ABROAD,
     RELOCATION_BADGE,
@@ -286,7 +287,7 @@ async def _prepare(ctx, vacancy, *, silent=False):
 
 async def outreach_task(ctx, vac_id):
     if profile_is_empty(ctx.app.profile):
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
     vacancy = ctx.db.get_tg_vacancy(vac_id)
     if vacancy is None:
@@ -369,7 +370,7 @@ def _auto_day_key(ctx):
 
 async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=False, expected_status=None, cv_path="", bot_draft=None):
     if profile_is_empty(ctx.app.profile):
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
     contact_meta_key = "tg_outreach_contacted:" + contact_key(username)
     async with _send_lock:
@@ -703,7 +704,7 @@ async def autopilot_tick(ctx):
 
 async def mail_task(ctx, vac_id):
     if profile_is_empty(ctx.app.profile):
-        await ctx.notifier.send(PROFILE_MISSING_NOTICE)
+        await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
     vacancy = ctx.db.get_tg_vacancy(vac_id)
     if vacancy is None or vacancy["apply_method"] != "email":
@@ -768,16 +769,18 @@ def start_replies_scan(ctx) -> asyncio.Task:
 
 
 async def setup(ctx):
-    ctx.scheduler.add_job(_replies_job, "interval", hours=replies_config(ctx.app.cfg).every_hours,
-                          id="tg_replies", args=[ctx], next_run_time=datetime.now(UTC) + timedelta(minutes=5))
+    from core.background import defer_until_ready
+    defer_until_ready(ctx, "job:tg_replies", lambda: ctx.scheduler.add_job(
+        _replies_job, "interval", hours=replies_config(ctx.app.cfg).every_hours,
+        id="tg_replies", args=[ctx], next_run_time=datetime.now(UTC) + timedelta(minutes=5)))
 
     async def replies_command(_message):
         start_replies_scan(ctx)
 
     ctx.notifier.dp.message.register(replies_command, Command("tg_replies"))
-    ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
+    defer_until_ready(ctx, "job:tg_outreach_autopilot", lambda: ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
                           minutes=ctx.app.cfg.tg_outreach.autopilot_interval_min,
-                          id="tg_outreach_autopilot")
+                          id="tg_outreach_autopilot"))
     async def autopilot_off(message):
         ctx.db.set_meta('tg_autopilot_stopped', utcnow_iso())
         await message.answer('🛑 Автопилот TG остановлен (режим off). Вернуть: /autopilot_on')

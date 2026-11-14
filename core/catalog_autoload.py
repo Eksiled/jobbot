@@ -8,12 +8,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from core.catalog_transfer import CatalogFormatError, parse_payload, plan_import
+from core.catalog_transfer import CatalogFormatError, parse_payload
 from core.config import PROJECT_ROOT
 from core.db import backup_database, utcnow_iso
 
 BUNDLED_CATALOG_PATH = PROJECT_ROOT / "data" / "catalog" / "channel_catalog.json"
 META_KEY = "catalog_autoload"
+BACKUP_META_KEY = "catalog_autoload_backup"
+SKIPPED_META_KEY = "catalog_autoload_skipped"
 BACKUP_TAG = "pre_catalog_autoload"
 
 
@@ -27,10 +29,7 @@ def decide(stored: dict | None, sha256: str, exported_at: str) -> str:
         return "load"
     if stored.get("sha256") == sha256:
         return "skip_same"
-    try:
-        old = _datetime(stored.get("exported_at"))
-    except (TypeError, ValueError, OverflowError):
-        return "load"
+    old = _datetime(stored["exported_at"])
     return "load" if _datetime(exported_at) > old else "skip_older"
 
 
@@ -52,7 +51,13 @@ def parse_stored(raw: str | None) -> dict | None:
         value = json.JSONDecoder().decode(raw.strip())
     except (AttributeError, TypeError, ValueError):
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    try:
+        _datetime(value.get("exported_at"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value
 
 
 @dataclass
@@ -75,26 +80,49 @@ def load_bundled_catalog(db, path=BUNDLED_CATALOG_PATH) -> AutoloadResult:
             logging.getLogger(__name__).warning("Corrupt catalog autoload marker; retrying first load")
         if stored is not None and stored.get("sha256") == digest:
             return AutoloadResult("skipped_same")
+        if stored is not None and db.get_meta(SKIPPED_META_KEY) == digest:
+            return AutoloadResult("skipped_older")
         payload = json.loads(data)
         rows = parse_payload(payload)
         exported_at = parse_exported_at(payload)
         if decide(stored, digest, exported_at) == "skip_older":
+            db.set_meta(SKIPPED_META_KEY, digest)
+            logging.getLogger(__name__).warning(
+                "Catalog file differs from the loaded catalog but its exported_at is not later; "
+                "it is NOT loaded. Re-export it with scripts/catalog_export.py to load it."
+            )
             return AutoloadResult("skipped_older")
-        backup = backup_database(db.path, BACKUP_TAG) if stored is None else None
-        with db._lock:
-            plan = plan_import(rows, db.catalog_names())
-            added, _, filled = db.import_catalog_rows(plan.to_add, fill=plan.to_fill)
-            try:
-                db.set_meta(META_KEY, json.dumps({
-                    "sha256": digest, "exported_at": exported_at, "loaded_at": utcnow_iso(),
-                    "added": added, "filled": filled,
-                }))
-            except (sqlite3.Error, OverflowError, ValueError):
-                db.conn.rollback()
-                raise
+        backup = None
+        if stored is None and db.get_meta(BACKUP_META_KEY) is None:
+            backup = backup_database(db.path, BACKUP_TAG)
+            db.set_meta(BACKUP_META_KEY, json.dumps({
+                "filename": backup.name, "timestamp": utcnow_iso(),
+            }))
+        plan, added, filled = db.import_catalog_with_marker(rows, marker_key=META_KEY, marker={
+            "sha256": digest, "exported_at": exported_at, "loaded_at": utcnow_iso(),
+        })
         return AutoloadResult("loaded", added, filled, len(plan.rejected), backup)
     except (OSError, UnicodeError, ValueError, sqlite3.Error, OverflowError) as exc:
         return AutoloadResult("failed", error=str(exc))
+
+
+async def stop_autoload(task, timeout: float = 2.0) -> None:
+    """Cancel the loader without holding up shutdown indefinitely."""
+    if task is None:
+        return
+    try:
+        if not task.done():
+            task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        for finished in done:
+            if not finished.cancelled():
+                error = finished.exception()
+                if error is not None:
+                    logging.getLogger(__name__).error("Catalog autoload task failed: %s", error)
+    except asyncio.CancelledError:
+        logging.getLogger(__name__).warning("Catalog autoload shutdown was cancelled")
+    except Exception:
+        logging.getLogger(__name__).exception("Could not stop catalog autoload task")
 
 
 async def autoload_catalog(ctx, path=BUNDLED_CATALOG_PATH) -> AutoloadResult:

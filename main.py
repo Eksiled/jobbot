@@ -12,7 +12,7 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.anomaly_job import check_anomalies
-from core.catalog_autoload import autoload_catalog
+from core.catalog_autoload import autoload_catalog, stop_autoload
 from core.config import PROFILE_MISSING_NOTICE, load_app, profile_is_empty
 from core.context import AppContext
 from core.daily_summary import setup as daily_summary_setup
@@ -163,7 +163,6 @@ async def main() -> None:
     scheduler.add_job(check_anomalies, "cron", hour=23, minute=55, args=[ctx], id="funnel_anomalies")
     asyncio.create_task(_metrics_snapshot())
 
-    catalog_task = asyncio.create_task(autoload_catalog(ctx))
     scheduler.start()
     log.info("Jobbot запущен. Останов — Ctrl+C.")
 
@@ -188,11 +187,13 @@ async def main() -> None:
         except Exception:
             log.exception("Не удалось отправить предупреждение об отсутствии профиля")
 
+    catalog_task = None
     try:
+        catalog_task = asyncio.create_task(autoload_catalog(ctx))
         await notifier.start_polling()  # блокирует до останова
     finally:
         scheduler.shutdown(wait=False)
-        await catalog_task
+        await stop_autoload(catalog_task)
         from core.background import stop_background_loops
         await stop_background_loops(ctx)
         if ctx.tg_client is not None:

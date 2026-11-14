@@ -100,7 +100,8 @@ python main.py
 ## 8. Автозапуск (опц., Windows)
 `start_bot.bat` / `stop_bot.bat` — обёртки над задачей Планировщика «Jobbot». Создай задачу один раз под СВОИ пути
 (`pythonw.exe` + путь к `main.py`) — см. [docs/PROJECT.md §7](../docs/PROJECT.md) (там же про устойчивость к сну ОС).
-Бэкап БД: задача «Jobbot DB Backup» → `scripts/backup_db.ps1` (путь определяется автоматически).
+Бэкап БД: задача «Jobbot DB Backup» → `scripts/backup_db.ps1` (путь определяется автоматически; ежедневные копии
+`db.sqlite.daily.*` — 14 дней, ручные снимки удаляются старше 14 дней; проверка без удаления — `-DryRun`).
 
 ## 9. Совместная разработка (git-воркфлоу)
 - Обкатка идёт на **`dev`** — она уже на GitHub. Обновить код: `git pull origin dev` (твои `.local`/`.env`/сессии

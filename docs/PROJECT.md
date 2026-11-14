@@ -436,7 +436,14 @@ headless с временным профилем и перехватом всех
 **Бэкап БД** (БД вне git = единственный невосстановимый актив):
 - Windows Scheduled Task «Jobbot DB Backup» — `scripts/backup_db.ps1` ежедневно 03:00 (StartWhenAvailable —
   догон пропущенных). Копия через **SQLite backup API** (WAL-consistent; простой copy терял бы `db.sqlite-wal`),
-  в `data/backups/` (в `.gitignore`), ротация 14 последних. Запуск вручную: `powershell -File scripts/backup_db.ps1`.
+  в `data/backups/` (в `.gitignore`) под именем `db.sqlite.daily.<yyyyMMdd-HHmmss>`.
+- Ротация (#118) — `scripts/backup_rotation.py` (`plan_deletions` — чистая функция с тестами, скрипт её вызывает):
+  ежедневные `db.sqlite.daily.*` — по одной на день (новейшая), хранятся последние N дат (по количеству, не по
+  возрасту: простой бота историю не стирает); ручные снимки `db.sqlite.<ts>[.<tag>]` (снимки перед правками из
+  `core/db.py::backup_database`, скриптов каталога и старые ежедневные без `daily`) — удаляются по возрасту, старше
+  N дней, и ежедневные не вытесняют. Прочие файлы папки не трогаются. N = `$KeepDays` в начале `backup_db.ps1` (14).
+- Запуск вручную: `powershell -File scripts/backup_db.ps1` (= ежедневная копия); `-Tag <слово>` — ручной снимок
+  `db.sqlite.<ts>.<слово>`; `-DryRun` — без копии и без удаления, только печать «would delete: …».
 
 ---
 

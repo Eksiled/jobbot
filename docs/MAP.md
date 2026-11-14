@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v52 · 13.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v53 · 14.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -26,10 +26,10 @@
 ## Части (конвейеры)
 ### `part_tg_monitor` — вакансии из TG
 - приём поста: `NewMessage → _classify → _deliver_row → карточка`
-- `filtering` — двухгейт (должность И сфера HR), `classify_apply`
+- `filtering` — гейт по ключам профилей (`profile_keyword_gate`) → LLM по прошедшим профилям, `classify_apply`
 - `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки)
 - `discovery` · `hashtag` · `post_search` — поиск новых каналов → каталог → pull (авто); `screen_profile` — скрининг по направлению профиля
-- `retry` — повтор при сбое (`/smoke` удалён из бота 13.11, #148 п.8)
+- `retry` — повтор при сбое (смоук — локальный набор `local/smoke.py`, вне git)
 - ещё: `channel_value` · `tg_cancel` · `catalog_collector`
 
 ### `part_tg_outreach` — аутрич рекрутёрам
@@ -61,7 +61,7 @@
 |---|---|
 | Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health |
 | Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) |
-| Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines · `relocation` — office_format · office_cut (офис/гибрид по профилям) · `autopilot` — autopilot_checks (10 условий) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · format_accepting_profiles · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import |
+| Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines · `relocation` — office_format · office_cut (офис/гибрид по профилям) · `autopilot` — autopilot_checks (под профиль кандидата) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · format_accepting_profiles · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import · `catalog_cleanup` — classify_junk · `catalog_labels` — метки каталога (kind/purpose/liveness) |
 | Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole |
 
 ## Хранилище — `core/db` (SQLite, `data/db.sqlite`)
@@ -69,7 +69,7 @@
 `tg_threads` · `tg_autopilot_shadow` · `action_log` · `kv` · `metrics_daily` · `llm_cache`
 
 ## Скрипты вне бота — `scripts/`
-`catalog_build` · `catalog_collector` (similar — 2-й аккаунт) · `tgstat` · `catalog_label_directions` · `catalog_export` / `catalog_import` (каталог → партнёру) · …
+`catalog_build` · `catalog_cleanup` (мягкая пометка мусора) · `catalog_labels` (метки kind/purpose/liveness) · `catalog_collector` (similar — 2-й аккаунт) · `tgstat` · `catalog_label_directions` · `catalog_export` / `catalog_import` (каталог → партнёру) · …
 
 ## Связи (стрелки карты)
 | Откуда → куда | Что передаётся |

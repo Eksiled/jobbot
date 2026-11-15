@@ -206,6 +206,9 @@ class _MetaDB:
     def set_meta(self, key, value):
         self._m[key] = value
 
+    def reset_resolve_failures(self, _username):
+        pass
+
 
 def _similar_ctx(client, channels, flood_until=0.0):
     dcfg = SimpleNamespace(similar_source_cap=10, similar_every_hours=6)
@@ -448,7 +451,8 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
         tg_client=Client(), tg_flood_until=0.0, textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           reset_resolve_failures=lambda _u: None),
         log=SimpleNamespace(warning=lambda *args: None),
     )
 
@@ -471,14 +475,13 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
                 keywords=[], stop_words=[], role_exclude=[])),
             discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3))),
         tg_client=Client(), textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
-                       log=lambda *a: None, discovery_resolve_fail_count=lambda _u: 1),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
     )
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
 
-    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True, "network": True}
     assert updates == []
 
 
@@ -754,7 +757,8 @@ def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
             discovery=SimpleNamespace(screen_posts=10)), profiles={},
             profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
         tg_client=Client(),
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           reset_resolve_failures=lambda _u: None),
         log=SimpleNamespace(warning=lambda *args: None),
     )
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
@@ -852,17 +856,28 @@ def test_value_error_username_missing_is_invalid(tmp_path):
         db.close()
 
 
-def test_transient_resolve_retries_then_invalid_at_limit(tmp_path):
-    ctx, db = _resolve_ctx(tmp_path, ConnectionError("net"), limit=3)
+def test_network_error_not_counted_and_stops_batch(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, ConnectionError("net"), limit=1)
+    try:
+        for _ in range(3):
+            res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+            assert res == {"username": "mpcstart", "status": "candidate", "retry": True, "network": True}
+        assert db.record_resolve_failure("x") == 1   # у mpcstart журнал пуст: счётчик не рос
+        assert db.count_candidates("candidate") == 1
+    finally:
+        db.close()
+
+
+def test_non_network_transient_defers_then_invalid_at_limit(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, ValueError("Request was unsuccessful 5 time(s)"), limit=3)
     try:
         for _ in range(2):
             res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
-            assert res == {"username": "mpcstart", "status": "candidate", "retry": True}
+            assert res == {"username": "mpcstart", "status": "candidate", "deferred": True}
         assert db.count_candidates("candidate") == 1
         res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
         assert res["status"] == "invalid" and "3 сбоев" in res["reason"]
         assert db.count_candidates("invalid") == 1
-        assert db.discovery_resolve_fail_count("mpcstart") == 3
     finally:
         db.close()
 
@@ -875,7 +890,82 @@ def test_flood_wait_resolve_not_counted_as_failure(tmp_path, monkeypatch):
     try:
         res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
         assert res == {"username": "mpcstart", "status": "candidate", "flood": True}
-        assert db.discovery_resolve_fail_count("mpcstart") == 0
+        assert db.record_resolve_failure("x") == 1
         assert db.count_candidates("candidate") == 1
     finally:
         db.close()
+
+
+def test_successful_resolve_resets_fail_counter(tmp_path):
+    db = DB(tmp_path / "d.sqlite")
+    try:
+        assert db.record_resolve_failure("a") == 1
+        assert db.record_resolve_failure("a") == 2
+        db.reset_resolve_failures("a")
+        assert db.record_resolve_failure("a") == 1
+        # без несброшенных сбоев отметка успеха не раздувает журнал
+        db.reset_resolve_failures("b")
+        assert db.conn.execute("SELECT COUNT(*) FROM action_log WHERE target='b'").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_failed_candidate_goes_to_queue_tail_and_returns_after_reset(tmp_path):
+    db = DB(tmp_path / "d.sqlite")
+    try:
+        db.add_candidate("bad", source="snowball")
+        db.add_candidate("good", source="snowball")
+        db.update_candidate("bad", relevance_rate=0.9)
+        db.update_candidate("good", relevance_rate=0.1)
+        order = lambda: [r["username"] for r in db.get_screen_candidates(0, 10)]   # noqa: E731
+        assert order() == ["bad", "good"]
+        db.record_resolve_failure("bad")
+        assert order() == ["good", "bad"]
+        db.reset_resolve_failures("bad")
+        assert order() == ["bad", "good"]
+    finally:
+        db.close()
+
+
+def test_deferred_candidate_does_not_stop_batch(monkeypatch):
+    ctx = _ctx(0)
+    ctx.db.get_screen_candidates = lambda *_: [
+        {"username": n, "channel_id": None, "access_hash": None} for n in ("first", "second")]
+    calls = []
+
+    async def fake(_ctx, username, _row=None):
+        calls.append(username)
+        if username == "first":
+            return {"username": username, "status": "candidate", "deferred": True}
+        return {"username": username, "status": "screened"}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake)
+    assert len(asyncio.run(screen_candidates(ctx))) == 1
+    assert calls == ["first", "second"]
+
+
+def test_telethon_canary_not_found_messages():
+    """Канарейка: реальный telethon из venv бросает ValueError, который мы считаем постоянным.
+    Упадёт при смене формулировок/структуры в обновлённом Telethon."""
+    from telethon import errors, types
+    from telethon.client.users import UserMethods
+
+    class Session:
+        def get_input_entity(self, _):
+            raise ValueError("not in cache")
+
+    def stub(result):
+        class Stub:
+            session = Session()
+
+            async def __call__(self, _request):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+        return Stub()
+
+    resolved = types.contacts.ResolvedPeer(peer=types.PeerChannel(1), chats=[], users=[])
+    for result in (errors.UsernameNotOccupiedError(request=None), resolved):
+        with pytest.raises(ValueError) as exc:
+            asyncio.run(UserMethods._get_entity_from_string(stub(result), "mpcstart"))
+        assert discovery.is_permanent_resolve_error(exc.value, "mpcstart"), str(exc.value)

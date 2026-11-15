@@ -150,11 +150,17 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 - `apply_to_vacancy(page, url, cover, …, resume_hash, resume_title)` → `{status: sent/already/blocked/
   failed/dry_run/questionnaire/relogin/unknown}`. **Инварианты перед submit:** непустой cover (B72);
   `is_login_redirect`/`is_logged_out` → `relogin` (не `failed`, не «вакансий нет» — B73); `_same_vacancy`
-  (страница = выбранная вакансия); `is_blocked` → капча/логин; `application_confirmed` → already.
+  (страница = выбранная вакансия; региональный поддомен `*.hh.ru` — тот же источник по регистрируемому
+  домену, B93; чужой домен/`http`/креды/порт — не вакансия); `is_blocked` → капча/логин; `application_confirmed` → already.
 - **dry_run НИКОГДА не кликает «Откликнуться»** — на no-letter-ветке первый клик сам отправляет.
 - `_select_resume` — выбор резюме в поповере по `resume_hash`/`resume_title` (из `ResumeBinding`, шаг 6a.2).
 - `_send_posted_letter`/`_add_letter_after_sent` — дослать письмо в чат вакансии; `_chat_matches_vacancy`/
   `_trusted_chat_url` — не отправить в чужой чат. `has_questionnaire` — анкета → не автоотклик.
+- **Строгость origin (B93):** `_same_origin` — точный origin (на нём `_trusted_chat_url` = строго
+  `chatik.hh.ru`), НЕ ослаблять под поддомены. Послабление по регистрируемому домену `hh.ru` живёт
+  только в `_same_vacancy`. Досылке после мгновенного отклика передаётся фактический `page.url`
+  (страница могла быть на региональном поддомене); при `failed` «не та вакансия» в лог пишется
+  фактический `page.url`.
 
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +

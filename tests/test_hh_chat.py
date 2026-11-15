@@ -32,6 +32,7 @@ def test_regional_subdomain_is_same_vacancy_but_foreign_domain_is_not():
     assert hh._same_vacancy("https://spb.hh.ru/vacancy/123", "https://hh.ru/vacancy/123")
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://spb.hh.ru/vacancy/124")
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://hh.ru.evil.test/vacancy/123")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://evilhh.ru/vacancy/123")
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "http://spb.hh.ru/vacancy/123")
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://evil@spb.hh.ru/vacancy/123")
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://spb.hh.ru:444/vacancy/123")

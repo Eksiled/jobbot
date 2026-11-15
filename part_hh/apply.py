@@ -520,8 +520,12 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "relogin", "detail": "HH разлогинен — перелогинься", "screenshot": ""}
 
     if not _same_vacancy(vacancy_url, page.url):
+        # В лог — без userinfo на случай нестандартного URL (креды не пишем, как и текст писем).
+        actual_parts = urlsplit(page.url)
+        safe_url = (actual_parts._replace(netloc=actual_parts.hostname or "").geturl()
+                    if actual_parts.username or actual_parts.password else page.url)
         _log.warning("[part_hh] страница не соответствует вакансии: ожидали %s, фактически %s",
-                     vacancy_url, page.url)
+                     vacancy_url, safe_url)
         return {"status": "failed", "detail": "страница не соответствует выбранной вакансии; отклик не отправлен",
                 "screenshot": ""}
 

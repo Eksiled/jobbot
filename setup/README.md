@@ -7,7 +7,8 @@
 2. [`FIRST_MESSAGE.md`](FIRST_MESSAGE.md) — первое сообщение своему агенту (любой инструмент).
 3. [`SETUP.md`](SETUP.md) — справочник команд установки и «Траблшутинг» (на него ссылаются шаги `PARTNER_START.md`).
 4. [`PARTNER_RULES.md`](PARTNER_RULES.md) — инженерные правила и ревью-линза для агентов второго разработчика.
-5. [`overrides.safe.yaml`](overrides.safe.yaml) — шаблон безопасных настроек первого старта (копируется в `data/overrides.yaml`).
+5. [`PARTNER_TESTING.md`](PARTNER_TESTING.md) — чек-лист «что проверить на чистой установке» и инструкция по смоук-скрипту.
+6. [`overrides.safe.yaml`](overrides.safe.yaml) — шаблон безопасных настроек первого старта (копируется в `data/overrides.yaml`).
 
 `archive/` — устаревшее (промпт прежнего оператора, разовая миграция профилей владельца), не для работы.
 Секреты и личные файлы сюда НЕ класть — только в `.env` и gitignored-пути (`PARTNER_START.md` §6).

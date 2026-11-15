@@ -270,6 +270,27 @@ def copy_db_to_temp(src: sqlite3.Connection, dest_dir: Path) -> Path:
     return dest
 
 
+def copy_db_with_retry(src: sqlite3.Connection, dest_dir: Path, attempts: int = 3, pause: float = 1.0,
+                       sleep: Callable[[float], None] | None = None) -> tuple[Path | None, str]:
+    """Класс B: «database is locked/busy» у занятой боевой БД — transient, а не вердикт. Повторяем с паузой,
+    после исчерпания попыток возвращаем (None, причина) — вызывающий отдаёт ⏭. Прочие ошибки — наружу."""
+    import time
+
+    pause_fn = sleep or time.sleep
+    reason = ""
+    for attempt in range(attempts):
+        try:
+            return copy_db_to_temp(src, dest_dir), ""
+        except sqlite3.OperationalError as exc:
+            text = str(exc).lower()
+            if "locked" not in text and "busy" not in text:
+                raise
+            reason = str(exc)
+            if attempt + 1 < attempts:
+                pause_fn(pause)
+    return None, reason
+
+
 class _FakeTgClient:
     """Фейк Telethon-клиента: диалоги списком имён, отписки пишутся в `left`, сбой — `fail`."""
 
@@ -297,12 +318,7 @@ class _Smoke164:
     """Окружение: копия БД, пути channel-файлов подменены на временные, фейковый Telegram. Без сети."""
 
     def __init__(self, install: Install, db_path: Path, tmp: Path):
-        import asyncio
-        import logging
-        from types import SimpleNamespace
-
         from core import config as c
-        from core.db import DB
 
         self.tmp = tmp
         self.cfg = install.cfg.model_copy(deep=True)
@@ -312,6 +328,19 @@ class _Smoke164:
         self._saved_paths = (c.EXTRA_CHANNELS_PATH, c.REMOVED_CHANNELS_PATH)
         c.EXTRA_CHANNELS_PATH = tmp / "extra_channels.txt"
         c.REMOVED_CHANNELS_PATH = tmp / "removed_channels.txt"
+        try:
+            self._init_runtime(db_path)
+        except BaseException:
+            c.EXTRA_CHANNELS_PATH, c.REMOVED_CHANNELS_PATH = self._saved_paths   # любой сбой — пути назад
+            raise
+
+    def _init_runtime(self, db_path: Path) -> None:
+        import asyncio
+        import logging
+        from types import SimpleNamespace
+
+        from core.db import DB
+
         self.db = DB(db_path)
         self.sent: list[str] = []
         self.answers: list[str] = []
@@ -642,7 +671,10 @@ def check_164(install: Install | None, src: sqlite3.Connection | None) -> list[R
         tmp = Path(tmpname)
         env = None
         try:
-            env = _Smoke164(install, copy_db_to_temp(src, tmp), tmp)
+            copy, busy = copy_db_with_retry(src, tmp)
+            if copy is None:
+                return [skip(SECTION_164, "смоук на копии БД", f"боевая БД занята, копия не снялась: {busy}")]
+            env = _Smoke164(install, copy, tmp)
             import asyncio
 
             from core.diagnostics import setup

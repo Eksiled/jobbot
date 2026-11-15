@@ -215,7 +215,7 @@ def test_v2_taxonomy_presets_and_enum_include_banking():
     assert "banking" in V2_DOMAINS
     assert validate_scoring_v2_split(Config(), {})[0] == []
     presets = Config().scoring_v2.presets
-    assert presets["hr"]["scales"]["domain"]["banking"] == 0.5
+    assert presets["hr"]["scales"]["domain"]["banking"] == 1.0
     assert presets["neutral"]["scales"]["domain"]["banking"] == 0.5
     assert "banking" in text_gen.MATCH_FACTS_ENUMS["domain"]
     assert "banking" in text_gen.EXTRACT_FACTS_PROMPT.split('"domain": "')[1].split('"')[0].split("|")

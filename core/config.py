@@ -854,7 +854,7 @@ def _default_scoring_presets() -> dict[str, Any]:
                 # Офис/гибрид в стране, куда кандидат не готов ехать.
                 "format_foreign_office": 0.0,
                 "domain": {
-                    "crypto": 1.0, "fintech": 1.0, "banking": 0.5, "hft": 1.0, "web3": 1.0, "it": 0.6,
+                    "crypto": 1.0, "fintech": 1.0, "banking": 1.0, "hft": 1.0, "web3": 1.0, "it": 0.6,
                     "igaming": 0.5, "affiliate": 0.5, "other": 0.3,
                 },
                 # ТЕСТОВЫЕ.

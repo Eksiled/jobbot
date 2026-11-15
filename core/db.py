@@ -504,6 +504,9 @@ class DB:
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
+        # #178: счётчик сбоев резолва discovery и очередь скрининга ходят в action_log по target
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_action_log_module_action_target "
+                          "ON action_log(module, action, target)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_onboard_starter_set "
                           "ON channel_onboard(starter_set)")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():

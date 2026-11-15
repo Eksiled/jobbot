@@ -969,3 +969,57 @@ def test_telethon_canary_not_found_messages():
         with pytest.raises(ValueError) as exc:
             asyncio.run(UserMethods._get_entity_from_string(stub(result), "mpcstart"))
         assert discovery.is_permanent_resolve_error(exc.value, "mpcstart"), str(exc.value)
+
+
+_FAIL_INDEX = "ix_action_log_module_action_target"
+
+
+def _index_names(db):
+    return {r["name"] for r in db.conn.execute("PRAGMA index_list(action_log)")}
+
+
+def test_action_log_target_index_created_and_migration_idempotent(tmp_path):
+    path = tmp_path / "m.sqlite"
+    db = DB(path)
+    assert _FAIL_INDEX in _index_names(db)
+    db.close()
+    # уже существующая БД без индекса (апгрейд) + повторный старт без ошибок
+    db = DB(path)
+    db.conn.execute(f"DROP INDEX {_FAIL_INDEX}")
+    db.conn.commit()
+    assert _FAIL_INDEX not in _index_names(db)
+    db.close()
+    db = DB(path)
+    assert _FAIL_INDEX in _index_names(db)
+    db.close()
+    DB(path).close()
+
+
+def test_resolve_fail_queries_use_action_log_index(tmp_path):
+    db = DB(tmp_path / "q.sqlite")
+    try:
+        db.add_candidate("a", source="snowball")
+        db.record_resolve_failure("a")
+        plans = []
+        fail_sql = ("SELECT COUNT(*) FROM action_log WHERE module='discovery' AND action='resolve_fail' "
+                    "AND target=? AND id > COALESCE((SELECT MAX(id) FROM action_log "
+                    "WHERE module='discovery' AND action='resolve_ok' AND target=?), 0)")
+        plans.append(db.conn.execute("EXPLAIN QUERY PLAN " + fail_sql, ("a", "a")).fetchall())
+        plans.append(db.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 WHERE EXISTS(SELECT 1 FROM action_log WHERE module='discovery' "
+            "AND action='resolve_fail' AND target=? AND id > COALESCE((SELECT MAX(id) FROM action_log "
+            "WHERE module='discovery' AND action='resolve_ok' AND target=?), 0))", ("a", "a")).fetchall())
+        plans.append(db.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM discovered_channels WHERE status='candidate' "
+            f"ORDER BY {discovery_db_last_fail()} IS NOT NULL", ()).fetchall())
+        for plan in plans:
+            details = " | ".join(r["detail"] for r in plan)
+            assert "SCAN action_log" not in details, details
+            assert _FAIL_INDEX in details, details
+    finally:
+        db.close()
+
+
+def discovery_db_last_fail():
+    from core.db import _LAST_RESOLVE_FAIL
+    return _LAST_RESOLVE_FAIL

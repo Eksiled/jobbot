@@ -18,7 +18,7 @@
 - `check_negation` (на первом ОДНОСЛОВНОМ слове `role_exclude` профиля: «без X», «Не нужен X» проходят; «X», «Не боишься X», «X, опыт не нужен»
   отсекаются; нет слов или только многословные → ⏭), `check_stop_words`, `check_languages`, `check_countries` (через `part_onboard.form_flow.build_refs`),
   `check_letter_tone` (`text_gen.tone_rules/letter_variant/profile_tone` без нейросети), `check_backup_dry_run`/`judge_backup_output`
-  (❌ при коде ≠ 0 или «failed» в выводе; `powershell -ExecutionPolicy Bypass -File scripts/backup_db.ps1 -DryRun`).
+  (❌ при коде ≠ 0 или «failed» в выводе; вывод декодирует `decode_console` — UTF-8, иначе OEM-кодовая страница; `powershell -ExecutionPolicy Bypass -File scripts/backup_db.ps1 -DryRun`).
 - `format_report`, `json_report`, `exit_code` (0 — нет ❌), `summary_line`.
 
 ## Инварианты

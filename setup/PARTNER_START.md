@@ -127,7 +127,7 @@
 
 ## 5. Проверки — локально ровно то, что гоняет CI
 
-CI (`.github/workflows/ci.yml`) запускается на push в `main`/`master`/`dev` и на каждый PR (push в свою ветку `partner/…` сам CI не запускает — его запускает открытый PR). Перед КАЖДЫМ коммитом локально:
+CI (`.github/workflows/ci.yml`) запускается на каждый PR и вручную (Actions → CI → Run workflow); на push не запускается — push в свою ветку `partner/…` CI не запускает, его запускает открытый PR. Минуты Actions ограничены — не открывать PR ради прогона, сначала проверки локально. Перед КАЖДЫМ коммитом локально:
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q                       # все тесты (≈6000, несколько минут); exit 0 = зелёно
 .\.venv\Scripts\python.exe -m ruff check -q .                 # линтер, версия 0.17.3 как в CI

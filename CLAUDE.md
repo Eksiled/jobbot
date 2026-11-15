@@ -12,7 +12,7 @@
 ## Стек и запуск
 Python 3.12 · SQLite (sqlite3) · aiogram (бот) · Telethon (user-аккаунт) · Playwright (HH, LinkedIn) · APScheduler · pydantic.
 LLM: DeepSeek (`deepseek-chat`) + Ollama `qwen2.5:7b` (фолбэк), провайдеры в `core/text_gen.py`.
-- venv: `.venv\Scripts\python.exe` (не переносим). Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 15.11 утро — 5982).
+- venv: `.venv\Scripts\python.exe` (не переносим). Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 15.11 04:30 — 5990).
 - Старт/стоп бота — ТОЛЬКО задача Планировщика «Jobbot» (`schtasks /Run|/End /TN Jobbot`, `start_bot.bat`/`stop_bot.bat`);
   `/stop` в Telegram — только мониторинг.
 
@@ -59,7 +59,7 @@ TG-фильтр двухгейтовый (ключи профилей → LLM). 
 
 ## Git и параллельная работа
 - Ветки: `dev` (работа, дефолт) · `master` (релиз; `dev→master` — тесты зелёные + фича в бою + сутки без ошибок + `/code-review
-  high` + `/security-review`) · `hh-api`. Репа приватная `github.com/Eksiled/jobbot`, CI — pytest на push/PR.
+  high` + `/security-review`) · `hh-api`. Репа приватная `github.com/Eksiled/jobbot`, CI — на PR и вручную (на push не запускается, 15.11).
 - **Пишущая сессия — в своём worktree/ветке.** Перед стартом сессии — пересечения с идущими по РЕАЛЬНЫМ диффам веток
   (`git worktree list` + `status`); пересечение → предупредить владельца, запускать после свода.
 - **Свод ветки в `dev`:** на объединённом дереве ДО коммита мержа — pytest + `ruff check -q .` + `check_docs_drift.py`;

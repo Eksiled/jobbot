@@ -47,7 +47,7 @@ Copy-Item .env.example .env
 ```
 Заполни в `.env`:
 - `DEEPSEEK_API_KEY` — твой ключ LLM (или общий). *(Если используешь Anthropic/Gemini — впиши их ключ и смени
-  `models.provider` в `config/config.local.yaml`, см. §7.)*
+  `models.provider` в `config/config.local.yaml`; по умолчанию `deepseek`.)*
 - `TG_API_ID`, `TG_API_HASH` — с [my.telegram.org](https://my.telegram.org) → API development tools.
 - `TG_PHONE` — необязателен: вход по QR (§4) телефон не использует.
 - `TG_BOT_TOKEN` — токен твоего бота от @BotFather.

@@ -278,3 +278,28 @@ def test_incomplete_before_first_complete_profile_is_not_fail(tmp_path):
     # без границы, но фон работает — неполный профиль по-прежнему ❌
     running = NEW_RUN.replace("INFO    jobbot: Catalog", _INCOMPLETE_LINE.strip() + "\n2026-11-15 01:23:03 INFO    jobbot: Catalog")
     assert len(smoke.parse_log(running).incomplete) == 1
+
+
+def test_no_background_tasks_skip_only_while_waiting_for_first_profile(tmp_path):
+    path = tmp_path / "jobbot.log"
+    path.write_text("2026-11-15 01:22:25 INFO    jobbot: LLM: x\n"
+                    "2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n", encoding="utf-8")
+
+    def bg(profile_complete):
+        return next(r for r in smoke.check_log(path, profile_complete) if "[background]" in r.what)
+
+    assert bg(False).status == smoke.SKIP and "анкет" in bg(False).detail   # чистая установка
+    assert bg(True).status == smoke.FAIL                                      # профиль есть, фона нет — сбой
+    assert bg(None).status == smoke.FAIL                                      # установка не прочитана
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "Jobbot запущен.", "[background] first complete profile — starting 0 deferred tasks\n"
+        "2026-11-15 01:23:03 INFO    jobbot: Jobbot запущен."), encoding="utf-8")
+    assert bg(False).status == smoke.FAIL                                     # маркер готовности есть, задач нет
+
+
+def test_profile_complete_detection():
+    from core.config import Profile
+
+    assert smoke._profile_complete(None) is None
+    assert smoke._profile_complete(smoke.Install(ROOT, None, {})) is False
+    assert smoke._profile_complete(smoke.Install(ROOT, None, {"x": Profile()})) is False

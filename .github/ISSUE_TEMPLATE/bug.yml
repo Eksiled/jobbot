@@ -28,6 +28,18 @@ body:
       label: Лог
       description: Короткий кусок `data/jobbot.log` (без секретов, CV, контактов, названий каналов)
       render: text
+  - type: dropdown
+    id: check_class
+    attributes:
+      label: Как проверить фикс
+      description: "тест — логика без внешних сервисов; смоук — живой сервис без отправок (HH dry_run, чтение TG); бой — нужны отправка/подписка/ответ человека/чужой аккаунт. Поставь такую же метку `проверка: …`"
+      options:
+        - тест
+        - смоук
+        - бой
+        - смешанный (смоук + остаток в бою)
+    validations:
+      required: true
   - type: input
     id: parent
     attributes:

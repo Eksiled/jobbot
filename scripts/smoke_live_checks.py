@@ -155,7 +155,8 @@ def _is_previous_run_line(line: str) -> bool:
     return _START_MARKER in line or "Start polling" in line or "Run polling" in line
 
 
-def check_log(path: Path) -> list[Result]:
+def check_log(path: Path, profile_complete: bool | None = None) -> list[Result]:
+    """`profile_complete`: есть ли у установки полный профиль (None — не известно → фон без задач = ❌)."""
     section = "лог"
     if not path.is_file():
         return [skip(section, "data/jobbot.log", "лога нет — бот на этой установке ещё не запускался")]
@@ -171,8 +172,9 @@ def check_log(path: Path) -> list[Result]:
         if report.incomplete else ok(section, "профиль неполный", "строк «профиль … неполный» нет"),
         ok(section, "[background] started", f"запущено фоновых задач: {report.background_started}")
         if report.background_started else
-        fail(section, "[background] started", "после старта нет ни одной фоновой задачи"
-             " (профиль не заполнен — фон ждёт анкету?)"),
+        skip(section, "[background] started", "фон ждёт анкету: полного профиля ещё нет")
+        if profile_complete is False and not report.profile_ready else
+        fail(section, "[background] started", "после старта нет ни одной фоновой задачи"),
         ok(section, "автозагрузка каталога", report.catalog_line) if report.catalog_line
         else skip(section, "автозагрузка каталога", "строки «Catalog loaded/autoload» нет в этом прогоне"),
     ]
@@ -288,6 +290,15 @@ def check_profiles(install: Install) -> list[Result]:
         results.append(fail(section, f"профиль {key}", f"не заполнено: {', '.join(missing)}") if missing
                        else ok(section, f"профиль {key}", "заполнен, грузится"))
     return results
+
+
+def _profile_complete(install: Install | None) -> bool | None:
+    """Есть ли хоть один полный профиль (как `core.onboard_gate.has_complete_profile`); нет данных об установке — None."""
+    from core.onboard_form import missing_fields
+
+    if install is None:
+        return None
+    return any(not missing_fields(profile) for profile in install.profiles.values())
 
 
 def check_negation(install: Install) -> list[Result]:
@@ -483,7 +494,13 @@ def read_extra_channels(root: Path) -> list[str]:
 
 
 def run_all(root: Path) -> list[Result]:
-    results = run_check("лог", "data/jobbot.log", lambda: check_log(root / "data" / "jobbot.log"))
+    try:
+        install = load_install(root)
+    except Exception as exc:  # noqa: BLE001 — без конфига остальные проверки неприменимы
+        install = None
+        install_error = f"{type(exc).__name__}: {exc}"
+    results = run_check("лог", "data/jobbot.log",
+                        lambda: check_log(root / "data" / "jobbot.log", _profile_complete(install)))
     db_path = root / "data" / "db.sqlite"
     if db_path.is_file():
         try:
@@ -503,12 +520,9 @@ def run_all(root: Path) -> list[Result]:
                                  lambda: check_cleanup_and_unlisten(conn, extra))
         finally:
             conn.close()
-    try:
-        install = load_install(root)
-    except Exception as exc:  # noqa: BLE001 — без конфига остальные проверки неприменимы
-        results.append(fail("профили", "конфиг и профили грузятся", f"{type(exc).__name__}: {exc}"))
-        install = None
-    if install is not None:
+    if install is None:
+        results.append(fail("профили", "конфиг и профили грузятся", install_error))
+    else:
         for section, what, func in (
             ("профили", "профили грузятся", lambda: check_profiles(install)),
             ("отрицание", "role_exclude с отрицанием", lambda: check_negation(install)),

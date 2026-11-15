@@ -1197,7 +1197,11 @@ def reload_profiles(app, textgen=None) -> bool:
         return False
 
 
-def load_cfg(config_path: Path = CONFIG_PATH, config_local_path: Path = CONFIG_LOCAL_PATH) -> Config:
+def load_cfg(config_path: Path = CONFIG_PATH, config_local_path: Path | None = None) -> Config:
+    # Дефолт резолвится в момент вызова, а не при импорте (#125): иначе monkeypatch
+    # констант в тестах не действовал бы и тесты зависели от реальных файлов оператора.
+    if config_local_path is None:
+        config_local_path = CONFIG_LOCAL_PATH
     raw = _read_yaml(config_path)
     if config_local_path.is_file():
         _deep_merge(raw, _read_yaml(config_local_path))
@@ -1208,9 +1212,14 @@ def load_cfg(config_path: Path = CONFIG_PATH, config_local_path: Path = CONFIG_L
 def load_app(
     config_path: Path = CONFIG_PATH,
     profile_path: Path | None = None,
-    config_local_path: Path = CONFIG_LOCAL_PATH,
-    profile_local_path: Path = PROFILE_LOCAL_PATH,
+    config_local_path: Path | None = None,
+    profile_local_path: Path | None = None,
 ) -> App:
+    # Дефолты local-путей — в момент вызова (та же причина, что в load_cfg, #125).
+    if config_local_path is None:
+        config_local_path = CONFIG_LOCAL_PATH
+    if profile_local_path is None:
+        profile_local_path = PROFILE_LOCAL_PATH
     explicit = profile_path is not None
     profile_path = profile_path or PROFILE_PATH
     settings = Settings()

@@ -182,7 +182,7 @@ Telegram и ждёт подтверждения кнопкой.
   направления hr/engineering/data/product/design/marketing/sales/finance/support_ops + (09.11) legal/content/customer_success/
   security/ops/education, `mixed` (несколько без лидера) ≠ `other` (нет маркеров); метка только при доле job-постов ≥
   `onboard.direction_min_job_share`=0.3. Маркеры hr = РОЛИ (не голое «hr»/«кадров»), контактные строки («Связаться с HR: @…»)
-  вырезаются `strip_contacts`. Домены (`classify_domain`, колонка `domain`): crypto/fintech/hft/web3/igaming + edtech/healthtech/
+  вырезаются `strip_contacts`. Домены (`classify_domain`, колонка `domain`): crypto/fintech/banking/hft/web3/igaming + edtech/healthtech/
   traveltech/proptech/foodtech/hrtech/legaltech/adtech/ecommerce/gamedev/ai_ml/b2b_saas/marketplace/logistics/telecom/
   cybersecurity/govtech/media/none — по отрасли компании, не по навыку; TGStat category — запасной сигнал. `map_target_domains`/
   `profile_target_domains` — `target_domains` профиля → коды. Колонка `direction_hits` — deprecated 14.11 (#153): не пишется и не читается. Используется `scripts/catalog_label_directions.py`

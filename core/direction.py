@@ -210,12 +210,32 @@ def classify_direction(
     return "other", 0.0
 
 
-DOMAINS = ("hft", "fintech", "crypto", "web3", "igaming", "edtech", "healthtech", "traveltech", "proptech", "foodtech", "hrtech", "legaltech", "adtech", "ecommerce", "gamedev", "ai_ml", "b2b_saas", "marketplace", "logistics", "telecom", "cybersecurity", "govtech", "media", "none")
+# Business-sphere codes -> button labels of the onboarding step (#20, 15.11). The single table of codes:
+# `DOMAINS` is derived from it ("none" = no sphere, never offered).
+DOMAIN_LABELS = {
+    "hft": "HFT / алготрейдинг", "fintech": "Финтех / платежи", "banking": "Банки / финсектор",
+    "crypto": "Крипто", "web3": "Web3", "igaming": "iGaming / гемблинг",
+    "edtech": "EdTech / образование", "healthtech": "HealthTech / медицина",
+    "traveltech": "Путешествия / туризм", "proptech": "Недвижимость (PropTech)",
+    "foodtech": "FoodTech / доставка еды", "hrtech": "HR Tech", "legaltech": "LegalTech",
+    "adtech": "AdTech / реклама", "ecommerce": "E-commerce / ритейл", "gamedev": "Геймдев",
+    "ai_ml": "AI / ML", "b2b_saas": "B2B SaaS", "marketplace": "Маркетплейсы",
+    "logistics": "Логистика", "telecom": "Телеком", "cybersecurity": "Кибербезопасность",
+    "govtech": "GovTech / госсектор", "media": "Медиа",
+}
+DOMAINS = (*DOMAIN_LABELS, "none")
 # Bare "defi" also matches "definition" under prefix matching.
 DOMAIN_MARKERS = {
     "hft": ("hft", "high-frequency", "high frequency", "algorithmic trading", "алготрейдинг", "алгоритмическая торговля", "quantitative trading", "quantitative trader", "quant trader", "quant developer", "quant researcher", "market making", "market maker", "маркет-мейкер", "маркетмейкер", "prop trading", "проп-трейдинг"),
     "fintech": ("fintech", "финтех", "payment provider", "payment processing", "payment gateway", "payments company", "payment system", "платежная система", "платёжная система", "платежный сервис", "платёжный сервис", "платежных систем", "платёжных систем", "эквайринг", "merchant acquiring", "neobank", "необанк"),
     "crypto": ("crypto", "крипт", "blockchain", "блокчейн", "bitcoin", "биткоин", "defi protocol", "nft", "cryptocurrency"),
+    # Cyrillic non-final words take any ending, so a stem covers the declensions ("банковск сектор" =
+    # банковский сектор / в банковском секторе).
+    # Bank cards, bank transfers and "bank" as a payment channel do not make an employer a bank: only the
+    # sector itself or a bank-type employer named as such.
+    "banking": ("banking sector", "retail banking", "corporate banking", "investment banking", "investment bank",
+                "commercial bank", "digital bank", "банковск сектор", "банковск сфер",
+                "коммерческ банк", "инвестиционн банк", "розничн банк", "цифров банк"),
     "web3": ("web3", "web 3.0", "smart contract", "смарт-контракт"),
     "igaming": ("igaming", "gambling", "гемблинг", "гэмблинг", "casino", "казино", "betting", "беттинг", "букмекер", "sportsbook"),
     "edtech": ("edtech", "эдтех", "online school", "онлайн-школ", "образовательная платформа"),
@@ -251,7 +271,10 @@ DOMAIN_MARKERS = {
 
 DOMAIN_SYNONYMS = {
     "crypto": "crypto", "крипт": "crypto", "криптовалют": "crypto",
-    "fintech": "fintech", "финтех": "fintech", "hft": "hft", "high-frequency": "hft", "трейдинг": "hft",
+    "fintech": "fintech", "финтех": "fintech",
+    "banking": "banking", "банкинг": "banking", "банки": "banking", "банков": "banking", "банк": "banking",
+    "bank": "banking", "banks": "banking", "финансов сектор": "banking", "финсектор": "banking",
+    "financial sector": "banking", "hft": "hft", "high-frequency": "hft", "трейдинг": "hft",
     "web3": "web3", "блокчейн": "crypto", "blockchain": "crypto",
     "igaming": "igaming", "гемблинг": "igaming", "gambling": "igaming", "беттинг": "igaming", "betting": "igaming",
     "hr tech": "hrtech", "hrtech": "hrtech", "hr-tech": "hrtech", "recruitment automation": "hrtech",
@@ -267,13 +290,25 @@ DOMAIN_SYNONYMS = {
 }
 
 
+# Short words that must match as a whole word (their prefix form hits "банкет", "bankruptcy", "медиабайер").
+_WHOLE_WORD_SYNONYMS = frozenset({"медиа", "банк", "bank"})
+
+
 def map_target_domains(values: list[str]) -> tuple[list[str], list[str]]:
-    """Map profile phrases to ordered, unique domain codes and unknown inputs."""
+    """Map profile phrases to ordered, unique domain codes and unknown inputs.
+
+    A value that is itself a domain code (what the onboarding buttons store) maps to that code.
+    """
     codes, unknown = [], []
     for value in values:
+        exact = value.strip().casefold() if isinstance(value, str) else ""
+        if exact in DOMAIN_LABELS:
+            if exact not in codes:
+                codes.append(exact)
+            continue
         matches = [(match.start(), index, code) for index, (phrase, code) in enumerate(DOMAIN_SYNONYMS.items())
-                   if (match := (re.search(r'\bмедиа\b', value, re.IGNORECASE)
-                                 if phrase == 'медиа' else kw_pattern(phrase).search(value)))]
+                   if (match := (re.search(rf'\b{re.escape(phrase)}\b', value, re.IGNORECASE)
+                                 if phrase in _WHOLE_WORD_SYNONYMS else kw_pattern(phrase).search(value)))]
         if not matches:
             unknown.append(value)
         for _, _, code in sorted(matches):

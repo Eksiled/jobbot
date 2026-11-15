@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from core.config import Profile
-from core.text_gen import TextGen
+from core.text_gen import TextGen, _domain_names
 
 
 def prompts_for(profile):
@@ -45,7 +45,7 @@ def test_owner_fields_are_used_in_actual_prompts():
         assert example in relevance
     for prompt in (match, analyze):
         assert profile.target_sphere in prompt and profile.seniority in prompt
-        assert ", ".join(profile.target_domains) in prompt
+        assert _domain_names(profile.target_domains) in prompt  # codes shown as labels
 
 
 def test_relevance_cache_key_differs_by_profile():

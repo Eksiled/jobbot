@@ -206,7 +206,11 @@
   нормализация явного `scoring.grade` синонимами (`_GRADE_PATTERNS`: `mid`→middle, `jr`→junior, «тимлид»→lead, `vp`/`cto`→c_level…;
   значение — только синонимы через разделители `/ , ; | + -`, «or»/«или»; посторонние слова («not senior», «Executive Search») →
   ошибка; несколько → ВЫСШИЙ). `seniority` НЕ разбирается. Для пресета `neutral` без явных `domain_tiers` — домены из
-  `Profile.target_domains` по `DOMAIN_PATTERNS` (граница слова; распознанные → 1.0, иначе плоская шкала 0.5).
+  `Profile.target_domains` по `DOMAIN_PATTERNS` (граница слова; распознанные → 1.0, иначе плоская шкала 0.5). Домены v2 — свой список
+  `DOMAINS` (+`banking`, 15.11, #20: шкала пресета `hr` — 1.0, как у fintech (решение владельца 15.11); `neutral` — 0.5;
+  в `startup_risk_domains` не входит; `банк`/`bank` ушли из шаблона `fintech` в `banking`; LLM-извлечение фактов знает `banking` —
+  `MATCH_FACTS_ENUMS` и промпт). Остальные сферы анкеты (edtech, healthtech… — таксономия `direction.DOMAINS`) в v2 пока не
+  отображаются на домены v2 — это #144/Б-1.
 - **`REQUIRED_SCORING_FIELDS`** (единственное место списка, решение владельца 13.11 «анкета должна добивать все не закрытые поля»):
   preset, grade, format_preference, location_region, location_country, employment_preference, salary_expectations (≥1 планка),
   relocation_ready, adjacent_roles, languages (распознан ≥1 язык), citizenship (непусто). `CONDITIONAL_SCORING_FIELDS`:

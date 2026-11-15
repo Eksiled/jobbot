@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v60 · 15.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v61 · 16.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -56,6 +56,7 @@
 - `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` (мультивыбор — переключатели + «Далее») → сводка → профиль + роли HH (`select_hh_roles`) → стартовые каналы (К6) → очередь проверки подписок (К8); повторная анкета из меню профилей (`start_redo`, старая версия в архив); черновик в `kv`; `form_state` — чистые переходы шагов
 - `form_flow.remind_tick` — задача `onboard_remind`: напоминание о брошенной новой анкете (К3, тихие часы автопилота; `remind_state` — чистые правила); после первой анкеты — блок «Включить тень» (К4, `core/settings_menu.enable_tg_shadow`)
 - `style_flow` — шаг «стиль писем» (К7в): после первой анкеты + «✍️ Стиль писем» в меню профилей; примеры → тон → пробные письма → «Похоже» пишет тон во все профили; `style_state` — чистые переходы
+- `sources_flow` — после ПЕРВОЙ анкеты: `apply_autoenable` (решение + запись в overrides) → `send` (сообщение «что включено» + кнопки «Выключить»); правила — `core/sources_autoenable` (`plan_autoenable`, `build_message`, `set_source`, `should_enable_hh_on_role` — первая роль включает фон HH) (#177)
 - профили — правка, удаление в архив; CV → `data/cv` (`cv_store`)
 - `onboard_form` — анкета одним списком полей (`FIELDS`, `parse_answer`, `missing_fields`, `can_finish`) · `onboard_llm` — проверка должности, перевод ролей, предложения смежных ролей и ключевых слов (через `text_gen`) · `cv_store` — CV и черновик CV
 
@@ -90,6 +91,8 @@
 | `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
 | `part_onboard/form_flow` → `core/onboard_llm` → `text_gen` (косвенно) | проверка и предложения нейросети для анкеты |
 | `core/onboard_form` → `core/direction` | `DOMAIN_LABELS` / `map_target_domains` — шаг «Целевые сферы» кнопками, нераспознанное — явно (15.11) |
+| `part_onboard/form_flow` → `part_onboard/sources_flow` → `part_linkedin.source` | `probe_guest_search` — проверка доступности LinkedIn; запись источников — `core/config.set_override` (#177) |
+| `core/settings_menu` → `core/sources_autoenable` | `set_source` (кнопки «Выключить»), `should_enable_hh_on_role` (`/addrole` и галочка роли) |
 | `part_onboard/form_flow` → `part_onboard/style_flow` | `offer` — предложение шага стиля после первой анкеты (К7в) |
 | `part_onboard/style_flow` → `core/voice` + `text_gen` | `check_sample` / `check_style_sample`, `infer_tone`, `trial_letters` — шаг стиля писем |
 | `part_tg_outreach` / `part_hh/runner` → `core/style_gate` | правило 4б (К7г): `effective_tone` (одобренный тон любого профиля), `ask` — предупреждение при неодобренном стиле; автопилот без тона не шлёт |

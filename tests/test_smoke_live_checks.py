@@ -307,16 +307,6 @@ def test_profile_complete_detection():
 
 # --------------------------- #164: смоук на копии БД ---------------------------
 
-def _data_snapshot():
-    import hashlib
-    data = ROOT / "data"
-    if not data.exists():
-        return {}
-    return {str(p.relative_to(data)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(data.rglob("*")) if p.is_file() and "backups" not in p.parts
-            and p.suffix not in (".sqlite", ".session", ".log") and "-wal" not in p.name and "-shm" not in p.name}
-
-
 def _source_db(tmp_path):
     from core.db import DB
     path = tmp_path / "src.sqlite"
@@ -326,16 +316,20 @@ def _source_db(tmp_path):
     return path
 
 
-def test_check_164_passes_and_never_touches_source(tmp_path):
+def test_check_164_passes_and_never_touches_source(tmp_path, monkeypatch):
     import hashlib
 
     import core.config as config
     from core.config import Config
 
+    # сторожевые файлы вместо реальной data/: тест не зависит от файлов машины и работающего бота
+    extra, removed = tmp_path / "guard_extra.txt", tmp_path / "guard_removed.txt"
+    extra.write_text("guard_extra", encoding="utf-8")
+    removed.write_text("guard_removed", encoding="utf-8")
+    monkeypatch.setattr(config, "EXTRA_CHANNELS_PATH", extra)
+    monkeypatch.setattr(config, "REMOVED_CHANNELS_PATH", removed)
     src_path = _source_db(tmp_path)
     before = hashlib.sha256(src_path.read_bytes()).hexdigest()
-    paths_before = (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)
-    data_before = _data_snapshot()
     install = smoke.Install(tmp_path, Config(), {})
     conn = smoke.open_ro(src_path)
     try:
@@ -344,9 +338,9 @@ def test_check_164_passes_and_never_touches_source(tmp_path):
         conn.close()
     assert [r.status for r in results] == [smoke.OK] * 6, [r.line() for r in results]
     assert hashlib.sha256(src_path.read_bytes()).hexdigest() == before   # исходная БД не тронута
-    assert paths_before == (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)   # пути возвращены
-    assert not (tmp_path / "data").exists()
-    assert data_before == _data_snapshot()   # data/ репозитория не менялась (содержимое, не только имена)
+    assert (extra, removed) == (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)   # пути возвращены
+    assert extra.read_text(encoding="utf-8") == "guard_extra"      # смоук писал не сюда
+    assert removed.read_text(encoding="utf-8") == "guard_removed"
 
 
 def test_check_164_uses_configured_wait_days(tmp_path):

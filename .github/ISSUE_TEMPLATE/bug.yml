@@ -1,0 +1,35 @@
+name: Баг
+description: Что-то работает не так, как должно
+labels: ["баг"]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги
+      description: Что сделал, по шагам (команда, кнопка, какой профиль/источник)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидалось
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Фактически
+      description: Текст бота / поведение
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Лог
+      description: Короткий кусок `data/jobbot.log` (без секретов, CV, контактов, названий каналов)
+      render: text
+  - type: input
+    id: parent
+    attributes:
+      label: Найден при ревью задачи
+      description: Номер задачи (#N), если баг найден при её ревью — тогда повесь этот баг подзадачей на неё

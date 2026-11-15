@@ -1,0 +1,19 @@
+name: Задача
+description: Новая функция, доработка, процесс
+labels: ["задача"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что сделать
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Зачем
+  - type: textarea
+    id: done
+    attributes:
+      label: Готово, когда
+      description: Критерий готовности

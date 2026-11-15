@@ -19,6 +19,13 @@
   отсекаются; нет слов или только многословные → ⏭), `check_stop_words`, `check_languages`, `check_countries` (через `part_onboard.form_flow.build_refs`),
   `check_letter_tone` (`text_gen.tone_rules/letter_variant/profile_tone` без нейросети), `check_backup_dry_run`/`judge_backup_output`
   (❌ при коде ≠ 0 или «failed» в выводе; вывод декодирует `decode_console` — UTF-8, иначе OEM-кодовая страница; `powershell -ExecutionPolicy Bypass -File scripts/backup_db.ps1 -DryRun`).
+- `check_150(install, src)` (16.11, подключение; сценарии — `scripts/smoke_150.py` + `scripts/smoke_150_channels.py`) — смоук #150 на
+  ВРЕМЕННЫХ БД (пустых; К6 «набор» — на копии боевой через backup API), фейковый Telegram/бот, фиксированное время (`_FixedDatetime`),
+  пути `extra/removed/overrides/config.local` подменены на временные (`isolated_paths`, возвращаются и при сбое). Реальные функции
+  бота: `form_flow.remind_tick/_remind_off/_offer_shadow/on_callback/start/_clear_inherited_channels`, `form_state.*`, `onboard_gate.decide`,
+  `style_gate.ask/effective_tone`, `style_flow.menu`, `part_tg_outreach._style_idle_notice`, `core.diagnostics.start_starter_channels/
+  queue_existing_subscriptions`, `channel_onboard_io.onboard_loop/pull_pass/check_requested/existing_subs_once`. Пороги (24 ч, тихие часы,
+  `daily_cap`, `existing_daily_cap`, квоты стартового набора) — из конфига установки. Чистая установка без профилей → ⏭ у К6 «набор».
 - `format_report`, `json_report`, `exit_code` (0 — нет ❌), `summary_line`.
 
 ## Инварианты
@@ -34,4 +41,4 @@
 `core.text_gen` · `part_tg_monitor.channel_onboard` (`cleanup_sets`, `classify_unlisten`, `normalize`) · `scripts/backup_db.ps1`.
 
 ## Таблицы
-Читает: `channel_onboard`, `channel_catalog`. Не пишет ничего. Тесты — `tests/test_smoke_live_checks.py`.
+Читает: `channel_onboard`, `channel_catalog`. Не пишет ничего. Тесты — `tests/test_smoke_live_checks.py`, `tests/test_smoke_150.py` (чистые части, мутации «смоук умеет падать», изоляция путей; реальную `data/` не читают).

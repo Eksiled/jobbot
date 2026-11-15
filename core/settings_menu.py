@@ -18,8 +18,8 @@ from aiogram.types import (
     Message,
 )
 
-from core import catalogs
-from core.config import set_override
+from core import catalogs, sources_autoenable
+from core.config import read_overrides, set_override
 from core.context import AppContext
 from core.scoring import effective_roles, set_binding_field, threshold_for_key
 
@@ -38,6 +38,40 @@ _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраня�
 
 def _btn(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=f"set:{data}")
+
+
+HH_ON_NOTE = "✅ Фон HH включён — начну искать вакансии по этой роли."
+
+
+def _hh_on_first_role(ctx: AppContext) -> bool:
+    """#177 (2а, 1а): первая добавленная роль (/addrole или галочка в «Ролях») — включить фон HH, если пользователь
+    сам его не трогал. True — включили. Единая точка для `pickroleb:` и `roleb:`."""
+    try:
+        if not sources_autoenable.should_enable_hh_on_role(read_overrides(), ctx.app.cfg):
+            return False
+    except Exception:
+        logging.getLogger(__name__).warning("Could not read the overrides for the HH auto-enable", exc_info=True)
+        return False
+    return sources_autoenable.set_source(ctx.app.cfg, sources_autoenable.HH, True, set_override)
+
+
+async def _source_off(ctx: AppContext, cb: CallbackQuery, source: str) -> None:
+    """Кнопка «Выключить <источник>» из сообщения после первой анкеты (#177): явное выключение, не переключатель."""
+    keys = sources_autoenable.SOURCE_KEYS.get(source)
+    if keys is None:
+        await cb.answer("Кнопка устарела")
+        return
+    if not sources_autoenable.set_source(ctx.app.cfg, source, False, set_override):
+        await cb.answer("Не удалось сохранить настройку; проверь лог", show_alert=True)
+        return
+    try:
+        rows = [row for row in cb.message.reply_markup.inline_keyboard
+                if all(button.callback_data != cb.data for button in row)]
+        await cb.message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+    except Exception:
+        logging.getLogger(__name__).warning("Could not drop the source button", exc_info=True)
+    await cb.answer(f"{sources_autoenable.SOURCE_NAMES[source]}: выключено")
 
 
 async def _edit_or_send(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup) -> None:
@@ -444,6 +478,9 @@ async def setup(ctx: AppContext) -> None:
             await cb.message.answer(_TG_HELP)
             await cb.answer()
             return
+        if data.startswith(sources_autoenable.CB_OFF_PREFIX):
+            await _source_off(ctx, cb, data[len(sources_autoenable.CB_OFF_PREFIX):])
+            return
         if data == "p_screen":
             c.hh.screen_enabled = not c.hh.screen_enabled
             set_override(["hh", "screen_enabled"], c.hh.screen_enabled)
@@ -566,7 +603,8 @@ async def setup(ctx: AppContext) -> None:
             c.resumes = updated
             set_override(["resumes"], [b.model_dump() for b in c.resumes])
             _role_add_target = None
-            await cb.message.answer(f"✅ Роль добавлена в профиль: {name}")
+            note = "\n✅ Фон HH включён — начну искать вакансии по этой роли." if _hh_on_first_role(ctx) else ""
+            await cb.message.answer(f"✅ Роль добавлена в профиль: {name}{note}")
             await cb.answer("Добавлено")
             return
         if data.startswith("pickrole:"):
@@ -679,8 +717,10 @@ async def setup(ctx: AppContext) -> None:
                 await cb.answer("Профиль не найден")
                 return
             if action in ("roleb", "thrpset"):
+                role_added = False
                 if action == "roleb":
                     roles = effective_roles(binding)
+                    role_added = value not in roles
                     roles.remove(value) if value in roles else roles.append(value)
                     field, value = "professional_role", roles
                 else:
@@ -694,6 +734,11 @@ async def setup(ctx: AppContext) -> None:
                 if action == "roleb":
                     toast = (f"Ролей выбрано: {len(value)}" if value else
                              "Все сняты → профиль не ищется на HH")
+                    if role_added and _hh_on_first_role(ctx):   # снятие галочки фон не трогает
+                        try:
+                            await cb.message.answer(HH_ON_NOTE)
+                        except Exception:
+                            logging.getLogger(__name__).warning("Could not send the HH switched-on note", exc_info=True)
             if action == "thrp":
                 kb = _preset_thr_kb(threshold_for_key(c.hh, c.resumes, key),
                                     f"thrpset:{key}", THRESHOLDS, f"rolesp:{key}")

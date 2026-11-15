@@ -27,6 +27,10 @@
   ОДНО уведомление владельцу в Telegram («проверь selectors.yaml»), флаг kv `linkedin_markup_alerted` не даёт повторять до сброса.
 - `LinkedInUnavailable` — 429/5xx/403/999/таймаут/сеть/страница-челлендж: **транзиент** (класс B), проход прерывается, ничего не
   помечается отрицательно.
+- `probe_guest_search(opener=urlopen)` / `classify_probe(status, body, network_error)` (#177) — ОДИН запрос гостевого поиска (тот же URL и
+  заголовки, без логина, таймаут `PROBE_TIMEOUT`=10 с) для проверки доступности из сети пользователя; блокирующая — звать в потоке.
+  Вердикт: `ok` (200; **429 = доступен**, временный лимит), `unreachable` (сеть/таймаут, 401/403/451/999, страница-челлендж),
+  `unknown` (5xx и прочее — не вердикт). Зовёт `part_onboard/sources_flow` один раз после первой анкеты.
 - `make_source(cfg)` — `cfg.source == 'guest'` → `GuestHttpSource`; иное → `ValueError` (точка подключения `BrowserSource`).
 
 ### `logic.py` — чистое (без I/O), тесты `tests/test_linkedin_logic.py`

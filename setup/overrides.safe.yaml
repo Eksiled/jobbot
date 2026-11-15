@@ -3,17 +3,15 @@
 # data/overrides.yaml — тот же файл, куда пишет меню бота (/panel, /settings, /addrole); он главнее config.yaml и
 # config/config.local.yaml; анкета /onboard дописывает в него только resumes (и, на первом профиле, пустой tg_monitor.channels), кнопка
 # «Включить тень» — режим автопилота TG; остальные настройки отсюда переживают онбординг.
+# hh.screen_enabled, discovery.enabled/auto_enabled и linkedin.enabled здесь НЕ задавать: их сам включит бот после первой анкеты
+# (#177; значение, уже записанное в этот файл, бот считает твоим выбором и не трогает). До анкеты фон всё равно не стартует.
 # resumes здесь НЕ задавать: перебьёт резюме-привязку, которую создаёт /onboard (в config.yaml и так resumes: []).
 general:
   timezone: "Europe/Moscow" # свой IANA-пояс: от него расписания и границы «дня»
 tg_monitor:
   channels: []              # каналы владельца из config.yaml не слушать; свои — через /channels
 hh:
-  screen_enabled: false     # фоновый поиск HH — включить ПОСЛЕ /addrole своих ролей (тумблер в /settings)
   nanny_enabled: false      # няня статусов откликов — включить, когда появятся свои отклики
   canary_enabled: false
   search:
     professional_role: []   # роли владельца не наследовать; свои — /addrole (запишет сюда же)
-discovery:
-  enabled: false            # авторасширение пула каналов — включить после /channels
-  auto_enabled: false

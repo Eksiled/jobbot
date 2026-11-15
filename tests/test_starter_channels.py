@@ -242,9 +242,11 @@ def test_profile_without_direction_or_empty_catalog(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, {'x': Profile(direction='', target_roles=['Повар'])})
     try:
         assert 'не указано направление' in start_starter_channels(ctx, 'x')
+        assert start_starter_channels(ctx, 'x').queued == 0
         assert 'не указано направление' in start_starter_channels(ctx, 'missing')
         ctx.app.profiles['hr'] = _hr()
         assert 'каталог каналов пуст' in start_starter_channels(ctx, 'hr')
+        assert start_starter_channels(ctx, 'hr').queued == 0
         assert ctx.db.onboard_list() == []
     finally:
         ctx.db.close()

@@ -41,6 +41,7 @@ from core.onboard_gate import CB_START, DRAFT_KV_KEY
 from core.timeutils import tz_of
 from part_onboard import form_state as fs
 from part_onboard import remind_state as remind
+from part_onboard import sources_flow
 
 _LOG = logging.getLogger(__name__)
 
@@ -837,8 +838,10 @@ async def _finish(ctx, cb, draft, refs) -> None:
         return
     _discard_draft(ctx, "Profile saved")
     _engaged.discard(ctx.notifier.owner_id)
+    starter_ok = False
     try:
         text = start_starter_channels(ctx, binding.key)
+        starter_ok = getattr(text, "queued", 0) > 0   # структурно, не по тексту отчёта
     except Exception:
         _LOG.warning("Could not start the starter channels for profile %r", binding.key, exc_info=True)
         text = TEXT_STARTER_FAILED
@@ -849,23 +852,35 @@ async def _finish(ctx, cb, draft, refs) -> None:
         subs_text = TEXT_SUBSCRIPTIONS_FAILED
     await _answer_cb(cb)
     await _drop_buttons(cb)
-    await cb.message.answer(
-        f"✅ Профиль „{binding.title}“ добавлен и уже работает — перезапуск не нужен.\n"
-        f"{fs.roles_line(draft['hh_roles'])}"
-        + (f"\n{channels_note}" if channels_note else ""),
-        reply_markup=_markup([[("🔗 Привязать HH-резюме", f"set:profedit_hh:{binding.key}")],
-                              [("Позже", fs.CB_LATER)]]))
-    if text and text.strip():
-        await cb.message.answer(text)
-    if subs_text and subs_text.strip():
-        await cb.message.answer(subs_text)
-    if first_profile:
-        from part_onboard import style_flow
+    try:
+        await cb.message.answer(
+            f"✅ Профиль „{binding.title}“ добавлен и уже работает — перезапуск не нужен.\n"
+            f"{fs.roles_line(draft['hh_roles'])}"
+            + (f"\n{channels_note}" if channels_note else ""),
+            reply_markup=_markup([[("🔗 Привязать HH-резюме", f"set:profedit_hh:{binding.key}")],
+                                  [("Позже", fs.CB_LATER)]]))
+        if text and text.strip():
+            await cb.message.answer(text)
+        if subs_text and subs_text.strip():
+            await cb.message.answer(subs_text)
+        if first_profile:
+            from part_onboard import style_flow
+            try:
+                await style_flow.offer(ctx, cb.message)
+            except Exception as exc:
+                _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
+            await _offer_shadow(ctx, cb.message)
+    finally:
+        # #177: «Профиль добавлен» уходит сразу; проба LinkedIn и запись источников — после, и не зависят от успеха
+        # отправок выше (finally); итоговое сообщение об источниках — последним.
+        sources_result = None
         try:
-            await style_flow.offer(ctx, cb.message)
-        except Exception as exc:
-            _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
-        await _offer_shadow(ctx, cb.message)
+            sources_result = await sources_flow.apply_autoenable(
+                ctx, binding, first_profile=first_profile, starter_ok=starter_ok,
+                roles_hint=settings_menu.ROLES_PATH_HINT, write=po.set_override)
+        except Exception:
+            _LOG.warning("Could not auto-enable the sources after the first questionnaire", exc_info=True)
+        await sources_flow.send(cb.message, sources_result)
 
 
 async def _offer_shadow(ctx, message) -> None:

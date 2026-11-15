@@ -70,6 +70,8 @@
 - `set_override(keys, value)` / `append_extra_channel` / `add_removed_channel` — запись в
   `data/*.yaml|txt` из меню бота (идемпотентно).
 
+- `read_overrides()` — содержимое `data/overrides.yaml` как dict (нет файла → `{}`; ошибка чтения/yaml — наверх). Для проверки «ключ уже задан пользователем» (#177).
+
 ## Инварианты-грабли
 - **`profile.local.yaml` — АВТОРИТЕТНЫЙ single-profile режим.** Если файл есть, он перекрывает
   `resumes`-биндинги целиком, а `profiles` остаётся ПУСТЫМ. Иначе второй оператор, забыв `resumes: []`

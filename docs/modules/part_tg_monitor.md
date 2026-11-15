@@ -210,7 +210,10 @@
   (не пересекаться с ручными триггерами), с `mark_progress` на каждом шаге.
 - `screen_channel` — резолв → посты → фильтр → rate, пишет в БД. **FloodWait на резолве → `set_flood_backoff`
   + выход, канал НЕ помечается invalid** (класс B: сбой резолва ≠ вердикт по каналу). Только permanent-ошибки
-  → invalid.
+  → invalid. **Классификатор `is_permanent_resolve_error(e, username)` (чистый, класс A, B96/#178):** постоянный отказ =
+  RPC-имя из `_PERMANENT_CHANNEL_ERRORS` ИЛИ `ValueError` с `__cause__` `UsernameNotOccupiedError` ИЛИ сообщение РОВНО
+  `Cannot find any entity corresponding to "<username>"` (Telethon `get_entity(str)` бросает ValueError, не RPC); прочие
+  ValueError («Request was unsuccessful N time(s)») и сетевые — transient. **Инвариант (класс B):** сетевые сбои (`is_network_error`: `OSError`/`ConnectionError`/`TimeoutError`) в счётчик НЕ идут — `{retry, network}`, стоп батча, кандидат не тронут. Прочий transient («Request was unsuccessful N time(s)») → `db.record_resolve_failure(username)` (запись `discovery/resolve_fail` в `action_log` без миграции + число сбоев после последнего успеха): < `discovery.resolve_fail_limit` (по умолч. 3) → `{deferred}` (батч идёт дальше, кандидат уходит в конец очереди — `get_screen_candidates` сортирует по времени последнего несброшенного сбоя), на пороге → `invalid`. Успешный резолв → `db.reset_resolve_failures` (отметка `resolve_ok`, только если сбои были) — счётчик «подряд». Резолв резервирует дневной бюджет ДО вызова, поэтому без лимита один кандидат жёг бюджет вечно. FloodWait в счётчик не идёт. Тест-канарейка гоняет реальный `telethon` из venv: упадёт при смене текстов `ValueError`.
 - `harvest`/`harvest_similar`/`snowball` — сбор упомянутых/похожих в кандидаты; `backfill_tiers` — переоценка без резолвов.
 - Рекомендации сохраняют `channel_id` и `access_hash`, включая старых кандидатов без peer. Скрининг сначала использует сохранённый peer без дневного бюджета резолвов; при отклонении peer очищается и повтор идёт через username в следующей попытке. FloodWait останавливает пакет и включает общий backoff.
 - kv для `/similar`-обхода: `similar_cursor` (с какого канала продолжать круг), `similar_last_started` (время старта, троттлинг), `similar_flood_count` (счётчик флудов подряд, ≤8 → растущий бэкофф).

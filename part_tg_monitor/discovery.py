@@ -61,6 +61,28 @@ _PERMANENT_CHANNEL_ERRORS = {
     "UsernameInvalidError", "UsernameNotOccupiedError", "ChannelPrivateError",
     "ChannelInvalidError",
 }
+# Telethon `get_entity(<строка>)` для «нет такой сущности» бросает ValueError, а не RPC-ошибку.
+# Структурные признаки (telethon/client/users.py): (1) __cause__ = UsernameNotOccupiedError
+# («No user has "x" as username»); (2) фиксированный префикс «Cannot find any entity corresponding
+# to "x"» (юзернейм есть, но это не сущность/не найден). Остальные ValueError — transient
+# («Request was unsuccessful N time(s)») или не про юзернейм → не вердикт.
+_NOT_FOUND_PREFIX = 'Cannot find any entity corresponding to "'
+
+
+def is_network_error(error: Exception) -> bool:
+    """Потеря сети/таймаут/обрыв соединения (ConnectionError, TimeoutError ⊂ OSError) — не вердикт."""
+    return isinstance(error, (OSError, asyncio.TimeoutError))
+
+
+def is_permanent_resolve_error(error: Exception, username: str) -> bool:
+    """Постоянный отказ резолва юзернейма (канала нет) -> `invalid`; иначе сбой ≠ вердикт."""
+    if type(error).__name__ in _PERMANENT_CHANNEL_ERRORS:
+        return True
+    if not isinstance(error, ValueError):
+        return False
+    if type(error.__cause__).__name__ == "UsernameNotOccupiedError":
+        return True
+    return str(error) == f'{_NOT_FOUND_PREFIX}{username}"'
 
 
 def harvest_usernames(msg) -> set[str]:
@@ -143,14 +165,32 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
             return {"username": username, "status": "candidate", "flood": True}
         if cached:
             return _defer_cached_peer(ctx, username, e)
-        if type(e).__name__ not in _PERMANENT_CHANNEL_ERRORS:
-            ctx.log.warning("[discovery] %s resolve deferred after %s", username,
+        if is_network_error(e):
+            # Потеря сети/обрыв Telethon — не вина кандидата: не считаем, не трогаем, стоп батча.
+            ctx.log.warning("[discovery] %s resolve paused: сетевой сбой %s", username,
                             type(e).__name__)
-            return {"username": username, "status": "candidate", "retry": True}
+            return {"username": username, "status": "candidate", "retry": True, "network": True}
+        if not is_permanent_resolve_error(e, username):
+            # прочий transient («Request was unsuccessful»): не вердикт, но не вечно — каждый
+            # повтор тратит дневной бюджет резолвов (#178, B96). Батч идёт дальше (deferred),
+            # кандидат уходит в конец очереди (get_screen_candidates).
+            fails = ctx.db.record_resolve_failure(username, type(e).__name__)
+            if fails < dcfg.resolve_fail_limit:
+                ctx.log.warning("[discovery] %s resolve deferred after %s (сбоев %d/%d)", username,
+                                type(e).__name__, fails, dcfg.resolve_fail_limit)
+                return {"username": username, "status": "candidate", "deferred": True}
+            ctx.log.warning("[discovery] %s -> invalid: %d сбоев резолва без успеха между ними (%s)",
+                            username, fails, type(e).__name__)
+            ctx.db.update_candidate(username, status="invalid")
+            return {"username": username, "status": "invalid",
+                    "reason": f"{fails} сбоев резолва: {type(e).__name__}"}
         ctx.log.warning("[discovery] %s -> invalid: сбой резолва get_entity (%s): %s",
                         username, type(e).__name__, str(e)[:120])
         ctx.db.update_candidate(username, status="invalid")
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}
+
+    if not cached:
+        ctx.db.reset_resolve_failures(username)   # успешный резолв обнуляет счётчик сбоев (#178)
 
     # только публичные каналы-вещатели
     if not cached and (not isinstance(ent, Channel) or not getattr(ent, "broadcast", False)):

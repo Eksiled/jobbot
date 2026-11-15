@@ -264,6 +264,13 @@ _MIGRATIONS = {
                         "sample_posts": "TEXT"},
 }
 _LI_UPDATABLE = {"text", "status", "skip_reason", "sent_at"}
+# Время последнего несброшенного transient-сбоя резолва кандидата (NULL = сбоев нет): такие
+# кандидаты идут в конец очереди скрининга (#178), чтобы не блокировать остальных.
+_LAST_RESOLVE_FAIL = (
+    "(SELECT MAX(f.ts) FROM action_log f WHERE f.module='discovery' AND f.action='resolve_fail' "
+    "AND f.target=discovered_channels.username AND f.id > COALESCE("
+    "(SELECT MAX(o.id) FROM action_log o WHERE o.module='discovery' AND o.action='resolve_ok' "
+    "AND o.target=discovered_channels.username), 0))")
 _DC_UPDATABLE = {"title", "subscribers", "source", "status", "screened_posts",
                  "relevant_posts", "relevance_rate", "seen_in", "screened_at",
                  "value_score", "tier", "channel_id", "access_hash", "peer_rejected_at"}
@@ -497,6 +504,9 @@ class DB:
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
+        # #178: счётчик сбоев резолва discovery и очередь скрининга ходят в action_log по target
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_action_log_module_action_target "
+                          "ON action_log(module, action, target)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_onboard_starter_set "
                           "ON channel_onboard(starter_set)")
         if not self.conn.execute("SELECT 1 FROM kv WHERE key=?", ("migr_tg_outreach_by_v1",)).fetchone():
@@ -1182,6 +1192,34 @@ class DB:
         return row["c"]
 
     @_db_locked
+    def record_resolve_failure(self, username: str, detail: str | None = None) -> int:
+        """Записать transient-сбой резолва юзернейма кандидата (action_log, без миграции) и вернуть
+        число сбоев ПОСЛЕ последнего успешного резолва (#178)."""
+        self.conn.execute(
+            "INSERT INTO action_log(ts, module, action, target, result, detail) "
+            "VALUES (?,?,?,?,?,?)",
+            (utcnow_iso(), "discovery", "resolve_fail", username, "event", detail))
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+            "AND action='resolve_fail' AND target=? AND id > COALESCE("
+            "(SELECT MAX(id) FROM action_log WHERE module='discovery' "
+            "AND action='resolve_ok' AND target=?), 0)", (username, username)).fetchone()
+        self.conn.commit()
+        return row["c"]
+
+    @_db_locked
+    def reset_resolve_failures(self, username: str) -> None:
+        """Успешный резолв: отметка `resolve_ok` — только если есть несброшенные сбои (без раздувания журнала)."""
+        self.conn.execute(
+            "INSERT INTO action_log(ts, module, action, target, result, detail) "
+            "SELECT ?, 'discovery', 'resolve_ok', ?, 'event', NULL WHERE EXISTS("
+            "SELECT 1 FROM action_log WHERE module='discovery' AND action='resolve_fail' "
+            "AND target=? AND id > COALESCE((SELECT MAX(id) FROM action_log "
+            "WHERE module='discovery' AND action='resolve_ok' AND target=?), 0))",
+            (utcnow_iso(), username, username, username))
+        self.conn.commit()
+
+    @_db_locked
     def reserve_discovery_screen_resolve(self, since_iso: str, daily_cap: int,
                                          username: str) -> tuple[bool, int]:
         """Atomically reserve one persistent candidate-screen resolve from today's budget."""
@@ -1310,6 +1348,7 @@ class DB:
             ("channel_id IS NOT NULL AND access_hash IS NOT NULL", hash_limit,
              "screened_at IS NOT NULL, screened_at ASC, first_seen ASC"),
             ("channel_id IS NULL OR access_hash IS NULL", resolve_limit,
+             f"{_LAST_RESOLVE_FAIL} IS NOT NULL, {_LAST_RESOLVE_FAIL} ASC, "
              "relevance_rate DESC, subscribers DESC"),
         ):
             rows.extend(self.conn.execute(

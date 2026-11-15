@@ -131,7 +131,7 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
         return True, db.resolves_used
 
     db.reserve_discovery_screen_resolve = reserve_resolve
-    dcfg = SimpleNamespace(max_candidates=150, screen_delay_seconds=[0, 0],
+    dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
     app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
                                               general=SimpleNamespace(timezone="UTC")))
@@ -205,6 +205,9 @@ class _MetaDB:
 
     def set_meta(self, key, value):
         self._m[key] = value
+
+    def reset_resolve_failures(self, _username):
+        pass
 
 
 def _similar_ctx(client, channels, flood_until=0.0):
@@ -448,7 +451,8 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
         tg_client=Client(), tg_flood_until=0.0, textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           reset_resolve_failures=lambda _u: None),
         log=SimpleNamespace(warning=lambda *args: None),
     )
 
@@ -469,7 +473,7 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
-            discovery=SimpleNamespace(screen_posts=10))),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3))),
         tg_client=Client(), textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
         log=SimpleNamespace(warning=lambda *args: None),
@@ -477,7 +481,7 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
 
-    assert result == {"username": "test_channel", "status": "candidate", "retry": True}
+    assert result == {"username": "test_channel", "status": "candidate", "retry": True, "network": True}
     assert updates == []
 
 
@@ -753,7 +757,8 @@ def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
             discovery=SimpleNamespace(screen_posts=10)), profiles={},
             profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
         tg_client=Client(),
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           reset_resolve_failures=lambda _u: None),
         log=SimpleNamespace(warning=lambda *args: None),
     )
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
@@ -798,3 +803,223 @@ def test_screen_deferred_without_direction_before_network_and_budget(monkeypatch
     ctx.tg_client.get_entity.assert_not_awaited()
     ctx.tg_client.get_messages.assert_not_awaited()
     reserve.assert_not_called()
+
+
+# ---- #178 / B96: ValueError от get_entity и вечный повтор резолва ----
+
+def _not_occupied_value_error(username):
+    class UsernameNotOccupiedError(Exception):
+        pass
+    err = ValueError(f'No user has "{username}" as username')
+    err.__cause__ = UsernameNotOccupiedError()
+    return err
+
+
+@pytest.mark.parametrize("error,permanent", [
+    (_not_occupied_value_error("mpcstart"), True),
+    (ValueError('Cannot find any entity corresponding to "mpcstart"'), True),
+    (ValueError('Cannot find any entity corresponding to "other"'), False),
+    (ValueError('Request was unsuccessful 5 time(s)'), False),
+    (ValueError('about "mpcstart" Cannot find any entity corresponding to "mpcstart"'), False),
+    (ValueError('No user has "mpcstart" as username'), False),   # без __cause__ — не доверяем тексту
+    (ConnectionError("boom"), False),
+])
+def test_is_permanent_resolve_error(error, permanent):
+    assert discovery.is_permanent_resolve_error(error, "mpcstart") is permanent
+
+
+def _resolve_ctx(tmp_path, error, limit=3):
+    class Client:
+        async def get_entity(self, _):
+            raise error
+
+    db = DB(tmp_path / "d.sqlite")
+    db.add_candidate("mpcstart", source="snowball")
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=limit)),
+            profiles={}, profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
+        tg_client=Client(), textgen=None, db=db,
+        log=SimpleNamespace(warning=lambda *a: None),
+    )
+    return ctx, db
+
+
+def test_value_error_username_missing_is_invalid(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, _not_occupied_value_error("mpcstart"))
+    try:
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res["status"] == "invalid"
+        assert db.count_candidates("invalid") == 1
+    finally:
+        db.close()
+
+
+def test_network_error_not_counted_and_stops_batch(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, ConnectionError("net"), limit=1)
+    try:
+        for _ in range(3):
+            res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+            assert res == {"username": "mpcstart", "status": "candidate", "retry": True, "network": True}
+        assert db.record_resolve_failure("x") == 1   # у mpcstart журнал пуст: счётчик не рос
+        assert db.count_candidates("candidate") == 1
+    finally:
+        db.close()
+
+
+def test_non_network_transient_defers_then_invalid_at_limit(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, ValueError("Request was unsuccessful 5 time(s)"), limit=3)
+    try:
+        for _ in range(2):
+            res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+            assert res == {"username": "mpcstart", "status": "candidate", "deferred": True}
+        assert db.count_candidates("candidate") == 1
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res["status"] == "invalid" and "3 сбоев" in res["reason"]
+        assert db.count_candidates("invalid") == 1
+    finally:
+        db.close()
+
+
+def test_flood_wait_resolve_not_counted_as_failure(tmp_path, monkeypatch):
+    class FloodWaitError(Exception):
+        seconds = 300
+    ctx, db = _resolve_ctx(tmp_path, FloodWaitError())
+    monkeypatch.setattr(discovery, "set_flood_backoff", lambda *_: None)
+    try:
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res == {"username": "mpcstart", "status": "candidate", "flood": True}
+        assert db.record_resolve_failure("x") == 1
+        assert db.count_candidates("candidate") == 1
+    finally:
+        db.close()
+
+
+def test_successful_resolve_resets_fail_counter(tmp_path):
+    db = DB(tmp_path / "d.sqlite")
+    try:
+        assert db.record_resolve_failure("a") == 1
+        assert db.record_resolve_failure("a") == 2
+        db.reset_resolve_failures("a")
+        assert db.record_resolve_failure("a") == 1
+        # без несброшенных сбоев отметка успеха не раздувает журнал
+        db.reset_resolve_failures("b")
+        assert db.conn.execute("SELECT COUNT(*) FROM action_log WHERE target='b'").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_failed_candidate_goes_to_queue_tail_and_returns_after_reset(tmp_path):
+    db = DB(tmp_path / "d.sqlite")
+    try:
+        db.add_candidate("bad", source="snowball")
+        db.add_candidate("good", source="snowball")
+        db.update_candidate("bad", relevance_rate=0.9)
+        db.update_candidate("good", relevance_rate=0.1)
+        order = lambda: [r["username"] for r in db.get_screen_candidates(0, 10)]   # noqa: E731
+        assert order() == ["bad", "good"]
+        db.record_resolve_failure("bad")
+        assert order() == ["good", "bad"]
+        db.reset_resolve_failures("bad")
+        assert order() == ["bad", "good"]
+    finally:
+        db.close()
+
+
+def test_deferred_candidate_does_not_stop_batch(monkeypatch):
+    ctx = _ctx(0)
+    ctx.db.get_screen_candidates = lambda *_: [
+        {"username": n, "channel_id": None, "access_hash": None} for n in ("first", "second")]
+    calls = []
+
+    async def fake(_ctx, username, _row=None):
+        calls.append(username)
+        if username == "first":
+            return {"username": username, "status": "candidate", "deferred": True}
+        return {"username": username, "status": "screened"}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake)
+    assert len(asyncio.run(screen_candidates(ctx))) == 1
+    assert calls == ["first", "second"]
+
+
+def test_telethon_canary_not_found_messages():
+    """Канарейка: реальный telethon из venv бросает ValueError, который мы считаем постоянным.
+    Упадёт при смене формулировок/структуры в обновлённом Telethon."""
+    from telethon import errors, types
+    from telethon.client.users import UserMethods
+
+    class Session:
+        def get_input_entity(self, _):
+            raise ValueError("not in cache")
+
+    def stub(result):
+        class Stub:
+            session = Session()
+
+            async def __call__(self, _request):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+        return Stub()
+
+    resolved = types.contacts.ResolvedPeer(peer=types.PeerChannel(1), chats=[], users=[])
+    for result in (errors.UsernameNotOccupiedError(request=None), resolved):
+        with pytest.raises(ValueError) as exc:
+            asyncio.run(UserMethods._get_entity_from_string(stub(result), "mpcstart"))
+        assert discovery.is_permanent_resolve_error(exc.value, "mpcstart"), str(exc.value)
+
+
+_FAIL_INDEX = "ix_action_log_module_action_target"
+
+
+def _index_names(db):
+    return {r["name"] for r in db.conn.execute("PRAGMA index_list(action_log)")}
+
+
+def test_action_log_target_index_created_and_migration_idempotent(tmp_path):
+    path = tmp_path / "m.sqlite"
+    db = DB(path)
+    assert _FAIL_INDEX in _index_names(db)
+    db.close()
+    # уже существующая БД без индекса (апгрейд) + повторный старт без ошибок
+    db = DB(path)
+    db.conn.execute(f"DROP INDEX {_FAIL_INDEX}")
+    db.conn.commit()
+    assert _FAIL_INDEX not in _index_names(db)
+    db.close()
+    db = DB(path)
+    assert _FAIL_INDEX in _index_names(db)
+    db.close()
+    DB(path).close()
+
+
+def test_resolve_fail_queries_use_action_log_index(tmp_path):
+    db = DB(tmp_path / "q.sqlite")
+    try:
+        db.add_candidate("a", source="snowball")
+        db.record_resolve_failure("a")
+        plans = []
+        fail_sql = ("SELECT COUNT(*) FROM action_log WHERE module='discovery' AND action='resolve_fail' "
+                    "AND target=? AND id > COALESCE((SELECT MAX(id) FROM action_log "
+                    "WHERE module='discovery' AND action='resolve_ok' AND target=?), 0)")
+        plans.append(db.conn.execute("EXPLAIN QUERY PLAN " + fail_sql, ("a", "a")).fetchall())
+        plans.append(db.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 WHERE EXISTS(SELECT 1 FROM action_log WHERE module='discovery' "
+            "AND action='resolve_fail' AND target=? AND id > COALESCE((SELECT MAX(id) FROM action_log "
+            "WHERE module='discovery' AND action='resolve_ok' AND target=?), 0))", ("a", "a")).fetchall())
+        plans.append(db.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM discovered_channels WHERE status='candidate' "
+            f"ORDER BY {discovery_db_last_fail()} IS NOT NULL", ()).fetchall())
+        for plan in plans:
+            details = " | ".join(r["detail"] for r in plan)
+            assert "SCAN action_log" not in details, details
+            assert _FAIL_INDEX in details, details
+    finally:
+        db.close()
+
+
+def discovery_db_last_fail():
+    from core.db import _LAST_RESOLVE_FAIL
+    return _LAST_RESOLVE_FAIL

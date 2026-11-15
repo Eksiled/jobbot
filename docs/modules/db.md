@@ -23,7 +23,7 @@
 
 ## Публичные методы (семействами)
 - **Жизненный цикл:** `init()`, `_migrate()`, `close()`; мета/кэш: `get_meta/set_meta/delete_meta` (12.11),
-  `cache_get/cache_set` (LLM-кэш), `log()` (action_log).
+  `cache_get/cache_set` (LLM-кэш), `log()` (action_log; индекс `ix_action_log_module_action_target(module, action, target)` создаётся в `_migrate`, #178 — счётчик сбоев резолва discovery `record_resolve_failure`/`reset_resolve_failures` и порядок `get_screen_candidates` ходят по нему, без скана журнала).
 - **TG-вакансии:** `tg_seen`, `add_tg_vacancy`, `tg_content_digested`/`tg_similar_digested`/`tg_contained_digested` (дедуп; последний — B79: кросс-канальное «вложение»,
   digested `is_test=0` за 48 ч, ≤500 кандидатов + префильтр по `length(text)`; `apply_url` равен либо отличающийся живёт только в шапке/хвосте длинного
   (`_contained_apply_urls_compatible`); числа — только в общей части (позиционно, «числовая» нормализация в `_containment_parts`); сравнение — чистая

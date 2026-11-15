@@ -16,11 +16,13 @@ from core import config as app_config
 from core import settings_menu
 from core.config import Config, Profile
 from core.cv_store import read_draft_cv
+from core.diagnostics import StarterReport
 from core.onboard_form import FIELDS, list_limit_reject, missing_fields
 from core.scoring_v2 import missing_scoring_fields
 from part_onboard import form_flow
 from part_onboard import form_state as fs
 from part_onboard.form_flow import build_refs
+from part_onboard.sources_flow import apply_autoenable as real_apply_autoenable
 
 OWNER = 7
 INDEX = {item.key: index for index, item in enumerate(FIELDS)}
@@ -269,7 +271,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(settings_menu, "set_override", Mock())
     monkeypatch.setattr(form_flow, "select_hh_roles", Mock(return_value=ROLES))
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=""))
-    monkeypatch.setattr(form_flow.sources_flow, "autoenable", AsyncMock())   # #177 — отдельные тесты ниже
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", AsyncMock(return_value=None))   # #177 — отдельные тесты ниже
     monkeypatch.setattr(form_flow, "queue_existing_subscriptions", AsyncMock(return_value=""))
     yield override
     form_flow.reset_state()
@@ -730,8 +732,9 @@ def test_finish_rollback_keeps_draft(tmp_path, isolated, monkeypatch):
 
 def test_finish_autoenables_sources_once_after_first_profile(tmp_path, monkeypatch):
     env = Env(tmp_path)
-    auto = AsyncMock()
-    monkeypatch.setattr(form_flow.sources_flow, "autoenable", auto)
+    auto = AsyncMock(return_value=None)
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", auto)
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=StarterReport("report", 3)))
 
     async def scenario():
         await begin(env)
@@ -741,15 +744,15 @@ def test_finish_autoenables_sources_once_after_first_profile(tmp_path, monkeypat
     asyncio.run(scenario())
     auto.assert_awaited_once()
     kwargs = auto.await_args.kwargs
-    assert kwargs["first_profile"] is True and kwargs["starter_ok"] is True
+    assert kwargs["first_profile"] is True and kwargs["starter_ok"] is True   # Mock-отчёт со .queued
     assert kwargs["roles_hint"] == settings_menu.ROLES_PATH_HINT
-    assert auto.await_args.args[2].key == env.ctx.app.cfg.resumes[0].key
+    assert auto.await_args.args[1].key == env.ctx.app.cfg.resumes[0].key
 
 
 def test_finish_starter_failure_tells_autoenable_not_ok(tmp_path, monkeypatch):
     env = Env(tmp_path)
-    auto = AsyncMock()
-    monkeypatch.setattr(form_flow.sources_flow, "autoenable", auto)
+    auto = AsyncMock(return_value=None)
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", auto)
     monkeypatch.setattr(form_flow, "start_starter_channels", Mock(side_effect=RuntimeError("boom")))
 
     async def scenario():
@@ -761,9 +764,79 @@ def test_finish_starter_failure_tells_autoenable_not_ok(tmp_path, monkeypatch):
     assert auto.await_args.kwargs["starter_ok"] is False
 
 
+def test_finish_autoenable_end_to_end(tmp_path, monkeypatch, isolated):
+    import part_linkedin.source as li_source
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", real_apply_autoenable)
+    monkeypatch.setattr(li_source, "probe_guest_search", Mock(return_value="ok"))
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=StarterReport("report", 4)))
+    env = Env(tmp_path)
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    cfg = env.ctx.app.cfg
+    assert (cfg.hh.screen_enabled, cfg.discovery.auto_enabled, cfg.linkedin.enabled) == (True, True, True)
+    written = {(tuple(c.args[0]), c.args[1]) for c in isolated.call_args_list if isinstance(c.args[1], bool)}
+    assert {(("hh", "screen_enabled"), True), (("discovery", "enabled"), True),
+            (("discovery", "auto_enabled"), True), (("linkedin", "enabled"), True)} <= written
+    text, rows = env.chat.sent[-1]
+    assert "Что бот включил сам" in text
+    assert [data for row in rows for _, data in row] == ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li"]
+
+
+def test_finish_without_starter_channels_does_not_enable_discovery(tmp_path, monkeypatch, isolated):
+    import part_linkedin.source as li_source
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", real_apply_autoenable)
+    monkeypatch.setattr(li_source, "probe_guest_search", Mock(return_value="unreachable"))
+    monkeypatch.setattr(form_flow, "start_starter_channels",
+                        Mock(return_value=StarterReport("Стартовые каналы не подключил: нет направления", 0)))
+    env = Env(tmp_path)
+    env.ctx.app.cfg.discovery.enabled = env.ctx.app.cfg.discovery.auto_enabled = True
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        await env.press(f"oform:fin:{env.draft()['id']}")
+
+    asyncio.run(scenario())
+    cfg = env.ctx.app.cfg
+    assert cfg.discovery.enabled is False and cfg.discovery.auto_enabled is False
+    assert cfg.hh.screen_enabled is True and cfg.linkedin.enabled is False
+    assert "Поиск каналов выключен" in env.chat.sent[-1][0] and "нужен прокси" in env.chat.sent[-1][0]
+
+
+def test_finish_sources_enabled_even_if_telegram_send_fails(tmp_path, monkeypatch, isolated):
+    import part_linkedin.source as li_source
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", real_apply_autoenable)
+    monkeypatch.setattr(li_source, "probe_guest_search", Mock(return_value="ok"))
+    monkeypatch.setattr(form_flow, "start_starter_channels", Mock(return_value=StarterReport("report", 4)))
+    env = Env(tmp_path)
+
+    class Down(Exception):
+        pass
+
+    async def broken(*args, **kwargs):
+        raise Down("telegram down")
+
+    async def scenario():
+        await begin(env)
+        await run_to_summary(env)
+        draft_id = env.draft()["id"]
+        cb = NS(data=f"oform:fin:{draft_id}", message=env.chat.message(), answer=AiogramMethod())
+        cb.message.answer = broken
+        with pytest.raises(Down):
+            await form_flow.on_callback(env.ctx, cb)
+
+    asyncio.run(scenario())
+    assert env.ctx.app.cfg.hh.screen_enabled is True and env.ctx.app.cfg.linkedin.enabled is True
+
+
 def test_finish_autoenable_crash_keeps_profile(tmp_path, monkeypatch):
     env = Env(tmp_path)
-    monkeypatch.setattr(form_flow.sources_flow, "autoenable", AsyncMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(form_flow.sources_flow, "apply_autoenable", AsyncMock(side_effect=RuntimeError("boom")))
 
     async def scenario():
         await begin(env)

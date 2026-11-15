@@ -774,7 +774,27 @@ async def queue_existing_subscriptions(ctx, profile_key: str) -> str:
     return 'Проверю твои подписки в фоне — итог пришлю отдельным сообщением.'
 
 
-def start_starter_channels(ctx, profile_key: str) -> str:
+class StarterReport(str):
+    """Текст отчёта о стартовых каналах + СТРУКТУРНЫЙ итог: `queued` — сколько каналов реально поставлено
+    в очередь сейчас (0 — не поставлено: нет направления / пустой каталог / уже подключены / гонка)."""
+    queued: int = 0
+
+    def __new__(cls, text: str, queued: int = 0):
+        obj = super().__new__(cls, text)
+        obj.queued = queued
+        return obj
+
+
+def start_starter_channels(ctx, profile_key: str) -> StarterReport:
+    """#150 К6 — вход анкеты сразу после сводки: поставить стартовые каналы профиля без подтверждения.
+
+    Возвращает текст отчёта (его шлёт вызывающий), он же — `StarterReport` с `.queued`. Подробности квот — в
+    `_start_starter`."""
+    text, queued = _start_starter(ctx, profile_key)
+    return StarterReport(text, queued)
+
+
+def _start_starter(ctx, profile_key: str) -> tuple[str, int]:
     """#150 К6 — entry point for the questionnaire right after the summary: queue the
     starter channels for profile `profile_key` without confirmation and return the
     report text (lists of channels) for the caller to send.
@@ -810,14 +830,14 @@ def start_starter_channels(ctx, profile_key: str) -> str:
     if direction is None:
         ctx.log.warning('[onboard] стартовые каналы: у профиля %r нет направления', profile_key)
         return ('Стартовые каналы не подключил: у профиля не указано направление. '
-                'Добрать каналы можно командой /channels.')
+                'Добрать каналы можно командой /channels.'), 0
     # Compare-and-set on the starter meta: a concurrent run for another profile makes
     # the enqueue return None, then the quotas are recomputed from the fresh state.
     for _ in range(3):
         raw = ctx.db.get_meta(STARTER_META_KEY)
         state = prune_starter_profiles(parse_starter_state(raw), profiles)
         if starter_same_profile(state, profile_key, direction):
-            return starter_same_profile_text()
+            return starter_same_profile_text(), 0
         quota = starter_quota(state, direction, targeted=cfg.starter_targeted,
                               general=cfg.starter_general)
         if quota is None:
@@ -828,7 +848,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
             if ctx.db.onboard_enqueue_starter([], meta_key=STARTER_META_KEY, expected_meta=raw,
                                               meta_value=lambda inserted, covered=covered: covered) is None:
                 continue
-            return starter_already_text(direction_label(direction))
+            return starter_already_text(direction_label(direction)), 0
         targeted_due, general_due = quota
         assigned, breakdown, _ = _onboard_candidates(
             ctx, with_breakdown=True, directions=[direction], targeted=targeted_due,
@@ -836,7 +856,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
         if not assigned and ctx.db.catalog_labeled_count() == 0:
             ctx.log.warning('[onboard] стартовые каналы: в каталоге нет размеченных каналов')
             return ('Стартовые каналы не подключил: каталог каналов пуст. Обнови код и '
-                    'перезапусти бота, потом добери каналы командой /channels.')
+                    'перезапусти бота, потом добери каналы командой /channels.'), 0
         targeted, general = split_starter(assigned, breakdown, direction)
         scores = {name: score for name, _, score in assigned}
 
@@ -853,7 +873,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
             break
     else:
         ctx.log.warning('[onboard] стартовые каналы: состояние меняется параллельно, не поставил')
-        return 'Стартовые каналы не подключил — повтори позже или добери командой /channels.'
+        return 'Стартовые каналы не подключил — повтори позже или добери командой /channels.', 0
     inserted = set(inserted)
     ctx.db.log('tg_onboard', 'starter_enqueued', target=profile_key,
                detail=f'dir={direction} targeted={len(targeted)} general={len(general)} '
@@ -861,7 +881,7 @@ def start_starter_channels(ctx, profile_key: str) -> str:
     return starter_report_text([name for name in targeted if name in inserted],
                                [name for name in general if name in inserted],
                                direction_label(direction), tick_minutes=cfg.tick_minutes,
-                               daily_cap=cfg.daily_cap)
+                               daily_cap=cfg.daily_cap), len(inserted)
 
 
 def _unlisten_choice(ctx, username):

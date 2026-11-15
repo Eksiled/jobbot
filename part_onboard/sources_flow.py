@@ -18,51 +18,28 @@ from core.scoring import effective_roles
 _LOG = logging.getLogger(__name__)
 
 
-def _get_path(cfg, path: tuple[str, ...]):
-    node = cfg
-    for part in path:
-        node = getattr(node, part)
-    return node
-
-
-def _live_value(cfg, source: str) -> bool:
-    return any(_get_path(cfg, path) for path in sa.SOURCE_KEYS[source])
-
-
-def _apply(ctx, decision: sa.Decision, write=set_override) -> bool:
+def _apply(ctx, decision: sa.Decision, write) -> bool:
     """Применить решение к живому конфигу и overrides. False — записать не удалось (конфиг откатили)."""
-    cfg = ctx.app.cfg
-    value = decision.enable
-    if not value and not _live_value(cfg, decision.source):
+    if not decision.enable and not sa.source_is_on(ctx.app.cfg, decision.source):
         return True   # и так выключен — писать нечего
-    before: dict[tuple[str, ...], object] = {}
-    try:
-        for path in sa.SOURCE_KEYS[decision.source]:
-            before[path] = _get_path(cfg, path)
-            sa.set_cfg_path(cfg, path, value)
-            write(list(path), value)
-    except Exception:
-        _LOG.warning("Could not save the %s source switch", decision.source, exc_info=True)
-        for path, old in before.items():
-            sa.set_cfg_path(cfg, path, old)
-        return False
-    return True
+    return sa.set_source(ctx.app.cfg, decision.source, decision.enable, write)
 
 
-async def autoenable(ctx, message, binding, *, first_profile: bool, starter_ok: bool,
-                     probe=None, write=set_override, roles_hint: str) -> None:
-    """Включить источники, для которых хватает данных, и одним сообщением сказать, что и почему.
+async def apply_autoenable(ctx, binding, *, first_profile: bool, starter_ok: bool, probe=None,
+                           write=set_override, roles_hint: str):
+    """Решить и ЗАПИСАТЬ включение источников; вернуть `(текст, клавиатура)` для `send` или None (нечего сообщать).
 
     Ничего не делает не на первой анкете установки. Источник, уже заданный в overrides (даже `false`), не
-    трогаем. Сбой пробы LinkedIn — не вердикт: источник остаётся выключенным, текст честный.
+    трогаем. Сбой пробы LinkedIn — не вердикт: источник остаётся выключенным, текст честный. Отправку
+    сообщения делает вызывающий отдельно: сбой Telegram не отменяет уже записанное.
     """
     if not first_profile:
-        return
+        return None
     try:
         overrides = read_overrides()
     except Exception:
         _LOG.warning("Could not read the overrides; sources are not auto-enabled", exc_info=True)
-        return
+        return None
     explicit = frozenset(s for s in sa.SOURCES if sa.is_explicit(overrides, s))
     li_probe = None
     if sa.LINKEDIN not in explicit and not ctx.app.cfg.linkedin.enabled:
@@ -80,6 +57,14 @@ async def autoenable(ctx, message, binding, *, first_profile: bool, starter_ok: 
     markup = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label, callback_data=f"set:{sa.CB_OFF_PREFIX}{source}")]
         for label, source in buttons]) if buttons else None
+    return text, markup
+
+
+async def send(message, result) -> None:
+    """Отправить итоговое сообщение; сбой отправки — WARN (источники уже включены)."""
+    if result is None:
+        return
+    text, markup = result
     try:
         await message.answer(text, reply_markup=markup)
     except Exception:

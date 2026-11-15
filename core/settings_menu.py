@@ -46,12 +46,7 @@ async def _source_off(ctx: AppContext, cb: CallbackQuery, source: str) -> None:
     if keys is None:
         await cb.answer("Кнопка устарела")
         return
-    try:
-        for path in keys:
-            sources_autoenable.set_cfg_path(ctx.app.cfg, path, False)
-            set_override(list(path), False)
-    except Exception:
-        logging.getLogger(__name__).warning("Could not switch off the source %s", source, exc_info=True)
+    if not sources_autoenable.set_source(ctx.app.cfg, source, False, set_override):
         await cb.answer("Не удалось сохранить настройку; проверь лог", show_alert=True)
         return
     try:

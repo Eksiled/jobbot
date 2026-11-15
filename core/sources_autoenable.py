@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 HH = "hh"
@@ -76,6 +77,37 @@ def set_cfg_path(cfg, path: tuple[str, ...], value) -> None:
     for part in path[:-1]:
         node = getattr(node, part)
     setattr(node, path[-1], value)
+
+
+def get_cfg_path(cfg, path: tuple[str, ...]):
+    node = cfg
+    for part in path:
+        node = getattr(node, part)
+    return node
+
+
+def source_is_on(cfg, source: str) -> bool:
+    return any(get_cfg_path(cfg, path) for path in SOURCE_KEYS[source])
+
+
+def set_source(cfg, source: str, value: bool, write) -> bool:
+    """Выставить все ключи источника в живом конфиге и записать их через `write(path_list, value)`.
+
+    Единственное место записи ключей источника (автовключение и кнопка «Выключить»). Сбой записи → конфиг
+    откатывается к прежним значениям, False.
+    """
+    before: dict[tuple[str, ...], object] = {}
+    try:
+        for path in SOURCE_KEYS[source]:
+            before[path] = get_cfg_path(cfg, path)
+            set_cfg_path(cfg, path, value)
+            write(list(path), value)
+    except Exception:
+        logging.getLogger(__name__).warning("Could not save the %s source switch", source, exc_info=True)
+        for path, old in before.items():
+            set_cfg_path(cfg, path, old)
+        return False
+    return True
 
 
 _ENABLED_TEXT = {

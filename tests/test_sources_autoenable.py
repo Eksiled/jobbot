@@ -160,11 +160,16 @@ def make_ctx(screen=False, discovery=True, linkedin=False):
     return NS(app=NS(cfg=cfg))
 
 
+async def _autoenable(ctx, msg, binding, **kwargs):
+    kwargs.setdefault("roles_hint", HINT)
+    await sources_flow.send(msg, await sources_flow.apply_autoenable(ctx, binding, **kwargs))
+
+
 def run(ctx, msg, *, roles=(1,), first=True, starter_ok=True, probe="ok", write=None):
     binding = NS(key="k", professional_role=list(roles))
-    asyncio.run(sources_flow.autoenable(
+    asyncio.run(_autoenable(
         ctx, msg, binding, first_profile=first, starter_ok=starter_ok, probe=Mock(return_value=probe),
-        write=write or app_config.set_override, roles_hint=HINT))
+        write=write or app_config.set_override))
 
 
 def test_first_profile_enables_everything_and_persists(overrides):
@@ -183,8 +188,8 @@ def test_first_profile_enables_everything_and_persists(overrides):
 
 def test_second_profile_does_nothing(overrides):
     ctx, msg, probe = make_ctx(), Msg(), Mock()
-    asyncio.run(sources_flow.autoenable(ctx, msg, NS(key="k", professional_role=[1]), first_profile=False,
-                                        starter_ok=True, probe=probe, roles_hint=HINT))
+    asyncio.run(_autoenable(ctx, msg, NS(key="k", professional_role=[1]), first_profile=False,
+                            starter_ok=True, probe=probe))
     assert msg.sent == [] and not overrides.exists() and not probe.called and not ctx.app.cfg.hh.screen_enabled
 
 
@@ -207,8 +212,8 @@ def test_linkedin_unreachable_stays_off_and_says_proxy(overrides):
 def test_probe_crash_is_not_a_verdict(overrides):
     ctx, msg = make_ctx(), Msg()
     binding = NS(key="k", professional_role=[1])
-    asyncio.run(sources_flow.autoenable(ctx, msg, binding, first_profile=True, starter_ok=True,
-                                        probe=Mock(side_effect=RuntimeError("boom")), roles_hint=HINT))
+    asyncio.run(_autoenable(ctx, msg, binding, first_profile=True, starter_ok=True,
+                            probe=Mock(side_effect=RuntimeError("boom"))))
     assert ctx.app.cfg.linkedin.enabled is False and "нужен прокси" not in msg.sent[0][0]
 
 
@@ -216,8 +221,8 @@ def test_user_choice_in_overrides_is_not_overwritten(overrides):
     overrides.write_text(yaml.safe_dump({"hh": {"screen_enabled": False}, "linkedin": {"enabled": False}}),
                          encoding="utf-8")
     ctx, msg, probe = make_ctx(), Msg(), Mock(return_value="ok")
-    asyncio.run(sources_flow.autoenable(ctx, msg, NS(key="k", professional_role=[1]), first_profile=True,
-                                        starter_ok=True, probe=probe, roles_hint=HINT))
+    asyncio.run(_autoenable(ctx, msg, NS(key="k", professional_role=[1]), first_profile=True,
+                            starter_ok=True, probe=probe))
     saved = yaml.safe_load(overrides.read_text(encoding="utf-8"))
     assert saved["hh"]["screen_enabled"] is False and saved["linkedin"]["enabled"] is False
     assert not probe.called   # LinkedIn уже решён пользователем — лишний запрос не шлём
@@ -272,3 +277,30 @@ def test_source_off_unknown_source_is_stale(monkeypatch):
     cb = NS(data="set:srcoff:zzz", message=NS(), answer=AsyncMock())
     asyncio.run(settings_menu._source_off(make_ctx(), cb, "zzz"))
     assert not setter.called and cb.answer.await_args.args == ("Кнопка устарела",)
+
+
+def test_send_failure_keeps_sources_enabled_and_warns(overrides, caplog):
+    ctx = make_ctx()
+
+    class Broken:
+        async def answer(self, *a, **k):
+            raise RuntimeError("telegram down")
+
+    run(ctx, Broken())
+    assert ctx.app.cfg.hh.screen_enabled is True and ctx.app.cfg.linkedin.enabled is True
+    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["hh"] == {"screen_enabled": True}
+    assert "Could not send the sources auto-enable message" in caplog.text
+
+
+def test_set_source_rolls_back_to_previous_values_on_write_failure():
+    cfg = Config()
+    cfg.discovery.enabled, cfg.discovery.auto_enabled = True, False
+    calls = []
+
+    def write(path, value):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError("disk")
+
+    assert sa.set_source(cfg, sa.DISCOVERY, True, write) is False
+    assert (cfg.discovery.enabled, cfg.discovery.auto_enabled) == (True, False)

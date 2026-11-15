@@ -6,6 +6,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from core.sources_autoenable import PROBE_OK, PROBE_UNKNOWN, PROBE_UNREACHABLE
+
 _LOG = logging.getLogger(__name__)
 
 @dataclass
@@ -80,21 +82,21 @@ class GuestHttpSource:
         return parse_detail(html) or LinkedInDetail('', '', {}, '')
 
 def classify_probe(status, body, network_error):
-    """Вердикт пробы гостевого поиска (чистая функция): 'ok' | 'unreachable' | 'unknown'.
+    """Вердикт пробы гостевого поиска (чистая функция): PROBE_OK | PROBE_UNREACHABLE | PROBE_UNKNOWN (`core.sources_autoenable`).
 
     429 = доступен (временный лимит, не блокировка); 200 со страницей-заглушкой/логином = блокировка;
     нет соединения/таймаут = недоступен; 5xx и прочее — не вердикт.
     """
     from part_linkedin.logic import is_challenge_page
     if network_error:
-        return 'unreachable'
+        return PROBE_UNREACHABLE
     if status == 429:
-        return 'ok'
+        return PROBE_OK
     if status == 200:
-        return 'unreachable' if is_challenge_page(body or '') else 'ok'
+        return PROBE_UNREACHABLE if is_challenge_page(body or '') else PROBE_OK
     if status in (401, 403, 451, 999):
-        return 'unreachable'
-    return 'unknown'
+        return PROBE_UNREACHABLE
+    return PROBE_UNKNOWN
 
 def probe_guest_search(opener=urlopen):
     """Один запрос гостевого поиска тем же путём, что и сбор (без логина, с таймаутом). Блокирующая — звать в потоке."""

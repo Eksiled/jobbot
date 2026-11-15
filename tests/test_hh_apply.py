@@ -257,6 +257,26 @@ def test_immediate_send_warns_if_resume_was_requested(monkeypatch, tmp_path, cap
                for record in caplog.records)
 
 
+def test_immediate_send_on_regional_redirect_letters_to_actual_url(monkeypatch, tmp_path):
+    # B93: hh.ru/vacancy/123 редиректит на spb.hh.ru/vacancy/123 — отклик и досылка
+    # письма обязаны работать; досылка сверяется с фактическим адресом страницы.
+    page = MagicMock(url='https://spb.hh.ru/vacancy/123', goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value='description')
+    respond = MagicMock(click=AsyncMock())
+    send_letter = AsyncMock(return_value=True)
+    monkeypatch.setattr(hh_apply, 'is_blocked', AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, '_visible_match', AsyncMock(return_value=respond))
+    monkeypatch.setattr(hh_apply, '_wait_for_response_state', AsyncMock(return_value='sent'))
+    monkeypatch.setattr(hh_apply, '_add_letter_after_sent', send_letter)
+    monkeypatch.setattr(hh_apply, '_shot', AsyncMock(return_value=''))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, 'https://hh.ru/vacancy/123', 'Approved letter', tmp_path, dry_run=False))
+    assert result['status'] == 'sent'
+    assert result['letter_attached'] is True
+    assert send_letter.await_args.kwargs['expected_url'] == 'https://spb.hh.ru/vacancy/123'
+
+
 def test_resume_selection_failure_stops_before_fill_and_submit(monkeypatch, tmp_path):
     page, _, letter, submit, _ = _modal_form(monkeypatch)
     monkeypatch.setattr(hh_apply, '_select_resume', AsyncMock(return_value='failed'))

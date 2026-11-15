@@ -147,11 +147,32 @@ def _same_origin(expected_url: str, actual_url: str) -> bool:
         return False
 
 
+def _hh_regional_host(hostname: str | None) -> bool:
+    """True for hh.ru itself and its regional subdomains (spb.hh.ru, …)."""
+    return bool(hostname) and (hostname == "hh.ru" or hostname.endswith(".hh.ru"))
+
+
 def _same_vacancy(expected_url: str, actual_url: str) -> bool:
-    expected = urlsplit(expected_url).path.rstrip("/")
-    return (bool(re.fullmatch(r"/vacancy/\d+", expected))
-            and _same_origin(expected_url, actual_url)
-            and urlsplit(actual_url).path.rstrip("/") == expected)
+    try:
+        expected, actual = urlsplit(expected_url), urlsplit(actual_url)
+        path = expected.path.rstrip("/")
+        if not re.fullmatch(r"/vacancy/\d+", path):
+            return False
+        if actual.path.rstrip("/") != path:
+            return False
+        if _same_origin(expected_url, actual_url):
+            return True
+        # HH редиректит на региональный поддомен (hh.ru -> spb.hh.ru) по региону аккаунта
+        # (B93): это тот же источник — сравниваем регистрируемый домен hh.ru, а не точный
+        # хост. Чужой домен (в т.ч. hh.ru.evil.test) по-прежнему не проходит.
+        return (expected.scheme == actual.scheme == "https"
+                and _hh_regional_host(expected.hostname)
+                and _hh_regional_host(actual.hostname)
+                and (expected.port or 443) == (actual.port or 443)
+                and not expected.username and not expected.password
+                and not actual.username and not actual.password)
+    except ValueError:
+        return False
 
 
 def _trusted_chat_url(url: str) -> bool:
@@ -499,6 +520,8 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         return {"status": "relogin", "detail": "HH разлогинен — перелогинься", "screenshot": ""}
 
     if not _same_vacancy(vacancy_url, page.url):
+        _log.warning("[part_hh] страница не соответствует вакансии: ожидали %s, фактически %s",
+                     vacancy_url, page.url)
         return {"status": "failed", "detail": "страница не соответствует выбранной вакансии; отклик не отправлен",
                 "screenshot": ""}
 
@@ -555,8 +578,11 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
         if resume_hash or resume_title:
             _log.warning('[part_hh] АНОМАЛИЯ: отклик ушёл сразу, выбор резюме «%s» НЕ применён — использовано резюме HH по умолчанию', resume_title)
         try:
+            # page.url, а не vacancy_url: после редиректа на региональный поддомен
+            # (spb.hh.ru, B93) строгий _same_origin внутри досылки согласован только
+            # с фактическим адресом; страница выше уже проверена _same_vacancy.
             delivery = await _add_letter_after_sent(
-                page, cover_letter, expected_url=vacancy_url) if cover_letter else False
+                page, cover_letter, expected_url=page.url) if cover_letter else False
         except Exception as exc:
             # The application is already confirmed; a chat/DOM error cannot undo it.
             _log.warning("[part_hh] отклик отправлен, но досылка письма прервана (%s)", type(exc).__name__)

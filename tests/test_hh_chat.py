@@ -25,6 +25,18 @@ def test_vacancy_identity_ignores_tracking_but_not_another_id():
     assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://evil.test/vacancy/123")
 
 
+def test_regional_subdomain_is_same_vacancy_but_foreign_domain_is_not():
+    # B93: HH редиректит hh.ru/vacancy/N на региональный поддомен (spb.hh.ru) по региону
+    # аккаунта — это та же вакансия, а не смена страницы.
+    assert hh._same_vacancy("https://hh.ru/vacancy/123", "https://spb.hh.ru/vacancy/123")
+    assert hh._same_vacancy("https://spb.hh.ru/vacancy/123", "https://hh.ru/vacancy/123")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://spb.hh.ru/vacancy/124")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://hh.ru.evil.test/vacancy/123")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "http://spb.hh.ru/vacancy/123")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://evil@spb.hh.ru/vacancy/123")
+    assert not hh._same_vacancy("https://hh.ru/vacancy/123", "https://spb.hh.ru:444/vacancy/123")
+
+
 def test_main_vacancy_action_preferred_over_duplicate_footer_and_other_chats():
     page = MagicMock(url="https://hh.ru/vacancy/123")
     matches = page.locator.return_value

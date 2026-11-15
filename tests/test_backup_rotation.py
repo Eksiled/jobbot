@@ -77,3 +77,11 @@ def test_cli_dry_run_real_run_and_protection(tmp_path, capsys):
 def test_cli_missing_directory(tmp_path, capsys):
     assert main(["--dir", str(tmp_path / "missing")]) == 2
     assert "cannot list directory" in capsys.readouterr().err
+
+
+def test_cli_dry_run_missing_directory_is_empty_plan(tmp_path, capsys):
+    assert main(["--dir", str(tmp_path / "missing"), "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    assert "rotation: daily kept 0, manual kept 0, deleted 0 (dry run)" in captured.out
+    assert captured.err == ""
+    assert not (tmp_path / "missing").exists()

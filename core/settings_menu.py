@@ -29,6 +29,9 @@ PROVIDERS = ["deepseek", "ollama"]   # gemini не в цикле (лимит 20/
 _role_add_target: str | None = None
 _bg_tasks: set = set()
 
+# Путь к выбору профиля для ролей (подсказка в /addrole и справке); кнопки — в _panel_kb и _main_kb
+ROLES_PATH_HINT = "/panel → ⚙️ Настройки → 👔 Роли → профиль"
+
 _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраняются; LLM-провайдер — после перезапуска)"
 
 
@@ -567,7 +570,7 @@ async def setup(ctx: AppContext) -> None:
             return
         if data.startswith("pickrole:"):
             if c.resumes:
-                await cb.answer("Выберите профиль: /panel → HH → 👔 Роли → профиль", show_alert=True)
+                await cb.answer(f"Выберите профиль: {ROLES_PATH_HINT}", show_alert=True)
                 return
             try:
                 rid = int(data.split(":")[1])
@@ -729,7 +732,7 @@ async def setup(ctx: AppContext) -> None:
     async def on_addrole(msg: Message) -> None:
         global _role_add_target
         if ctx.app.cfg.resumes and not _role_add_target:
-            await msg.answer("Выберите профиль: /panel → HH → 👔 Роли → профиль")
+            await msg.answer(f"Выберите профиль: {ROLES_PATH_HINT}")
             return
         q = (msg.text or "").split(maxsplit=1)
         if len(q) < 2:

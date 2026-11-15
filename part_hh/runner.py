@@ -1037,10 +1037,10 @@ async def _alert_missing_roles_locked(ctx):
     labels = {b.key: b.title or b.key for b in bindings}
     for binding_key in sorted(pending):
         if binding_key == '__single__' and not bindings:
-            message = '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → HH → 👔 Роли'
+            message = '⚠️ Роли HH не заданы — поиск на HH пропущен. Задай в /panel → ⚙️ Настройки → 👔 Роли'
         else:
             message = (f'⚠️ У профиля «{labels[binding_key]}» не заданы роли HH — на HH он не ищется. '
-                       'Задай в /panel → HH → 👔 Роли')
+                       'Задай в /panel → ⚙️ Настройки → 👔 Роли')
         try:
             sent = await ctx.notifier.send(message)
             if sent is None:

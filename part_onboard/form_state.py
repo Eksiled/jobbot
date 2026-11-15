@@ -97,7 +97,7 @@ TEXT_NO_TRANSLATION = ("Перевод сделать не удалось — р
 LABEL_KEEP_TITLES = "Это должность, оставить"
 LABEL_TAKE_SUGGESTION = "Взять предложение"
 LABEL_KEEP_CURRENT = "Оставить как есть"
-ROLES_MISSING = "⚠️ Роли HH не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → HH → 👔 Роли"
+ROLES_MISSING = "⚠️ Роли HH не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → ⚙️ Настройки → 👔 Роли"
 
 _EXTRA_CODES = {BUTTON_CONFIRM: "c", BUTTON_NONE: "n", BUTTON_SKIP: "s"}
 _SKIP_FOR_NOW = "p"
@@ -500,7 +500,7 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
                  roles_line(draft["hh_roles"]) if draft["hh_roles"] else
                  "Не удалось подобрать роли HH; прежние роли сохранятся.")
     else:
-        roles = ("Роли HH не изменятся; редактируй их в /panel → HH → 👔 Роли"
+        roles = ("Роли HH не изменятся; редактируй их в /panel → ⚙️ Настройки → 👔 Роли"
                  if draft.get("redo") else roles_line(draft["hh_roles"]))
     lines = ["Вот твой профиль:", *summary_lines(values, eff, refs), "", roles]
     warning = roles_warning(draft["hh_roles_source"]) if (not draft.get("redo") or (changed and attempted and draft["hh_roles"])) and draft["hh_roles_source"] != "llm" else ""

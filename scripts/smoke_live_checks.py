@@ -6,6 +6,8 @@
 Что делает: читает `data/jobbot.log`, БД (только `mode=ro`), конфиг и профили установки и гоняет чистые
 функции ядра на фиксированных примерах (отрицание в запрещающих словах, уровни языков, разбор стран,
 нейтральное письмо, чистка каналов); `scripts/backup_db.ps1 -DryRun` печатает план бэкапов.
+Смоук #164 (заявки на вступление) гоняет реальные функции на КОПИИ БД (backup API из `mode=ro` во временный
+каталог, пути channel-файлов подменены на временные) с фейковым Telegram-клиентом — без сети и без записи в `data/`.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -249,6 +251,450 @@ def check_cleanup_and_unlisten(conn: sqlite3.Connection, extra_channels: list[st
         return fail(section, what, "; ".join(problems[:3]))
     shown = ", ".join(f"{k}: {v}" for k, v in sorted(kinds.items(), key=lambda p: str(p[0])))
     return ok(section, what, f"строк {len(rows)}, к чистке {len(queue)}, старых {len(legacy)}; unlisten — {shown}")
+
+
+# --------------------------- #164: заявки на вступление (копия БД + фейк Telegram) ---------------------------
+
+SECTION_164 = "#164 заявки"
+_P164 = "smk164_"   # префикс тестовых строк в копии БД
+
+
+def copy_db_to_temp(src: sqlite3.Connection, dest_dir: Path) -> Path:
+    """Копия боевой БД через backup API (источник — соединение `mode=ro`) во временный каталог."""
+    dest = dest_dir / "db_copy.sqlite"
+    target = sqlite3.connect(dest)
+    try:
+        src.backup(target)
+    finally:
+        target.close()
+    return dest
+
+
+def copy_db_with_retry(src: sqlite3.Connection, dest_dir: Path, attempts: int = 3, pause: float = 1.0,
+                       sleep: Callable[[float], None] | None = None) -> tuple[Path | None, str]:
+    """Класс B: «database is locked/busy» у занятой боевой БД — transient, а не вердикт. Повторяем с паузой,
+    после исчерпания попыток возвращаем (None, причина) — вызывающий отдаёт ⏭. Прочие ошибки — наружу."""
+    import time
+
+    pause_fn = sleep or time.sleep
+    reason = ""
+    for attempt in range(attempts):
+        try:
+            return copy_db_to_temp(src, dest_dir), ""
+        except sqlite3.OperationalError as exc:
+            text = str(exc).lower()
+            if "locked" not in text and "busy" not in text:
+                raise
+            reason = str(exc)
+            if attempt + 1 < attempts:
+                pause_fn(pause)
+    return None, reason
+
+
+class _FakeTgClient:
+    """Фейк Telethon-клиента: диалоги списком имён, отписки пишутся в `left`, сбой — `fail`."""
+
+    def __init__(self):
+        self.dialogs: list[str] = []
+        self.fail: Exception | None = None
+        self.left: list[str] = []
+
+    async def get_dialogs(self):
+        from types import SimpleNamespace
+        if self.fail is not None:
+            raise self.fail
+        return [SimpleNamespace(entity=SimpleNamespace(username=n, id=100 + i, access_hash=7))
+                for i, n in enumerate(self.dialogs)]
+
+    async def get_input_entity(self, entity):
+        from telethon.tl.types import InputPeerChannel
+        return InputPeerChannel(5, 6)
+
+    async def __call__(self, request):
+        self.left.append(request.channel.username)
+
+
+class _Smoke164:
+    """Окружение: копия БД, пути channel-файлов подменены на временные, фейковый Telegram. Без сети."""
+
+    def __init__(self, install: Install, db_path: Path, tmp: Path):
+        from core import config as c
+
+        self.tmp = tmp
+        self.cfg = install.cfg.model_copy(deep=True)
+        self.cfg.onboard.cleanup_delay_seconds = [0, 0]
+        self.cfg.onboard.pull_delay_seconds = [0, 0]
+        self.wait_days = self.cfg.onboard.request_wait_days
+        self._saved_paths = (c.EXTRA_CHANNELS_PATH, c.REMOVED_CHANNELS_PATH)
+        c.EXTRA_CHANNELS_PATH = tmp / "extra_channels.txt"
+        c.REMOVED_CHANNELS_PATH = tmp / "removed_channels.txt"
+        try:
+            self._init_runtime(db_path)
+        except BaseException:
+            c.EXTRA_CHANNELS_PATH, c.REMOVED_CHANNELS_PATH = self._saved_paths   # любой сбой — пути назад
+            raise
+
+    def _init_runtime(self, db_path: Path) -> None:
+        import asyncio
+        import logging
+        from types import SimpleNamespace
+
+        from core.db import DB
+
+        self.db = DB(db_path)
+        self.sent: list[str] = []
+        self.answers: list[str] = []
+        self.removed: list[str] = []
+        self.handlers: dict = {}
+        self.client = _FakeTgClient()
+
+        async def send(text, *args, **kwargs):
+            self.sent.append(text)
+
+        dp = SimpleNamespace(message=SimpleNamespace(register=self._register),
+                             callback_query=SimpleNamespace(register=self._register))
+        self.ctx = SimpleNamespace(
+            db=self.db, app=SimpleNamespace(cfg=self.cfg, config_file_channels=set()),
+            notifier=SimpleNamespace(send=send, dp=dp, owner_id=1),
+            log=logging.getLogger("smoke164"), tg_flood_until=0, monitoring_active=True,
+            background_status={}, tg_onboard_lock=asyncio.Lock(), tg_client=self.client,
+            tg_cleanup_task=None, tg_cleanup_channel=self._cleanup_channel,
+            tg_unlisten_channel=self._unlisten_channel)
+
+    def _register(self, handler, *filters):
+        self.handlers[handler.__name__] = handler
+
+    def close(self) -> None:
+        from core import config as c
+
+        c.EXTRA_CHANNELS_PATH, c.REMOVED_CHANNELS_PATH = self._saved_paths
+        self.db.close()
+
+    # Замыкания из part_tg_monitor.setup повторены на тех же реальных помощниках (`_cleanup_channel`,
+    # `_leave_from_dialogs`, `_unlisten_may_leave`); сама регистрация в Telethon не воспроизводится.
+    def _remove_listening(self, uname, row):
+        self.removed.append(uname)
+
+    async def _cleanup_channel(self, username, leave, dialogs):
+        from part_tg_monitor import _cleanup_channel
+        return await _cleanup_channel(self.ctx, self.client, self._remove_listening, username, leave, dialogs)
+
+    async def _unlisten_channel(self, username, leave, *, last_error=None):
+        from core.db import utcnow_iso
+        from part_tg_monitor import _leave_from_dialogs, _unlisten_may_leave
+        from part_tg_monitor.channel_onboard import normalize
+
+        uname = normalize(username)
+        row = next((r for r in self.db.onboard_list() if normalize(r["username"]) == uname), None)
+        leave = leave and _unlisten_may_leave(uname, row, getattr(self.ctx.app, "config_file_channels", set()))
+        result = "stopped"
+        if leave:
+            result = "left" if await _leave_from_dialogs(self.ctx, self.client, uname) else "not_found"
+        self._remove_listening(uname, row)
+        if row is not None:
+            self.db.onboard_mark(uname, status="left", left_at=utcnow_iso(), last_error=last_error)
+        return result
+
+    def reset_runtime(self, dialogs=(), fail=None) -> None:
+        """Свежий снимок диалогов. `dialogs=None` — пустой снимок (так выглядит обрыв связи)."""
+        import asyncio
+
+        from part_tg_monitor.channel_onboard_io import invalidate_dialogs
+        self.client.dialogs = [] if dialogs is None else [_P164 + "anchor", *dialogs]
+        self.client.fail = fail
+        self.client.left.clear()
+        self.removed.clear()
+        self.sent.clear()
+        self.answers.clear()
+        self.ctx.tg_onboard_lock = asyncio.Lock()
+        invalidate_dialogs(self.ctx)
+
+    def add_row(self, name: str, *, mode="push", **fields) -> str:
+        name = _P164 + name
+        self.db.onboard_enqueue([(name, mode, 1)])
+        self.db.onboard_mark(name, **fields)
+        return name
+
+    def row(self, name: str):
+        return next(r for r in self.db.onboard_list() if r["username"] == name)
+
+    def iso_ago(self, days: float) -> str:
+        from datetime import UTC, datetime, timedelta
+        return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+    async def command(self, name: str, text: str = "") -> int:
+        from types import SimpleNamespace
+
+        async def answer(reply, **kwargs):
+            self.answers.append(reply)
+            return SimpleNamespace(message_id=len(self.answers))
+        await self.handlers[name](SimpleNamespace(text=text, answer=answer))
+        return len(self.answers)
+
+    async def press(self, data: str, message_id: int) -> None:
+        import asyncio
+        from types import SimpleNamespace
+
+        from core import diagnostics
+
+        async def noop(*args, **kwargs):
+            return None
+        cb = SimpleNamespace(data=data, answer=noop,
+                             message=SimpleNamespace(message_id=message_id, edit_reply_markup=noop))
+        await self.handlers["on_onboard_cb"](cb)
+        if diagnostics._bg_tasks:
+            await asyncio.gather(*list(diagnostics._bg_tasks))
+
+
+def _run164(env: _Smoke164, scenario, dialogs=()):
+    import asyncio
+    env.reset_runtime(dialogs=dialogs)
+    return asyncio.run(scenario())
+
+
+def _verdict(what: str, problems: list[str], detail: str) -> Result:
+    return fail(SECTION_164, what, "; ".join(problems[:3])) if problems else ok(SECTION_164, what, detail)
+
+
+def check164_cleanup(env: _Smoke164) -> Result:
+    what = "/cleanup: «ждут одобрения заявки» и убрать заявку"
+    half = env.wait_days / 2
+    fresh = env.add_row("fresh", status="requested", requested_at=env.iso_ago(half))
+    shown = env.add_row("fresh2", status="requested", requested_at=env.iso_ago(half))
+
+    async def scenario():
+        from core.diagnostics import _run_onboard_cleanup
+        await env.command("on_cleanup")
+        text = env.answers[-1]
+        await _run_onboard_cleanup(env.ctx, "queue", {fresh})
+        return text
+
+    text = _run164(env, scenario)
+    problems = []
+    if "из них ждут одобрения заявки:" not in text or f"@{fresh}" not in text or f"@{shown}" not in text:
+        problems.append("в тексте /cleanup нет строки «из них ждут одобрения заявки: N — @…»")
+    after = env.row(fresh)
+    if after["status"] != "left" or fresh not in env.removed:
+        problems.append(f"заявка не снята: status={after['status']}, снята с прослушки={fresh in env.removed}")
+    if env.client.left:
+        problems.append(f"бот отписывался от канала, где только заявка: {env.client.left}")
+    return _verdict(what, problems, "строка «из них ждут одобрения заявки» есть; после «убрать» status=left, отписок 0")
+
+
+def check164_unlisten(env: _Smoke164) -> Result:
+    what = "/unlisten @канал с заявкой"
+    name = env.add_row("ask", status="requested", requested_at=env.iso_ago(env.wait_days / 2))
+
+    async def scenario():
+        message_id = await env.command("on_unlisten", f"/unlisten @{name}")
+        preview = env.answers[-1]
+        await env.press(f"onb:unl:go:{name}", message_id)
+        return preview
+
+    preview = _run164(env, scenario)
+    problems = []
+    if "заявка на вступление ждёт одобрения — перестану её ждать" not in preview:
+        problems.append(f"предпросмотр без «перестану её ждать»: {preview[:80]!r}")
+    if f"✅ @{name} убран: заявку больше не жду." not in env.sent:
+        problems.append(f"нет итога «убран: заявку больше не жду» (сообщения: {env.sent[:2]})")
+    if env.row(name)["status"] != "left":
+        problems.append("статус не left")
+    return _verdict(what, problems, "«перестану её ждать» → «убран: заявку больше не жду», status=left")
+
+
+def check164_expiry(env: _Smoke164) -> Result:
+    from part_tg_monitor import _index_dialogs_by_username
+    from part_tg_monitor import channel_onboard_io as io
+
+    what = f"срок request_wait_days={env.wait_days} дн.: истёкшая заявка → pull + request_expired"
+    old = env.iso_ago(env.wait_days + 1)
+    cached = env.add_row("expc", status="requested", requested_at=old, peer_id=11, access_hash=12)
+    uncached = env.add_row("expu", status="requested", requested_at=old)
+    young = env.add_row("young", status="requested", requested_at=env.iso_ago(env.wait_days / 2))
+
+    async def scenario():
+        for name in (cached, uncached, young):
+            await io.check_requested(env.ctx, env.client, _index_dialogs_by_username, env.row(name))
+
+    _run164(env, scenario)
+    problems = []
+    rows = {n: env.row(n) for n in (cached, uncached, young)}
+    if (rows[cached]["status"], rows[cached]["mode"]) != ("active", "pull") or rows[cached]["done_at"] is not None:
+        problems.append("истёкшая с peer не стала pull active без done_at")
+    if (rows[uncached]["status"], rows[uncached]["mode"]) != ("queued", "pull"):
+        problems.append("истёкшая без peer не стала pull в очереди")
+    if rows[young]["status"] != "requested":
+        problems.append("свежая заявка тронута до срока")
+    logged = {r["target"]: r["detail"] for r in env.db.conn.execute(
+        "SELECT target, detail FROM action_log WHERE action='request_expired'")}
+    if logged.get(cached) != "pull" or logged.get(uncached) != "queued" or young in logged:
+        problems.append(f"журнал request_expired неверен: { {k: v for k, v in logged.items() if k.startswith(_P164)} }")
+    return _verdict(what, problems, "с peer → pull active, без peer → pull в очереди, свежая не тронута; "
+                                    "в журнале request_expired")
+
+
+def check164_approved_late(env: _Smoke164) -> Result:
+    from part_tg_monitor import _index_dialogs_by_username
+    from part_tg_monitor import channel_onboard_io as io
+    from part_tg_monitor.channel_onboard import row_may_leave
+
+    what = "одобрили после срока: отписка только от подписки бота, was_member не трогается"
+    late = env.add_row("late", mode="pull", requested_at=env.iso_ago(env.wait_days + 1), bot_joined=1)
+    own = env.add_row("own", mode="pull", bot_joined=0)
+
+    async def scenario():
+        from core.diagnostics import _run_onboard_cleanup
+        problems = []
+        for name in (late, own):   # активация pull-строки: канал уже в диалогах
+            await io.process_one(env.ctx, env.client, env.row(name), None, _index_dialogs_by_username)
+        rows = {n: env.row(n) for n in (late, own)}
+        if rows[late]["was_member"] != 0 or not row_may_leave(rows[late]):
+            problems.append("одобренная после срока заявка записана как своя подписка")
+        if rows[own]["was_member"] != 1 or row_may_leave(rows[own]):
+            problems.append("собственная подписка потеряла was_member")
+        await env.command("on_unlisten", f"/unlisten @{late}")
+        if "отпишусь, если подписка есть" not in env.answers[-1]:
+            problems.append(f"/unlisten без «отпишусь, если подписка есть»: {env.answers[-1][:70]!r}")
+        env.client.left.clear()
+        await _run_onboard_cleanup(env.ctx, "queue", {late, own})
+        return problems
+
+    problems = _run164(env, scenario, dialogs=(late, own))
+    if env.client.left != [late]:
+        problems.append(f"/cleanup отписался от {env.client.left}, ждали только [{late}]")
+    if env.row(own)["was_member"] != 1:
+        problems.append("was_member своей подписки изменён")
+    return _verdict(what, problems, "late: was_member=0, отписка есть; own: was_member=1, отписки нет")
+
+
+def check164_connection_loss(env: _Smoke164) -> Result:
+    import asyncio
+
+    what = "обрыв связи при /cleanup: «Отписку от N … отложил»"
+    asked = env.add_row("lostask", status="requested", requested_at=env.iso_ago(1))
+    own = env.add_row("lostown", mode="pull", status="active", bot_joined=0, was_member=1)
+
+    async def scenario():
+        from core.diagnostics import _run_onboard_cleanup
+        await _run_onboard_cleanup(env.ctx, "queue", {asked, own})
+        deferred = list(env.sent)
+        env.reset_runtime(dialogs=(), fail=ConnectionError("fake network down"))
+        await _run_onboard_cleanup(env.ctx, "queue", {asked})
+        return deferred, list(env.sent)
+
+    env.reset_runtime(dialogs=None)    # пустой снимок диалогов — так выглядит обрыв связи
+    deferred, raised = asyncio.run(scenario())
+    problems = []
+    text = deferred[-1] if deferred else ""
+    if "Отписку от 1 канал отложил — не удалось проверить подписки, повтори позже" not in text:
+        problems.append(f"нет «Отписку от 1 канал отложил…»: {text[:120]!r}")
+    if env.row(own)["status"] != "left":
+        problems.append("канал без нужды в отписке не снят с прослушки")
+    if env.row(asked)["status"] != "requested":
+        problems.append("заявка, требующая отписки, снята без проверки подписок")
+    if not raised or "Очистка не начата" not in raised[-1]:
+        problems.append(f"ошибка соединения: нет «Очистка не начата» ({raised[-1:]})")
+    if env.client.left:
+        problems.append("при обрыве выполнена отписка")
+    return _verdict(what, problems, "пустой снимок: 1 отложен, ненужный снят с прослушки; "
+                                    "ConnectionError: «Очистка не начата», отписок 0")
+
+
+def check164_expired_counters(env: _Smoke164, tmp: Path) -> Result:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from core.db import DB
+    from part_tg_monitor import channel_onboard_io as io
+
+    what = "истёкшая заявка не в «+N новых» и без лишнего «онбординг завершён»"
+    problems = []
+    since, done, old = env.iso_ago(1), env.iso_ago(0), env.iso_ago(env.wait_days + 1)
+    expired = env.add_row("cnt_exp", mode="pull", status="active", done_at=done)
+    env.add_row("cnt_new", mode="pull", status="active", done_at=done)
+    plain = env.db.onboard_done_since(since)
+    env.db.onboard_mark(expired, requested_at=old)
+    with_mark = env.db.onboard_done_since(since)
+    if with_mark != plain - 1:
+        problems.append(f"истёкшая заявка учтена в «+N новых»: без метки {plain}, с меткой {with_mark}")
+
+    loop_db = DB(tmp / "loop.sqlite")    # отдельная пустая БД: в копии могут быть боевые строки очереди
+    ctx = SimpleNamespace(**{**vars(env.ctx), "db": loop_db})
+    loop_name = _P164 + "loop_exp"
+    loop_db.onboard_enqueue([(loop_name, "pull", 1)])
+    loop_db.onboard_mark(loop_name, requested_at=old, bot_joined=1)
+    ticks: list[str] = []
+
+    async def activate(ctx_, client, row, join, index_dialogs):
+        ticks.append(row["username"])
+        loop_db.onboard_mark(row["username"], status="active", done_at=io.utcnow_iso())
+
+    async def stop_after_tick(ctx_, name, delay):
+        if ticks:
+            raise asyncio.CancelledError
+
+    async def idle(*args, **kwargs):
+        return None
+
+    env.reset_runtime()
+    ctx.tg_onboard_lock = env.ctx.tg_onboard_lock
+    try:
+        with mock.patch.object(io, "process_one", activate), \
+                mock.patch.object(io, "background_sleep", stop_after_tick), \
+                mock.patch.object(io, "maybe_check_manual_unsubscribes", idle):
+            try:
+                asyncio.run(io.onboard_loop(ctx, None, None, None))
+            except asyncio.CancelledError:
+                pass
+        if ticks != [loop_name]:
+            problems.append(f"истёкшая заявка не обработана циклом: {ticks}")
+        if env.sent:
+            problems.append(f"лишнее сообщение «онбординг завершён»: {env.sent[0][:60]!r}")
+        if loop_db.get_meta("onboard_batch_started") is not None:
+            problems.append("истёкшая заявка открыла пакет онбординга")
+    finally:
+        loop_db.close()
+    return _verdict(what, problems, "done_since не считает истёкшую; цикл обработал её без «завершён» и без пакета")
+
+
+def check_164(install: Install | None, src: sqlite3.Connection | None) -> list[Result]:
+    """Смоук #164 на КОПИИ боевой БД (backup API из mode=ro) во временном каталоге; пути channel-файлов
+    подменены на временные, Telegram — фейк. Боевая БД и data/ не меняются."""
+    import tempfile
+
+    if install is None:
+        return [skip(SECTION_164, "смоук #164", "конфиг установки не загрузился")]
+    if src is None:
+        return [skip(SECTION_164, "смоук #164", "нет боевой БД для копии")]
+    with tempfile.TemporaryDirectory(prefix="jobbot_smoke164_") as tmpname:
+        tmp = Path(tmpname)
+        env = None
+        try:
+            copy, busy = copy_db_with_retry(src, tmp)
+            if copy is None:
+                return [skip(SECTION_164, "смоук на копии БД", f"боевая БД занята, копия не снялась: {busy}")]
+            env = _Smoke164(install, copy, tmp)
+            import asyncio
+
+            from core.diagnostics import setup
+            asyncio.run(setup(env.ctx))
+            results: list[Result] = []
+            for what, func in (
+                ("/cleanup: заявки", lambda: check164_cleanup(env)),
+                ("/unlisten: заявка", lambda: check164_unlisten(env)),
+                ("срок и request_expired", lambda: check164_expiry(env)),
+                ("одобрили после срока", lambda: check164_approved_late(env)),
+                ("обрыв связи при /cleanup", lambda: check164_connection_loss(env)),
+                ("счётчики истёкшей заявки", lambda: check164_expired_counters(env, tmp)),
+            ):
+                results += run_check(SECTION_164, what, func)
+            return results
+        except Exception as exc:  # noqa: BLE001 — сбой подготовки = ❌ с причиной
+            return [fail(SECTION_164, "подготовка копии БД", f"{type(exc).__name__}: {exc}")]
+        finally:
+            if env is not None:
+                env.close()
 
 
 # --------------------------- конфиг и профили ---------------------------
@@ -518,6 +964,7 @@ def run_all(root: Path) -> list[Result]:
             extra = read_extra_channels(root)
             results += run_check("каналы", "cleanup_sets / classify_unlisten",
                                  lambda: check_cleanup_and_unlisten(conn, extra))
+            results += run_check(SECTION_164, "смоук на копии БД", lambda: check_164(install, conn))
         finally:
             conn.close()
     if install is None:

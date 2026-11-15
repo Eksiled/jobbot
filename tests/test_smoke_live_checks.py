@@ -303,3 +303,140 @@ def test_profile_complete_detection():
     assert smoke._profile_complete(None) is None
     assert smoke._profile_complete(smoke.Install(ROOT, None, {})) is False
     assert smoke._profile_complete(smoke.Install(ROOT, None, {"x": Profile()})) is False
+
+
+# --------------------------- #164: смоук на копии БД ---------------------------
+
+def _source_db(tmp_path):
+    from core.db import DB
+    path = tmp_path / "src.sqlite"
+    db = DB(path)
+    db.onboard_enqueue([("realrow", "push", 1)])
+    db.close()
+    return path
+
+
+def test_check_164_passes_and_never_touches_source(tmp_path, monkeypatch):
+    import hashlib
+
+    import core.config as config
+    from core.config import Config
+
+    # сторожевые файлы вместо реальной data/: тест не зависит от файлов машины и работающего бота
+    extra, removed = tmp_path / "guard_extra.txt", tmp_path / "guard_removed.txt"
+    extra.write_text("guard_extra", encoding="utf-8")
+    removed.write_text("guard_removed", encoding="utf-8")
+    monkeypatch.setattr(config, "EXTRA_CHANNELS_PATH", extra)
+    monkeypatch.setattr(config, "REMOVED_CHANNELS_PATH", removed)
+    src_path = _source_db(tmp_path)
+    before = hashlib.sha256(src_path.read_bytes()).hexdigest()
+    install = smoke.Install(tmp_path, Config(), {})
+    conn = smoke.open_ro(src_path)
+    try:
+        results = smoke.check_164(install, conn)
+    finally:
+        conn.close()
+    assert [r.status for r in results] == [smoke.OK] * 6, [r.line() for r in results]
+    assert hashlib.sha256(src_path.read_bytes()).hexdigest() == before   # исходная БД не тронута
+    assert (extra, removed) == (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)   # пути возвращены
+    assert extra.read_text(encoding="utf-8") == "guard_extra"      # смоук писал не сюда
+    assert removed.read_text(encoding="utf-8") == "guard_removed"
+
+
+def test_check_164_uses_configured_wait_days(tmp_path):
+    from core.config import Config
+
+    cfg = Config()
+    cfg.onboard.request_wait_days = 3
+    conn = smoke.open_ro(_source_db(tmp_path))
+    try:
+        results = smoke.check_164(smoke.Install(tmp_path, cfg, {}), conn)
+    finally:
+        conn.close()
+    assert any("request_wait_days=3" in r.what for r in results)
+    assert all(r.status == smoke.OK for r in results), [r.line() for r in results]
+
+
+def test_check_164_skips_without_install_or_db(tmp_path):
+    from core.config import Config
+
+    assert [r.status for r in smoke.check_164(None, None)] == [smoke.SKIP]
+    assert [r.status for r in smoke.check_164(smoke.Install(tmp_path, Config(), {}), None)] == [smoke.SKIP]
+
+
+def test_copy_db_to_temp_is_independent_copy(tmp_path):
+    src_path = _source_db(tmp_path)
+    conn = smoke.open_ro(src_path)
+    dest_dir = tmp_path / "copy"
+    dest_dir.mkdir()
+    try:
+        copy = smoke.copy_db_to_temp(conn, dest_dir)
+    finally:
+        conn.close()
+    assert copy.parent == dest_dir
+    copied = sqlite3.connect(copy)
+    assert copied.execute("SELECT username FROM channel_onboard").fetchall() == [("realrow",)]
+    copied.execute("DELETE FROM channel_onboard")
+    copied.commit()
+    copied.close()
+    assert sqlite3.connect(src_path).execute("SELECT COUNT(*) FROM channel_onboard").fetchone()[0] == 1
+
+
+def test_copy_db_with_retry_locked_gives_skip_not_fail(tmp_path):
+    class Locked:
+        def backup(self, target):
+            raise sqlite3.OperationalError("database is locked")
+
+    pauses = []
+    copy, reason = smoke.copy_db_with_retry(Locked(), tmp_path, attempts=3, pause=0.5, sleep=pauses.append)
+    assert copy is None and "locked" in reason
+    assert pauses == [0.5, 0.5]    # паузы между попытками, не после последней
+
+    class Other:
+        def backup(self, target):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    import pytest
+    with pytest.raises(sqlite3.OperationalError):
+        smoke.copy_db_with_retry(Other(), tmp_path, sleep=pauses.append)
+
+
+def test_copy_db_with_retry_recovers_after_transient_lock(tmp_path):
+    src_path = _source_db(tmp_path)
+    real = smoke.open_ro(src_path)
+    calls = []
+
+    class Flaky:
+        def backup(self, target):
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is busy")
+            real.backup(target)
+
+    try:
+        copy, reason = smoke.copy_db_with_retry(Flaky(), tmp_path, sleep=lambda _: None)
+    finally:
+        real.close()
+    assert copy is not None and copy.exists() and reason == ""
+
+
+def test_check_164_locked_source_is_skip(tmp_path, monkeypatch):
+    from core.config import Config
+
+    monkeypatch.setattr(smoke, "copy_db_with_retry", lambda src, dest: (None, "database is locked"))
+    results = smoke.check_164(smoke.Install(tmp_path, Config(), {}), object())
+    assert [r.status for r in results] == [smoke.SKIP] and "locked" in results[0].detail
+
+
+def test_smoke164_restores_config_paths_when_constructor_fails(tmp_path, monkeypatch):
+    import pytest
+
+    import core.config as config
+    from core.config import Config
+
+    before = (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)
+    broken = tmp_path / "broken.sqlite"
+    broken.write_bytes(b"not a sqlite database" * 100)
+    with pytest.raises(Exception):  # noqa: B017, PT011 — любая ошибка открытия БД
+        smoke._Smoke164(smoke.Install(tmp_path, Config(), {}), broken, tmp_path)
+    assert before == (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)

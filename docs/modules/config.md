@@ -10,6 +10,7 @@
 - `OnboardCfg.direction_min_job_share` — порог доли вакансий для направления каталога (0..1, по умолчанию 0.3); задаётся в `config.yaml` в секции `onboard`.
 - `load_app(config_path, profile_path, config_local_path, profile_local_path) -> App` — сборка.
 - `load_cfg(config_path, config_local_path) -> Config` (13.11, правило «агрегатор») — только `Config`: config.yaml + config.local + `data/overrides.yaml`, без `.env`/профилей; `load_app` зовёт его же. Нужен скриптам каталога (`catalog_build.py`, `catalog_cleanup.py`): сбой загрузки → выход с ошибкой, НЕ дефолты (иначе молча теряется список исключений оператора).
+  **Дефолты `config_local_path`/`profile_local_path` = `None` → подставляются `CONFIG_LOCAL_PATH`/`PROFILE_LOCAL_PATH` в момент вызова** (15.11, #125/B94): прибитые при импорте дефолты не патчились monkeypatch — тесты зависели от реальных файлов оператора.
   Порядок мёржа: `config.yaml` → `config.local.yaml` (оператор) → `data/overrides.yaml` (меню бота,
   поверх всего). Затем домёрживает `data/extra_channels.txt` и вычитает `data/removed_channels.txt`.
 - `load_profiles(root, resumes) -> dict[str, Profile]` (07.11) — профили биндингов (`root / binding.profile`);

@@ -10,6 +10,10 @@ def paths(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
     monkeypatch.setattr(config, "EXTRA_CHANNELS_PATH", tmp_path / "extra_channels.txt")
     monkeypatch.setattr(config, "REMOVED_CHANNELS_PATH", tmp_path / "removed_channels.txt")
+    # #125: изоляция от реальных локальных конфигов оператора (config.local.yaml /
+    # profile.local.yaml) — иначе после /onboard тесты зависят от файлов машины.
+    monkeypatch.setattr(config, "CONFIG_LOCAL_PATH", tmp_path / "config.local.yaml")
+    monkeypatch.setattr(config, "PROFILE_LOCAL_PATH", tmp_path / "profile.local.yaml")
     settings = config.Settings(_env_file=None)
     monkeypatch.setattr(config, "Settings", lambda: settings)
     return tmp_path
@@ -71,5 +75,22 @@ def test_duplicate_resume_keys_are_rejected(paths):
         {"key": "lead", "title": "Первый", "profile": "lead.yaml"},
         {"key": "lead", "title": "Второй", "profile": "lead.yaml"},
     ]})
+    with pytest.raises(ValueError, match="lead"):
+        config.load_app(config_path=config_path)
+
+
+def test_operator_local_config_is_read_only_from_patched_location(paths):
+    # #125: config.local.yaml подмешивается по перенаправленному пути, а не из
+    # реального конфига оператора. Раньше дефолты в load_cfg/load_app были прибиты
+    # при импорте — патч констант не действовал, и тесты зависели от файлов машины.
+    # Здесь дубль ключей приходит ТОЛЬКО из «операторского» local-файла: если бы он
+    # не читался, ошибки не было бы вовсе.
+    _write_yaml(paths / "lead.yaml", {"name": "Lead"})
+    _write_yaml(paths / "config.local.yaml", {"resumes": [
+        {"key": "lead", "title": "Первый", "profile": "lead.yaml"},
+        {"key": "lead", "title": "Второй", "profile": "lead.yaml"},
+    ]})
+    config_path = paths / "config.yaml"
+    _write_yaml(config_path, {})
     with pytest.raises(ValueError, match="lead"):
         config.load_app(config_path=config_path)

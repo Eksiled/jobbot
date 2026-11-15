@@ -406,3 +406,16 @@ def test_native_commands_only_panel():
                     and isinstance(n.func, ast.Attribute) and n.func.attr == 'set_my_commands')
     assert len(commands.elts) == 1
     assert next(k.value.value for k in commands.elts[0].keywords if k.arg == 'command') == 'panel'
+
+
+def test_roles_path_hint_matches_real_buttons():
+    """Подсказка «/panel → ⚙️ Настройки → 👔 Роли → профиль» должна вести по реально существующим кнопкам."""
+    parts = [p.strip() for p in menu.ROLES_PATH_HINT.split('→')]
+    assert parts[0] == '/panel' and len(parts) == 4
+    panel_texts = [b.text for row in menu._panel_kb().inline_keyboard for b in row]
+    main_texts = [b.text for row in menu._main_kb(context()).inline_keyboard for b in row]
+    assert any(t.startswith(parts[1]) for t in panel_texts)   # «⚙️ Настройки ▸»
+    assert parts[2] in main_texts                             # «👔 Роли»
+    # в справке мульти-профильного режима путь тот же, старого («HH → Роли») нет
+    helped = diagnostics.help_text(NS(resumes=[1]))
+    assert menu.ROLES_PATH_HINT in helped and 'HH → 👔 Роли' not in helped

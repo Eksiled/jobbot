@@ -99,8 +99,9 @@ _HELP = (
 
 def help_text(cfg):
     if getattr(cfg, 'resumes', None):
+        from core.settings_menu import ROLES_PATH_HINT
         return _HELP.replace('/addrole <слово> — добавить роль HH в пул (поиск по справочнику)',
-                             '/panel → HH → 👔 Роли → профиль — добавить роль HH в пул (поиск по справочнику)')
+                             f'{ROLES_PATH_HINT} — добавить роль HH в пул (поиск по справочнику)')
     return _HELP
 
 

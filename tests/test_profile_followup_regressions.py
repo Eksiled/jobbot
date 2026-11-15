@@ -19,9 +19,9 @@ def test_multi_profile_role_hints_and_single_mode():
     multi = Config(resumes=[ResumeBinding(key='a', title='A', profile='a.yaml')])
     assert '/addrole' in help_text(single)
     assert '/addrole' not in help_text(multi)
-    assert '/panel → HH → 👔 Роли' in help_text(multi)
+    assert '/panel → ⚙️ Настройки → 👔 Роли' in help_text(multi)
     # The questionnaire always creates a profile binding, so its hint is the per-profile path.
-    assert '/panel → HH → 👔 Роли' in roles_line([]) and '/addrole' not in roles_line([])
+    assert '/panel → ⚙️ Настройки → 👔 Роли' in roles_line([]) and '/addrole' not in roles_line([])
     assert roles_line([{'id': 1, 'name': 'Role'}]) == 'Роли HH: Role'
 
 
@@ -33,7 +33,7 @@ def test_missing_roles_alert_has_profile_path_only():
              notifier=NS(send=AsyncMock(return_value=1)), log=logging.getLogger(__name__))
     asyncio.run(_alert_missing_roles(ctx))
     text = ctx.notifier.send.await_args.args[0]
-    assert '/panel → HH → 👔 Роли' in text and '/addrole' not in text
+    assert '/panel → ⚙️ Настройки → 👔 Роли' in text and '/addrole' not in text
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])

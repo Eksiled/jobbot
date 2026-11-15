@@ -258,3 +258,23 @@ def test_decode_console_utf8_and_oem():
     assert smoke.decode_console("Привет".encode()) == "Привет"
     assert smoke.decode_console(None) == ""
     assert isinstance(smoke.decode_console("Привет".encode("cp866")), str)  # OEM-ветка не падает
+
+
+_INCOMPLETE_LINE = "2026-11-15 01:22:30 WARNING jobbot: [scoring_v2] профиль 'x' неполный — v2 для него выключен\n"
+
+
+def test_incomplete_before_first_complete_profile_is_not_fail(tmp_path):
+    # фон ещё ждёт первую анкету: строка «неполный» — не сбой
+    waiting = ("2026-11-15 01:22:25 INFO    jobbot: LLM: deepseek (deepseek-chat): да\n" + _INCOMPLETE_LINE
+               + "2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n")
+    assert smoke.parse_log(waiting).incomplete == []
+    # профиль заполнили: строки ДО границы не считаются, ПОСЛЕ границы — считаются
+    ready = ("2026-11-15 01:22:25 INFO    jobbot: LLM: deepseek (deepseek-chat): да\n" + _INCOMPLETE_LINE
+             + "2026-11-15 01:23:01 INFO    jobbot: [background] first complete profile — starting 2 deferred tasks\n"
+             "2026-11-15 01:23:01 INFO    jobbot: [background] started habr\n"
+             "2026-11-15 01:23:02 INFO    jobbot: Jobbot запущен.\n")
+    assert smoke.parse_log(ready).incomplete == []
+    assert len(smoke.parse_log(ready + _INCOMPLETE_LINE).incomplete) == 1
+    # без границы, но фон работает — неполный профиль по-прежнему ❌
+    running = NEW_RUN.replace("INFO    jobbot: Catalog", _INCOMPLETE_LINE.strip() + "\n2026-11-15 01:23:03 INFO    jobbot: Catalog")
+    assert len(smoke.parse_log(running).incomplete) == 1

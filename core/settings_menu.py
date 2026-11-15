@@ -30,6 +30,7 @@ _role_add_target: str | None = None
 _bg_tasks: set = set()
 
 # Путь к выбору профиля для ролей (подсказка в /addrole и справке); кнопки — в _panel_kb и _main_kb
+_ROLES_COARSE_HINT = "У HH роли укрупнённые: ищи общим словом"
 ROLES_PATH_HINT = "/panel → ⚙️ Настройки → 👔 Роли → профиль"
 
 _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраняются; LLM-провайдер — после перезапуска)"
@@ -740,20 +741,28 @@ async def setup(ctx: AppContext) -> None:
             return
         try:
             hits = catalogs.search_roles(q[1])
+            nearest = {} if hits else catalogs.search_roles_nearest(q[1])
         except Exception:
             await msg.answer("Не удалось получить справочник ролей HH (сеть?). Позже.")
             return
-        if not hits:
+        if not hits and not nearest:
             await msg.answer(
                 "Ничего не нашёл. Справочник ролей HH — на РУССКОМ, ищи русским словом (по части слова): "
                 "/addrole аналитик · /addrole продаж · /addrole персонал.\n"
-                "Английских названий ролей в справочнике HH нет — ищи русский аналог.")
+                "Английских названий ролей в справочнике HH нет — ищи русский аналог.\n"
+                + _ROLES_COARSE_HINT + ".")
             return
+        header = f"Роли по «{q[1]}» — выбери, что добавить:"
+        if not hits:
+            hits = nearest
+            example = (next(iter(nearest.values())).split()[0].lower())
+            header = (f"Точного совпадения нет — ближайшие роли справочника по «{q[1]}»:\n"
+                      + f"{_ROLES_COARSE_HINT} (например «{example}»).")
         target = _role_add_target
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [_btn(f"➕ {name}", f"pickroleb:{target}:{i}" if target else f"pickrole:{i}")]
             for i, name in hits.items()])
-        await msg.answer(f"Роли по «{q[1]}» — выбери, что добавить:", reply_markup=kb)
+        await msg.answer(header, reply_markup=kb)
         _role_add_target = None
 
     async def on_autodiscover(msg: Message) -> None:

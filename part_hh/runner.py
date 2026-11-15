@@ -1394,6 +1394,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 await nf.send(f"📋 У «{v['title']}» анкета работодателя — авто-отклик не "
                               f"шлю, ответь вручную:\n{v['url']}",
                               reply_markup=manual_needed_keyboard(v['id']))
+            elif st == "foreign_declined":
+                ctx.db.update_hh(v["id"], status="needs_manual",
+                                 skip_reason="зарубежная вакансия — подтверждение «другая страна» не получено")
+                await nf.send(f"🌍 Отклик на «{v['title']}» не отправлен: вакансия в другой "
+                              f"стране, подтверждения нет. Если хочешь откликнуться — "
+                              f"сделай это вручную на сайте:\n{v['url']}",
+                              reply_markup=manual_needed_keyboard(v['id']))
             elif st == "unknown":
                 detail = res.get("detail", "HH не подтвердил результат отправки")
                 ctx.db.update_hh(v["id"], status="needs_manual", skip_reason=detail)
@@ -1471,6 +1478,36 @@ async def _defer_markup_draft(ctx, vac_id):
     await ctx.notifier.send(block.MARKUP_PAUSE_NOTICE + '\nВакансия отложена — найдёшь в /deferred.')
 
 
+async def _ask_foreign_apply(ctx, vac_id, timeout_s: int = 300):
+    """HITL-подтверждение модалки HH «другая страна» (#170): спрашиваем владельца,
+    нажимать ли «Все равно откликнуться». Молчание за timeout_s, отмена или ошибка —
+    отказ (fail-safe, отклик не отправляется)."""
+    row = ctx.db.hh_get(vac_id)
+    title = row['title'] if row else vac_id
+    try:
+        choice = await asyncio.wait_for(
+            ctx.notifier.choose(
+                header=(f"🌍 «{title}» — HH: вакансия в другой стране.\n"
+                        "Отклик НЕ отправлен: HH просит подтверждение.\n"
+                        "Нажать «Все равно откликнуться»?"),
+                options=[("apply", "🌍 Всё равно откликнуться"),
+                         ("skip", "❌ Не откликаться")],
+                default_key="skip", allow_cancel=True),
+            timeout=timeout_s)
+    except TimeoutError:
+        ctx.log.warning("[part_hh] модалка «другая страна»: нет ответа владельца за %d с — "
+                        "отклик отменён", timeout_s)
+        return False
+    except Exception as exc:
+        ctx.log.warning("[part_hh] модалка «другая страна»: запрос подтверждения не удался (%s)",
+                        type(exc).__name__)
+        return False
+    approved = choice == "apply"
+    ctx.log.info("[part_hh] модалка «другая страна»: решение владельца — %s",
+                 "откликнуться" if approved else "отказ")
+    return approved
+
+
 async def _submit_locked(ctx, vac_id, url, cover_text, chosen_key, *, dry_run, release_claim=False):
     if not dry_run and profile_is_empty(ctx.app.profile):
         if release_claim:
@@ -1497,7 +1534,8 @@ async def _submit_locked(ctx, vac_id, url, cover_text, chosen_key, *, dry_run, r
             return await apply_to_vacancy(
                 page, url, cover_text, SCREENSHOTS, dry_run=dry_run,
                 resume_hash=rh, resume_title=rt,
-                on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status))
+                on_status=lambda status: ctx.db.hh_set_apply_status(vac_id, status),
+                on_foreign_modal=lambda: _ask_foreign_apply(ctx, vac_id))
     except HHPaused:
         row = ctx.db.hh_get(vac_id)
         if release_claim and row and row['status'] == 'drafted':
@@ -1648,6 +1686,12 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
                          skip_reason="анкета работодателя")
         await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
                       f"ответь вручную:\n{url}", reply_markup=manual_needed_keyboard(vac_id))
+    elif st == "foreign_declined":
+        ctx.db.update_hh(vac_id, status="needs_manual",
+                         skip_reason="зарубежная вакансия — подтверждение «другая страна» не получено")
+        await nf.send(f"🌍 Отклик на «{title}» не отправлен: вакансия в другой стране, "
+                      f"подтверждения нет. Если хочешь откликнуться — сделай это вручную "
+                      f"на сайте:\n{url}", reply_markup=manual_needed_keyboard(vac_id))
     elif st == "unknown":
         detail = res.get("detail", "HH не подтвердил результат отправки")
         ctx.db.update_hh(vac_id, status="needs_manual", skip_reason=detail)

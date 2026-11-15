@@ -54,6 +54,14 @@ _APPLICATION_SUCCESS_MARKERS = (
     "отклик отправлен",
     "резюме доставлено",
 )
+# Модалка «другая страна» (#170): для зарубежной вакансии HH после «Откликнуться»
+# показывает предупреждение с кнопками «Все равно откликнуться» / «Отменить» и без
+# подтверждения отклик не уходит. Кнопка подтверждения нажимается ТОЛЬКО по решению
+# владельца (HITL через on_foreign_modal) — автоматика за пользователя это не решает.
+_FOREIGN_MODAL_MARKERS = (
+    "вы откликаетесь на вакансию в другой стране",
+)
+_FOREIGN_CONFIRM_ACTION = re.compile(r"^вс[её] равно откликнуться$", re.I)
 _RESPONSE_FORM_TIMEOUT_MS = 30_000
 _LETTER_FIELD_TIMEOUT_MS = 8_000
 _PRE_APPLY_DELAY_MS = (1500, 4500)  # рандомная пауза перед откликом (анти-бот на свежих вакансиях)
@@ -112,6 +120,8 @@ async def _wait_for_response_state(page, timeout_ms: int = _RESPONSE_FORM_TIMEOU
         body = _normalized_body(await page.locator("body").inner_text())
         if has_questionnaire(page.url, body):
             return "questionnaire"
+        if has_foreign_modal(body):
+            return "foreign_modal"
         if await _visible_match(page.locator(SEL_SUBMIT)):
             return "letter_form"
         if await _visible_match(page.get_by_text("Приложить сопроводительное письмо", exact=True)):
@@ -444,6 +454,14 @@ def has_questionnaire(url: str | None, body_lower: str) -> bool:
     return any(m in body_lower for m in _QUESTIONNAIRE_MARKERS)
 
 
+def has_foreign_modal(body_lower: str) -> bool:
+    """Чистый детект модалки «другая страна» по тексту страницы (тестируемо, без браузера).
+
+    Маркер — полная фраза предупреждения HH; бытовые упоминания («работа в другой
+    стране» и т.п.) её не содержат и не матчатся (класс A)."""
+    return any(m in body_lower for m in _FOREIGN_MODAL_MARKERS)
+
+
 async def _shot(page, screenshots_dir: Path, tag: str) -> str:
     try:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -505,9 +523,15 @@ async def _select_resume(page, resume_hash: str, resume_title: str) -> str:
 
 async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                            screenshots_dir: Path, dry_run: bool = True,
-                           on_status=None, resume_hash: str = '', resume_title: str = '') -> dict:
+                           on_status=None, resume_hash: str = '', resume_title: str = '',
+                           on_foreign_modal=None) -> dict:
     """Откликнуться. -> {status, detail, screenshot}.
-    status: sent / already / blocked / failed / dry_run / questionnaire / unknown."""
+    status: sent / already / blocked / failed / dry_run / questionnaire / unknown /
+    foreign_declined.
+    on_foreign_modal — async-колбэк подтверждения владельца для модалки «другая
+    страна» (#170): возвращает True — нажимаем «Все равно откликнуться», иначе
+    отклик не отправляется. Без колбэка модалка всегда трактуется как отказ
+    (fail-safe)."""
     if not dry_run and not cover_letter.strip():
         return {"status": "failed", "detail": "пустое сопроводительное; отклик не отправлен",
                 "screenshot": ""}
@@ -569,6 +593,37 @@ async def apply_to_vacancy(page, vacancy_url: str, cover_letter: str,
                 "screenshot": ""}
     await respond.click()
     state = await _wait_for_response_state(page)
+    if state == "foreign_modal":
+        # Модалка «другая страна» (#170): HH ждёт явного подтверждения. До клика
+        # «Все равно откликнуться» отклик точно не отправлен — безопасно ждать
+        # решения владельца; молчание/ошибка = отказ (fail-safe, класс B).
+        approved = False
+        if on_foreign_modal is not None:
+            try:
+                approved = bool(await on_foreign_modal())
+            except Exception as exc:
+                _log.warning("[part_hh] модалка «другая страна»: подтверждение владельца "
+                             "не получено (%s)", type(exc).__name__)
+        if not approved:
+            _log.info("[part_hh] модалка «другая страна»: отклик отменён "
+                      "(нет подтверждения владельца)")
+            return {"status": "foreign_declined",
+                    "detail": "вакансия в другой стране: HH просит подтверждение, "
+                              "владелец не подтвердил — отклик не отправлен",
+                    "screenshot": await _shot(page, screenshots_dir, "foreign_modal")}
+        confirm = await _unique_visible(page.get_by_role("button", name=_FOREIGN_CONFIRM_ACTION))
+        if confirm is None:
+            return {"status": "unknown",
+                    "detail": "модалка «другая страна»: кнопка подтверждения не найдена; "
+                              "проверь «Мои отклики» перед повтором",
+                    "screenshot": await _shot(page, screenshots_dir, "foreign_modal_no_button")}
+        await confirm.click()
+        state = await _wait_for_response_state(page)
+        if state == "foreign_modal":
+            return {"status": "unknown",
+                    "detail": "модалка «другая страна» не закрылась после подтверждения; "
+                              "проверь «Мои отклики» перед повтором",
+                    "screenshot": await _shot(page, screenshots_dir, "foreign_modal_stuck")}
     if state == 'blocked':
         return {"status": "blocked", "detail": "капча во время отклика", "sent_possible": True,
                 "screenshot": await _shot(page, screenshots_dir, 'captcha')}

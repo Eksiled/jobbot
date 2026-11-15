@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import part_hh.apply as hh_apply
-from part_hh.apply import _CHAT_ACTION, application_confirmed, has_questionnaire
+from part_hh.apply import _CHAT_ACTION, application_confirmed, has_foreign_modal, has_questionnaire
 from part_hh.ranking import parse_hh_date
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -685,3 +685,90 @@ def test_publication_date_dom_fixture():
     assert dt is not None
     assert (dt.year, dt.month, dt.day, dt.hour) == (2026, 10, 26, 15)
     assert dt.utcoffset().total_seconds() == 0
+
+
+# --- #170: модалка HH «другая страна» ---
+
+def test_foreign_modal_detection_exact_phrase():
+    body = "внимание! вы откликаетесь на вакансию в другой стране. все равно откликнуться отменить"
+    assert has_foreign_modal(body) is True
+
+
+def test_foreign_modal_no_false_positive_on_casual_text():
+    # Класс A: бытовые упоминания без полной фразы HH не матчатся
+    assert has_foreign_modal("работа в другой стране, релокация возможна") is False
+    assert has_foreign_modal("описание вакансии, требования, условия") is False
+    assert has_foreign_modal("") is False
+
+
+def _foreign_modal_setup(monkeypatch, state_sequence):
+    """Страница вакансии, после «Откликнуться» — заданная последовательность состояний."""
+    page = MagicMock(url="https://hh.ru/vacancy/123", goto=AsyncMock(),
+                     wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(return_value="description")
+    page.locator.return_value.first.count = AsyncMock(return_value=0)
+    respond = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(return_value=respond))
+    monkeypatch.setattr(hh_apply, "_wait_for_response_state",
+                        AsyncMock(side_effect=state_sequence))
+    monkeypatch.setattr(hh_apply, "_shot", AsyncMock(return_value="shot"))
+    return page, respond
+
+
+def test_foreign_modal_without_callback_declines_safely(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal"])
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False))
+    assert result["status"] == "foreign_declined"
+
+
+def test_foreign_modal_owner_decline_never_clicks_confirm(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal"])
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock())
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False,
+        on_foreign_modal=AsyncMock(return_value=False)))
+    assert result["status"] == "foreign_declined"
+    hh_apply._unique_visible.assert_not_awaited()
+
+
+def test_foreign_modal_callback_error_declines_safely(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal"])
+    failing = AsyncMock(side_effect=RuntimeError("notifier down"))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False,
+        on_foreign_modal=failing))
+    assert result["status"] == "foreign_declined"
+
+
+def test_foreign_modal_owner_approval_clicks_and_sends(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal", "sent"])
+    confirm = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(return_value=confirm))
+    monkeypatch.setattr(hh_apply, "_add_letter_after_sent", AsyncMock(return_value=True))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False,
+        on_foreign_modal=AsyncMock(return_value=True)))
+    assert result["status"] == "sent"
+    confirm.click.assert_awaited_once()
+
+
+def test_foreign_modal_approval_without_button_is_unknown(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal"])
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(return_value=None))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False,
+        on_foreign_modal=AsyncMock(return_value=True)))
+    assert result["status"] == "unknown"
+
+
+def test_foreign_modal_reappearing_after_confirm_is_unknown(monkeypatch, tmp_path):
+    page, _ = _foreign_modal_setup(monkeypatch, ["foreign_modal", "foreign_modal"])
+    confirm = MagicMock(click=AsyncMock())
+    monkeypatch.setattr(hh_apply, "_unique_visible", AsyncMock(return_value=confirm))
+    result = asyncio.run(hh_apply.apply_to_vacancy(
+        page, page.url, "Approved letter", tmp_path, dry_run=False,
+        on_foreign_modal=AsyncMock(return_value=True)))
+    assert result["status"] == "unknown"
+    confirm.click.assert_awaited_once()

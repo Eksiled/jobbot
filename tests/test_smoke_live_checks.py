@@ -303,3 +303,77 @@ def test_profile_complete_detection():
     assert smoke._profile_complete(None) is None
     assert smoke._profile_complete(smoke.Install(ROOT, None, {})) is False
     assert smoke._profile_complete(smoke.Install(ROOT, None, {"x": Profile()})) is False
+
+
+# --------------------------- #164: смоук на копии БД ---------------------------
+
+def _source_db(tmp_path):
+    from core.db import DB
+    path = tmp_path / "src.sqlite"
+    db = DB(path)
+    db.onboard_enqueue([("realrow", "push", 1)])
+    db.close()
+    return path
+
+
+def test_check_164_passes_and_never_touches_source(tmp_path):
+    import hashlib
+
+    import core.config as config
+    from core.config import Config
+
+    src_path = _source_db(tmp_path)
+    before = hashlib.sha256(src_path.read_bytes()).hexdigest()
+    paths_before = (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)
+    data_files_before = sorted(p.name for p in (ROOT / "data").glob("*")) if (ROOT / "data").exists() else []
+    install = smoke.Install(tmp_path, Config(), {})
+    conn = smoke.open_ro(src_path)
+    try:
+        results = smoke.check_164(install, conn)
+    finally:
+        conn.close()
+    assert [r.status for r in results] == [smoke.OK] * 6, [r.line() for r in results]
+    assert hashlib.sha256(src_path.read_bytes()).hexdigest() == before   # исходная БД не тронута
+    assert paths_before == (config.EXTRA_CHANNELS_PATH, config.REMOVED_CHANNELS_PATH)   # пути возвращены
+    assert not (tmp_path / "data").exists()
+    assert data_files_before == (sorted(p.name for p in (ROOT / "data").glob("*"))
+                                 if (ROOT / "data").exists() else [])   # data/ репозитория не менялась
+
+
+def test_check_164_uses_configured_wait_days(tmp_path):
+    from core.config import Config
+
+    cfg = Config()
+    cfg.onboard.request_wait_days = 3
+    conn = smoke.open_ro(_source_db(tmp_path))
+    try:
+        results = smoke.check_164(smoke.Install(tmp_path, cfg, {}), conn)
+    finally:
+        conn.close()
+    assert any("request_wait_days=3" in r.what for r in results)
+    assert all(r.status == smoke.OK for r in results), [r.line() for r in results]
+
+
+def test_check_164_skips_without_install_or_db(tmp_path):
+    from core.config import Config
+
+    assert [r.status for r in smoke.check_164(None, None)] == [smoke.SKIP]
+    assert [r.status for r in smoke.check_164(smoke.Install(tmp_path, Config(), {}), None)] == [smoke.SKIP]
+
+
+def test_copy_db_to_temp_is_independent_copy(tmp_path):
+    src_path = _source_db(tmp_path)
+    conn = smoke.open_ro(src_path)
+    dest_dir = tmp_path / "copy"
+    dest_dir.mkdir()
+    try:
+        copy = smoke.copy_db_to_temp(conn, dest_dir)
+    finally:
+        conn.close()
+    assert copy.parent == dest_dir
+    copied = sqlite3.connect(copy)
+    assert copied.execute("SELECT username FROM channel_onboard").fetchall() == [("realrow",)]
+    copied.execute("DELETE FROM channel_onboard")
+    copied.commit()
+    copied.close()
+    assert sqlite3.connect(src_path).execute("SELECT COUNT(*) FROM channel_onboard").fetchone()[0] == 1

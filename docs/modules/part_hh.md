@@ -147,11 +147,15 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   токена города → `catalogs.search_areas`.
 
 ### `apply.py` — механика отклика в DOM (анти-бот критично)
-- `apply_to_vacancy(page, url, cover, …, resume_hash, resume_title)` → `{status: sent/already/blocked/
-  failed/dry_run/questionnaire/relogin/unknown}`. **Инварианты перед submit:** непустой cover (B72);
+- `apply_to_vacancy(page, url, cover, …, resume_hash, resume_title, on_foreign_modal)` → `{status: sent/already/blocked/
+  failed/dry_run/questionnaire/relogin/unknown/foreign_declined}`. **Инварианты перед submit:** непустой cover (B72);
   `is_login_redirect`/`is_logged_out` → `relogin` (не `failed`, не «вакансий нет» — B73); `_same_vacancy`
   (страница = выбранная вакансия; региональный поддомен `*.hh.ru` — тот же источник по регистрируемому
   домену, B93; чужой домен/`http`/креды/порт — не вакансия); `is_blocked` → капча/логин; `application_confirmed` → already.
+  **Модалка «другая страна» (#170):** `has_foreign_modal` — чистый детект по полной фразе HH; кнопка
+  «Все равно откликнуться» нажимается ТОЛЬКО после `True` от колбэка `on_foreign_modal` (HITL-запрос
+  владельца, `_ask_foreign_apply` в runner, таймаут 300 с); без колбэка/молчание/ошибка → `foreign_declined`
+  (fail-safe, отклик не отправлен).
 - **dry_run НИКОГДА не кликает «Откликнуться»** — на no-letter-ветке первый клик сам отправляет.
 - `_select_resume` — выбор резюме в поповере по `resume_hash`/`resume_title` (из `ResumeBinding`, шаг 6a.2).
 - `_send_posted_letter`/`_add_letter_after_sent` — дослать письмо в чат вакансии; `_chat_matches_vacancy`/

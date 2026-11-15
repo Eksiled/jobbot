@@ -120,10 +120,14 @@ async def _wait_for_response_state(page, timeout_ms: int = _RESPONSE_FORM_TIMEOU
         body = _normalized_body(await page.locator("body").inner_text())
         if has_questionnaire(page.url, body):
             return "questionnaire"
-        if has_foreign_modal(body):
-            return "foreign_modal"
         if await _visible_match(page.locator(SEL_SUBMIT)):
             return "letter_form"
+        if has_foreign_modal(body):
+            # Предупреждение «другая страна» остаётся баннером и внутри формы письма
+            # (#170): блокирующей модалью считаем только состояние с видимой кнопкой
+            # «Все равно откликнуться» — иначе после подтверждения зациклимся на баннере.
+            if await _visible_match(page.get_by_role("button", name=_FOREIGN_CONFIRM_ACTION)):
+                return "foreign_modal"
         if await _visible_match(page.get_by_text("Приложить сопроводительное письмо", exact=True)):
             return "sent"
         if application_confirmed(body):

@@ -772,3 +772,28 @@ def test_foreign_modal_reappearing_after_confirm_is_unknown(monkeypatch, tmp_pat
         on_foreign_modal=AsyncMock(return_value=True)))
     assert result["status"] == "unknown"
     confirm.click.assert_awaited_once()
+
+
+def test_wait_state_letter_form_wins_over_foreign_banner(monkeypatch):
+    # Баннер «другая страна» внутри формы письма НЕ должен маскировать letter_form (#170):
+    # после подтверждения предупреждение остаётся на странице, но кнопки модали уже нет.
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(
+        return_value="вы откликаетесь на вакансию в другой стране")
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    submit = MagicMock()
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(side_effect=[submit]))
+    state = asyncio.run(hh_apply._wait_for_response_state(page))
+    assert state == "letter_form"
+
+
+def test_wait_state_foreign_modal_requires_confirm_button(monkeypatch):
+    # Модаль = текст предупреждения + ВИДИМАЯ кнопка «Все равно откликнуться»
+    page = MagicMock(url="https://hh.ru/vacancy/123", wait_for_timeout=AsyncMock())
+    page.locator.return_value.inner_text = AsyncMock(
+        return_value="вы откликаетесь на вакансию в другой стране. все равно откликнуться")
+    monkeypatch.setattr(hh_apply, "is_blocked", AsyncMock(return_value=False))
+    confirm = MagicMock()
+    monkeypatch.setattr(hh_apply, "_visible_match", AsyncMock(side_effect=[None, confirm]))
+    state = asyncio.run(hh_apply._wait_for_response_state(page))
+    assert state == "foreign_modal"

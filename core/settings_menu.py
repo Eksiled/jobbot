@@ -40,8 +40,12 @@ def _btn(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=f"set:{data}")
 
 
+HH_ON_NOTE = "✅ Фон HH включён — начну искать вакансии по этой роли."
+
+
 def _hh_on_first_role(ctx: AppContext) -> bool:
-    """#177 (2а): первый /addrole после анкеты — включить фон HH, если пользователь сам его не трогал. True — включили."""
+    """#177 (2а, 1а): первая добавленная роль (/addrole или галочка в «Ролях») — включить фон HH, если пользователь
+    сам его не трогал. True — включили. Единая точка для `pickroleb:` и `roleb:`."""
     try:
         if not sources_autoenable.should_enable_hh_on_role(read_overrides(), ctx.app.cfg):
             return False
@@ -713,8 +717,10 @@ async def setup(ctx: AppContext) -> None:
                 await cb.answer("Профиль не найден")
                 return
             if action in ("roleb", "thrpset"):
+                role_added = False
                 if action == "roleb":
                     roles = effective_roles(binding)
+                    role_added = value not in roles
                     roles.remove(value) if value in roles else roles.append(value)
                     field, value = "professional_role", roles
                 else:
@@ -728,6 +734,11 @@ async def setup(ctx: AppContext) -> None:
                 if action == "roleb":
                     toast = (f"Ролей выбрано: {len(value)}" if value else
                              "Все сняты → профиль не ищется на HH")
+                    if role_added and _hh_on_first_role(ctx):   # снятие галочки фон не трогает
+                        try:
+                            await cb.message.answer(HH_ON_NOTE)
+                        except Exception:
+                            logging.getLogger(__name__).warning("Could not send the HH switched-on note", exc_info=True)
             if action == "thrp":
                 kb = _preset_thr_kb(threshold_for_key(c.hh, c.resumes, key),
                                     f"thrpset:{key}", THRESHOLDS, f"rolesp:{key}")

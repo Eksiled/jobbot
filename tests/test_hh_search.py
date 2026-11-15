@@ -108,6 +108,7 @@ def test_empty_binding_roles_menu_and_toggle(monkeypatch):
     monkeypatch.setattr("core.settings_menu.catalogs.added_roles", lambda: {1: "one", 2: "two", 3: "three"})
     override = Mock()
     monkeypatch.setattr("core.settings_menu.set_override", override)
+    monkeypatch.setattr("core.settings_menu.read_overrides", lambda: {})   # не зависеть от data/overrides.yaml машины
     assert _binding_picker_kb(cfg).inline_keyboard[0][0].text == "a (0)"
     kb = _binding_roles_kb(cfg.resumes[0], cfg)
     assert all(row[0].text.startswith("⬜") for row in kb.inline_keyboard[:3])
@@ -119,10 +120,12 @@ def test_empty_binding_roles_menu_and_toggle(monkeypatch):
     asyncio.run(setup(ctx))
     callback = dp.callback_query.register.call_args.args[0]
     cb = SimpleNamespace(data="set:roleb:a:2", answer=AsyncMock(),
-                         message=SimpleNamespace(edit_reply_markup=AsyncMock()))
+                         message=SimpleNamespace(edit_reply_markup=AsyncMock(), answer=AsyncMock()))
     asyncio.run(callback(cb))
     assert cfg.resumes[0].professional_role == [2]
-    override.assert_called_once_with(["resumes"], [cfg.resumes[0].model_dump()])
+    # #177: первая добавленная роль галочкой включает фон HH (ключа в overrides нет)
+    assert [c.args for c in override.call_args_list] == [
+        (["resumes"], [cfg.resumes[0].model_dump()]), (["hh", "screen_enabled"], True)]
     assert cfg.hh.search.professional_role == [1, 2, 3]
 
 

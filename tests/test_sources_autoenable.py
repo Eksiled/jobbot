@@ -327,7 +327,7 @@ def addrole_env(monkeypatch, screen=False):
     def call(data):
         cb = NS(data=f"set:{data}", answer=AsyncMock(), message=NS(answer=AsyncMock(), edit_text=AsyncMock()))
         asyncio.run(callback(cb))
-        return cb.message.answer.call_args.args[0]
+        return cb.message.answer.call_args.args[0] if cb.message.answer.call_args else ""
     return cfg, call
 
 
@@ -350,3 +350,25 @@ def test_addrole_does_not_touch_hh_switched_off_by_user(overrides, monkeypatch):
 def test_addrole_when_hh_already_on_says_nothing(overrides, monkeypatch):
     cfg, call = addrole_env(monkeypatch, screen=True)
     assert "Фон HH включён" not in call("pickroleb:a:7")
+
+
+def test_role_checkbox_enables_hh_by_same_rule(overrides, monkeypatch):
+    cfg, call = addrole_env(monkeypatch)
+    assert call("roleb:a:7") == settings_menu.HH_ON_NOTE
+    assert cfg.hh.screen_enabled is True
+    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["hh"] == {"screen_enabled": True}
+
+
+def test_role_checkbox_does_not_touch_hh_switched_off_by_user(overrides, monkeypatch):
+    overrides.write_text(yaml.safe_dump({"hh": {"screen_enabled": False}}), encoding="utf-8")
+    cfg, call = addrole_env(monkeypatch)
+    assert call("roleb:a:7") != settings_menu.HH_ON_NOTE
+    assert cfg.hh.screen_enabled is False
+
+
+def test_role_checkbox_removal_does_nothing(overrides, monkeypatch):
+    cfg, call = addrole_env(monkeypatch)
+    cfg.resumes[0].professional_role = [7]
+    assert call("roleb:a:7") != settings_menu.HH_ON_NOTE   # роль была → галочку сняли
+    assert cfg.hh.screen_enabled is False
+    assert "hh" not in yaml.safe_load(overrides.read_text(encoding="utf-8"))

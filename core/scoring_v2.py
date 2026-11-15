@@ -182,7 +182,7 @@ _GRADE_PATTERNS = {
 DOMAIN_PATTERNS = {
     "crypto": r"\b(?:crypto|крипт\w*|blockchain|блокчейн\w*)\b",
     "fintech": r"\b(?:fintech|финтех\w*)\b",
-    "banking": r"\b(?:banking|bank\w*|банк\w*|финсектор\w*|финансов\w*\s+сектор\w*)\b",
+    "banking": r"\b(?:banking|banks?|банк(?:и|ов|а|у|е|ом|ах|ами)?|банковск\w*|финсектор\w*|финансов\w*\s+сектор\w*)\b",
     "hft": r"\b(?:hft|high-frequency|высокочастот\w*|prop\s+trading)\b",
     "web3": r"\b(?:web3|web\s+3|defi|nft)\b",
     "it": r"\b(?:it|айти|software|saas)\b",

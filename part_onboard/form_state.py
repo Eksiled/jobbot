@@ -55,6 +55,7 @@ from core.onboard_form import (
     summary_lines,
     sync_free_fields,
     unfilled_required,
+    unrecognised_domains,
     validate_keywords,
 )
 from core.onboard_gate import FORM_CALLBACK_PREFIX
@@ -304,12 +305,12 @@ def unique_key(base: str, taken: Callable[[str], bool], limit: int = 1000) -> st
 
 # --------------------------- rendering ---------------------------
 
-def _chunk(buttons: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+def _chunk(buttons: list[tuple[str, str]], *, two_columns: bool = False) -> list[list[tuple[str, str]]]:
+    """Rows of buttons; `two_columns` keeps a long list of long options (the spheres) two to a row."""
     if not buttons:
         return []
     longest = max(len(label) for label, _ in buttons)
-    # A long list of options (the spheres) stays two to a row; labels up to ~26 characters fit.
-    size = 4 if longest <= 6 else 2 if longest <= 16 or (len(buttons) > 8 and longest <= 26) else 1
+    size = 4 if longest <= 6 else 2 if longest <= 16 or two_columns else 1
     return [buttons[i:i + size] for i in range(0, len(buttons), size)]
 
 
@@ -401,7 +402,7 @@ def field_view(draft: dict, refs: Refs) -> Msg:
                 chosen = value is not None and type(value) is type(option.value) and value == option.value
                 label = ("✅ " if chosen else "") + option.label
             buttons.append((label, f"{PREFIX}o:{_fi(item)}:{index}"))
-    rows = _chunk(buttons)
+    rows = _chunk(buttons, two_columns=item.multi and len(buttons) > 8)
     if item.multi:
         rows += [[("Далее", f"{PREFIX}x:{_fi(item)}:next")]]
         if asks_text(item):
@@ -852,12 +853,20 @@ def _typed_toggles(draft: dict, item: Field, text: str, refs: Refs) -> Result:
 
 
 def _skip_field(draft: dict, item: Field, refs: Refs, assist) -> Result:
+    notice = ""
+    if item.key == "target_domains" and item.key not in draft["answers"]:
+        # Spheres from the CV that match no sphere code stay in the profile text but never count: say so.
+        unknown = unrecognised_domains(draft["profile"])
+        if unknown:
+            notice = ("Из резюме не распознал сферы: " + ", ".join(f"«{x}»" for x in unknown)
+                      + " — в оценке они не учитываются.")
     draft["answers"].pop(item.key, None)
     draft["attempts"].pop(item.key, None)
     if item.key not in draft["skipped"]:
         draft["skipped"].append(item.key)
     _clear_hints(draft)
-    return Result(draft, _go_on(draft, refs, assist))
+    messages = _go_on(draft, refs, assist)
+    return Result(draft, ([Msg(notice)] if notice else []) + messages)
 
 
 def _parse_data(data: str) -> list[str]:

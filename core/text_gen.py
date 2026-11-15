@@ -858,8 +858,14 @@ def _matching_fields(profile: Profile) -> dict[str, str]:
         "relevant_examples": "; ".join(profile.relevant_examples) or "не указаны",
         "reject_examples": "; ".join(profile.reject_examples) or "не указаны",
         "seniority": profile.seniority or "учитывай профиль кандидата",
-        "target_domains": ", ".join(profile.target_domains) or "не указаны",
+        "target_domains": _domain_names(profile.target_domains) or "не указаны",
     }
+
+
+def _domain_names(domains: list[str]) -> str:
+    """Spheres for a prompt: domain codes (what the questionnaire stores) as their labels, other text as is."""
+    from core.direction import DOMAIN_LABELS
+    return ", ".join(DOMAIN_LABELS.get(x.strip().casefold(), x) for x in domains)
 
 
 def render_profile(profile: Profile) -> str:

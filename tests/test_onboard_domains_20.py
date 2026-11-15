@@ -2,6 +2,7 @@
 
 import pytest
 
+from core import onboard_form as form
 from core import text_gen
 from core.config import Config, Profile
 from core.direction import (
@@ -41,12 +42,12 @@ def labels(msg):
     return [label for row in msg.rows for label, _ in row]
 
 
-def press(draft, label_or_code, edit=False):
-    """Press a button of the current view by its label (prefix-insensitive) or by callback code."""
+def press(draft, label_or_code):
+    """Press a button of the current view: by exact label (marker included) or by callback code suffix."""
     view = fs.field_view(draft, REFS)
     for row in view.rows:
         for label, data in row:
-            if label.lstrip("✅☐ ") == label_or_code.lstrip("✅☐ ") or data.endswith(f":{label_or_code}"):
+            if label == label_or_code or label[2:] == label_or_code or data.endswith(f":{label_or_code}"):
                 return fs.on_button(draft, data, REFS, None)
     raise AssertionError(f"no button {label_or_code!r} in {labels(view)}")
 
@@ -228,3 +229,63 @@ def test_v2_banking_tier_from_stored_codes_and_old_phrases():
     assert effective_scoring(Profile(direction="engineering", target_domains=["fintech", "banking"])
                              ).domain_tiers == {"fintech": 1, "banking": 1}
     assert "banking" in DOMAIN_PATTERNS and "банк" not in DOMAIN_PATTERNS["fintech"]
+
+
+# ----------------------------- second pass (review fixes) -----------------------------
+
+def test_two_columns_only_for_the_sphere_step():
+    wide = [(f"Длинная подпись кнопки {i}", f"d{i}") for i in range(10)]
+    assert max(len(r) for r in fs._chunk(wide)) == 1          # other screens as before
+    assert max(len(r) for r in fs._chunk(wide, two_columns=True)) == 2
+    fix_rows = fs.fix_pick_view(draft_at()).rows
+    assert max(len(r) for r in fix_rows[:-1]) <= 2 and all(len(r) == 1 for r in fix_rows if len(r[0][0]) > 16)
+
+
+def test_prompt_shows_sphere_labels_not_codes():
+    profile = Profile(target_domains=["banking", "ai_ml", "своя сфера"])
+    names = text_gen._domain_names(profile.target_domains)
+    assert names == f"{DOMAIN_LABELS['banking']}, {DOMAIN_LABELS['ai_ml']}, своя сфера"
+
+
+@pytest.mark.parametrize("value", ["bankruptcy", "банкрот", "банкет", "банкомат"])
+def test_v2_banking_pattern_no_false_hits(value):
+    import re
+    assert not re.search(DOMAIN_PATTERNS["banking"], value, re.IGNORECASE)
+    assert derived_scoring_raw(Profile(direction="engineering", target_domains=[value])).get("domain_tiers") is None
+
+
+@pytest.mark.parametrize("value", ["bank", "banks", "banking", "банк", "банки", "банков", "банковский сектор"])
+def test_v2_banking_pattern_hits(value):
+    tiers = derived_scoring_raw(Profile(direction="engineering", target_domains=[value]))["domain_tiers"]
+    assert tiers == {"banking": 1.0}
+
+
+def test_skip_names_unrecognised_cv_spheres():
+    draft = draft_at({"target_domains": ["финтех", "высоконагруженные платформы"]})
+    result = press(draft, "s")
+    assert "«высоконагруженные платформы»" in result.messages[0].text
+    assert "не учитываются" in result.messages[0].text and "финтех" not in result.messages[0].text
+    assert "target_domains" not in result.draft["answers"]
+    clean = press(draft_at({"target_domains": ["финтех"]}), "s")
+    assert "не распознал" not in clean.messages[0].text
+
+
+def test_existing_owner_profile_is_not_incomplete_and_not_reasked():
+    owner = {"target_domains": ["крипта", "финтех", "IT", "продуктовые IT-компании"]}
+    assert "target_domains" not in form.missing_fields(owner)
+    assert ITEM.required is False
+    assert form.unrecognised_domains(owner) == ["IT", "продуктовые IT-компании"]
+    assert ITEM.read(owner) == ["crypto", "fintech"]
+    # the fresh questionnaire would ask again, but only `question_fields` of a NEW draft uses `ask_if`
+    assert ITEM in question_fields(owner)
+
+
+def test_old_skip_callback_still_skips_draft_without_toggles():
+    draft = fs.new_draft({}, [], "llm", [], "cv.txt")
+    draft["answers"] = {f.key: None for f in FIELDS if f.key != "target_domains"}
+    draft.update(step=fs.STEP_FIELD, field="target_domains")        # draft saved before the buttons existed
+    assert fs.check_draft(draft) is draft
+    result = fs.on_button(draft, f"oform:x:{FI}:s", REFS, None)
+    assert "target_domains" in result.draft["skipped"] and not result.stale
+    pressed = fs.on_button(draft, f"oform:o:{FI}:{list(DOMAIN_LABELS).index('banking')}", REFS, None)
+    assert pressed.draft["toggles"] == ["banking"]

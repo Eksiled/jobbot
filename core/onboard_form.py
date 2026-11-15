@@ -691,18 +691,25 @@ def _domain_options() -> tuple[Option, ...]:
     return tuple(Option(code, label) for code, label in DOMAIN_LABELS.items())
 
 
-def _read_domains(obj: Any) -> Any:
-    """Stored sphere phrases as domain codes (what the buttons store); `None` when none is recognised."""
+def _stored_domains(obj: Any) -> tuple[list[str], list[str]]:
+    """Stored sphere phrases as (domain codes, unrecognised phrases); both empty when none is stored."""
     value = _read_list(obj, "target_domains")
-    return (map_target_domains(value)[0] or None) if value else None
+    return map_target_domains(value) if value else ([], [])
+
+
+def _read_domains(obj: Any) -> Any:
+    """Stored spheres as domain codes (what the buttons store); `None` when none is recognised."""
+    return _stored_domains(obj)[0] or None
 
 
 def _domains_all_recognised(obj: Any) -> bool:
-    value = _read_list(obj, "target_domains")
-    if not value:
-        return False
-    codes, unknown = map_target_domains(value)
+    codes, unknown = _stored_domains(obj)
     return bool(codes) and not unknown
+
+
+def unrecognised_domains(obj: Any) -> list[str]:
+    """Phrases of the profile's stored spheres that match no sphere code (they do not count in scoring)."""
+    return _stored_domains(obj)[1]
 
 
 def _parse_domains(text: str, refs: Refs, limit: int | None) -> Any:

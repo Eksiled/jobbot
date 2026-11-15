@@ -422,6 +422,33 @@ def check_letter_tone(install: Install) -> list[Result]:
 
 # --------------------------- бэкапы: план без изменений ---------------------------
 
+def decode_console(data: bytes | None) -> str:
+    """Вывод PowerShell: UTF-8, иначе OEM-кодовая страница консоли (кириллица без мусора)."""
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        import ctypes
+        codepage = f"cp{ctypes.windll.kernel32.GetOEMCP()}"  # type: ignore[attr-defined]
+        return data.decode(codepage, errors="replace")
+    except (AttributeError, OSError, LookupError):
+        return data.decode("utf-8", errors="replace")
+
+
+def judge_backup_output(returncode: int, stdout: str, stderr: str) -> Result:
+    """Чистая оценка: ненулевой код или «failed» в выводе (скрипт бэкапа глотает сбой ротации) — ❌."""
+    what = "backup_db.ps1 -DryRun"
+    output = " ".join(f"{stdout} {stderr}".split())
+    if returncode != 0:
+        return fail("бэкап", what, f"код {returncode}: {output[:200]}")
+    if re.search(r"\bfailed\b", output, re.IGNORECASE):
+        return fail("бэкап", what, f"код 0, но сбой в выводе: {output[:200]}")
+    return ok("бэкап", what, output[-200:] or "план напечатан")
+
+
 def check_backup_dry_run(root: Path) -> Result:
     section, what = "бэкап", "backup_db.ps1 -DryRun"
     script = root / "scripts" / "backup_db.ps1"
@@ -430,15 +457,12 @@ def check_backup_dry_run(root: Path) -> Result:
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-DryRun"],
-            capture_output=True, text=True, timeout=90, cwd=root, check=False)
+            capture_output=True, timeout=90, cwd=root, check=False)
     except FileNotFoundError:
         return skip(section, what, "powershell не найден (не Windows)")
     except subprocess.TimeoutExpired:
         return fail(section, what, "не уложился в 90 секунд")
-    output = " ".join((proc.stdout or "").split())
-    if proc.returncode != 0:
-        return fail(section, what, f"код {proc.returncode}: {(proc.stderr or output)[:200]}")
-    return ok(section, what, output[-200:] or "план напечатан")
+    return judge_backup_output(proc.returncode, decode_console(proc.stdout), decode_console(proc.stderr))
 
 
 # --------------------------- сборка прогона ---------------------------

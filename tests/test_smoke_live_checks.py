@@ -238,3 +238,23 @@ def test_load_install_reads_root_without_writing(tmp_path):
     assert install.profiles == {} and install.root == tmp_path
     assert smoke.check_profiles(install)[0].status == smoke.SKIP
     assert sorted(p.name for p in (tmp_path / "data").iterdir()) == []
+
+
+def test_backup_judge_nonzero_is_fail():
+    assert smoke.judge_backup_output(1, "", "boom").status == smoke.FAIL
+
+
+def test_backup_judge_failed_in_output_with_zero_code_is_fail():
+    result = smoke.judge_backup_output(0, "WARNING: backup rotation failed (exit 2)", "")
+    assert result.status == smoke.FAIL
+
+
+def test_backup_judge_normal_plan_is_ok():
+    result = smoke.judge_backup_output(0, "rotation: daily kept 0, manual kept 0, deleted 0 (dry run)", "")
+    assert result.status == smoke.OK
+
+
+def test_decode_console_utf8_and_oem():
+    assert smoke.decode_console("Привет".encode()) == "Привет"
+    assert smoke.decode_console(None) == ""
+    assert isinstance(smoke.decode_console("Привет".encode("cp866")), str)  # OEM-ветка не падает

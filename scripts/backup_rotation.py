@@ -61,7 +61,10 @@ def main(argv=None) -> int:
     if args.keep_days < 1:
         parser.error("--keep-days must be at least 1")
     try:
-        names = [entry.name for entry in args.dir.iterdir() if entry.is_file() and not entry.is_symlink()]
+        if args.dry_run and not args.dir.exists():  # свежая установка: бэкапов ещё нет — план пуст, не сбой
+            names = []
+        else:
+            names = [entry.name for entry in args.dir.iterdir() if entry.is_file() and not entry.is_symlink()]
     except OSError as exc:
         print(f"WARN: cannot list directory: {_ascii(exc)}", file=sys.stderr)
         return 2

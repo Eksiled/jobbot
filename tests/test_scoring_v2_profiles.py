@@ -287,3 +287,23 @@ def test_incomplete_profile_revalidates_without_alert(caplog):
     bad.citizenship = ['Germany']
     assert revalidate_scoring_v2(ctx)
     assert ctx.scoring_v2_disabled_profiles == frozenset()
+
+
+def _warn_ctx(profiles, profile):
+    return SimpleNamespace(app=SimpleNamespace(cfg=Config(), profiles=profiles, profile=profile),
+                           notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger('test.noprofile'))
+
+
+def test_no_incomplete_warning_before_first_profile(caplog):
+    ctx = _warn_ctx({}, Profile())    # чистая установка: профиля «default» ещё нет
+    with caplog.at_level(logging.WARNING, logger='test.noprofile'):
+        asyncio.run(init_scoring_v2(ctx))
+        revalidate_scoring_v2(ctx)
+    assert not any('неполный' in record.message for record in caplog.records)
+
+
+def test_incomplete_existing_profile_still_warns(caplog):
+    ctx = _warn_ctx({}, Profile(name='Иван', headline='HR'))   # профиль есть, но не дозаполнен
+    with caplog.at_level(logging.WARNING, logger='test.noprofile'):
+        asyncio.run(init_scoring_v2(ctx))
+    assert any('неполный' in record.message for record in caplog.records)

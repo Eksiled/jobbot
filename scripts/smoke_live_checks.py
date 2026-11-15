@@ -93,6 +93,7 @@ def run_check(section: str, what: str, func: Callable[[], Result | list[Result]]
 
 _START_MARKER = "Jobbot запущен"
 _BACKGROUND_MARKER = "[background] started"
+_PROFILE_READY_MARKER = "[background] first complete profile"
 _CATALOG_RE = re.compile(r"Catalog (?:loaded|autoload)\b[^\n]*")
 _INCOMPLETE_RE = re.compile(r"профиль[^\n]*неполный", re.IGNORECASE)
 _ERROR_RE = re.compile(r"^\S+ \S+ ERROR\b|^Traceback \(most recent call last\)")
@@ -105,6 +106,7 @@ class LogReport:
     background_started: int = 0
     catalog_line: str = ""
     incomplete: list[str] = field(default_factory=list)
+    profile_ready: bool = False
     errors: list[str] = field(default_factory=list)
 
 
@@ -129,6 +131,9 @@ def parse_log(text: str) -> LogReport:
     tail = lines[begin:]
     report.lines_after_start = len(tail)
     for line in tail:
+        if _PROFILE_READY_MARKER in line:
+            report.profile_ready = True
+            report.incomplete.clear()   # строки до первого полного профиля — норма чистой установки
         if _BACKGROUND_MARKER in line:
             report.background_started += 1
         if match := _CATALOG_RE.search(line):
@@ -137,6 +142,8 @@ def parse_log(text: str) -> LogReport:
             report.incomplete.append(line.strip()[:200])
         if _ERROR_RE.search(line):
             report.errors.append(line.strip()[:200])
+    if not report.profile_ready and not report.background_started:
+        report.incomplete.clear()   # фон ещё ждёт первую анкету: «неполный» — ожидаемо, не сбой
     return report
 
 

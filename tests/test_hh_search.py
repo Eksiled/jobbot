@@ -382,3 +382,48 @@ def test_added_role_appears_in_menu(tmp_path, monkeypatch):
     assert settings_menu._role_items([1]) == {1: "Тестировщик"}
     catalogs.add_role(2, "Добавленная")
     assert settings_menu._role_items([1]) == {1: "Тестировщик", 2: "Добавленная"}
+
+
+def _addrole_handler(menu):
+    dp = SimpleNamespace(message=SimpleNamespace(register=Mock()),
+                         callback_query=SimpleNamespace(register=Mock()))
+    ctx = SimpleNamespace(notifier=SimpleNamespace(dp=dp, owner_id=1),
+                          app=SimpleNamespace(cfg=SimpleNamespace(resumes=[]), profiles={}), log=Mock())
+    asyncio.run(setup(ctx))
+    return next(call.args[0] for call in dp.message.register.call_args_list if call.args[0].__name__ == "on_addrole")
+
+
+def test_nearest_roles_by_word_stem_not_substring():
+    from core.catalogs import nearest_roles
+
+    roles = {1: "Тестировщик", 2: "Тестовый стенд", 3: "Аналитик", 4: "Менеджер по продажам"}
+    assert nearest_roles("тестирование", roles) == {1: "Тестировщик"}
+    assert nearest_roles("тест", roles) == {}          # короткий запрос — не по случайной подстроке
+    assert nearest_roles("нагрузочное", roles) == {}
+    assert nearest_roles("аналитика данных", roles) == {3: "Аналитик"}
+    assert nearest_roles("", roles) == {}
+
+
+def test_addrole_empty_result_shows_nearest_roles(monkeypatch):
+    import core.settings_menu as menu
+
+    monkeypatch.setattr(menu.catalogs, "search_roles", lambda query: {})
+    monkeypatch.setattr(menu.catalogs, "search_roles_nearest", lambda query: {5: "Тестировщик"})
+    monkeypatch.setattr(menu, "_role_add_target", None)
+    msg = SimpleNamespace(text="/addrole тестирование", answer=AsyncMock())
+    asyncio.run(_addrole_handler(menu)(msg))
+    text, kb = msg.answer.call_args.args[0], msg.answer.call_args.kwargs["reply_markup"]
+    assert "укрупнённые" in text and "«тестировщик»" in text
+    assert kb.inline_keyboard[0][0].callback_data == "set:pickrole:5"
+
+
+def test_addrole_nothing_found_keeps_text_and_adds_hint(monkeypatch):
+    import core.settings_menu as menu
+
+    monkeypatch.setattr(menu.catalogs, "search_roles", lambda query: {})
+    monkeypatch.setattr(menu.catalogs, "search_roles_nearest", lambda query: {})
+    msg = SimpleNamespace(text="/addrole нагрузочное", answer=AsyncMock())
+    asyncio.run(_addrole_handler(menu)(msg))
+    text = msg.answer.call_args.args[0]
+    assert "Ничего не нашёл" in text and "укрупнённые" in text
+    assert "reply_markup" not in msg.answer.call_args.kwargs

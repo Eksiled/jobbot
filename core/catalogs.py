@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.request
 
 from core.config import PROJECT_ROOT
@@ -100,6 +101,38 @@ def search_roles(query: str, limit: int = 8) -> dict[int, str]:
     q = query.lower().strip()
     hits = {i: n for i, n in all_hh_roles().items() if q in n.lower()}
     return dict(list(hits.items())[:limit])
+
+
+_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+NEAREST_MIN_PREFIX = 5   # общая основа слова не короче 5 букв: «тестирование» ~ «тестировщик», но не «тест» ~ «тестовый»
+
+
+def _common_prefix(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def nearest_roles(query: str, roles: dict[int, str], limit: int = 8) -> dict[int, str]:
+    """Ближайшие роли справочника, когда прямого вхождения нет: совпадает ОСНОВА слова (общий префикс слов
+    ≥ NEAREST_MIN_PREFIX букв), а не произвольная подстрока. Порядок — по длине общей основы, затем как в справочнике."""
+    words = [w for w in _WORD_RE.findall(query.lower()) if len(w) >= NEAREST_MIN_PREFIX]
+    if not words:
+        return {}
+    scored: list[tuple[int, int, int, str]] = []
+    for pos, (rid, name) in enumerate(roles.items()):
+        best = max((_common_prefix(w, rw) for w in words for rw in _WORD_RE.findall(name.lower())), default=0)
+        if best >= NEAREST_MIN_PREFIX:
+            scored.append((-best, pos, rid, name))
+    scored.sort()
+    return {rid: name for _, _, rid, name in scored[:limit]}
+
+
+def search_roles_nearest(query: str, limit: int = 8) -> dict[int, str]:
+    return nearest_roles(query, all_hh_roles(), limit)
 
 
 def search_areas(query: str, limit: int = 8) -> dict[int, str]:

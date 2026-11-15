@@ -504,7 +504,7 @@ def test_apply_answers_deepcopies_nested_mutable_objects():
 
 def test_optional_questions_and_summary():
     keys = {"target_domains", "contacts"}
-    draft = {"target_domains": ["finance"], "contacts": {"telegram": "@username"}}
+    draft = {"target_domains": ["fintech"], "contacts": {"telegram": "@username"}}
     assert keys <= {f.key for f in form.question_fields({})}
     assert keys.isdisjoint({f.key for f in form.question_fields(draft)})
     assert keys <= {f.key for f in form.active_fields(draft)}
@@ -524,7 +524,7 @@ def test_contacts_parsing_and_profile_round_trip():
         assert isinstance(form.parse_contacts(text), form.Reject)
     assert "wrong" in form.parse_contacts("wrong").reason
     original = {"contacts": {"phone": "123", "linkedin": "profile"}}
-    values = {"contacts": form.parse_contacts("@username name@example.com"), "target_domains": ["finance"]}
+    values = {"contacts": form.parse_contacts("@username name@example.com"), "target_domains": ["fintech"]}
     profile = form.apply_answers(original, values)
     assert profile["contacts"]["phone"] == "123" and profile["contacts"]["linkedin"] == "profile"
     assert form.field_by_key("contacts").render(form.field_by_key("contacts").read(profile)) == (
@@ -532,7 +532,7 @@ def test_contacts_parsing_and_profile_round_trip():
     )
     parsed = Profile.model_validate(profile)
     assert form.field_by_key("contacts").read(parsed) == values["contacts"]
-    assert form.field_by_key("target_domains").read(parsed) == ["finance"]
+    assert form.field_by_key("target_domains").read(parsed) == ["fintech"]
     assert form.apply_answers({"contacts": "bad"}, values)["contacts"] == values["contacts"]
 
 

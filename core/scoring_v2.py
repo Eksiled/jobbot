@@ -35,7 +35,7 @@ ROLE_KINDS = ("target", "adjacent", "other")
 GRADES = ("intern", "junior", "middle", "senior", "lead", "head", "c_level")
 COMPANY_TIERS = ("faang", "mid", "corp_venture", "corporate", "startup", "government")
 COMPANY_MODELS = ("product", "outsource", "outstaff", "agency")
-DOMAINS = ("crypto", "fintech", "hft", "web3", "it", "igaming", "affiliate", "other")
+DOMAINS = ("crypto", "fintech", "banking", "hft", "web3", "it", "igaming", "affiliate", "other")
 WORK_FORMATS = ("remote", "hybrid", "office")
 VACANCY_CURRENCIES = ("USD", "EUR", "RUB", "USDT", "other")
 PLANK_CURRENCIES = ("USD", "EUR", "RUB", "USDT")
@@ -181,7 +181,8 @@ _GRADE_PATTERNS = {
 }
 DOMAIN_PATTERNS = {
     "crypto": r"\b(?:crypto|крипт\w*|blockchain|блокчейн\w*)\b",
-    "fintech": r"\b(?:fintech|финтех\w*|банк\w*|bank\w*)\b",
+    "fintech": r"\b(?:fintech|финтех\w*)\b",
+    "banking": r"\b(?:banking|bank\w*|банк\w*|финсектор\w*|финансов\w*\s+сектор\w*)\b",
     "hft": r"\b(?:hft|high-frequency|высокочастот\w*|prop\s+trading)\b",
     "web3": r"\b(?:web3|web\s+3|defi|nft)\b",
     "it": r"\b(?:it|айти|software|saas)\b",

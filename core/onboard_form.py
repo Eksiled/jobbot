@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from difflib import get_close_matches
 from typing import Any
 
-from core.direction import DIRECTION_LABELS, MARKERS
+from core.direction import DIRECTION_LABELS, DOMAIN_LABELS, MARKERS, map_target_domains
 from core.language_req import LANGUAGE_NAMES, LANGUAGES
 from core.scoring_v2 import (
     DIRECTION_PRESETS,
@@ -39,6 +39,17 @@ class Reject:
     suggestions: tuple[str, ...] = ()
     items: tuple[str, ...] = ()
     index: int | None = None
+
+
+@dataclass(frozen=True)
+class ToggleAdd:
+    """A typed answer to a multi-choice step: option values to switch on, plus text for the user.
+
+    `notice` says what was added and, in plain words, which typed items were not recognised (never silently
+    dropped and never stored).
+    """
+    values: tuple[str, ...]
+    notice: str
 
 
 @dataclass(frozen=True)
@@ -662,18 +673,54 @@ def _format_options() -> tuple[Option, ...]:
     return _options(FORMAT_CHOICES + (FORMAT_ANY,), FORMAT_LABELS)
 
 
-def _validate_multi(options: Callable) -> Callable:
+def _validate_multi(options: Callable, empty: str = "Выбери хотя бы один вариант.") -> Callable:
     def validate(value: Any, refs: Refs) -> Any:
         choices = [option.value for option in options() if option.value != FORMAT_ANY]
         if (isinstance(value, list) and value and all(isinstance(x, str) and x in choices for x in value)
                 and len(value) == len(set(value))):
             return value
-        return Reject("Выбери хотя бы один вариант.", "")
+        return Reject(empty, "")
     return validate
 
 
 def _employment_options() -> tuple[Option, ...]:
     return _options(EMPLOYMENT_PREFERENCES, EMPLOYMENT_LABELS)
+
+
+def _domain_options() -> tuple[Option, ...]:
+    return tuple(Option(code, label) for code, label in DOMAIN_LABELS.items())
+
+
+def _read_domains(obj: Any) -> Any:
+    """Stored sphere phrases as domain codes (what the buttons store); `None` when none is recognised."""
+    value = _read_list(obj, "target_domains")
+    return (map_target_domains(value)[0] or None) if value else None
+
+
+def _domains_all_recognised(obj: Any) -> bool:
+    value = _read_list(obj, "target_domains")
+    if not value:
+        return False
+    codes, unknown = map_target_domains(value)
+    return bool(codes) and not unknown
+
+
+def _parse_domains(text: str, refs: Refs, limit: int | None) -> Any:
+    """Typed «Другое»: recognised spheres are switched on; the rest is reported, not kept."""
+    items = parse_list(text, limit=limit)
+    if isinstance(items, Reject):
+        return items
+    codes, unknown = map_target_domains(items)
+    parts = []
+    if codes:
+        parts.append("Добавил: " + ", ".join(DOMAIN_LABELS[code] for code in codes) + ".")
+    parts += [f"«{item}» не распознал — в оценке не учитывается. Выбери подходящую сферу кнопкой."
+              for item in unknown]
+    return ToggleAdd(tuple(codes), "\n".join(parts))
+
+
+def _render_domains(value: Any) -> str:
+    return ", ".join(DOMAIN_LABELS.get(code, code) for code in value)
 
 
 def _relocation_options() -> tuple[Option, ...]:
@@ -952,17 +999,21 @@ FIELDS = (
     Field(
         key="target_domains",
         title="Целевые сферы",
-        question="В каких сферах бизнеса хочешь работать? Перечисли через запятую или нажми „Пропустить“",
+        question=("В какой сфере бизнеса работодателя хочешь работать (финтех, e-commerce, банки…)? "
+                  "Это не технологии. Отметь кнопками — можно несколько, потом «Далее»"),
         kind=KIND_LIST,
         covers=(),
-        read=lambda p: _read_list(p, "target_domains"),
+        read=_read_domains,
         store=_store_top("target_domains"),
-        render=_render_list,
+        render=_render_domains,
+        options=_domain_options,
+        multi=True,
         extra_buttons=(Option(BUTTON_SKIP, "Пропустить"),),
-        parse=lambda t, r, limit: parse_list(t, limit=limit),
+        parse=_parse_domains,
+        validate=_validate_multi(_domain_options, "Отметь хотя бы одну сферу или нажми «Пропустить»."),
         list_limit=10,
         required=False,
-        ask_if=lambda p: not _read_list(p, "target_domains"),
+        ask_if=lambda p: not _domains_all_recognised(p),
     ),
     Field(
         key="contacts",

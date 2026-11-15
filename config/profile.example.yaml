@@ -39,7 +39,7 @@ relevant_examples:
 reject_examples:
   - "Backend developer"
 seniority: "Lead, открыт к смежным HR-ролям"
-target_domains: ["финтех", "крипта", "IT"]
+target_domains: ["fintech", "banking", "crypto"]   # коды сфер (анкета в боте ставит их кнопками); старый свободный текст тоже читается
 contacts:
   telegram: "@example_candidate"
   email: "candidate@example.com"

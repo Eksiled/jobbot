@@ -664,7 +664,7 @@ MATCH_FACTS_ENUMS: dict[str, frozenset[str]] = {
     "vacancy_grade": frozenset({"intern", "junior", "middle", "senior", "lead", "head", "c_level"}),
     "company_tier": frozenset({"faang", "mid", "corp_venture", "corporate", "startup", "government"}),
     "company_model": frozenset({"product", "outsource", "outstaff", "agency"}),
-    "domain": frozenset({"crypto", "fintech", "hft", "web3", "it", "igaming", "affiliate", "other"}),
+    "domain": frozenset({"crypto", "fintech", "banking", "hft", "web3", "it", "igaming", "affiliate", "other"}),
     "work_format": frozenset({"remote", "hybrid", "office"}),
     "salary_currency": frozenset({"USD", "EUR", "RUB", "USDT", "other"}),
     "salary_period": frozenset({"month", "year", "hour"}),
@@ -712,6 +712,8 @@ JSON-объект — без пояснений, без markdown, без ```. И
   - tasks_fit: число от 0 до 1 — насколько задачи вакансии совпадают с опытом кандидата из его CV;
     tasks_reason — коротко, почему.
   - company_tier: тип компании по тексту вакансии. Глобальные big tech (Google, Meta, Amazon, Apple, Microsoft, Netflix и аналогичные) и big tech России и СНГ → faang, особенно их IT-подразделения: Яндекс, Сбер/СберТех, Т-Банк (Тинькофф), VK, Ozon / Ozon Tech, Wildberries / WB Tech, Avito, Kaspersky, МТС / MTS Digital, Альфа-Банк (IT), X5 Tech, Lamoda Tech, Kaspi.
+  - domain: banking — работодатель банк или иная организация банковского сектора; платёжный,
+    необанковский или крипто-сервис без банка → fintech / crypto.
   - detail_level: empty — пост в пару строк без задач; medium — задачи или требования есть,
     но кратко; full — подробное описание задач, требований и условий.
 - office_country: название СТРАНЫ на английском, никогда не город (Dubai → "United Arab Emirates",
@@ -729,7 +731,7 @@ JSON-объект — без пояснений, без markdown, без ```. И
   "tasks_reason": "<почему такой tasks_fit>",
   "company_tier": "faang|mid|corp_venture|corporate|startup|government или null",
   "company_model": "product|outsource|outstaff|agency или null",
-  "domain": "crypto|fintech|hft|web3|it|igaming|affiliate|other или null",
+  "domain": "crypto|fintech|banking|hft|web3|it|igaming|affiliate|other или null",
   "work_format": "remote|hybrid|office или null",
   "office_country": "<страна офиса по-английски (не город) или null>",
   "relocation_offered": <true|false|null>,

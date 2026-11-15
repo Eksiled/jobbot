@@ -97,10 +97,14 @@ TEXT_NO_TRANSLATION = ("Перевод сделать не удалось — р
 LABEL_KEEP_TITLES = "Это должность, оставить"
 LABEL_TAKE_SUGGESTION = "Взять предложение"
 LABEL_KEEP_CURRENT = "Оставить как есть"
+LABEL_OTHER = "✏️ Другое — напишу"
+TEXT_WRITE_OTHER = ("Напиши сферу текстом (можно несколько через запятую). Что есть в списке — отмечу сам; "
+                    "чего нет — скажу прямо, и выбери кнопкой.")
 ROLES_MISSING = "⚠️ Роли HH не подобраны: на HH профиль не ищется, пока не добавишь роли — /panel → ⚙️ Настройки → 👔 Роли"
 
 _EXTRA_CODES = {BUTTON_CONFIRM: "c", BUTTON_NONE: "n", BUTTON_SKIP: "s"}
 _SKIP_FOR_NOW = "p"
+_WRITE_OTHER = "w"
 _KEEP_TITLES = "a"
 _TAKE_SUGGESTION = "t"
 _KEEP_CURRENT = "k"
@@ -304,7 +308,8 @@ def _chunk(buttons: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
     if not buttons:
         return []
     longest = max(len(label) for label, _ in buttons)
-    size = 4 if longest <= 6 else 2 if longest <= 16 else 1
+    # A long list of options (the spheres) stays two to a row; labels up to ~26 characters fit.
+    size = 4 if longest <= 6 else 2 if longest <= 16 or (len(buttons) > 8 and longest <= 26) else 1
     return [buttons[i:i + size] for i in range(0, len(buttons), size)]
 
 
@@ -399,6 +404,11 @@ def field_view(draft: dict, refs: Refs) -> Msg:
     rows = _chunk(buttons)
     if item.multi:
         rows += [[("Далее", f"{PREFIX}x:{_fi(item)}:next")]]
+        if asks_text(item):
+            text += f"\n{TEXT_TYPE_HINT}."
+            rows += [[(LABEL_OTHER, f"{PREFIX}x:{_fi(item)}:{_WRITE_OTHER}")]]
+        rows += [[(option.label, f"{PREFIX}x:{_fi(item)}:{_EXTRA_CODES[option.value]}")]
+                 for option in item.extra_buttons if option.value == BUTTON_SKIP]
         current = item.read(effective_profile(draft))
         if draft.get("redo") and is_filled(item, current, refs):
             rows += [[(LABEL_KEEP_CURRENT, f"{PREFIX}x:{_fi(item)}:{_KEEP_CURRENT}")]]
@@ -808,6 +818,8 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
     if followup is None:
         if not asks_text(item):
             return _buttons_only(draft, refs)
+        if item.multi:
+            return _typed_toggles(result, item, text, refs)
         value = parse_answer(item, _with_base(result, text), _parse_refs(result, refs))
         return Result(result, _handle(result, item, value, refs, assist, True))
     step = followup["step"]
@@ -825,6 +837,27 @@ def on_text(draft: dict, text: str, refs: Refs, assist) -> Result:
             return Result(result, _handle(result, item, salary_with_currency(followup["amount"], code, refs),
                                           refs, assist, False))
     return _buttons_only(draft, refs)
+
+
+def _typed_toggles(draft: dict, item: Field, text: str, refs: Refs) -> Result:
+    """A typed answer on a multi-choice step: recognised items are switched on, the rest is named as not
+    recognised (never stored); the options are shown again."""
+    value = parse_answer(item, text, refs)
+    if isinstance(value, Reject):
+        return Result(draft, _reject(draft, item, value, refs))
+    selected = _toggle_values(draft, item)
+    choices = [o.value for o in item.options()]
+    draft["toggles"] = [x for x in choices if x in selected or x in value.values]
+    return Result(draft, [Msg(value.notice), field_view(draft, refs)])
+
+
+def _skip_field(draft: dict, item: Field, refs: Refs, assist) -> Result:
+    draft["answers"].pop(item.key, None)
+    draft["attempts"].pop(item.key, None)
+    if item.key not in draft["skipped"]:
+        draft["skipped"].append(item.key)
+    _clear_hints(draft)
+    return Result(draft, _go_on(draft, refs, assist))
 
 
 def _parse_data(data: str) -> list[str]:
@@ -908,6 +941,10 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
                 result["kept_current"].append(item.key)
             return Result(result, messages)
         if item.multi:
+            if code == _WRITE_OTHER and asks_text(item):
+                return Result(draft, [Msg(TEXT_WRITE_OTHER)], changed=False)
+            if code == _EXTRA_CODES[BUTTON_SKIP] and any(o.value == BUTTON_SKIP for o in item.extra_buttons):
+                return _skip_field(result, item, refs, assist)
             return _stale(draft, refs)
         if code == _KEEP_TITLES:
             override = draft.get("title_override")
@@ -943,12 +980,7 @@ def on_button(draft: dict, data: str, refs: Refs, assist) -> Result:
             return Result(result, _finalize(result, item, copy.deepcopy(prefill), refs, assist, False))
         if code == _EXTRA_CODES[BUTTON_NONE]:
             return Result(result, _finalize(result, item, [], refs, assist, False))
-        result["answers"].pop(item.key, None)
-        result["attempts"].pop(item.key, None)
-        if item.key not in result["skipped"]:
-            result["skipped"].append(item.key)
-        _clear_hints(result)
-        return Result(result, _go_on(result, refs, assist))
+        return _skip_field(result, item, refs, assist)
     if kind == "o" and len(parts) == 3:
         if followup is not None or item.options is None:
             return _stale(draft, refs)

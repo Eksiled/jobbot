@@ -64,4 +64,4 @@
   кривых профилей (уведомление при изменении). Ставит `init_scoring_v2`/`revalidate_scoring_v2`.
 
 - **Флаг меняется и после старта (11.11):** `part_onboard` после перечитывания профилей зовёт
-  `core.scoring_v2_shadow_io.revalidate_scoring_v2(ctx)` — `scoring_v2_enabled` переключается в обе стороны без рестарта.
+  `core.scoring_v2_shadow_io.revalidate_scoring_v2(ctx)` (до первой анкеты — профиля нет, `app.profiles` пуст и `app.profile` пустышка — WARN «профиль неполный» не пишется, 15.11) — `scoring_v2_enabled` переключается в обе стороны без рестарта.

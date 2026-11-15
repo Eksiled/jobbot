@@ -222,9 +222,17 @@ def _alertable_profiles(profiles):
     return {key: check.invalid for key, check in profiles.items() if check.invalid}
 
 
-def _log_profile_errors(log, profiles):
+def _no_profile_yet(ctx) -> bool:
+    """Профиля ещё нет вообще (чистая установка до первой анкеты): `app.profiles` пуст, а `app.profile` — пустышка."""
+    from core.config import profile_is_empty
+    app = ctx.app
+    return not getattr(app, "profiles", None) and profile_is_empty(getattr(app, "profile", None))
+
+
+def _log_profile_errors(log, profiles, *, placeholder: bool = False):
+    """WARN по неполным профилям. `placeholder` — «профиля» нет (его создаст анкета): пустышку не ругаем."""
     for key, check in profiles.items():
-        if check.missing:
+        if check.missing and not placeholder:
             log.warning("[scoring_v2] профиль %r неполный — v2 для него выключен; не заполнено: %s",
                         key, ", ".join(check.missing))
         for error in check.invalid:
@@ -246,7 +254,7 @@ async def init_scoring_v2(ctx) -> bool:
         return True
     for error in errors:
         ctx.log.warning("[scoring_v2] ошибка конфигурации: %s", error)
-    _log_profile_errors(ctx.log, profiles)
+    _log_profile_errors(ctx.log, profiles, placeholder=_no_profile_yet(ctx))
     if errors or invalid:
         await _alert_errors(ctx, errors, invalid)
     return not errors
@@ -277,7 +285,7 @@ def revalidate_scoring_v2(ctx) -> bool:
             log.info("[scoring_v2] профиль %s исправлен", key)
         for error in errors:
             log.warning("[scoring_v2] ошибка конфигурации после правки профилей: %s", error)
-        _log_profile_errors(log, profiles)
+        _log_profile_errors(log, profiles, placeholder=_no_profile_yet(ctx))
         new_profiles = {key: details for key, details in invalid.items() if old_invalid.get(key) != details}
         new_errors = errors if was_enabled else []
         if new_errors or new_profiles:

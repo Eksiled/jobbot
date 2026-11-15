@@ -19,7 +19,7 @@ from aiogram.types import (
 )
 
 from core import catalogs, sources_autoenable
-from core.config import set_override
+from core.config import read_overrides, set_override
 from core.context import AppContext
 from core.scoring import effective_roles, set_binding_field, threshold_for_key
 
@@ -38,6 +38,17 @@ _HEADER = "⚙️ Настройки Jobbot\n(изменения сохраня�
 
 def _btn(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=f"set:{data}")
+
+
+def _hh_on_first_role(ctx: AppContext) -> bool:
+    """#177 (2а): первый /addrole после анкеты — включить фон HH, если пользователь сам его не трогал. True — включили."""
+    try:
+        if not sources_autoenable.should_enable_hh_on_role(read_overrides(), ctx.app.cfg):
+            return False
+    except Exception:
+        logging.getLogger(__name__).warning("Could not read the overrides for the HH auto-enable", exc_info=True)
+        return False
+    return sources_autoenable.set_source(ctx.app.cfg, sources_autoenable.HH, True, set_override)
 
 
 async def _source_off(ctx: AppContext, cb: CallbackQuery, source: str) -> None:
@@ -588,7 +599,8 @@ async def setup(ctx: AppContext) -> None:
             c.resumes = updated
             set_override(["resumes"], [b.model_dump() for b in c.resumes])
             _role_add_target = None
-            await cb.message.answer(f"✅ Роль добавлена в профиль: {name}")
+            note = "\n✅ Фон HH включён — начну искать вакансии по этой роли." if _hh_on_first_role(ctx) else ""
+            await cb.message.answer(f"✅ Роль добавлена в профиль: {name}{note}")
             await cb.answer("Добавлено")
             return
         if data.startswith("pickrole:"):

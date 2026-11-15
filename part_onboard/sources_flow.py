@@ -22,6 +22,11 @@ def _apply(ctx, decision: sa.Decision, write) -> bool:
     """Применить решение к живому конфигу и overrides. False — записать не удалось (конфиг откатили)."""
     if not decision.enable and not sa.source_is_on(ctx.app.cfg, decision.source):
         return True   # и так выключен — писать нечего
+    if not decision.enable and decision.source == sa.HH:
+        # Фон HH без ролей: гасим только в живом конфиге, в overrides НЕ пишем — отсутствие ключа и есть сигнал
+        # «пользователь не трогал», по нему первый /addrole включит фон сам (без ролей цикл HH ничего не ищет).
+        sa.set_cfg_path(ctx.app.cfg, sa.SOURCE_KEYS[sa.HH][0], False)
+        return True
     return sa.set_source(ctx.app.cfg, decision.source, decision.enable, write)
 
 

@@ -141,15 +141,14 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
 
 - **#177 — автовключение источников после ПЕРВОЙ анкеты (16.11):** последним шагом `_finish` (после стиля и тени, только `first_profile`)
   `sources_flow.apply_autoenable(ctx, binding, first_profile, starter_ok, roles_hint=ROLES_PATH_HINT, write=po.set_override)`
-  (решение + ЗАПИСЬ, сразу после `_drop_buttons`, ДО отправок) и `sources_flow.send(message, result)` (в `finally` в конце: сбой Telegram — WARN, источники
-  уже включены). `starter_ok` = `start_starter_channels(...).queued > 0` (`core.diagnostics.StarterReport` — `str` с полем `queued`: сколько каналов реально
+  (проба LinkedIn + решение + ЗАПИСЬ) и `sources_flow.send(message, result)` — оба в `finally` ПОСЛЕ отправок «Профиль добавлен»/стиля/тени (4а:
+  «добавлен» уходит сразу, проба ≤10 с — потом; запись не зависит от успеха отправок; итоговое сообщение об источниках — последним). `starter_ok` = `start_starter_channels(...).queued > 0` (`core.diagnostics.StarterReport` — `str` с полем `queued`: сколько каналов реально
   поставлено; нет направления / пустой каталог / уже подключены → 0), не разбор текста. Чистые правила — `core/sources_autoenable.py`: `plan_autoenable` (HH — есть роли
   профиля `effective_roles(binding)`; discovery — стартовые каналы поставлены; LinkedIn — проба `part_linkedin.source.probe_guest_search`
   «ok»), `set_cfg_path`, `get_cfg_path`, `source_is_on`, `set_source(cfg, source, value, write)` (единственная запись ключей источника с откатом — для автовключения и кнопки «Выключить»), `is_explicit` (ключ источника уже есть в `data/overrides.yaml`, даже `false` = выбор пользователя — не трогаем и пробу LinkedIn
   не шлём), `build_message` (текст + кнопки). Оболочка `part_onboard/sources_flow.py`: читает `config.read_overrides()`, пробу гонит
   в потоке (сбой пробы = `unknown`, не «заблокирован»), `_apply` → `set_source` пишет живой `ctx.app.cfg` + overrides тем же `set_override`, что тумблеры
-  меню (сбой записи → откат к прежним значениям и строка «не удалось сохранить»); отказ от включения при УНАСЛЕДОВАННОМ `true` (напр. `hh.screen_enabled`
-  из общего `config.yaml`) записывает явный `false`. Одно сообщение: что включено/не включено и почему + кнопка «Выключить …» на каждый
+  меню (сбой записи → откат к прежним значениям и строка «не удалось сохранить»); отказ включать HH (нет ролей) при унаследованном `true` гасит фон ТОЛЬКО в живом конфиге, в overrides не пишет: отсутствие ключа = «пользователь не трогал», по нему первый `/addrole` включает фон сам (`settings_menu._hh_on_first_role`, 2а); discovery без стартовых каналов пишется явным `false`. Одно сообщение: что включено/не включено и почему + кнопка «Выключить …» на каждый
   включённый (`set:srcoff:hh|disc|li` → `settings_menu._source_off`, явное выключение, не переключатель). Рестарт не нужен: циклы
   `hh_screen`/`discovery`/`linkedin` перечитывают флаги (HH — в пределах ~10 мин). Вторая анкета и повторы — ничего не делают.
   `setup/overrides.safe.yaml` больше НЕ задаёт `hh.screen_enabled` и `discovery.*` (иначе «значение есть в overrides» = выбор пользователя).

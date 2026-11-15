@@ -193,12 +193,14 @@ def test_second_profile_does_nothing(overrides):
     assert msg.sent == [] and not overrides.exists() and not probe.called and not ctx.app.cfg.hh.screen_enabled
 
 
-def test_no_roles_keeps_hh_off_and_forces_inherited_default_off(overrides):
+def test_no_roles_keeps_hh_off_live_only_without_marking_it_as_user_choice(overrides):
     ctx, msg = make_ctx(screen=True), Msg()   # screen_enabled=True унаследован из общего config.yaml
     run(ctx, msg, roles=())
     assert ctx.app.cfg.hh.screen_enabled is False
-    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["hh"] == {"screen_enabled": False}
+    saved = yaml.safe_load(overrides.read_text(encoding="utf-8")) if overrides.exists() else {}
+    assert "hh" not in (saved or {})   # ключа нет → первый /addrole сможет включить фон
     assert "Фон HH выключен: добавь роли" in msg.sent[0][0]
+    assert "после этого фон включится сам" in msg.sent[0][0]
 
 
 def test_linkedin_unreachable_stays_off_and_says_proxy(overrides):
@@ -304,3 +306,47 @@ def test_set_source_rolls_back_to_previous_values_on_write_failure():
 
     assert sa.set_source(cfg, sa.DISCOVERY, True, write) is False
     assert (cfg.discovery.enabled, cfg.discovery.auto_enabled) == (True, False)
+
+
+# ---------- первый /addrole включает фон HH (2а) ----------
+
+def addrole_env(monkeypatch, screen=False):
+    from core.config import HhCfg, HhSearchCfg
+    monkeypatch.setattr(settings_menu.catalogs, "all_hh_roles", lambda: {7: "Рекрутёр"})
+    monkeypatch.setattr(settings_menu.catalogs, "add_role", Mock())
+    monkeypatch.setattr(settings_menu, "set_override", app_config.set_override)   # настоящая запись во tmp-overrides
+    binding = NS(key="a", title="A", professional_role=[], min_match_score=None, model_dump=lambda: {"key": "a"})
+    cfg = NS(hh=HhCfg(search=HhSearchCfg(professional_role=[]), screen_enabled=screen), resumes=[binding])
+    monkeypatch.setattr(settings_menu, "set_binding_field", lambda res, key, field, value: [
+        NS(key="a", title="A", professional_role=value, min_match_score=None, model_dump=lambda: {"key": "a"})])
+    dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))
+    ctx = NS(notifier=NS(dp=dp, owner_id=1), app=NS(cfg=cfg, profiles={}), log=Mock())
+    asyncio.run(settings_menu.setup(ctx))
+    callback = dp.callback_query.register.call_args.args[0]
+
+    def call(data):
+        cb = NS(data=f"set:{data}", answer=AsyncMock(), message=NS(answer=AsyncMock(), edit_text=AsyncMock()))
+        asyncio.run(callback(cb))
+        return cb.message.answer.call_args.args[0]
+    return cfg, call
+
+
+def test_first_addrole_enables_hh_when_user_did_not_touch_it(overrides, monkeypatch):
+    cfg, call = addrole_env(monkeypatch)
+    assert "Фон HH включён" in call("pickroleb:a:7")
+    assert cfg.hh.screen_enabled is True
+    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["hh"] == {"screen_enabled": True}
+    assert "Фон HH включён" not in call("pickroleb:a:7")   # повторный /addrole — без повторного сообщения
+
+
+def test_addrole_does_not_touch_hh_switched_off_by_user(overrides, monkeypatch):
+    overrides.write_text(yaml.safe_dump({"hh": {"screen_enabled": False}}), encoding="utf-8")
+    cfg, call = addrole_env(monkeypatch)
+    assert "Фон HH включён" not in call("pickroleb:a:7")
+    assert cfg.hh.screen_enabled is False
+    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["hh"]["screen_enabled"] is False
+
+
+def test_addrole_when_hh_already_on_says_nothing(overrides, monkeypatch):
+    cfg, call = addrole_env(monkeypatch, screen=True)
+    assert "Фон HH включён" not in call("pickroleb:a:7")

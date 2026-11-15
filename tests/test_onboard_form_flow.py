@@ -782,6 +782,11 @@ def test_finish_autoenable_end_to_end(tmp_path, monkeypatch, isolated):
     written = {(tuple(c.args[0]), c.args[1]) for c in isolated.call_args_list if isinstance(c.args[1], bool)}
     assert {(("hh", "screen_enabled"), True), (("discovery", "enabled"), True),
             (("discovery", "auto_enabled"), True), (("linkedin", "enabled"), True)} <= written
+    texts = [t for t, _ in env.chat.sent]
+    assert "Профиль „Specialist“ добавлен" in texts[next(i for i, t in enumerate(texts) if "добавлен" in t)]
+    added = next(i for i, t in enumerate(texts) if "добавлен и уже работает" in t)
+    assert added < len(texts) - 1 and "Что бот включил сам" in texts[-1]   # «добавлен» сразу, источники — последним
+    assert li_source.probe_guest_search.call_count == 1
     text, rows = env.chat.sent[-1]
     assert "Что бот включил сам" in text
     assert [data for row in rows for _, data in row] == ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li"]

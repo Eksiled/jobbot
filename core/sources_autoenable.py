@@ -71,6 +71,11 @@ def plan_autoenable(*, has_hh_roles: bool, starter_ok: bool, linkedin_probe: str
     return out
 
 
+def should_enable_hh_on_role(overrides: dict, cfg) -> bool:
+    """Первый /addrole: включить фон HH, если пользователь его не трогал (ключа нет в overrides) и он сейчас выключен."""
+    return not is_explicit(overrides, HH) and not source_is_on(cfg, HH)
+
+
 def set_cfg_path(cfg, path: tuple[str, ...], value) -> None:
     """Выставить значение в живом конфиге по пути ключей (как пишет тумблер меню)."""
     node = cfg
@@ -119,7 +124,7 @@ _ENABLED_TEXT = {
 
 def _disabled_text(decision: Decision, roles_hint: str) -> str:
     return {
-        ("hh", "no_roles"): f"⏸ Фон HH выключен: добавь роли — /addrole ({roles_hint}).",
+        ("hh", "no_roles"): f"⏸ Фон HH выключен: добавь роли — /addrole ({roles_hint}) — после этого фон включится сам.",
         ("disc", "no_starter"): ("⏸ Поиск каналов выключен: стартовые каналы поставить не получилось. "
                                  "Добери их командой /channels, потом включи: /panel → Telegram → Поиск каналов."),
         ("li", "unreachable"): ("⏸ LinkedIn недоступен из вашей сети — нужен прокси. Если это был сбой сети, "

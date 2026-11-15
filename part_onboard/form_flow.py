@@ -852,14 +852,6 @@ async def _finish(ctx, cb, draft, refs) -> None:
         subs_text = TEXT_SUBSCRIPTIONS_FAILED
     await _answer_cb(cb)
     await _drop_buttons(cb)
-    # Решение и запись источников — ДО отправок: сбой Telegram дальше не отменяет уже включённое (#177).
-    sources_result = None
-    try:
-        sources_result = await sources_flow.apply_autoenable(
-            ctx, binding, first_profile=first_profile, starter_ok=starter_ok,
-            roles_hint=settings_menu.ROLES_PATH_HINT, write=po.set_override)
-    except Exception:
-        _LOG.warning("Could not auto-enable the sources after the first questionnaire", exc_info=True)
     try:
         await cb.message.answer(
             f"✅ Профиль „{binding.title}“ добавлен и уже работает — перезапуск не нужен.\n"
@@ -879,6 +871,15 @@ async def _finish(ctx, cb, draft, refs) -> None:
                 _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
             await _offer_shadow(ctx, cb.message)
     finally:
+        # #177: «Профиль добавлен» уходит сразу; проба LinkedIn и запись источников — после, и не зависят от успеха
+        # отправок выше (finally); итоговое сообщение об источниках — последним.
+        sources_result = None
+        try:
+            sources_result = await sources_flow.apply_autoenable(
+                ctx, binding, first_profile=first_profile, starter_ok=starter_ok,
+                roles_hint=settings_menu.ROLES_PATH_HINT, write=po.set_override)
+        except Exception:
+            _LOG.warning("Could not auto-enable the sources after the first questionnaire", exc_info=True)
         await sources_flow.send(cb.message, sources_result)
 
 

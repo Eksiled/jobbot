@@ -321,6 +321,8 @@ class DiscoveryCfg(BaseModel):
     screen_per_tick: int = 8              # сколько кандидатов просвечивать за тик (резолв юзернеймов flood-лимитится — щадяще)
     screen_hashed_per_tick: int = Field(default=8, ge=0)  # лимит кандидатов с сохранённым peer
     screen_resolve_daily_cap: int = Field(default=20, ge=1)  # общий бюджет резолвов кандидатов/сутки
+    # #178: после стольких transient-сбоев резолва юзернейма кандидат -> invalid (не жжём бюджет вечно)
+    resolve_fail_limit: int = Field(default=3, ge=1)
     # Анти-флуд держат: интервал между подписками (auto_interval_min) + авто-бэкофф по FloodWait.
     similar_source_cap: int = Field(default=5, ge=1)
     similar_every_hours: int = 6          # как часто обновлять «похожие каналы»

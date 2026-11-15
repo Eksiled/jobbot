@@ -1182,6 +1182,14 @@ class DB:
         return row["c"]
 
     @_db_locked
+    def discovery_resolve_fail_count(self, username: str) -> int:
+        """Сколько раз резолв юзернейма кандидата упал transient-сбоем (журнал, без миграции)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "
+            "AND action='resolve_fail' AND target=?", (username,)).fetchone()
+        return row["c"]
+
+    @_db_locked
     def reserve_discovery_screen_resolve(self, since_iso: str, daily_cap: int,
                                          username: str) -> tuple[bool, int]:
         """Atomically reserve one persistent candidate-screen resolve from today's budget."""

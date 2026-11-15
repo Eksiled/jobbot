@@ -131,7 +131,7 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
         return True, db.resolves_used
 
     db.reserve_discovery_screen_resolve = reserve_resolve
-    dcfg = SimpleNamespace(max_candidates=150, screen_delay_seconds=[0, 0],
+    dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
     app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
                                               general=SimpleNamespace(timezone="UTC")))
@@ -469,9 +469,10 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
-            discovery=SimpleNamespace(screen_posts=10))),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3))),
         tg_client=Client(), textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                       log=lambda *a: None, discovery_resolve_fail_count=lambda _u: 1),
         log=SimpleNamespace(warning=lambda *args: None),
     )
 
@@ -798,3 +799,83 @@ def test_screen_deferred_without_direction_before_network_and_budget(monkeypatch
     ctx.tg_client.get_entity.assert_not_awaited()
     ctx.tg_client.get_messages.assert_not_awaited()
     reserve.assert_not_called()
+
+
+# ---- #178 / B96: ValueError от get_entity и вечный повтор резолва ----
+
+def _not_occupied_value_error(username):
+    class UsernameNotOccupiedError(Exception):
+        pass
+    err = ValueError(f'No user has "{username}" as username')
+    err.__cause__ = UsernameNotOccupiedError()
+    return err
+
+
+@pytest.mark.parametrize("error,permanent", [
+    (_not_occupied_value_error("mpcstart"), True),
+    (ValueError('Cannot find any entity corresponding to "mpcstart"'), True),
+    (ValueError('Cannot find any entity corresponding to "other"'), False),
+    (ValueError('Request was unsuccessful 5 time(s)'), False),
+    (ValueError('about "mpcstart" Cannot find any entity corresponding to "mpcstart"'), False),
+    (ValueError('No user has "mpcstart" as username'), False),   # без __cause__ — не доверяем тексту
+    (ConnectionError("boom"), False),
+])
+def test_is_permanent_resolve_error(error, permanent):
+    assert discovery.is_permanent_resolve_error(error, "mpcstart") is permanent
+
+
+def _resolve_ctx(tmp_path, error, limit=3):
+    class Client:
+        async def get_entity(self, _):
+            raise error
+
+    db = DB(tmp_path / "d.sqlite")
+    db.add_candidate("mpcstart", source="snowball")
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=limit)),
+            profiles={}, profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
+        tg_client=Client(), textgen=None, db=db,
+        log=SimpleNamespace(warning=lambda *a: None),
+    )
+    return ctx, db
+
+
+def test_value_error_username_missing_is_invalid(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, _not_occupied_value_error("mpcstart"))
+    try:
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res["status"] == "invalid"
+        assert db.count_candidates("invalid") == 1
+    finally:
+        db.close()
+
+
+def test_transient_resolve_retries_then_invalid_at_limit(tmp_path):
+    ctx, db = _resolve_ctx(tmp_path, ConnectionError("net"), limit=3)
+    try:
+        for _ in range(2):
+            res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+            assert res == {"username": "mpcstart", "status": "candidate", "retry": True}
+        assert db.count_candidates("candidate") == 1
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res["status"] == "invalid" and "3 сбоев" in res["reason"]
+        assert db.count_candidates("invalid") == 1
+        assert db.discovery_resolve_fail_count("mpcstart") == 3
+    finally:
+        db.close()
+
+
+def test_flood_wait_resolve_not_counted_as_failure(tmp_path, monkeypatch):
+    class FloodWaitError(Exception):
+        seconds = 300
+    ctx, db = _resolve_ctx(tmp_path, FloodWaitError())
+    monkeypatch.setattr(discovery, "set_flood_backoff", lambda *_: None)
+    try:
+        res = asyncio.run(discovery.screen_channel(ctx, "mpcstart"))
+        assert res == {"username": "mpcstart", "status": "candidate", "flood": True}
+        assert db.discovery_resolve_fail_count("mpcstart") == 0
+        assert db.count_candidates("candidate") == 1
+    finally:
+        db.close()

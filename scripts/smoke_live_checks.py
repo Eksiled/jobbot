@@ -8,6 +8,9 @@
 нейтральное письмо, чистка каналов); `scripts/backup_db.ps1 -DryRun` печатает план бэкапов.
 Смоук #164 (заявки на вступление) гоняет реальные функции на КОПИИ БД (backup API из `mode=ro` во временный
 каталог, пути channel-файлов подменены на временные) с фейковым Telegram-клиентом — без сети и без записи в `data/`.
+Смоук #150 (онбординг: напоминания анкеты, тень, продолжение/кривой ввод/отмена анкеты, гейт до первого онборда, стиль
+писем, стартовые каналы, имеющиеся подписки) — `scripts/smoke_150.py` + `scripts/smoke_150_channels.py`: реальные функции
+бота на ВРЕМЕННЫХ БД (К6 «набор» — на копии боевой), фейковый Telegram, фиксированное время, пороги из конфига установки.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -939,6 +942,12 @@ def read_extra_channels(root: Path) -> list[str]:
             if ln.strip() and not ln.lstrip().startswith("#")]
 
 
+def check_150(install: Install | None, src: sqlite3.Connection | None) -> list[Result]:
+    """Смоук #150 (онбординг) — сценарии в `scripts/smoke_150.py` и `smoke_150_channels.py`, здесь подключение."""
+    from scripts import smoke_150
+    return smoke_150.check_150(install, src)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -965,6 +974,7 @@ def run_all(root: Path) -> list[Result]:
             results += run_check("каналы", "cleanup_sets / classify_unlisten",
                                  lambda: check_cleanup_and_unlisten(conn, extra))
             results += run_check(SECTION_164, "смоук на копии БД", lambda: check_164(install, conn))
+            results += run_check("#150", "смоук онбординга", lambda: check_150(install, conn))
         finally:
             conn.close()
     if install is None:

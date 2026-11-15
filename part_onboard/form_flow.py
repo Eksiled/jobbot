@@ -41,6 +41,7 @@ from core.onboard_gate import CB_START, DRAFT_KV_KEY
 from core.timeutils import tz_of
 from part_onboard import form_state as fs
 from part_onboard import remind_state as remind
+from part_onboard import sources_flow
 
 _LOG = logging.getLogger(__name__)
 
@@ -837,11 +838,13 @@ async def _finish(ctx, cb, draft, refs) -> None:
         return
     _discard_draft(ctx, "Profile saved")
     _engaged.discard(ctx.notifier.owner_id)
+    starter_ok = True
     try:
         text = start_starter_channels(ctx, binding.key)
     except Exception:
         _LOG.warning("Could not start the starter channels for profile %r", binding.key, exc_info=True)
         text = TEXT_STARTER_FAILED
+        starter_ok = False
     try:
         subs_text = await queue_existing_subscriptions(ctx, binding.key)
     except Exception:
@@ -866,6 +869,12 @@ async def _finish(ctx, cb, draft, refs) -> None:
         except Exception as exc:
             _LOG.warning("Could not offer the style step: %s", type(exc).__name__)
         await _offer_shadow(ctx, cb.message)
+    try:
+        await sources_flow.autoenable(ctx, cb.message, binding, first_profile=first_profile,
+                                      starter_ok=starter_ok, roles_hint=settings_menu.ROLES_PATH_HINT,
+                                      write=po.set_override)
+    except Exception:
+        _LOG.warning("Could not auto-enable the sources after the first questionnaire", exc_info=True)
 
 
 async def _offer_shadow(ctx, message) -> None:

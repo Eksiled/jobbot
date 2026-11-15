@@ -1105,6 +1105,12 @@ def _read_yaml(path: Path) -> dict[str, Any]:
         return yaml.safe_load(fh) or {}
 
 
+def read_overrides() -> dict[str, Any]:
+    """Содержимое data/overrides.yaml (пусто, если файла нет). Ошибки чтения — наверх."""
+    data = _read_yaml(OVERRIDES_PATH)
+    return data if isinstance(data, dict) else {}
+
+
 # Каналы, добавленные ботом через discovery (чтобы не трогать комментированный yaml).
 EXTRA_CHANNELS_PATH = PROJECT_ROOT / "data" / "extra_channels.txt"
 # Каналы, убранные из пула авто-пруннингом (исключаются при загрузке, переживают рестарт).

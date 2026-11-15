@@ -139,6 +139,18 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   показывается, если `settings_menu.tg_autopilot_mode(cfg) != "off"`. Переключатель вынесен в `core/settings_menu`:
   `tg_autopilot_mode`, `set_tg_autopilot_mode`, `cycle_tg_autopilot` (кнопка настроек), `enable_tg_shadow` (не понижает «вкл»).
 
+- **#177 — автовключение источников после ПЕРВОЙ анкеты (16.11):** последним шагом `_finish` (после стиля и тени, только `first_profile`)
+  `sources_flow.autoenable(ctx, message, binding, first_profile, starter_ok, roles_hint=ROLES_PATH_HINT, write=po.set_override)`.
+  `starter_ok` = `start_starter_channels` не бросил. Чистые правила — `core/sources_autoenable.py`: `plan_autoenable` (HH — есть роли
+  профиля `effective_roles(binding)`; discovery — стартовые каналы поставлены; LinkedIn — проба `part_linkedin.source.probe_guest_search`
+  «ok»), `set_cfg_path` (значение в живой конфиг по пути ключей), `is_explicit` (ключ источника уже есть в `data/overrides.yaml`, даже `false` = выбор пользователя — не трогаем и пробу LinkedIn
+  не шлём), `build_message` (текст + кнопки). Оболочка `part_onboard/sources_flow.py`: читает `config.read_overrides()`, пробу гонит
+  в потоке (сбой пробы = `unknown`, не «заблокирован»), `_apply` пишет живой `ctx.app.cfg` + overrides тем же `set_override`, что тумблеры
+  меню (сбой записи → откат живого конфига и строка «не удалось сохранить»); отказ от включения при УНАСЛЕДОВАННОМ `true` (напр. `hh.screen_enabled`
+  из общего `config.yaml`) записывает явный `false`. Одно сообщение: что включено/не включено и почему + кнопка «Выключить …» на каждый
+  включённый (`set:srcoff:hh|disc|li` → `settings_menu._source_off`, явное выключение, не переключатель). Рестарт не нужен: циклы
+  `hh_screen`/`discovery`/`linkedin` перечитывают флаги (HH — в пределах ~10 мин). Вторая анкета и повторы — ничего не делают.
+  `setup/overrides.safe.yaml` больше НЕ задаёт `hh.screen_enabled` и `discovery.*` (иначе «значение есть в overrides» = выбор пользователя).
 ## `part_onboard/form_state.py` — чистые переходы анкеты
 Черновик + событие → новый черновик + сообщения (`Result(draft, messages, changed, stale)`, `Msg(text, rows)`); без Telegram,
 БД и файлов. Нейросеть передаётся объектом `assist` (`check_titles`, `translate`, `suggest_adjacent`, `suggest_keywords`;

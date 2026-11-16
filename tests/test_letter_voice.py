@@ -37,11 +37,12 @@ def _prompt(method, vacancy, profile):
     return gen._draft.call_args.args[0]
 
 
-def test_config_has_no_letters_section_and_ignores_legacy_yaml():
+def test_letters_section_is_v2_and_ignores_legacy_keys():
+    # С 16.11 (#185) секция `letters:` — модуль писем v2; старые ключи 50/50-эксперимента игнорируются.
     config = yaml.safe_load(Path('config/config.yaml').read_text(encoding='utf-8'))
-    assert 'letters' not in config
-    loaded = Config.model_validate({**config, 'letters': {'variant_mode': 'voice', 'voice_share': 1}})
-    assert not hasattr(loaded, 'letters')
+    assert config['letters']['engine'] == 'legacy'
+    loaded = Config.model_validate({**config, 'letters': {**config['letters'], 'variant_mode': 'voice', 'voice_share': 1}})
+    assert not hasattr(loaded.letters, 'variant_mode') and not hasattr(loaded.letters, 'voice_share')
     assert loaded.voice == Config().voice
 
 

@@ -48,6 +48,11 @@
   `daily_cap`=30 (1..60) · `tick_minutes`=40 ± `tick_jitter_minutes`=10 · `pull_interval_min`=30 ·
   `pull_first_hours`=24 · `pull_read_limit`=50 · `spam_cutoff`=0.5 · `cleanup_delay_seconds`=[5,15] ·
   `pull_delay_seconds`=[2,5].
+- `LettersCfg` (`cfg.letters`, 16.11, #185 S1) — модуль писем v2 (`docs/letters-v2-plan.md`, `letters_assemble.md`): `engine`=`legacy` (`legacy|v2`) ·
+  `max_chars`=600 (знаки без переводов строк) · `retries`=1 · `greeting` (`ru` morning/day/evening, `en`="Hey", `hours` {morning:5, day:12, evening:18},
+  по возрастанию) · `closings[tg|hh][ru|en]` (непустые наборы) · `banned_phrases` · `bureaucratese` · `gap_patterns` (regex пробела) ·
+  `format_templates`/`format_names` (строка формата/локации) · `numbers_as_words` · `repeat_min_words`=6 · `facts_max`=2 · `key_terms_max`=3 ·
+  `addressee_hiring`=true · `manner_samples`=3 · `manner_min_chars`=60 / `manner_min_words`=10 / `manner_perfect_min_chars`=400 / `manner_perfect_min_words`=60 / `manner_ai_min_flags`=2 (S3) · `addressee_markers` {ru,en} (regex самоназвания автора, S2; невалидная регулярка — ошибка конфига); `LettersGreetingCfg` — вложенный блок `greeting` (последние четыре читают S2/S3). Старые ключи `variant_mode`/`voice_share` (deprecated 14.11) игнорируются.
 - `App.config_file_channels` — каналы из самого `config.yaml` (до домёрживания `extra_channels.txt`) = личные каналы
   владельца: `/unlisten` их только снимает с прослушки, никогда не отписывает.
 - `ResumeBinding` — привязка «профиль-на-резюме»: `key` (lead/project; валидируется — без `:`/пробелов,

@@ -957,8 +957,115 @@ class OnboardFormCfg(BaseModel):
         return self
 
 
+class LettersGreetingCfg(BaseModel):
+    ru: dict[str, str] = Field(default_factory=lambda: {"morning": "Доброе утро", "day": "Добрый день", "evening": "Добрый вечер"})
+    en: str = "Hey"
+    hours: dict[str, int] = Field(default_factory=lambda: {"morning": 5, "day": 12, "evening": 18})  # начало периода, локальное время
+
+    @field_validator("ru", mode="before")
+    @classmethod
+    def _validate_ru(cls, value):
+        keys = ("morning", "day", "evening")
+        if isinstance(value, dict) and set(value) == set(keys) and all(isinstance(v, str) and v.strip() for v in value.values()):
+            return value
+        logging.getLogger(__name__).warning("Invalid letters.greeting.ru %r; using defaults", value)
+        return {"morning": "Доброе утро", "day": "Добрый день", "evening": "Добрый вечер"}
+
+    @field_validator("hours", mode="before")
+    @classmethod
+    def _validate_hours(cls, value):
+        ok = (isinstance(value, dict) and set(value) == {"morning", "day", "evening"}
+              and all(type(h) is int and 0 <= h <= 23 for h in value.values())
+              and value["morning"] < value["day"] < value["evening"])
+        if ok:
+            return value
+        logging.getLogger(__name__).warning("Invalid letters.greeting.hours %r; using defaults", value)
+        return {"morning": 5, "day": 12, "evening": 18}
+
+
+class LettersCfg(BaseModel):
+    """Модуль писем v2 (#185). `engine: legacy` — работает старый `core/text_gen.py`; ключи читают letter_* модули."""
+    engine: Literal["legacy", "v2"] = "legacy"
+    max_chars: int = Field(600, ge=1)       # знаки без переводов строк
+    retries: int = Field(1, ge=0)           # повторов LLM-2 на блокирующую находку
+    greeting: LettersGreetingCfg = Field(default_factory=LettersGreetingCfg)
+    closings: dict[str, dict[str, list[str]]] = Field(default_factory=lambda: {
+        "tg": {"ru": ["Актуально?", "У меня есть несколько вопросов — когда будет удобно созвониться?",
+                      "Подскажите, вакансия ещё открыта?", "Могу рассказать подробнее, если интересно.",
+                      "Буду рад, если мой профиль подойдёт."],
+               "en": ["Still open?", "I have a few questions — when would be a good time for a quick call?",
+                      "Happy to share more if it's relevant."]},
+        "hh": {"ru": ["У меня есть несколько вопросов — когда будет удобно созвониться?",
+                      "Могу рассказать подробнее, если интересно.", "Буду рад, если мой профиль подойдёт."],
+               "en": ["I have a few questions — when would be a good time for a quick call?",
+                      "Happy to share more if it's relevant."]},
+    })
+    banned_phrases: list[str] = Field(default_factory=lambda: [
+        "резюме во вложении", "cv attached", "надеюсь на сотрудничество"])
+    bureaucratese: list[str] = Field(default_factory=lambda: ["в рамках", "осуществлял", "данной вакансии", "являюсь"])
+    # признание пробела (regex без учёта регистра)
+    gap_patterns: list[str] = Field(default_factory=lambda: [
+        r"опыта[^.!?\n]{0,60}\bнет\b", r"\bнет\s+опыта\b", r"\bбез\s+опыта\b",
+        r"\bno\s+(?:\w+\s+){0,3}experience\s+in\b", r"\bno\s+experience\b",
+        r"\bdon['’]t\s+have\s+(?:any\s+)?experience\b", r"\black\s+of\s+experience\b"])
+    # строка формата/локации — только если вакансия спрашивает
+    format_templates: dict[str, dict[str, str]] = Field(default_factory=lambda: {
+        "ru": {"format": "Формат работы: {format}.", "location": "Нахожусь: {location}.",
+               "both": "Формат работы: {format}. Нахожусь: {location}."},
+        "en": {"format": "Work format: {format}.", "location": "Based in: {location}.",
+               "both": "Work format: {format}. Based in: {location}."},
+    })
+    format_names: dict[str, dict[str, str]] = Field(default_factory=lambda: {
+        "ru": {"remote_only": "только удалённо", "remote": "удалённо", "hybrid": "гибрид", "office": "офис"},
+        "en": {"remote_only": "remote only", "remote": "remote", "hybrid": "hybrid", "office": "on-site"},
+    })
+    numbers_as_words: list[str] = Field(default_factory=lambda: [
+        "один", "одного", "одну", "два", "две", "двух", "три", "трёх", "трех", "четыре", "четырёх", "четырех", "пять",
+        "пяти", "шесть", "шести", "семь", "семи", "восемь", "восьми", "девять", "девяти", "десять", "десяти", "сорок",
+        "сто", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "hundred"])
+    repeat_min_words: int = Field(6, ge=2)  # столько слов подряд, общих с письмом той же компании = повтор
+    facts_max: int = Field(2, ge=1)
+    key_terms_max: int = Field(3, ge=1)
+    addressee_hiring: bool = True           # подача для фаундера/нанимающего только по дословному самоназванию
+    manner_samples: int = Field(3, ge=1)    # образцов в шаге «манера письма»
+    manner_min_chars: int = Field(60, ge=1)            # минимум знаков образца в шаге «манера письма»
+    manner_min_words: int = Field(10, ge=1)            # минимум слов образца
+    manner_perfect_min_chars: int = Field(400, ge=1)   # с этой длины «идеальная пунктуация» — признак текста нейросети
+    manner_perfect_min_words: int = Field(60, ge=1)
+    manner_ai_min_flags: int = Field(2, ge=1)          # сколько разных ИИ-признаков нужно, чтобы отклонить образец
+    # Самоназвание автора поста в 1-м лице с ролью (regex без учёта регистра): подача для нанимающего — только по такой цитате.
+    addressee_markers: dict[str, list[str]] = Field(default_factory=lambda: {
+        "ru": [r"\bя\s+(?:основатель|фаундер|сооснователь|ceo|cto|руководитель)\b",
+               r"\bищу\s+в\s+(?:свою|мою)\s+команду\b", r"\bв\s+мою\s+команду\b"],
+        "en": [r"\bi['’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b",
+               r"\bjoin\s+my\s+team\b", r"\bhiring\s+for\s+my\s+team\b"],
+    })
+
+    @field_validator("addressee_markers")
+    @classmethod
+    def _validate_markers(cls, value):
+        import re
+        for lang, items in value.items():
+            for raw in items:
+                try:
+                    re.compile(raw)
+                except re.error as exc:
+                    raise ValueError(f"addressee_markers.{lang}: bad regex {raw!r}: {exc}") from exc
+        return value
+
+    @field_validator("closings")
+    @classmethod
+    def _validate_closings(cls, value):
+        for platform, langs in value.items():
+            for lang, items in langs.items():
+                if not [x for x in items if isinstance(x, str) and x.strip()]:
+                    raise ValueError(f"closings.{platform}.{lang}: empty set")
+        return value
+
+
 class Config(BaseModel):
     voice: VoiceCfg = Field(default_factory=VoiceCfg)
+    letters: LettersCfg = Field(default_factory=LettersCfg)
     scoring_v2: ScoringV2Cfg = Field(default_factory=ScoringV2Cfg)
     onboard_form: OnboardFormCfg = Field(default_factory=OnboardFormCfg)
 
@@ -970,8 +1077,7 @@ class Config(BaseModel):
         logging.getLogger(__name__).warning("Invalid config scoring_v2 %r; using defaults", value)
         return ScoringV2Cfg()
 
-    # deprecated 2026-11-14: the `letters:` section (variant_mode/voice_share of the removed 50/50 voice
-    # experiment) is no longer a field; old yaml keys are ignored (Config uses pydantic's default extra=ignore).
+    # `letters:` is the letters v2 module (#185); the old variant_mode/voice_share keys (deprecated 2026-11-14) are ignored.
     metrics: MetricsCfg = Field(default_factory=MetricsCfg)
     cv_path: str = ""  # Single-mode CV relative to project root; bindings use ResumeBinding.cv_path.
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)

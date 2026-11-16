@@ -273,6 +273,59 @@ linkedin:
   dedup_text_overlap: 0.8     # доля общих слов начала описания для «то же описание»
   proxy: null                 # резерв для будущего браузерного источника
 
+# Модуль писем v2 (#185). engine: legacy — старый core/text_gen.py; v2 — после одобрения владельцем.
+letters:
+  engine: legacy            # legacy | v2
+  max_chars: 600            # знаки без переводов строк
+  retries: 1                # повторов LLM-2 на блокирующую находку
+  greeting:
+    ru: {morning: "Доброе утро", day: "Добрый день", evening: "Добрый вечер"}
+    en: "Hey"
+    hours: {morning: 5, day: 12, evening: 18}   # начало периода (включительно), локальное время (general.timezone)
+  closings:
+    tg:
+      ru: ["Актуально?", "У меня есть несколько вопросов — когда будет удобно созвониться?", "Подскажите, вакансия ещё открыта?", "Могу рассказать подробнее, если интересно.", "Буду рад, если мой профиль подойдёт."]
+      en: ["Still open?", "I have a few questions — when would be a good time for a quick call?", "Happy to share more if it's relevant."]
+    hh:
+      ru: ["У меня есть несколько вопросов — когда будет удобно созвониться?", "Могу рассказать подробнее, если интересно.", "Буду рад, если мой профиль подойдёт."]
+      en: ["I have a few questions — when would be a good time for a quick call?", "Happy to share more if it's relevant."]
+  banned_phrases: ["резюме во вложении", "cv attached", "надеюсь на сотрудничество"]
+  bureaucratese: ["в рамках", "осуществлял", "данной вакансии", "являюсь"]
+  gap_patterns:             # признание пробела (regex без учёта регистра)
+    - 'опыта[^.!?\n]{0,60}\bнет\b'
+    - '\bнет\s+опыта\b'
+    - '\bбез\s+опыта\b'
+    - '\bno\s+(?:\w+\s+){0,3}experience\s+in\b'
+    - '\bno\s+experience\b'
+    - '\bdon[''’]t\s+have\s+(?:any\s+)?experience\b'
+    - '\black\s+of\s+experience\b'
+  format_templates:         # строка формата/локации — только если вакансия спрашивает
+    ru: {format: "Формат работы: {format}.", location: "Нахожусь: {location}.", both: "Формат работы: {format}. Нахожусь: {location}."}
+    en: {format: "Work format: {format}.", location: "Based in: {location}.", both: "Work format: {format}. Based in: {location}."}
+  format_names:
+    ru: {remote_only: "только удалённо", remote: "удалённо", hybrid: "гибрид", office: "офис"}
+    en: {remote_only: "remote only", remote: "remote", hybrid: "hybrid", office: "on-site"}
+  numbers_as_words: [один, одного, одну, два, две, двух, три, трёх, трех, четыре, четырёх, четырех, пять, пяти, шесть, шести, семь, семи, восемь, восьми, девять, девяти, десять, десяти, сорок, сто, one, two, three, four, five, six, seven, eight, nine, ten, hundred]
+  repeat_min_words: 6       # слов подряд, общих с письмом той же компании = повтор
+  facts_max: 2
+  key_terms_max: 3
+  addressee_hiring: true    # подача для фаундера/нанимающего только по дословному самоназванию
+  manner_samples: 3         # образцов в шаге «манера письма»
+  manner_min_chars: 60      # минимум знаков образца в шаге «манера письма»
+  manner_min_words: 10      # минимум слов образца
+  manner_perfect_min_chars: 400   # с какой длины «идеальная пунктуация» считается признаком текста нейросети
+  manner_perfect_min_words: 60
+  manner_ai_min_flags: 2    # сколько разных ИИ-признаков нужно, чтобы отклонить образец
+  addressee_markers:        # самоназвание автора поста в 1-м лице с ролью (regex): подача для нанимающего — только по такой цитате
+    ru:
+      - '\bя\s+(?:основатель|фаундер|сооснователь|ceo|cto|руководитель)\b'
+      - '\bищу\s+в\s+(?:свою|мою)\s+команду\b'
+      - '\bв\s+мою\s+команду\b'
+    en:
+      - '\bi[''’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b'
+      - '\bjoin\s+my\s+team\b'
+      - '\bhiring\s+for\s+my\s+team\b'
+
 anomalies:
   enabled: true
   min_scanned: 10

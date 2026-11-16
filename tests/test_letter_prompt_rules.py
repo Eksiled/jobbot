@@ -30,12 +30,12 @@ def test_states_salary_without_figure(text):
     assert not states_salary(text)
 
 
-def render(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', **kwargs):
+def render(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', include=True, **kwargs):
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте. Работал рекрутером.')
-    getattr(gen, method)(vacancy, Profile(salary_expectation=expectation), **kwargs, cfg=Config())
+    getattr(gen, method)(vacancy, Profile(salary_expectation=expectation, letter_include_salary=include), **kwargs, cfg=Config())
     return gen._call.call_args.args[1]
 
 
@@ -92,6 +92,7 @@ def test_empty_salary_rule_does_not_add_blank_line(method, next_rule):
 ])
 def test_structured_salary_and_location(method, vacancy, expected, excluded):
     profile = Profile(
+        letter_include_salary=True,
         salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес',
         location='Белград; готов к переезду: Грузия',
         scoring={'format_preference': 'remote_only', 'employment_preference': 'full_time', 'salary_expectations': [
@@ -121,7 +122,7 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
 def test_free_salary_plank(vacancy, expected):
     from core.text_gen import salary_rule
 
-    profile = Profile(salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес')
+    profile = Profile(letter_include_salary=True, salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес')
     assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
 
 
@@ -132,7 +133,7 @@ def test_free_salary_plank(vacancy, expected):
 def test_free_salary_wins_over_structured(vacancy, free, expected):
     from core.text_gen import salary_rule
 
-    profile = Profile(salary_expectation=free, scoring={'salary_expectations': [
+    profile = Profile(letter_include_salary=True, salary_expectation=free, scoring={'salary_expectations': [
         {'amount': 120000, 'currency': 'RUB', 'period': 'month'},
         {'amount': 1500, 'currency': 'USD', 'period': 'month'},
     ]})
@@ -147,7 +148,7 @@ def test_free_salary_wins_over_structured(vacancy, free, expected):
 def test_structured_salary_fallback(vacancy, free, period, expected):
     from core.text_gen import salary_rule
 
-    profile = Profile(salary_expectation=free, scoring={'salary_expectations': [
+    profile = Profile(letter_include_salary=True, salary_expectation=free, scoring={'salary_expectations': [
         {'amount': 120000, 'currency': 'RUB', 'period': period},
         {'amount': 1500, 'currency': 'USD', 'period': period},
     ]})
@@ -157,7 +158,7 @@ def test_structured_salary_fallback(vacancy, free, period, expected):
 def test_salary_and_location_missing_or_stated():
     from core.text_gen import _format_location_rule, salary_rule
 
-    profile = Profile(location='Тбилиси; готов к переезду: Грузия', scoring={'format_preference': 'remote_only',
+    profile = Profile(letter_include_salary=True, location='Тбилиси; готов к переезду: Грузия', scoring={'format_preference': 'remote_only',
         'salary_expectations': [{'amount': 120000, 'currency': 'RUB', 'period': 'month'}]})
     assert salary_rule(profile, 'Вакансия. Зарплата: 200 000 ₽') == NO_SALARY_RULE
     rule = _format_location_rule(profile, 'Вакансия')
@@ -216,7 +217,7 @@ def test_vacancy_language_uses_words(vacancy, russian):
 def test_free_salary_language_normalization(vacancy, free, expected):
     from core.text_gen import salary_rule
 
-    assert salary_rule(Profile(salary_expectation=free), vacancy) == SALARY_LINE_RULE.format(salary=expected)
+    assert salary_rule(Profile(letter_include_salary=True, salary_expectation=free), vacancy) == SALARY_LINE_RULE.format(salary=expected)
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -225,7 +226,7 @@ def test_free_salary_language_normalization(vacancy, free, expected):
     ('Ищем рекрутера без указания валюты', 'от 120 000 ₽/мес', True),
 ])
 def test_currency_controls_plank_and_location(method, vacancy, expected, location):
-    profile = Profile(salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес',
+    profile = Profile(letter_include_salary=True, salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес',
                       location='Белград', scoring={'format_preference': 'remote_only'})
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
@@ -249,8 +250,8 @@ def test_foreign_pay_markers(marker):
 def test_salary_stated_skips_expectation_parsing(monkeypatch):
     from core import text_gen
     monkeypatch.setattr(text_gen, '_salary_expectation', Mock(side_effect=AssertionError))
-    assert text_gen.salary_rule(Profile(), 'Зарплата: 200 000 ₽') == NO_SALARY_RULE
-    assert text_gen.salary_rule(Profile(), 'Ищем рекрутера', '3000 USD') == NO_SALARY_RULE
+    assert text_gen.salary_rule(Profile(letter_include_salary=True), 'Зарплата: 200 000 ₽') == NO_SALARY_RULE
+    assert text_gen.salary_rule(Profile(letter_include_salary=True), 'Ищем рекрутера', '3000 USD') == NO_SALARY_RULE
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -260,3 +261,27 @@ def test_language_detected_once_per_letter(method, monkeypatch):
     monkeypatch.setattr(text_gen, 'is_russian', detect)
     render(method)
     assert detect.call_count == 1
+
+
+@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
+def test_salary_flag_off_by_default(method):
+    """#192: поля нет в профиле → строки ожиданий нет, правило «не пиши про зарплату»; True → как раньше."""
+    assert Profile().letter_include_salary is False
+    prompt = render(method, include=False)
+    assert NO_SALARY_RULE in prompt
+    assert 'отдельной короткой строкой перед закрытием' not in prompt
+    assert 'от 1500 USD/мес' not in prompt
+    on = render(method)
+    assert SALARY_LINE_RULE.format(salary='от 1500 USD/мес') in on and NO_SALARY_RULE not in on
+
+
+@pytest.mark.parametrize('flag', [True, False])
+def test_salary_stated_by_vacancy_always_no_rule(flag):
+    from core.text_gen import salary_rule
+    profile = Profile(salary_expectation='от 1500 USD/мес', letter_include_salary=flag)
+    assert salary_rule(profile, 'Зарплата: 3000$') == NO_SALARY_RULE
+
+
+@pytest.mark.parametrize('value', ['yes', 1, None, []])
+def test_salary_flag_invalid_value_is_false(value):
+    assert Profile(letter_include_salary=value).letter_include_salary is False

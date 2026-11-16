@@ -972,6 +972,12 @@ def check_145(install: Install | None) -> list[Result]:
     return smoke_145.check_145(install)
 
 
+def check_192(install: Install | None) -> list[Result]:
+    """Смоук #192 (флаг з/п в письмах, по умолчанию выкл) — сценарий в `scripts/smoke_190.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_190
+    return smoke_190.check_192(install)
+
+
 def check_190(install: Install | None) -> list[Result]:
     """Смоук #190 Ч1 (манера в старом модуле писем) — сценарии в `scripts/smoke_190.py`; живая часть — при `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_190
@@ -1011,6 +1017,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#180", "смоук повторов LinkedIn", lambda: check_180(install))
     results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
     results += run_check("#190", "смоук манеры в письмах старого модуля", lambda: check_190(install))
+    results += run_check("#192", "смоук: з/п в письмах выключена по умолчанию", lambda: check_192(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

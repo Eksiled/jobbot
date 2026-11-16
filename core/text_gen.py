@@ -448,6 +448,8 @@ def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None
 
 
 def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, russian: bool | None = None) -> str:
+    if not getattr(profile, "letter_include_salary", False):
+        return NO_SALARY_RULE
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
     if russian is None:
@@ -1073,6 +1075,8 @@ def render_profile_for_letter(profile: Profile) -> str:
     fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
+    if not getattr(profile, "letter_include_salary", False):
+        sanitized.salary_expectation = ""   # #192: флаг выключен — ожиданий по з/п в промпте письма нет вовсе
     return render_profile(sanitized)
 
 

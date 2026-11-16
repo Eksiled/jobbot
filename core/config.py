@@ -1154,6 +1154,8 @@ class Profile(BaseModel):
     location: str = ""
     # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
     salary_expectation: str = ""     # учитывается в match-скоринге HH
+    # Писать ли ожидания по з/п строкой в сопровод/аутрич (#192). По умолчанию НЕТ (решение владельца 17.11); нет ключа → False.
+    letter_include_salary: bool = False
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""
     relevant_examples: list[str] = Field(default_factory=list)
@@ -1187,6 +1189,15 @@ class Profile(BaseModel):
             logging.getLogger(__name__).warning("Invalid profile style; using empty mapping")
             return {}
         return value
+
+    @field_validator('letter_include_salary', mode='before')
+    @classmethod
+    def validate_letter_include_salary(cls, value):
+        if isinstance(value, bool):
+            return value
+        if value is not None:
+            logging.getLogger(__name__).warning('Invalid profile letter_include_salary %r; using False', value)
+        return False
 
     @field_validator('citizenship', mode='before')
     @classmethod

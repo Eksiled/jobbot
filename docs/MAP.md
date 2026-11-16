@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v61 · 16.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v62 · 16.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -50,7 +50,7 @@
 - `run_habr_pass` — раз в ~6 ч → оценка → карточка; ещё `logic` · `client` · `habr_mark`
 
 ### `part_linkedin` — LinkedIn (гость)
-- `source` → фильтр «страны и формат профилей» → оценка
+- `source` → фильтр «страны и формат профилей» → оценка → доставка; повтор той же вакансии в другой стране не доставляется (`core/repeat_rule.is_repeat`, статус `repeat`, B97)
 
 ### `part_onboard` — настройка по CV
 - `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` (мультивыбор — переключатели + «Далее») → сводка → профиль + роли HH (`select_hh_roles`) → стартовые каналы (К6) → очередь проверки подписок (К8); повторная анкета из меню профилей (`start_redo`, старая версия в архив); черновик в `kv`; `form_state` — чистые переходы шагов
@@ -64,7 +64,7 @@
 | Блок | Модули и главные методы |
 |---|---|
 | Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health · `onboard_gate` — decide · profiles_ready (до первого полного профиля работают только `/start`, `/help`, `/status`, `/ping`, `/health` и анкета) |
-| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) · `voice` — check_sample · parse_tone · approved_tone · `text_gen` — check_style_sample · infer_tone · trial_letters (стиль писем: тон из `profile.style`, без тона — нейтральный; сценарий в боте — К7в) · `style_gate` — effective_tone · person_style_missing · ask (правило 4б, К7г) |
+| Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter · outreach_draft (3 фразы) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `letter_lang` — is_russian · tone_for_language (письмо на языке вакансии, повтор по языку, B98) · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) · `voice` — check_sample · parse_tone · approved_tone · `text_gen` — check_style_sample · infer_tone · trial_letters (стиль писем: тон из `profile.style`, без тона — нейтральный; сценарий в боте — К7в) · `style_gate` — effective_tone · person_style_missing · ask (правило 4б, К7г) |
 | Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines · `relocation` — office_format · office_cut (офис/гибрид по профилям) · `autopilot` — autopilot_checks (под профиль кандидата) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 · format_accepting_profiles · `scoring_v2_shadow_io` — тень v2, кнопка v2b · `catalog_transfer` — build_export · plan_import · `catalog_cleanup` — classify_junk · `catalog_labels` — метки каталога (kind/purpose/liveness) |
 | Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · defer_until_ready / release_deferred / refresh_profiles_ready (фон стартует после первого полного профиля) · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole · `catalog_autoload` — autoload_catalog (каталог каналов из файла репозитория при старте) |
 
@@ -106,6 +106,8 @@
 | `part_tg_monitor` → Telegram (основной аккаунт) | `tg_existing_subs`: `get_dialogs` + чтение подписок по id, без резолвов |
 | `part_hh` → `core/text_match` | стоп-слова и запрещающие слова с отрицанием (`first_forbidden`, правила `tg_monitor.filter.negation`) |
 | все части → ядро | через `AppContext` |
+| `part_linkedin/runner` → `core/repeat_rule` | правило повтора при доставке (компания + позиция + начало текста + окно дат, B97) |
+| `core/text_gen` → `core/letter_lang` | язык вакансии/письма, фильтр оборотов тона (B98) |
 | `core/text_gen` → LLM (косвенно) | промпты, контакты замаскированы `privacy` |
 | ядро → `core/db` | всё состояние |
 | `scripts/` → `core/db` (косвенно) | офлайн-сборка/перенос каталога |

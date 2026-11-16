@@ -12,6 +12,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -265,11 +266,17 @@ def _saved_manner(ctx) -> dict | None:
     return manner if manner_edit.is_valid_record(manner) else None
 
 
+def _single_mode(app) -> bool:
+    """`config/profile.local.yaml` exists: the one profile is `app.profile` (resumes, if any, are ignored by the loader)."""
+    from core.config import is_single_mode
+    return is_single_mode(Path(app.root))
+
+
 def salary_profiles(ctx) -> list[tuple[str, str, bool]]:
     """[(key, title, letter_include_salary)] of the loaded profiles; single-profile installs -> one row `default`."""
     app = ctx.app
     rows = []
-    for binding in getattr(getattr(app, "cfg", None), "resumes", None) or []:
+    for binding in ([] if _single_mode(app) else getattr(getattr(app, "cfg", None), "resumes", None) or []):
         profile = (getattr(app, "profiles", None) or {}).get(binding.key)
         if profile is None:
             _LOG.warning("Profile %s is not loaded", binding.key)
@@ -335,7 +342,9 @@ def _set_salary_single(ctx, value: bool):
 def set_salary(ctx, key: str, value: bool) -> bool:
     """Write `letter_include_salary` of one profile and reload. False — unknown profile; raises on a write error."""
     import part_onboard
-    if key == "default" and not ctx.app.cfg.resumes:
+    if _single_mode(ctx.app):
+        if key != "default":
+            return False
         _set_salary_single(ctx, value)
         return True
     binding = next((b for b in ctx.app.cfg.resumes if b.key == key), None)

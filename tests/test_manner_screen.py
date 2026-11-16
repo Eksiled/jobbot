@@ -150,6 +150,17 @@ def test_single_mode_row_and_write(monkeypatch, tmp_path):
     assert ctx.app.profile.letter_include_salary is True
 
 
+def test_single_mode_ignores_resumes(monkeypatch, tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "profile.local.yaml").write_text("headline: X
+", encoding="utf-8")
+    ctx = _ctx(monkeypatch)
+    ctx.app.profile, ctx.app.root = Profile(headline="X"), tmp_path
+    monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, ch: pytest.fail("must not write a binding"))
+    assert flow.salary_profiles(ctx) == [("default", "X", False)]
+    assert flow.set_salary(ctx, "p1", True) is False
+
+
 def test_busy_blocks_screen_actions(monkeypatch):
     ctx = _ctx(monkeypatch)
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: True)

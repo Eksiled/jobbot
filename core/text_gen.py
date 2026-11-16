@@ -17,11 +17,9 @@ import math
 import re
 import threading
 import time
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import groupby
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,6 +29,14 @@ from core.config import ModelsCfg, Profile, VoiceCfg
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.language_req import LANGUAGES
 from core.letter_flags import detect_flags, flags_instruction
+from core.letter_lang import (
+    DOUBT_RUSSIAN_SHARE,
+    final_is_russian,
+    is_russian,
+    language_rule,
+    tone_for_language,
+    wrong_language,
+)
 from core.privacy import mask_all_contacts, mask_private
 from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
 from core.remote_geo import relocation_ready_codes
@@ -322,13 +328,6 @@ def letter_allowed_phrases(tone: Tone | None) -> list[str]:
     return list(tone.closings) if tone is not None else []
 
 
-def _russian_vacancy(text: str) -> bool:
-    # At least half of the words must contain Cyrillic letters.
-    text = re.sub(r"(?:https?://|www\.)\S+|@\w+", " ", text or "", flags=re.I)
-    words = re.findall(r"[^\W\d_]+", text, flags=re.UNICODE)
-    return bool(words) and sum(bool(re.search(r"[а-яё]", word, re.I)) for word in words) / len(words) >= 0.5
-
-
 def _foreign_pay(text: str) -> bool:
     return bool(re.search(r"\b(?:USD|EUR|USDT|crypto)\b|[$€]|\bв\s+(?:валюте|долларах|евро|крипте)\b|\bкриптой\b", text or "", re.I))
 
@@ -372,7 +371,7 @@ def _salary_expectation(profile: Profile, russian: bool, foreign_pay: bool = Fal
 
 def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> str:
     if russian is None:
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
     if not russian or _foreign_pay(vacancy_text):
         return ""
     parts = []
@@ -404,7 +403,7 @@ def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, r
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
     if russian is None:
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
     expectation = _salary_expectation(profile, russian, _foreign_pay(vacancy_text))
     return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
 
@@ -412,8 +411,7 @@ def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, r
 COVER_PROMPT = """Напиши короткое, живое сопроводительное от лица кандидата на эту вакансию — как пишет человек, а не шаблон.
 
 {style}
-- Язык письма = язык ВАКАНСИИ ниже (англ. вакансия → письмо на английском; приветствие и закрытие тоже).
-- Имя адресата не выдумывай.
+{language_rule}- Имя адресата не выдумывай.
 - Только опыт и факты из профиля; никогда не придумывай опыт, действия или детали.
 - Не упоминай отсутствующий опыт и несовпадения с вакансией, даже с обещанием наверстать.
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
@@ -464,13 +462,6 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 ВАКАНСИЯ: {vacancy_text}"""
 
 
-def _is_russian(text: str) -> bool:
-    words = [list(group) for is_word, group in groupby(text, str.isalpha) if is_word]
-    cyrillic = [word for word in words
-                if all("CYRILLIC" in unicodedata.name(char, "") for char in word)]
-    return any(len(word) >= 2 for word in cyrillic) and len(cyrillic) * 3 >= len(words)
-
-
 def _parse_recruiter_doubts(raw: str) -> list[tuple[str, str]]:
     start = raw.find("[")
     if start < 0:
@@ -517,19 +508,27 @@ def outreach_cv_instruction(has_cv: bool, russian: bool) -> str:
     return OUTREACH_CV_ATTACHED_EN if has_cv else OUTREACH_CV_OFFER_EN
 
 
+_CV_PHRASES = (   # (английская фраза, русская фраза)
+    ("CV attached", "Резюме во вложении"),
+    ("happy to send my CV", "Могу прислать резюме"),
+)
+
+
 def localize_cv_phrase(text: str, russian: bool) -> str:
-    if not russian:
-        return text
-    pattern = re.compile(r"\b(?:CV attached|happy to send my CV)\b", re.I)
+    """Фраза про резюме на языке письма: `russian` — язык ИТОГОВОГО письма (B98); подмена в обе стороны."""
+    for english, russian_phrase in _CV_PHRASES:
+        source, target = (english, russian_phrase) if russian else (russian_phrase, english)
+        pattern = re.compile(r"(?<!\w)" + re.escape(source) + r"(?!\w)", re.I)
 
-    def replace(match: re.Match) -> str:
-        phrase = ("Резюме во вложении" if match.group().lower() == "cv attached"
-                  else "Могу прислать резюме")
-        prefix = text[:match.start()]
-        sentence_start = not prefix.strip() or bool(re.search(r"(?:[.!?]\s*|\n\s*)$", prefix))
-        return phrase if sentence_start else phrase[0].lower() + phrase[1:]
+        def replace(match: re.Match, text=text, target=target) -> str:
+            prefix = text[:match.start()]
+            sentence_start = not prefix.strip() or bool(re.search(r"(?:[.!?]\s*|\n\s*)$", prefix))
+            if target.startswith("CV"):   # «CV attached» пишется с заглавной всегда
+                return target
+            return target[0].upper() + target[1:] if sentence_start else target[0].lower() + target[1:]
 
-    return pattern.sub(replace, text)
+        text = pattern.sub(replace, text)
+    return text
 
 
 def _localize_cv_phrase_with_warning(text: str, russian: bool) -> str:
@@ -548,8 +547,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Первая фраза: роль, соответствие по опыту и, если важно, локации или формату.
 - Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе.
 - Третья фраза: {cv_instruction} После неё ничего не добавляй, никаких формальных заключений.
-{grade_rule}{relocation_rule}{salary_rule}- Язык: пиши на языке вакансии (англоязычная вакансия -> сообщение на английском).
-- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
+{grade_rule}{relocation_rule}{salary_rule}{language_rule}- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
 
@@ -1000,7 +998,7 @@ def _replace_company_names(text: str, profile: Profile, *, generic: str | None =
         for name in profile_company_names(one):
             product = company_product_type(company, profile)
             if marker:
-                russian = _russian_vacancy(text)
+                russian = is_russian(text)
                 replacement = (f"[{'компания' if russian else 'company'}: {product}]" if product
                                else "[прошлое место]" if russian else "[previous company]")
             else:
@@ -1319,17 +1317,41 @@ class TextGen:
         return normalize_typography(result)
 
     def _letter_draft(self, prompt: str, max_tokens: int, vacancy_text: str,
-                      allowed_phrases, profile: Profile) -> str:
-        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
-                             allowed_phrases=allowed_phrases)
+                      allowed_phrases, profile: Profile, *, russian: bool | None = None) -> str:
+        """Черновик письма + две проверки ИТОГОВОГО текста: язык вакансии (B98) и имена компаний профиля.
+
+        На каждую причину — не больше одного повтора; повтор по второй причине несёт требования обеих,
+        так что письмо, исправленное по одной причине, не ломается по другой. Сбой повтора оставляет прежнее письмо."""
+        log = logging.getLogger("jobbot")
+        if russian is None:
+            russian = is_russian(vacancy_text)
         names = profile_company_names(profile)
-        if letter_company_leaks(result, profile):
-            retry = prompt + "\n\nNever include these forbidden names: " + ", ".join(names) + ". Rewrite the letter without them."
+        language_note = ("\n\n" + language_rule(russian).strip()
+                         + " Предыдущий вариант был на другом языке, перепиши письмо целиком на нужном языке.")
+        names_note = ("\n\nNever include these forbidden names: " + ", ".join(names)
+                      + ". Rewrite the letter without them.")
+        notes: list[str] = []
+
+        def retry(note: str, reason: str) -> None:
+            nonlocal result
+            notes.append(note)
+            log.warning("[textgen] повторная генерация: %s", reason)
             try:
-                result = self._draft(retry, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                result = self._draft(prompt + "".join(notes), max_tokens=max_tokens, vacancy_text=vacancy_text,
                                      allowed_phrases=allowed_phrases)
             except RuntimeError:
-                logging.getLogger("jobbot").warning("[textgen] company-name retry failed", exc_info=True)
+                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", reason, exc_info=True)
+
+        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                             allowed_phrases=allowed_phrases)
+        if wrong_language(result, russian):
+            retry(language_note, "язык письма не совпал с языком вакансии")
+        if letter_company_leaks(result, profile):
+            retry(names_note, "название компании в письме")
+        if language_note not in notes and wrong_language(result, russian):
+            retry(language_note, "язык письма не совпал с языком вакансии после повтора по имени компании")
+        if wrong_language(result, russian):
+            log.warning("[textgen] письмо осталось не на языке вакансии после повтора")
         return result
 
     def cover_letter(self, vacancy_text: str, profile: Profile,
@@ -1347,10 +1369,11 @@ class TextGen:
         style = _STYLE_RULES
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
+        tone = tone_for_language(tone, russian)   # B98: обороты не на языке вакансии в промпт не подаём
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         prompt = COVER_PROMPT.format(
-            style=style, tone=tone_rules(tone, russian=russian),
+            language_rule=language_rule(russian), style=style, tone=tone_rules(tone, russian=russian),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
             salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
@@ -1360,7 +1383,7 @@ class TextGen:
         try:
             result = self._letter_draft(prompt, max_tokens=2000, vacancy_text=vacancy_text,
                                         allowed_phrases=list(tone.closings if tone else ()) + phrases,
-                                        profile=profile)
+                                        profile=profile, russian=russian)
         except RuntimeError:
             if not allow_fallback or self.fallback is None:
                 raise
@@ -1395,8 +1418,8 @@ class TextGen:
             raw = call(model, prompt, max_tokens=500, temperature=0.0)
             stage = "JSON"
             result = _parse_recruiter_doubts(raw)
-            if any(not _is_russian(doubt) for doubt, _ in result):
-                first_russian = [item for item in result if _is_russian(item[0])]
+            if any(not is_russian(doubt, DOUBT_RUSSIAN_SHARE) for doubt, _ in result):
+                first_russian = [item for item in result if is_russian(item[0], DOUBT_RUSSIAN_SHARE)]
                 try:
                     retry_prompt = prompt + '\nВсе поля "doubt" обязательно пиши на русском языке.'
                     raw = call(model, retry_prompt, max_tokens=500, temperature=0.0)
@@ -1406,7 +1429,7 @@ class TextGen:
                         "[textgen] recruiter doubts retry failed: %s", type(exc).__name__)
                     return first_russian
                 else:
-                    result = [item for item in retried if _is_russian(item[0])]
+                    result = [item for item in retried if is_russian(item[0], DOUBT_RUSSIAN_SHARE)]
                     dropped = len(retried) - len(result)
                     if dropped:
                         logging.getLogger("jobbot").warning(
@@ -1468,12 +1491,13 @@ class TextGen:
                               doubts: list[tuple[str, str]], *, cfg, tone: Tone | None) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
+        tone = tone_for_language(tone, russian)   # B98
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         if relocation_rule:
             relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         prompt = OUTREACH_PROMPT.format(
-            style=_STYLE_RULES, tone=tone_rules(tone, russian=russian, with_closing=False),
+            language_rule=language_rule(russian), style=_STYLE_RULES, tone=tone_rules(tone, russian=russian, with_closing=False),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
@@ -1485,7 +1509,7 @@ class TextGen:
         try:
             result = self._letter_draft(prompt, max_tokens=1000, vacancy_text=vacancy_text,
                                         allowed_phrases=list(tone.closings if tone else ()) + phrases,
-                                        profile=profile)
+                                        profile=profile, russian=russian)
         except RuntimeError:
             if self.fallback is None:
                 raise
@@ -1499,9 +1523,9 @@ class TextGen:
                 fallback_text = self.fallback.outreach(vacancy_text, profile, with_signature,
                                                        title=title, has_cv=has_cv, cfg=cfg, tone=tone)
             result = normalize_typography(fallback_text)
-            result = _localize_cv_phrase_with_warning(result, russian)
+            result = _localize_cv_phrase_with_warning(result, final_is_russian(result, russian))
             return _ensure_code_phrases(result, phrases)
-        result = _localize_cv_phrase_with_warning(result, russian)
+        result = _localize_cv_phrase_with_warning(result, final_is_russian(result, russian))
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, with_signature)
 
     # ---------------- шаг «стиль писем» онбординга ----------------

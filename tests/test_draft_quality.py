@@ -154,10 +154,10 @@ def test_tone_closing_is_allowed_during_detection():
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Опыт в найме. Спасибо за внимание')
-    gen.cover_letter('vacancy', Profile(style=style_record(tone, '2026-11-14T00:00:00Z')), cfg=Config())
+    gen.cover_letter('Вакансия рекрутера в команду', Profile(style=style_record(tone, '2026-11-14T00:00:00Z')), cfg=Config())
     gen._call.assert_called_once()
     gen._call = Mock(return_value='Опыт в найме. Спасибо за внимание')
-    gen.cover_letter('vacancy', Profile(), cfg=Config())
+    gen.cover_letter('Вакансия рекрутера в команду', Profile(), cfg=Config())
     assert gen._call.call_count == 2
 
 

@@ -7,7 +7,8 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from core.config import Config, Profile
-from core.text_gen import TextGen, _is_russian
+from core.letter_lang import DOUBT_RUSSIAN_SHARE, is_russian
+from core.text_gen import TextGen
 
 
 def generator():
@@ -169,7 +170,7 @@ def test_doubts_cache_keys_and_failure(caplog):
     ('123 !?', False), ('English', False), ('', False),
 ])
 def test_is_russian(text, expected):
-    assert _is_russian(text) is expected
+    assert is_russian(text, DOUBT_RUSSIAN_SHARE) is expected
 
 
 def doubts_json(*items):

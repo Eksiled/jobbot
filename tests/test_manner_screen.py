@@ -152,8 +152,7 @@ def test_single_mode_row_and_write(monkeypatch, tmp_path):
 
 def test_single_mode_ignores_resumes(monkeypatch, tmp_path):
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "profile.local.yaml").write_text("headline: X
-", encoding="utf-8")
+    (tmp_path / "config" / "profile.local.yaml").write_text("headline: X" + chr(10), encoding="utf-8")
     ctx = _ctx(monkeypatch)
     ctx.app.profile, ctx.app.root = Profile(headline="X"), tmp_path
     monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, ch: pytest.fail("must not write a binding"))

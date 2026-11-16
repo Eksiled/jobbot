@@ -36,7 +36,11 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+)?(?:%|[kKкК]\b)?")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
-_COMPANY_KEYS = frozenset({"company", "employer", "organization", "organisation", "name"})
+# Поля записи опыта, из которых берутся факты: только содержательные (что делал / чего достиг).
+# Компания, должность, период, location, url и прочее служебное фактами не становятся.
+_CONTENT_KEYS = frozenset({
+    "highlights", "achievements", "accomplishments", "responsibilities", "duties", "results", "tasks",
+    "description", "достижения", "обязанности", "результаты", "задачи", "описание"})
 _ROLE_KEYS = ("role", "title", "position")
 _PERIOD_KEYS = ("period", "years", "dates")
 
@@ -108,9 +112,8 @@ def profile_facts(profile) -> list[Fact]:
         role = _first_text(entry, _ROLE_KEYS)
         period = _first_text(entry, _PERIOD_KEYS)
         head = ", ".join(part for part in (role, period) if part)
-        skip = set(_COMPANY_KEYS) | set(_ROLE_KEYS) | set(_PERIOD_KEYS)
         for key, value in entry.items():
-            if key in skip:
+            if str(key).casefold() not in _CONTENT_KEYS:
                 continue
             for index, text in _strings(value):
                 source = f"experience[{i}].{key}" + ("" if index is None else f"[{index}]")
@@ -236,13 +239,34 @@ def _str_list(value: Any) -> list[str]:
     return [" ".join(item.split()) for item in value if isinstance(item, str) and item.strip()]
 
 
+def _self_naming(quote: str, language: str, cfg) -> bool:
+    """В цитате есть маркер самоназвания автора (1-е лицо + роль) из `cfg.addressee_markers[язык]`.
+
+    Маркеры — регулярки из конфига, применяются по границе слова, регистр не важен. Нет маркеров / битая регулярка → False
+    (нет уверенности — нет подачи «нанимающему»)."""
+    markers = getattr(cfg, "addressee_markers", None)
+    patterns = markers.get(language) if isinstance(markers, Mapping) else None
+    for pattern in patterns if isinstance(patterns, (list, tuple)) else ():
+        if not isinstance(pattern, str) or not pattern.strip():
+            continue
+        try:
+            if re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", quote, re.I):
+                return True
+        except re.error:
+            continue
+    return False
+
+
 def _fact_id(value: Any) -> str | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return f"F{value}"
-    if isinstance(value, str) and value.strip():
-        return value.strip().upper()
+    if isinstance(value, str):
+        match = re.fullmatch(r"#?\s*F?\s*(\d+)", value.strip(), re.I)
+        if match:
+            return f"F{int(match.group(1))}"
+        return value.strip().upper() or None
     return None
 
 
@@ -267,14 +291,25 @@ def parse_factmap(raw: str, facts: Sequence[Fact], vacancy_text: str, cfg) -> Fa
         return None
 
     terms: list[str] = []
+    seen_terms: set[str] = set()
     for term in _str_list(data.get("key_terms")):
-        if len(term) >= MIN_TERM_CHARS and len(term.split()) <= MAX_TERM_WORDS and _in_text(term, text) and _norm(term) not in {_norm(t) for t in terms}:
+        key = _norm(term)
+        if (len(term) >= MIN_TERM_CHARS and len(term.split()) <= MAX_TERM_WORDS and key not in seen_terms
+                and _in_text(term, text)):
+            seen_terms.add(key)
             terms.append(term)
     terms = terms[:terms_max]
 
     vacancy_stems = _stems(vacancy_text or "")
-    questions = [q[:MAX_QUESTION_CHARS] for q in _str_list(data.get("questions")) if _grounded(q, vacancy_stems)]
+    questions: list[str] = []
+    seen_questions: set[str] = set()
+    for question in _str_list(data.get("questions")):
+        key = _norm(question)
+        if key not in seen_questions and _grounded(question, vacancy_stems):
+            seen_questions.add(key)
+            questions.append(question[:MAX_QUESTION_CHARS])
 
+    language = language_of(is_russian(vacancy_text or ""))
     addressee: Addressee = "unknown"
     quote = ""
     claimed = data.get("addressee")
@@ -283,14 +318,16 @@ def parse_factmap(raw: str, facts: Sequence[Fact], vacancy_text: str, cfg) -> Fa
     elif claimed == "hiring":
         candidate = " ".join(str(data.get("addressee_quote") or "").split())
         if (getattr(cfg, "addressee_hiring", True) and 3 <= len(candidate) <= MAX_QUOTE_CHARS
-                and _in_text(candidate, text)):
+                and _in_text(candidate, text) and _self_naming(candidate, language, cfg)):
             addressee, quote = "hiring", candidate
 
     hook = data.get("hook")
     hook = " ".join(hook.split())[:MAX_HOOK_CHARS] if isinstance(hook, str) else ""
+    if hook and not _grounded(hook, vacancy_stems):
+        hook = ""  # опора не из вакансии (выдумка, миссия, инъекция) — зацепки нет
 
     brief = VacancyBrief(
-        language=language_of(is_russian(vacancy_text or "")),
+        language=language,
         questions=tuple(questions[:MAX_QUESTIONS]),
         code_phrases=tuple(safe_phrases(vacancy_text or "")),
         key_terms=tuple(terms),

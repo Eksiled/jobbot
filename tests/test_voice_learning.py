@@ -85,3 +85,50 @@ def test_learn_ok_empty_and_failures():
     assert g.learn_voice_from_edits(PAIRS, [], cfg=Config()) is None and g._call.call_count == 2
     g = _gen(RuntimeError("down"))
     assert g.learn_voice_from_edits(PAIRS, [], cfg=Config()) is None and g._call.call_count == 1
+
+
+# --- БД: колонка letter_profile и edited_letter_rows ---
+
+def _old_db(tmp_path):
+    import sqlite3
+
+    from core.db import DB, SCHEMA
+    path = tmp_path / "old.sqlite"
+    with sqlite3.connect(path) as conn:
+        for statement in SCHEMA:
+            conn.execute(statement)
+    return DB(path)
+
+
+def test_letter_profile_column_migration_old_and_empty_schema(tmp_path):
+    from core.db import DB
+    for db in (_old_db(tmp_path), DB(tmp_path / "new.sqlite")):
+        try:
+            for table in ("hh_applications", "tg_vacancies"):
+                assert "letter_profile" in {r["name"] for r in db.conn.execute(f"PRAGMA table_info({table})")}
+        finally:
+            db.close()
+    DB(tmp_path / "old.sqlite").close()      # a second start does not break the migration
+
+
+def test_edited_letter_rows_hh_and_tg(tmp_path):
+    db = _old_db(tmp_path)
+    try:
+        db.add_hh("1", status="matched")
+        assert db.hh_save_cover_draft("1", "Draft", variant="manner", profile_key="p1")
+        db.update_hh("1", status="sent", sent_at="2026-11-16T10:00:00", applied_by="bot", cover_letter="Final")
+        db.add_hh("2", status="matched")                       # an old letter without a profile: left out
+        assert db.hh_save_cover_draft("2", "Draft")
+        db.update_hh("2", status="sent", sent_at="2026-11-16T10:00:00", applied_by="bot", cover_letter="Final")
+        db.add_hh("3", status="matched")                       # the letter did not reach the employer: left out
+        assert db.hh_save_cover_draft("3", "Draft", variant="x", profile_key="p1")
+        db.update_hh("3", status="sent", sent_at="2026-11-16T10:00:00", applied_by="bot", letter_variant="undelivered")
+        vid = db.add_tg_vacancy("@channel", 1, "vacancy")
+        db.update_tg_vacancy(vid, outreach_status="sent", outreach_by="bot", bot_draft="d", outreach_text="f",
+                             letter_variant="manner", letter_profile="p2", outreach_sent_at="2026-11-16T11:00:00")
+        rows = sorted(db.edited_letter_rows(), key=lambda r: r["profile_key"])
+    finally:
+        db.close()
+    assert rows == [
+        {"profile_key": "p1", "sent_at": "2026-11-16T10:00:00", "bot_draft": "Draft", "final": "Final"},
+        {"profile_key": "p2", "sent_at": "2026-11-16T11:00:00", "bot_draft": "d", "final": "f"}]

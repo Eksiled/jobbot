@@ -120,6 +120,10 @@ Telegram и ждёт подтверждения кнопкой.
   и скринятся через `InputPeerChannel` БЕЗ резолва и вне бюджета (`screen_hashed_per_tick`),
   `add_auto_tier` (авто-добавление тира `auto` по одному + пауза + FloodWait-бэкофф),
   `prune_stale_channels`, `discovery_loop`. Все резолвы под `DISCOVERY_LOCK` (не параллелятся).
+  **16.11 (#178/B96):** `is_permanent_resolve_error` — несуществующий юзернейм (`ValueError` Telethon) → `invalid` сразу;
+  сетевые сбои резолва не вердикт (бэкофф, кандидат не трогается); прочие transient — счётчик ПОДРЯД в `action_log`
+  (`db.record_resolve_failure`/`reset_resolve_failures`), порог `discovery.resolve_fail_limit` (3) → `invalid`; кандидат со
+  сбоем уходит в конец очереди и не блокирует батч; индекс `ix_action_log_module_action_target`.
 - **08.11 (день):** хэштег-discovery по НАПРАВЛЕНИЯМ профилей (`Profile.direction`, `core.direction.profile_direction/
   active_directions`, такт выбирает направление `pick_direction` по `hashtag.direction_weights` hr 0.6/product 0.4; теги
   target_direction = legacy `tags`, остальные — `direction_tags`; direction → `channel_catalog`/`action_log.detail`; `/status`
@@ -212,6 +216,10 @@ Telegram и ждёт подтверждения кнопкой.
   Незавершённые `found/failed` переобрабатываются после рестарта; `matched/drafted`
   снова показываются с подтверждением. `submitting` после прерывания переводится в
   `needs_manual`, без слепого повтора. Внешняя HH-навигация использует канонический URL вакансии.
+  **16.11 (#170/B95, PR #171):** модалка «вакансия в другой стране» — `apply.has_foreign_modal` + состояние `foreign_modal`
+  (только при видимой кнопке); клик «Все равно откликнуться» только после «да» владельца (`runner._ask_foreign_apply`,
+  `notifier.choose`, 300 с); отказ/молчание → `foreign_declined` → `needs_manual`. Региональные поддомены (spb.hh.ru) —
+  та же вакансия (`_same_vacancy`, B93).
 - `nanny.py` — `run_nanny`: читает `hh.ru/applicant/negotiations`, извлекает карточки ОТКЛИКА
   (`_is_application` — отличает их от рекомендованных вакансий на той же странице), классифицирует
   статусы (приглашение/отказ/просмотрено) → метрики, одним сгруппированным сообщением с пометкой
@@ -251,7 +259,10 @@ Telegram и ждёт подтверждения кнопкой.
   `python -m core.onboard <cv>`.
   С 14–15.11 (#150): анкета в боте (`form_flow`/`form_state`, напоминания `remind_state`, блок «Включить тень»), шаг «стиль
   писем» (`style_flow`/`style_state`: примеры → тон → пробные письма → тон во все профили), правило 4б (`core/style_gate.py`:
-  без одобренного тона ручной отклик предупреждает, автопилот не шлёт). Дымовая проверка установки — `scripts/smoke_live_checks.py`; установка второго оператора — `setup/PARTNER_START.md`, что проверить после неё — `setup/PARTNER_TESTING.md`.
+  без одобренного тона ручной отклик предупреждает, автопилот не шлёт). **16.11 (#177):** после ПЕРВОЙ анкеты `part_onboard/sources_flow`
+  сам включает фон HH (если есть роли), поиск каналов (если стартовые поставились) и LinkedIn (если гостевой поиск доступен —
+  `part_linkedin.source.probe_guest_search`); правила — `core/sources_autoenable` (`plan_autoenable`, `set_source`,
+  `should_enable_hh_on_role` — первая роль через `/addrole` или галочку включает фон HH); явный выбор в overrides не трогается. Дымовая проверка установки — `scripts/smoke_live_checks.py`; установка второго оператора — `setup/PARTNER_START.md`, что проверить после неё — `setup/PARTNER_TESTING.md`.
 
 ### Мультиюзер (per-operator локальный конфиг)
 Движок **profile-driven**: что искать, задаётся полями профиля (`target_sphere`/`relevant_examples`/

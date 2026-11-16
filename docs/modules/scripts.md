@@ -19,6 +19,7 @@
   отсекаются; нет слов или только многословные → ⏭), `check_stop_words`, `check_languages`, `check_countries` (через `part_onboard.form_flow.build_refs`),
   `check_letter_tone` (`text_gen.tone_rules/letter_variant/profile_tone` без нейросети), `check_backup_dry_run`/`judge_backup_output`
   (❌ при коде ≠ 0 или «failed» в выводе; вывод декодирует `decode_console` — UTF-8, иначе OEM-кодовая страница; `powershell -ExecutionPolicy Bypass -File scripts/backup_db.ps1 -DryRun`).
+- `check_164(install, conn)` (16.11) — смоук #164 (заявки на вступление) на КОПИИ боевой БД (backup API из `mode=ro`, `copy_db_with_retry`: занята → ⏭) во временном каталоге, пути channel-файлов подменены, Telegram — фейк; 6 пунктов LIVE_CHECKS; порог — `onboard.request_wait_days`.
 - `check_150(install, src)` (16.11, подключение; сценарии — `scripts/smoke_150.py` + `scripts/smoke_150_channels.py`) — смоук #150 на
   ВРЕМЕННЫХ БД (пустых; К6 «набор» — на копии боевой через backup API), фейковый Telegram/бот, фиксированное время (`_FixedDatetime`),
   пути `extra/removed/overrides/config.local` подменены на временные (`isolated_paths`, возвращаются и при сбое). Реальные функции

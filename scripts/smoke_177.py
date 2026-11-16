@@ -1,7 +1,7 @@
 """Смоук #177 (автовключение источников после ПЕРВОЙ анкеты установки).
 
 Подключается из `scripts/smoke_live_checks.py` (`run_all`). Только чтение боевой установки: реальные функции бота
-(`part_onboard.sources_flow.apply_autoenable`/`send`, `core.settings_menu._hh_on_first_role`/`_source_off`) гоняются на
+(`part_onboard.sources_flow.apply_autoenable`/`send`, настоящий обработчик колбэков `core.settings_menu` (`pickroleb:`, `roleb:`, `srcoff:`)) гоняются на
 копии конфига установки в «свежем» состоянии (все три источника выключены) и на ВРЕМЕННОМ `overrides.yaml`; проба
 LinkedIn — фейковая (настоящих запросов нет), сообщение уходит в фейковый объект. Настройки установки (пороги, ключи,
 тексты) берутся из её конфига, роли — условные числа (в боте роль HH — просто id).
@@ -26,21 +26,16 @@ def _res():
 
 
 def _verdict(what: str, problems: list[str], detail: str):
-    s = _res()
-    return s.fail(SECTION, what, "; ".join(problems[:3])) if problems else s.ok(SECTION, what, detail)
+    from scripts import smoke_150
+    return smoke_150._verdict(what, problems, detail, SECTION)
 
 
 @contextlib.contextmanager
 def _isolated_overrides(tmp: Path):
-    """`overrides.yaml` — во временный каталог (бот пишет туда настройки); после проверки путь возвращается."""
-    from core import config as c
-
-    saved = c.OVERRIDES_PATH
-    c.OVERRIDES_PATH = tmp / "overrides.yaml"
-    try:
-        yield c.OVERRIDES_PATH
-    finally:
-        c.OVERRIDES_PATH = saved
+    """Пути, которые бот пишет сам, — во временный каталог (`smoke_150.isolated_paths`); отдаёт путь overrides."""
+    from scripts import smoke_150
+    with smoke_150.isolated_paths(tmp):
+        yield tmp / "overrides.yaml"
 
 
 def _fresh_ctx(install):
@@ -174,38 +169,78 @@ def check_linkedin_unavailable(install, tmp: Path):
                     "блок/обрыв/таймаут (настоящая проба, фейковая сеть): LinkedIn выкл, текст про прокси, без кнопки; падение пробы ≠ «нужен прокси»")
 
 
+def _role_callbacks(ctx):
+    """Настоящий обработчик колбэков `core.settings_menu` на конфиге `ctx`: возвращает `call(data) -> [тексты ответов]`.
+
+    Каталог ролей HH подменён заглушкой (иначе `catalogs.add_role` писал бы в `data/`); запись настроек идёт во
+    временный overrides (путь подменён вызывающим)."""
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from core import settings_menu
+    from core.config import ResumeBinding
+
+    ctx.app.cfg.resumes = [ResumeBinding(key="smk177", title="smk177", profile="smk177.yaml")]
+    dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))
+    full = NS(notifier=NS(dp=dp, owner_id=1), app=NS(cfg=ctx.app.cfg, profiles={}), log=Mock())
+
+    def catalog():
+        return (patch.object(settings_menu.catalogs, "add_role", Mock()),
+                patch.object(settings_menu.catalogs, "all_hh_roles", lambda: {7: "role7"}))
+
+    add_role, all_roles = catalog()
+    with add_role, all_roles:
+        asyncio.run(settings_menu.setup(full))
+    handler = dp.callback_query.register.call_args.args[0]
+
+    def call(data):
+        cb = NS(data=f"set:{data}", answer=AsyncMock(), message=NS(answer=AsyncMock(), edit_text=AsyncMock()))
+        add_role, all_roles = catalog()
+        with add_role, all_roles:
+            asyncio.run(handler(cb))
+        return [c.args[0] for c in cb.message.answer.call_args_list]
+    return call
+
+
 def check_no_roles_then_first_role(install, tmp: Path):
-    """3. Профиль без ролей HH → «Фон HH выключен…»; первая роль → «✅ Фон HH включён…» один раз."""
+    """3. Профиль без ролей HH → «Фон HH выключен…»; первая роль (/addrole или галочка) → «✅ Фон HH включён…» один раз."""
     from core import settings_menu
 
-    with _isolated_overrides(tmp) as path:
-        ctx = _fresh_ctx(install)
-        ctx.app.cfg.hh.screen_enabled = True   # как в общем config.yaml: без ролей фон всё равно гасится
-        msg, _ = _run_first(ctx, roles=())
-        problems = []
-        if ctx.app.cfg.hh.screen_enabled:
-            problems.append("без ролей фон HH остался включён")
-        if "Фон HH выключен" not in _text(msg) or "после этого фон включится сам" not in _text(msg):
-            problems.append("нет текста «Фон HH выключен… включится сам»")
-        if "hh" in _saved(path):
-            problems.append("ключ hh записан в overrides (первая роль не сможет включить фон)")
-        first = settings_menu._hh_on_first_role(ctx)     # путь /addrole (pickroleb:) и галочка (roleb:) — одна функция
-        if not first or not ctx.app.cfg.hh.screen_enabled:
-            problems.append("первая роль не включила фон HH")
-        if _saved(path).get("hh", {}).get("screen_enabled") is not True:
-            problems.append("включение не записано в overrides")
-        if not settings_menu.HH_ON_NOTE.startswith("✅ Фон HH включён"):
-            problems.append("текст «✅ Фон HH включён…» изменился")
-        if settings_menu._hh_on_first_role(ctx):
-            problems.append("повторная роль снова «включила» фон (сообщение пришло бы дважды)")
-    with _isolated_overrides(tmp / "user_off") as path:   # владелец сам выключил HH → роль не трогает
+    note = "Фон HH включён"
+    problems = []
+    for index, (way, add, again) in enumerate((
+            ("/addrole (pickroleb:)", "pickroleb:smk177:7", "pickroleb:smk177:7"),
+            ("галочка (roleb:)", "roleb:smk177:7", "roleb:smk177:8"))):
+        with _isolated_overrides(tmp / f"way{index}") as path:
+            ctx = _fresh_ctx(install)
+            ctx.app.cfg.hh.screen_enabled = True   # как в общем config.yaml: без ролей фон всё равно гасится
+            msg, _ = _run_first(ctx, roles=())
+            if ctx.app.cfg.hh.screen_enabled:
+                problems.append(f"{way}: без ролей фон HH остался включён")
+            if "Фон HH выключен" not in _text(msg) or "после этого фон включится сам" not in _text(msg):
+                problems.append(f"{way}: нет текста «Фон HH выключен… включится сам»")
+            if "hh" in _saved(path):
+                problems.append(f"{way}: ключ hh записан в overrides (первая роль не сможет включить фон)")
+            call = _role_callbacks(ctx)
+            first = call(add)
+            if not any(note in t for t in first) or not ctx.app.cfg.hh.screen_enabled:
+                problems.append(f"{way}: первая роль не включила фон HH и не написала «✅ Фон HH включён…»")
+            if _saved(path).get("hh", {}).get("screen_enabled") is not True:
+                problems.append(f"{way}: включение не записано в overrides")
+            if any(note in t for t in call(again)):
+                problems.append(f"{way}: повторная роль снова написала «Фон HH включён»")
+    with _isolated_overrides(tmp / "user_off") as path:   # владелец сам выключил HH → роль фон не трогает
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("hh:\n  screen_enabled: false\n", encoding="utf-8")
         ctx = _fresh_ctx(install)
-        if settings_menu._hh_on_first_role(ctx) or ctx.app.cfg.hh.screen_enabled:
+        call = _role_callbacks(ctx)
+        texts = call("pickroleb:smk177:7") + call("roleb:smk177:8")
+        if any(note in t for t in texts) or ctx.app.cfg.hh.screen_enabled:
             problems.append("роль включила фон, который пользователь выключил сам")
-    return _verdict("3. без ролей HH → «выключен»; первая роль → «✅ включён», повтор молчит", problems,
-                    "фон гасится без записи в overrides; первая роль включает и пишет; повтор и ручное «выкл» — не трогает")
+    if not settings_menu.HH_ON_NOTE.startswith("✅ Фон HH включён"):
+        problems.append("текст «✅ Фон HH включён…» изменился")
+    return _verdict("3. без ролей HH → «выключен»; первая роль (/addrole, галочка) → «✅ включён», повтор молчит", problems,
+                    "фон гасится без записи в overrides; настоящие колбэки pickroleb:/roleb: включают и пишут; "
+                    "повтор и ручное «выкл» — не трогают")
 
 
 def check_not_first_profile(install, tmp: Path):
@@ -230,7 +265,6 @@ def check_off_buttons(install, tmp: Path):
     """5. Кнопка «Выключить» выключает соответствующий источник (остальные не трогает) и убирает свою кнопку."""
     from unittest.mock import AsyncMock
 
-    from core import config as c
     from core import settings_menu
     from core import sources_autoenable as sa
 
@@ -260,15 +294,30 @@ def check_off_buttons(install, tmp: Path):
         asyncio.run(settings_menu._source_off(ctx, stale, "zzz"))
         if stale.answer.await_args.args != ("Кнопка устарела",):
             problems.append("неизвестный источник не отвечен как «устарела»")
-        # «Выключить» читает ключи источника из `SOURCE_KEYS` — каждый ключ должен существовать в конфиге установки
-        for source, keys in sa.SOURCE_KEYS.items():
-            for key_path in keys:
-                try:
-                    sa.get_cfg_path(c.Config(), key_path)
-                except AttributeError:
-                    problems.append(f"ключ {'.'.join(key_path)} источника {source} не найден в Config")
     return _verdict("5. кнопки «Выключить» гасят свой источник и убирают свою кнопку", problems,
                     "каналы → HH → LinkedIn по очереди; соседи не тронуты; в overrides всё false; устаревшая кнопка отвечена")
+
+
+def check_source_keys_in_config(install, tmp: Path):
+    """6. Каждый ключ источника из `SOURCE_KEYS` существует в конфиге установки и это флаг (иначе автовключение упадёт)."""
+    from core import sources_autoenable as sa
+
+    problems = []
+    checked = 0
+    for source, keys in sa.SOURCE_KEYS.items():
+        for key_path in keys:
+            node, missing = install.cfg, None
+            for part in key_path:
+                if not hasattr(node, part):
+                    missing = part
+                    break
+                node = getattr(node, part)
+            checked += 1
+            if missing is not None:
+                problems.append(f"{sa.SOURCE_NAMES[source]}: нет ключа {'.'.join(key_path)} (обрыв на «{missing}»)")
+            elif not isinstance(node, bool):
+                problems.append(f"{sa.SOURCE_NAMES[source]}: {'.'.join(key_path)} не флаг ({type(node).__name__})")
+    return _verdict("6. ключи источников есть в конфиге установки", problems, f"ключей проверено: {checked}, все — флаги")
 
 
 CHECKS = (
@@ -277,6 +326,7 @@ CHECKS = (
     ("3 без ролей → первая роль", check_no_roles_then_first_role),
     ("4 не первая анкета", check_not_first_profile),
     ("5 кнопки «Выключить»", check_off_buttons),
+    ("6 ключи источников", check_source_keys_in_config),
 )
 
 

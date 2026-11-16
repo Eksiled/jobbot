@@ -28,9 +28,10 @@ def _res():
     return s
 
 
-def _verdict(what: str, problems: list[str], detail: str):
+def _verdict(what: str, problems: list[str], detail: str, section: str = SECTION):
+    """Вердикт проверки; `section` — для смоуков других задач, переиспользующих этот помощник (#177)."""
     s = _res()
-    return s.fail(SECTION, what, "; ".join(problems[:3])) if problems else s.ok(SECTION, what, detail)
+    return s.fail(section, what, "; ".join(problems[:3])) if problems else s.ok(section, what, detail)
 
 
 @contextlib.contextmanager

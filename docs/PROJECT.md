@@ -83,6 +83,7 @@ Telegram и ждёт подтверждения кнопкой.
   открывается **собесами**; воронка показано → откликнулся (бот/руками/TG) → ответили → собес → оффер; `viewed`
   («просмотрено») и отказы — отдельные ветки (не в response rate); корзина «без реакции» вычисляемая
   (`db.no_reaction`, порог `metrics.no_reaction_days`=3; deferred = реакция).
+- **Новый модуль писем (#185, 16.11, за флагом `letters.engine: legacy|v2`, по умолчанию legacy):** `letter_factmap.py` (LLM-1: карта фактов — вопросы вакансии, кодовые фразы, 2–3 ключевых термина, 1–2 факта профиля, адресат только по самоназванию), `letter_manner.py` (манера письма: ответы 6 вопросов + статистика образцов, отсев ИИ-образцов, род), `letter_pieces.py` / `letter_assemble.py` (письмо из кусков с автором code|llm: приветствие по времени, завершение по площадке, контакт, формат по запросу), `letter_checks.py` (проверки: числа не из профиля, стаж по периодам, длина, запрещённые фразы, пробелы, род, язык, штампы); шаг `part_onboard/manner_flow.py`. Движок и подключение — S4 (в работе). План — `docs/letters-v2-plan.md`; доки — `docs/modules/letters_*.md`.
 - `letter_guard.py` — `LetterGuard`: защита письма от чужих чисел/ссылок/контактов (инъекция из вакансии).
 - `contacts.py` — единый источник контакт-паттернов (email / TG @handle / t.me-ссылка): `EMAIL_RE`/`TG_RE`
   (для `letter_guard`) и `CONTACT_RE` (для `text_gen.strip_foreign_contacts`) из общих фрагментов — чтобы
@@ -252,7 +253,7 @@ Telegram и ждёт подтверждения кнопкой.
 ### part_habr/ (Хабр Карьера, read-only, 09.11; ВКЛЮЧЁН в бою 09.11 16:37 через `data/overrides.yaml`)
 - Фон раз в ~6 ч: открытый JSON `career.habr.com/api/frontend/vacancies` (remote) → фильтр divisions (PM/продукт/HR) → описание из
   JSON-LD страницы → мультипрофильный скоринг как HH → карточка «Открыть/Отложить/Не интересно» (отклик руками). Таблица
-  `habr_vacancies`; дубль с HH только помечается. Подробно — `docs/modules/part_habr.md`.
+  `habr_vacancies`; дубль с HH только помечается. Подробно — `docs/modules/part_habr.md`. **16.11 (#186):** по умолчанию ВКЛ (`HabrCfg.enabled=True`), тумблер «🟪 Хабр» в /panel, автовключение после первой анкеты (`core/sources_autoenable`), без `habr.divisions` — подбор специализаций по ролям профилей (`part_habr/divisions.py`, справочник `config/habr_divisions.json`).
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
   → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:

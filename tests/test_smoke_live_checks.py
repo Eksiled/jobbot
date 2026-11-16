@@ -222,11 +222,10 @@ def test_countries_limit_comes_from_form_field(monkeypatch):
     assert any(r.what == "4 стран → отказ по лимиту" and r.status == smoke.OK for r in results)
 
 
-def test_letter_tone_neutral_without_approved_tone():
-    profile = SimpleNamespace(style=None)
-    results = smoke.check_letter_tone(_real_install({"p": profile}))
+def test_letter_block_neutral_without_manner_and_manner_with_it():
+    results = smoke.check_letter_block(_real_install({}))
     assert [r.status for r in results] == [smoke.OK, smoke.OK]
-    assert "neutral" in results[1].detail
+    assert "manner" in results[1].detail
 
 
 def test_load_install_reads_root_without_writing(tmp_path):

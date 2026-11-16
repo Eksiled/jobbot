@@ -317,15 +317,12 @@ def test_guard_cover_exposes_style_warning_in_header():
     )
 
 
-def test_guard_cover_flags_letter_but_allows_selected_profile_closing():
+def test_guard_cover_flags_letter_and_template_closing():
     from core.config import Config
-    from core.voice import Tone, style_record
     ctx = SimpleNamespace(app=SimpleNamespace(profile=Profile(), cfg=Config()), log=logging.getLogger('test'))
-    tone = Tone('neutral', 'short', 'none', 'vy', 'male', (), (), ('Буду рад обсудить детали.',))
-    profile = Profile(style=style_record(tone, '2026-11-14T00:00:00Z'))
-    warns = runner._guard_cover(ctx, 'Мне близка ваша миссия. Буду рад обсудить детали.', '', '', profile)
+    warns = runner._guard_cover(ctx, 'Мне близка ваша миссия. Буду рад обсудить детали.', '', '')
     assert any('нейро: притянутая привязка' in line for line in warns)
-    assert not any('шаблонный финал' in line for line in warns)
+    assert any('шаблонный финал' in line for line in warns)
 
 
 def test_cover_warning_priority_truncation_and_contrast():

@@ -4,24 +4,19 @@ from pathlib import Path
 import pytest
 
 from core import config as c
-from core.voice import Tone, style_record
 from scripts import smoke_150 as smoke
 from scripts import smoke_150_channels as channels
 from scripts import smoke_live_checks as live
 
 ROOT = Path(__file__).resolve().parents[1]
-TONE = Tone("neutral", "medium", "none", "ty", "neutral", (), (), ())
 
 
-def _profile(approved: bool):
-    profile = c.Profile.model_validate(c._read_yaml(ROOT / "config" / "profile.example.yaml"))
-    if approved:
-        profile = profile.model_copy(update={"style": style_record(TONE, "2026-11-15T10:00:00+00:00")})
-    return profile
+def _profile():
+    return c.Profile.model_validate(c._read_yaml(ROOT / "config" / "profile.example.yaml"))
 
 
-def make_install(tmp_path, approved=True):
-    return live.Install(tmp_path, c.Config(), {"smk": _profile(approved), "smk2": _profile(approved)})
+def make_install(tmp_path):
+    return live.Install(tmp_path, c.Config(), {"smk": _profile(), "smk2": _profile()})
 
 
 def _status(results, needle):
@@ -38,10 +33,10 @@ def test_all_150_checks_pass_with_default_config(tmp_path):
     assert len(results) == 18
 
 
-def test_without_approved_style_k7g_gate_is_skipped_not_failed(tmp_path):
-    results = smoke.check_150(make_install(tmp_path, approved=False), None)
+def test_k7g_gate_runs_without_any_profile_style(tmp_path):
+    results = smoke.check_150(make_install(tmp_path), None)
     assert not [r for r in results if r.status == live.FAIL]
-    assert _status(results, "К7г: тон общий") == live.SKIP
+    assert _status(results, "К7г: без манеры") == live.OK
 
 
 def test_clean_install_without_profiles_is_not_a_failure(tmp_path):
@@ -97,9 +92,9 @@ def test_k2_fails_when_skip_is_never_allowed(tmp_path, monkeypatch):
     assert smoke.check_k2_bad_input(make_install(tmp_path), tmp_path).status == live.FAIL
 
 
-def test_k7g_fails_when_gate_ignores_missing_tone(tmp_path, monkeypatch):
+def test_k7g_fails_when_gate_ignores_missing_manner(tmp_path, monkeypatch):
     from core import style_gate
-    monkeypatch.setattr(style_gate, "person_style_missing", lambda ctx: False)
+    monkeypatch.setattr(style_gate, "style_missing", lambda ctx: False)
     assert smoke.check_k7g_gate(make_install(tmp_path), tmp_path).status == live.FAIL
 
 

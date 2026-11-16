@@ -72,9 +72,8 @@
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
   при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
 - **Метка письма (14.11, К7б; было — `pick_variant` 50/50 base/voice):** `outreach_task`/`autopilot_tick` берут
-  `text_gen.letter_variant(tone)` (`tone` — есть одобренный тон, `neutral` — нет), `_deliver(letter_variant=)` пишет её в
-  БД; в confirm не показывается; `mail_task` метку не пишет. Детектор флагов (`_draft_warnings`, `_autopilot_draft_block`) не трогает концовки одобренного тона
-  (`text_gen.letter_allowed_phrases`).
+  `text_gen.letter_variant(style_gate.voice_of(ctx))` (`manner` — есть манера, `neutral` — нет; `tone` с #195 не пишется), `_deliver(letter_variant=)` пишет её в
+  БД; в confirm не показывается; `mail_task` метку не пишет. Детектор флагов (`_draft_warnings(ctx, profile, draft, vacancy_text)`, `_autopilot_draft_block`) получает только кодовые фразы вакансии (`safe_phrases`); концовок тона больше нет (#195).
 - **Пара черновик→итог (09.11):** `_deliver(..., *, letter_variant, bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
 - **#190 Ч3:** `_deliver(..., letter_profile=None)` пишет `letter_profile` вместе с `bot_draft` (ручной путь — выбранный профиль, автопилот — `best_key`) и после успешной отправки (не `is_test`) зовёт `voice_learning_flow.schedule(ctx, letter_profile)`.
   при `sent` пишутся `bot_draft` + `letter_variant` (обязательная метка из вызова; итог — `outreach_text`); `mail_task` не пишет.
@@ -184,6 +183,6 @@ Shadow рассматривает вакансии от 70, сохраняет �
 70/75/80/85 и разбивку отказов; фактический порог отправки остаётся настроечным.
 
 
-Тон через profile_tone(profile, cfg) разрешается один раз и передаётся генерации, проверкам и метке.
+Параметра `tone` у генерации/проверок нет (#195): блок голоса берёт `TextGen` из `person_voice`, метка — `letter_variant(voice)`.
 
-**Правило 4б (К7г, 15.11, `core/style_gate.py`):** `outreach_task` и `mail_task` без одобренного тона (`style_gate.effective_tone` — свой или любого профиля человека) и без манеры профиля (`style_gate.has_manner`, #190) до генерации спрашивают «Настроить стиль» / «Всё равно откликнуться» / «Не сейчас» (на каждый ручной отклик); `autopilot_tick` в режиме `on` до цикла по кандидатам проверяет `person_style_missing` и завершает тик (WARN раз за процесс, статусы не меняются) и раз в сутки (`autopilot_style_notice_hours`, kv `tg_autopilot_style_notice`) пишет владельцу — только если есть кандидаты на отправку (нет кандидатов — тишина); тень не гейтится. См. [voice](voice.md).
+**Правило 4б (К7г, 15.11, `core/style_gate.py`):** `outreach_task` и `mail_task` без манеры (`style_gate.style_missing(ctx)`) до генерации спрашивают «Настроить манеру» / «Всё равно откликнуться» / «Не сейчас» (на каждый ручной отклик); `autopilot_tick` в режиме `on` до цикла по кандидатам проверяет `style_missing` и завершает тик (текст «Автопилот не отправляет: манера письма не настроена.» + кнопка «✍️ Настроить манеру») (WARN раз за процесс, статусы не меняются) и раз в сутки (`autopilot_style_notice_hours`, kv `tg_autopilot_style_notice`) пишет владельцу — только если есть кандидаты на отправку (нет кандидатов — тишина); тень не гейтится. См. [voice](voice.md).

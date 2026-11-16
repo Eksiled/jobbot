@@ -1,4 +1,4 @@
-"""Rule 4b (#150 К7г): unapproved style → manual replies warn, live autopilot does not send."""
+"""Rule 4b (#150 К7г, #195): no saved manner → manual replies warn, live autopilot does not send."""
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
@@ -15,15 +15,6 @@ import part_tg_outreach as outreach
 from core import person_voice, style_gate
 from core.config import Config, Profile
 from core.notify import Decision
-from core.voice import Tone, style_record
-
-TONE = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ())
-APPROVED = style_record(TONE, '2026-11-15T00:00:00Z')
-
-
-def approve(profile):
-    profile.style = APPROVED
-    return profile
 
 
 class KvDb:
@@ -50,76 +41,71 @@ def gate_ctx(*profiles, triage='go', voice=None):
 
 @pytest.fixture(autouse=True)
 def _no_opener():
-    style_gate.set_menu_opener(None)
     style_gate.set_manner_opener(None)
     yield
-    style_gate.set_menu_opener(None)
     style_gate.set_manner_opener(None)
 
 
-def test_style_missing_follows_approved_tone():
-    empty = Profile()
-    assert style_gate.style_missing(gate_ctx(empty), empty)
-    broken = Profile(style={'tone': 'broken', 'approved_at': 'x'})
-    assert style_gate.style_missing(gate_ctx(broken), broken)
-    approved = Profile(style=APPROVED)
-    assert not style_gate.style_missing(gate_ctx(approved), approved)
+def test_style_missing_follows_saved_manner():
+    assert style_gate.style_missing(gate_ctx(Profile()))
+    assert style_gate.style_missing(gate_ctx(Profile(), voice=BROKEN_VOICE))
+    assert not style_gate.style_missing(gate_ctx(Profile(), voice=MANNER_VOICE))
+    # an old profile.style.tone is ignored: it neither counts as approved nor is read
+    old = Profile(style={'tone': {'formality': 'casual'}, 'approved_at': '2026-11-15T00:00:00Z'})
+    assert style_gate.style_missing(gate_ctx(old))
 
 
-def test_tone_is_shared_between_profiles():
-    approved, new = Profile(style=APPROVED), Profile()
-    ctx = gate_ctx(approved, new)
-    assert style_gate.effective_tone(ctx, new) == TONE
-    assert not style_gate.style_missing(ctx, new)
-    lone = Profile()
-    assert style_gate.effective_tone(gate_ctx(lone, Profile()), lone) is None
-
-
-def test_broken_tone_record_is_not_silent(caplog):
-    broken = Profile(style={'tone': {'formality': 'x'}, 'approved_at': 'x'})
-    with caplog.at_level(logging.WARNING):
-        assert style_gate.style_missing(gate_ctx(broken), broken)
-    assert any(r.levelno == logging.WARNING for r in caplog.records)
-
-
-def test_ask_go_style_later():
-    opener = AsyncMock()
-    style_gate.set_menu_opener(opener)
+def test_ask_go_manner_later():
+    opener = AsyncMock(return_value=True)
+    style_gate.set_manner_opener(opener)
     ctx = gate_ctx(Profile(), triage='go')
     assert asyncio.run(style_gate.ask(ctx)) == style_gate.GO
-    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['style', 'go', 'later']
+    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['manner', 'go', 'later']
+    assert ctx.notifier.triage.await_args.args[0] == style_gate.WARNING_TEXT
     opener.assert_not_awaited()
     ctx.notifier.triage = AsyncMock(return_value='later')
     assert asyncio.run(style_gate.ask(ctx)) == style_gate.LATER
     opener.assert_not_awaited()
     ctx.notifier.send.assert_not_awaited()
-    ctx.notifier.triage = AsyncMock(return_value='style')
-    assert asyncio.run(style_gate.ask(ctx)) == style_gate.STYLE
-    opener.assert_awaited_once()
-    ctx.notifier.send.assert_awaited_once_with(style_gate.STYLE_RETRY_TEXT)
+    ctx.notifier.triage = AsyncMock(return_value='manner')
+    assert asyncio.run(style_gate.ask(ctx)) == style_gate.MANNER
+    opener.assert_awaited_once_with(ctx)
+    ctx.notifier.send.assert_awaited_once_with(style_gate.MANNER_RETRY_TEXT)
 
 
-def test_ask_without_opener_sends_menu_button():
-    ctx = gate_ctx(Profile(), triage='style')
-    assert asyncio.run(style_gate.ask(ctx)) == style_gate.STYLE
+def test_ask_without_opener_sends_manner_button():
+    ctx = gate_ctx(Profile(), triage='manner')
+    assert asyncio.run(style_gate.ask(ctx)) == style_gate.MANNER
     markup = ctx.notifier.send.await_args_list[0].kwargs['reply_markup']
-    assert markup.inline_keyboard[0][0].callback_data == 'ostyle:menu'
+    assert markup.inline_keyboard[0][0].callback_data == 'omanner:menu'
 
 
-def test_style_flow_registers_the_menu_opener():
-    import part_onboard.style_flow as style_flow
-    dp = SimpleNamespace(message=SimpleNamespace(register=Mock()), callback_query=SimpleNamespace(register=Mock()))
-    style_flow.register(SimpleNamespace(notifier=SimpleNamespace(owner_id=1, dp=dp)))
-    assert style_gate._menu_opener is style_flow.menu
+def test_no_tone_api_left():
+    assert not hasattr(style_gate, 'STYLE_LABEL') and not hasattr(style_gate, 'effective_tone')
+    assert not hasattr(style_gate, 'person_style_missing') and not hasattr(style_gate, 'set_menu_opener')
 
 
-def test_ask_menu_failure_warns_and_still_stops(caplog):
-    style_gate.set_menu_opener(AsyncMock(side_effect=RuntimeError('boom')))
-    ctx = gate_ctx(Profile(), triage='style')
+def test_ask_manner_cannot_start_stops_quietly():
+    style_gate.set_manner_opener(AsyncMock(return_value=False))
+    ctx = gate_ctx(Profile(), triage='manner')
+    assert asyncio.run(style_gate.ask(ctx)) == style_gate.LATER
+    ctx.notifier.send.assert_not_awaited()
+
+
+def test_ask_manner_failure_warns_and_stops(caplog):
+    style_gate.set_manner_opener(AsyncMock(side_effect=RuntimeError('boom')))
+    ctx = gate_ctx(Profile(), triage='manner')
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(style_gate.ask(ctx)) == style_gate.STYLE
-    assert any('style menu' in r.message for r in caplog.records)
+        assert asyncio.run(style_gate.ask(ctx)) == style_gate.FAILED
+    assert any('manner step' in r.message for r in caplog.records)
     ctx.notifier.send.assert_awaited_once()
+
+
+def test_manner_flow_registers_the_gate_opener():
+    import part_onboard.manner_flow as manner_flow
+    dp = SimpleNamespace(message=SimpleNamespace(register=Mock()), callback_query=SimpleNamespace(register=Mock()))
+    manner_flow.register(SimpleNamespace(notifier=SimpleNamespace(owner_id=1, dp=dp)))
+    assert style_gate._manner_opener is manner_flow.start
 
 
 def tg_ctx(monkeypatch, choice):
@@ -131,7 +117,7 @@ def tg_ctx(monkeypatch, choice):
     return ctx, deliver
 
 
-def test_manual_tg_unapproved_go_sends_neutral(monkeypatch):
+def test_manual_tg_no_manner_go_sends_neutral(monkeypatch):
     ctx, deliver = tg_ctx(monkeypatch, 'go')
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_awaited_once()
@@ -139,9 +125,9 @@ def test_manual_tg_unapproved_go_sends_neutral(monkeypatch):
     assert deliver.await_args.kwargs['letter_variant'] == 'neutral'
 
 
-@pytest.mark.parametrize('choice', ['style', 'later'])
-def test_manual_tg_unapproved_style_stops(monkeypatch, choice):
-    style_gate.set_menu_opener(AsyncMock())
+@pytest.mark.parametrize('choice', ['manner', 'later'])
+def test_manual_tg_no_manner_stops(monkeypatch, choice):
+    style_gate.set_manner_opener(AsyncMock(return_value=True))
     ctx, deliver = tg_ctx(monkeypatch, choice)
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.textgen.outreach_draft.assert_not_called()
@@ -150,35 +136,14 @@ def test_manual_tg_unapproved_style_stops(monkeypatch, choice):
     assert ctx.db.row['outreach_status'] == 'pending' or ctx.db.row['outreach_status'] is None
 
 
-def test_manual_tg_uses_tone_approved_on_another_profile(monkeypatch):
-    ctx, deliver = tg_ctx(monkeypatch, 'go')
-    approve(ctx.app.profile)
-    other = Profile()
-    other.headline = 'Recruiter'
-    ctx.app.profile_for = lambda key: other
-    ctx.app.profiles = {'a': ctx.app.profile, 'b': other}
-    asyncio.run(outreach.outreach_task(ctx, 1))
-    ctx.notifier.triage.assert_not_awaited()
-    assert deliver.await_args.kwargs['letter_variant'] == 'tone'
-    assert ctx.textgen.outreach_draft.call_args.kwargs['tone'] == TONE
-
-
-@pytest.mark.parametrize('choice, drafted', [('go', True), ('later', False), ('style', False)])
-def test_mail_task_warns_on_unapproved_style(monkeypatch, choice, drafted):
-    style_gate.set_menu_opener(AsyncMock())
+@pytest.mark.parametrize('choice, drafted', [('go', True), ('later', False), ('manner', False)])
+def test_mail_task_warns_without_manner(monkeypatch, choice, drafted):
+    style_gate.set_manner_opener(AsyncMock(return_value=True))
     ctx, _ = tg_ctx(monkeypatch, choice)
     ctx.db.row['apply_method'] = 'email'
     asyncio.run(outreach.mail_task(ctx, 1))
     ctx.notifier.triage.assert_awaited_once()
     assert bool(ctx.textgen.outreach_draft.called) is drafted
-
-
-def test_manual_tg_approved_has_no_warning(monkeypatch):
-    ctx, deliver = tg_ctx(monkeypatch, 'go')
-    approve(ctx.app.profile)
-    asyncio.run(outreach.outreach_task(ctx, 1))
-    ctx.notifier.triage.assert_not_awaited()
-    assert deliver.await_args.kwargs['letter_variant'] == 'tone'
 
 
 def autopilot_ctx(monkeypatch):
@@ -192,7 +157,7 @@ def autopilot_ctx(monkeypatch):
     return ctx, deliver
 
 
-def test_live_autopilot_unapproved_does_not_send(monkeypatch, caplog):
+def test_live_autopilot_no_manner_does_not_send(monkeypatch, caplog):
     ctx, deliver = autopilot_ctx(monkeypatch)
     status = ctx.db.row['outreach_status']
     with caplog.at_level(logging.WARNING):
@@ -200,7 +165,7 @@ def test_live_autopilot_unapproved_does_not_send(monkeypatch, caplog):
     deliver.assert_not_awaited()
     ctx.textgen.outreach.assert_not_called()
     assert ctx.db.row['outreach_status'] == status
-    assert any('стиль писем не одобрен' in r.getMessage() for r in caplog.records)
+    assert any('манера письма не настроена' in r.getMessage() for r in caplog.records)
 
 
 def test_autopilot_style_notice_once_per_interval(monkeypatch):
@@ -208,7 +173,7 @@ def test_autopilot_style_notice_once_per_interval(monkeypatch):
     asyncio.run(outreach.autopilot_tick(ctx))
     ctx.notifier.send.assert_awaited_once()
     assert ctx.notifier.send.await_args.args[0] == style_gate.AUTOPILOT_NOTICE_TEXT
-    assert ctx.notifier.send.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data == 'ostyle:menu'
+    assert ctx.notifier.send.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data == 'omanner:menu'
     asyncio.run(outreach.autopilot_tick(ctx))
     ctx.notifier.send.assert_awaited_once()
     old = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
@@ -249,17 +214,7 @@ def test_autopilot_style_warn_logged_once_per_process(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         for _ in range(3):
             asyncio.run(outreach.autopilot_tick(ctx))
-    assert sum('стиль писем не одобрен' in r.getMessage() for r in caplog.records) == 1
-
-
-def test_broken_tone_record_warns_once(caplog):
-    broken = Profile(style={'tone': {'formality': 'x'}, 'approved_at': 'x'})
-    ctx = gate_ctx(broken)
-    with caplog.at_level(logging.WARNING):
-        for _ in range(5):
-            style_gate.effective_tone(ctx, broken)
-            style_gate.person_style_missing(ctx)
-    assert sum(r.levelno == logging.WARNING for r in caplog.records) == 1
+    assert sum('манера письма не настроена' in r.getMessage() for r in caplog.records) == 1
 
 
 def test_autopilot_style_notice_bad_stamp_warns_and_resends(monkeypatch, caplog):
@@ -272,12 +227,12 @@ def test_autopilot_style_notice_bad_stamp_warns_and_resends(monkeypatch, caplog)
     assert any(outreach.STYLE_NOTICE_KEY in r.getMessage() for r in caplog.records)
 
 
-def test_live_autopilot_approved_sends(monkeypatch):
+def test_live_autopilot_with_manner_sends(monkeypatch):
     ctx, deliver = autopilot_ctx(monkeypatch)
-    approve(ctx.app.profile)
+    person_voice.save(ctx.db, MANNER_VOICE)
     asyncio.run(outreach.autopilot_tick(ctx))
     deliver.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'tone'
+    assert deliver.await_args.kwargs['letter_variant'] == 'manner'
 
 
 def test_shadow_autopilot_is_not_gated(monkeypatch):
@@ -307,9 +262,9 @@ def run_hh(ctx, monkeypatch):
                                                triage_card=None, include_decide=False, text='vacancy'))
 
 
-@pytest.mark.parametrize('choice, expected', [('go', 'submit'), ('style', 'style'), ('later', 'style')])
-def test_manual_hh_unapproved(monkeypatch, choice, expected):
-    style_gate.set_menu_opener(AsyncMock())
+@pytest.mark.parametrize('choice, expected', [('go', 'submit'), ('manner', 'style'), ('later', 'style')])
+def test_manual_hh_no_manner(monkeypatch, choice, expected):
+    style_gate.set_manner_opener(AsyncMock(return_value=True))
     ctx = hh_ctx(Profile(), choice)
     outcome = run_hh(ctx, monkeypatch)
     ctx.notifier.triage.assert_awaited_once()
@@ -319,12 +274,6 @@ def test_manual_hh_unapproved(monkeypatch, choice, expected):
         ctx.db.hh_save_cover_draft.assert_not_called()
     else:
         ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
-
-
-def test_manual_hh_approved_has_no_warning(monkeypatch):
-    ctx = hh_ctx(Profile(style=APPROVED), 'go')
-    assert run_hh(ctx, monkeypatch).action == 'submit'
-    ctx.notifier.triage.assert_not_awaited()
 
 
 def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
@@ -362,9 +311,9 @@ def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
         db.close()
 
 
-@pytest.mark.parametrize('choice', ['style', 'later'])
+@pytest.mark.parametrize('choice', ['manner', 'later'])
 def test_hh_cycle_style_exit_returns_cards_to_the_flow(tmp_path, monkeypatch, choice):
-    style_gate.set_menu_opener(AsyncMock())
+    style_gate.set_manner_opener(AsyncMock(return_value=True))
     textgen = _hh_textgen(2, extract_match_facts=Mock(return_value=FACTS))
     ctx, db = _hh_ctx(tmp_path, monkeypatch, textgen, vacancies=(VAC, VAC2))
     ctx.notifier.triage = AsyncMock(side_effect=lambda card, *a, **k: 'send' if card != style_gate.WARNING_TEXT else choice)
@@ -398,53 +347,6 @@ MANNER_VOICE = {'manner': {'capitals': 'lower', 'emoji': 'none', 'paren_smiley':
 BROKEN_VOICE = {'manner': {'capitals': 'x'}}
 
 
-def test_style_missing_silent_with_person_manner_for_every_profile():
-    a, b = Profile(), Profile()
-    ctx = gate_ctx(a, b, voice=MANNER_VOICE)
-    assert not style_gate.style_missing(ctx, a) and not style_gate.style_missing(ctx, b)   # манера общая
-    assert style_gate.style_missing(gate_ctx(a, b), a)
-    assert style_gate.style_missing(gate_ctx(a, voice=BROKEN_VOICE), a)
-
-
-def test_ask_manner_button_starts_manner_step():
-    opener = AsyncMock(return_value=True)
-    style_gate.set_manner_opener(opener)
-    ctx = gate_ctx(Profile(), Profile(), triage='manner')
-    assert asyncio.run(style_gate.ask(ctx)) == style_gate.STYLE
-    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['style', 'manner', 'go', 'later']
-    assert ctx.notifier.triage.await_args.args[0] == style_gate.WARNING_TEXT
-    opener.assert_awaited_once_with(ctx)
-    ctx.notifier.send.assert_awaited_once_with(style_gate.MANNER_RETRY_TEXT)
-
-
-def test_ask_without_opener_has_no_manner_button():
-    ctx = gate_ctx(Profile(), triage='go')
-    asyncio.run(style_gate.ask(ctx))
-    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['style', 'go', 'later']
-
-
-def test_ask_manner_cannot_start_stops_quietly():
-    style_gate.set_manner_opener(AsyncMock(return_value=False))
-    ctx = gate_ctx(Profile(), triage='manner')
-    assert asyncio.run(style_gate.ask(ctx)) == style_gate.LATER
-    ctx.notifier.send.assert_not_awaited()
-
-
-def test_ask_manner_failure_warns_and_stops(caplog):
-    style_gate.set_manner_opener(AsyncMock(side_effect=RuntimeError('boom')))
-    ctx = gate_ctx(Profile(), triage='manner')
-    with caplog.at_level(logging.WARNING):
-        assert asyncio.run(style_gate.ask(ctx)) == style_gate.FAILED
-    assert any('manner step' in r.message for r in caplog.records)
-
-
-def test_manner_flow_registers_the_gate_opener():
-    import part_onboard.manner_flow as manner_flow
-    dp = SimpleNamespace(message=SimpleNamespace(register=Mock()), callback_query=SimpleNamespace(register=Mock()))
-    manner_flow.register(SimpleNamespace(notifier=SimpleNamespace(owner_id=1, dp=dp)))
-    assert style_gate._manner_opener is manner_flow.start
-
-
 def test_manual_tg_manner_only_has_no_warning(monkeypatch):
     ctx, deliver = tg_ctx(monkeypatch, 'go')
     person_voice.save(ctx.db, MANNER_VOICE)
@@ -474,9 +376,3 @@ def test_broken_manner_still_asks_the_gate(monkeypatch):
     ctx = hh_ctx(Profile(), 'later', voice=BROKEN_VOICE)
     assert run_hh(ctx, monkeypatch).action == 'style'
     ctx.notifier.triage.assert_awaited_once()
-
-
-def test_person_style_missing_silent_with_the_person_manner():
-    assert style_gate.person_style_missing(gate_ctx(Profile(), Profile()))
-    assert not style_gate.person_style_missing(gate_ctx(Profile(), Profile(), voice=MANNER_VOICE))
-    assert style_gate.person_style_missing(gate_ctx(Profile(), voice=BROKEN_VOICE))

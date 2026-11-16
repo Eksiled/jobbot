@@ -280,7 +280,7 @@ def isolated(monkeypatch, tmp_path):
 def assert_callbacks(env):
     for data in env.chat.callbacks():
         assert len(data.encode("utf-8")) <= 64, data
-        assert data.startswith("oform:") or data.startswith("set:profedit_hh:") or data.startswith("ostyle:") or data.startswith("set:srcoff:"), data
+        assert data.startswith("oform:") or data.startswith("set:profedit_hh:") or data.startswith("ostyle:") or data.startswith("omanner:") or data.startswith("set:srcoff:"), data
 
 
 # 1, 2, 11
@@ -326,7 +326,7 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     assert env.ctx.app.profiles["specialist"].headline == "Specialist"
     assert "Профиль „Specialist“ добавлен" in env.chat.all_text()
     assert any(("🔗 Привязать HH-резюме", "set:profedit_hh:specialist") in row for _, rows in env.chat.sent for row in rows)
-    assert "Хочешь настроить стиль" in env.chat.last_text()
+    assert "Хочешь настроить манеру" in env.chat.last_text()
     assert_callbacks(env)
 
 
@@ -339,7 +339,7 @@ def test_shadow_block_after_style_offer_when_autopilot_off(tmp_path):
         await env.press(f"oform:fin:{env.draft()['id']}")
 
     asyncio.run(scenario())
-    assert "Хочешь настроить стиль" in env.chat.sent[-2][0]
+    assert "Хочешь настроить манеру" in env.chat.sent[-2][0]
     assert env.chat.labels() == ["Включить тень"]
 
 
@@ -378,7 +378,7 @@ def test_style_offer_only_after_first_profile(tmp_path):
         await begin(env)
         await run_to_summary(env)
         await env.press(f"oform:fin:{env.draft()['id']}")
-        assert 'Хочешь настроить стиль' in env.chat.last_text()
+        assert 'Хочешь настроить манеру' in env.chat.last_text()
         await begin(env)
         await run_to_summary(env)
         await env.press(f"oform:fin:{env.draft()['id']}")

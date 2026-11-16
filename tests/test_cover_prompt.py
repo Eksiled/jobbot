@@ -14,7 +14,7 @@ def test_workplace_rule_in_both_rendered_prompts():
             "где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт "
             "разных компаний и не переноси тип бизнеса или продукт одной компании на другую.")
     for template in (COVER_PROMPT, OUTREACH_PROMPT):
-        rendered = template.format(style=_STYLE_RULES, profile="Profile", vacancy_text="Vacancy", tone="", grade_rule="", relocation_rule="", salary_rule="", doubts="", cv_instruction="", language_rule="")
+        rendered = template.format(style=_STYLE_RULES, profile="Profile", vacancy_text="Vacancy", manner="", grade_rule="", relocation_rule="", salary_rule="", doubts="", cv_instruction="", language_rule="")
         assert rule in rendered
 
 
@@ -32,14 +32,14 @@ def test_cover_prompt_constraints():
     assert 'не придумывай опыт' in COVER_PROMPT
     assert 'Не упоминай отсутствующий опыт' in COVER_PROMPT
     assert 'Имя адресата не выдумывай' in COVER_PROMPT
-    assert '{tone}' in COVER_PROMPT and '{closing}' not in COVER_PROMPT
+    assert '{manner}' in COVER_PROMPT and '{closing}' not in COVER_PROMPT
 
 
 def test_cover_prompt_relocation_rule_has_no_extra_blank_line():
     from core.text_gen import RELOCATION_ASK_RULE
 
     for rule in ('', RELOCATION_ASK_RULE.format(city='Белград')):
-        rendered = COVER_PROMPT.format(style='', profile='', vacancy_text='', tone='',
+        rendered = COVER_PROMPT.format(style='', profile='', vacancy_text='', manner='',
                                        grade_rule='grade\n', relocation_rule=rule, salary_rule='', language_rule='')
         assert 'grade\n\n' not in rendered
         assert '\n\n- Не добавляй в конце предложений' not in rendered

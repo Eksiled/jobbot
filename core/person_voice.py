@@ -4,7 +4,7 @@ The manner of writing, its samples and the voice rules used to live in each prof
 same way whatever the profile, so the record is now one `kv` row `person_voice` (JSON):
 `{"version": 1, "manner": {...fields + stats + updated_at}, "voice_rules": [{text, status, at}], "samples": [str]}`.
 The record is deliberately «style-shaped»: `core.letter_manner.manner_from_style` and the `core.voice_rules` readers work on
-it unchanged. Tone (`style.tone`) and `letter_include_salary` stay per profile and are not part of it.
+it unchanged. `letter_include_salary` stays per profile and is not part of it.
 
 Pure planning of the one-time move from profiles (`plan_migration`) + thin kv helpers. No Telegram, no profile files.
 Old `style.manner` / `style.voice_rules` in profile YAML are NOT rewritten and no longer read (reversible, nothing lost).

@@ -1,16 +1,12 @@
-"""Язык письма (B98, #182): чистые правила без I/O — определение языка текста, фильтр оборотов тона, требование в промпт.
+"""Язык письма (B98, #182): чистые правила без I/O — определение языка текста, требование в промпт.
 
 Язык вакансии — бинарный (мера `is_russian`): русский или «английский» (всё нерусское). Письмо обязано быть
-на языке вакансии; обороты тона (`phrases`/`openings`/`closings`) не на этом языке в промпт не подаются.
+на языке вакансии.
 Сбой определения (мало букв) — `None`, а не вердикт «не тот язык» (класс B).
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from dataclasses import replace
-
-from core.voice import TONE_LIST_FIELDS, Tone
 
 # Меньше стольких букв — язык письма не определяем (короткие заглушки, пустой ответ): `None`.
 MIN_LETTERS = 40
@@ -56,19 +52,6 @@ def wrong_language(text: str, russian: bool) -> bool:
 def final_is_russian(text: str, russian: bool) -> bool:
     """Язык ИТОГОВОГО письма; не определился — язык вакансии."""
     return (text_language(text) or language_of(russian)) == "ru"
-
-
-def tone_items_for_language(items: Sequence[str], russian: bool) -> tuple[str, ...]:
-    """Оставить обороты тона на языке письма; меньше двух букв (смайлы, «:D») — оставить, язык не определить."""
-    want = language_of(russian)
-    return tuple(item for item in items if text_language(item, min_letters=2) in (None, want))
-
-
-def tone_for_language(tone: Tone | None, russian: bool) -> Tone | None:
-    """Копия тона, в которой списки оборотов содержат только обороты на языке письма."""
-    if tone is None:
-        return None
-    return replace(tone, **{name: tone_items_for_language(getattr(tone, name), russian) for name in TONE_LIST_FIELDS})
 
 
 def language_rule(russian: bool) -> str:

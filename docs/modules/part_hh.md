@@ -115,11 +115,11 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
-- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(tone)>)` (`tone`/`neutral`; метка
+- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(voice)>)` (`manner`/`neutral`; с #195 без `tone`; метка
 - **#190 Ч3:** `hh_save_cover_draft(..., profile_key=chosen)` пишет `letter_profile`; после `status=sent` (`_run`-цикл и `_handle_apply_result`) вызывается `voice_learning_flow.schedule(ctx, ключ профиля)` — фоновая проверка правок (не ждёт кнопок).
   кэшируется вместе с письмом на профиль, в confirm скрыт); при `sent` (`run_hh_cycle` и
   `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог;
-  письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=, tone=)` (тон — из `profile.style`, К7б) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
+  письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=)` (блок голоса — манера из `person_voice` или нейтральный, #195) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
   + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в
@@ -311,6 +311,6 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   текста вакансии нет) без сохранённого v2 его не получает — страницу HH ради v2 не открываем. Со сохранённым v2 — берёт его.
 
 
-Тон письма через profile_tone(profile, cfg) вычисляется один раз для генерации, метки и проверки.
+Метка письма — `letter_variant(style_gate.voice_of(ctx))` (`manner`/`neutral`), проверка `_guard_cover(ctx, cover, salary, text)` без тона (#195).
 
-**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без одобренного тона (`style_gate.effective_tone`) и без манеры профиля (`has_manner`, #190) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить стиль» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).
+**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без манеры (`style_gate.style_missing(ctx)`; тон с #195 удалён) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить манеру» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).

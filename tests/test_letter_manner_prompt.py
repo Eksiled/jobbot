@@ -13,7 +13,7 @@ from core.letter_manner import (
     parse_answers,
     sample_stats,
 )
-from core.text_gen import TextGen, manner_block, tone_rules
+from core.text_gen import TextGen, manner_block, neutral_block
 
 VACANCY_RU = 'Ищем рекрутера в команду.\nУдалённо, опыт от 2 лет.\nTelegram: @hr_boss'
 VACANCY_EN = 'We are hiring a technical recruiter. Fully remote. Experience from 2 years. Telegram: @hr_boss'
@@ -65,7 +65,7 @@ def test_no_manner_prompt_unchanged(method, vacancy):
     assert MARK not in base
     assert _prompt(method, vacancy, style={}) == base
     assert _prompt(method, vacancy, style={'extra_ban_phrases': []}) == base
-    assert tone_rules(None, russian=vacancy is VACANCY_RU, with_closing=method == 'cover_letter') in base
+    assert neutral_block(russian=vacancy is VACANCY_RU, with_closing=method == 'cover_letter') in base
 
 
 @pytest.mark.parametrize('method', METHODS)
@@ -76,7 +76,7 @@ def test_manner_rules_in_prompt_ru(method):
     assert MARK in prompt
     for line in manner_rules(manner, stats, 'ru', edges=False).splitlines():
         assert line in prompt
-    assert 'ТОН ПИСЬМА: нейтральный' not in prompt           # манера заменяет тон
+    assert 'ТОН ПИСЬМА: нейтральный' not in prompt           # манера заменяет нейтральный блок
     assert 'ставит код' not in prompt                         # «приветствие ставит код» — только для нового модуля
     assert 'всегда формальные' in prompt
 
@@ -96,7 +96,7 @@ def test_cover_keeps_greeting_closing_but_outreach_has_no_closing():
 
 
 @pytest.mark.parametrize('broken', [{'manner': 'x'}, {'manner': {'capitals': 'zzz'}}, {'manner': {}}])
-def test_broken_manner_falls_back_to_tone(broken):
+def test_broken_manner_falls_back_to_neutral(broken):
     assert manner_block(broken, russian=True) == ''
     assert MARK not in _prompt('cover_letter', VACANCY_RU, style=broken)
 
@@ -131,9 +131,7 @@ def test_broken_manner_warns_once(caplog):
 def test_letter_variant_manner_label():
     from core.text_gen import letter_variant
     with_manner = _style()
-    assert letter_variant(None, with_manner) == 'manner'
-    assert letter_variant(object(), with_manner) == 'manner'          # манера вытесняет тон и в метке
-    assert letter_variant(None, {}) == 'neutral'
-    assert letter_variant(object(), {}) == 'tone'
-    assert letter_variant(None) == 'neutral'
-    assert letter_variant(None, {'manner': {'capitals': 'x'}}) == 'neutral'
+    assert letter_variant(with_manner) == 'manner'
+    assert letter_variant({}) == 'neutral'
+    assert letter_variant() == 'neutral'
+    assert letter_variant({'manner': {'capitals': 'x'}}) == 'neutral'

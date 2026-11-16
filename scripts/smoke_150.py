@@ -517,13 +517,12 @@ def check_k5_gate(install, tmp: Path):
                                     "/onboard → открыты; профили установки (если есть) гейт проходят")
 
 
-# --------------------------- К7в/К7г: стиль писем ---------------------------
+# --------------------------- К7в/К7г: манера письма (тон убран, #195) ---------------------------
 
 def check_k7v_samples(install, tmp: Path):
     from core import voice
-    from part_onboard import style_state as ss
 
-    what = "К7в: проверка примеров (не текст / пересланное / короткое / ссылка) и слоты"
+    what = "К7в: проверка образца манеры (не текст / пересланное / короткое / ссылка / повтор)"
     problems = []
     limits = install.cfg.voice.sample_limits()
     normal = ("Привет! Смотрю твою вакансию и хочу коротко рассказать, чем занимаюсь: последние годы закрываю "
@@ -544,106 +543,66 @@ def check_k7v_samples(install, tmp: Path):
     dup = voice.check_sample(voice.SampleInput(normal, "text", False), [normal], limits)
     if not isinstance(dup, voice.Reject):
         problems.append("повтор прежнего примера принят")
-    # слоты: английский — только при английском от min_level
-    voice_cfg = install.cfg.voice
-    plans = {}
-    for label, langs in (("без английского", [[]]), ("английский B2", [["English B2"]])):
-        plans[label] = ss.new_draft(voice_cfg.slot_counts, langs, voice_cfg.english_min_level)["plan"]
-    if voice.ENGLISH not in plans["английский B2"]:
-        problems.append("английский слот не появился при английском B2")
-    if voice.ENGLISH in plans["без английского"]:
-        problems.append("английский слот без английского в профиле")
-    return _verdict(what, problems, "голос/пересланное/короткое/со ссылкой/повтор → отказ; нормальный → принят; "
-                                    "английский слот не появляется без английского")
+    return _verdict(what, problems, "голос/пересланное/короткое/со ссылкой/повтор → отказ; нормальный → принят")
 
 
 def check_k7v_state_and_menu(install, tmp: Path):
+    from core import person_voice
+    from core.letter_manner import Manner, manner_to_dict
     from part_onboard import style_flow as sf
-    from part_onboard import style_state as ss
 
-    what = "К7в: продолжить/начать заново, 4-я перегенерация → примеры заново, «Удалить мои примеры»"
+    what = "К7в: меню «✍️ Стиль писем» без тона: манера, правила голоса, назад"
     problems = []
     db = _db(tmp, "k7v.sqlite")
     try:
-        voice_cfg = install.cfg.voice
-        draft = ss.new_draft(voice_cfg.slot_counts, [[]], voice_cfg.english_min_level)
-        sf.save_draft(db, draft)
-        loaded = sf.load_draft(db)
-        if loaded is None or loaded["run"] != draft["run"]:
-            problems.append("черновик стиля не пережил сохранение (продолжение после перерыва)")
-        d = draft
-        for slot in draft["plan"]:
-            d = ss.accept(d, f"пример {slot}")
-        if d["step"] != "generate":
-            problems.append("после всех примеров шаг не перешёл к генерации")
-        d = ss.review(d, {"formality": "neutral"})
-        max_attempts = voice_cfg.max_attempts
-        for _ in range(max_attempts):
-            d = ss.retry(d, max_attempts)
-            if d["step"] != "generate":
-                break
-            d = ss.review(d, {"formality": "neutral"})
-        d = ss.retry(d, max_attempts)
-        if d["samples"] or d["step"] != "sample" or d["attempts"] != 0:
-            problems.append("после лимита перегенераций примеры не сброшены («Пришли примеры заново»)")
-        # меню: «Продолжить»/«Начать заново» при черновике, «Удалить мои примеры» при сохранённом
-        cfg = _cfg(install)
-        if not cfg.resumes:   # чистая установка: меню стиля доступно только при профилях — подставляем привязки для смоука
-            from core.config import ResumeBinding
-            cfg.resumes = [ResumeBinding(key=k, title=k, profile=f"config/profile.{k}.local.yaml")
-                           for k in install.profiles] or [ResumeBinding(key="smk", title="smk", profile="x.yaml")]
-        ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=cfg, root=tmp, profiles=install.profiles, profile=None),
+        ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=_cfg(install), root=tmp, profiles=install.profiles, profile=None),
                               notifier=SimpleNamespace(owner_id=5))
         shown: list[tuple[str, Any]] = []
 
         async def answer(text, reply_markup=None, **kw):
             shown.append((text, reply_markup))
 
-        sf.save_draft(db, draft)
         asyncio.run(sf.menu(ctx, SimpleNamespace(answer=answer)))
         labels = _buttons(shown[-1][1]) if shown else []
-        if "▶️ Продолжить" not in labels or "Начать заново" not in labels:
-            problems.append(f"меню при брошенном шаге без «Продолжить»/«Начать заново»: {labels}")
-        if "🗑 Удалить мои примеры" not in labels:
-            problems.append("меню без «Удалить мои примеры» при сохранённом черновике")
+        if shown[-1][0] != sf.TEXT_MANNER_UNSET:
+            problems.append("без манеры меню не говорит, что письма нейтральные")
+        if not any("Манера" in label for label in labels) or not any("Правила голоса" in label for label in labels) \
+                or "⬅ Назад" not in labels:
+            problems.append(f"в меню нет манеры/правил голоса/назад: {labels}")
+        bad = [label for label in labels if "тил" in label.lower() or "пример" in label.lower() or "заново" in label.lower()]
+        if bad:
+            problems.append(f"в меню остались пункты тона: {bad}")
+        manner = Manner("lower", "none", True, "short", "vy", "light", None)
+        person_voice.save(db, {"manner": {**manner_to_dict(manner), "stats": {}, "updated_at": "x"}})
+        asyncio.run(sf.menu(ctx, SimpleNamespace(answer=answer)))
+        if shown[-1][0] != sf.TEXT_MANNER_SET:
+            problems.append("с манерой меню не говорит, что манера настроена")
     finally:
         db.close()
-    return _verdict(what, problems, "черновик переживает сохранение; после лимита перегенераций — заново; "
-                                    "меню даёт «Продолжить»/«Начать заново»/«Удалить мои примеры»")
-
-
-def _style_ctx(profiles: dict, cfg):
-    return SimpleNamespace(app=SimpleNamespace(cfg=cfg, profiles=profiles, profile=None),
-                           db=SimpleNamespace(get_meta=lambda key: None))      # #193: манера — в БД, не в профиле
+    return _verdict(what, problems, "меню: «Манера письма» / «Правила голоса» / «Назад», пунктов тона нет; текст зависит от манеры")
 
 
 def check_k7g_gate(install, tmp: Path):
+    from core import person_voice
     from core import style_gate as sg
+    from core.letter_manner import Manner, manner_to_dict
 
-    what = "К7г: тон общий для профилей; без тона — предупреждение; три выбора"
+    what = "К7г: без манеры — предупреждение; три выбора"
     problems = []
-    profiles = dict(install.profiles)
-    approved_keys = [k for k, p in profiles.items() if sg._cached_tone(p, install.cfg) is not None]
-    if not approved_keys:
-        return _res().skip(SECTION, what, "в профилях установки нет одобренного стиля (сначала пройди шаг «✍️ Стиль писем»)")
-    donor = profiles[approved_keys[0]]
-    bare = {k: p.model_copy(update={"style": None}) for k, p in profiles.items()}
-    ctx_none = _style_ctx(bare, install.cfg)
-    if not sg.person_style_missing(ctx_none) or not all(sg.style_missing(ctx_none, p) for p in bare.values()):
-        problems.append("без одобренного стиля у всех профилей гейт не срабатывает")
-    one_approved = dict(bare)
-    one_approved[approved_keys[0]] = donor
-    ctx_one = _style_ctx(one_approved, install.cfg)
-    if sg.person_style_missing(ctx_one):
-        problems.append("при одном одобренном профиле человек считается без стиля")
-    others = [p for k, p in one_approved.items() if k != approved_keys[0]]
-    if others and any(sg.effective_tone(ctx_one, p) != sg.effective_tone(ctx_one, donor) for p in others):
-        problems.append("второй профиль пишет не одобренным тоном первого")
-    if others and any(sg.style_missing(ctx_one, p) for p in others):
-        problems.append("второй профиль предупреждает, хотя тон уже одобрен на другом")
+    db = _db(tmp, "k7g_gate.sqlite")
+    try:
+        ctx_db = SimpleNamespace(db=db, app=SimpleNamespace(cfg=install.cfg, profiles=dict(install.profiles), profile=None))
+        if not sg.style_missing(ctx_db):
+            problems.append("без манеры гейт не срабатывает")
+        manner = Manner("lower", "none", True, "short", "vy", "light", None)
+        person_voice.save(db, {"manner": {**manner_to_dict(manner), "stats": {}, "updated_at": "x"}})
+        if sg.style_missing(ctx_db):
+            problems.append("с сохранённой манерой человек считается без манеры")
+    finally:
+        db.close()
 
-    answers = {"go": sg.GO, "style": sg.STYLE, "later": sg.LATER}
-    for label, choice in (("go", sg.GO), ("style", sg.STYLE), ("later", sg.LATER)):
+    answers = {"go": sg.GO, "manner": sg.MANNER, "later": sg.LATER}
+    for label, choice in (("go", sg.GO), ("manner", sg.MANNER), ("later", sg.LATER)):
         opened: list[Any] = []
         sent: list[str] = []
 
@@ -654,34 +613,33 @@ def check_k7g_gate(install, tmp: Path):
         async def send(text, reply_markup=None, _sent=sent, **kw):
             _sent.append(text)
 
-        async def opener(ctx, reply, _opened=opened):
-            _opened.append(reply)
+        async def opener(ctx, _opened=opened):
+            _opened.append(ctx)
+            return True
 
         ctx = SimpleNamespace(notifier=SimpleNamespace(triage=triage, send=send), log=logging.getLogger("smoke150"))
-        prev, prev_manner = sg._menu_opener, sg._manner_opener
-        sg.set_menu_opener(opener)
-        sg.set_manner_opener(None)          # кнопку манеры (#190) проверяют тесты гейта; здесь — три базовых выбора
+        prev = sg._manner_opener
+        sg.set_manner_opener(opener)
         try:
             got = asyncio.run(sg.ask(ctx))
         finally:
-            sg.set_menu_opener(prev)
-            sg.set_manner_opener(prev_manner)
+            sg.set_manner_opener(prev)
         if got != answers[label]:
             problems.append(f"выбор {label}: ask вернул {got}")
-        if label == "style" and (not opened or sg.STYLE_RETRY_TEXT not in sent):
-            problems.append("«Настроить стиль» не открыла меню/не объяснила повтор")
-        if label != "style" and opened:
-            problems.append(f"выбор {label} открыл меню стиля")
-        if sorted(triage.options) != sorted([sg.GO, sg.STYLE, sg.LATER]):
+        if label == "manner" and (not opened or sg.MANNER_RETRY_TEXT not in sent):
+            problems.append("«Настроить манеру» не открыла шаг/не объяснила повтор")
+        if label != "manner" and opened:
+            problems.append(f"выбор {label} открыл шаг манеры")
+        if sorted(triage.options) != sorted([sg.GO, sg.MANNER, sg.LATER]):
             problems.append(f"кнопки предупреждения не те: {triage.options}")
-    return _verdict(what, problems, "один одобренный профиль → второй пишет тем же тоном и не предупреждает; "
-                                    "без тона все предупреждают; «Настроить стиль»/«Всё равно»/«Не сейчас» отдают STYLE/GO/LATER")
+    return _verdict(what, problems, "без манеры гейт предупреждает, с манерой — нет; «Настроить манеру»/«Всё равно»/«Не сейчас» "
+                                    "отдают MANNER/GO/LATER")
 
 
 def check_k7g_autopilot_notice(install, tmp: Path):
     import part_tg_outreach as po
 
-    what = "К7г: автопилот без тона — одно сообщение в сутки с «Настроить стиль»"
+    what = "К7г: автопилот без манеры — одно сообщение в сутки с «Настроить манеру»"
     problems = []
     cfg = _cfg(install)
     db = _db(tmp, "k7g.sqlite")
@@ -699,7 +657,7 @@ def check_k7g_autopilot_notice(install, tmp: Path):
         hours = cfg.tg_outreach.autopilot_style_notice_hours
         asyncio.run(po._style_idle_notice(ctx))
         if len(sent) != 1 or sent[0][0] != po.style_gate.AUTOPILOT_NOTICE_TEXT \
-                or po.style_gate.STYLE_LABEL not in _buttons(sent[0][1]):
+                or po.style_gate.MANNER_LABEL not in _buttons(sent[0][1]):
             problems.append(f"первое уведомление не то: {[s[0] for s in sent]}")
         asyncio.run(po._style_idle_notice(ctx))
         if len(sent) != 1:
@@ -720,7 +678,7 @@ def check_k7g_autopilot_notice(install, tmp: Path):
             problems.append("после сбоя отправки повтор пошёл раньше чем через час")
     finally:
         db.close()
-    return _verdict(what, problems, f"1-е уведомление с «Настроить стиль», повтор — не раньше {cfg.tg_outreach.autopilot_style_notice_hours} ч; "
+    return _verdict(what, problems, f"1-е уведомление с «Настроить манеру», повтор — не раньше {cfg.tg_outreach.autopilot_style_notice_hours} ч; "
                                     "сбой отправки не считается «отправлено», повтор не чаще раза в час")
 
 
@@ -745,7 +703,7 @@ def check_150(install, src) -> list:
         ("К2 одиночный/чистая установка", check_k2_single_and_clean_install),
         ("К5 гейт", check_k5_gate),
         ("К7в примеры", check_k7v_samples),
-        ("К7в шаг", check_k7v_state_and_menu),
+        ("К7в меню", check_k7v_state_and_menu),
         ("К7г гейт", check_k7g_gate),
         ("К7г автопилот", check_k7g_autopilot_notice),
     )

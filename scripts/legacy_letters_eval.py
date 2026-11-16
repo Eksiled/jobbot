@@ -155,7 +155,7 @@ def run_prompt_ab(args) -> int:
     Все письма — через `cover_letter` (TG-вакансии тоже), иначе OUTREACH_PROMPT не зависел бы от COVER_PROMPT."""
     from core import config as c
     from core import text_gen
-    from core.text_gen import build_textgen, profile_tone
+    from core.text_gen import build_textgen
     from scripts import smoke_live_checks as s
 
     root = args.root.resolve()
@@ -175,8 +175,7 @@ def run_prompt_ab(args) -> int:
         for name, template in prompts.items():
             text_gen.COVER_PROMPT = template
             try:
-                row[name] = gen.cover_letter(item["text"], profile, title=item["title"], cfg=install.cfg,
-                                             tone=profile_tone(profile, install.cfg))
+                row[name] = gen.cover_letter(item["text"], profile, title=item["title"], cfg=install.cfg)
             except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
                 row[name] = ""
                 row[name + "_err"] = f"{type(exc).__name__}: {exc}"
@@ -237,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.db:
         parser.error("--db обязателен без --prompt-file")
     from core import config as c
-    from core.text_gen import build_textgen, profile_tone
+    from core.text_gen import build_textgen
     from scripts import smoke_live_checks as s
 
     def log(msg: str) -> None:
@@ -276,14 +275,13 @@ def main(argv: list[str] | None = None) -> int:
     for item in mix:
         key = best_profile_key(item.get("match_scores"), install.profiles)
         profile = install.profiles[key]
-        tone = profile_tone(profile, install.cfg)
         before = len(calls)
         try:
             if item["kind"] == "hh":
-                letter = gen.cover_letter(item["text"], profile, title=item.get("title") or "", cfg=install.cfg, tone=tone)
+                letter = gen.cover_letter(item["text"], profile, title=item.get("title") or "", cfg=install.cfg)
             else:
                 letter = gen.outreach_draft(item["text"], profile, with_signature=True, has_cv=True,
-                                            cfg=install.cfg, tone=tone).text
+                                            cfg=install.cfg).text
             error = ""
         except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
             letter, error = "", f"{type(exc).__name__}: {exc}"

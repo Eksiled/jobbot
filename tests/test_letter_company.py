@@ -185,7 +185,7 @@ def test_final_letter_reports_names_including_fallback(monkeypatch, method, fall
     profile = Profile(experience=[{"company": "Acme"}], contacts={"telegram": "@Acme", "email": "acme@example.com"})
     gen = object.__new__(TextGen)
     gen.fallback = SimpleNamespace(
-        _cover_with_tone=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
+        _cover_draft=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
         outreach=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme\nEmail: acme@example.com",
     ) if fallback else None
     def draft(*args, **kwargs):

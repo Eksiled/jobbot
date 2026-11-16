@@ -1,4 +1,4 @@
-"""B98 (#182): письмо всегда на языке вакансии — определение языка, фильтр оборотов тона, повтор генерации."""
+"""B98 (#182): письмо всегда на языке вакансии — определение языка, повтор генерации."""
 
 from unittest.mock import Mock
 
@@ -9,12 +9,9 @@ from core.letter_lang import (
     final_is_russian,
     language_rule,
     text_language,
-    tone_for_language,
-    tone_items_for_language,
     wrong_language,
 )
 from core.text_gen import TextGen, localize_cv_phrase
-from core.voice import Tone
 
 RU_VACANCY = "Ищем рекрутера в крипто-компанию: полный цикл подбора, удалённо, английский от B2."
 EN_VACANCY = "We are hiring a recruiter for a crypto company: full cycle hiring, remote, English B2."
@@ -26,8 +23,6 @@ EN_LETTER = ("Hi! Six years in IT recruiting, closed roles in web3 and crypto.\n
 EN_WITH_RU_CV = ("Hi, I'm a recruiter with 6 years in IT hiring, mostly hard-to-fill roles in crypto and web3.\n\n"
                  "At a Web3 product I led hiring for the CIS market and closed Solidity, Go and DevOps roles.\n\n"
                  "Резюме во вложении.")
-TONE = Tone("casual", "medium", "rare", "mixed", "male", ("как то совсем туго",), ("Крч", "Hi"),
-            ("буду признателен", "Looking forward to it!"))
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -49,22 +44,6 @@ def test_final_language_follows_text_then_vacancy():
     assert final_is_russian(EN_WITH_RU_CV, True) is False
     assert final_is_russian(RU_LETTER, False) is True
     assert final_is_russian("Draft", True) is True and final_is_russian("Draft", False) is False
-
-
-def test_tone_items_filtered_by_language():
-    items = ("Hi", "Крч", "Looking forward to it!", ":D", "буду признателен")
-    assert tone_items_for_language(items, True) == ("Крч", ":D", "буду признателен")
-    assert tone_items_for_language(items, False) == ("Hi", "Looking forward to it!", ":D")
-
-
-def test_tone_for_language_keeps_other_fields_and_none():
-    assert tone_for_language(None, True) is None
-    ru = tone_for_language(TONE, True)
-    assert ru.openings == ("Крч",) and ru.closings == ("буду признателен",)
-    assert (ru.formality, ru.gender, ru.address) == (TONE.formality, TONE.gender, TONE.address)
-    assert TONE.openings == ("Крч", "Hi")   # исходный тон не изменён
-    en = tone_for_language(TONE, False)
-    assert en.openings == ("Hi",) and en.phrases == () and en.closings == ("Looking forward to it!",)
 
 
 def test_language_rule_names_language():
@@ -93,7 +72,7 @@ def _gen(*drafts):
 def test_russian_vacancy_wrong_language_letter_is_regenerated_once(method):
     """Баг B98: на русскую вакансию пришло английское письмо — без фикса оно уходило как есть."""
     gen = _gen(EN_LETTER, RU_LETTER)
-    result = getattr(gen, method)(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    result = getattr(gen, method)(RU_VACANCY, Profile(), cfg=Config())
     assert gen._draft.call_count == 2
     assert "Здравствуйте" in result and "Looking forward" not in result
     assert "ЯЗЫК ПИСЬМА" in gen._draft.call_args_list[1].args[0]
@@ -101,55 +80,37 @@ def test_russian_vacancy_wrong_language_letter_is_regenerated_once(method):
 
 def test_english_vacancy_russian_letter_is_regenerated_once():
     gen = _gen(RU_LETTER, EN_LETTER)
-    assert "Looking forward" in gen.cover_letter(EN_VACANCY, Profile(), cfg=Config(), tone=None)
+    assert "Looking forward" in gen.cover_letter(EN_VACANCY, Profile(), cfg=Config())
     assert "LETTER LANGUAGE" in gen._draft.call_args_list[1].args[0]
 
 
 def test_language_retry_is_single_and_keeps_letter_when_still_wrong():
     gen = _gen(EN_LETTER, EN_LETTER, EN_LETTER)
-    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config())
     assert gen._draft.call_count == 2
 
 
 def test_language_retry_failure_keeps_first_letter():
     gen = _gen(EN_LETTER, RuntimeError("offline"))
-    assert "Looking forward" in gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    assert "Looking forward" in gen.cover_letter(RU_VACANCY, Profile(), cfg=Config())
 
 
 def test_undetected_language_is_not_a_verdict():
     gen = _gen("Draft")
-    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config())
     assert gen._draft.call_count == 1
 
 
 def test_matching_language_has_no_retry():
     gen = _gen(RU_LETTER)
-    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config())
     assert gen._draft.call_count == 1
-
-
-@pytest.mark.parametrize("method", ["cover_letter", "outreach"])
-def test_prompt_has_language_requirement_and_no_foreign_tone_items(method):
-    gen = _gen(RU_LETTER)
-    getattr(gen, method)(RU_VACANCY, Profile(), cfg=Config(), tone=TONE)
-    prompt = gen._draft.call_args.args[0]
-    assert "ЯЗЫК ПИСЬМА: русский" in prompt
-    tone_block = prompt.split("ТОН КАНДИДАТА")[1].split("ПРОФИЛЬ")[0]
-    assert "«Крч»" in tone_block and "Hi" not in tone_block and "Looking forward" not in tone_block
-
-
-def test_english_vacancy_prompt_drops_russian_tone_items():
-    gen = _gen(EN_LETTER)
-    gen.cover_letter(EN_VACANCY, Profile(), cfg=Config(), tone=TONE)
-    prompt = gen._draft.call_args.args[0]
-    assert "LETTER LANGUAGE" in prompt
-    assert "«Hi»" in prompt and "«Крч»" not in prompt and "буду признателен" not in prompt
 
 
 def test_outreach_cv_phrase_follows_final_letter_language():
     """Английское письмо с русским «Резюме во вложении.» (T1 из прогона 16.11) — фраза по языку письма."""
     gen = _gen(EN_WITH_RU_CV, EN_WITH_RU_CV)   # повтор по языку тоже вернул английское
-    text = gen.outreach_draft(RU_VACANCY, Profile(), with_signature=False, has_cv=True, cfg=Config(), tone=None).text
+    text = gen.outreach_draft(RU_VACANCY, Profile(), with_signature=False, has_cv=True, cfg=Config()).text
     assert "CV attached" in text and "Резюме" not in text
 
 
@@ -159,7 +120,7 @@ def test_company_retry_returning_wrong_language_gets_one_language_retry():
     profile = Profile(experience=[{"company": "Acme"}])
     leak = RU_LETTER + "\nРаботал в Acme."
     gen = _gen(leak, EN_LETTER, RU_LETTER)
-    result = gen.cover_letter(RU_VACANCY, profile, cfg=Config(), tone=None)
+    result = gen.cover_letter(RU_VACANCY, profile, cfg=Config())
     assert gen._draft.call_count == 3
     assert "Здравствуйте" in result and "Acme" not in result
     last = gen._draft.call_args_list[2].args[0]
@@ -169,7 +130,7 @@ def test_company_retry_returning_wrong_language_gets_one_language_retry():
 def test_language_then_company_each_retry_once():
     profile = Profile(experience=[{"company": "Acme"}])
     gen = _gen(EN_LETTER, RU_LETTER + "\nРаботал в Acme.", RU_LETTER)
-    gen.cover_letter(RU_VACANCY, profile, cfg=Config(), tone=None)
+    gen.cover_letter(RU_VACANCY, profile, cfg=Config())
     assert gen._draft.call_count == 3   # язык → имя; второго повтора по языку нет (письмо уже русское)
 
 
@@ -182,7 +143,7 @@ def test_russian_letter_with_english_terms_is_not_wrong_language():
     assert latin > cyrillic                      # по буквам текст «английский»
     assert text_language(letter) == "ru" and not wrong_language(letter, True)
     gen = _gen(letter)
-    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config())
     assert gen._draft.call_count == 1
 
 
@@ -192,3 +153,10 @@ def test_one_russian_measure_for_vacancy_letter_and_doubts():
     assert is_russian("нет опыта в Workday и SAP", DOUBT_RUSSIAN_SHARE)
     assert not is_russian("https://x.ru/страница @хэндл")   # ссылки и @ не считаются
     assert text_language(RU_LETTER) == ("ru" if is_russian(RU_LETTER) else "en")
+
+
+@pytest.mark.parametrize("method", ["cover_letter", "outreach"])
+def test_prompt_has_language_requirement(method):
+    gen = _gen(RU_LETTER)
+    getattr(gen, method)(RU_VACANCY, Profile(), cfg=Config())
+    assert "ЯЗЫК ПИСЬМА: русский" in gen._draft.call_args.args[0]

@@ -461,20 +461,6 @@ def test_mail_task_does_not_record_variant():
     assert (ctx.db.row, ctx.db.meta) == before
 
 
-def test_confirmation_warnings_allow_approved_tone_closing():
-    from core.voice import Tone, style_record
-    from part_hh.runner import _guard_cover
-    from part_tg_outreach import _draft_warnings
-
-    ctx = context()
-    draft = 'Опыт в найме. Спасибо за внимание'
-    tone = Tone('neutral', 'short', 'none', 'vy', 'neutral', (), (), ('Спасибо за внимание',))
-    toned = Profile(style=style_record(tone, '2026-11-14T00:00:00Z'))
-    for profile, flagged in ((Profile(), True), (toned, False)):
-        for warnings in (_draft_warnings(ctx, profile, draft, ''), _guard_cover(ctx, draft, profile=profile)):
-            assert any('шаблонный финал' in line for line in warnings) is flagged
-
-
 def test_deliver_missing_cv_blocks_send(tmp_path):
     import part_tg_outreach as outreach
 
@@ -1000,3 +986,13 @@ def test_deliver_test_row_does_not_schedule_learning(monkeypatch):
     asyncio.run(outreach._deliver(ctx, 1, ('me', 'Saved Messages'), '@recruiter', 'final', letter_variant='manner',
                                   bot_draft='draft', letter_profile='p1'))
     assert scheduled == []
+
+
+def test_confirmation_warnings_flag_template_closing():
+    from part_hh.runner import _guard_cover
+    from part_tg_outreach import _draft_warnings
+
+    ctx = context()
+    draft = 'Опыт в найме. Спасибо за внимание'
+    for warnings in (_draft_warnings(ctx, Profile(), draft, ''), _guard_cover(ctx, draft)):
+        assert any('шаблонный финал' in line for line in warnings)

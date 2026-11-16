@@ -185,7 +185,7 @@ def test_every_profile_gets_the_same_manner_block_and_variant():
     voice = {"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]}
     blocks = {manner_block(voice, russian=True) for _ in ("a", "b", "c")}
     assert len(blocks) == 1 and "Пиши коротко и просто" in blocks.pop()
-    assert letter_variant(None, voice) == "manner" and letter_variant(None, {}) == "neutral"
+    assert letter_variant(voice) == "manner" and letter_variant({}) == "neutral"
     assert manner_block({}, russian=True) == "" and manner_block(None, russian=True) == ""
 
 
@@ -196,7 +196,7 @@ def test_textgen_prompt_reads_voice_from_db_for_any_profile():
     prompts = []
     gen._call = lambda model, prompt, **kw: prompts.append(prompt) or "Текст письма"
     for profile in (Profile(), Profile(style={"tone": {"x": 1}})):             # профили без собственной манеры
-        gen._cover_with_tone("Нужен рекрутер, удалённо", profile, cfg=Config(), tone=None)
+        gen._cover_draft("Нужен рекрутер, удалённо", profile, cfg=Config())
     assert len(prompts) == 2 and all("МАНЕРА КАНДИДАТА" in p and "Пиши коротко и просто" in p for p in prompts)
     assert TextGen("ollama", "m", "m")._voice() == {}                         # без БД — без манеры
 
@@ -204,13 +204,12 @@ def test_textgen_prompt_reads_voice_from_db_for_any_profile():
 def test_gate_uses_person_manner_for_every_profile():
     db = _Db()
     ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=Config(), profile=Profile(), profiles={"a": Profile(), "b": Profile()}))
-    a, b = ctx.app.profiles["a"], ctx.app.profiles["b"]
-    assert style_gate.style_missing(ctx, a) and style_gate.person_style_missing(ctx) and not style_gate.has_manner(ctx)
+    assert style_gate.style_missing(ctx) and not style_gate.has_manner(ctx)
     person_voice.save(db, {"manner": _manner()})
-    assert not style_gate.style_missing(ctx, a) and not style_gate.style_missing(ctx, b)
-    assert not style_gate.person_style_missing(ctx) and style_gate.has_manner(ctx)
+    assert not style_gate.style_missing(ctx)
+    assert style_gate.has_manner(ctx)
     person_voice.save(db, {"manner": {"capitals": "x"}})                        # битая запись — не манера
-    assert style_gate.style_missing(ctx, a)
+    assert style_gate.style_missing(ctx)
 
 
 # ------------------------------------------------------------------ #193 second pass

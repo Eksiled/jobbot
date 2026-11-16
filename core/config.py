@@ -569,47 +569,12 @@ class MetricsCfg(BaseModel):
 
 
 class VoiceCfg(BaseModel):
-    """Limits for the letter-style onboarding step (samples and tone), see core.voice."""
-    slot_counts: dict[str, int] = Field(default_factory=lambda: {
-        "work_formal": 1, "work_informal": 2, "friends": 2, "english": 1,
-    })
-    english_min_level: str = "B1"
-    max_attempts: int = Field(default=3, ge=1)
-    trial_letter_count: int = Field(default=3, ge=1)
+    """Limits for a writing sample of the manner step (see core.voice.check_sample)."""
     min_chars: int = Field(default=200, ge=0)
     min_words: int = Field(default=30, ge=0)
     max_chars: int = Field(default=3000, gt=0)
     min_letter_share: float = Field(default=0.5, ge=0, le=1)
     duplicate_ratio: float = Field(default=0.85, ge=0, le=1)
-    max_items: int = Field(default=5, ge=1)
-    max_item_chars: int = Field(default=80, ge=1)
-    instruction_words: list[str] = Field(default_factory=lambda: [
-        "ignore", "instruction", "system", "prompt", "игнорируй", "инструкци", "промпт", "забудь",
-    ])
-
-    @field_validator("slot_counts", mode="before")
-    @classmethod
-    def validate_slots(cls, value):
-        from core.voice import sample_plan
-        if not isinstance(value, dict):
-            raise ValueError("slot_counts must be a mapping")
-        sample_plan(value, with_english=True)
-        return value
-
-    @field_validator("english_min_level")
-    @classmethod
-    def validate_english_level(cls, value):
-        from core.onboard_form import LANGUAGE_LEVELS
-        if value not in LANGUAGE_LEVELS:
-            raise ValueError("unknown language level")
-        return value
-
-    @field_validator("instruction_words")
-    @classmethod
-    def validate_instruction_words(cls, value):
-        if any(not word.strip() for word in value):
-            raise ValueError("instruction words must not be empty")
-        return value
 
     @model_validator(mode="after")
     def validate_lengths(self):
@@ -621,10 +586,6 @@ class VoiceCfg(BaseModel):
         from core.voice import SampleLimits
         return SampleLimits(self.max_chars, self.min_letter_share, self.duplicate_ratio,
                             self.min_chars, self.min_words)
-
-    def tone_limits(self):
-        from core.voice import ToneLimits
-        return ToneLimits(self.max_items, self.max_item_chars, self.instruction_words)
 
 
 # --------------------------- Скоринг v2 (веса считает код) ---------------------------
@@ -1179,10 +1140,9 @@ class Profile(BaseModel):
     languages: list[str] = Field(default_factory=list)
     # Страны гражданства кандидата; пусто = неизвестно.
     citizenship: list[str] = Field(default_factory=list)
-    # Letter style. Keys: `tone` (dict from core.voice.tone_to_dict) + `approved_at` (ISO-8601) — written by the
-    # onboarding style step; without both, letters use a neutral tone (core.voice.approved_tone).
-    # `extra_ban_phrases` (list[str]) — optional extra banned phrases.
-    # deprecated 2026-11-14: legacy keys `tone` as a plain string, `max_len_cover`, `max_len_outreach`,
+    # Letter style. `extra_ban_phrases` (list[str]) — optional extra banned phrases; `letter_include_salary` (bool).
+    # The manner itself is per person, not here (core.person_voice). deprecated 2026-11-17 (#195): `tone` +
+    # `approved_at` (the removed tone step) and, since 2026-11-14, `max_len_cover`, `max_len_outreach`,
     # `anglicism_max_ratio`, `closing_cover` are ignored — nothing reads them (kept only so old yaml loads).
     style: dict[str, Any] = Field(default_factory=dict)
     # Скоринг v2: пресет, грейд, ожидания и т.п. (разбирает core.scoring_v2, мягко).

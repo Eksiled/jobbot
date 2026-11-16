@@ -1,9 +1,8 @@
 r"""Смоук #182 / B98 (письмо всегда на языке вакансии) — с ЖИВОЙ нейросетью, только чтение.
 
 Реальные функции бота `TextGen.cover_letter` (HH) и `TextGen.outreach_draft` (TG «Написать») на 7 синтетических вакансиях
-(русские и английские, включая «похожие на H2 и T1» из прогона 16.11), с тоном профиля (если одобрен) и без него. Для каждого
-письма проверка: язык письма = язык вакансии, фраза про резюме (TG) на языке письма, обороты тона не на языке вакансии в
-промпт не попали. Нужны ключ нейросети в `.env` корня установки (`--root`) и профиль в `config/`.
+(русские и английские, включая «похожие на H2 и T1» из прогона 16.11), без манеры (`db=None`: письмо нейтральное). Для каждого
+письма проверка: язык письма = язык вакансии, фраза про резюме (TG) на языке письма. Нужны ключ нейросети в `.env` корня установки (`--root`) и профиль в `config/`.
 НЕ делает: вызовов Telegram/HH, записей в `data/` и БД (`TextGen` без БД), отправок, остановки/старта бота, Ollama-фолбэка.
 Вызовов нейросети: до 2 на письмо (повтор по языку/стилю) → ≤ 14 + запас; жёсткий потолок `MAX_CALLS` = 20.
 
@@ -39,7 +38,7 @@ VACANCIES = (
      "trading roles, partner with executives. Remote, full time, compensation up to 6000 USD per month."),
     ("EN TG: Technical Recruiter", "outreach", "en",
      "Technical Recruiter for a web3 startup, remote. Source and hire Solidity and Go engineers, run full-cycle hiring."),
-    ("RU TG: HRBP без тона", "outreach", "ru",
+    ("RU TG: HRBP", "outreach", "ru",
      "HRBP в IT-компанию, удалённо. Сопровождение команд разработки, адаптация, развитие, работа с метриками "
      "вовлечённости. Английский от B1."),
 )
@@ -62,13 +61,13 @@ def _res():
     return s
 
 
-def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg, tone, calls: list) -> list:
+def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg, calls: list) -> list:
     """Одно письмо: генерация настоящей функцией бота и три проверки. Возвращает `Result`ы."""
-    from core.letter_lang import is_russian, text_language, tone_for_language
+    from core.letter_lang import is_russian, text_language
 
     s = _res()
     russian = lang == "ru"
-    what = f"{label} · {'tone' if tone else 'neutral'}"
+    what = f"{label} · neutral"
     if is_russian(text) is not russian:
         return [s.fail(SECTION, what, "смоук-вакансия определилась не на заявленном языке")]
     if len(calls) >= MAX_CALLS:
@@ -77,9 +76,9 @@ def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg,
     logging.getLogger("jobbot").addHandler(log)
     try:
         if kind == "cover":
-            letter = gen.cover_letter(text, profile, cfg=cfg, tone=tone)
+            letter = gen.cover_letter(text, profile, cfg=cfg)
         else:
-            letter = gen.outreach_draft(text, profile, with_signature=False, has_cv=True, doubts=[], cfg=cfg, tone=tone).text
+            letter = gen.outreach_draft(text, profile, with_signature=False, has_cv=True, doubts=[], cfg=cfg).text
     finally:
         logging.getLogger("jobbot").removeHandler(log)
     used = len(calls) - before
@@ -93,12 +92,6 @@ def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg,
     if kind == "outreach":
         wrong_cv = ("CV attached", "happy to send my CV") if russian else ("Резюме во вложении", "Могу прислать резюме")
         problems += [f"фраза про резюме не на языке письма: «{p}»" for p in wrong_cv if p.lower() in letter.lower()]
-    filtered = tone_for_language(tone, russian)
-    if tone is not None and filtered is not None:
-        for name in ("phrases", "openings", "closings"):
-            foreign = set(getattr(tone, name)) - set(getattr(filtered, name))
-            problems += [f"оборот тона не на языке вакансии остался в письме: «{item}»"
-                         for item in foreign if item and item in letter]
     head = letter.replace("\n", " ")[:90]
     return [s.fail(SECTION, what, "; ".join(problems) + f" | {head}") if problems
             else s.ok(SECTION, what, f"{lang}=письмо {detected} · вызовов {used} · {retry} · «{head}…»")]
@@ -108,7 +101,7 @@ def check_182(install, root: Path, profile_key: str | None = None) -> list:
     """Все письма смоука #182 на живой нейросети. `install` — как у `smoke_live_checks.load_install`."""
     s = _res()
     from core import config as c
-    from core.text_gen import build_textgen, profile_tone
+    from core.text_gen import build_textgen
 
     profiles = dict(install.profiles) if install is not None else {}
     if not profiles:   # конфиг без привязок resumes: берём локальные профили `config/profile.<ключ>.local.yaml`
@@ -132,18 +125,14 @@ def check_182(install, root: Path, profile_key: str | None = None) -> list:
         return original(*args, **kwargs)
     gen._call = counted
 
-    approved = profile_tone(profile, install.cfg)
     results = []
     for label, kind, lang, text in VACANCIES:
-        # последнюю вакансию — без тона (нейтральный режим), остальные — с тоном профиля (если он одобрен)
-        tone = None if label.endswith("без тона") else approved
         try:
-            results += check_letter(label, kind, lang, text, gen, profile, install.cfg, tone, calls)
+            results += check_letter(label, kind, lang, text, gen, profile, install.cfg, calls)
         except Exception as exc:  # noqa: BLE001 — сбой сети/нейросети = ❌ с причиной, не вердикт о языке
             results.append(s.fail(SECTION, label, f"{type(exc).__name__}: {exc}"))
     results.append(s.ok(SECTION, "вызовов нейросети", f"{len(calls)} из {MAX_CALLS}")
                    if len(calls) <= MAX_CALLS else s.fail(SECTION, "вызовов нейросети", f"{len(calls)} > {MAX_CALLS}"))
-    results.append(s.ok(SECTION, "тон профиля", "одобрен" if approved else "не одобрен (все письма нейтральные)"))
     return results
 
 

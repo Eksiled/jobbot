@@ -259,8 +259,8 @@ Telegram и ждёт подтверждения кнопкой.
   → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:
   `python -m core.onboard <cv>`.
   С 14–15.11 (#150): анкета в боте (`form_flow`/`form_state`, напоминания `remind_state`, блок «Включить тень»), шаг «стиль
-  писем» (`style_flow`/`style_state`: примеры → тон → пробные письма → тон во все профили), правило 4б (`core/style_gate.py`:
-  без одобренного тона ручной отклик предупреждает, автопилот не шлёт). **16.11 (#177):** после ПЕРВОЙ анкеты `part_onboard/sources_flow`
+  писем» (тон: примеры → тон → пробные письма — **удалён 17.11, #195**; остались манера и правила голоса), правило 4б (`core/style_gate.py`:
+  без манеры ручной отклик предупреждает, автопилот не шлёт). **16.11 (#177):** после ПЕРВОЙ анкеты `part_onboard/sources_flow`
   сам включает фон HH (если есть роли), поиск каналов (если стартовые поставились) и LinkedIn (если гостевой поиск доступен —
   `part_linkedin.source.probe_guest_search`); правила — `core/sources_autoenable` (`plan_autoenable`, `set_source`,
   `should_enable_hh_on_role` — первая роль через `/addrole` или галочку включает фон HH); явный выбор в overrides не трогается. Дымовая проверка установки — `scripts/smoke_live_checks.py`; установка второго оператора — `setup/PARTNER_START.md`, что проверить после неё — `setup/PARTNER_TESTING.md`.

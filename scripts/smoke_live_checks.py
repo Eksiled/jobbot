@@ -867,29 +867,31 @@ def check_countries(install: Install) -> list[Result]:
     return results
 
 
-# --------------------------- письма без тона ---------------------------
+# --------------------------- письма: нейтральный блок и манера (#195) ---------------------------
 
-def check_letter_tone(install: Install) -> list[Result]:
-    from core.text_gen import letter_variant, profile_tone, tone_rules
+def check_letter_block(install: Install) -> list[Result]:
+    from core.letter_manner import Manner, manner_to_dict
+    from core.text_gen import letter_variant, neutral_block, voice_block
 
     section = "письма"
     results = []
-    neutral = tone_rules(None, russian=True)
-    english = tone_rules(None, russian=False)
+    neutral = neutral_block(russian=True)
+    english = neutral_block(russian=False)
     broken = [name for name, text in (("ru", neutral), ("en", english)) if "нейтральн" not in text]
     broken += ["«Буду рад» в нейтральном тоне"] if "Буду рад" in neutral else []
-    results.append(fail(section, "нейтральный тон без тона кандидата", "; ".join(broken)) if broken
-                   else ok(section, "нейтральный тон без тона кандидата", "ru/en: приветствие без имени, без рода"))
-    for key, profile in install.profiles.items():
-        tone = profile_tone(profile, install.cfg)
-        variant = letter_variant(tone)
-        if tone is None:
-            results.append(ok(section, f"профиль {key}", f"тон не одобрен → вариант «{variant}»")
-                           if variant == "neutral" else fail(section, f"профиль {key}", f"вариант {variant!r}"))
-        else:
-            results.append(ok(section, f"профиль {key}", f"тон одобрен → вариант «{variant}»")
-                           if variant == "tone" and "ТОН КАНДИДАТА" in tone_rules(tone, russian=True)
-                           else fail(section, f"профиль {key}", "тон одобрен, а промпт не по тону"))
+    broken += ["voice_block без манеры не равен нейтральному"] if voice_block({}, russian=True) != neutral else []
+    results.append(fail(section, "нейтральный блок без манеры", "; ".join(broken)) if broken
+                   else ok(section, "нейтральный блок без манеры", "ru/en: приветствие без имени, без рода"))
+    voice = {"manner": {**manner_to_dict(Manner("lower", "none", True, "short", "vy", "light", None)),
+                        "stats": {}, "updated_at": "smoke"}}
+    with_manner = voice_block(voice, russian=True)
+    problems = []
+    if letter_variant(voice) != "manner" or letter_variant({}) != "neutral":
+        problems.append("метка письма не manner/neutral")
+    if "МАНЕРА КАНДИДАТА" not in with_manner or "нейтральный (тон кандидата не настроен)" in with_manner:
+        problems.append("с манерой промпт не по манере")
+    results.append(fail(section, "блок с манерой", "; ".join(problems)) if problems
+                   else ok(section, "блок с манерой", "метка «manner», блок манеры вытесняет нейтральный"))
     return results
 
 
@@ -1041,7 +1043,7 @@ def run_all(root: Path) -> list[Result]:
             ("стоп-слова", "отсекаются как раньше", lambda: check_stop_words(install)),
             ("языки", "уровни словами", lambda: check_languages(install)),
             ("страны", "разбор стран и групп", lambda: check_countries(install)),
-            ("письма", "тон не одобрен → нейтральный", lambda: check_letter_tone(install)),
+            ("письма", "без манеры → нейтральный, с манерой → манера", lambda: check_letter_block(install)),
         ):
             results += run_check(section, what, func)
     results += run_check("бэкап", "backup_db.ps1 -DryRun", lambda: check_backup_dry_run(root))

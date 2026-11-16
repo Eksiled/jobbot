@@ -37,6 +37,7 @@ from core.letter_lang import (
     tone_for_language,
     wrong_language,
 )
+from core.letter_manner import manner_from_style, manner_rules
 from core.privacy import mask_all_contacts, mask_private
 from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
 from core.remote_geo import relocation_ready_codes
@@ -202,6 +203,35 @@ def _tone_data(items: Sequence[str]) -> str:
     return "<<<" + "; ".join(f"«{item}»" for item in items) + ">>>"
 
 
+def _neutral_edge_lines(russian: bool) -> list[str]:
+    return ["- Начни письмо с нейтрального приветствия без имени на языке вакансии; сформулируй своими словами: "
+            + ("нейтральное приветствие без имени" if russian else "a neutral greeting without a name"),
+            "- Закрытие — короткий нейтральный призыв к действию без грамматического рода, по смыслу: "
+            + _NEUTRAL_CLOSING[russian] + " Сформулируй своими словами на языке письма."]
+
+
+def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) -> str:
+    """Prompt block with the rules of the saved `style.manner` (#190), or "" when the profile has none.
+
+    The manner replaces the tone block: it is the newer and more precise record of how the person writes, and the two
+    would contradict each other on address, emoji and gender. Greeting and closing stay neutral and formal.
+    """
+    style = getattr(profile, "style", None)
+    if not isinstance(style, dict) or style.get("manner") is None:
+        return ""
+    parsed = manner_from_style(style)
+    if parsed is None:
+        logging.getLogger("jobbot").warning("[textgen] style.manner is broken; letters use the tone")
+        return ""
+    manner, stats = parsed
+    lines = ["МАНЕРА КАНДИДАТА (по его анкете и образцам собственных сообщений; пиши в этой манере, факты бери только из профиля):",
+             manner_rules(manner, stats, "ru" if russian else "en", edges=False),
+             "- Приветствие и завершение письма — всегда формальные; манера применяется только к его середине."]
+    if with_closing:
+        lines += _neutral_edge_lines(russian)
+    return "\n".join(lines)
+
+
 def tone_rules(tone: Tone | None, *, russian: bool, with_closing: bool = True) -> str:
     """Prompt lines describing the candidate's approved tone, or the neutral tone when there is none."""
     if tone is None:
@@ -210,10 +240,7 @@ def tone_rules(tone: Tone | None, *, russian: bool, with_closing: bool = True) -
         if russian:
             lines.append(_GENDER_NEUTRAL_RULE)
         if with_closing:
-            lines.append("- Начни письмо с нейтрального приветствия без имени на языке вакансии; сформулируй своими словами: "
-                         + ("нейтральное приветствие без имени" if russian else "a neutral greeting without a name"))
-            lines.append("- Закрытие — короткий нейтральный призыв к действию без грамматического рода, по смыслу: "
-                         + _NEUTRAL_CLOSING[russian] + " Сформулируй своими словами на языке письма.")
+            lines += _neutral_edge_lines(russian)
         return "\n".join(lines)
     lines = ["ТОН КАНДИДАТА (черты из одобренных образцов его переписки; пиши в этом тоне, факты бери только из профиля):",
              f"- Тон: {_TONE_FORMALITY[tone.formality]}; {_TONE_SENTENCES[tone.sentence_length]}; "
@@ -1373,7 +1400,8 @@ class TextGen:
         tone = tone_for_language(tone, russian)   # B98: обороты не на языке вакансии в промпт не подаём
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         prompt = COVER_PROMPT.format(
-            language_rule=language_rule(russian), style=style, tone=tone_rules(tone, russian=russian),
+            language_rule=language_rule(russian), style=style,
+            tone=manner_block(profile, russian=russian) or tone_rules(tone, russian=russian),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
             salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
@@ -1497,7 +1525,8 @@ class TextGen:
         if relocation_rule:
             relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         prompt = OUTREACH_PROMPT.format(
-            language_rule=language_rule(russian), style=_STYLE_RULES, tone=tone_rules(tone, russian=russian, with_closing=False),
+            language_rule=language_rule(russian), style=_STYLE_RULES,
+            tone=manner_block(profile, russian=russian, with_closing=False) or tone_rules(tone, russian=russian, with_closing=False),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,

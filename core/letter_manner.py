@@ -333,10 +333,30 @@ def _punctuation_rule(stats: Mapping[str, float], language: str) -> str | None:
     return ("Пунктуация: " if ru else "Punctuation: ") + "; ".join(notes) + "."
 
 
-def manner_rules(manner: Manner, stats: Mapping[str, float], language: str) -> str:
-    """3-6 short rules for the neural net (one per line, no phrases of the user); greeting/closing stay formal."""
+def manner_from_style(style: Any) -> tuple[Manner, dict[str, float]] | None:
+    """`profile.style` -> (Manner, stats) of the saved `style.manner`; absent or invalid record -> None.
+
+    Stats are the numeric shares written by `sample_stats`; anything else in `stats` is dropped.
+    """
+    raw = style.get("manner") if isinstance(style, Mapping) else None
+    manner = manner_from_dict(raw)
+    if manner is None:
+        return None
+    stats = raw.get("stats")
+    clean = {k: float(v) for k, v in stats.items()
+             if isinstance(k, str) and type(v) in (int, float)} if isinstance(stats, Mapping) else {}
+    return manner, clean
+
+
+def manner_rules(manner: Manner, stats: Mapping[str, float], language: str, *, edges: bool = True) -> str:
+    """3-6 short rules for the neural net (one per line, no phrases of the user); greeting/closing stay formal.
+
+    `edges=False` drops the first rule («greeting and closing are added by code»): the old letters module has no such
+    code, its prompt states the greeting/closing itself (#190).
+    """
     lang = "en" if language == "en" else "ru"
-    rules = [_EDGES[lang], _format_rule(manner, stats, lang)]
+    rules = [_EDGES[lang]] if edges else []
+    rules.append(_format_rule(manner, stats, lang))
     rules.append(_length_rule(manner, stats, lang))
     tone = _INFORMALITY[lang][manner.informality]
     if lang == "ru":

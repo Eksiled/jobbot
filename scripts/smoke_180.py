@@ -71,6 +71,55 @@ def _rec(row: dict) -> dict:
             'text_head': _PLACEHOLDER, 'date': row['posted_at'] or row['created_at']}
 
 
+SECTION = "#180"
+
+
+def check_180(install) -> list:
+    """Подключение к `smoke_live_checks`: правило на синтетике, миграция `desc_sig` и схлопывание на копии боевой БД."""
+    from scripts import smoke_live_checks as s
+    if install is None:
+        return [s.skip(SECTION, "смоук #180", "конфиг установки не загрузился")]
+    cfg = install.cfg.linkedin
+    results = []
+    head = 'we are hiring a recruiter to build our people team and hire engineers across the region'
+    base = {'company': 'Acme', 'company_slug': 'acme', 'title': 'Recruiter', 'text_head': head, 'date': '2026-11-10'}
+    kw = {'window_days': cfg.dedup_window_days, 'min_words': cfg.dedup_min_words, 'min_overlap': cfg.dedup_text_overlap}
+    probes = (
+        ('повтор: та же вакансия, другая страна', is_repeat(base, {**base, 'date': '2026-11-11'}, **kw), True),
+        ('другая позиция той же компании', is_repeat(base, {**base, 'title': 'Senior Recruiter'}, **kw), False),
+        ('вне окна дат', is_repeat(base, {**base, 'date': '2027-01-01'}, **kw), False),
+        ('нет данных — не повтор (None)', is_repeat(base, {**base, 'text_head': ''}, **kw), None),
+    )
+    bad = [f'{what}: {got!r}' for what, got, want in probes if got is not want]
+    results.append(s.fail(SECTION, "правило is_repeat", "; ".join(bad)) if bad
+                   else s.ok(SECTION, "правило is_repeat", "4 сценария (повтор / другая позиция / окно / нет данных)"))
+    db_path = Path(install.root) / 'data' / 'db.sqlite'
+    if not db_path.is_file():
+        return results + [s.skip(SECTION, "копия БД", "базы нет — бот ещё не запускался")]
+    with tempfile.TemporaryDirectory(prefix='jobbot_smoke180_') as tmpname:
+        dest = Path(tmpname) / 'copy.sqlite'
+        try:
+            copy_db(db_path, dest)
+        except sqlite3.Error as exc:
+            return results + [s.skip(SECTION, "копия БД", f"занята/не читается: {type(exc).__name__}")]
+        from core.db import DB
+        db = DB(dest)
+        try:
+            cols = {r[1] for r in db.conn.execute('PRAGMA table_info(linkedin_vacancies)')}
+            results.append(s.ok(SECTION, "миграция desc_sig на копии", "колонка есть") if 'desc_sig' in cols
+                           else s.fail(SECTION, "миграция desc_sig на копии", "колонки desc_sig нет после DB()"))
+            rows = [dict(r) for r in db.conn.execute('SELECT * FROM linkedin_vacancies')]
+        finally:
+            db.close()
+    res = analyze(rows, cfg)
+    flagged = sum(1 for g in res['groups'] if g['same_location'] or g['short_title'])
+    results.append(s.ok(
+        SECTION, "схлопывание повторов на копии БД",
+        f"записей {len(rows)}, групп norm_key >1 id: {len(res['groups'])}, схлопнется ≤{res['collapsed']} "
+        f"(доставленных ≤{res['collapsed_delivered']}; верхняя оценка без текста); возможные ложные склейки: {flagged}"))
+    return results
+
+
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding='utf-8')
     root = Path(argv[1]) if len(argv) > 1 else Path(__file__).resolve().parent.parent

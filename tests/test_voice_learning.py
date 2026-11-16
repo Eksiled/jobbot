@@ -15,6 +15,7 @@ from core.voice_learning import (
     prompt_pairs,
 )
 from core.voice_rules import parse_rules
+from part_onboard import voice_learning_flow
 
 CFG = Config().letters
 
@@ -161,7 +162,7 @@ def test_hh_send_schedules_learning_with_draft_profile(tmp_path, monkeypatch):
 
     from part_hh import runner
     scheduled = []
-    monkeypatch.setattr(runner.voice_learning_flow, "schedule", lambda ctx, key: scheduled.append(key))
+    monkeypatch.setattr(voice_learning_flow, "schedule", lambda ctx, key: scheduled.append(key))
     db = _old_db(tmp_path)
     try:
         db.add_hh("1", status="matched")

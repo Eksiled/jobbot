@@ -60,7 +60,6 @@ from core.text_gen import (
     letter_variant,
 )
 from core.timeutils import local_day_bounds_utc, tz_of
-from part_onboard import voice_learning_flow
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
@@ -475,6 +474,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=Fal
                 ctx.log.warning("[tg_outreach] текст отправлен, CV не доставлен %s", username, exc_info=True)
                 await ctx.notifier.send(f"⚠️ Текст ушёл, а CV не отправилось — пришли CV {username} вручную")
     if letter_profile and not is_test:
+        # лениво: на уровне модуля — циклический импорт при старте main.py
+        from part_onboard import voice_learning_flow
         voice_learning_flow.schedule(ctx, letter_profile)      # #190 Ч3: фоновая проверка правок, не ждёт кнопок
     await ctx.notifier.send(f"Отправлено {username}.")
 

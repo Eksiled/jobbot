@@ -79,7 +79,6 @@ from part_hh.apply import apply_to_vacancy
 from part_hh.block import paused, report_block, report_relogin
 from part_hh.browser import hh_page
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
-from part_onboard import voice_learning_flow
 from part_tg_monitor.filtering import gate_eligible_profiles, profile_keyword_gate
 
 SCREENSHOTS = PROJECT_ROOT / "data" / "screenshots" / "hh"
@@ -1362,6 +1361,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                                  **({'letter_variant': 'undelivered'} if res.get('letter_attached') is False
                                     and not res.get('letter_delivery_uncertain') else {}))
                 applied += 1
+                # лениво: циклический импорт при старте main.py
+                from part_onboard import voice_learning_flow
                 voice_learning_flow.schedule(ctx, outcome.chosen_key)
                 if res.get("letter_delivery_uncertain"):
                     await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
@@ -1642,6 +1643,8 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
                          **({'letter_variant': 'undelivered'} if res.get('letter_attached') is False
                             and not res.get('letter_delivery_uncertain') else {}))
         row = ctx.db.hh_get(vac_id)
+        # лениво: циклический импорт при старте main.py
+        from part_onboard import voice_learning_flow
         voice_learning_flow.schedule(ctx, (row["letter_profile"] if row and "letter_profile" in row.keys() else None) or "")
         if res.get("letter_delivery_uncertain"):
             await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "

@@ -11,6 +11,7 @@ from test_scoring_v2_profiles import profiles
 from core.config import App, Profile
 from core.notify import CHOOSE_CANCEL, Decision
 from core.text_gen import OutreachDraft
+from part_onboard import voice_learning_flow
 from part_tg_outreach import outreach_task, tg_deferred_open, tg_deferred_options
 from part_tg_outreach.routing import (
     button_route,
@@ -981,7 +982,7 @@ def test_deliver_writes_letter_profile_and_schedules_learning(monkeypatch):
     import part_tg_outreach as outreach
 
     scheduled = []
-    monkeypatch.setattr(outreach.voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
+    monkeypatch.setattr(voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
     ctx = context()
     asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'final', letter_variant='manner',
                                   bot_draft='draft', letter_profile='p1'))
@@ -993,7 +994,7 @@ def test_deliver_test_row_does_not_schedule_learning(monkeypatch):
     import part_tg_outreach as outreach
 
     scheduled = []
-    monkeypatch.setattr(outreach.voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
+    monkeypatch.setattr(voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
     ctx = context()
     ctx.db.row['is_test'] = 1
     asyncio.run(outreach._deliver(ctx, 1, ('me', 'Saved Messages'), '@recruiter', 'final', letter_variant='manner',

@@ -15,6 +15,8 @@
 ролей и первая роль; не первая анкета; кнопки «Выключить») — `scripts/smoke_177.py`: реальные функции бота на копии конфига
 установки в «свежем» состоянии и ВРЕМЕННОМ overrides, фейковое сообщение Telegram, проба LinkedIn — настоящая функция с
 фейковым открывателем (запросов в сеть нет).
+Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
+миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -958,6 +960,12 @@ def check_177(install: Install | None) -> list[Result]:
     return smoke_177.check_177(install)
 
 
+def check_180(install: Install | None) -> list[Result]:
+    """Смоук #180 (повторы LinkedIn) — сценарии в `scripts/smoke_180.py`, здесь подключение."""
+    from scripts import smoke_180
+    return smoke_180.check_180(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -988,6 +996,7 @@ def run_all(root: Path) -> list[Result]:
         finally:
             conn.close()
     results += run_check("#177", "смоук автовключения источников", lambda: check_177(install))
+    results += run_check("#180", "смоук повторов LinkedIn", lambda: check_180(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

@@ -218,7 +218,7 @@ _TG_UPDATABLE = {
 _MIGRATIONS = {
     "tg_autopilot_shadow": {"checks": "TEXT"},
     "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
-    "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT"},
+    "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT", "desc_sig": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT",
                         # #150 К6: стартовый канал читается pull, вступление — фоном:
@@ -2358,12 +2358,23 @@ class DB:
         return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='matched' AND delivered_at IS NULL ORDER BY created_at,id LIMIT ?", (limit,)).fetchall()
 
     @_db_locked
-    def linkedin_save_detail_salary(self, linkedin_id, salary):
+    def linkedin_save_detail(self, linkedin_id, salary, desc_sig):
+        """Зарплата со страницы вакансии + подпись описания (начало текста) для правила повтора (B97)."""
         self.conn.execute(
-            "UPDATE linkedin_vacancies SET detail_salary=? WHERE linkedin_id=? AND status='pending'",
-            (salary, linkedin_id),
+            "UPDATE linkedin_vacancies SET detail_salary=?, desc_sig=? WHERE linkedin_id=? AND status='pending'",
+            (salary, desc_sig or None, linkedin_id),
         )
         self.conn.commit()
+
+    @_db_locked
+    def linkedin_delivered_peers(self, norm_key, exclude_id):
+        """Уже доставленные записи с той же парой компания+позиция (кандидаты на повтор, B97)."""
+        if not norm_key:
+            return []
+        return self.conn.execute(
+            "SELECT * FROM linkedin_vacancies WHERE norm_key=? AND linkedin_id<>? AND delivered_at IS NOT NULL",
+            (norm_key, exclude_id),
+        ).fetchall()
 
     @_db_locked
     def linkedin_bump_attempt(self, linkedin_id, max_attempts):

@@ -12,6 +12,7 @@ from core.background import background_sleep, mark_progress
 from core.language_req import capped_analysis, language_settings, required_for
 from core.relocation import office_format
 from core.remote_geo import country_resolver, expand_countries, geo_eligible_profiles
+from core.repeat_rule import is_repeat, text_head
 from core.scoring import score_profiles
 from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of, v2_warnings
@@ -118,6 +119,8 @@ async def _manual_pass(ctx):
                 message += f" · отсечено по стране {counts['geo_cut']}"
             if counts.get('geo_scope_cut', 0):
                 message += f" · отсечено вне географии поиска {counts['geo_scope_cut']}"
+            if counts.get('repeat', 0):
+                message += f" · повторов в других странах {counts['repeat']}"
             if counts['errors']:
                 message += f" · ошибок {counts['errors']}"
             if counts['result'] == 'unavailable':
@@ -143,7 +146,28 @@ async def start_manual_pass(ctx) -> str:
     return 'LinkedIn: проход запущен…'
 
 
+def _repeat_rec(row):
+    return {'company': row['company'], 'company_slug': row['company_slug'], 'title': row['title'],
+            'text_head': row['desc_sig'], 'date': row['posted_at'] or row['created_at']}
+
+
+def _is_repeat_of_delivered(ctx, row):
+    """B97: та же вакансия уже доставлена (другая страна)? `None`/нет данных — не повтор, шлём."""
+    cfg = ctx.app.cfg.linkedin
+    mine = _repeat_rec(row)
+    return any(
+        is_repeat(mine, _repeat_rec(peer), window_days=cfg.dedup_window_days, min_words=cfg.dedup_min_words,
+                  min_overlap=cfg.dedup_text_overlap) is True
+        for peer in ctx.db.linkedin_delivered_peers(row['norm_key'], row['linkedin_id'])
+    )
+
+
 async def _deliver(ctx, row, counts):
+    if _is_repeat_of_delivered(ctx, row):
+        ctx.db.linkedin_set_status(row['linkedin_id'], ('matched',), 'repeat')
+        counts['repeat'] += 1
+        ctx.log.info('[linkedin] %s repeat of delivered vacancy; not sent', row['linkedin_id'])
+        return
     try:
         await ctx.notifier.send(linkedin_card(ctx, row), reply_markup=card_kb(row['linkedin_id'], row['url'], scores_from_json(row['match_scores'])))
         ctx.db.linkedin_mark_delivered(row['linkedin_id'])
@@ -171,7 +195,7 @@ def _bump(ctx, ident, max_attempts):
 async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
     counts = dict.fromkeys(
         ('pages', 'found', 'new', 'matched', 'filtered', 'scored', 'sent',
-         'pending', 'errors', 'remote_cut', 'remote_cut_llm', 'geo_cut', 'geo_scope_cut', 'unclear'),
+         'pending', 'errors', 'repeat', 'remote_cut', 'remote_cut_llm', 'geo_cut', 'geo_scope_cut', 'unclear'),
         0,
     )
     if skip_if_busy and _LOCK.locked():
@@ -292,7 +316,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 if detail is None:
                     ctx.db.linkedin_set_status(ident, ('pending',), 'gone')
                     continue
-                ctx.db.linkedin_save_detail_salary(ident, detail.salary)
+                ctx.db.linkedin_save_detail(ident, detail.salary, text_head(detail.description, cfg.dedup_text_words))
                 if not detail.description:
                     ctx.log.warning('[linkedin] vacancy %s has no description', ident)
                     _bump(ctx, ident, cfg.max_attempts)

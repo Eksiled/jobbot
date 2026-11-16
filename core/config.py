@@ -1033,6 +1033,12 @@ class LettersCfg(BaseModel):
     manner_perfect_min_chars: int = Field(400, ge=1)   # с этой длины «идеальная пунктуация» — признак текста нейросети
     manner_perfect_min_words: int = Field(60, ge=1)
     manner_ai_min_flags: int = Field(2, ge=1)          # сколько разных ИИ-признаков нужно, чтобы отклонить образец
+    voice_rules_min: int = Field(3, ge=1)              # правил голоса минимум в ответе нейросети (меньше — повтор, #190 Ч2)
+    voice_rules_max: int = Field(6, ge=1)              # …и максимум за одно предложение
+    voice_rule_min_chars: int = Field(15, ge=1)        # длина одного правила, знаков
+    voice_rule_max_chars: int = Field(160, ge=1)
+    voice_rules_copy_words: int = Field(4, ge=2)       # столько слов подряд из образца в правиле = цитата, правило отбрасывается
+    voice_rules_dup_ratio: float = Field(0.7, gt=0, le=1)  # доля общих слов, с которой правила считаются дублями
     # Самоназвание автора поста в 1-м лице с ролью (regex без учёта регистра): подача для нанимающего — только по такой цитате.
     addressee_markers: dict[str, list[str]] = Field(default_factory=lambda: {
         "ru": [r"\bя\s+(?:основатель|фаундер|сооснователь|ceo|cto|руководитель)\b",

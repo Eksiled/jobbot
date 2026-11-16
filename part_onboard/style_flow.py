@@ -25,7 +25,7 @@ from core.voice import (
     style_record,
     tone_to_dict,
 )
-from part_onboard import form_flow, manner_flow
+from part_onboard import form_flow, manner_flow, voice_rules_flow
 from part_onboard import style_state as state
 
 _LOG = logging.getLogger(__name__)
@@ -128,6 +128,7 @@ async def menu(ctx, message):
     if ctx.db.get_meta(SAMPLES_KEY) is not None or ctx.db.get_meta(DRAFT_KEY) is not None:
         rows.append([('🗑 Удалить мои примеры', PREFIX + 'delete')])
     rows.append([manner_flow.menu_button()])
+    rows.append([voice_rules_flow.menu_button()])
     rows.append([('⬅ Назад', 'set:prof')])
     await message.answer(text, reply_markup=_kb(rows))
 

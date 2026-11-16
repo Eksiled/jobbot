@@ -24,8 +24,9 @@ class _Db:
     def delete_meta(self, key):
         self.kv.pop(key, None)
 
-    def edited_letter_rows(self):
-        return self.rows
+    def edited_letter_rows(self, profile_key=None, since=None):
+        return [r for r in self.rows if (profile_key is None or r['profile_key'] == profile_key)
+                and (not since or r['sent_at'] > since)]
 
 
 def _rows(n, profile="p1"):
@@ -109,9 +110,9 @@ def test_known_rules_passed_and_pending_draft_defers(monkeypatch):
     _with_manner(monkeypatch)
     style = {"manner": {"x": 1}, "voice_rules": [{"text": "Старое правило про точки", "status": "rejected", "at": "x"}]}
     ctx, sent, calls = _ctx(_rows(2), [[RULE]], style=style)
-    ctx.db.set_meta(flow.DRAFT_KEY, "{}")
+    flow.save_draft(ctx.db, vr.new_draft("abc123", "p1", [RULE], vr.DRAFT_EDITS))
     _run(ctx)
-    assert not calls
+    assert not calls and ctx.db.get_meta(flow.DRAFT_KEY) is not None
     ctx.db.delete_meta(flow.DRAFT_KEY)
     _run(ctx)
     assert calls == [(2, ["Старое правило про точки"])]
@@ -123,5 +124,68 @@ def test_crash_is_swallowed():
     def boom():
         raise RuntimeError("db")
 
-    ctx.db.edited_letter_rows = boom
+    ctx.db.edited_letter_rows = lambda *a: boom()
     _run(ctx)
+
+
+def test_expired_or_corrupt_draft_does_not_block(monkeypatch):
+    _with_manner(monkeypatch)
+    ctx, sent, calls = _ctx(_rows(2), [[RULE]])
+    old = vr.new_draft("abc123", "p1", ["x" * 20], vr.DRAFT_EDITS, at="2020-01-01T00:00:00+00:00")
+    flow.save_draft(ctx.db, old)
+    _run(ctx)
+    assert len(calls) == 1 and len(sent) == 1
+    ctx2, _, calls2 = _ctx(_rows(2), [[RULE]])
+    ctx2.db.set_meta(flow.DRAFT_KEY, "{}")
+    _run(ctx2)
+    assert len(calls2) == 1
+
+
+def test_failed_screen_keeps_cursor_and_removes_draft(monkeypatch):
+    _with_manner(monkeypatch)
+    ctx, sent, calls = _ctx(_rows(2), [[RULE], [RULE]])
+    ok_send = ctx.notifier.send
+
+    async def broken(*a, **k):
+        raise RuntimeError("net")
+
+    ctx.notifier.send = broken
+    _run(ctx)
+    assert vl.cursor_key("p1") not in ctx.db.kv and ctx.db.get_meta(flow.DRAFT_KEY) is None
+    ctx.notifier.send = ok_send
+    _run(ctx)                                    # the same pairs are retried
+    assert len(calls) == 2 and len(sent) == 1 and vl.cursor_key("p1") in ctx.db.kv
+
+
+def test_no_manner_notice_not_marked_when_send_fails(monkeypatch):
+    _with_manner(monkeypatch)
+    ctx, sent, _ = _ctx(_rows(2), [], style={})
+
+    async def broken(*a, **k):
+        raise RuntimeError("net")
+
+    ok_send = ctx.notifier.send
+    ctx.notifier.send = broken
+    _run(ctx)
+    assert ctx.db.get_meta(lf.TOLD_KEY + "p1") is None
+    ctx.notifier.send = ok_send
+    _run(ctx)
+    assert len(sent) == 1 and ctx.db.get_meta(lf.TOLD_KEY + "p1") == "1"
+
+
+def test_samples_proposal_does_not_overwrite_live_edits_draft():
+    ctx, _, _ = _ctx(_rows(2), [])
+    flow.save_draft(ctx.db, vr.new_draft("abc123", "p1", [RULE], vr.DRAFT_EDITS))
+    ctx.db.set_meta(flow.SAMPLES_KEY + "p1", '["привет) как дела", "ок) сделаю"]')
+    ctx.app.cfg.resumes = [SimpleNamespace(key="p1")]
+    ctx.textgen.extract_voice_rules = lambda *a, **k: [RULE]
+
+    class Msg:
+        sent = []
+
+        async def answer(self, text, reply_markup=None):
+            self.sent.append(text)
+
+    msg = Msg()
+    asyncio.run(flow.propose(ctx, msg, "p1"))
+    assert flow.load_draft(ctx.db)["kind"] == vr.DRAFT_EDITS and "Сначала ответь" in msg.sent[0]

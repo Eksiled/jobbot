@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from core.contacts import CONTACT_RE, EMAIL_RE
@@ -177,9 +178,22 @@ DRAFT_SAMPLES = "samples"     # rules extracted from the manner samples (Ч2)
 DRAFT_EDITS = "edits"         # rules learned from the person's edits of bot drafts (Ч3)
 
 
-def new_draft(run: str, profile_key: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES) -> dict[str, Any]:
-    """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off."""
-    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": [], "kind": kind}
+def new_draft(run: str, profile_key: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES,
+              at: str | None = None) -> dict[str, Any]:
+    """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off. `at` = ISO time shown."""
+    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": [], "kind": kind,
+            "at": at or datetime.now(UTC).isoformat()}
+
+
+def draft_expired(draft: Mapping[str, Any], ttl_hours: int, now: datetime | None = None) -> bool:
+    """An unanswered screen older than `ttl_hours` (or without a readable time) no longer blocks new proposals."""
+    try:
+        shown = datetime.fromisoformat(str(draft.get("at")))
+    except ValueError:
+        return True
+    if shown.tzinfo is None:
+        shown = shown.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - shown > timedelta(hours=ttl_hours)
 
 
 def check_draft(raw: Any) -> dict[str, Any] | None:
@@ -196,7 +210,7 @@ def check_draft(raw: Any) -> dict[str, Any] | None:
     if kind not in (DRAFT_SAMPLES, DRAFT_EDITS):
         return None
     return {"version": 1, "run": raw["run"], "profile_key": raw["profile_key"], "rules": list(rules),
-            "off": sorted(set(off)), "kind": kind}
+            "off": sorted(set(off)), "kind": kind, "at": raw["at"] if isinstance(raw.get("at"), str) else ""}
 
 
 def toggle(draft: dict[str, Any], index: int) -> dict[str, Any] | None:

@@ -13,7 +13,7 @@
   Отбрасывает отдельные правила: не строка, длина вне `voice_rule_min/max_chars`, переносы/разметка/контакты/ссылки, ≥
   `voice_rules_copy_words` слов подряд из образца, дубль (доля общих слов ≥ `voice_rules_dup_ratio`) раньше принятого. Валидных меньше
   `voice_rules_min` или не JSON → `None` (сбой, повторить); валидные, но все уже в `known` → `[]`; не больше `voice_rules_max`.
-  Kwargs `min_valid`/`max_rules` (Ч3: `min_valid=0` — «правил нет» валидный ответ). Черновик имеет `kind`: `samples` (Ч2) / `edits` (Ч3, без «🔁»).
+  Kwargs `min_valid`/`max_rules` (Ч3: `min_valid=0` — «правил нет» валидный ответ). `draft_expired(draft, ttl_hours)`, поле черновика `at`. Черновик имеет `kind`: `samples` (Ч2) / `edits` (Ч3, без «🔁»).
 - `voice_rules_from_style` / `confirmed_texts` / `known_texts` / `rules_lines` — чтение `style.voice_rules` (битые элементы пропускаются).
 - `with_decisions(style, [(текст, status)], at)` — новое значение `style.voice_rules`; тот же текст (по словам) обновляется, не дублируется.
 - `new_draft` / `check_draft` / `toggle` / `draft_decisions` — черновик экрана подтверждения (включено → `confirmed`, выключено → `rejected`).

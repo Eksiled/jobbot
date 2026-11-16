@@ -180,15 +180,10 @@ def check_190_voice(install) -> list:
     return results
 
 
-def _real_pairs(conn) -> list:
-    """Реальные правленые пары из копии БД (профиль не важен — колонка `letter_profile` у старых писем пуста)."""
+def _real_pairs(db) -> list:
+    """Реальные правленые пары копии БД (у старых писем `letter_profile` пуст — подставляем профиль «smoke»)."""
     from core.voice_learning import edited_pairs
-    rows = conn.execute(
-        "SELECT sent_at AS sent_at, bot_draft, cover_letter AS final FROM hh_applications "
-        "WHERE status='sent' AND applied_by='bot' AND sent_at IS NOT NULL UNION ALL "
-        "SELECT outreach_sent_at, bot_draft, outreach_text FROM tg_vacancies "
-        "WHERE is_test=0 AND outreach_status='sent' AND outreach_by='bot' AND outreach_sent_at IS NOT NULL").fetchall()
-    return edited_pairs({"profile_key": "smoke", "sent_at": r[0], "bot_draft": r[1], "final": r[2]} for r in rows)
+    return edited_pairs({**r, "profile_key": "smoke"} for r in db.edited_letter_rows(include_unprofiled=True))
 
 
 def check_190_learning(install) -> list:
@@ -230,7 +225,7 @@ def check_190_learning(install) -> list:
                 integrity = db.conn.execute("PRAGMA integrity_check").fetchone()[0]
                 rows = db.edited_letter_rows()
                 if run == 1:
-                    pairs = _real_pairs(db.conn)
+                    pairs = _real_pairs(db)
             finally:
                 db.close()
             problems = ([f"нет колонки letter_profile: {', '.join(missing)}"] if missing else [])

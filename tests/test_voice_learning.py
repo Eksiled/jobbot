@@ -132,3 +132,42 @@ def test_edited_letter_rows_hh_and_tg(tmp_path):
     assert rows == [
         {"profile_key": "p1", "sent_at": "2026-11-16T10:00:00", "bot_draft": "Draft", "final": "Final"},
         {"profile_key": "p2", "sent_at": "2026-11-16T11:00:00", "bot_draft": "d", "final": "f"}]
+
+
+def test_edited_letter_rows_filters_by_profile_and_cursor_in_sql(tmp_path):
+    db = _old_db(tmp_path)
+    try:
+        for vid, key, at in [("1", "p1", "2026-11-16T10:00:00"), ("2", "p1", "2026-11-16T12:00:00"),
+                              ("3", "p2", "2026-11-16T11:00:00")]:
+            db.add_hh(vid, status="matched")
+            assert db.hh_save_cover_draft(vid, "Draft", variant="manner", profile_key=key)
+            db.update_hh(vid, status="sent", sent_at=at, applied_by="bot", cover_letter="Final")
+        db.add_hh("4", status="sent")                           # an old letter without a profile
+        db.update_hh("4", applied_by="bot", sent_at="2026-11-16T13:00:00", bot_draft="a", cover_letter="b")
+        assert [r["sent_at"] for r in db.edited_letter_rows("p1")] == ["2026-11-16T10:00:00", "2026-11-16T12:00:00"]
+        assert [r["sent_at"] for r in db.edited_letter_rows("p1", "2026-11-16T10:00:00")] == ["2026-11-16T12:00:00"]
+        assert db.edited_letter_rows("p3") == []
+        assert len(db.edited_letter_rows()) == 3
+        assert len(db.edited_letter_rows(include_unprofiled=True)) == 4
+    finally:
+        db.close()
+
+
+def test_hh_send_schedules_learning_with_draft_profile(tmp_path, monkeypatch):
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from part_hh import runner
+    scheduled = []
+    monkeypatch.setattr(runner.voice_learning_flow, "schedule", lambda ctx, key: scheduled.append(key))
+    db = _old_db(tmp_path)
+    try:
+        db.add_hh("1", status="matched")
+        assert db.hh_save_cover_draft("1", "Draft", variant="manner", profile_key="p1")
+        ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=AsyncMock()), log=logging.getLogger("test"))
+        asyncio.run(runner._handle_apply_result(ctx, "1", "t", "u", {"status": "sent"}, "Final"))
+        assert db.hh_get("1")["letter_profile"] == "p1" and scheduled == ["p1"]
+    finally:
+        db.close()

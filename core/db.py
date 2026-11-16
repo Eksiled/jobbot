@@ -1430,19 +1430,37 @@ class DB:
         return list(grouped.values())
 
     @_db_locked
-    def edited_letter_rows(self) -> list[dict]:
+    def edited_letter_rows(self, profile_key: str | None = None, since: str | None = None, *,
+                           include_unprofiled: bool = False) -> list[dict]:
         """Sent bot letters with a draft, a final text and the profile they were written on (#190 Ч3).
 
-        Rows `{profile_key, sent_at, bot_draft, final}`; older letters without `letter_profile` are left out (the profile is
-        never guessed). Whether a pair was really edited is decided by `core.voice_learning.edited_pairs`.
+        Rows `{profile_key, sent_at, bot_draft, final}`, oldest first; `profile_key` and `since` (send time, exclusive) are
+        filtered in SQL. Letters without `letter_profile` are left out (the profile is never guessed) unless
+        `include_unprofiled` (smoke on old data: they come with an empty `profile_key`). Whether a pair was really edited
+        is decided by `core.voice_learning.edited_pairs`.
         """
+        conds, args = [], []
+        if not include_unprofiled:
+            conds.append("COALESCE(letter_profile,'')<>''")
+        if profile_key is not None:
+            conds.append("letter_profile=?")
+            args.append(profile_key)
+        hh_where = "".join(f" AND {c}" for c in conds)
+        tg_where = hh_where
+        hh_args, tg_args = list(args), list(args)
+        if since:
+            hh_where += " AND sent_at>?"
+            tg_where += " AND outreach_sent_at>?"
+            hh_args.append(since)
+            tg_args.append(since)
         rows = self.conn.execute(
-            "SELECT letter_profile AS profile_key, sent_at, bot_draft, cover_letter AS final FROM hh_applications "
-            "WHERE status='sent' AND applied_by='bot' AND COALESCE(letter_profile,'')<>'' AND sent_at IS NOT NULL "
-            "AND COALESCE(letter_variant,'')<>'undelivered' UNION ALL "
-            "SELECT letter_profile, outreach_sent_at, bot_draft, outreach_text FROM tg_vacancies "
-            "WHERE is_test=0 AND outreach_status='sent' AND outreach_by='bot' AND COALESCE(letter_profile,'')<>'' "
-            "AND outreach_sent_at IS NOT NULL AND COALESCE(letter_variant,'')<>'undelivered'").fetchall()
+            "SELECT COALESCE(letter_profile,'') AS profile_key, sent_at, bot_draft, cover_letter AS final "
+            "FROM hh_applications WHERE status='sent' AND applied_by='bot' AND sent_at IS NOT NULL "
+            f"AND COALESCE(letter_variant,'')<>'undelivered'{hh_where} UNION ALL "
+            "SELECT COALESCE(letter_profile,''), outreach_sent_at, bot_draft, outreach_text FROM tg_vacancies "
+            "WHERE is_test=0 AND outreach_status='sent' AND outreach_by='bot' AND outreach_sent_at IS NOT NULL "
+            f"AND COALESCE(letter_variant,'')<>'undelivered'{tg_where} ORDER BY 2",
+            [*hh_args, *tg_args]).fetchall()
         return [dict(r) for r in rows]
 
     @_db_locked

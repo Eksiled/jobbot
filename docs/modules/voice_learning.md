@@ -18,6 +18,8 @@
   Контакты в парах маскируются `core.voice.mask_text` ДО облачной LLM; берутся `voice_learn_pairs_max` последних пар,
   каждый текст обрезан до `voice_learn_pair_chars`. `prompt_pairs` — замаскированные и обрезанные `{draft, sent}` для промпта; `texts_for_checks` — тексты пар для проверки «правило ≠ цитата».
 
+- Экран: черновик `kind=edits` хранит `at`; неотвеченный дольше `letters.voice_draft_ttl_hours` (72) не блокирует новые (`voice_rules.draft_expired`, `voice_rules_flow.pending_draft`). Курсор двигается только после успешной доставки экрана.
+
 ## Инварианты
 - Предлагается 0–`voice_learn_max_rules` (3) правил, формат и валидация — `voice_rules.parse_rules(..., min_valid=0, max_rules=…)`.
 - Правка под конкретную вакансию/компанию — не правило (промпт); правило нужно подтвердить минимум двумя парами.

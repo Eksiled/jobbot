@@ -1042,6 +1042,7 @@ class LettersCfg(BaseModel):
     voice_learn_every: int = Field(2, ge=1)            # новых правленых писем на профиль до разбора «что человек меняет» (#190 Ч3)
     voice_learn_max_rules: int = Field(3, ge=1)        # правил за один разбор правок
     voice_learn_pairs_max: int = Field(8, ge=1)        # сколько последних пар «черновик → отправлено» идёт в промпт
+    voice_draft_ttl_hours: int = Field(72, ge=1)       # через сколько часов неотвеченный экран правил голоса перестаёт блокировать новые (#190 Ч3)
     voice_learn_pair_chars: int = Field(1500, ge=100)  # обрезка каждого текста пары в промпте, знаков
     # Самоназвание автора поста в 1-м лице с ролью (regex без учёта регистра): подача для нанимающего — только по такой цитате.
     addressee_markers: dict[str, list[str]] = Field(default_factory=lambda: {

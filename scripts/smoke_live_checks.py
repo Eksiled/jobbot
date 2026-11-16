@@ -990,6 +990,12 @@ def check_193(install: Install | None) -> list[Result]:
     return smoke_193.check_193(install)
 
 
+def check_194(install: Install | None) -> list[Result]:
+    """Смоук #194 (экран манеры: смена параметра и з/п по профилю, на копиях) — сценарии в `scripts/smoke_194.py`."""
+    from scripts import smoke_194
+    return smoke_194.check_194(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1025,6 +1031,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#190", "смоук манеры в письмах старого модуля", lambda: check_190(install))
     results += run_check("#192", "смоук: з/п в письмах выключена по умолчанию", lambda: check_192(install))
     results += run_check("#193", "смоук: голос один на человека (перенос на копиях)", lambda: check_193(install))
+    results += run_check("#194", "смоук: экран манеры (параметр + з/п по профилю, на копиях)", lambda: check_194(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

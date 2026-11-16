@@ -966,6 +966,12 @@ def check_180(install: Install | None) -> list[Result]:
     return smoke_180.check_180(install)
 
 
+def check_145(install: Install | None) -> list[Result]:
+    """Смоук #145 (/responded Хабр/LinkedIn, миграция на копии БД) — сценарии в `scripts/smoke_145.py`, здесь подключение."""
+    from scripts import smoke_145
+    return smoke_145.check_145(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -997,6 +1003,7 @@ def run_all(root: Path) -> list[Result]:
             conn.close()
     results += run_check("#177", "смоук автовключения источников", lambda: check_177(install))
     results += run_check("#180", "смоук повторов LinkedIn", lambda: check_180(install))
+    results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

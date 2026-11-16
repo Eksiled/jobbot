@@ -258,3 +258,43 @@ def check_190_learning(install) -> list:
         results.append(s.ok(section, f"живой разбор правок: пар {len(pairs)}, правил {len(live)}",
                             "\n".join(f"- {r}" for r in live) or "систематики нет"))
     return results
+
+
+def check_192(install) -> list:
+    """#192: з/п в письмах выключена по умолчанию. Профиль установки (флага нет) → в промптах `cover_letter` и
+    `outreach_draft` нет строки ожиданий и самих ожиданий; живая часть (`JOBBOT_SMOKE_LLM=1`) — письма пишутся, текст для
+    глаз. Только чтение: профиль — копия в памяти, БД `mode=ro`, отправок нет."""
+    from scripts import smoke_live_checks as s
+    section = "#192"
+    if install is None:
+        return [s.skip(section, "смоук #192", "конфиг установки не загрузился")]
+    if not install.profiles:
+        return [s.skip(section, "смоук #192", "нет профилей")]
+    live = os.environ.get("JOBBOT_SMOKE_LLM") == "1"
+    profile = next(iter(install.profiles.values()))
+    # профиль без флага = как после обновления установки; ожидания подставляем, если их нет, чтобы проверка не была пустой
+    probe = profile.model_copy(update={"letter_include_salary": False,
+                                       "salary_expectation": profile.salary_expectation or "от 1500 USD/мес"})
+    expectation = probe.salary_expectation.strip()
+    vacancy, note = _vacancy_text(install)
+    results = [s.skip(section, "вакансия для смоука", note)] if note else []
+    gen, prompts = _recording_gen(install, live)
+    for method in ("cover_letter", "outreach_draft"):
+        prompts.clear()
+        try:
+            value = getattr(gen, method)(vacancy, probe, cfg=install.cfg)
+        except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте, не вердикт
+            results.append(s.fail(section, method, f"{type(exc).__name__}: {exc}"))
+            continue
+        text = getattr(value, "text", value)
+        joined = "\n".join(prompts).replace(vacancy, "")   # текст вакансии сам может содержать подстроки ожиданий
+        bad = [name for name, hit in (("строка ожиданий", "назови ожидания кандидата" in joined),
+                                      ("ожидания в профиле", expectation in joined)) if hit]
+        if bad or "Про зарплату и ожидания по зарплате не пиши" not in joined:
+            results.append(s.fail(section, f"{method}: з/п в промпте", ", ".join(bad) or "нет NO_SALARY_RULE"))
+            continue
+        detail = "промпт без з/п"
+        if live:
+            detail += f"\n--- письмо ({len(text)} зн.):\n{text}"
+        results.append(s.ok(section, f"{method}: з/п выкл по умолчанию" + (" + живое письмо" if live else " (офлайн)"), detail))
+    return results

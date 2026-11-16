@@ -53,6 +53,7 @@
   `LETTER_VARIANT`/`VOICE_VARIANT` и мужской финал `DEFAULT_COVER_CLOSING` — всё удалено):** тон берётся из профиля —
   `core.voice.approved_tone(profile.style, cfg.voice.tone_limits())` (`profile_tone(profile, cfg) -> Tone | None`; конфиг без секции `voice`
   — заглушки тестов — даёт `VoiceCfg()` по умолчанию). **Нет одобренного тона → нейтральный тон** (правило владельца 4б).
+  - **Флаг з/п в письмах (#192):** `Profile.letter_include_salary` (bool, по умолчанию `False`, нет ключа/не-bool → `False`). Единая точка чтения — `letter_includes_salary(profile)`. Выкл → правило локации без привязки к «строке зарплаты», `salary_rule` всегда `NO_SALARY_RULE` (и в `cover_letter`, и в `outreach`), а `render_profile_for_letter` не кладёт «Ожидания по зарплате» в промпт; вкл → как раньше (строка `SALARY_LINE_RULE`, если вакансия сама не называет з/п — тогда `NO_SALARY_RULE`). `render_profile` (match/analyze) не меняется. Кнопка в боте — #194.
   - `manner_block(profile, *, russian, with_closing=True) -> str` (#190 Ч1) — блок «МАНЕРА КАНДИДАТА» из сохранённой `style.manner`
     (`letter_manner.manner_from_style` + `manner_rules(..., edges=False)` + строка «приветствие/завершение формальные» + нейтральные
     строки приветствия/закрытия, как у нейтрального тона). **Манера ЗАМЕНЯЕТ блок тона** (`manner_block(...) or tone_rules(...)` в

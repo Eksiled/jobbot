@@ -18,7 +18,15 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.catalog import DEFAULT_EMPLOYER_HOSTS
@@ -1154,6 +1162,8 @@ class Profile(BaseModel):
     location: str = ""
     # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
     salary_expectation: str = ""     # учитывается в match-скоринге HH
+    # Писать ли ожидания по з/п строкой в сопровод/аутрич (#192). По умолчанию НЕТ (решение владельца 17.11); нет ключа → False.
+    letter_include_salary: bool = False
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""
     relevant_examples: list[str] = Field(default_factory=list)
@@ -1187,6 +1197,17 @@ class Profile(BaseModel):
             logging.getLogger(__name__).warning("Invalid profile style; using empty mapping")
             return {}
         return value
+
+    @field_validator('letter_include_salary', mode='before')
+    @classmethod
+    def validate_letter_include_salary(cls, value):
+        if value is None:
+            return False
+        try:
+            return TypeAdapter(bool).validate_python(value)   # стандартный разбор pydantic: true/yes/on/1, false/no/off/0
+        except ValidationError:
+            logging.getLogger(__name__).warning('Invalid profile letter_include_salary %r; using False', value)
+            return False
 
     @field_validator('citizenship', mode='before')
     @classmethod

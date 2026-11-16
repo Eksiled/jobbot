@@ -63,7 +63,7 @@
   [part_onboard](part_onboard.md)) · `professional_role` (роли HH этого профиля,
   объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
 - `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
-  `relevant_examples`/`reject_examples`/`salary_expectation`/`location`/`style`…), драйвит
+  `relevant_examples`/`reject_examples`/`letter_include_salary` = `False` (#192: писать ли ожидания по з/п в письмах) · `salary_expectation`/`location`/`style`…), драйвит
   скоринг и генерацию; формат работы для поиска HH/Хабра/автопилота — только `scoring.format_preference` (#148 п.5), `location` → `area` в `build_hh_search`.
   Свободные `seniority` / `salary_expectation` / `location` у профилей из анкеты пересчитываются из её ответов (`onboard_form.sync_free_fields`; `location` — русское название страны из `onboard_form.country_names_ru`).
   `filter_keywords`/`role_exclude` (#148 п.2, 14.11) — единственный источник ключей keyword-гейтов (`filter_keywords` обязателен).

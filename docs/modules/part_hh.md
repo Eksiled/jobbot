@@ -116,6 +116,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
 - **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(tone)>)` (`tone`/`neutral`; метка
+- **#190 Ч3:** `hh_save_cover_draft(..., profile_key=chosen)` пишет `letter_profile`; после `status=sent` (`_run`-цикл и `_handle_apply_result`) вызывается `voice_learning_flow.schedule(ctx, ключ профиля)` — фоновая проверка правок (не ждёт кнопок).
   кэшируется вместе с письмом на профиль, в confirm скрыт); при `sent` (`run_hh_cycle` и
   `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог;
   письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=, tone=)` (тон — из `profile.style`, К7б) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.

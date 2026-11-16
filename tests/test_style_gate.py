@@ -302,7 +302,7 @@ def test_manual_hh_unapproved(monkeypatch, choice, expected):
         ctx.textgen.cover_letter.assert_not_called()
         ctx.db.hh_save_cover_draft.assert_not_called()
     else:
-        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral')
+        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
 
 
 def test_manual_hh_approved_has_no_warning(monkeypatch):
@@ -443,7 +443,7 @@ def test_manual_hh_manner_only_has_no_warning(monkeypatch):
     ctx = hh_ctx(Profile(style=MANNER_STYLE), 'go')
     assert run_hh(ctx, monkeypatch).action == 'submit'
     ctx.notifier.triage.assert_not_awaited()
-    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='manner')
+    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='manner', profile_key='a')
 
 
 def test_mail_task_manner_only_has_no_warning(monkeypatch):

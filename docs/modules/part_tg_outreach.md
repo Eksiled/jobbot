@@ -76,6 +76,7 @@
   БД; в confirm не показывается; `mail_task` метку не пишет. Детектор флагов (`_draft_warnings`, `_autopilot_draft_block`) не трогает концовки одобренного тона
   (`text_gen.letter_allowed_phrases`).
 - **Пара черновик→итог (09.11):** `_deliver(..., *, letter_variant, bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
+- **#190 Ч3:** `_deliver(..., letter_profile=None)` пишет `letter_profile` вместе с `bot_draft` (ручной путь — выбранный профиль, автопилот — `best_key`) и после успешной отправки (не `is_test`) зовёт `voice_learning_flow.schedule(ctx, letter_profile)`.
   при `sent` пишутся `bot_draft` + `letter_variant` (обязательная метка из вызова; итог — `outreach_text`); `mail_task` не пишет.
 - **🧪 Тестовые вакансии (`is_test=1`, исторические строки; `/smoke` удалён 13.11):** `outreach_task` не зовёт `_prepare`/`_resolve` — адресат `me`
   (Избранное), заголовок confirm «🧪 Смоук: письмо уйдёт в Избранное (Saved Messages), НЕ рекрутёру»; `_available(skip_limit=True)`

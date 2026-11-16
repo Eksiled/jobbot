@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from core.contacts import CONTACT_RE, EMAIL_RE
@@ -85,11 +86,13 @@ def _clean(item: Any, cfg) -> str | None:
     return text
 
 
-def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg) -> list[str] | None:
+def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg, *, min_valid: int | None = None,
+                max_rules: int | None = None) -> list[str] | None:
     """LLM answer -> new rule texts. `None` = the answer is unusable (retry); `[]` = valid but nothing new.
 
     A rule is dropped when it is junk, copies `cfg.voice_rules_copy_words` words in a row from a sample, duplicates an
-    earlier rule or one of `known` (confirmed/rejected). Fewer than `cfg.voice_rules_min` valid rules → `None`.
+    earlier rule or one of `known` (confirmed/rejected). Fewer than `min_valid` (default `cfg.voice_rules_min`) valid rules →
+    `None`; at most `max_rules` (default `cfg.voice_rules_max`) are returned. Ч3 passes `min_valid=0`: «nothing systematic» is valid.
     """
     if not isinstance(raw, str):
         return None
@@ -115,11 +118,11 @@ def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg) -> 
         if any(_near(words, other, cfg.voice_rules_dup_ratio) for _, other in valid):
             continue
         valid.append((text, words))
-    if len(valid) < cfg.voice_rules_min:
+    if len(valid) < (cfg.voice_rules_min if min_valid is None else min_valid):
         return None
     known_words = [_words(k) for k in known]
     fresh = [t for t, w in valid if not any(_near(w, k, cfg.voice_rules_dup_ratio) for k in known_words)]
-    return fresh[:cfg.voice_rules_max]
+    return fresh[:(cfg.voice_rules_max if max_rules is None else max_rules)]
 
 
 # --------------------------- storage in `profile.style` ---------------------------
@@ -171,9 +174,26 @@ def rules_lines(style: Any) -> str:
 
 # --------------------------- confirmation draft (pure; the buttons live in part_onboard/voice_rules_flow.py) ---------------------------
 
-def new_draft(run: str, profile_key: str, rules: Sequence[str]) -> dict[str, Any]:
-    """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off."""
-    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": []}
+DRAFT_SAMPLES = "samples"     # rules extracted from the manner samples (Ч2)
+DRAFT_EDITS = "edits"         # rules learned from the person's edits of bot drafts (Ч3)
+
+
+def new_draft(run: str, profile_key: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES,
+              at: str | None = None) -> dict[str, Any]:
+    """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off. `at` = ISO time shown."""
+    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": [], "kind": kind,
+            "at": at or datetime.now(UTC).isoformat()}
+
+
+def draft_expired(draft: Mapping[str, Any], ttl_hours: int, now: datetime | None = None) -> bool:
+    """An unanswered screen older than `ttl_hours` (or without a readable time) no longer blocks new proposals."""
+    try:
+        shown = datetime.fromisoformat(str(draft.get("at")))
+    except ValueError:
+        return True
+    if shown.tzinfo is None:
+        shown = shown.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - shown > timedelta(hours=ttl_hours)
 
 
 def check_draft(raw: Any) -> dict[str, Any] | None:
@@ -186,8 +206,11 @@ def check_draft(raw: Any) -> dict[str, Any] | None:
             or not all(isinstance(r, str) and r.strip() for r in rules) or not isinstance(off, list)
             or not all(type(i) is int and 0 <= i < len(rules) for i in off)):
         return None
+    kind = raw.get("kind", DRAFT_SAMPLES)       # drafts stored before Ч3 have no kind
+    if kind not in (DRAFT_SAMPLES, DRAFT_EDITS):
+        return None
     return {"version": 1, "run": raw["run"], "profile_key": raw["profile_key"], "rules": list(rules),
-            "off": sorted(set(off))}
+            "off": sorted(set(off)), "kind": kind, "at": raw["at"] if isinstance(raw.get("at"), str) else ""}
 
 
 def toggle(draft: dict[str, Any], index: int) -> dict[str, Any] | None:

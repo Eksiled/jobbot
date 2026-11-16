@@ -201,12 +201,12 @@ SCHEMA: list[str] = [
 
 # Колонки, которые разрешено обновлять через update_* (защита от инъекций в SET).
 _HH_UPDATABLE = {"title", "company", "url", "cover_letter", "status", "skip_reason",
-                 "bot_draft", "letter_variant",
+                 "bot_draft", "letter_variant", "letter_profile",
                  "sent_at", "outcome", "outcome_at", "applied_by", "published_at",
                  "last_attempt_run", "last_recommended_run", "recommendation_data",
                  "recommendation_delivered_at", "match_score", "match_reason", "match_scores"}
 _TG_UPDATABLE = {
-    "bot_draft", "letter_variant",
+    "bot_draft", "letter_variant", "letter_profile",
     "text", "matched_keywords", "relevance", "recruiter_contact",
     "apply_method", "apply_url", "status",
     "outreach_text", "outreach_status", "outreach_sent_at", "outreach_by",
@@ -237,14 +237,14 @@ _MIGRATIONS = {
                         # #164 Ц1: подписку/заявку оформил БОТ (а не владелец): только от
                         # таких каналов /cleanup и /unlisten отписываются.
                         "bot_joined": "INTEGER DEFAULT 0"},
-    "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
+    "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "letter_profile": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
                      "user_feedback": "TEXT", "feedback_at": "TEXT",
                      "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT",
                      "retry_count": "INTEGER DEFAULT 0", "retry_last_at": "TEXT", "published_at": "TEXT"},
-    "hh_applications": {"bot_draft": "TEXT", "letter_variant": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
+    "hh_applications": {"bot_draft": "TEXT", "letter_variant": "TEXT", "letter_profile": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
                         "last_attempt_run": "TEXT", "last_recommended_run": "TEXT",
@@ -1067,11 +1067,12 @@ class DB:
         return cur.rowcount == 1
 
     @_db_locked
-    def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str, variant: str | None = None) -> bool:
+    def hh_save_cover_draft(self, vacancy_id: str, cover_letter: str, variant: str | None = None,
+                            profile_key: str | None = None) -> bool:
         cur = self.conn.execute(
-            "UPDATE hh_applications SET cover_letter=?, bot_draft=?, letter_variant=?, status='drafted' "
+            "UPDATE hh_applications SET cover_letter=?, bot_draft=?, letter_variant=?, letter_profile=?, status='drafted' "
             "WHERE vacancy_id=? AND status IN ('matched','drafted','deferred')",
-            (cover_letter, cover_letter, variant, vacancy_id),
+            (cover_letter, cover_letter, variant, profile_key, vacancy_id),
         )
         self.conn.commit()
         return cur.rowcount == 1
@@ -1427,6 +1428,40 @@ class DB:
                 stats[prefix + '_sent'] += 1
                 stats[prefix + '_interviews'] += interview
         return list(grouped.values())
+
+    @_db_locked
+    def edited_letter_rows(self, profile_key: str | None = None, since: str | None = None, *,
+                           include_unprofiled: bool = False) -> list[dict]:
+        """Sent bot letters with a draft, a final text and the profile they were written on (#190 Ч3).
+
+        Rows `{profile_key, sent_at, bot_draft, final}`, oldest first; `profile_key` and `since` (send time, exclusive) are
+        filtered in SQL. Letters without `letter_profile` are left out (the profile is never guessed) unless
+        `include_unprofiled` (smoke on old data: they come with an empty `profile_key`). Whether a pair was really edited
+        is decided by `core.voice_learning.edited_pairs`.
+        """
+        conds, args = [], []
+        if not include_unprofiled:
+            conds.append("COALESCE(letter_profile,'')<>''")
+        if profile_key is not None:
+            conds.append("letter_profile=?")
+            args.append(profile_key)
+        hh_where = "".join(f" AND {c}" for c in conds)
+        tg_where = hh_where
+        hh_args, tg_args = list(args), list(args)
+        if since:
+            hh_where += " AND sent_at>?"
+            tg_where += " AND outreach_sent_at>?"
+            hh_args.append(since)
+            tg_args.append(since)
+        rows = self.conn.execute(
+            "SELECT COALESCE(letter_profile,'') AS profile_key, sent_at, bot_draft, cover_letter AS final "
+            "FROM hh_applications WHERE status='sent' AND applied_by='bot' AND sent_at IS NOT NULL "
+            f"AND COALESCE(letter_variant,'')<>'undelivered'{hh_where} UNION ALL "
+            "SELECT COALESCE(letter_profile,''), outreach_sent_at, bot_draft, outreach_text FROM tg_vacancies "
+            "WHERE is_test=0 AND outreach_status='sent' AND outreach_by='bot' AND outreach_sent_at IS NOT NULL "
+            f"AND COALESCE(letter_variant,'')<>'undelivered'{tg_where} ORDER BY 2",
+            [*hh_args, *tg_args]).fetchall()
+        return [dict(r) for r in rows]
 
     @_db_locked
     def funnel(self, since_iso: str, until_iso: str, *, all_time: bool = False) -> dict:

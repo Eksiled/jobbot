@@ -975,3 +975,27 @@ def test_no_contact_long_list_uses_notifier():
 
 
 pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py
+
+
+def test_deliver_writes_letter_profile_and_schedules_learning(monkeypatch):
+    import part_tg_outreach as outreach
+
+    scheduled = []
+    monkeypatch.setattr(outreach.voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
+    ctx = context()
+    asyncio.run(outreach._deliver(ctx, 1, User(id=123), '@recruiter', 'final', letter_variant='manner',
+                                  bot_draft='draft', letter_profile='p1'))
+    assert ctx.db.row['letter_profile'] == 'p1' and ctx.db.row['bot_draft'] == 'draft'
+    assert scheduled == ['p1']
+
+
+def test_deliver_test_row_does_not_schedule_learning(monkeypatch):
+    import part_tg_outreach as outreach
+
+    scheduled = []
+    monkeypatch.setattr(outreach.voice_learning_flow, 'schedule', lambda ctx, key: scheduled.append(key))
+    ctx = context()
+    ctx.db.row['is_test'] = 1
+    asyncio.run(outreach._deliver(ctx, 1, ('me', 'Saved Messages'), '@recruiter', 'final', letter_variant='manner',
+                                  bot_draft='draft', letter_profile='p1'))
+    assert scheduled == []

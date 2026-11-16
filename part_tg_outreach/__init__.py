@@ -60,6 +60,7 @@ from core.text_gen import (
     letter_variant,
 )
 from core.timeutils import local_day_bounds_utc, tz_of
+from part_onboard import voice_learning_flow
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
@@ -333,7 +334,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action == "send" and decision.text.strip():
                 await _deliver(ctx, vac_id, ent, username, decision.text,
                                expected_status=vacancy['outreach_status'], cv_path=cv_path,
-                               bot_draft=draft, letter_variant=variant)
+                               bot_draft=draft, letter_variant=variant, letter_profile=chosen)
                 return
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
@@ -371,7 +372,7 @@ def _auto_day_key(ctx):
     return 'tg_outreach_auto_sent:' + local_day_bounds_utc(ctx.app.cfg)[2]
 
 
-async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=False, expected_status=None, cv_path="", bot_draft=None):
+async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=False, expected_status=None, cv_path="", bot_draft=None, letter_profile=None):
     if profile_is_empty(ctx.app.profile):
         await ctx.notifier.send(PROFILE_REQUIRED_TEXT)
         return
@@ -458,7 +459,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=Fal
         if auto:
             ctx.db.set_meta(_auto_day_key(ctx), str(_count(ctx, _auto_day_key(ctx)) + 1))
         # Record the sent status before notifying: notification failure must not cause a resend.
-        pair = {"bot_draft": bot_draft, "letter_variant": letter_variant} if bot_draft is not None else {}
+        pair = ({"bot_draft": bot_draft, "letter_variant": letter_variant, "letter_profile": letter_profile}
+                if bot_draft is not None else {})
         ctx.db.update_tg_vacancy(vac_id, outreach_text=text,
                                  outreach_status="sent", outreach_sent_at=utcnow_iso(), outreach_by="bot", **pair)
         if not is_test:
@@ -472,6 +474,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=Fal
             except Exception:
                 ctx.log.warning("[tg_outreach] текст отправлен, CV не доставлен %s", username, exc_info=True)
                 await ctx.notifier.send(f"⚠️ Текст ушёл, а CV не отправилось — пришли CV {username} вручную")
+    if letter_profile and not is_test:
+        voice_learning_flow.schedule(ctx, letter_profile)      # #190 Ч3: фоновая проверка правок, не ждёт кнопок
     await ctx.notifier.send(f"Отправлено {username}.")
 
 
@@ -747,7 +751,7 @@ async def autopilot_tick(ctx):
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: подозрительное содержимое ({'; '.join(blocking[:3])}). Проверь вручную.")
             return
         await _deliver(ctx, vacancy["id"], ent, username, draft, auto=True,
-                       cv_path=cv_path, bot_draft=draft, letter_variant=variant)
+                       cv_path=cv_path, bot_draft=draft, letter_variant=variant, letter_profile=best_key)
     except Exception:
         ctx.log.warning("[tg_outreach] ошибка автопилота", exc_info=True)
 

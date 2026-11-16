@@ -178,3 +178,83 @@ def check_190_voice(install) -> list:
     else:
         results.append(s.ok(section, f"живое извлечение: {len(live)} правил", "\n".join(f"- {r}" for r in live)))
     return results
+
+
+def _real_pairs(db) -> list:
+    """Реальные правленые пары копии БД (у старых писем `letter_profile` пуст — подставляем профиль «smoke»)."""
+    from core.voice_learning import edited_pairs
+    return edited_pairs({**r, "profile_key": "smoke"} for r in db.edited_letter_rows(include_unprofiled=True))
+
+
+def check_190_learning(install) -> list:
+    """Ч3: миграция `letter_profile` на КОПИИ боевой БД (дважды, строки/integrity), `edited_letter_rows`; живая часть
+    (`JOBBOT_SMOKE_LLM=1`) — правила от нейросети по реальным правленым парам копии. В боевую БД и профиль ничего не пишется."""
+    import tempfile
+
+    from scripts import smoke_live_checks as s
+    section = "#190 Ч3"
+    if install is None:
+        return [s.skip(section, "смоук #190 Ч3", "конфиг установки не загрузился")]
+    db_path = Path(install.root) / "data" / "db.sqlite"
+    if not db_path.is_file():
+        return [s.skip(section, "смоук #190 Ч3", "базы нет — бот ещё не запускался")]
+    results = []
+    with tempfile.TemporaryDirectory(prefix="jobbot_smoke190_") as tmpname:
+        ro = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            dest, reason = s.copy_db_with_retry(ro, Path(tmpname))
+        finally:
+            ro.close()
+        if dest is None:
+            return [s.skip(section, "копия БД", f"занята: {reason}")]
+        raw = sqlite3.connect(dest)
+        try:
+            before = {t: raw.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("hh_applications", "tg_vacancies")}
+        except sqlite3.Error as exc:
+            return [s.skip(section, "копия БД", f"таблиц нет: {type(exc).__name__}")]
+        finally:
+            raw.close()
+        from core.db import DB
+        pairs = []
+        for run in (1, 2):      # второй запуск — идемпотентность миграции
+            db = DB(dest)
+            try:
+                missing = [t for t in before
+                           if "letter_profile" not in {r[1] for r in db.conn.execute(f"PRAGMA table_info({t})")}]
+                after = {t: db.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in before}
+                integrity = db.conn.execute("PRAGMA integrity_check").fetchone()[0]
+                rows = db.edited_letter_rows()
+                if run == 1:
+                    pairs = _real_pairs(db)
+            finally:
+                db.close()
+            problems = ([f"нет колонки letter_profile: {', '.join(missing)}"] if missing else [])
+            if after != before:
+                problems.append(f"число строк изменилось: {before} → {after}")
+            if integrity != "ok":
+                problems.append(f"integrity_check: {integrity}")
+            what = f"миграция letter_profile на копии, запуск {run}"
+            results.append(s.fail(section, what, "; ".join(problems)) if problems
+                           else s.ok(section, what, f"строк {before}, integrity ok, писем с профилем: {len(rows)}"))
+    if os.environ.get("JOBBOT_SMOKE_LLM") != "1":
+        return results
+    if len(pairs) < install.cfg.letters.voice_learn_every:
+        results.append(s.skip(section, "живой разбор правок", f"правленых пар в копии: {len(pairs)} — мало"))
+        return results
+    from core import config as c
+    from core.text_gen import build_textgen
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    if gen is None:
+        results.append(s.skip(section, "живой разбор правок", "нейросеть не настроена"))
+        return results
+    try:
+        live = gen.learn_voice_from_edits(pairs, [], cfg=install.cfg)
+    except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
+        results.append(s.fail(section, "живой разбор правок", f"{type(exc).__name__}: {exc}"))
+        return results
+    if live is None:
+        results.append(s.fail(section, "живой разбор правок", "нейросеть не дала пригодного ответа (см. WARN в логе)"))
+    else:
+        results.append(s.ok(section, f"живой разбор правок: пар {len(pairs)}, правил {len(live)}",
+                            "\n".join(f"- {r}" for r in live) or "систематики нет"))
+    return results

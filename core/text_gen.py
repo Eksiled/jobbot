@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
+from core import voice_learning
 from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import ModelsCfg, Profile, VoiceCfg
@@ -216,6 +217,10 @@ def _neutral_edge_lines(russian: bool) -> list[str]:
 _broken_manner_seen: dict[int, dict] = {}
 
 
+VOICE_RULES_GUARD = ("- Эти черты не отменяют требований вакансии: отвечай на её прямые вопросы, пиши на языке вакансии, "
+                     "сохраняй обязательные части письма (контакт, упоминание CV — где они требуются).")
+
+
 def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) -> str:
     """Prompt block with the rules of the saved `style.manner` (#190), or "" when the profile has none.
 
@@ -238,7 +243,7 @@ def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) 
              manner_rules(manner, stats, "ru" if russian else "en", edges=False)]
     confirmed = rules_lines(style)
     if confirmed:       # #190 Ч2: черты голоса, которые человек сам подтвердил кнопкой
-        lines += ["Подтверждённые им черты его манеры:", confirmed]
+        lines += ["Подтверждённые им черты его манеры:", confirmed, VOICE_RULES_GUARD]
     lines += ["- Приветствие и завершение письма — всегда формальные; манера применяется только к его середине."]
     if with_closing:
         lines += _neutral_edge_lines(russian)
@@ -1610,6 +1615,32 @@ class TextGen:
             if rules is not None:
                 return rules
             log.warning("[textgen] voice rules: unusable answer")
+        return None
+
+    def learn_voice_from_edits(self, pairs: Sequence[voice_learning.EditedPair], known: Sequence[str], *,
+                               cfg) -> list[str] | None:
+        """0-N voice rules from what the person systematically changes in bot drafts (#190 Ч3).
+
+        `None` = LLM failed or the answer is unusable (WARN; the caller keeps the pairs un-analysed and retries later);
+        `[]` = a valid answer: nothing systematic / nothing new. One repeat on an unusable answer.
+        """
+        letters = cfg.letters
+        prompt = voice_learning.build_prompt(
+            pairs, known, max_rules=letters.voice_learn_max_rules, max_chars=letters.voice_rule_max_chars,
+            pairs_max=letters.voice_learn_pairs_max, pair_chars=letters.voice_learn_pair_chars)
+        texts = voice_learning.texts_for_checks(pairs)
+        log = logging.getLogger("jobbot")
+        for _attempt in (1, 2):
+            try:
+                raw = self._call(self.relevance_model, prompt, max_tokens=600, temperature=0)
+            except RuntimeError as exc:
+                log.warning("[textgen] voice learning unavailable: %s", type(exc).__name__)
+                return None
+            rules = parse_voice_rules(raw, texts, known, letters, min_valid=0,
+                                      max_rules=letters.voice_learn_max_rules)
+            if rules is not None:
+                return rules
+            log.warning("[textgen] voice learning: unusable answer")
         return None
 
     def infer_tone(self, samples: Sequence[tuple[str, Accepted]], *, cfg,

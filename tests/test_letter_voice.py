@@ -196,7 +196,7 @@ def test_hh_persists_variant_without_showing_it(monkeypatch):
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))
     asyncio.run(runner.run_apply_dialog(ctx, vac_id='1', url='url', title='Role',
                                         decide_card='', triage_card=None, include_decide=False, text='vacancy'))
-    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='tone')
+    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='tone', profile_key='a')
     assert 'variant' not in ctx.textgen.cover_letter.call_args.kwargs
     header = nf.confirm.await_args.kwargs['header'].lower()
     assert 'tone' not in header and 'neutral' not in header

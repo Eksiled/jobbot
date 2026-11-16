@@ -74,7 +74,7 @@ _HELP = (
     "/deferred — отложенные вакансии (HH + TG)\n"
     "/summary — сводка за вчера (вручную)\n"
     "/metrics — метрики: собесы, воронка TG+HH, исходы, response-rate по дням\n"
-    "/responded <id> [reply|interview|offer|reject|viewed] — отметить исход отклика (viewed = просмотрено)\n"
+    "/responded <id> [reply|interview|offer|reject|viewed] — отметить исход отклика (viewed = просмотрено; id: HH, TG, habr:<id>, li:<id>)\n"
     "/iter <label> — веха итерации на таймлайне метрик\n"
     "/stop — остановить парсинг и HH-прогон, выгрузить модель из GPU\n"
     "/resume — возобновить мониторинг\n"

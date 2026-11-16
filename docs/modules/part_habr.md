@@ -116,7 +116,8 @@
 
 ## Таблицы БД
 `habr_vacancies` (habr_id UNIQUE; статусы `pending/filtered/matched/below/deferred/declined/gone/failed/error`; attempts, llm_errors;
-match_scores/best_key/best_score/analysis_info; delivered_at). Индекс `ix_habr_status` — в `_migrate`. Методы:
+match_scores/best_key/best_score/analysis_info; delivered_at; `outcome`/`outcome_at` — с 16.11 (#145), исход отклика через
+`/responded habr:<id>`, ALTER в `_migrate`). Индекс `ix_habr_status` — в `_migrate`. Методы:
 `habr_seen_ids`, `habr_insert`, `habr_pending`, `habr_undelivered`, `habr_count`, `habr_bump_attempt`, `habr_bump_llm_error`, `habr_save_score`,
 `habr_mark_delivered`, `habr_set_status`, `habr_get`; read-only `hh_status_by_key` по `hh_applications`.
 

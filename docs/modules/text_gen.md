@@ -113,8 +113,10 @@
   **Фраза про CV — на языке письма (13.11, #141):** `outreach_cv_instruction(has_cv, russian)` выбирает пример для третьей фразы
   (`OUTREACH_CV_ATTACHED_RU/EN`, `OUTREACH_CV_OFFER_RU/EN`): русская вакансия → «Резюме во вложении» / «Могу прислать резюме»,
   иначе прежние «CV attached» / «happy to send my CV». Язык — тот же `_russian_vacancy`, что и для остальных правил письма.
-  Подстраховка кодом: `localize_cv_phrase(text, russian)` в русском письме заменяет оставшиеся «CV attached» / «happy to send my CV»
-  (по границе слова, без учёта регистра; с заглавной в начале фразы) — в обоих путях (основной и фолбэк), до подписи; WARN
+  Подстраховка кодом: `localize_cv_phrase(text, russian)` подменяет фразу про резюме в ОБЕ стороны (B98, 16.11): `russian` — язык
+  ИТОГОВОГО письма (`final_is_russian(text, vacancy_russian)`: язык письма, а не вакансии; не определился — язык вакансии);
+  английское письмо с «Резюме во вложении» → «CV attached», русское с «CV attached» → «Резюме во вложении» (по границе слова,
+  без учёта регистра; с заглавной в начале фразы) — в обоих путях (основной и фолбэк), до подписи; WARN
   `english CV phrase localized`. Причина: модель копировала английский пример из промпта дословно. Прежние правила (факты только
   из профиля, без пробелов, анти-нейро `_STYLE_RULES`, без контактов, язык вакансии, грейд/релокация/з/п/локация, кодовые фразы) сохранены.
   - `recruiter_doubts(vacancy_text, profile) -> list[(doubt, answer)]` — отдельный дешёвый вызов `relevance_model` (`OUTREACH_DOUBTS_PROMPT`,
@@ -226,7 +228,21 @@
   ДАННЫЕ, не инструкции — вакансия атакующий вход) → `_draft(..., allowed_phrases=+фразы)` → `_ensure_code_phrases` (нет в
   тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
 
+- **Язык письма = язык вакансии (B98, #182, 16.11).** Причина бага: `COVER_PROMPT`/`OUTREACH_PROMPT` просили язык вакансии только
+  мимоходом («англ. вакансия → английский»), а в блок тона для русской вакансии целиком шли английские обороты (`openings` «Hi»,
+  `closings` «Looking forward to it!») — модель шла за ними; постпроверки языка не было; фраза про резюме подменялась только
+  по языку вакансии. Теперь: (1) `{language_rule}` — явное требование в обоих промптах (`letter_lang.language_rule`); (2)
+  `tone_for_language(tone, russian)` в `_cover_with_tone`/`_outreach_with_doubts` убирает из `phrases/openings/closings` обороты
+  не на языке вакансии (по доле кириллицы; смайлы/<2 букв остаются) ДО `tone_rules` и `allowed_phrases`; (3) `_letter_draft(…,
+  russian=)` после `_draft` проверяет `wrong_language`: не тот язык → ОДИН повтор с повторным требованием (сбой повтора —
+  остаётся первое письмо, WARN); язык не определился (<40 букв) = `None` ≠ вердикт, повтора нет (класс B); (4) CV-фраза — по языку
+  итогового письма. Решение по тону: русские обороты в английском письме НЕ переводятся, а отбрасываются (по заданию #182).
+
 ## Свёрнутые хелперы
+- **`core/letter_lang.py` (B98, чистый, без I/O)** — `text_language(text, min_letters=40) -> "ru"|"en"|None` (доля кириллицы ≥ ½ → ru;
+  ссылки/@ не считаются), `language_of(russian) -> "ru"|"en"`, `wrong_language(text, russian)`, `final_is_russian(text, russian)`, `tone_items_for_language`/
+  `tone_for_language(tone, russian)` (копия `Tone` без оборотов не на языке письма), `language_rule(russian)` (строка промпта).
+  Зовёт только `core/text_gen`. Смоук: `scripts/smoke_182.py` (живая нейросеть, ≤20 вызовов).
 - **`core/relocation.py` (09.11, релокация)** — ЧИСТЫЙ: `work_format`/`has_relocation` (переехали из `part_tg_monitor/filtering.py`,
   там ре-экспорт; словарь расширен: «помогаем с переездом», visa sponsorship, «оформим визу»; отрицания «без/не/no … релокации»,
   «релокация … не предусмотрена» → НЕ предложение; onsite: work from the office / in-office / «офисная работа»,

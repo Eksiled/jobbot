@@ -226,7 +226,8 @@ def test_trial_letters_three_with_tone():
                                 languages=('ru', 'ru', 'en'))
     assert letters == ['Письмо 1', 'Письмо 2', 'Letter 3']
     prompts = [call.args[1] for call in gen._call.call_args_list]
-    assert all('ТОН КАНДИДАТА' in p and '«Спишемся»' in p for p in prompts)
+    assert all('ТОН КАНДИДАТА' in p for p in prompts)
+    assert all('«Спишемся»' in p for p in prompts[:2]) and '«Спишемся»' not in prompts[2]   # B98: обороты по языку письма
     assert all(call.args[0] == 'gen' for call in gen._call.call_args_list)
     assert 'Vacancy: Аналитик' in prompts[2] and 'перенеси те же черты на английский' in prompts[2]
     assert 'мужском роде' in prompts[0]

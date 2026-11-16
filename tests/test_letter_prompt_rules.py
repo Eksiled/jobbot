@@ -77,7 +77,7 @@ def test_outreach_closing():
 
 @pytest.mark.parametrize('method,next_rule', [
     ('cover_letter', '- Не добавляй в конце предложений'),
-    ('outreach', '- Язык: пиши на языке вакансии'),
+    ('outreach', '- LETTER LANGUAGE'),
 ])
 def test_empty_salary_rule_does_not_add_blank_line(method, next_rule):
     assert '\n\n' + next_rule not in render(method, expectation='')

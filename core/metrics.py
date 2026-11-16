@@ -185,7 +185,8 @@ async def setup(ctx: AppContext) -> None:
         if len(args) < 2:
             await msg.answer(
                 "Формат: /responded <id> [reply|interview|offer|reject|viewed]\n"
-                "id — vacancy_id HH или числовой id строки TG (из /metrics).\n"
+                "id — vacancy_id HH, числовой id строки TG (из /metrics), "
+                "habr:<id> для Хабра или li:<id> для LinkedIn (id — из ссылки вакансии).\n"
                 "Без статуса = reply (пришёл ответ).")
             return
         vac_id = args[1]

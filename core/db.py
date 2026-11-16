@@ -217,8 +217,12 @@ _TG_UPDATABLE = {
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
 _MIGRATIONS = {
     "tg_autopilot_shadow": {"checks": "TEXT"},
-    "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0"},
-    "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT", "desc_sig": "TEXT"},
+    "habr_vacancies": {"llm_errors": "INTEGER NOT NULL DEFAULT 0",
+                       # #145: исходы откликов (/responded habr:<id>) — как у HH/TG.
+                       "outcome": "TEXT", "outcome_at": "TEXT"},
+    "linkedin_vacancies": {"detail_salary": "TEXT", "search_origin": "TEXT", "desc_sig": "TEXT",
+                           # #145: исходы откликов (/responded li:<id>).
+                           "outcome": "TEXT", "outcome_at": "TEXT"},
     "channel_onboard": {"settings_ok": "INTEGER DEFAULT 0", "last_attempt_at": "TEXT",
                         "missing_in_dialogs": "INTEGER DEFAULT 0", "missing_observed_at": "TEXT",
                         # #150 К6: стартовый канал читается pull, вступление — фоном:
@@ -1467,7 +1471,9 @@ class DB:
         outcomes = {}
         for val in ("reply", "interview", "offer", "reject", "viewed"):
             outcomes[val] = (self._count("hh_applications", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time)
-                             + self._count("tg_vacancies", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time))
+                             + self._count("tg_vacancies", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time)
+                             + self._count("habr_vacancies", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time)
+                             + self._count("linkedin_vacancies", f"outcome='{val}'", s, u, column="outcome_at", all_time=all_time))
         replied = outcomes["reply"] + outcomes["interview"] + outcomes["offer"]
         errors = self._count("action_log", "result='error'", s, u, column="ts")
         shown_hh = self._count("hh_applications", "(recommendation_delivered_at IS NOT NULL OR status IN ('matched','needs_manual','drafted','deferred','declined','sent') OR applied_by='bot')", s, u)
@@ -1496,8 +1502,10 @@ class DB:
         row = self.conn.execute(
             "SELECT COUNT(*) AS interviews, COALESCE(SUM(outcome='offer'), 0) AS offers FROM ("
             "SELECT outcome FROM hh_applications WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<? "
-            "UNION ALL SELECT outcome FROM tg_vacancies WHERE is_test=0 AND outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<?)",
-            (since_iso, until_iso, since_iso, until_iso)).fetchone()
+            "UNION ALL SELECT outcome FROM tg_vacancies WHERE is_test=0 AND outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<? "
+            "UNION ALL SELECT outcome FROM habr_vacancies WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<? "
+            "UNION ALL SELECT outcome FROM linkedin_vacancies WHERE outcome IN ('interview','offer') AND outcome_at>=? AND outcome_at<?)",
+            (since_iso, until_iso, since_iso, until_iso, since_iso, until_iso, since_iso, until_iso)).fetchone()
         return {"interviews": row["interviews"], "offers": row["offers"]}
 
     @_db_locked
@@ -1545,8 +1553,11 @@ class DB:
         }
         result["outcomes"] = {outcome: count(
             "SELECT (SELECT COUNT(*) FROM hh_applications WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
-            "(SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outcome=? AND outcome_at>=? AND outcome_at<?)",
-            (outcome, s, u, outcome, s, u)) for outcome in ("reply", "interview", "offer", "reject", "viewed")}
+            "(SELECT COUNT(*) FROM tg_vacancies WHERE is_test=0 AND outcome=? AND outcome_at>=? AND outcome_at<?) + "
+            "(SELECT COUNT(*) FROM habr_vacancies WHERE outcome=? AND outcome_at>=? AND outcome_at<?) + "
+            "(SELECT COUNT(*) FROM linkedin_vacancies WHERE outcome=? AND outcome_at>=? AND outcome_at<?)",
+            (outcome, s, u, outcome, s, u, outcome, s, u, outcome, s, u))
+            for outcome in ("reply", "interview", "offer", "reject", "viewed")}
         result["new_channels"] = {
             "discovery": count("SELECT COUNT(*) FROM action_log WHERE module='discovery' AND action IN ('add_channel','auto_add') AND ts>=? AND ts<?"),
             "hashtag": count("SELECT COUNT(*) FROM action_log WHERE module='tg_hashtag' AND action='enqueue' AND ts>=? AND ts<?"),
@@ -1645,8 +1656,20 @@ class DB:
 
     @_db_locked
     def mark_outcome(self, vac_id: str, outcome: str) -> str:
-        """Отметить исход по id (HH vacancy_id или числовой id строки TG). -> 'hh'/'tg'/''"""
+        """Отметить исход по id: HH vacancy_id, числовой id строки TG, 'habr:<habr_id>'
+        или 'li:<linkedin_id>' (#145). Префикс строго адресует свой источник, голый
+        id — только HH/TG (числовые id источников пересекаются). -> 'hh'/'tg'/'habr'/'linkedin'/''"""
         now = utcnow_iso()
+        for prefix, table, column in (("habr:", "habr_vacancies", "habr_id"),
+                                      ("li:", "linkedin_vacancies", "linkedin_id")):
+            if vac_id.startswith(prefix):
+                cur = self.conn.execute(
+                    f"UPDATE {table} SET outcome=?, outcome_at=? WHERE {column}=?",
+                    (outcome, now, vac_id[len(prefix):]))
+                if cur.rowcount:
+                    self.conn.commit()
+                    return "habr" if table == "habr_vacancies" else "linkedin"
+                return ""
         cur = self.conn.execute(
             "UPDATE hh_applications SET outcome=?, outcome_at=? WHERE vacancy_id=?",
             (outcome, now, vac_id))

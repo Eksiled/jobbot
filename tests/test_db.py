@@ -225,6 +225,38 @@ def test_mark_applied_and_outcome(db):
     assert db.mark_outcome("no-such", "reply") == ""
 
 
+def test_mark_outcome_habr_and_linkedin(db):
+    db.habr_insert({'habr_id': '10001', 'title': 'T', 'company': 'Co'}, 'applied')
+    db.linkedin_insert({'linkedin_id': '20002', 'title': 'T', 'company': 'Co'}, 'applied')
+    assert db.mark_outcome('habr:10001', 'interview') == 'habr'
+    assert db.mark_outcome('li:20002', 'offer') == 'linkedin'
+    f = db.funnel('0000', '9999')
+    assert f['outcomes']['interview'] == 1
+    assert f['outcomes']['offer'] == 1
+    assert f['replied'] == 2
+    assert f['interviews'] == 2
+    # голый id не трогает Хабр/LinkedIn: числовые id источников пересекаются
+    assert db.mark_outcome('10001', 'reject') == ''
+    assert db.mark_outcome('20002', 'reject') == ''
+    # префикс строго адресует свой источник
+    assert db.mark_outcome('habr:no-such', 'reply') == ''
+    assert db.mark_outcome('li:no-such', 'reply') == ''
+    # голый id по-прежнему находит HH с тем же числом
+    db.add_hh('10001', 'T', 'Co', 'u', status='sent')
+    assert db.mark_outcome('10001', 'reject') == 'hh'
+
+
+def test_habr_linkedin_outcomes_in_summary_and_interviews(db):
+    db.habr_insert({'habr_id': '10001'}, 'applied')
+    db.linkedin_insert({'linkedin_id': '20002'}, 'applied')
+    db.mark_outcome('habr:10001', 'interview')
+    db.mark_outcome('li:20002', 'offer')
+    counts = db.daily_summary_counts('0000', '9999')
+    assert counts['outcomes']['interview'] == 1
+    assert counts['outcomes']['offer'] == 1
+    assert db.interviews_since('0000', '9999') == {'interviews': 2, 'offers': 1}
+
+
 def test_clear_hh_outcome_when_status_returns_to_pending(db):
     db.add_hh("111", "T", "Co", "u", status="matched")
     db.mark_outcome("111", "interview")

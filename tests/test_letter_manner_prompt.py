@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from core import person_voice
 from core.config import Config, Profile
 from core.letter_manner import (
     Manner,
@@ -30,13 +31,27 @@ def _style(manner=None, extra=None):
     return {'manner': {**manner_to_dict(manner or _manner()), 'stats': stats, 'updated_at': 'x'}, **(extra or {})}
 
 
+class _Db:
+    def __init__(self):
+        self.kv = {}
+
+    def get_meta(self, key):
+        return self.kv.get(key)
+
+    def set_meta(self, key, value):
+        self.kv[key] = value
+
+
 def _prompt(method, vacancy, style=None):
+    """`style` — голос человека (запись `core.person_voice`, #193): манера не зависит от профиля."""
     gen = TextGen.__new__(TextGen)
+    gen.db = _Db()
+    if style is not None:
+        gen.db.kv[person_voice.KEY] = __import__('json').dumps({**style, 'version': 1})
     gen.generation_model = 'model'
     gen.fallback = None
     gen._call = Mock(return_value='Здравствуйте. Работал рекрутером.')
-    profile = Profile(style=style) if style is not None else Profile()
-    getattr(gen, method)(vacancy, profile, cfg=Config())
+    getattr(gen, method)(vacancy, Profile(), cfg=Config())
     return gen._call.call_args.args[1]
 
 
@@ -76,18 +91,18 @@ def test_manner_rules_in_prompt_en(method):
 
 
 def test_cover_keeps_greeting_closing_but_outreach_has_no_closing():
-    assert 'нейтрального приветствия' in manner_block(Profile(style=_style()), russian=True)
-    assert 'нейтрального приветствия' not in manner_block(Profile(style=_style()), russian=True, with_closing=False)
+    assert 'нейтрального приветствия' in manner_block(_style(), russian=True)
+    assert 'нейтрального приветствия' not in manner_block(_style(), russian=True, with_closing=False)
 
 
 @pytest.mark.parametrize('broken', [{'manner': 'x'}, {'manner': {'capitals': 'zzz'}}, {'manner': {}}])
 def test_broken_manner_falls_back_to_tone(broken):
-    assert manner_block(Profile(style=broken), russian=True) == ''
+    assert manner_block(broken, russian=True) == ''
     assert MARK not in _prompt('cover_letter', VACANCY_RU, style=broken)
 
 
 def test_unknown_gender_gets_neutral_rule():
-    block = manner_block(Profile(style=_style(_manner(gender=None))), russian=True)
+    block = manner_block(_style(_manner(gender=None)), russian=True)
     assert 'без форм рода' in block
 
 
@@ -101,21 +116,24 @@ def test_manner_from_style_cleans_stats_and_edges_flag():
     assert len(with_edges.splitlines()) == len(manner_rules(manner, stats, 'ru', edges=False).splitlines()) + 1
 
 
-def test_broken_manner_warns_once_per_record(caplog):
+def test_broken_manner_warns_once(caplog):
     import logging
-    profile = Profile(style={'manner': {'capitals': 'zzz'}})
+
+    import core.text_gen as text_gen
+    text_gen._broken_manner_warned = False
+    broken = {'manner': {'capitals': 'zzz'}}
     with caplog.at_level(logging.WARNING, logger='jobbot'):
         for _ in range(3):
-            assert manner_block(profile, russian=True) == ''
-    assert sum('style.manner is broken' in r.message for r in caplog.records) == 1
+            assert manner_block(broken, russian=True) == ''
+    assert sum('manner is broken' in r.message for r in caplog.records) == 1
 
 
 def test_letter_variant_manner_label():
     from core.text_gen import letter_variant
-    with_manner = Profile(style=_style())
+    with_manner = _style()
     assert letter_variant(None, with_manner) == 'manner'
     assert letter_variant(object(), with_manner) == 'manner'          # манера вытесняет тон и в метке
-    assert letter_variant(None, Profile()) == 'neutral'
-    assert letter_variant(object(), Profile()) == 'tone'
+    assert letter_variant(None, {}) == 'neutral'
+    assert letter_variant(object(), {}) == 'tone'
     assert letter_variant(None) == 'neutral'
-    assert letter_variant(None, Profile(style={'manner': {'capitals': 'x'}})) == 'neutral'
+    assert letter_variant(None, {'manner': {'capitals': 'x'}}) == 'neutral'

@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+from core import person_voice
 from core.letter_manner import QUESTIONS
 from part_onboard import manner_flow as flow
 from part_onboard import manner_state as state
@@ -15,7 +16,7 @@ def _full(draft):
 
 
 def test_progression_and_done():
-    draft = state.new_draft("p1", 2)
+    draft = state.new_draft(2)
     assert state.step(draft) == "question" and state.current_question(draft) is QUESTIONS[0]
     draft = _full(draft)
     assert state.step(draft) == "sample" and state.current_question(draft) is None
@@ -26,25 +27,25 @@ def test_progression_and_done():
 
 
 def test_answer_rejects_stale_and_bad_values():
-    draft = state.new_draft("p1", 1)
+    draft = state.new_draft(1)
     assert state.answer(draft, QUESTIONS[1].id, QUESTIONS[1].options[0][0]) is None
     assert state.answer(draft, QUESTIONS[0].id, "nope") is None
     assert state.answer(_full(draft), QUESTIONS[0].id, QUESTIONS[0].options[0][0]) is None
 
 
 def test_back_pops_sample_then_answer():
-    draft = state.accept_sample(_full(state.new_draft("p1", 2)), "a")
+    draft = state.accept_sample(_full(state.new_draft(2)), "a")
     draft = state.back(draft)
     assert draft["samples"] == [] and len(draft["answers"]) == len(QUESTIONS)
     draft = state.back(draft)
     assert len(draft["answers"]) == len(QUESTIONS) - 1 and state.current_question(draft) is QUESTIONS[-1]
-    assert state.back(state.new_draft("p1", 1)) is None
+    assert state.back(state.new_draft(1)) is None
 
 
 def test_check_draft_rejects_corrupt():
-    good = state.new_draft("p1", 1)
+    good = state.new_draft(1)
     assert state.check_draft(good) == good
-    for bad in (None, {}, {**good, "version": 99}, {**good, "run": "XYZ"}, {**good, "profile_key": ""},
+    for bad in (None, {}, {**good, "version": 99}, {**good, "run": "XYZ"},
                 {**good, "answers": {QUESTIONS[1].id: QUESTIONS[1].options[0][0]}},
                 {**good, "answers": {QUESTIONS[0].id: "nope"}},
                 {**good, "samples": ["x"]}, {**_full(good), "samples": ["a", "b"]}):
@@ -52,7 +53,7 @@ def test_check_draft_rejects_corrupt():
 
 
 def test_question_markup_callbacks_fit_and_navigation():
-    draft = state.new_draft("p1", 1)
+    draft = state.new_draft(1)
     rows = flow.question_markup(draft).inline_keyboard
     assert [b.text for b in rows[-1]] == ["✖ Отмена"]
     for row in rows:
@@ -90,16 +91,13 @@ LETTERS = SimpleNamespace(manner_samples=2, manner_min_chars=60, manner_min_word
 
 
 def _ctx(monkeypatch):
-    saved = {}
     ctx = SimpleNamespace(db=_Db(), app=SimpleNamespace(
         cfg=SimpleNamespace(resumes=[SimpleNamespace(key="p1", title="P")], letters=LETTERS,
                             voice=SimpleNamespace(sample_limits=lambda: __import__("core.voice", fromlist=["x"]).SampleLimits(
                                 3000, 0.5, 0.85, 200, 30))),
         profiles={"p1": SimpleNamespace(style={"tone": {"x": 1}})}, root="."))
-    import part_onboard
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, changes: saved.update(changes))
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
-    return ctx, saved
+    return ctx, ctx.db
 
 
 SAMPLE_1 = "привет) глянул вашу вакансию вчера вечером, вроде подходит по задачам. я сделал похожее в прошлой компании"
@@ -108,7 +106,7 @@ SAMPLE_2 = "добрый день, по поводу найма: я закрыл
 
 def test_message_flow_rejects_ai_text_then_saves_manner(monkeypatch):
     ctx, saved = _ctx(monkeypatch)
-    draft = _full(state.new_draft("p1", 2))
+    draft = _full(state.new_draft(2))
     flow.save_draft(ctx.db, draft)
     ai = _Msg("Я — не просто рекрутер, а партнёр бизнеса. Меня зовут Иван, и я хочу рассказать о своём опыте работы.")
     asyncio.run(flow.on_message(ctx, ai))
@@ -121,17 +119,18 @@ def test_message_flow_rejects_ai_text_then_saves_manner(monkeypatch):
     assert flow.load_draft(ctx.db)["samples"] == [SAMPLE_1] and "2 из 2" in first.sent[0]
     last = _Msg(SAMPLE_2)
     asyncio.run(flow.on_message(ctx, last))
-    manner = saved["style"]["manner"]
-    assert saved["style"]["tone"] == {"x": 1}                      # прежние поля стиля сохранены
+    voice = person_voice.load(ctx.db)
+    manner = voice["manner"]
+    assert voice["samples"] == [SAMPLE_1, SAMPLE_2]               # образцы — в общей записи
+    assert ctx.app.profiles["p1"].style == {"tone": {"x": 1}}      # профиль не тронут
     assert manner["gender"] == "male" and manner["capitals"] == "upper" and "stats" in manner
     assert ctx.db.get_meta(flow.DRAFT_KEY) is None
-    assert ctx.db.get_meta(flow.SAMPLES_KEY + "p1")
     assert "мужской" in last.sent[0]
 
 
 def test_callbacks_stale_back_cancel(monkeypatch):
     ctx, _ = _ctx(monkeypatch)
-    draft = state.new_draft("p1", 1)
+    draft = state.new_draft(1)
     flow.save_draft(ctx.db, draft)
 
     class Cb:
@@ -166,20 +165,20 @@ def test_corrupt_draft_is_ignored(monkeypatch):
     assert flow._wants_message(ctx) is False
 
 
-def test_unloaded_profile_does_not_wipe_style(monkeypatch):
-    ctx, saved = _ctx(monkeypatch)
-    ctx.app.profiles = {}
-    draft = state.accept_sample(_full(state.new_draft("p1", 2)), SAMPLE_1)
+def test_manner_replaces_old_and_keeps_voice_rules(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    rules = [{"text": "Пиши короткими фразами", "status": "confirmed", "at": "t"}]
+    person_voice.save(ctx.db, {"manner": {"capitals": "x"}, "voice_rules": rules, "samples": ["old"]})
+    draft = state.accept_sample(_full(state.new_draft(2)), SAMPLE_1)
     flow.save_draft(ctx.db, draft)
-    msg = _Msg(SAMPLE_2)
-    asyncio.run(flow.on_message(ctx, msg))
-    assert saved == {} and "Не удалось записать" in msg.sent[0]
-    assert flow.load_draft(ctx.db) is not None
+    asyncio.run(flow.on_message(ctx, _Msg(SAMPLE_2)))
+    voice = person_voice.load(ctx.db)
+    assert voice["voice_rules"] == rules and voice["samples"] == [SAMPLE_1, SAMPLE_2] and voice["manner"]["capitals"] == "upper"
 
 
 def test_single_ai_flag_is_accepted(monkeypatch):
     ctx, _ = _ctx(monkeypatch)
-    flow.save_draft(ctx.db, _full(state.new_draft("p1", 2)))
+    flow.save_draft(ctx.db, _full(state.new_draft(2)))
     msg = _Msg("не знаю, а вы как думаете? вчера глянул вакансию вечером, вроде подходит по задачам и по деньгам")
     asyncio.run(flow.on_message(ctx, msg))
     assert len(flow.load_draft(ctx.db)["samples"]) == 1
@@ -193,22 +192,22 @@ def test_limits_come_from_letters_cfg(monkeypatch):
 
 
 def test_retry_after_failed_save(monkeypatch):
-    ctx, saved = _ctx(monkeypatch)
-    import part_onboard
-    calls = []
+    ctx, _ = _ctx(monkeypatch)
+    real_save, calls = person_voice.save, []
 
-    def flaky(c, b, changes):
+    def flaky(db, voice):
         calls.append(1)
         if len(calls) == 1:
             raise OSError("disk")
-        saved.update(changes)
+        real_save(db, voice)
 
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", flaky)
-    draft = state.accept_sample(_full(state.new_draft("p1", 2)), SAMPLE_1)
+    monkeypatch.setattr(person_voice, "save", flaky)
+    draft = state.accept_sample(_full(state.new_draft(2)), SAMPLE_1)
     flow.save_draft(ctx.db, draft)
-    asyncio.run(flow.on_message(ctx, _Msg(SAMPLE_2)))
+    msg = _Msg(SAMPLE_2)
+    asyncio.run(flow.on_message(ctx, msg))
     done = flow.load_draft(ctx.db)
-    assert state.step(done) == "done" and saved == {}
+    assert state.step(done) == "done" and not person_voice.exists(ctx.db) and "Не удалось записать" in msg.sent[0]
 
     class Cb:
         def __init__(self, data):
@@ -219,20 +218,11 @@ def test_retry_after_failed_save(monkeypatch):
 
     cb = Cb(f"{flow.PREFIX}retry:{done['run']}")
     asyncio.run(flow.on_callback(ctx, cb))
-    assert "manner" in saved["style"] and ctx.db.get_meta(flow.DRAFT_KEY) is None
-    flow.save_draft(ctx.db, state.new_draft("p1", 1))
+    assert "manner" in person_voice.load(ctx.db) and ctx.db.get_meta(flow.DRAFT_KEY) is None
+    flow.save_draft(ctx.db, state.new_draft(1))
     stale = Cb(f"{flow.PREFIX}retry:{flow.load_draft(ctx.db)['run']}")
     asyncio.run(flow.on_callback(ctx, stale))
     assert stale.alerts == ["Кнопка устарела."]
-
-
-def test_finish_without_binding_clears_draft(monkeypatch):
-    ctx, saved = _ctx(monkeypatch)
-    draft = state.accept_sample(state.accept_sample(_full(state.new_draft("gone", 2)), SAMPLE_1), SAMPLE_2)
-    flow.save_draft(ctx.db, draft)
-    msg = _Msg()
-    asyncio.run(flow._finish(ctx, msg, draft))
-    assert saved == {} and ctx.db.get_meta(flow.DRAFT_KEY) is None and "профиль не найден" in msg.sent[0]
 
 
 class _Notifier:
@@ -248,19 +238,14 @@ class _Notifier:
 
 
 def test_start_cases(monkeypatch):
-    import part_onboard
     ctx, _ = _ctx(monkeypatch)
     ctx.notifier = _Notifier()
-    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
-    assert asyncio.run(flow.start(ctx, "nope")) is False and "такого профиля" in ctx.notifier.sent[-1]
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: True)
-    assert asyncio.run(flow.start(ctx, "p1")) is False and "анкету" in ctx.notifier.sent[-1]
+    assert asyncio.run(flow.start(ctx)) is False and "анкету" in ctx.notifier.sent[-1]
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
-    assert asyncio.run(flow.start(ctx, "p1")) is True
+    assert asyncio.run(flow.start(ctx)) is True
     draft = flow.load_draft(ctx.db)
-    assert draft["profile_key"] == "p1" and draft["need"] == 2 and QUESTIONS[0].text in ctx.notifier.sent[-1]
-    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: False)
-    assert asyncio.run(flow.start(ctx, "p1")) is False
+    assert draft["need"] == 2 and QUESTIONS[0].text in ctx.notifier.sent[-1] and "всех твоих профилей" in ctx.notifier.sent[-1]
 
 
 def test_register_wires_both_handlers(monkeypatch):
@@ -280,27 +265,10 @@ class _Cb:
         self.alerts.append(text)
 
 
-def test_menu_button_starts_single_profile_directly(monkeypatch):
-    import part_onboard
-    ctx, _ = _ctx(monkeypatch)
-    ctx.notifier = _Notifier()
-    ctx.app.cfg.resumes = [SimpleNamespace(key="p1")]
-    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
-    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
-    assert flow.menu_button()[1] == "omanner:menu"
-    asyncio.run(flow.on_callback(ctx, _Cb("omanner:menu")))
-    assert flow.load_draft(ctx.db)["profile_key"] == "p1"
-
-
-def test_menu_button_asks_profile_when_several(monkeypatch):
-    import part_onboard
+def test_menu_button_starts_at_once_for_any_number_of_profiles(monkeypatch):
     ctx, _ = _ctx(monkeypatch)
     ctx.notifier = _Notifier()
     ctx.app.cfg.resumes = [SimpleNamespace(key="p1"), SimpleNamespace(key="p2")]
-    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
-    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
-    cb = _Cb("omanner:menu")
-    asyncio.run(flow.on_callback(ctx, cb))
-    assert cb.message.sent and flow.load_draft(ctx.db) is None
-    asyncio.run(flow.on_callback(ctx, _Cb("omanner:pick:p2")))
-    assert flow.load_draft(ctx.db)["profile_key"] == "p2"
+    assert flow.menu_button()[1] == "omanner:menu"
+    asyncio.run(flow.on_callback(ctx, _Cb("omanner:menu")))
+    assert flow.load_draft(ctx.db)["need"] == 2 and QUESTIONS[0].text in ctx.notifier.sent[-1]

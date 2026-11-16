@@ -12,8 +12,8 @@ from core.letter_manner import CHOICES, QUESTIONS, Question
 VERSION = 1
 
 
-def new_draft(profile_key: str, need: int) -> dict:
-    return {"version": VERSION, "run": secrets.token_hex(4), "profile_key": profile_key, "need": need,
+def new_draft(need: int) -> dict:
+    return {"version": VERSION, "run": secrets.token_hex(4), "need": need,
             "answers": {}, "samples": []}
 
 
@@ -23,7 +23,6 @@ def check_draft(value):
         return None
     answers, samples = value.get("answers"), value.get("samples")
     if (not isinstance(value.get("run"), str) or not re.fullmatch(r"[0-9a-f]{8}", value["run"])
-            or not isinstance(value.get("profile_key"), str) or not value["profile_key"]
             or type(value.get("need")) is not int or value["need"] < 0
             or not isinstance(answers, dict) or not isinstance(samples, list)
             or any(not isinstance(s, str) for s in samples) or len(samples) > value["need"]):

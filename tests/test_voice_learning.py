@@ -7,8 +7,6 @@ from core.text_gen import TextGen
 from core.voice_learning import (
     EditedPair,
     build_prompt,
-    cursor_key,
-    due_profiles,
     edited_pairs,
     new_pairs,
     next_cursor,
@@ -31,14 +29,13 @@ def test_edited_pairs_filters():
     assert len(pairs) == 1 and pairs[0].profile_key == "p1"
 
 
-def test_new_pairs_after_cursor_and_threshold():
+def test_new_pairs_pool_all_profiles_after_one_cursor():
     pairs = edited_pairs([_row(at="2026-11-16T10:00:00"), _row(at="2026-11-16T11:00:00"), _row("p2", "2026-11-16T09:00:00")])
-    grouped = new_pairs(pairs, {"p1": "2026-11-16T10:00:00"})
-    assert [p.sent_at for p in grouped["p1"]] == ["2026-11-16T11:00:00"] and len(grouped["p2"]) == 1
-    assert due_profiles(grouped, 2) == []
-    grouped = new_pairs(pairs, {})
-    assert due_profiles(grouped, 2) == ["p1"] and next_cursor(grouped["p1"]) == "2026-11-16T11:00:00"
-    assert cursor_key("p1") == "voice_learn_cursor:p1"
+    fresh = new_pairs(pairs, "2026-11-16T09:30:00")
+    assert [(p.profile_key, p.sent_at) for p in fresh] == [("p1", "2026-11-16T10:00:00"), ("p1", "2026-11-16T11:00:00")]
+    everything = new_pairs(pairs, None)
+    assert [p.profile_key for p in everything] == ["p2", "p1", "p1"] and next_cursor(everything) == "2026-11-16T11:00:00"
+    assert new_pairs(pairs, "2026-11-16T11:00:00") == []
 
 
 def test_prompt_masks_contacts_and_limits():
@@ -135,7 +132,7 @@ def test_edited_letter_rows_hh_and_tg(tmp_path):
         {"profile_key": "p2", "sent_at": "2026-11-16T11:00:00", "bot_draft": "d", "final": "f"}]
 
 
-def test_edited_letter_rows_filters_by_profile_and_cursor_in_sql(tmp_path):
+def test_edited_letter_rows_pools_profiles_and_filters_cursor_in_sql(tmp_path):
     db = _old_db(tmp_path)
     try:
         for vid, key, at in [("1", "p1", "2026-11-16T10:00:00"), ("2", "p1", "2026-11-16T12:00:00"),
@@ -145,9 +142,11 @@ def test_edited_letter_rows_filters_by_profile_and_cursor_in_sql(tmp_path):
             db.update_hh(vid, status="sent", sent_at=at, applied_by="bot", cover_letter="Final")
         db.add_hh("4", status="sent")                           # an old letter without a profile
         db.update_hh("4", applied_by="bot", sent_at="2026-11-16T13:00:00", bot_draft="a", cover_letter="b")
-        assert [r["sent_at"] for r in db.edited_letter_rows("p1")] == ["2026-11-16T10:00:00", "2026-11-16T12:00:00"]
-        assert [r["sent_at"] for r in db.edited_letter_rows("p1", "2026-11-16T10:00:00")] == ["2026-11-16T12:00:00"]
-        assert db.edited_letter_rows("p3") == []
+        assert [r["sent_at"] for r in db.edited_letter_rows()] == [
+            "2026-11-16T10:00:00", "2026-11-16T11:00:00", "2026-11-16T12:00:00"]
+        assert [r["sent_at"] for r in db.edited_letter_rows("2026-11-16T10:00:00")] == [
+            "2026-11-16T11:00:00", "2026-11-16T12:00:00"]
+        assert db.edited_letter_rows("2026-11-16T12:00:00") == []
         assert len(db.edited_letter_rows()) == 3
         assert len(db.edited_letter_rows(include_unprofiled=True)) == 4
     finally:

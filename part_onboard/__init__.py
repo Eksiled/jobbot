@@ -518,5 +518,6 @@ async def setup(ctx) -> None:
     style_flow.register(ctx)
     from part_onboard import manner_flow
     manner_flow.register(ctx)
+    await manner_flow.migrate_voice(ctx)      # #193: манера/правила голоса профилей → одна общая запись
     from part_onboard import voice_rules_flow
     voice_rules_flow.register(ctx)

@@ -984,6 +984,12 @@ def check_190(install: Install | None) -> list[Result]:
     return smoke_190.check_190(install) + smoke_190.check_190_voice(install) + smoke_190.check_190_learning(install)
 
 
+def check_193(install: Install | None) -> list[Result]:
+    """Смоук #193 (голос на человека: перенос профилей в общую запись, на копиях) — сценарии в `scripts/smoke_193.py`."""
+    from scripts import smoke_193
+    return smoke_193.check_193(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1018,6 +1024,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
     results += run_check("#190", "смоук манеры в письмах старого модуля", lambda: check_190(install))
     results += run_check("#192", "смоук: з/п в письмах выключена по умолчанию", lambda: check_192(install))
+    results += run_check("#193", "смоук: голос один на человека (перенос на копиях)", lambda: check_193(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

@@ -613,7 +613,8 @@ def check_k7v_state_and_menu(install, tmp: Path):
 
 
 def _style_ctx(profiles: dict, cfg):
-    return SimpleNamespace(app=SimpleNamespace(cfg=cfg, profiles=profiles, profile=None))
+    return SimpleNamespace(app=SimpleNamespace(cfg=cfg, profiles=profiles, profile=None),
+                           db=SimpleNamespace(get_meta=lambda key: None))      # #193: манера — в БД, не в профиле
 
 
 def check_k7g_gate(install, tmp: Path):
@@ -657,12 +658,14 @@ def check_k7g_gate(install, tmp: Path):
             _opened.append(reply)
 
         ctx = SimpleNamespace(notifier=SimpleNamespace(triage=triage, send=send), log=logging.getLogger("smoke150"))
-        prev = sg._menu_opener
+        prev, prev_manner = sg._menu_opener, sg._manner_opener
         sg.set_menu_opener(opener)
+        sg.set_manner_opener(None)          # кнопку манеры (#190) проверяют тесты гейта; здесь — три базовых выбора
         try:
             got = asyncio.run(sg.ask(ctx))
         finally:
             sg.set_menu_opener(prev)
+            sg.set_manner_opener(prev_manner)
         if got != answers[label]:
             problems.append(f"выбор {label}: ask вернул {got}")
         if label == "style" and (not opened or sg.STYLE_RETRY_TEXT not in sent):

@@ -1,8 +1,8 @@
 """#190 Ч2: кнопочный флоу правил голоса — предложение, переключатели, сохранение, переделать, меню."""
 import asyncio
-import json
 from types import SimpleNamespace
 
+from core import person_voice
 from core.config import Config
 from part_onboard import voice_rules_flow as flow
 
@@ -44,10 +44,13 @@ class _Cb:
         self.alerts.append(text)
 
 
-def _ctx(monkeypatch, *, answers=None, style=None, keys=("p1",)):
-    saved = []
-    style = {"manner": {"x": 1}} if style is None else style
+MANNER = {"capitals": "lower", "emoji": "none", "paren_smiley": True, "length": "short", "address": "vy",
+          "informality": "light", "gender": None, "stats": {}}
+
+
+def _ctx(*, answers=None, voice=None):
     calls = []
+    voice = {"manner": MANNER, "samples": ["привет) как дела", "ок) сделаю"]} if voice is None else voice
 
     def extract(samples, known, *, cfg):
         calls.append(list(known))
@@ -55,28 +58,24 @@ def _ctx(monkeypatch, *, answers=None, style=None, keys=("p1",)):
 
     ctx = SimpleNamespace(
         db=_Db(), textgen=SimpleNamespace(extract_voice_rules=extract) if answers is not None else None,
-        app=SimpleNamespace(cfg=SimpleNamespace(resumes=[SimpleNamespace(key=k) for k in keys], letters=Config().letters),
-                            profiles={"p1": SimpleNamespace(style=style)}))
-    ctx.db.set_meta(flow.SAMPLES_KEY + "p1", json.dumps(["привет) как дела", "ок) сделаю"]))
+        app=SimpleNamespace(cfg=SimpleNamespace(letters=Config().letters)))
+    if voice:
+        person_voice.save(ctx.db, voice)
+    return ctx, calls
 
-    import part_onboard
 
-    def write(c, binding, changes):
-        saved.append(changes["style"])
-        ctx.app.profiles["p1"] = SimpleNamespace(style=changes["style"])     # как перечитывание профилей
-
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", write)
-    return ctx, saved, calls
+def _rules(ctx):
+    return [(r["text"], r["status"]) for r in person_voice.load(ctx.db).get("voice_rules", [])]
 
 
 def _run(coro):
     return asyncio.run(coro)
 
 
-def test_propose_shows_screen_and_stores_draft(monkeypatch):
-    ctx, _, _ = _ctx(monkeypatch, answers=[RULES])
+def test_propose_shows_screen_and_stores_draft():
+    ctx, _ = _ctx(answers=[RULES])
     msg = _Msg()
-    _run(flow.propose(ctx, msg, "p1"))
+    _run(flow.propose(ctx, msg))
     draft = flow.load_draft(ctx.db)
     assert draft["rules"] == RULES and draft["off"] == []
     assert RULES[0] in msg.sent[-1]
@@ -86,77 +85,67 @@ def test_propose_shows_screen_and_stores_draft(monkeypatch):
     assert all(len(b.callback_data.encode()) <= 64 for b in buttons)
 
 
-def test_llm_failure_offers_retry_not_empty(monkeypatch):
-    ctx, saved, _ = _ctx(monkeypatch, answers=[None])
+def test_llm_failure_offers_retry_not_empty():
+    ctx, _ = _ctx(answers=[None])
     msg = _Msg()
-    _run(flow.propose(ctx, msg, "p1"))
-    assert "Попробуем ещё раз" in msg.sent[-1] and saved == [] and flow.load_draft(ctx.db) is None
+    _run(flow.propose(ctx, msg))
+    assert "Попробуем ещё раз" in msg.sent[-1] and _rules(ctx) == [] and flow.load_draft(ctx.db) is None
     assert [b.text for b in msg.markups[-1].inline_keyboard[0]] == ["🔁 Повторить", "Позже"]
 
 
-def test_nothing_new_and_no_samples_and_no_llm(monkeypatch):
-    ctx, _, _ = _ctx(monkeypatch, answers=[[]])
+def test_nothing_new_and_no_samples_and_no_llm():
+    ctx, _ = _ctx(answers=[[]])
     msg = _Msg()
-    _run(flow.propose(ctx, msg, "p1"))
+    _run(flow.propose(ctx, msg))
     assert "Новых черт не нашёл" in msg.sent[-1] and flow.load_draft(ctx.db) is None
-    ctx.db.delete_meta(flow.SAMPLES_KEY + "p1")
-    _run(flow.propose(ctx, msg, "p1"))
+    ctx.db.delete_meta(person_voice.KEY)
+    _run(flow.propose(ctx, msg))
     assert "Нет сохранённых образцов" in msg.sent[-1]
-    ctx2, _, _ = _ctx(monkeypatch)
-    _run(flow.propose(ctx2, msg, "p1"))
+    ctx2, _ = _ctx()
+    _run(flow.propose(ctx2, msg))
     assert "недоступна" in msg.sent[-1]
 
 
-def test_toggle_then_save_stores_statuses(monkeypatch):
-    ctx, saved, _ = _ctx(monkeypatch, answers=[RULES], style={"manner": {"x": 1}, "tone": {"t": 1}})
-    _run(flow.propose(ctx, _Msg(), "p1"))
+def test_toggle_then_save_stores_statuses():
+    ctx, _ = _ctx(answers=[RULES])
+    _run(flow.propose(ctx, _Msg()))
     run = flow.load_draft(ctx.db)["run"]
     _run(flow.on_callback(ctx, _Cb(f"ovr:t:{run}:1")))
     assert flow.load_draft(ctx.db)["off"] == [1]
     cb = _Cb(f"ovr:save:{run}")
     _run(flow.on_callback(ctx, cb))
-    style = saved[0]
-    assert style["tone"] == {"t": 1} and style["manner"] == {"x": 1}                  # прежние поля стиля целы
-    assert [(r["text"], r["status"]) for r in style["voice_rules"]] == [
-        (RULES[0], "confirmed"), (RULES[1], "rejected"), (RULES[2], "confirmed")]
-    assert all(r["at"] for r in style["voice_rules"])
-    assert flow.load_draft(ctx.db) is None and "2 из 3" in cb.message.sent[-1]
+    voice = person_voice.load(ctx.db)
+    assert voice["manner"] == MANNER and voice["samples"]                          # манера и образцы целы
+    assert _rules(ctx) == [(RULES[0], "confirmed"), (RULES[1], "rejected"), (RULES[2], "confirmed")]
+    assert all(r["at"] for r in voice["voice_rules"])
+    assert flow.load_draft(ctx.db) is None and "2 из 3" in cb.message.sent[-1] and "всех профилей" in cb.message.sent[-1]
 
 
-def test_no_rejects_all(monkeypatch):
-    ctx, saved, _ = _ctx(monkeypatch, answers=[RULES])
-    _run(flow.propose(ctx, _Msg(), "p1"))
+def test_no_rejects_all():
+    ctx, _ = _ctx(answers=[RULES])
+    _run(flow.propose(ctx, _Msg()))
     _run(flow.on_callback(ctx, _Cb(f"ovr:no:{flow.load_draft(ctx.db)['run']}")))
-    assert {r["status"] for r in saved[0]["voice_rules"]} == {"rejected"}
+    assert {status for _, status in _rules(ctx)} == {"rejected"}
 
 
 def test_save_failure_keeps_draft(monkeypatch):
-    ctx, _, _ = _ctx(monkeypatch, answers=[RULES])
-    _run(flow.propose(ctx, _Msg(), "p1"))
-    import part_onboard
+    ctx, _ = _ctx(answers=[RULES])
+    _run(flow.propose(ctx, _Msg()))
 
     def boom(*a):
         raise OSError("disk")
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", boom)
+    monkeypatch.setattr(person_voice, "save", boom)
     cb = _Cb(f"ovr:save:{flow.load_draft(ctx.db)['run']}")
     _run(flow.on_callback(ctx, cb))
     assert flow.load_draft(ctx.db) is not None and "Не удалось" in cb.alerts[-1]
 
 
-def test_unloaded_profile_does_not_wipe_style(monkeypatch):
-    ctx, saved, _ = _ctx(monkeypatch, answers=[RULES])
-    _run(flow.propose(ctx, _Msg(), "p1"))
-    ctx.app.profiles = {}
-    cb = _Cb(f"ovr:save:{flow.load_draft(ctx.db)['run']}")
-    _run(flow.on_callback(ctx, cb))
-    assert saved == [] and flow.load_draft(ctx.db) is not None
-
-
-def test_redo_excludes_shown_rules_and_known(monkeypatch):
+def test_redo_excludes_shown_rules_and_known():
     other = ["Не используй эмодзи вообще", "Начинай фразы с маленькой буквы", "Избегай восклицательных знаков"]
-    style = {"manner": {"x": 1}, "voice_rules": [{"text": "Старое отклонённое правило", "status": "rejected", "at": "t"}]}
-    ctx, _, calls = _ctx(monkeypatch, answers=[RULES, other], style=style)
-    _run(flow.propose(ctx, _Msg(), "p1"))
+    voice = {"manner": MANNER, "samples": ["привет) как дела", "ок) сделаю"],
+             "voice_rules": [{"text": "Старое отклонённое правило", "status": "rejected", "at": "t"}]}
+    ctx, calls = _ctx(answers=[RULES, other], voice=voice)
+    _run(flow.propose(ctx, _Msg()))
     run = flow.load_draft(ctx.db)["run"]
     _run(flow.on_callback(ctx, _Cb(f"ovr:redo:{run}")))
     assert calls[0] == ["Старое отклонённое правило"]
@@ -164,56 +153,50 @@ def test_redo_excludes_shown_rules_and_known(monkeypatch):
     assert flow.load_draft(ctx.db)["rules"] == other
 
 
-def test_stale_buttons(monkeypatch):
-    ctx, saved, _ = _ctx(monkeypatch, answers=[RULES])
+def test_stale_buttons():
+    ctx, _ = _ctx(answers=[RULES])
     for data in ("ovr:save:zzz", "ovr:t:zzz:0"):
         cb = _Cb(data)
         _run(flow.on_callback(ctx, cb))
         assert cb.alerts == ["Кнопка устарела."]
-    _run(flow.propose(ctx, _Msg(), "p1"))
+    _run(flow.propose(ctx, _Msg()))
     run = flow.load_draft(ctx.db)["run"]
     cb = _Cb(f"ovr:t:{run}:9")
     _run(flow.on_callback(ctx, cb))
-    assert cb.alerts == ["Кнопка устарела."] and saved == []
+    assert cb.alerts == ["Кнопка устарела."] and _rules(ctx) == []
 
 
-def test_menu_shows_current_and_removes_rule(monkeypatch):
-    style = {"manner": {"x": 1}, "voice_rules": [{"text": RULES[0], "status": "confirmed", "at": "t"},
-                                                 {"text": RULES[1], "status": "confirmed", "at": "t"},
-                                                 {"text": RULES[2], "status": "rejected", "at": "t"}]}
-    ctx, saved, _ = _ctx(monkeypatch, answers=[], style=style)
+def test_menu_shows_current_without_profile_choice_and_removes_rule():
+    voice = {"manner": MANNER, "samples": ["a b c d e", "f g h i j"],
+             "voice_rules": [{"text": RULES[0], "status": "confirmed", "at": "t"},
+                             {"text": RULES[1], "status": "confirmed", "at": "t"},
+                             {"text": RULES[2], "status": "rejected", "at": "t"}]}
+    ctx, _ = _ctx(answers=[], voice=voice)
     cb = _Cb("ovr:menu")
-    _run(flow.on_callback(ctx, cb))                       # один профиль — сразу текущие правила
+    _run(flow.on_callback(ctx, cb))                       # сразу текущие правила, без выбора профиля
     assert RULES[0] in cb.message.sent[-1] and RULES[2] not in cb.message.sent[-1]
     labels = [b.text for row in cb.message.markups[-1].inline_keyboard for b in row]
     assert labels == ["🗑 1", "🗑 2", "🔁 Выделить заново"]
-    rm = _Cb(f"ovr:rm:p1:{flow._tag(RULES[0])}")
+    rm = _Cb(f"ovr:rm:{flow._tag(RULES[0])}")
     _run(flow.on_callback(ctx, rm))
-    assert [(r["text"], r["status"]) for r in saved[0]["voice_rules"]][0] == (RULES[0], "rejected")
+    assert _rules(ctx)[0] == (RULES[0], "rejected")
     assert RULES[0] not in rm.message.sent[-1] and RULES[1] in rm.message.sent[-1]
-    again = _Cb(f"ovr:rm:p1:{flow._tag(RULES[0])}")             # та же кнопка второй раз — правила уже нет
+    again = _Cb(f"ovr:rm:{flow._tag(RULES[0])}")                # та же кнопка второй раз — правила уже нет
     _run(flow.on_callback(ctx, again))
-    assert "устарела" in again.message.sent[-1] and len(saved) == 1
-    other = _Cb(f"ovr:rm:p1:{flow._tag(RULES[1])}")             # соседняя кнопка по-прежнему бьёт в своё правило
+    assert "устарела" in again.message.sent[-1]
+    other = _Cb(f"ovr:rm:{flow._tag(RULES[1])}")                # соседняя кнопка по-прежнему бьёт в своё правило
     _run(flow.on_callback(ctx, other))
-    assert [r["status"] for r in saved[-1]["voice_rules"]][:2] == ["rejected", "rejected"]
+    assert [status for _, status in _rules(ctx)][:2] == ["rejected", "rejected"]
+    assert person_voice.load(ctx.db)["manner"] == MANNER
 
 
-def test_menu_with_many_profiles_asks_which(monkeypatch):
-    ctx, _, _ = _ctx(monkeypatch, answers=[], keys=("p1", "p2"))
-    cb = _Cb("ovr:menu")
-    _run(flow.on_callback(ctx, cb))
-    data = [b.callback_data for row in cb.message.markups[-1].inline_keyboard for b in row]
-    assert data == ["ovr:pick:p1", "ovr:pick:p2"]
-
-
-def test_menu_again_runs_extraction(monkeypatch):
-    ctx, _, calls = _ctx(monkeypatch, answers=[RULES])
-    _run(flow.on_callback(ctx, _Cb("ovr:again:p1")))
+def test_menu_again_runs_extraction():
+    ctx, calls = _ctx(answers=[RULES])
+    _run(flow.on_callback(ctx, _Cb("ovr:again")))
     assert calls == [[]] and flow.load_draft(ctx.db)["rules"] == RULES
 
 
-def test_corrupt_draft_ignored(monkeypatch):
-    ctx, _, _ = _ctx(monkeypatch, answers=[])
+def test_corrupt_draft_ignored():
+    ctx, _ = _ctx(answers=[])
     ctx.db.set_meta(flow.DRAFT_KEY, "{broken")
     assert flow.load_draft(ctx.db) is None

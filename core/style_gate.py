@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from core import person_voice
 from core.letter_manner import manner_from_style
 from core.onboard_gate import app_profiles
 from core.text_gen import profile_tone
@@ -38,7 +39,7 @@ def set_menu_opener(opener) -> None:
 
 
 def set_manner_opener(opener) -> None:
-    """Register `async opener(ctx, profile_key) -> bool` that starts the manner step (done by part_onboard.manner_flow)."""
+    """Register `async opener(ctx) -> bool` that starts the manner step (done by part_onboard.manner_flow)."""
     global _manner_opener
     _manner_opener = opener
 
@@ -85,20 +86,25 @@ def effective_tone(ctx, profile):
     return None
 
 
-def has_manner(profile) -> bool:
-    """The profile has a valid saved `style.manner` (#190); the manner is per profile, not shared like the tone."""
-    return manner_from_style(getattr(profile, "style", None)) is not None
+def voice_of(ctx) -> dict:
+    """The person's saved voice (manner + voice rules, shared by all profiles, #193); `{}` when there is none."""
+    return person_voice.load(ctx.db)
+
+
+def has_manner(ctx) -> bool:
+    """The person has a valid saved manner (#190/#193: one for all profiles, unlike the per-profile tone)."""
+    return manner_from_style(voice_of(ctx)) is not None
 
 
 def style_missing(ctx, profile) -> bool:
-    """No approved tone (own or shared) and no manner of this profile: the gate asks before a neutral letter."""
-    return effective_tone(ctx, profile) is None and not has_manner(profile)
+    """No approved tone (own or shared) and no manner: the gate asks before a neutral letter."""
+    return effective_tone(ctx, profile) is None and not has_manner(ctx)
 
 
 def person_style_missing(ctx) -> bool:
-    """True when none of the person's profiles has an approved tone or a saved manner (#190: the manner is enough)."""
+    """True when the person has no approved tone in any profile and no saved manner (the manner is enough)."""
     cfg = getattr(ctx.app, "cfg", None)
-    return all(_cached_tone(p, cfg) is None and not has_manner(p) for p in app_profiles(ctx.app))
+    return not has_manner(ctx) and all(_cached_tone(p, cfg) is None for p in app_profiles(ctx.app))
 
 
 class _NotifierReply:
@@ -111,20 +117,15 @@ class _NotifierReply:
         await self._notifier.send(text, reply_markup=reply_markup)
 
 
-def _profile_key(ctx, profile):
-    profiles = getattr(ctx.app, "profiles", None) or {}
-    return next((key for key, value in profiles.items() if value is profile), None)
-
-
-async def ask(ctx, profile=None) -> str:
+async def ask(ctx) -> str:
     """Warn before a manual reply with a neutral letter; returns `GO`, `STYLE`, `LATER` or `FAILED`.
 
     `STYLE` — the style menu or the manner step was opened; `LATER` — the owner declined for now; `FAILED` — the manner step could not be opened (the owner was told). On both the caller
     must stop and leave the vacancy as it was. Must run from a scheduler task / separate task, never from a message
-    handler (`triage` awaits a button). `profile` — the one the letter is written for (the manner step is per profile).
+    handler (`triage` awaits a button).
     """
     options = [(STYLE, STYLE_LABEL)]
-    if profile is not None and _manner_opener is not None:
+    if _manner_opener is not None:
         options.append((MANNER, MANNER_LABEL))
     choice = await ctx.notifier.triage(WARNING_TEXT, [*options, (GO, GO_LABEL), (LATER, LATER_LABEL)],
                                        header="Стиль писем")
@@ -132,10 +133,7 @@ async def ask(ctx, profile=None) -> str:
         return GO
     if choice == MANNER:
         try:
-            key = _profile_key(ctx, profile)
-            if key is None:
-                raise LookupError("profile is not in app.profiles")
-            if not await _manner_opener(ctx, key):
+            if not await _manner_opener(ctx):
                 return LATER                      # start() already told the owner why
             await ctx.notifier.send(MANNER_RETRY_TEXT)
         except Exception as exc:

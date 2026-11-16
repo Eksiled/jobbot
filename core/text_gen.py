@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
-from core import voice_learning
+from core import person_voice, voice_learning
 from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import ModelsCfg, Profile, VoiceCfg
@@ -214,34 +214,32 @@ def _neutral_edge_lines(russian: bool) -> list[str]:
             + _NEUTRAL_CLOSING[russian] + " Сформулируй своими словами на языке письма."]
 
 
-_broken_manner_seen: dict[int, dict] = {}
-
+_broken_manner_warned = False
 
 VOICE_RULES_GUARD = ("- Эти черты не отменяют требований вакансии: отвечай на её прямые вопросы, пиши на языке вакансии, "
                      "сохраняй обязательные части письма (контакт, упоминание CV — где они требуются).")
 
 
-def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) -> str:
-    """Prompt block with the rules of the saved `style.manner` (#190), or "" when the profile has none.
+def manner_block(voice: dict | None, *, russian: bool, with_closing: bool = True) -> str:
+    """Prompt block with the rules of the person's saved manner (#190, shared by all profiles since #193), or "" when there
+    is none. `voice` is the `core.person_voice` record (style-shaped).
 
     The manner replaces the tone block: it is the newer and more precise record of how the person writes, and the two
     would contradict each other on address, emoji and gender. Greeting and closing stay neutral and formal.
     """
-    style = getattr(profile, "style", None)
-    if not isinstance(style, dict) or style.get("manner") is None:
+    if not isinstance(voice, dict) or voice.get("manner") is None:
         return ""
-    parsed = manner_from_style(style)
+    parsed = manner_from_style(voice)
     if parsed is None:
-        if id(style) not in _broken_manner_seen:      # one WARN per style record, like the tone cache in style_gate
-            if len(_broken_manner_seen) >= 64:
-                _broken_manner_seen.clear()
-            _broken_manner_seen[id(style)] = style      # keeps the dict alive so the id cannot be reused
-            logging.getLogger("jobbot").warning("[textgen] style.manner is broken; letters use the tone")
+        global _broken_manner_warned
+        if not _broken_manner_warned:                 # one WARN per process, not per letter
+            _broken_manner_warned = True
+            logging.getLogger("jobbot").warning("[textgen] the saved manner is broken; letters use the tone")
         return ""
     manner, stats = parsed
     lines = ["МАНЕРА КАНДИДАТА (по его анкете и образцам собственных сообщений; пиши в этой манере, факты бери только из профиля):",
              manner_rules(manner, stats, "ru" if russian else "en", edges=False)]
-    confirmed = rules_lines(style)
+    confirmed = rules_lines(voice)
     if confirmed:       # #190 Ч2: черты голоса, которые человек сам подтвердил кнопкой
         lines += ["Подтверждённые им черты его манеры:", confirmed, VOICE_RULES_GUARD]
     lines += ["- Приветствие и завершение письма — всегда формальные; манера применяется только к его середине."]
@@ -287,10 +285,10 @@ def profile_tone(profile: Profile, cfg) -> Tone | None:
     return approved_tone(getattr(profile, "style", None), voice.tone_limits())
 
 
-def letter_variant(tone: Tone | None, profile: Profile | None = None) -> str:
-    """Label stored next to a bot letter: "manner" when the profile has a saved manner (it replaces the tone in the
+def letter_variant(tone: Tone | None, voice: dict | None = None) -> str:
+    """Label stored next to a bot letter: "manner" when the person has a saved manner (it replaces the tone in the
     prompt, `manner_block`), else "tone" with an approved tone, otherwise "neutral"."""
-    if profile is not None and manner_from_style(getattr(profile, "style", None)) is not None:
+    if voice is not None and manner_from_style(voice) is not None:
         return "manner"
     return "tone" if tone is not None else "neutral"
 
@@ -1130,7 +1128,7 @@ class TextGen:
         self.provider = provider
         self.generation_model = generation_model
         self.relevance_model = relevance_model
-        self.db = db  # для кэша релевантности (опционально)
+        self.db = db  # для кэша релевантности и голоса человека (опционально)
         self.fallback = fallback  # запасной провайдер при сбое основного
         self.private_values: list[str] = []
         self._doubts_cache = OrderedDict()
@@ -1431,7 +1429,7 @@ class TextGen:
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         prompt = COVER_PROMPT.format(
             language_rule=language_rule(russian), style=style,
-            tone=manner_block(profile, russian=russian) or tone_rules(tone, russian=russian),
+            tone=manner_block(self._voice(), russian=russian) or tone_rules(tone, russian=russian),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else IC_FRAMING_RULE) + "\n",
             salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
@@ -1556,7 +1554,7 @@ class TextGen:
             relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         prompt = OUTREACH_PROMPT.format(
             language_rule=language_rule(russian), style=_STYLE_RULES,
-            tone=manner_block(profile, russian=russian, with_closing=False) or tone_rules(tone, russian=russian, with_closing=False),
+            tone=manner_block(self._voice(), russian=russian, with_closing=False) or tone_rules(tone, russian=russian, with_closing=False),
             profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
             grade_rule=IC_FRAMING_RULE + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
@@ -1604,6 +1602,11 @@ class TextGen:
             return parse_sample_verdict(raw, cfg.voice.instruction_words)
         except Exception as exc:
             return _style_data_error(exc)
+
+    def _voice(self) -> dict:
+        """The person's saved voice (`core.person_voice`); `{}` without a DB or a record."""
+        db = getattr(self, "db", None)
+        return person_voice.load(db) if db is not None else {}
 
     def extract_voice_rules(self, samples: Sequence[str], known: Sequence[str], *, cfg) -> list[str] | None:
         """3-6 voice rules from the person's own samples (#190 Ч2); `known` = rules already confirmed/rejected.

@@ -13,7 +13,7 @@
 - `Question` / `QUESTIONS` — 6 вопросов (id, текст, варианты `(value, подпись кнопки)`), данные легко менять; `CHOICES` —
   единственная таблица допустимых значений (`parse_answers`, `manner_from_dict`, `manner_state` берут её).
 - `parse_answers(answers)` — ответы → `Manner`; не хватает/неизвестное значение → `None` (неполная анкета, не вердикт).
-- `manner_to_dict` / `manner_from_dict` — вид для `style.manner` в YAML профиля; обратное строгое (плохое значение → `None`,
+- `manner_to_dict` / `manner_from_dict` — вид манеры в записи голоса (`core.person_voice`; до #193 — `style.manner` профиля); обратное строгое (плохое значение → `None`,
   лишние ключи вроде `stats` игнорируются).
 - `sample_stats(samples)` — доли 0..1 по фразам: `capital_start`, `paren_end` («)» в конце), `emoji`, `long_dash` (— и –),
   `hyphen_dash` (« - »), `ellipsis`, `exclaim`, `period_end`; `words_avg`, `phrases` (число), `comma_chto` (доля запятых
@@ -28,7 +28,7 @@
 - `infer_gender(samples)` — только глагол прошедшего времени после «я» (с редкими наречиями): «я сделал/сделала»; окончания
   -ол/-эл (угол, стол) и несколько существительных на -ал (зал, вокзал…) не считаются; «(а)», прилагательные («рад»), EN,
   отсутствие или конфликт форм → `None`.
-- `manner_from_style(style)` — `profile.style` → `(Manner, stats)` сохранённой `style.manner` (stats — только числа) или `None`.
+- `manner_from_style(style)` — style-образный dict (запись `person_voice`) → `(Manner, stats)` ключа `manner` (stats — только числа) или `None`.
   Потребитель — `core.text_gen.manner_block` (старый модуль писем, #190 Ч1) и `style_gate.has_manner`.
 - `manner_rules(manner, stats, language, *, edges=True)` — `edges=False` убирает первое правило «приветствие ставит код»: у старого
   модуля такого кода нет, приветствие/закрытие описывает его промпт. — строки «- …»: (1) начало/конец формальные, манера — только середина; (2) заглавные /
@@ -48,5 +48,5 @@
 S4 `letter_engine` (`manner_rules` в промпт LLM-2, `manner.gender` в `letter_checks`).
 
 ## Таблицы / хранение
-`style.manner` в YAML профиля: `manner_to_dict(...)` + `stats` + `updated_at`. Образцы (замаскированные) — `kv`
-`manner_samples:<ключ профиля>`; черновик шага — `kv` `manner_draft`.
+Манера — ОДНА на человека (#193): ключ `manner` записи `person_voice` (kv): `manner_to_dict(...)` + `stats` + `updated_at`; образцы (замаскированные) — там же,
+ключ `samples` (`docs/modules/person_voice.md`); черновик шага — `kv` `manner_draft`.

@@ -190,7 +190,7 @@ def test_hh_persists_variant_without_showing_it(monkeypatch):
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(return_value=Decision('send', 'Draft')))
-    db = SimpleNamespace(hh_get=Mock(return_value={}), hh_save_cover_draft=Mock(return_value=True))
+    db = SimpleNamespace(hh_get=Mock(return_value={}), hh_save_cover_draft=Mock(return_value=True), get_meta=Mock(return_value=None))
     ctx = SimpleNamespace(notifier=nf, db=db,
                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: Profile(style=APPROVED)),
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))

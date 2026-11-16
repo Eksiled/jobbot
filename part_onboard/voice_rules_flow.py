@@ -1,6 +1,6 @@
 """Telegram I/O for «правила голоса» (#190 Ч2): the bot's LLM extracts 3-6 rules from the saved manner samples, the person
-switches each on/off with buttons and saves. Confirmed rules -> `style.voice_rules` (and into letters via
-`core.text_gen.manner_block`), switched-off ones are stored as `rejected` and never offered again.
+switches each on/off with buttons and saves. Confirmed rules -> the person's voice record `core.person_voice` (ONE for all profiles, #193; into
+letters via `core.text_gen.manner_block`), switched-off ones are stored as `rejected` and never offered again.
 
 Entry points: `propose` right after the manner step (`manner_flow._finish`) and the «🧬 Правила голоса» button of the style
 menu (`ovr:menu`). Rules/statuses/draft logic is pure — `core/voice_rules.py`. No sample text is written to the log.
@@ -17,17 +17,18 @@ from datetime import UTC, datetime
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from core import person_voice
 from core import voice_rules as vr
-from part_onboard.manner_flow import SAMPLES_KEY
 
 _LOG = logging.getLogger(__name__)
 PREFIX = "ovr:"
 DRAFT_KEY = "voice_rules_draft"
-RUNNING: set[str] = set()     # shared with voice_learning_flow; profile keys with an LLM call in flight (double click protection)
+RUNNING: set[str] = set()     # shared with voice_learning_flow; holds RUN_KEY while an LLM call is in flight (double click protection)
+RUN_KEY = "voice"
 
 MENU_LABEL = "🧬 Правила голоса"
 TEXT_WORKING = "Смотрю на твои образцы — выделяю черты манеры…"
-TEXT_NO_SAMPLES = "Нет сохранённых образцов для этого профиля. Сначала пройди «✍️ Манера письма»."
+TEXT_NO_SAMPLES = "Нет сохранённых образцов. Сначала пройди «✍️ Манера письма»."
 TEXT_NO_LLM = "Нейросеть сейчас недоступна — попробуй позже из меню «Стиль писем» → «🧬 Правила голоса»."
 TEXT_FAILED = "Не получилось выделить правила (нейросеть недоступна или ответила непонятно). Попробуем ещё раз?"
 TEXT_NOTHING_NEW = "Новых черт не нашёл — всё, что заметно в образцах, ты уже обработал(а)."
@@ -65,8 +66,8 @@ def draft_text(draft):
     return template.format(items="\n".join(f"{i + 1}. {text}" for i, text in enumerate(draft["rules"])))
 
 
-def _retry_markup(key):
-    return _kb([[("🔁 Повторить", f"{PREFIX}again:{key}"), ("Позже", f"{PREFIX}later")]])
+def _retry_markup():
+    return _kb([[("🔁 Повторить", f"{PREFIX}again"), ("Позже", f"{PREFIX}later")]])
 
 
 def load_draft(db):
@@ -99,27 +100,9 @@ def pending_draft(ctx):
     return draft
 
 
-def _binding(ctx, key):
-    return next((b for b in ctx.app.cfg.resumes if b.key == key), None)
-
-
-def style_of(ctx, key):
-    profile = ctx.app.profiles.get(key)
-    return dict(getattr(profile, "style", None) or {}) if profile is not None else None
-
-
-def _samples(ctx, key):
-    raw = ctx.db.get_meta(SAMPLES_KEY + key)
-    try:
-        data = json.loads(raw) if raw else None
-    except ValueError:
-        data = None
-    return data if isinstance(data, list) and data and all(isinstance(x, str) and x for x in data) else None
-
-
-async def propose(ctx, message, profile_key, *, extra_known=()):
-    """Extract rules from the saved samples of `profile_key` and show the confirmation screen. Never raises."""
-    if profile_key in RUNNING:
+async def propose(ctx, message, *, extra_known=()):
+    """Extract rules from the saved manner samples and show the confirmation screen. Never raises."""
+    if RUN_KEY in RUNNING:
         await message.answer("Уже выделяю правила — подожди минуту.")
         return
     live = pending_draft(ctx)
@@ -127,52 +110,48 @@ async def propose(ctx, message, profile_key, *, extra_known=()):
         await message.answer("Сначала ответь на предложение правил по твоим правкам выше (или нажми «❌ Не надо») — "
                              "потом выделю правила заново.")
         return
-    style = style_of(ctx, profile_key)
-    samples = _samples(ctx, profile_key)
-    if style is None or samples is None:
+    voice = person_voice.load(ctx.db)
+    samples = person_voice.samples(voice)
+    if samples is None:
         await message.answer(TEXT_NO_SAMPLES)
         return
     if getattr(ctx, "textgen", None) is None:
         await message.answer(TEXT_NO_LLM)
         return
-    RUNNING.add(profile_key)
+    RUNNING.add(RUN_KEY)
     try:
         await message.answer(TEXT_WORKING)
-        known = [*vr.known_texts(style), *extra_known]
+        known = [*vr.known_texts(voice), *extra_known]
         try:
             rules = await asyncio.to_thread(ctx.textgen.extract_voice_rules, samples, known, cfg=ctx.app.cfg)
         except Exception as exc:  # noqa: BLE001 — сбой нейросети ≠ «правил нет»
             _LOG.warning("Voice rules extraction crashed: %s", type(exc).__name__)
             rules = None
         if rules is None:
-            await message.answer(TEXT_FAILED, reply_markup=_retry_markup(profile_key))
+            await message.answer(TEXT_FAILED, reply_markup=_retry_markup())
             return
         if not rules:
             await message.answer(TEXT_NOTHING_NEW)
             return
-        draft = vr.new_draft(secrets.token_hex(3), profile_key, rules)
+        draft = vr.new_draft(secrets.token_hex(3), rules)
         save_draft(ctx.db, draft)
         await message.answer(draft_text(draft), reply_markup=draft_markup(draft))
     finally:
-        RUNNING.discard(profile_key)
+        RUNNING.discard(RUN_KEY)
 
 
-def _write(ctx, key, decisions):
-    """Store decisions in `style.voice_rules` (other style fields kept). Raises on a failed write."""
-    import part_onboard
-    binding = _binding(ctx, key)
-    current = style_of(ctx, key)
-    if binding is None or current is None:
-        raise LookupError("profile is not loaded")      # не затираем style пустым словарём
-    rules = vr.with_decisions(current, decisions, datetime.now(UTC).isoformat())
-    part_onboard.update_profile_yaml(ctx, binding, {"style": {**current, "voice_rules": rules}})
+def _write(ctx, decisions):
+    """Store decisions in the voice record's `voice_rules` (the manner and samples are kept). Raises on a failed write."""
+    person_voice.save(ctx.db, person_voice.with_rule_decisions(person_voice.load(ctx.db), decisions,
+                                                               datetime.now(UTC).isoformat()))
 
 
-def current_text(ctx, key):
-    texts = vr.confirmed_texts(style_of(ctx, key))
+def current_text(ctx):
+    texts = vr.confirmed_texts(person_voice.load(ctx.db))
     if not texts:
         return "Подтверждённых правил голоса пока нет."
-    return "Правила голоса, которые используются в письмах:\n\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
+    return ("Правила голоса, которые используются в письмах всех профилей:\n\n"
+            + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts)))
 
 
 def _tag(text):
@@ -180,37 +159,26 @@ def _tag(text):
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
 
 
-def current_markup(ctx, key):
-    texts = vr.confirmed_texts(style_of(ctx, key))
-    buttons = [(f"🗑 {i + 1}", f"{PREFIX}rm:{key}:{_tag(t)}") for i, t in enumerate(texts)]
+def current_markup(ctx):
+    texts = vr.confirmed_texts(person_voice.load(ctx.db))
+    buttons = [(f"🗑 {i + 1}", f"{PREFIX}rm:{_tag(t)}") for i, t in enumerate(texts)]
     rows = [buttons[n:n + 3] for n in range(0, len(buttons), 3)]
-    rows.append([("🔁 Выделить заново", f"{PREFIX}again:{key}")])
+    rows.append([("🔁 Выделить заново", f"{PREFIX}again")])
     return _kb(rows)
 
 
-async def _show_current(ctx, message, key):
-    await message.answer(current_text(ctx, key), reply_markup=current_markup(ctx, key))
-
-
-async def _menu(ctx, cb):
-    keys = [b.key for b in ctx.app.cfg.resumes]
-    await cb.answer()
-    if len(keys) == 1:
-        await _show_current(ctx, cb.message, keys[0])
-    elif keys:
-        await cb.message.answer("Для какого профиля показать правила голоса?",
-                                reply_markup=_kb([[(key, f"{PREFIX}pick:{key}")] for key in keys]))
-    else:
-        await cb.message.answer("Правила голоса настраиваются для профилей из меню; такого профиля сейчас нет.")
+async def _show_current(ctx, message):
+    await message.answer(current_text(ctx), reply_markup=current_markup(ctx))
 
 
 async def on_callback(ctx, cb):
     action, _, rest = cb.data[len(PREFIX):].partition(":")
     if action == "menu":
-        await _menu(ctx, cb)
+        await cb.answer()
+        await _show_current(ctx, cb.message)
         return
-    if action in ("pick", "again", "later", "rm"):
-        await _key_action(ctx, cb, action, rest)
+    if action in ("again", "later", "rm"):
+        await _simple_action(ctx, cb, action, rest)
         return
     run, _, payload = rest.partition(":")
     draft = load_draft(ctx.db)
@@ -229,51 +197,43 @@ async def on_callback(ctx, cb):
     if action in ("save", "no"):
         decisions = vr.draft_decisions(draft) if action == "save" else [(t, vr.REJECTED) for t in draft["rules"]]
         try:
-            _write(ctx, draft["profile_key"], decisions)
+            _write(ctx, decisions)
         except Exception as exc:  # noqa: BLE001
-            _LOG.warning("Could not save voice rules for %s: %s", draft["profile_key"], type(exc).__name__)
-            await cb.answer("Не удалось записать в профиль — нажми ещё раз.", show_alert=True)
+            _LOG.warning("Could not save voice rules: %s", type(exc).__name__)
+            await cb.answer("Не удалось записать — нажми ещё раз.", show_alert=True)
             return
         ctx.db.delete_meta(DRAFT_KEY)
         await cb.answer()
         kept = sum(1 for _, s in decisions if s == vr.CONFIRMED)
-        await cb.message.answer(f"Сохранено правил: {kept} из {len(decisions)}. Они будут учитываться в письмах."
+        await cb.message.answer(f"Сохранено правил: {kept} из {len(decisions)}. Они будут учитываться в письмах всех профилей."
                                 if kept else "Хорошо, эти правила использовать не буду и предлагать их больше не стану.")
         return
     if action == "redo" and draft.get("kind") == vr.DRAFT_SAMPLES:
         ctx.db.delete_meta(DRAFT_KEY)
         await cb.answer()
-        await propose(ctx, cb.message, draft["profile_key"], extra_known=draft["rules"])
+        await propose(ctx, cb.message, extra_known=draft["rules"])
         return
     await cb.answer("Кнопка устарела.", show_alert=True)
 
 
-async def _key_action(ctx, cb, action, key):
-    if action == "later":
-        await cb.answer()
-        return
-    if action != "rm" and _binding(ctx, key) is None:
-        await cb.answer("Кнопка устарела.", show_alert=True)
-        return
+async def _simple_action(ctx, cb, action, tag):
     await cb.answer()
-    if action == "pick":
-        await _show_current(ctx, cb.message, key)
-    elif action == "again":
-        await propose(ctx, cb.message, key)
-    else:       # rm:<key>:<tag> — move a confirmed rule to rejected
-        profile_key, _, tag = key.rpartition(":")
-        texts = vr.confirmed_texts(style_of(ctx, profile_key)) if _binding(ctx, profile_key) else []
-        text = next((t for t in texts if _tag(t) == tag), None)
-        if text is None:
-            await cb.message.answer("Кнопка устарела.")
-            return
-        try:
-            _write(ctx, profile_key, [(text, vr.REJECTED)])
-        except Exception as exc:  # noqa: BLE001
-            _LOG.warning("Could not remove voice rule for %s: %s", profile_key, type(exc).__name__)
-            await cb.message.answer("Не удалось записать в профиль — попробуй ещё раз.")
-            return
-        await _show_current(ctx, cb.message, profile_key)
+    if action == "later":
+        return
+    if action == "again":
+        await propose(ctx, cb.message)
+        return
+    text = next((t for t in vr.confirmed_texts(person_voice.load(ctx.db)) if _tag(t) == tag), None)   # rm:<tag> → rejected
+    if text is None:
+        await cb.message.answer("Кнопка устарела.")
+        return
+    try:
+        _write(ctx, [(text, vr.REJECTED)])
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("Could not remove voice rule: %s", type(exc).__name__)
+        await cb.message.answer("Не удалось записать — попробуй ещё раз.")
+        return
+    await _show_current(ctx, cb.message)
 
 
 def register(ctx):

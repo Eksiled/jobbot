@@ -8,6 +8,7 @@
 Модуль без I/O. Шаг в боте — `part_onboard/manner_flow.py` (раздел в `part_onboard.md`).
 
 ## Публичные методы и зачем
+- `core/manner_edit` (#194, чистый): `describe` (значения словами), `current_value`/`value_label` (хранимое значение → id варианта/подпись), `is_valid` (допустимо ли значение), `options`/`question_text`, `with_param(voice, param, value, at)` — смена одного параметра записи голоса (род: male/female/none→`None`), `is_valid_record`. Экран — `part_onboard/manner_flow.py`.
 - `Manner` — `capitals` (upper/lower/mixed), `emoji` (none/rare/often), `paren_smiley` (bool), `length` (short/medium/long),
   `address` (ty/vy/mixed), `informality` (formal/light/casual), `gender` (male/female/None).
 - `Question` / `QUESTIONS` — 6 вопросов (id, текст, варианты `(value, подпись кнопки)`), данные легко менять; `CHOICES` —

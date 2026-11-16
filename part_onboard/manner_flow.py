@@ -2,7 +2,7 @@
 (`core.person_voice`: one manner for all profiles, #193).
 
 Entry points (#190): the «✍️ Настроить манеру» button of `core.style_gate.ask` (-> `start`) and the «✍️ Манера письма»
-button of the style menu (`omanner:menu`, starts at once — no profile choice). `register(ctx)` is called from `part_onboard`; the rules reach the old
+button of the style menu (`omanner:menu`: saved manner -> the parameter screen #194, none -> starts the step). `register(ctx)` is called from `part_onboard`; the rules reach the old
 letters module through `core.text_gen.manner_block`. The old `style_flow` only got the menu button.
 """
 from __future__ import annotations
@@ -12,11 +12,13 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aiogram import F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from core import person_voice, style_gate
+from core import manner_edit, person_voice, style_gate
 from core.letter_manner import (
     QUESTIONS,
     ai_like_flags,
@@ -27,6 +29,7 @@ from core.letter_manner import (
     parse_answers,
     sample_stats,
 )
+from core.text_gen import letter_includes_salary
 from core.voice import Accepted, Reject, SampleInput, check_sample
 from part_onboard import form_flow
 from part_onboard import manner_state as state
@@ -198,7 +201,13 @@ async def on_callback(ctx, cb):
     action, _, rest = cb.data[len(PREFIX):].partition(":")
     if action == "menu":
         await cb.answer()
-        await start(ctx)
+        if _saved_manner(ctx) is not None:
+            await show_screen(ctx, cb.message)
+        else:
+            await start(ctx)
+        return
+    if action in SCREEN_ACTIONS:
+        await _screen_callback(ctx, cb, action, rest)
         return
     if action == "cv":
         await _conflict_pick(ctx, cb, rest)
@@ -243,6 +252,167 @@ async def on_callback(ctx, cb):
         await _prompt(cb.message, updated)
         return
     await cb.answer("Кнопка устарела.", show_alert=True)
+
+
+# ---------------------------------------- «✍️ Манера письма»: экран параметров (#194) ----------------------------------------
+
+SCREEN_ACTIONS = frozenset({"sc", "p", "v", "sal", "redo"})
+TEXT_SCREEN = "✍️ Манера письма — общая для всех профилей.\nНажми на параметр, чтобы изменить. Образцы не понадобятся."
+TEXT_SALARY_NOTE = "З/п в письмах — настройка профиля (по умолчанию «нет»)."
+
+
+def _saved_manner(ctx) -> dict | None:
+    """The saved manner record when it is valid, else None (no manner / broken record)."""
+    manner = person_voice.load(ctx.db).get("manner")
+    return manner if manner_edit.is_valid_record(manner) else None
+
+
+def _single_mode(app) -> bool:
+    """`config/profile.local.yaml` exists: the one profile is `app.profile` (resumes, if any, are ignored by the loader)."""
+    from core.config import is_single_mode
+    return is_single_mode(Path(app.root))
+
+
+def salary_profiles(ctx) -> list[tuple[str, str, bool]]:
+    """[(key, title, letter_include_salary)] of the loaded profiles; single-profile installs -> one row `default`."""
+    app = ctx.app
+    rows = []
+    for binding in ([] if _single_mode(app) else getattr(getattr(app, "cfg", None), "resumes", None) or []):
+        profile = (getattr(app, "profiles", None) or {}).get(binding.key)
+        if profile is None:
+            _LOG.warning("Profile %s is not loaded", binding.key)
+            continue
+        rows.append((binding.key, binding.title or binding.key, letter_includes_salary(profile)))
+    if not rows and getattr(app, "profile", None) is not None:
+        profile = app.profile
+        rows.append(("default", getattr(profile, "headline", "") or "Профиль", letter_includes_salary(profile)))
+    return rows
+
+
+def screen_markup(manner: dict, profiles: list[tuple[str, str, bool]]):
+    rows = [[(f"{title}: {value}", f"{PREFIX}p:{param}")] for param, title, value in manner_edit.describe(manner)]
+    for key, title, flag in profiles:
+        rows.append([(f"💰 {title}: з/п в письмах — {'да' if flag else 'нет'}", f"{PREFIX}sal:{key}:{0 if flag else 1}")])
+    rows.append([("🔁 Пройти заново (вопросы + образцы)", f"{PREFIX}redo")])
+    rows.append([("⬅ Назад", "ostyle:menu")])
+    return _kb(rows)
+
+
+def param_markup(manner: dict, param: str):
+    current = manner_edit.current_value(manner, param)
+    rows = [[(("✅ " if value == current else "") + label, f"{PREFIX}v:{param}:{value}")]
+            for value, label in manner_edit.options(param)]
+    rows.append([("⬅ Отмена", f"{PREFIX}sc")])
+    return _kb(rows)
+
+
+async def _edit(message, text, markup):
+    try:
+        await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return                       # повторное нажатие: экран уже такой, дубль не нужен
+        _LOG.info("Could not edit the manner screen (%s); sending a new message", type(exc).__name__)
+        await message.answer(text, reply_markup=markup)
+    except Exception as exc:  # noqa: BLE001 — сообщение могло устареть: шлём новое
+        _LOG.info("Could not edit the manner screen (%s); sending a new message", type(exc).__name__)
+        await message.answer(text, reply_markup=markup)
+
+
+async def show_screen(ctx, message, note: str = ""):
+    manner = _saved_manner(ctx)
+    if manner is None:
+        await start(ctx)
+        return
+    profiles = salary_profiles(ctx)
+    text = (f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
+    await _edit(message, text, screen_markup(manner, profiles))
+
+
+def _set_salary_single(ctx, value: bool):
+    """Single-profile install: write config/profile.local.yaml and re-read the profile."""
+    import yaml
+
+    import part_onboard
+    from core.config import Profile
+    path = ctx.app.root / "config" / "profile.local.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("profile.local.yaml must be a YAML mapping")
+    data["letter_include_salary"] = value
+    profile = Profile.model_validate(data)
+    part_onboard._atomic_profile_write(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    ctx.app.profile = profile
+
+
+def set_salary(ctx, key: str, value: bool) -> bool:
+    """Write `letter_include_salary` of one profile and reload. False — unknown profile; raises on a write error."""
+    import part_onboard
+    if _single_mode(ctx.app):
+        if key != "default":
+            return False
+        _set_salary_single(ctx, value)
+        return True
+    binding = next((b for b in ctx.app.cfg.resumes if b.key == key), None)
+    if binding is None:
+        return False
+    part_onboard.update_profile_yaml(ctx, binding, {"letter_include_salary": value})
+    return True
+
+
+async def _screen_callback(ctx, cb, action, rest):
+    if form_flow.is_busy(ctx):
+        await cb.answer("Сначала закончи анкету.", show_alert=True)
+        return
+    if action == "redo":
+        await cb.answer()
+        await start(ctx)
+        return
+    if _saved_manner(ctx) is None:
+        await cb.answer("Манеры нет — начни шаг заново.", show_alert=True)
+        await start(ctx)
+        return
+    if action == "sc":
+        await cb.answer()
+        await show_screen(ctx, cb.message)
+    elif action == "p":
+        text = manner_edit.question_text(rest)
+        if text is None:
+            await cb.answer("Кнопка устарела.", show_alert=True)
+            return
+        await cb.answer()
+        await _edit(cb.message, text, param_markup(_saved_manner(ctx), rest))
+    elif action == "v":
+        param, _, value = rest.partition(":")
+        updated = manner_edit.with_param(person_voice.load(ctx.db), param, value, datetime.now(UTC).isoformat())
+        if updated is None:
+            await cb.answer("Кнопка устарела.", show_alert=True)
+            return
+        try:
+            person_voice.save(ctx.db, updated)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("Could not save the manner parameter: %s", type(exc).__name__)
+            await cb.answer("Не удалось записать, попробуй ещё раз.", show_alert=True)
+            return
+        label = next((lab for val, lab in manner_edit.options(param) if val == value), value)
+        await cb.answer()
+        await show_screen(ctx, cb.message, f"Сохранено: {manner_edit.TITLES[param]} — {label}")
+    elif action == "sal":
+        key, _, flag = rest.rpartition(":")
+        if flag not in ("0", "1"):
+            await cb.answer("Кнопка устарела.", show_alert=True)
+            return
+        try:
+            known = set_salary(ctx, key, flag == "1")
+        except Exception as exc:  # noqa: BLE001 — запись YAML не молчит
+            _LOG.warning("Could not switch letter_include_salary of %s: %s", key, type(exc).__name__)
+            await cb.answer("Не удалось записать профиль — проверь лог.", show_alert=True)
+            return
+        if not known:
+            await cb.answer("Профиль не найден.", show_alert=True)
+            return
+        await cb.answer()
+        await show_screen(ctx, cb.message, f"З/п в письмах: {'да' if flag == '1' else 'нет'}")
 
 
 def _styles(ctx) -> dict:

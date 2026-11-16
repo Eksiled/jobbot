@@ -164,17 +164,33 @@ def common_cursor(old_cursors: Mapping[str, str]) -> str | None:
     return min(old_cursors.values()) if old_cursors else None
 
 
+def _retire_old_keys(db, styles: Mapping[str, Any], old_cursors: Mapping[str, str]) -> None:
+    """Fold the per-profile cursors into the one `CURSOR_KEY` (oldest wins, an existing one is kept) and delete the
+    per-profile kv keys of the #190 era. Called only when nothing is waiting for them (not in the «conflict» state)."""
+    cursor = common_cursor(old_cursors)
+    if cursor and db.get_meta(CURSOR_KEY) is None:
+        db.set_meta(CURSOR_KEY, cursor)
+    for k in styles:
+        for prefix in (OLD_SAMPLES_PREFIX, OLD_CURSOR_PREFIX, OLD_TOLD_PREFIX):
+            if db.get_meta(prefix + k) is not None:
+                db.delete_meta(prefix + k)
+
+
 def migrate(db, styles: Mapping[str, Any], chosen: int | None = None) -> tuple[str, Plan]:
     """Move per-profile voice data into the shared record. Idempotent: an existing record is never touched.
 
-    Returns `(status, plan)`: `"exists"` (already moved or set by the person), `"nothing"` (no data in profiles),
-    `"done"` (written), `"conflict"` (different manners and `chosen` not given: nothing written, the owner decides).
+    Returns `(status, plan)`: `exists` (already moved or set by the person), `nothing` (no data in profiles),
+    `done` (written), `conflict` (different manners and `chosen` not given/invalid: nothing written, the owner decides).
+    Old per-profile kv keys are retired in every state except `conflict` — there the chosen manner may still need the
+    samples of its profile, so they stay until the choice is made.
     """
-    if exists(db):
-        return "exists", Plan()
     cursors = {k: v for k in styles if (v := db.get_meta(OLD_CURSOR_PREFIX + k))}
+    if exists(db):
+        _retire_old_keys(db, styles, cursors)
+        return "exists", Plan()
     plan = plan_migration(styles, cursors)
     if plan.empty:
+        _retire_old_keys(db, styles, cursors)
         return "nothing", plan
     if len(plan.candidates) > 1 and chosen is None:
         return "conflict", plan
@@ -190,11 +206,5 @@ def migrate(db, styles: Mapping[str, Any], chosen: int | None = None) -> tuple[s
         if isinstance(data, list) and data and all(isinstance(x, str) and x for x in data):
             samples_by_key[k] = data
     save(db, build_voice(plan, chosen or 0, samples_by_key))
-    cursor = common_cursor(plan.old_cursors)
-    if cursor and db.get_meta(CURSOR_KEY) is None:
-        db.set_meta(CURSOR_KEY, cursor)
-    for k in styles:
-        for prefix in (OLD_SAMPLES_PREFIX, OLD_CURSOR_PREFIX, OLD_TOLD_PREFIX):
-            if db.get_meta(prefix + k) is not None:
-                db.delete_meta(prefix + k)
+    _retire_old_keys(db, styles, plan.old_cursors)
     return "done", plan

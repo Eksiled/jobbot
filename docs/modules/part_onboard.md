@@ -593,7 +593,7 @@ CV, загруженный в бот, сохраняется как файл д�
   последний образец, иначе ответ) и «✖ Отмена»; кнопка чужого прохождения (`run`) → «Кнопка устарела».
 - `manner_state` (чистый): `new_draft(need)`, `check_draft`, `step` (question/sample/done — выводится из данных),
   `current_question`, `answer` (только на текущий вопрос), `accept_sample`, `back`. Черновик — `kv` `manner_draft`.
-- **Перенос при старте (#193):** `part_onboard.setup` после `register` зовёт `manner_flow.migrate_voice(ctx)` — разово переносит `style.manner`/`style.voice_rules`
+- **Перенос при старте (#193; в single-режиме источник — `app.profile` под ключом `default`):** `part_onboard.setup` после `register` зовёт `manner_flow.migrate_voice(ctx)` — разово переносит `style.manner`/`style.voice_rules`
   профилей в общую запись `person_voice` (`core.person_voice.migrate`, `docs/modules/person_voice.md`). Одинаковые манеры (кроме `stats`/`updated_at`) → берётся
   самая свежая молча (INFO в лог); РАЗНЫЕ → WARN + сообщение владельцу с кнопкой на каждую (`omanner:cv:<i>:<тег>`, тег — хэш ключей профилей; устаревшая кнопка
   → «Кнопка устарела»), до выбора общей манеры нет. Сбой переноса — WARN, старт не ломается; повтор при каждом старте, пока записи нет.

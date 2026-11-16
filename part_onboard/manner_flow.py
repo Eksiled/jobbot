@@ -246,8 +246,12 @@ async def on_callback(ctx, cb):
 
 
 def _styles(ctx) -> dict:
-    """`style` of every loaded profile ({key: dict}) — the source of the one-time move into the shared voice record."""
-    return {key: dict(style) for key, profile in (getattr(ctx.app, "profiles", None) or {}).items()
+    """`style` of every loaded profile ({key: dict}) — the source of the one-time move into the shared voice record.
+    Single-profile installs (no `app.profiles`) use `app.profile` under the key `default`."""
+    profiles = getattr(ctx.app, "profiles", None) or {}
+    if not profiles and getattr(ctx.app, "profile", None) is not None:
+        profiles = {"default": ctx.app.profile}
+    return {key: dict(style) for key, profile in profiles.items()
             if isinstance(style := getattr(profile, "style", None), dict)}
 
 

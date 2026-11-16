@@ -211,3 +211,65 @@ def test_gate_uses_person_manner_for_every_profile():
     assert not style_gate.person_style_missing(ctx) and style_gate.has_manner(ctx)
     person_voice.save(db, {"manner": {"capitals": "x"}})                        # битая запись — не манера
     assert style_gate.style_missing(ctx, a)
+
+
+# ------------------------------------------------------------------ #193 second pass
+
+def test_single_mode_profile_is_migrated():
+    ctx, sent = _ctx({})
+    ctx.app.profile = SimpleNamespace(style={"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]})
+    asyncio.run(manner_flow.migrate_voice(ctx))
+    voice = person_voice.load(ctx.db)
+    assert voice["manner"]["capitals"] == "lower" and len(voice["voice_rules"]) == 1 and not sent
+
+
+def test_old_keys_kept_while_waiting_for_choice_then_retired():
+    db = _Db()
+    db.kv.update({"manner_samples:a": json.dumps(["s1", "s2"]), "voice_learn_cursor:a": "2026-11-16T09:00:00"})
+    styles = {"a": {"manner": _manner("2026-11-10T00:00:00+00:00")},
+              "b": {"manner": _manner("2026-11-16T00:00:00+00:00", capitals="upper")}}
+    assert person_voice.migrate(db, styles)[0] == "conflict"
+    assert "manner_samples:a" in db.kv and "voice_learn_cursor:a" in db.kv            # данные целы до выбора
+    assert person_voice.migrate(db, styles, chosen=1)[0] == "done"                  # «a» (lower) — второй кандидат
+    assert person_voice.load(db)["samples"] == ["s1", "s2"]
+    assert db.kv[person_voice.CURSOR_KEY] == "2026-11-16T09:00:00" and not [k for k in db.kv if ":" in k]
+
+
+def test_old_keys_retired_when_record_exists_or_nothing_to_move():
+    db = _Db()
+    person_voice.save(db, {"manner": _manner()})
+    db.kv.update({"manner_samples:a": "[]", "voice_learn_cursor:a": "2026-11-16T09:00:00", "voice_learn_nomanner_told:a": "1"})
+    assert person_voice.migrate(db, {"a": {}})[0] == "exists"
+    assert db.kv[person_voice.CURSOR_KEY] == "2026-11-16T09:00:00" and not [k for k in db.kv if ":" in k]
+    db2 = _Db()
+    db2.kv["voice_learn_cursor:a"] = "2026-11-15T00:00:00"
+    assert person_voice.migrate(db2, {"a": {}})[0] == "nothing"
+    assert db2.kv == {person_voice.CURSOR_KEY: "2026-11-15T00:00:00"}
+
+
+def test_chosen_out_of_range_changes_nothing():
+    db = _Db()
+    styles = {"a": {"manner": _manner()}, "b": {"manner": _manner(capitals="upper")}}
+    for bad in (2, -1, 99):
+        assert person_voice.migrate(db, styles, chosen=bad)[0] == "conflict" and not person_voice.exists(db)
+
+
+def test_conflict_button_with_bad_tag_or_index_is_stale():
+    ctx, sent = _ctx({"a": {"manner": _manner("2026-11-10T00:00:00+00:00")},
+                      "b": {"manner": _manner("2026-11-16T00:00:00+00:00", capitals="upper")}})
+    asyncio.run(manner_flow.migrate_voice(ctx))
+
+    class Cb:
+        def __init__(self, data):
+            self.data, self.alerts = data, []
+            self.message = SimpleNamespace(answer=None)
+
+        async def answer(self, text=None, show_alert=False):
+            self.alerts.append(text)
+
+    good = [b.callback_data for row in sent[0][1].inline_keyboard for b in row][0]
+    for data in ("omanner:cv:0:zzzzzz", "omanner:cv:9:" + good.rsplit(":", 1)[1], "omanner:cv:x:abc", "omanner:cv:",
+                 "omanner:cv:1:" + good.rsplit(":", 1)[1]):                           # тег чужого кандидата
+        cb = Cb(data)
+        asyncio.run(manner_flow.on_callback(ctx, cb))
+        assert cb.alerts == ["Кнопка устарела."] and not person_voice.exists(ctx.db)

@@ -20,7 +20,7 @@
 - `migrate(db, styles, chosen=None) -> (status, plan)` — разовый перенос: `exists` (запись есть — НИЧЕГО не трогает, идемпотентно),
   `nothing` (в профилях пусто), `conflict` (разные манеры и `chosen` не задан — не пишет, владельцу вопрос), `done`. При `done`:
   образцы из kv `manner_samples:<ключ>` (профиль-источник первым), курсор обучения = самый старый из `voice_learn_cursor:<ключ>`
-  (ничего не пропустится) в `voice_learn_cursor`; старые per-profile kv-ключи удаляются.
+  (ничего не пропустится) в `voice_learn_cursor`; старые per-profile kv-ключи удаляются; то же в состояниях `exists`/`nothing` (курсоры сворачиваются в общий, если его нет), но НЕ в `conflict` — до выбора выбранной манере ещё нужны образцы своего профиля.
 - Константы: `KEY`, `CURSOR_KEY` (`voice_learn_cursor`), `TOLD_KEY` (`voice_learn_nomanner_told`).
 
 ## Инварианты

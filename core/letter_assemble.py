@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from functools import lru_cache
 
 from core.config import LettersCfg
 from core.letter_pieces import Language, Letter, Piece, PieceKind, Platform
@@ -16,6 +17,11 @@ from core.letter_pieces import Language, Letter, Piece, PieceKind, Platform
 CONTACT_KEYS = ("telegram", "email", "phone")
 # Куски, которые вправе писать нейросеть, — в порядке письма (ответы и кодовые фразы идут первыми: решение владельца 16.11).
 LLM_KINDS: tuple[PieceKind, ...] = ("answers", "hook", "why_me")
+
+
+@lru_cache(maxsize=1)
+def _default_cfg() -> LettersCfg:
+    return LettersCfg()
 
 
 def greeting(now_local: datetime, language: Language, cfg: LettersCfg) -> str:
@@ -63,7 +69,7 @@ def format_line(asks_format: bool, asks_location: bool, profile_scoring: Mapping
     Нет в профиле значения для того, о чём спросили, — не додумываем: `None` (или строка только про то, что есть)."""
     if not (asks_format or asks_location):
         return None
-    cfg = cfg or LettersCfg()
+    cfg = cfg or _default_cfg()
     lang = "ru" if language == "ru" else "en"
     scoring = profile_scoring or {}
     names = cfg.format_names.get(lang, {})
@@ -75,13 +81,14 @@ def format_line(asks_format: bool, asks_location: bool, profile_scoring: Mapping
     if asks_location:
         place = (_as_list(scoring.get("location_country")) or [""])[0]
     templates = cfg.format_templates.get(lang, {})
-    if fmt and place:
-        return templates["both"].format(format=fmt, location=place) if "both" in templates else None
-    if fmt:
-        return templates["format"].format(format=fmt) if "format" in templates else None
-    if place:
-        return templates["location"].format(location=place) if "location" in templates else None
-    return None
+    if fmt and place and "both" in templates:
+        return templates["both"].format(format=fmt, location=place)
+    parts = []  # нет шаблона «both» — собираем из двух одиночных, ничего не теряем
+    if fmt and "format" in templates:
+        parts.append(templates["format"].format(format=fmt))
+    if place and "location" in templates:
+        parts.append(templates["location"].format(location=place))
+    return " ".join(parts) or None
 
 
 def assemble(*, platform: Platform, language: Language, llm_parts: Mapping[PieceKind, str], code_phrases: Sequence[str],

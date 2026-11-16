@@ -962,14 +962,25 @@ class LettersGreetingCfg(BaseModel):
     en: str = "Hey"
     hours: dict[str, int] = Field(default_factory=lambda: {"morning": 5, "day": 12, "evening": 18})  # начало периода, локальное время
 
-    @field_validator("hours")
+    @field_validator("ru", mode="before")
     @classmethod
-    def _validate_hours(cls, value: dict[str, int]) -> dict[str, int]:
-        if set(value) != {"morning", "day", "evening"} or any(not 0 <= h <= 23 for h in value.values()):
-            raise ValueError("greeting.hours: keys morning/day/evening, values 0..23")
-        if not value["morning"] < value["day"] < value["evening"]:
-            raise ValueError("greeting.hours must increase: morning < day < evening")
-        return value
+    def _validate_ru(cls, value):
+        keys = ("morning", "day", "evening")
+        if isinstance(value, dict) and set(value) == set(keys) and all(isinstance(v, str) and v.strip() for v in value.values()):
+            return value
+        logging.getLogger(__name__).warning("Invalid letters.greeting.ru %r; using defaults", value)
+        return {"morning": "Доброе утро", "day": "Добрый день", "evening": "Добрый вечер"}
+
+    @field_validator("hours", mode="before")
+    @classmethod
+    def _validate_hours(cls, value):
+        ok = (isinstance(value, dict) and set(value) == {"morning", "day", "evening"}
+              and all(type(h) is int and 0 <= h <= 23 for h in value.values())
+              and value["morning"] < value["day"] < value["evening"])
+        if ok:
+            return value
+        logging.getLogger(__name__).warning("Invalid letters.greeting.hours %r; using defaults", value)
+        return {"morning": 5, "day": 12, "evening": 18}
 
 
 class LettersCfg(BaseModel):

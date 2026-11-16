@@ -77,9 +77,12 @@ def test_greeting_en_and_custom_hours():
     assert greeting(datetime(2026, 11, 16, 10), "ru", cfg) == "Добрый день"
 
 
-def test_greeting_hours_validated():
-    with pytest.raises(ValidationError):
-        LettersCfg(greeting={"hours": {"morning": 12, "day": 5, "evening": 18}})
+def test_greeting_bad_hours_and_ru_fall_back_to_defaults(caplog):
+    cfg = LettersCfg(greeting={"hours": {"morning": 12, "day": 5, "evening": 18}, "ru": {"morning": "Привет"}})
+    assert cfg.greeting.hours == {"morning": 5, "day": 12, "evening": 18}
+    assert cfg.greeting.ru["evening"] == "Добрый вечер"
+    assert "Invalid letters.greeting" in caplog.text
+    assert greeting(datetime(2026, 11, 16, 20), "ru", cfg) == "Добрый вечер"  # без KeyError
 
 
 # ---------- closing ----------
@@ -117,6 +120,12 @@ def test_format_line_only_when_asked():
     assert format_line(True, False, scoring) == "Формат работы: только удалённо."
     assert format_line(False, True, scoring) == "Нахожусь: Грузия."
     assert format_line(True, True, scoring) == "Формат работы: только удалённо. Нахожусь: Грузия."
+
+
+def test_format_line_without_both_template_keeps_both_values():
+    cfg = LettersCfg(format_templates={"ru": {"format": "Формат: {format}.", "location": "Локация: {location}."}})
+    scoring = {"format_preference": ["remote_only"], "location_country": "Грузия"}
+    assert format_line(True, True, scoring, cfg=cfg) == "Формат: только удалённо. Локация: Грузия."
 
 
 def test_format_line_en_and_no_salary_and_no_invention():
@@ -310,3 +319,15 @@ def test_addressee_and_manner_keys_load_and_regexes_compile():
     assert not re.search(cfg.addressee_markers["ru"][0], "Мы ищем рекрутера", re.I)
     with pytest.raises(ValidationError):
         LettersCfg(addressee_markers={"ru": ["(bad"]})
+
+
+def test_vacancy_language_undetected_does_not_block():
+    ru_text = "Подбираю инженеров для финтех-компаний и веду полный цикл найма от начала до конца."
+    for vacancy in ("123", "https://example.com/job", ""):
+        assert "wrong_language" not in codes(issues(letter(("why_me", ru_text, "llm")), vacancy=vacancy))
+    en_text = "I recruit engineers for fintech companies and run the full hiring cycle end to end."
+    assert "wrong_language" in codes(issues(letter(("why_me", en_text, "llm")), vacancy="123"))  # язык письма ru
+
+
+def test_gender_nouns_not_flagged():
+    assert gendered_forms("Стимул для роста команды и стол заказов.") == []

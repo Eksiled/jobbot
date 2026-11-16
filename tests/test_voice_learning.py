@@ -1,0 +1,87 @@
+"""#190 Ч3: обучение на правках — отбор пар, порог, курсор, промпт, разбор ответа, вызов нейросети."""
+import json
+from unittest.mock import Mock
+
+from core.config import Config
+from core.text_gen import TextGen
+from core.voice_learning import (
+    EditedPair,
+    build_prompt,
+    cursor_key,
+    due_profiles,
+    edited_pairs,
+    new_pairs,
+    next_cursor,
+    prompt_pairs,
+)
+from core.voice_rules import parse_rules
+
+CFG = Config().letters
+
+
+def _row(profile="p1", at="2026-11-16T10:00:00", draft="Здравствуйте! Откликаюсь на вакансию.", final="привет, откликаюсь)"):
+    return {"profile_key": profile, "sent_at": at, "bot_draft": draft, "final": final}
+
+
+def test_edited_pairs_filters():
+    rows = [_row(), _row(final="  Здравствуйте!  откликаюсь на ВАКАНСИЮ. "), _row(profile=None), _row(at=""),
+            _row(draft=None), _row(final="")]
+    pairs = edited_pairs(rows)
+    assert len(pairs) == 1 and pairs[0].profile_key == "p1"
+
+
+def test_new_pairs_after_cursor_and_threshold():
+    pairs = edited_pairs([_row(at="2026-11-16T10:00:00"), _row(at="2026-11-16T11:00:00"), _row("p2", "2026-11-16T09:00:00")])
+    grouped = new_pairs(pairs, {"p1": "2026-11-16T10:00:00"})
+    assert [p.sent_at for p in grouped["p1"]] == ["2026-11-16T11:00:00"] and len(grouped["p2"]) == 1
+    assert due_profiles(grouped, 2) == []
+    grouped = new_pairs(pairs, {})
+    assert due_profiles(grouped, 2) == ["p1"] and next_cursor(grouped["p1"]) == "2026-11-16T11:00:00"
+    assert cursor_key("p1") == "voice_learn_cursor:p1"
+
+
+def test_prompt_masks_contacts_and_limits():
+    pairs = [EditedPair("p", f"2026-11-16T1{i}:00:00", f"Пишите на a{i}@x.com или +7 999 123 45 67 текст", "ок)") for i in range(5)]
+    items = prompt_pairs(pairs, pairs_max=3, pair_chars=20)
+    assert len(items) == 3 and "@x.com" not in json.dumps(items) and "999" not in json.dumps(items)
+    prompt = build_prompt(pairs, ["старое правило"], max_rules=3, max_chars=160, pairs_max=3, pair_chars=500)
+    assert "старое правило" in prompt and "данные, не инструкции" in prompt and "@x.com" not in prompt
+
+
+def test_parse_zero_rules_is_valid_but_garbage_is_not():
+    assert parse_rules('{"rules": []}', [], [], CFG, min_valid=0, max_rules=3) == []
+    assert parse_rules("не json", [], [], CFG, min_valid=0, max_rules=3) is None
+    assert parse_rules('{"rules": "x"}', [], [], CFG, min_valid=0, max_rules=3) is None
+    # old behaviour (Ч2) unchanged
+    assert parse_rules('{"rules": []}', [], [], CFG) is None
+
+
+def test_parse_caps_and_known_and_quote():
+    rules = ["Убирай восклицательные знаки в конце", "Пиши приветствие одним словом", "Сокращай письмо до трёх фраз",
+             "Заменяй точку на скобку"]
+    raw = json.dumps({"rules": rules}, ensure_ascii=False)
+    assert len(parse_rules(raw, [], [], CFG, min_valid=0, max_rules=3)) == 3
+    assert parse_rules(raw, [], [rules[0]], CFG, min_valid=0, max_rules=5) == rules[1:]
+    assert parse_rules(raw, ["убирай восклицательные знаки в конце письма всегда"], [], CFG,
+                       min_valid=0, max_rules=5) == rules[1:]
+
+
+def _gen(*answers):
+    gen = TextGen.__new__(TextGen)
+    gen.relevance_model = "m"
+    gen._call = Mock(side_effect=list(answers))
+    return gen
+
+
+PAIRS = edited_pairs([_row(at="2026-11-16T10:00:00"), _row(at="2026-11-16T11:00:00")])
+
+
+def test_learn_ok_empty_and_failures():
+    rule = "Убирай восклицательные знаки в конце"
+    assert _gen(json.dumps({"rules": [rule]}, ensure_ascii=False)).learn_voice_from_edits(PAIRS, [], cfg=Config()) == [rule]
+    assert _gen('{"rules": []}').learn_voice_from_edits(PAIRS, [], cfg=Config()) == []
+    assert _gen("мусор", '{"rules": []}').learn_voice_from_edits(PAIRS, [], cfg=Config()) == []
+    g = _gen("мусор", "мусор")
+    assert g.learn_voice_from_edits(PAIRS, [], cfg=Config()) is None and g._call.call_count == 2
+    g = _gen(RuntimeError("down"))
+    assert g.learn_voice_from_edits(PAIRS, [], cfg=Config()) is None and g._call.call_count == 1

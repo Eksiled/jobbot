@@ -85,11 +85,13 @@ def _clean(item: Any, cfg) -> str | None:
     return text
 
 
-def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg) -> list[str] | None:
+def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg, *, min_valid: int | None = None,
+                max_rules: int | None = None) -> list[str] | None:
     """LLM answer -> new rule texts. `None` = the answer is unusable (retry); `[]` = valid but nothing new.
 
     A rule is dropped when it is junk, copies `cfg.voice_rules_copy_words` words in a row from a sample, duplicates an
-    earlier rule or one of `known` (confirmed/rejected). Fewer than `cfg.voice_rules_min` valid rules → `None`.
+    earlier rule or one of `known` (confirmed/rejected). Fewer than `min_valid` (default `cfg.voice_rules_min`) valid rules →
+    `None`; at most `max_rules` (default `cfg.voice_rules_max`) are returned. Ч3 passes `min_valid=0`: «nothing systematic» is valid.
     """
     if not isinstance(raw, str):
         return None
@@ -115,11 +117,11 @@ def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg) -> 
         if any(_near(words, other, cfg.voice_rules_dup_ratio) for _, other in valid):
             continue
         valid.append((text, words))
-    if len(valid) < cfg.voice_rules_min:
+    if len(valid) < (cfg.voice_rules_min if min_valid is None else min_valid):
         return None
     known_words = [_words(k) for k in known]
     fresh = [t for t, w in valid if not any(_near(w, k, cfg.voice_rules_dup_ratio) for k in known_words)]
-    return fresh[:cfg.voice_rules_max]
+    return fresh[:(cfg.voice_rules_max if max_rules is None else max_rules)]
 
 
 # --------------------------- storage in `profile.style` ---------------------------

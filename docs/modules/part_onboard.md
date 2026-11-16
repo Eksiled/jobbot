@@ -585,10 +585,10 @@ CV, загруженный в бот, сохраняется как файл д�
 Новый шаг рядом со `style_flow` (его не трогает). В меню и анкету НЕ подключён: S4 за флагом `letters.engine` вызывает
 `manner_flow.start(ctx, profile_key)` и `register(ctx)`. Логика — `core/letter_manner.py` (`docs/modules/letters_manner.md`).
 - Поток: 6 вопросов `QUESTIONS` кнопками (`question_markup`; `omanner:a:<run>:<вопрос>:<значение>`) → `letters.manner_samples`
-  образцов текстом (по умолчанию 3; `check_sample` с мягкими лимитами `MIN_CHARS`/`MIN_WORDS` + `ai_like_flags`: похожий на ИИ
-  образец отклоняется с объяснением) → `style.manner` целевого профиля (`update_profile_yaml`, прежние поля `style` сохраняются)
+  образцов текстом (по умолчанию 3; `check_sample` с лимитами `voice` и мягкими минимумами `letters.manner_min_chars/words` +
+  `ai_like_flags`/`is_ai_like`: образец с ≥ `letters.manner_ai_min_flags` разных признаков ИИ отклоняется с объяснением) → `style.manner` целевого профиля (`update_profile_yaml`, прежние поля `style` сохраняются)
   + статистика + род (`infer_gender`); замаскированные образцы — `kv` `manner_samples:<ключ>`. Кнопки «⬅ Назад» (снять
   последний образец, иначе ответ) и «✖ Отмена»; кнопка чужого прохождения (`run`) → «Кнопка устарела».
 - `manner_state` (чистый): `new_draft(profile_key, need)`, `check_draft`, `step` (question/sample/done — выводится из данных),
   `current_question`, `answer` (только на текущий вопрос), `accept_sample`, `back`. Черновик — `kv` `manner_draft`.
-- Сбой записи профиля → черновик остаётся на последнем образце, «Назад» и повтор. Без LLM; текст образцов не пишется в лог.
+- Сбой записи профиля → черновик остаётся полным, кнопки «🔁 Повторить запись» (`omanner:retry:<run>`, только на шаге done) и «⬅ Назад». Без LLM; текст образцов не пишется в лог.

@@ -18,6 +18,7 @@ from core.letter_manner import (
     ai_like_flags,
     ai_reject_text,
     infer_gender,
+    is_ai_like,
     manner_to_dict,
     parse_answers,
     sample_stats,
@@ -31,8 +32,6 @@ PREFIX = "omanner:"
 DRAFT_KEY = "manner_draft"
 SAMPLES_KEY = "manner_samples:"      # + profile key; only masked text
 DEFAULT_SAMPLES = 3
-MIN_CHARS = 60                        # a chat message, not a letter: looser than voice.min_chars
-MIN_WORDS = 10
 
 TEXT_INTRO = ("Настроим манеру твоих писем — пара вопросов кнопками, потом несколько твоих настоящих сообщений. "
               "Доступ к твоим чатам не нужен: образцы ты присылаешь сам. Контакты в них будут замаскированы.")
@@ -43,6 +42,10 @@ TEXT_SAMPLE = ("Пришли образец своей живой перепис
 def _kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label, callback_data=data) for label, data in row] for row in rows])
+
+
+def _retry_markup(draft):
+    return _kb([[("🔁 Повторить запись", f"{PREFIX}retry:{draft['run']}")], _nav(draft)])
 
 
 def _nav(draft):
@@ -79,12 +82,21 @@ def save_draft(db, draft):
 
 
 def _need(ctx) -> int:
-    value = getattr(getattr(ctx.app.cfg, "letters", None), "manner_samples", DEFAULT_SAMPLES)
+    value = getattr(_letters(ctx), "manner_samples", DEFAULT_SAMPLES)
     return value if type(value) is int and value >= 1 else DEFAULT_SAMPLES
 
 
+def _letters(ctx):
+    return getattr(ctx.app.cfg, "letters", None)
+
+
 def _limits(ctx):
-    return replace(ctx.app.cfg.voice.sample_limits(), min_chars=MIN_CHARS, min_words=MIN_WORDS)
+    """Voice limits, with the looser chat-message minimums from `letters.manner_min_chars/words` when set."""
+    limits = ctx.app.cfg.voice.sample_limits()
+    letters = _letters(ctx)
+    changes = {name: value for name, key in (("min_chars", "manner_min_chars"), ("min_words", "manner_min_words"))
+               if type(value := getattr(letters, key, None)) is int and value >= 0}
+    return replace(limits, **changes)
 
 
 def _binding(ctx, key):
@@ -145,8 +157,8 @@ async def _finish(ctx, message, draft):
         part_onboard.update_profile_yaml(ctx, binding, {"style": {**current, "manner": record}})
     except Exception as exc:
         _LOG.warning("Could not save manner for profile %s: %s", binding.key, type(exc).__name__)
-        await message.answer("Не удалось записать манеру в профиль. Нажми «Назад» и отправь последний образец ещё раз.",
-                             reply_markup=_kb([_nav(draft)]))
+        await message.answer("Не удалось записать манеру в профиль. Нажми «Повторить запись» или «Назад», "
+                             "чтобы заменить последний образец.", reply_markup=_retry_markup(draft))
         return
     ctx.db.set_meta(SAMPLES_KEY + binding.key, json.dumps(draft["samples"], ensure_ascii=False))
     ctx.db.delete_meta(DRAFT_KEY)
@@ -167,8 +179,8 @@ async def on_message(ctx, message):
         await message.answer(accepted.reason, reply_markup=_kb([_nav(draft)]))
         return
     assert isinstance(accepted, Accepted)
-    flags = ai_like_flags(accepted.text)
-    if flags:
+    flags = ai_like_flags(accepted.text, _letters(ctx))
+    if is_ai_like(flags, _letters(ctx)):
         await message.answer(ai_reject_text(flags), reply_markup=_kb([_nav(draft)]))
         return
     draft = state.accept_sample(draft, accepted.text)
@@ -202,6 +214,13 @@ async def on_callback(ctx, cb):
         save_draft(ctx.db, previous)
         await cb.answer()
         await _prompt(cb.message, previous)
+        return
+    if action == "retry":
+        if state.step(draft) != "done":
+            await cb.answer("Кнопка устарела.", show_alert=True)
+            return
+        await cb.answer()
+        await _finish(ctx, cb.message, draft)
         return
     if action == "a":
         question_id, _, value = payload.partition(":")

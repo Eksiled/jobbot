@@ -38,7 +38,7 @@ QUESTIONS: tuple[Question, ...] = (
         ("formal", "Строго"), ("light", "Немного свободнее"), ("casual", "Как другу"))),
 )
 
-_CHOICES: dict[str, tuple[str, ...]] = {q.id: tuple(v for v, _ in q.options) for q in QUESTIONS}
+CHOICES: dict[str, tuple[str, ...]] = {q.id: tuple(v for v, _ in q.options) for q in QUESTIONS}
 _FIELDS = tuple(q.id for q in QUESTIONS)
 GENDERS = ("male", "female")
 
@@ -60,7 +60,7 @@ def parse_answers(answers: Mapping[str, str]) -> Manner | None:
     if not isinstance(answers, Mapping):
         return None
     for field in _FIELDS:
-        if answers.get(field) not in _CHOICES[field]:
+        if answers.get(field) not in CHOICES[field]:
             return None
     return Manner(capitals=answers["capitals"], emoji=answers["emoji"], paren_smiley=answers["paren_smiley"] == "yes",
                   length=answers["length"], address=answers["address"], informality=answers["informality"])
@@ -82,7 +82,7 @@ def manner_from_dict(raw: Any) -> Manner | None:
         if field == "paren_smiley":
             if type(value) is not bool:
                 return None
-        elif value not in _CHOICES[field]:
+        elif value not in CHOICES[field]:
             return None
     gender = raw.get("gender")
     if gender is not None and gender not in GENDERS:
@@ -97,6 +97,19 @@ _EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
 _SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
 _WORD_RE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
 _CHTO_RE = re.compile(r"(,\s*)?(?<![\w-])(что|чтобы)(?![\w-])", re.IGNORECASE)
+
+
+# Words after which a comma-less «что/чтобы» is a compound conjunction («потому что», «для того чтобы»): no evidence.
+_COMPOUND_BEFORE_CHTO = frozenset({"потому", "того", "оттого", "так", "пока", "тем", "тому", "затем", "то", "ввиду"})
+
+
+def _is_clause_conjunction(before: str) -> bool:
+    """A comma-less «что» counts as evidence only mid-phrase and not inside a compound conjunction."""
+    before = before.rstrip()
+    if not before or before[-1] in ".!?…":
+        return False                         # start of a phrase: no left neighbour
+    last = re.search(r"([^\W\d_]+)$", before)
+    return not (last and last.group(1).casefold().replace("ё", "е") in _COMPOUND_BEFORE_CHTO)
 
 
 def _phrases(samples: Sequence[str]) -> list[str]:
@@ -143,41 +156,55 @@ def sample_stats(samples: Sequence[str]) -> Mapping[str, float]:
     joined = "\n".join(s for s in samples if isinstance(s, str))
     hits = list(_CHTO_RE.finditer(joined))
     # «что» at the very start of a phrase has no left neighbour: not evidence either way.
-    hits = [m for m in hits if m.group(1) or joined[:m.start()].strip()[-1:] not in ("", ".", "!", "?", "…")]
+    hits = [m for m in hits if m.group(1) or _is_clause_conjunction(joined[:m.start()])]
     if hits:
         stats["comma_chto"] = share(sum(bool(m.group(1)) for m in hits), len(hits))
     return stats
 
 
 # --------------------------- «Looks like a neural net» filter ---------------------------
+# Thresholds and the bureaucratese list come from `cfg` (letters section): manner_perfect_min_chars,
+# manner_perfect_min_words, manner_ai_min_flags, bureaucratese. A missing key switches that check off
+# (min_flags: any single flag counts), never falls back to a hidden constant.
 
-DEFAULT_BUREAUCRATESE = ("в рамках", "осуществлял", "данной вакансии", "являюсь", "в целях", "ввиду того")
-_PERFECT_MIN_WORDS = 40
-_PERFECT_MIN_PHRASES = 4
+
+def _int_opt(cfg, name: str) -> int | None:
+    value = getattr(cfg, name, None)
+    return value if type(value) is int and value >= 0 else None
 
 
-def _too_perfect(text: str) -> bool:
+def _too_perfect(text: str, cfg) -> bool:
+    min_chars, min_words = _int_opt(cfg, "manner_perfect_min_chars"), _int_opt(cfg, "manner_perfect_min_words")
+    if min_chars is None or min_words is None:
+        return False
     phrases = _phrases([text])
-    if len(phrases) < _PERFECT_MIN_PHRASES or len(_WORD_RE.findall(text)) < _PERFECT_MIN_WORDS:
+    # One sentence is trivially «perfect»: the check needs at least two.
+    if len(phrases) < 2 or len(text) < min_chars or len(_WORD_RE.findall(text)) < min_words:
         return False
     if "  " in text or "..." in text or "…" in text or _EMOJI_RE.search(text) or re.search(r"[!?]{2}|\)\s*$|\)\s*\n", text):
         return False
     return all(_first_letter(p).isupper() and p[-1] in ".!?" for p in phrases)
 
 
-def ai_like_flags(sample: str, bureaucratese: Sequence[str] = DEFAULT_BUREAUCRATESE) -> list[Flag]:
-    """Signs that a sample was written by a neural net (empty list = looks human)."""
+def ai_like_flags(sample: str, cfg=None) -> list[Flag]:
+    """All neural-net signs found in a sample (empty list = looks human); the verdict is `is_ai_like`."""
     if not isinstance(sample, str) or not sample.strip():
         return []
     flags = list(detect_flags(sample))
     low = sample.casefold().replace("ё", "е")
-    for phrase in bureaucratese or ():
+    for phrase in getattr(cfg, "bureaucratese", None) or ():
         if phrase and re.search(r"(?<!\w)" + re.escape(phrase.casefold().replace("ё", "е")) + r"(?!\w)", low):
             flags.append(Flag("bureaucratese", "канцелярит", phrase))
             break
-    if _too_perfect(sample):
+    if _too_perfect(sample, cfg):
         flags.append(Flag("perfect_punct", "слишком идеальная пунктуация длинного текста", ""))
     return flags
+
+
+def is_ai_like(flags: Sequence[Flag], cfg=None) -> bool:
+    """Reject a sample only when at least `manner_ai_min_flags` DIFFERENT signs fired (live speech trips one often)."""
+    minimum = max(1, _int_opt(cfg, "manner_ai_min_flags") or 1)
+    return len({f.code for f in flags}) >= minimum
 
 
 def ai_reject_text(flags: Sequence[Flag]) -> str:
@@ -187,31 +214,28 @@ def ai_reject_text(flags: Sequence[Flag]) -> str:
             "живые: пришли то, что ты писал(а) сам(а) в обычной рабочей переписке, без правок ИИ.")
 
 
-# --------------------------- Gender from past-tense forms ---------------------------
+# --------------------------- Gender from past-tense verbs ---------------------------
 
 _ADVERBS = r"(?:(?:уже|тоже|не|еще|также|всегда|недавно|давно|раньше|потом|затем|сразу|вчера|сегодня|много|долго)\s+)?"
-_PAST_RE = re.compile(
-    r"(?<![\w-])я\s+" + _ADVERBS + r"([а-я]*[аеиоуыэюя])(ла|л)(?![\w(])|(?<![\w-])я\s+(рад(?:а)?|готов(?:а)?)(?![\w(])")
+# Past-tense verb forms end in <vowel except о/э>+л / +ла (ё is folded to е); -ол/-эл are nouns («угол», «стол»).
+_PAST_RE = re.compile(r"(?<![\w-])я\s+" + _ADVERBS + r"([а-я]*[аеиуыюя])(ла|л)(?![\w(])")
+_NOUNS_LIKE_PAST = frozenset({"зал", "зала", "вокзал", "вокзала", "канал", "канала", "портал", "портала",
+                              "журнал", "журнала", "терминал", "терминала", "материал", "материала"})
 
 
 def infer_gender(samples: Sequence[str]) -> str | None:
-    """«я сделал» -> male, «я сделала» -> female; RU only; English, no evidence or conflict -> None."""
+    """«я сделал» -> male, «я сделала» -> female (verbs only); English, no evidence or conflict -> None."""
     male = female = 0
     for sample in samples:
         if not isinstance(sample, str):
             continue
-        text = sample.casefold().replace("ё", "е")
-        for m in _PAST_RE.finditer(text):
-            if m.group(2):
-                if m.group(2) == "ла":
-                    female += 1
-                else:
-                    male += 1
-            elif m.group(3):
-                if m.group(3).endswith("а"):
-                    female += 1
-                else:
-                    male += 1
+        for m in _PAST_RE.finditer(sample.casefold().replace("ё", "е")):
+            if m.group(1) + m.group(2) in _NOUNS_LIKE_PAST:
+                continue
+            if m.group(2) == "ла":
+                female += 1
+            else:
+                male += 1
     if male and not female:
         return "male"
     if female and not male:

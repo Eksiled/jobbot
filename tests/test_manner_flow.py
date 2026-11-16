@@ -85,10 +85,14 @@ class _Msg:
         self.sent.append(text)
 
 
+LETTERS = SimpleNamespace(manner_samples=2, manner_min_chars=60, manner_min_words=10, manner_ai_min_flags=2,
+                          manner_perfect_min_chars=200, manner_perfect_min_words=40, bureaucratese=["в рамках"])
+
+
 def _ctx(monkeypatch):
     saved = {}
     ctx = SimpleNamespace(db=_Db(), app=SimpleNamespace(
-        cfg=SimpleNamespace(resumes=[SimpleNamespace(key="p1", title="P")], letters=SimpleNamespace(manner_samples=2),
+        cfg=SimpleNamespace(resumes=[SimpleNamespace(key="p1", title="P")], letters=LETTERS,
                             voice=SimpleNamespace(sample_limits=lambda: __import__("core.voice", fromlist=["x"]).SampleLimits(
                                 3000, 0.5, 0.85, 200, 30))),
         profiles={"p1": SimpleNamespace(style={"tone": {"x": 1}})}, root="."))
@@ -171,3 +175,96 @@ def test_unloaded_profile_does_not_wipe_style(monkeypatch):
     asyncio.run(flow.on_message(ctx, msg))
     assert saved == {} and "Не удалось записать" in msg.sent[0]
     assert flow.load_draft(ctx.db) is not None
+
+
+def test_single_ai_flag_is_accepted(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    flow.save_draft(ctx.db, _full(state.new_draft("p1", 2)))
+    msg = _Msg("не знаю, а вы как думаете? вчера глянул вакансию вечером, вроде подходит по задачам и по деньгам")
+    asyncio.run(flow.on_message(ctx, msg))
+    assert len(flow.load_draft(ctx.db)["samples"]) == 1
+
+
+def test_limits_come_from_letters_cfg(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    assert (flow._limits(ctx).min_chars, flow._limits(ctx).min_words) == (60, 10)
+    ctx.app.cfg.letters = SimpleNamespace()
+    assert flow._limits(ctx).min_chars == 200            # ключей нет — лимиты voice без правок
+
+
+def test_retry_after_failed_save(monkeypatch):
+    ctx, saved = _ctx(monkeypatch)
+    import part_onboard
+    calls = []
+
+    def flaky(c, b, changes):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        saved.update(changes)
+
+    monkeypatch.setattr(part_onboard, "update_profile_yaml", flaky)
+    draft = state.accept_sample(_full(state.new_draft("p1", 2)), SAMPLE_1)
+    flow.save_draft(ctx.db, draft)
+    asyncio.run(flow.on_message(ctx, _Msg(SAMPLE_2)))
+    done = flow.load_draft(ctx.db)
+    assert state.step(done) == "done" and saved == {}
+
+    class Cb:
+        def __init__(self, data):
+            self.data, self.message, self.alerts = data, _Msg(), []
+
+        async def answer(self, text=None, show_alert=False):
+            self.alerts.append(text)
+
+    cb = Cb(f"{flow.PREFIX}retry:{done['run']}")
+    asyncio.run(flow.on_callback(ctx, cb))
+    assert "manner" in saved["style"] and ctx.db.get_meta(flow.DRAFT_KEY) is None
+    flow.save_draft(ctx.db, state.new_draft("p1", 1))
+    stale = Cb(f"{flow.PREFIX}retry:{flow.load_draft(ctx.db)['run']}")
+    asyncio.run(flow.on_callback(ctx, stale))
+    assert stale.alerts == ["Кнопка устарела."]
+
+
+def test_finish_without_binding_clears_draft(monkeypatch):
+    ctx, saved = _ctx(monkeypatch)
+    draft = state.accept_sample(state.accept_sample(_full(state.new_draft("gone", 2)), SAMPLE_1), SAMPLE_2)
+    flow.save_draft(ctx.db, draft)
+    msg = _Msg()
+    asyncio.run(flow._finish(ctx, msg, draft))
+    assert saved == {} and ctx.db.get_meta(flow.DRAFT_KEY) is None and "профиль не найден" in msg.sent[0]
+
+
+class _Notifier:
+    owner_id = 1
+
+    def __init__(self):
+        self.sent = []
+        self.dp = SimpleNamespace(message=SimpleNamespace(register=lambda *a, **k: self.sent.append("msg")),
+                                  callback_query=SimpleNamespace(register=lambda *a, **k: self.sent.append("cb")))
+
+    async def send(self, text, reply_markup=None):
+        self.sent.append(text)
+
+
+def test_start_cases(monkeypatch):
+    import part_onboard
+    ctx, _ = _ctx(monkeypatch)
+    ctx.notifier = _Notifier()
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
+    assert asyncio.run(flow.start(ctx, "nope")) is False and "такого профиля" in ctx.notifier.sent[-1]
+    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: True)
+    assert asyncio.run(flow.start(ctx, "p1")) is False and "анкету" in ctx.notifier.sent[-1]
+    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
+    assert asyncio.run(flow.start(ctx, "p1")) is True
+    draft = flow.load_draft(ctx.db)
+    assert draft["profile_key"] == "p1" and draft["need"] == 2 and QUESTIONS[0].text in ctx.notifier.sent[-1]
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: False)
+    assert asyncio.run(flow.start(ctx, "p1")) is False
+
+
+def test_register_wires_both_handlers(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    ctx.notifier = _Notifier()
+    flow.register(ctx)
+    assert ctx.notifier.sent == ["msg", "cb"]

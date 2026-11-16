@@ -7,10 +7,9 @@ from __future__ import annotations
 import re
 import secrets
 
-from core.letter_manner import QUESTIONS, Question
+from core.letter_manner import CHOICES, QUESTIONS, Question
 
 VERSION = 1
-_OPTIONS = {q.id: {v for v, _ in q.options} for q in QUESTIONS}
 
 
 def new_draft(profile_key: str, need: int) -> dict:
@@ -30,7 +29,7 @@ def check_draft(value):
             or any(not isinstance(s, str) for s in samples) or len(samples) > value["need"]):
         return None
     ids = [q.id for q in QUESTIONS]
-    if list(answers) != ids[:len(answers)] or any(answers[k] not in _OPTIONS[k] for k in answers):
+    if list(answers) != ids[:len(answers)] or any(answers[k] not in CHOICES[k] for k in answers):
         return None
     if samples and len(answers) < len(ids):
         return None
@@ -50,7 +49,7 @@ def current_question(draft: dict) -> Question | None:
 def answer(draft: dict, question_id: str, value: str) -> dict | None:
     """Record the answer to the CURRENT question; anything else (stale button, bad value) -> None."""
     question = current_question(draft)
-    if question is None or question.id != question_id or value not in _OPTIONS[question_id]:
+    if question is None or question.id != question_id or value not in CHOICES[question_id]:
         return None
     return {**draft, "answers": {**draft["answers"], question_id: value}}
 

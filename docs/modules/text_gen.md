@@ -63,6 +63,9 @@
     `TextGen.extract_voice_rules(samples, known, *, cfg) -> list[str] | None` — один вызов `relevance_model` (deepseek-chat) с промптом
     `voice_rules.build_prompt`, разбор `parse_rules`; один повтор при непригодном ответе; `None` = сбой LLM/мусор (WARN, вызывающий
     предлагает повторить), `[]` = валидный ответ без новых правил.
+    `TextGen.learn_voice_from_edits(pairs, known, *, cfg) -> list[str] | None` (#190 Ч3) — то же по правкам человека: промпт
+    `voice_learning.build_prompt`, разбор `parse_rules(min_valid=0, max_rules=letters.voice_learn_max_rules)`; `None` = сбой/мусор
+    (курсор не двигается), `[]` = «систематики нет».
   - `tone_rules(tone, *, russian, with_closing=True) -> str` — ЧИСТЫЙ блок промпта `{tone}` в `COVER_PROMPT`/`OUTREACH_PROMPT`.
     С тоном: формальность, длина фраз, эмодзи, обращение (`ty` — как привычка кандидата, к незнакомому рекрутёру — вежливо),
     грамматический род кандидата о себе (только русское письмо; `neutral` → безличные конструкции), списки `phrases`/`openings`/

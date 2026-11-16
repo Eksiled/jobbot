@@ -173,9 +173,13 @@ def rules_lines(style: Any) -> str:
 
 # --------------------------- confirmation draft (pure; the buttons live in part_onboard/voice_rules_flow.py) ---------------------------
 
-def new_draft(run: str, profile_key: str, rules: Sequence[str]) -> dict[str, Any]:
+DRAFT_SAMPLES = "samples"     # rules extracted from the manner samples (Ч2)
+DRAFT_EDITS = "edits"         # rules learned from the person's edits of bot drafts (Ч3)
+
+
+def new_draft(run: str, profile_key: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES) -> dict[str, Any]:
     """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off."""
-    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": []}
+    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": [], "kind": kind}
 
 
 def check_draft(raw: Any) -> dict[str, Any] | None:
@@ -188,8 +192,11 @@ def check_draft(raw: Any) -> dict[str, Any] | None:
             or not all(isinstance(r, str) and r.strip() for r in rules) or not isinstance(off, list)
             or not all(type(i) is int and 0 <= i < len(rules) for i in off)):
         return None
+    kind = raw.get("kind", DRAFT_SAMPLES)       # drafts stored before Ч3 have no kind
+    if kind not in (DRAFT_SAMPLES, DRAFT_EDITS):
+        return None
     return {"version": 1, "run": raw["run"], "profile_key": raw["profile_key"], "rules": list(rules),
-            "off": sorted(set(off))}
+            "off": sorted(set(off)), "kind": kind}
 
 
 def toggle(draft: dict[str, Any], index: int) -> dict[str, Any] | None:

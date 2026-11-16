@@ -31,6 +31,9 @@ TEXT_NO_SAMPLES = "Нет сохранённых образцов для это�
 TEXT_NO_LLM = "Нейросеть сейчас недоступна — попробуй позже из меню «Стиль писем» → «🧬 Правила голоса»."
 TEXT_FAILED = "Не получилось выделить правила (нейросеть недоступна или ответила непонятно). Попробуем ещё раз?"
 TEXT_NOTHING_NEW = "Новых черт не нашёл — всё, что заметно в образцах, ты уже обработал(а)."
+TEXT_SCREEN_EDITS = ("В последних письмах ты несколько раз правил(а) мои черновики одинаково. Заметил:\n\n{items}\n\n"
+                     "Запомнить как правила твоего голоса? Отметь кнопками (✅ — запомнить, ⬜ — убрать) и сохрани. "
+                     "Убранные больше предлагать не буду.")
 TEXT_SCREEN = ("По твоим образцам я заметил такие черты письма:\n\n{items}\n\nОтметь кнопками, какие из них про тебя "
                "(✅ — оставить, ⬜ — убрать), и сохрани. Убранные больше предлагать не буду.")
 
@@ -50,12 +53,16 @@ def draft_markup(draft):
     toggles = [(f"{'⬜' if i in draft['off'] else '✅'} {i + 1}", f"{PREFIX}t:{run}:{i}") for i in range(len(draft["rules"]))]
     rows = [toggles[i:i + 3] for i in range(0, len(toggles), 3)]
     rows.append([("💾 Сохранить выбранные", f"{PREFIX}save:{run}")])
-    rows.append([("🔁 Переделать", f"{PREFIX}redo:{run}"), ("❌ Не надо", f"{PREFIX}no:{run}")])
+    if draft.get("kind") == vr.DRAFT_EDITS:     # the analysed edits are marked done: «redo» has nothing to re-read
+        rows.append([("❌ Не надо", f"{PREFIX}no:{run}")])
+    else:
+        rows.append([("🔁 Переделать", f"{PREFIX}redo:{run}"), ("❌ Не надо", f"{PREFIX}no:{run}")])
     return _kb(rows)
 
 
 def draft_text(draft):
-    return TEXT_SCREEN.format(items="\n".join(f"{i + 1}. {text}" for i, text in enumerate(draft["rules"])))
+    template = TEXT_SCREEN_EDITS if draft.get("kind") == vr.DRAFT_EDITS else TEXT_SCREEN
+    return template.format(items="\n".join(f"{i + 1}. {text}" for i, text in enumerate(draft["rules"])))
 
 
 def _retry_markup(key):
@@ -216,7 +223,7 @@ async def on_callback(ctx, cb):
         await cb.message.answer(f"Сохранено правил: {kept} из {len(decisions)}. Они будут учитываться в письмах."
                                 if kept else "Хорошо, эти правила использовать не буду и предлагать их больше не стану.")
         return
-    if action == "redo":
+    if action == "redo" and draft.get("kind") == vr.DRAFT_SAMPLES:
         ctx.db.delete_meta(DRAFT_KEY)
         await cb.answer()
         await propose(ctx, cb.message, draft["profile_key"], extra_known=draft["rules"])

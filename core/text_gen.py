@@ -276,8 +276,11 @@ def profile_tone(profile: Profile, cfg) -> Tone | None:
     return approved_tone(getattr(profile, "style", None), voice.tone_limits())
 
 
-def letter_variant(tone: Tone | None) -> str:
-    """Label stored next to a bot letter: "tone" with an approved tone, otherwise "neutral"."""
+def letter_variant(tone: Tone | None, profile: Profile | None = None) -> str:
+    """Label stored next to a bot letter: "manner" when the profile has a saved manner (it replaces the tone in the
+    prompt, `manner_block`), else "tone" with an approved tone, otherwise "neutral"."""
+    if profile is not None and manner_from_style(getattr(profile, "style", None)) is not None:
+        return "manner"
     return "tone" if tone is not None else "neutral"
 
 

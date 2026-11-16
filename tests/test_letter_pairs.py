@@ -128,9 +128,9 @@ def test_format_variants():
                     unedited_sent=paired-edited, unedited_interviews=interviews if paired else 0)
     assert _fmt_letter_variants([]) == ''
     text = _fmt_letter_variants([row(None, 1, 0, 0, 0, 0), row('z', 0, 0, 0, 0, 0),
-                                 row('neutral', 1, 1, 1, 0, 0), row('tone', 2, 2, 1, 1, 1),
+                                 row('neutral', 1, 1, 1, 0, 0), row('tone', 2, 2, 1, 1, 1), row('manner', 1, 0, 0, 0, 0),
                                  row('base', 0, 0, 0, 0, 0)])
-    assert (text.index('тон кандидата:') < text.index('нейтральный тон:') < text.index('base:')
+    assert (text.index('тон кандидата:') < text.index('манера кандидата:') < text.index('нейтральный тон:') < text.index('base:')
             < text.index('z:') < text.index('до разметки:'))
     assert 'тон кандидата: отправлено 2 · правил 1 (50% из 2 с парой) · ответили 1 (50%) · собес 1 (50%)' in text
     assert 'base: отправлено 0' in text

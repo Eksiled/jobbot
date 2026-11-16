@@ -96,9 +96,9 @@ def style_missing(ctx, profile) -> bool:
 
 
 def person_style_missing(ctx) -> bool:
-    """True when none of the person's profiles has an approved tone."""
+    """True when none of the person's profiles has an approved tone or a saved manner (#190: the manner is enough)."""
     cfg = getattr(ctx.app, "cfg", None)
-    return all(_cached_tone(p, cfg) is None for p in app_profiles(ctx.app))
+    return all(_cached_tone(p, cfg) is None and not has_manner(p) for p in app_profiles(ctx.app))
 
 
 class _NotifierReply:

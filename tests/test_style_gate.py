@@ -443,7 +443,7 @@ def test_manual_hh_manner_only_has_no_warning(monkeypatch):
     ctx = hh_ctx(Profile(style=MANNER_STYLE), 'go')
     assert run_hh(ctx, monkeypatch).action == 'submit'
     ctx.notifier.triage.assert_not_awaited()
-    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral')
+    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='manner')
 
 
 def test_mail_task_manner_only_has_no_warning(monkeypatch):
@@ -459,3 +459,10 @@ def test_broken_manner_still_asks_the_gate(monkeypatch):
     ctx = hh_ctx(Profile(style={'manner': {'capitals': 'x'}}), 'later')
     assert run_hh(ctx, monkeypatch).action == 'style'
     ctx.notifier.triage.assert_awaited_once()
+
+
+def test_person_style_missing_silent_with_manner_on_any_profile():
+    bare, with_manner = Profile(), Profile(style=MANNER_STYLE)
+    assert style_gate.person_style_missing(gate_ctx(bare, Profile()))
+    assert not style_gate.person_style_missing(gate_ctx(bare, with_manner))
+    assert style_gate.person_style_missing(gate_ctx(Profile(style={'manner': {'capitals': 'x'}})))

@@ -319,7 +319,7 @@ async def outreach_task(ctx, vac_id):
             tone = style_gate.effective_tone(ctx, profile)
             if style_gate.style_missing(ctx, profile) and await style_gate.ask(ctx, profile) != style_gate.GO:
                 return
-            variant = letter_variant(tone)
+            variant = letter_variant(tone, profile)
             cv_path = effective_cv_path(ctx, chosen)
             result =await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                              with_signature=False, has_cv=bool(cv_path), cfg=ctx.app.cfg, tone=tone)
@@ -706,7 +706,7 @@ async def autopilot_tick(ctx):
             ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="skipped")
             return
         tone = style_gate.effective_tone(ctx, profile)
-        variant = letter_variant(tone)
+        variant = letter_variant(tone, profile)
         cv_path = effective_cv_path(ctx, best_key)
         try:
             draft = await asyncio.to_thread(ctx.textgen.outreach, vacancy["text"],

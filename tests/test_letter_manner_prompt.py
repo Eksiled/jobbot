@@ -108,3 +108,14 @@ def test_broken_manner_warns_once_per_record(caplog):
         for _ in range(3):
             assert manner_block(profile, russian=True) == ''
     assert sum('style.manner is broken' in r.message for r in caplog.records) == 1
+
+
+def test_letter_variant_manner_label():
+    from core.text_gen import letter_variant
+    with_manner = Profile(style=_style())
+    assert letter_variant(None, with_manner) == 'manner'
+    assert letter_variant(object(), with_manner) == 'manner'          # манера вытесняет тон и в метке
+    assert letter_variant(None, Profile()) == 'neutral'
+    assert letter_variant(object(), Profile()) == 'tone'
+    assert letter_variant(None) == 'neutral'
+    assert letter_variant(None, Profile(style={'manner': {'capitals': 'x'}})) == 'neutral'

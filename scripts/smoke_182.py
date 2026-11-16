@@ -1,4 +1,4 @@
-"""Смоук #182 / B98 (письмо всегда на языке вакансии) — с ЖИВОЙ нейросетью, только чтение.
+r"""Смоук #182 / B98 (письмо всегда на языке вакансии) — с ЖИВОЙ нейросетью, только чтение.
 
 Реальные функции бота `TextGen.cover_letter` (HH) и `TextGen.outreach_draft` (TG «Написать») на 7 синтетических вакансиях
 (русские и английские, включая «похожие на H2 и T1» из прогона 16.11), с тоном профиля (если одобрен) и без него. Для каждого
@@ -7,12 +7,13 @@
 НЕ делает: вызовов Telegram/HH, записей в `data/` и БД (`TextGen` без БД), отправок, остановки/старта бота, Ollama-фолбэка.
 Вызовов нейросети: до 2 на письмо (повтор по языку/стилю) → ≤ 14 + запас; жёсткий потолок `MAX_CALLS` = 20.
 
-Запуск: `.venv\\Scripts\\python.exe scripts\\smoke_182.py [--root <корень установки>] [--profile <ключ>]`.
-Подключение в `scripts/smoke_live_checks.py` — `check_182(install, root)` (делает мейн при своде).
+Запуск (живая нейросеть; в `scripts/smoke_live_checks.py` НЕ подключён — тот без сети):
+`.venv\Scripts\python.exe scripts\smoke_182.py [--root <корень установки>] [--profile <ключ>]`.
 """
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
@@ -44,6 +45,18 @@ VACANCIES = (
 )
 
 
+class _RetryLog(logging.Handler):
+    """Ловит WARN бота о повторной генерации по языку — смоук показывает, сработал ли повтор."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.language_retry = False
+
+    def emit(self, record):
+        if "язык письма не совпал" in record.getMessage():
+            self.language_retry = True
+
+
 def _res():
     from scripts import smoke_live_checks as s
     return s
@@ -51,20 +64,26 @@ def _res():
 
 def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg, tone, calls: list) -> list:
     """Одно письмо: генерация настоящей функцией бота и три проверки. Возвращает `Result`ы."""
-    from core.letter_lang import text_language, tone_for_language
-    from core.text_gen import _russian_vacancy
+    from core.letter_lang import is_russian, text_language, tone_for_language
 
     s = _res()
     russian = lang == "ru"
     what = f"{label} · {'tone' if tone else 'neutral'}"
-    if _russian_vacancy(text) is not russian:
+    if is_russian(text) is not russian:
         return [s.fail(SECTION, what, "смоук-вакансия определилась не на заявленном языке")]
     if len(calls) >= MAX_CALLS:
         return [s.skip(SECTION, what, f"достигнут потолок вызовов {MAX_CALLS}")]
-    if kind == "cover":
-        letter = gen.cover_letter(text, profile, cfg=cfg, tone=tone)
-    else:
-        letter = gen.outreach_draft(text, profile, with_signature=False, has_cv=True, doubts=[], cfg=cfg, tone=tone).text
+    before, log = len(calls), _RetryLog()
+    logging.getLogger("jobbot").addHandler(log)
+    try:
+        if kind == "cover":
+            letter = gen.cover_letter(text, profile, cfg=cfg, tone=tone)
+        else:
+            letter = gen.outreach_draft(text, profile, with_signature=False, has_cv=True, doubts=[], cfg=cfg, tone=tone).text
+    finally:
+        logging.getLogger("jobbot").removeHandler(log)
+    used = len(calls) - before
+    retry = "повтор по языку: ДА (первый вариант был не на языке вакансии)" if log.language_retry else "повтора по языку не было"
     detected = text_language(letter)
     problems = []
     if detected is None:
@@ -82,7 +101,7 @@ def check_letter(label: str, kind: str, lang: str, text: str, gen, profile, cfg,
                          for item in foreign if item and item in letter]
     head = letter.replace("\n", " ")[:90]
     return [s.fail(SECTION, what, "; ".join(problems) + f" | {head}") if problems
-            else s.ok(SECTION, what, f"{lang}=письмо {detected} · «{head}…»")]
+            else s.ok(SECTION, what, f"{lang}=письмо {detected} · вызовов {used} · {retry} · «{head}…»")]
 
 
 def check_182(install, root: Path, profile_key: str | None = None) -> list:

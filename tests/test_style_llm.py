@@ -7,10 +7,10 @@ from unittest.mock import Mock
 import pytest
 
 from core.config import Config, Profile
+from core.letter_lang import is_russian
 from core.text_gen import (
     STYLE_DATA_HEADER,
     TextGen,
-    _russian_vacancy,
     tone_schema_text,
     trial_vacancy,
 )
@@ -209,8 +209,8 @@ def test_infer_tone_input_validation():
 
 def test_trial_vacancies():
     profile = Profile(target_roles=['Senior Talent Acquisition Partner Lead', 'Рекрутер'])
-    assert _russian_vacancy(trial_vacancy(profile, 'ru', 0))
-    assert not _russian_vacancy(trial_vacancy(profile, 'en', 1))
+    assert is_russian(trial_vacancy(profile, 'ru', 0))
+    assert not is_russian(trial_vacancy(profile, 'en', 1))
     assert 'Рекрутер' in trial_vacancy(profile, 'ru', 1)
     assert 'Product Owner' in trial_vacancy(Profile(headline='Product Owner'), 'en', 0)
     with pytest.raises(ValueError):

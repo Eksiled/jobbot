@@ -17,11 +17,9 @@ import math
 import re
 import threading
 import time
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import groupby
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,7 +30,9 @@ from core.contacts import CONTACT_RE, EMAIL_RE
 from core.language_req import LANGUAGES
 from core.letter_flags import detect_flags, flags_instruction
 from core.letter_lang import (
+    DOUBT_RUSSIAN_SHARE,
     final_is_russian,
+    is_russian,
     language_rule,
     tone_for_language,
     wrong_language,
@@ -328,13 +328,6 @@ def letter_allowed_phrases(tone: Tone | None) -> list[str]:
     return list(tone.closings) if tone is not None else []
 
 
-def _russian_vacancy(text: str) -> bool:
-    # At least half of the words must contain Cyrillic letters.
-    text = re.sub(r"(?:https?://|www\.)\S+|@\w+", " ", text or "", flags=re.I)
-    words = re.findall(r"[^\W\d_]+", text, flags=re.UNICODE)
-    return bool(words) and sum(bool(re.search(r"[а-яё]", word, re.I)) for word in words) / len(words) >= 0.5
-
-
 def _foreign_pay(text: str) -> bool:
     return bool(re.search(r"\b(?:USD|EUR|USDT|crypto)\b|[$€]|\bв\s+(?:валюте|долларах|евро|крипте)\b|\bкриптой\b", text or "", re.I))
 
@@ -378,7 +371,7 @@ def _salary_expectation(profile: Profile, russian: bool, foreign_pay: bool = Fal
 
 def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> str:
     if russian is None:
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
     if not russian or _foreign_pay(vacancy_text):
         return ""
     parts = []
@@ -410,7 +403,7 @@ def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, r
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
     if russian is None:
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
     expectation = _salary_expectation(profile, russian, _foreign_pay(vacancy_text))
     return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
 
@@ -467,13 +460,6 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 Поле "doubt" всегда пиши на русском языке. Поле "answer" пиши на языке вакансии.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}"""
-
-
-def _is_russian(text: str) -> bool:
-    words = [list(group) for is_word, group in groupby(text, str.isalpha) if is_word]
-    cyrillic = [word for word in words
-                if all("CYRILLIC" in unicodedata.name(char, "") for char in word)]
-    return any(len(word) >= 2 for word in cyrillic) and len(cyrillic) * 3 >= len(words)
 
 
 def _parse_recruiter_doubts(raw: str) -> list[tuple[str, str]]:
@@ -1012,7 +998,7 @@ def _replace_company_names(text: str, profile: Profile, *, generic: str | None =
         for name in profile_company_names(one):
             product = company_product_type(company, profile)
             if marker:
-                russian = _russian_vacancy(text)
+                russian = is_russian(text)
                 replacement = (f"[{'компания' if russian else 'company'}: {product}]" if product
                                else "[прошлое место]" if russian else "[previous company]")
             else:
@@ -1332,30 +1318,40 @@ class TextGen:
 
     def _letter_draft(self, prompt: str, max_tokens: int, vacancy_text: str,
                       allowed_phrases, profile: Profile, *, russian: bool | None = None) -> str:
+        """Черновик письма + две проверки ИТОГОВОГО текста: язык вакансии (B98) и имена компаний профиля.
+
+        На каждую причину — не больше одного повтора; повтор по второй причине несёт требования обеих,
+        так что письмо, исправленное по одной причине, не ломается по другой. Сбой повтора оставляет прежнее письмо."""
+        log = logging.getLogger("jobbot")
+        if russian is None:
+            russian = is_russian(vacancy_text)
+        names = profile_company_names(profile)
+        language_note = ("\n\n" + language_rule(russian).strip()
+                         + " Предыдущий вариант был на другом языке, перепиши письмо целиком на нужном языке.")
+        names_note = ("\n\nNever include these forbidden names: " + ", ".join(names)
+                      + ". Rewrite the letter without them.")
+        notes: list[str] = []
+
+        def retry(note: str, reason: str) -> None:
+            nonlocal result
+            notes.append(note)
+            log.warning("[textgen] повторная генерация: %s", reason)
+            try:
+                result = self._draft(prompt + "".join(notes), max_tokens=max_tokens, vacancy_text=vacancy_text,
+                                     allowed_phrases=allowed_phrases)
+            except RuntimeError:
+                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", reason, exc_info=True)
+
         result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
                              allowed_phrases=allowed_phrases)
-        if russian is None:
-            russian = _russian_vacancy(vacancy_text)
         if wrong_language(result, russian):
-            # B98: письмо не на языке вакансии — один повтор с явным требованием; сбой повтора не теряет письмо
-            logging.getLogger("jobbot").warning("[textgen] язык письма не совпал с языком вакансии; повторная генерация")
-            prompt = (prompt + "\n\n" + language_rule(russian).strip()
-                      + " Предыдущий вариант был на другом языке, перепиши письмо целиком на нужном языке.")
-            try:
-                result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
-                                     allowed_phrases=allowed_phrases)
-            except RuntimeError:
-                logging.getLogger("jobbot").warning("[textgen] повтор по языку не удался; сохранён первый вариант", exc_info=True)
-            if wrong_language(result, russian):
-                logging.getLogger("jobbot").warning("[textgen] письмо осталось не на языке вакансии после повтора")
-        names = profile_company_names(profile)
+            retry(language_note, "язык письма не совпал с языком вакансии")
         if letter_company_leaks(result, profile):
-            retry = prompt + "\n\nNever include these forbidden names: " + ", ".join(names) + ". Rewrite the letter without them."
-            try:
-                result = self._draft(retry, max_tokens=max_tokens, vacancy_text=vacancy_text,
-                                     allowed_phrases=allowed_phrases)
-            except RuntimeError:
-                logging.getLogger("jobbot").warning("[textgen] company-name retry failed", exc_info=True)
+            retry(names_note, "название компании в письме")
+        if language_note not in notes and wrong_language(result, russian):
+            retry(language_note, "язык письма не совпал с языком вакансии после повтора по имени компании")
+        if wrong_language(result, russian):
+            log.warning("[textgen] письмо осталось не на языке вакансии после повтора")
         return result
 
     def cover_letter(self, vacancy_text: str, profile: Profile,
@@ -1373,7 +1369,7 @@ class TextGen:
         style = _STYLE_RULES
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
         tone = tone_for_language(tone, russian)   # B98: обороты не на языке вакансии в промпт не подаём
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         prompt = COVER_PROMPT.format(
@@ -1422,8 +1418,8 @@ class TextGen:
             raw = call(model, prompt, max_tokens=500, temperature=0.0)
             stage = "JSON"
             result = _parse_recruiter_doubts(raw)
-            if any(not _is_russian(doubt) for doubt, _ in result):
-                first_russian = [item for item in result if _is_russian(item[0])]
+            if any(not is_russian(doubt, DOUBT_RUSSIAN_SHARE) for doubt, _ in result):
+                first_russian = [item for item in result if is_russian(item[0], DOUBT_RUSSIAN_SHARE)]
                 try:
                     retry_prompt = prompt + '\nВсе поля "doubt" обязательно пиши на русском языке.'
                     raw = call(model, retry_prompt, max_tokens=500, temperature=0.0)
@@ -1433,7 +1429,7 @@ class TextGen:
                         "[textgen] recruiter doubts retry failed: %s", type(exc).__name__)
                     return first_russian
                 else:
-                    result = [item for item in retried if _is_russian(item[0])]
+                    result = [item for item in retried if is_russian(item[0], DOUBT_RUSSIAN_SHARE)]
                     dropped = len(retried) - len(result)
                     if dropped:
                         logging.getLogger("jobbot").warning(
@@ -1495,7 +1491,7 @@ class TextGen:
                               doubts: list[tuple[str, str]], *, cfg, tone: Tone | None) -> str:
         phrases = safe_phrases(vacancy_text)
         grade = vacancy_grade(grade_source(title, vacancy_text))
-        russian = _russian_vacancy(vacancy_text)
+        russian = is_russian(vacancy_text)
         tone = tone_for_language(tone, russian)   # B98
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
         if relocation_rule:

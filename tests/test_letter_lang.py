@@ -151,3 +151,44 @@ def test_outreach_cv_phrase_follows_final_letter_language():
     gen = _gen(EN_WITH_RU_CV, EN_WITH_RU_CV)   # повтор по языку тоже вернул английское
     text = gen.outreach_draft(RU_VACANCY, Profile(), with_signature=False, has_cv=True, cfg=Config(), tone=None).text
     assert "CV attached" in text and "Резюме" not in text
+
+
+# ---- повтор по имени компании не должен ронять язык; одна мера «русский текст» ----
+
+def test_company_retry_returning_wrong_language_gets_one_language_retry():
+    profile = Profile(experience=[{"company": "Acme"}])
+    leak = RU_LETTER + "\nРаботал в Acme."
+    gen = _gen(leak, EN_LETTER, RU_LETTER)
+    result = gen.cover_letter(RU_VACANCY, profile, cfg=Config(), tone=None)
+    assert gen._draft.call_count == 3
+    assert "Здравствуйте" in result and "Acme" not in result
+    last = gen._draft.call_args_list[2].args[0]
+    assert "ЯЗЫК ПИСЬМА" in last and "Never include these forbidden names" in last   # третий вызов несёт обе причины
+
+
+def test_language_then_company_each_retry_once():
+    profile = Profile(experience=[{"company": "Acme"}])
+    gen = _gen(EN_LETTER, RU_LETTER + "\nРаботал в Acme.", RU_LETTER)
+    gen.cover_letter(RU_VACANCY, profile, cfg=Config(), tone=None)
+    assert gen._draft.call_count == 3   # язык → имя; второго повтора по языку нет (письмо уже русское)
+
+
+def test_russian_letter_with_english_terms_is_not_wrong_language():
+    """Русское письмо, где букв латиницы больше, чем кириллицы (названия инструментов): одна мера, повтора нет."""
+    letter = ("Подбирал людей через StackOverflow, Greenhouse, Workable и LinkedIn; закрыл роли в DevOps за срок. "
+              "Работаю с Telegram.")
+    cyrillic = sum(ch.isalpha() and ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя" for ch in letter)
+    latin = sum(ch.isascii() and ch.isalpha() for ch in letter)
+    assert latin > cyrillic                      # по буквам текст «английский»
+    assert text_language(letter) == "ru" and not wrong_language(letter, True)
+    gen = _gen(letter)
+    gen.cover_letter(RU_VACANCY, Profile(), cfg=Config(), tone=None)
+    assert gen._draft.call_count == 1
+
+
+def test_one_russian_measure_for_vacancy_letter_and_doubts():
+    from core.letter_lang import DOUBT_RUSSIAN_SHARE, is_russian
+    assert is_russian(RU_VACANCY) and not is_russian(EN_VACANCY) and not is_russian("")
+    assert is_russian("нет опыта в Workday и SAP", DOUBT_RUSSIAN_SHARE)
+    assert not is_russian("https://x.ru/страница @хэндл")   # ссылки и @ не считаются
+    assert text_language(RU_LETTER) == ("ru" if is_russian(RU_LETTER) else "en")

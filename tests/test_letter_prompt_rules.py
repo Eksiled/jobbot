@@ -77,10 +77,12 @@ def test_outreach_closing():
 
 @pytest.mark.parametrize('method,next_rule', [
     ('cover_letter', '- Не добавляй в конце предложений'),
-    ('outreach', '- LETTER LANGUAGE'),
+    ('outreach', '- ЯЗЫК ПИСЬМА'),
 ])
 def test_empty_salary_rule_does_not_add_blank_line(method, next_rule):
-    assert '\n\n' + next_rule not in render(method, expectation='')
+    prompt = render(method, expectation='')
+    assert next_rule in prompt   # B98: проверка не пустая, следующее правило реально есть в промпте
+    assert '\n\n' + next_rule not in prompt
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -202,9 +204,9 @@ def test_location_and_relocation_rules(method, vacancy, location_line, relocatio
      'engineers across several markets. Мы ждём вас.', False),
 ])
 def test_vacancy_language_uses_words(vacancy, russian):
-    from core.text_gen import _russian_vacancy
+    from core.letter_lang import is_russian
 
-    assert _russian_vacancy(vacancy) is russian
+    assert is_russian(vacancy) is russian
 
 
 @pytest.mark.parametrize(('vacancy', 'free', 'expected'), [
@@ -254,7 +256,7 @@ def test_salary_stated_skips_expectation_parsing(monkeypatch):
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 def test_language_detected_once_per_letter(method, monkeypatch):
     from core import text_gen
-    detect = Mock(wraps=text_gen._russian_vacancy)
-    monkeypatch.setattr(text_gen, '_russian_vacancy', detect)
+    detect = Mock(wraps=text_gen.is_russian)
+    monkeypatch.setattr(text_gen, 'is_russian', detect)
     render(method)
     assert detect.call_count == 1

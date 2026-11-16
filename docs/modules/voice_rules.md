@@ -2,7 +2,7 @@
 
 ## Назначение
 Чистая модель «3–6 коротких правил, как человек пишет»: промпт для нейросети, строгий разбор ответа, хранение статусов в
-`profile.style.voice_rules`, черновик подтверждения. Без I/O. Вызов LLM — `TextGen.extract_voice_rules`, кнопки —
+ключе `voice_rules` записи голоса человека (`core.person_voice`, #193 — общие для всех профилей), черновик подтверждения. Без I/O. Вызов LLM — `TextGen.extract_voice_rules`, кнопки —
 `part_onboard/voice_rules_flow.py`. Метод — как у скилла `setup-writing-style` (образцы → признаки → профиль голоса), но
 промпт для DeepSeek: правила наблюдаемы в образцах, без биографии, без дословных цитат.
 
@@ -14,9 +14,9 @@
   `voice_rules_copy_words` слов подряд из образца, дубль (доля общих слов ≥ `voice_rules_dup_ratio`) раньше принятого. Валидных меньше
   `voice_rules_min` или не JSON → `None` (сбой, повторить); валидные, но все уже в `known` → `[]`; не больше `voice_rules_max`.
   Kwargs `min_valid`/`max_rules` (Ч3: `min_valid=0` — «правил нет» валидный ответ). `draft_expired(draft, ttl_hours)`, поле черновика `at`. Черновик имеет `kind`: `samples` (Ч2) / `edits` (Ч3, без «🔁»).
-- `voice_rules_from_style` / `confirmed_texts` / `known_texts` / `rules_lines` — чтение `style.voice_rules` (битые элементы пропускаются).
-- `with_decisions(style, [(текст, status)], at)` — новое значение `style.voice_rules`; тот же текст (по словам) обновляется, не дублируется.
-- `new_draft` / `check_draft` / `toggle` / `draft_decisions` — черновик экрана подтверждения (включено → `confirmed`, выключено → `rejected`).
+- `voice_rules_from_style` / `confirmed_texts` / `known_texts` / `rules_lines` — чтение `voice_rules` из style-образного dict (запись `person_voice`) (битые элементы пропускаются).
+- `with_decisions(style, [(текст, status)], at)` — новое значение `voice_rules`; тот же текст (по словам) обновляется, не дублируется.
+- `new_draft(run, rules, kind, at)` (без профиля, #193) / `check_draft` / `toggle` / `draft_decisions` — черновик экрана подтверждения (включено → `confirmed`, выключено → `rejected`).
 
 ## Инварианты
 - Сбой LLM ≠ «правил нет» (`None` против `[]`). В письма идут только `confirmed`; `rejected` и `confirmed` больше не предлагаются.
@@ -27,4 +27,4 @@
 `part_onboard/voice_rules_flow`, `scripts/smoke_190.py` (`check_190_voice`).
 
 ## Таблицы / хранение
-`style.voice_rules` в YAML профиля: список `{text, status: confirmed|rejected, at: ISO-8601}`. Черновик — `kv` `voice_rules_draft`.
+`voice_rules` в записи `person_voice` (kv): список `{text, status: confirmed|rejected, at: ISO-8601}`. Черновик — `kv` `voice_rules_draft`.

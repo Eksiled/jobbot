@@ -3,21 +3,18 @@ the prompt «what does this person systematically change» and the «already ana
 `Database.edited_letter_rows`, the LLM call is `TextGen.learn_voice_from_edits`, the screen is `part_onboard/voice_rules_flow`.
 
 A pair is «bot draft → what was sent». Only pairs whose text really differs (`core.letter_pairs.was_edited`) count. The
-cursor is the send time (ISO-8601) of the newest pair already analysed, stored per profile; it moves only after a
+cursor is the send time (ISO-8601) of the newest pair already analysed, one for the person (`person_voice.CURSOR_KEY`); it moves only after a
 *usable* LLM answer (including «nothing systematic»), so an LLM failure is retried with the same pairs (class B).
 """
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from core.letter_pairs import was_edited
 from core.voice import mask_text
-
-CURSOR_PREFIX = "voice_learn_cursor:"
 
 PROMPT = (
     "Ниже пары «черновик бота → то, что человек отправил на самом деле». Задача — найти, что человек СИСТЕМАТИЧЕСКИ "
@@ -45,10 +42,6 @@ class EditedPair:
     final: str
 
 
-def cursor_key(profile_key: str) -> str:
-    return CURSOR_PREFIX + profile_key
-
-
 def edited_pairs(rows: Iterable[Mapping[str, Any]]) -> list[EditedPair]:
     """Rows `{profile_key, sent_at, bot_draft, final}` -> pairs that were really edited.
 
@@ -65,19 +58,9 @@ def edited_pairs(rows: Iterable[Mapping[str, Any]]) -> list[EditedPair]:
     return result
 
 
-def new_pairs(pairs: Iterable[EditedPair], cursors: Mapping[str, str | None]) -> dict[str, list[EditedPair]]:
-    """Pairs sent after the profile's cursor, grouped by profile, oldest first."""
-    grouped: dict[str, list[EditedPair]] = defaultdict(list)
-    for pair in pairs:
-        cursor = cursors.get(pair.profile_key)
-        if not cursor or pair.sent_at > cursor:
-            grouped[pair.profile_key].append(pair)
-    return {k: sorted(v, key=lambda p: p.sent_at) for k, v in grouped.items()}
-
-
-def due_profiles(grouped: Mapping[str, Sequence[EditedPair]], every: int) -> list[str]:
-    """Profiles with at least `every` new edited pairs (sorted: stable order)."""
-    return sorted(k for k, v in grouped.items() if len(v) >= every)
+def new_pairs(pairs: Iterable[EditedPair], cursor: str | None) -> list[EditedPair]:
+    """Pairs of ALL profiles sent after the person's cursor, oldest first (#193: the voice is one for the person)."""
+    return sorted((p for p in pairs if not cursor or p.sent_at > cursor), key=lambda p: p.sent_at)
 
 
 def next_cursor(pairs: Sequence[EditedPair]) -> str:

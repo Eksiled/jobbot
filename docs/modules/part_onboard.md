@@ -583,40 +583,44 @@ CV, загруженный в бот, сохраняется как файл д�
 
 ## `part_onboard/manner_flow.py` + `manner_state.py` — шаг «манера письма» (#185 S3, 16.11)
 Новый шаг рядом со `style_flow`. С #190 Ч1 подключён к СТАРОМУ модулю писем: `register(ctx)` зовёт `part_onboard.register`, он же ставит
-опенер гейта `style_gate.set_manner_opener(start)` (кнопка «✍️ Настроить манеру»); в меню «Стиль писем» (`style_flow.menu`) —
-кнопка `manner_flow.menu_button()` «✍️ Манера письма» (`omanner:menu`: один профиль — сразу `start`, несколько — выбор `omanner:pick:<ключ>`).
+опенер гейта `style_gate.set_manner_opener(start)` (`start(ctx)` без профиля; кнопка «✍️ Настроить манеру»); в меню «Стиль писем» (`style_flow.menu`) —
+кнопка `manner_flow.menu_button()` «✍️ Манера письма» (`omanner:menu`: сразу `start`, без выбора профиля — манера ОДНА на человека, #193).
 Правила манеры в промпты писем кладёт `core.text_gen.manner_block`. Для нового модуля (#185, заморожен) S4 так же зовёт `start`. Логика — `core/letter_manner.py` (`docs/modules/letters_manner.md`).
 - Поток: 6 вопросов `QUESTIONS` кнопками (`question_markup`; `omanner:a:<run>:<вопрос>:<значение>`) → `letters.manner_samples`
   образцов текстом (по умолчанию 3; `check_sample` с лимитами `voice` и мягкими минимумами `letters.manner_min_chars/words` +
-  `ai_like_flags`/`is_ai_like`: образец с ≥ `letters.manner_ai_min_flags` разных признаков ИИ отклоняется с объяснением) → `style.manner` целевого профиля (`update_profile_yaml`, прежние поля `style` сохраняются)
-  + статистика + род (`infer_gender`); замаскированные образцы — `kv` `manner_samples:<ключ>`. Кнопки «⬅ Назад» (снять
+  `ai_like_flags`/`is_ai_like`: образец с ≥ `letters.manner_ai_min_flags` разных признаков ИИ отклоняется с объяснением) → запись голоса `core.person_voice` (kv `person_voice`: манера + статистика + род `infer_gender` + замаскированные образцы; правила голоса и профили не затрагиваются).
+  Кнопки «⬅ Назад» (снять
   последний образец, иначе ответ) и «✖ Отмена»; кнопка чужого прохождения (`run`) → «Кнопка устарела».
-- `manner_state` (чистый): `new_draft(profile_key, need)`, `check_draft`, `step` (question/sample/done — выводится из данных),
+- `manner_state` (чистый): `new_draft(need)`, `check_draft`, `step` (question/sample/done — выводится из данных),
   `current_question`, `answer` (только на текущий вопрос), `accept_sample`, `back`. Черновик — `kv` `manner_draft`.
+- **Перенос при старте (#193):** `part_onboard.setup` после `register` зовёт `manner_flow.migrate_voice(ctx)` — разово переносит `style.manner`/`style.voice_rules`
+  профилей в общую запись `person_voice` (`core.person_voice.migrate`, `docs/modules/person_voice.md`). Одинаковые манеры (кроме `stats`/`updated_at`) → берётся
+  самая свежая молча (INFO в лог); РАЗНЫЕ → WARN + сообщение владельцу с кнопкой на каждую (`omanner:cv:<i>:<тег>`, тег — хэш ключей профилей; устаревшая кнопка
+  → «Кнопка устарела»), до выбора общей манеры нет. Сбой переноса — WARN, старт не ломается; повтор при каждом старте, пока записи нет.
 - После успешного сохранения манеры `_finish` зовёт `voice_rules_flow.propose` (сбой предложения манеру не откатывает, WARN).
-- Сбой записи профиля → черновик остаётся полным, кнопки «🔁 Повторить запись» (`omanner:retry:<run>`, только на шаге done) и «⬅ Назад». Без LLM; текст образцов не пишется в лог.
+- Сбой записи → черновик остаётся полным, кнопки «🔁 Повторить запись» (`omanner:retry:<run>`, только на шаге done) и «⬅ Назад». Без LLM; текст образцов не пишется в лог.
 
 ## `part_onboard/voice_learning_flow.py` — обучение на правках (#190 Ч3, 17.11)
-Фоновая задача: после отправки письма профиля (`schedule(ctx, profile_key)` → `asyncio` task, НЕ в хендлере и без `confirm`)
-`learn` берёт `ctx.db.edited_letter_rows()`, отбирает новые правленые пары профиля (`core/voice_learning`, `docs/modules/voice_learning.md`);
+Фоновая задача: после отправки письма (`schedule(ctx, letter_profile)` → `asyncio` task, НЕ в хендлере и без `confirm`; письмо без `letter_profile` не триггер)
+`learn` берёт `ctx.db.edited_letter_rows(cursor)`, отбирает новые правленые пары ВСЕХ профилей вместе (#193; `core/voice_learning`, `docs/modules/voice_learning.md`);
 ≥ `letters.voice_learn_every` (2) → `TextGen.learn_voice_from_edits` → тот же экран подтверждения, что в Ч2, но с текстом «В последних
 письмах ты несколько раз правил(а) мои черновики одинаково…» и без «🔁 Переделать» (черновик `kind="edits"`). Подтверждённое →
-`style.voice_rules` confirmed, снятое → rejected (сохранение — `voice_rules_flow`).
-- `voice_rules_flow.pending_draft(ctx)` — живой черновик (просроченный/битый удаляется); `style_of` (публичный), общий `RUNNING`; Ч2 `propose` не затирает живой edits-черновик. «Нет манеры» помечается после успешной отправки.
-- Профиль без манеры: предложений нет, один раз сообщение про «✍️ Манера письма» (kv `voice_learn_nomanner_told:<ключ>`), пары копятся.
+`voice_rules` записи голоса: confirmed, снятое → rejected (сохранение — `voice_rules_flow`). Курсор — один kv `voice_learn_cursor` (`person_voice.CURSOR_KEY`).
+- `voice_rules_flow.pending_draft(ctx)` — живой черновик (просроченный/битый удаляется); общий `RUNNING` (ключ `RUN_KEY`); Ч2 `propose` не затирает живой edits-черновик. «Нет манеры» помечается после успешной отправки.
+- Нет манеры: предложений нет, один раз сообщение про «✍️ Манера письма» (kv `voice_learn_nomanner_told`), пары копятся.
 - Сбой LLM → WARN, курсор не двигается (повтор при следующей отправке); «правил нет» → курсор двигается молча. Уже висящий
   черновик (`voice_rules_draft`) → разбор откладывается. Защита от двойного запуска — `_RUNNING`; любой сбой — WARN, отправку не ломает.
 
 ## `part_onboard/voice_rules_flow.py` — правила голоса (#190 Ч2, 17.11)
-Нейросеть бота (DeepSeek) выделяет 3–6 правил манеры по сохранённым образцам шага манеры (`manner_samples:<ключ>`); человек
+Нейросеть бота (DeepSeek) выделяет 3–6 правил манеры по сохранённым образцам шага манеры (`samples` записи голоса `person_voice`); человек
 подтверждает кнопками. Логика правил/статусов/черновика — чистый `core/voice_rules.py` (`docs/modules/voice_rules.md`).
-- Входы: (1) `propose(ctx, message, profile_key, *, extra_known=())` — сразу после шага манеры (`manner_flow._finish`); (2) кнопка
-  «🧬 Правила голоса» (`menu_button()`, `ovr:menu`) в меню «Стиль писем»: один профиль — сразу текущие подтверждённые правила
-  с кнопками «🗑 N» (→ статус `rejected`) и «🔁 Выделить заново» (`ovr:again:<ключ>`); 2+ профилей — выбор `ovr:pick:<ключ>`.
+- Входы: (1) `propose(ctx, message, *, extra_known=())` — сразу после шага манеры (`manner_flow._finish`); (2) кнопка
+  «🧬 Правила голоса» (`menu_button()`, `ovr:menu`) в меню «Стиль писем»: сразу текущие подтверждённые правила (общие для всех профилей, #193)
+  с кнопками «🗑 N» (`ovr:rm:<тег>`, → статус `rejected`) и «🔁 Выделить заново» (`ovr:again`); выбора профиля нет.
 - Экран подтверждения (вариант Б, решение владельца 17.11): список правил, переключатели «✅ N»/«⬜ N» (`ovr:t:<run>:<i>`),
   «💾 Сохранить выбранные» (`save`: оставленные → `confirmed`, снятые → `rejected`, у каждого дата), «🔁 Переделать» (`redo`:
   новое извлечение, показанные правила не повторяются), «❌ Не надо» (`no`: все `rejected`). Черновик — `kv` `voice_rules_draft`
   (один, `run` защищает от старых кнопок).
-- Класс B: сбой/мусор LLM → «Не получилось…» + «🔁 Повторить»/«Позже», не «правил нет»; сбой записи профиля → черновик остаётся.
+- Класс B: сбой/мусор LLM → «Не получилось…» + «🔁 Повторить»/«Позже», не «правил нет»; сбой записи → черновик остаётся.
   Не затирает `style` (прочие поля сохраняются; профиль не загружен → ничего не пишется). `asyncio.to_thread` для вызова LLM,
   защита от двойного клика (`_RUNNING`). Экраны: `draft_text`/`draft_markup` (подтверждение), `current_text`/`current_markup` (текущие правила в меню). Текст образцов в лог не пишется. Образцы шага стиля (`voice_samples`) не используются.

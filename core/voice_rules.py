@@ -178,10 +178,10 @@ DRAFT_SAMPLES = "samples"     # rules extracted from the manner samples (Ч2)
 DRAFT_EDITS = "edits"         # rules learned from the person's edits of bot drafts (Ч3)
 
 
-def new_draft(run: str, profile_key: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES,
+def new_draft(run: str, rules: Sequence[str], kind: str = DRAFT_SAMPLES,
               at: str | None = None) -> dict[str, Any]:
     """Proposal on screen: every rule starts switched on; `off` = indexes the person switched off. `at` = ISO time shown."""
-    return {"version": 1, "run": run, "profile_key": profile_key, "rules": list(rules), "off": [], "kind": kind,
+    return {"version": 1, "run": run, "rules": list(rules), "off": [], "kind": kind,
             "at": at or datetime.now(UTC).isoformat()}
 
 
@@ -201,15 +201,14 @@ def check_draft(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping) or raw.get("version") != 1:
         return None
     rules, off = raw.get("rules"), raw.get("off")
-    if (not isinstance(raw.get("run"), str) or not raw["run"] or not isinstance(raw.get("profile_key"), str)
-            or not raw["profile_key"] or not isinstance(rules, list) or not rules
+    if (not isinstance(raw.get("run"), str) or not raw["run"] or not isinstance(rules, list) or not rules
             or not all(isinstance(r, str) and r.strip() for r in rules) or not isinstance(off, list)
             or not all(type(i) is int and 0 <= i < len(rules) for i in off)):
         return None
     kind = raw.get("kind", DRAFT_SAMPLES)       # drafts stored before Ч3 have no kind
     if kind not in (DRAFT_SAMPLES, DRAFT_EDITS):
         return None
-    return {"version": 1, "run": raw["run"], "profile_key": raw["profile_key"], "rules": list(rules),
+    return {"version": 1, "run": raw["run"], "rules": list(rules),
             "off": sorted(set(off)), "kind": kind, "at": raw["at"] if isinstance(raw.get("at"), str) else ""}
 
 

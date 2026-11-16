@@ -1,11 +1,13 @@
-"""Telegram I/O for the «манера письма» step (#185, S3): questions by buttons -> own samples -> `style.manner`.
+"""Telegram I/O for the «манера письма» step (#185, S3): questions by buttons -> own samples -> the person's voice record
+(`core.person_voice`: one manner for all profiles, #193).
 
 Entry points (#190): the «✍️ Настроить манеру» button of `core.style_gate.ask` (-> `start`) and the «✍️ Манера письма»
-button of the style menu (`omanner:menu`). `register(ctx)` is called from `part_onboard`; the rules reach the old
+button of the style menu (`omanner:menu`, starts at once — no profile choice). `register(ctx)` is called from `part_onboard`; the rules reach the old
 letters module through `core.text_gen.manner_block`. The old `style_flow` only got the menu button.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import replace
@@ -14,7 +16,7 @@ from datetime import UTC, datetime
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from core import style_gate
+from core import person_voice, style_gate
 from core.letter_manner import (
     QUESTIONS,
     ai_like_flags,
@@ -32,11 +34,12 @@ from part_onboard import manner_state as state
 _LOG = logging.getLogger(__name__)
 PREFIX = "omanner:"
 DRAFT_KEY = "manner_draft"
-SAMPLES_KEY = "manner_samples:"      # + profile key; only masked text
 DEFAULT_SAMPLES = 3
 
 TEXT_INTRO = ("Настроим манеру твоих писем — пара вопросов кнопками, потом несколько твоих настоящих сообщений. "
-              "Доступ к твоим чатам не нужен: образцы ты присылаешь сам. Контакты в них будут замаскированы.")
+              "Доступ к твоим чатам не нужен: образцы ты присылаешь сам. Контакты в них будут замаскированы. Манера общая для всех твоих профилей.")
+TEXT_CONFLICT = ("Манера письма теперь одна на все твои профили, а в профилях они разные. Какую оставить?\n\n{items}\n\n"
+                 "Пока не выберешь, письма пишутся без манеры (по тону).")
 TEXT_SAMPLE = ("Пришли образец своей живой переписки (рабочей, как ты обычно пишешь), текстом — {n} из {total}. "
                "Только твой собственный текст, без правок нейросети: такие образцы я отклоняю.")
 
@@ -101,10 +104,6 @@ def _limits(ctx):
     return replace(limits, **changes)
 
 
-def _binding(ctx, key):
-    return next((b for b in ctx.app.cfg.resumes if b.key == key), None)
-
-
 def _wants_message(ctx):
     try:
         draft = load_draft(ctx.db)
@@ -124,16 +123,12 @@ async def _prompt(message, draft):
                          reply_markup=_kb([_nav(draft)]))
 
 
-async def start(ctx, profile_key):
-    """Entry for S4: begin (or restart) the step for one profile. Returns False when it cannot start."""
-    import part_onboard
-    if _binding(ctx, profile_key) is None or not part_onboard.profile_allowed(ctx.app.root, ctx.app.cfg.resumes):
-        await ctx.notifier.send("Манера письма настраивается для профилей из меню; такого профиля сейчас нет.")
-        return False
+async def start(ctx):
+    """Entry for the gate and the menu: begin (or restart) the step. Returns False when it cannot start."""
     if form_flow.is_busy(ctx):
         await ctx.notifier.send("Сначала закончи анкету.")
         return False
-    draft = state.new_draft(profile_key, _need(ctx))
+    draft = state.new_draft(_need(ctx))
     save_draft(ctx.db, draft)
     question = state.current_question(draft)
     await ctx.notifier.send(f"{TEXT_INTRO}\n\n1/{len(QUESTIONS)}. {question.text}", reply_markup=question_markup(draft))
@@ -141,34 +136,27 @@ async def start(ctx, profile_key):
 
 
 async def _finish(ctx, message, draft):
-    import part_onboard
     from part_onboard import voice_rules_flow
     manner = parse_answers(draft["answers"])
-    binding = _binding(ctx, draft["profile_key"])
-    if manner is None or binding is None:
-        await message.answer("Не удалось собрать манеру: профиль не найден. Начни шаг заново.")
+    if manner is None:
+        await message.answer("Не удалось собрать манеру. Начни шаг заново.")
         ctx.db.delete_meta(DRAFT_KEY)
         return
     stats = dict(sample_stats(draft["samples"]))
     manner = replace(manner, gender=infer_gender(draft["samples"]))
     record = {**manner_to_dict(manner), "stats": stats, "updated_at": datetime.now(UTC).isoformat()}
     try:
-        profile = ctx.app.profiles.get(binding.key)
-        if profile is None:
-            raise LookupError("profile is not loaded")      # не затираем style пустым словарём
-        current = dict(getattr(profile, "style", None) or {})
-        part_onboard.update_profile_yaml(ctx, binding, {"style": {**current, "manner": record}})
+        person_voice.save(ctx.db, person_voice.with_manner(person_voice.load(ctx.db), record, draft["samples"]))
     except Exception as exc:
-        _LOG.warning("Could not save manner for profile %s: %s", binding.key, type(exc).__name__)
-        await message.answer("Не удалось записать манеру в профиль. Нажми «Повторить запись» или «Назад», "
+        _LOG.warning("Could not save the manner: %s", type(exc).__name__)
+        await message.answer("Не удалось записать манеру. Нажми «Повторить запись» или «Назад», "
                              "чтобы заменить последний образец.", reply_markup=_retry_markup(draft))
         return
-    ctx.db.set_meta(SAMPLES_KEY + binding.key, json.dumps(draft["samples"], ensure_ascii=False))
     ctx.db.delete_meta(DRAFT_KEY)
     gender = {"male": "мужской", "female": "женский"}.get(manner.gender, "не определён (пишем нейтрально)")
     await message.answer("Манера письма сохранена. Род по твоим образцам: " + gender + ".")
     try:       # #190 Ч2: сразу предложить правила голоса по этим образцам
-        await voice_rules_flow.propose(ctx, message, binding.key)
+        await voice_rules_flow.propose(ctx, message)
     except Exception as exc:  # noqa: BLE001 — манера уже сохранена; сбой предложения не откатывает её
         _LOG.warning("Voice rules proposal failed: %s", type(exc).__name__)
 
@@ -199,7 +187,6 @@ async def on_message(ctx, message):
 
 
 MENU_LABEL = "✍️ Манера письма"
-MENU_TEXT = "Для какого профиля настроить манеру письма?"
 
 
 def menu_button():
@@ -207,25 +194,14 @@ def menu_button():
     return MENU_LABEL, PREFIX + "menu"
 
 
-async def _menu(ctx, cb):
-    keys = [b.key for b in ctx.app.cfg.resumes]
-    await cb.answer()
-    if len(keys) == 1:
-        await start(ctx, keys[0])
-    elif keys:
-        await cb.message.answer(MENU_TEXT, reply_markup=_kb([[(key, f"{PREFIX}pick:{key}")] for key in keys]))
-    else:
-        await cb.message.answer("Манера письма настраивается для профилей из меню; такого профиля сейчас нет.")
-
-
 async def on_callback(ctx, cb):
     action, _, rest = cb.data[len(PREFIX):].partition(":")
     if action == "menu":
-        await _menu(ctx, cb)
-        return
-    if action == "pick":
         await cb.answer()
-        await start(ctx, rest)
+        await start(ctx)
+        return
+    if action == "cv":
+        await _conflict_pick(ctx, cb, rest)
         return
     run, _, payload = rest.partition(":")
     draft = load_draft(ctx.db)
@@ -267,6 +243,63 @@ async def on_callback(ctx, cb):
         await _prompt(cb.message, updated)
         return
     await cb.answer("Кнопка устарела.", show_alert=True)
+
+
+def _styles(ctx) -> dict:
+    """`style` of every loaded profile ({key: dict}) — the source of the one-time move into the shared voice record."""
+    return {key: dict(style) for key, profile in (getattr(ctx.app, "profiles", None) or {}).items()
+            if isinstance(style := getattr(profile, "style", None), dict)}
+
+
+def _summary(record) -> str:
+    """One line «what the saved manner says» from the questionnaire labels (no sample text)."""
+    parts = []
+    for question in QUESTIONS:
+        label = next((lab for value, lab in question.options if value == record.get(question.id)), None)
+        if label:
+            parts.append(label)
+    return ", ".join(parts)
+
+
+def _conflict_tag(candidate) -> str:
+    return hashlib.sha1("|".join(candidate.keys).encode("utf-8")).hexdigest()[:6]
+
+
+async def migrate_voice(ctx) -> None:
+    """Start-up, idempotent: move `style.manner` / `style.voice_rules` of the profiles into the shared voice record (#193).
+
+    Equal manners (everything but `stats`/`updated_at`) -> the freshest is taken silently; different ones are never chosen
+    silently: WARN + the owner picks by a button, until then the person has no shared manner. Never raises.
+    """
+    try:
+        status, plan = person_voice.migrate(ctx.db, _styles(ctx))
+        if status == "done":
+            _LOG.info("Voice moved from profiles into the shared record: %d manner(s), %d rule(s)",
+                      len(plan.candidates), len(plan.rules))
+        elif status == "conflict":
+            _LOG.warning("Profiles have different manners (%d); the owner must choose the shared one", len(plan.candidates))
+            lines = [f"{i + 1}. профили {', '.join(c.keys)} (от {c.updated_at[:10] or '?'}): {_summary(c.record)}"
+                     for i, c in enumerate(plan.candidates)]
+            rows = [[(f"{i + 1}. {', '.join(c.keys)}", f"{PREFIX}cv:{i}:{_conflict_tag(c)}")]
+                    for i, c in enumerate(plan.candidates)]
+            await ctx.notifier.send(TEXT_CONFLICT.format(items="\n".join(lines)), reply_markup=_kb(rows))
+    except Exception as exc:  # noqa: BLE001 — перенос не должен ломать старт
+        _LOG.warning("Could not move the voice from profiles: %s", type(exc).__name__)
+
+
+async def _conflict_pick(ctx, cb, rest):
+    index, _, tag = rest.partition(":")
+    styles = _styles(ctx)
+    plan = person_voice.plan_migration(styles)
+    if not index.isdigit() or int(index) >= len(plan.candidates) or _conflict_tag(plan.candidates[int(index)]) != tag:
+        await cb.answer("Кнопка устарела.", show_alert=True)
+        return
+    status, _ = person_voice.migrate(ctx.db, styles, chosen=int(index))
+    if status != "done":
+        await cb.answer("Кнопка устарела.", show_alert=True)
+        return
+    await cb.answer()
+    await cb.message.answer("Готово: манера теперь одна на все профили.")
 
 
 def register(ctx):

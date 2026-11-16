@@ -2,7 +2,7 @@
 import json
 from unittest.mock import Mock
 
-from core.config import Config, Profile
+from core.config import Config
 from core.letter_manner import manner_to_dict, parse_answers, sample_stats
 from core.text_gen import TextGen, manner_block
 from core.voice_rules import (
@@ -112,15 +112,15 @@ def _style(rules=None):
 
 
 def test_manner_block_without_rules_is_unchanged():
-    base = manner_block(Profile(style=_style()), russian=True)
+    base = manner_block(_style(), russian=True)
     for rules in ([], [{"text": "nope", "status": "rejected", "at": "t"}]):
-        assert manner_block(Profile(style=_style(rules)), russian=True) == base
+        assert manner_block(_style(rules), russian=True) == base
     assert "Подтверждённые" not in base
 
 
 def test_manner_block_with_confirmed_rules():
     rules = [{"text": RULES[0], "status": "confirmed", "at": "t"}, {"text": RULES[1], "status": "rejected", "at": "t"}]
-    block = manner_block(Profile(style=_style(rules)), russian=True)
+    block = manner_block(_style(rules), russian=True)
     assert f"- {RULES[0]}" in block and RULES[1] not in block
     assert block.index(RULES[0]) < block.index("Приветствие и завершение")
     assert rules_lines(_style(rules)) == f"- {RULES[0]}"
@@ -128,7 +128,7 @@ def test_manner_block_with_confirmed_rules():
 
 def test_no_manner_means_no_rules_block():
     style = {"voice_rules": [{"text": RULES[0], "status": "confirmed", "at": "t"}]}
-    assert manner_block(Profile(style=style), russian=True) == ""
+    assert manner_block(style, russian=True) == ""
 
 
 # --- TextGen.extract_voice_rules ---
@@ -163,7 +163,7 @@ def test_extract_llm_error_is_none_not_empty():
 
 def test_draft_toggle_and_decisions():
     from core.voice_rules import check_draft, draft_decisions, new_draft, toggle
-    draft = new_draft("abc123", "p1", RULES[:3])
+    draft = new_draft("abc123", RULES[:3])
     assert check_draft(draft) == draft
     assert draft_decisions(draft) == [(r, "confirmed") for r in RULES[:3]]
     draft = toggle(toggle(draft, 1), 2)
@@ -175,19 +175,19 @@ def test_draft_toggle_and_decisions():
 
 def test_draft_check_rejects_corrupt():
     from core.voice_rules import check_draft, new_draft
-    good = new_draft("abc123", "p1", RULES[:3])
-    for bad in (None, {}, {**good, "version": 2}, {**good, "run": ""}, {**good, "profile_key": 3}, {**good, "rules": []},
+    good = new_draft("abc123", RULES[:3])
+    for bad in (None, {}, {**good, "version": 2}, {**good, "run": ""}, {**good, "rules": []},
                 {**good, "rules": [1]}, {**good, "off": [5]}, {**good, "off": ["0"]}, {**good, "off": True}):
         assert check_draft(bad) is None
 
 
 def test_guard_line_only_with_confirmed_rules_in_both_letter_prompts():
     from core.text_gen import VOICE_RULES_GUARD
-    plain = manner_block(Profile(style=_style()), russian=True)
+    plain = manner_block(_style(), russian=True)
     assert VOICE_RULES_GUARD not in plain and VOICE_RULES_GUARD not in manner_block(
-        Profile(style=_style([{"text": "x", "status": "rejected", "at": "t"}])), russian=True)
+        _style([{"text": "x", "status": "rejected", "at": "t"}]), russian=True)
     rules = [{"text": RULES[0], "status": "confirmed", "at": "t"}]
-    profile = Profile(style=_style(rules))
+    profile = _style(rules)
     for with_closing in (True, False):       # cover_letter uses the default, outreach_draft with_closing=False
         block = manner_block(profile, russian=True, with_closing=with_closing)
         assert block.count(VOICE_RULES_GUARD) == 1

@@ -42,17 +42,28 @@ def _vacancy_text(install) -> tuple[str, str]:
     return SAMPLE_VACANCY, "в БД нет подходящей вакансии — встроенная вакансия"
 
 
-def _with_manner(profile):
+class MemDb:
+    """Минимальный kv вместо БД: голос человека (`core.person_voice`) для генератора писем, на диск ничего не пишется."""
+
+    def __init__(self):
+        self.kv = {}
+
+    def get_meta(self, key):
+        return self.kv.get(key)
+
+    def set_meta(self, key, value):
+        self.kv[key] = value
+
+    def delete_meta(self, key):
+        self.kv.pop(key, None)
+
+
+def manner_voice() -> dict:
+    """Голос с манерой из встроенных образцов (запись `core.person_voice`)."""
     from core.letter_manner import manner_to_dict, parse_answers, sample_stats
     manner = parse_answers({"capitals": "lower", "emoji": "none", "paren_smiley": "yes", "length": "short",
                             "address": "ty", "informality": "casual"})
-    style = {**(profile.style or {}), "manner": {**manner_to_dict(manner), "stats": dict(sample_stats(SAMPLES))}}
-    return profile.model_copy(update={"style": style})
-
-
-def _plain(profile):
-    style = {k: v for k, v in (profile.style or {}).items() if k != "manner"}
-    return profile.model_copy(update={"style": style})
+    return {"manner": {**manner_to_dict(manner), "stats": dict(sample_stats(SAMPLES))}, "samples": list(SAMPLES)}
 
 
 def _recording_gen(install, live: bool):
@@ -78,6 +89,7 @@ def _recording_gen(install, live: bool):
 
 
 def check_190(install) -> list:
+    from core import person_voice
     from scripts import smoke_live_checks as s
     if install is None:
         return [s.skip(SECTION, "смоук #190", "конфиг установки не загрузился")]
@@ -90,10 +102,13 @@ def check_190(install) -> list:
     gen, prompts = _recording_gen(install, live)
     for method in ("cover_letter", "outreach_draft"):
         out = {}
-        for label, prof in (("без манеры", _plain(profile)), ("с манерой", _with_manner(profile))):
+        for label, voice in (("без манеры", {}), ("с манерой", manner_voice())):
             prompts.clear()
+            gen.db = MemDb()
+            if voice:
+                person_voice.save(gen.db, voice)
             try:
-                value = getattr(gen, method)(vacancy, prof, cfg=install.cfg)
+                value = getattr(gen, method)(vacancy, profile, cfg=install.cfg)
             except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте, не вердикт
                 results.append(s.fail(SECTION, f"{method} {label}", f"{type(exc).__name__}: {exc}"))
                 continue
@@ -121,12 +136,12 @@ def _stored_samples(install) -> tuple[list[str], str]:
         try:
             conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
             try:
-                row = conn.execute("SELECT value FROM kv WHERE key LIKE 'manner_samples:%' LIMIT 1").fetchone()
+                row = conn.execute("SELECT value FROM kv WHERE key='person_voice'").fetchone()
             finally:
                 conn.close()
             if row:
                 import json
-                data = json.loads(row[0])
+                data = json.loads(row[0]).get("samples")
                 if isinstance(data, list) and data and all(isinstance(x, str) for x in data):
                     return data, ""
         except (sqlite3.Error, ValueError) as exc:
@@ -147,15 +162,13 @@ def check_190_voice(install) -> list:
     canned = ('{"rules": ["Заканчивай фразу скобкой вместо точки", "Пиши короткими фразами без вводных слов", '
               '"Обращайся на «ты», без официальных оборотов"]}')
     rules = parse_rules(canned, SAMPLES, [], letters)
-    if not install.profiles:
-        return [s.skip(section, "смоук #190 Ч2", "нет профилей")]
-    profile = _with_manner(next(iter(install.profiles.values())))
     if rules is None:
         results.append(s.fail(section, "разбор ответа", "канонический ответ не разобран"))
         return results
-    style = {**profile.style, "voice_rules": with_decisions({}, [(r, "confirmed") for r in rules], "smoke")}
-    block = manner_block(profile.model_copy(update={"style": style}), russian=True)
-    plain = manner_block(profile, russian=True)
+    voice = manner_voice()
+    voice = {**voice, "voice_rules": with_decisions({}, [(r, "confirmed") for r in rules], "smoke")}
+    block = manner_block(voice, russian=True)
+    plain = manner_block(manner_voice(), russian=True)
     ok = all(r in block for r in rules) and not any(r in plain for r in rules)
     results.append((s.ok if ok else s.fail)(section, "правила → manner_block (офлайн)", "промпты верны" if ok else "правила не там"))
     if os.environ.get("JOBBOT_SMOKE_LLM") != "1":

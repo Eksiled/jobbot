@@ -11,6 +11,9 @@ marketing/sales/finance/support_ops/legal/content/customer_success/security/ops/
 - `apply_job_share(label, job_posts, total_posts, min_share) -> str` — возвращает `other` при пустой выборке или доле уникальных вакансий ниже порога.
 - `strip_contacts(text) -> str` — удаляет контактные сегменты перед проверкой поста.
 - `direction_hit_post(text, direction) -> bool` — проверяет очищенный пост по `POST_MARKERS`.
+  `mixed` = хит маркера ЛЮБОГО конкретного направления (объединение `_MIXED_POST_MARKERS`; #135,
+  вариант владельца «А» — как `profile_word_sets['mixed']`); направление без маркеров (`other` и т.п.)
+  не роняет прогон — один WARN, хитов нет (класс B).
 - `direction_scores(posts) -> dict[str,int]` — сколько ПОСТОВ с маркером направления (не повторения
   слова внутри поста). Матч по границе слова через `_kw_hit`.
 - `classify_direction(posts, *, min_hits=2, min_margin=0.34) -> (direction, confidence)` — выбирает

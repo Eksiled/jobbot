@@ -8,6 +8,7 @@ menu (`ovr:menu`). Rules/statuses/draft logic is pure — `core/voice_rules.py`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -150,9 +151,15 @@ def current_text(ctx, key):
     return "Правила голоса, которые используются в письмах:\n\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
 
 
+def _tag(text):
+    """Short stable id of a rule for the remove button: an index would hit another rule after an earlier removal."""
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+
+
 def current_markup(ctx, key):
-    count = len(vr.confirmed_texts(_style(ctx, key)))
-    rows = [[(f"🗑 {i + 1}", f"{PREFIX}rm:{key}:{i}") for i in range(n, min(n + 3, count))] for n in range(0, count, 3)]
+    texts = vr.confirmed_texts(_style(ctx, key))
+    buttons = [(f"🗑 {i + 1}", f"{PREFIX}rm:{key}:{_tag(t)}") for i, t in enumerate(texts)]
+    rows = [buttons[n:n + 3] for n in range(0, len(buttons), 3)]
     rows.append([("🔁 Выделить заново", f"{PREFIX}again:{key}")])
     return _kb(rows)
 
@@ -229,14 +236,15 @@ async def _key_action(ctx, cb, action, key):
         await _show_current(ctx, cb.message, key)
     elif action == "again":
         await propose(ctx, cb.message, key)
-    else:       # rm:<key>:<index> — move a confirmed rule to rejected
-        profile_key, _, index = key.rpartition(":")
+    else:       # rm:<key>:<tag> — move a confirmed rule to rejected
+        profile_key, _, tag = key.rpartition(":")
         texts = vr.confirmed_texts(_style(ctx, profile_key)) if _binding(ctx, profile_key) else []
-        if not index.isdigit() or int(index) >= len(texts):
+        text = next((t for t in texts if _tag(t) == tag), None)
+        if text is None:
             await cb.message.answer("Кнопка устарела.")
             return
         try:
-            _write(ctx, profile_key, [(texts[int(index)], vr.REJECTED)])
+            _write(ctx, profile_key, [(text, vr.REJECTED)])
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("Could not remove voice rule for %s: %s", profile_key, type(exc).__name__)
             await cb.message.answer("Не удалось записать в профиль — попробуй ещё раз.")

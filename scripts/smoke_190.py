@@ -147,9 +147,11 @@ def check_190_voice(install) -> list:
     canned = ('{"rules": ["Заканчивай фразу скобкой вместо точки", "Пиши короткими фразами без вводных слов", '
               '"Обращайся на «ты», без официальных оборотов"]}')
     rules = parse_rules(canned, SAMPLES, [], letters)
-    profile = _with_manner(next(iter(install.profiles.values()))) if install.profiles else None
-    if rules is None or profile is None:
-        results.append(s.fail(section, "разбор ответа", f"rules={rules}, профиль={'есть' if profile else 'нет'}"))
+    if not install.profiles:
+        return [s.skip(section, "смоук #190 Ч2", "нет профилей")]
+    profile = _with_manner(next(iter(install.profiles.values())))
+    if rules is None:
+        results.append(s.fail(section, "разбор ответа", "канонический ответ не разобран"))
         return results
     style = {**profile.style, "voice_rules": with_decisions({}, [(r, "confirmed") for r in rules], "smoke")}
     block = manner_block(profile.model_copy(update={"style": style}), russian=True)

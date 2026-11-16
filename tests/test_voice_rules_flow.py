@@ -187,13 +187,16 @@ def test_menu_shows_current_and_removes_rule(monkeypatch):
     assert RULES[0] in cb.message.sent[-1] and RULES[2] not in cb.message.sent[-1]
     labels = [b.text for row in cb.message.markups[-1].inline_keyboard for b in row]
     assert labels == ["🗑 1", "🗑 2", "🔁 Выделить заново"]
-    rm = _Cb("ovr:rm:p1:0")
+    rm = _Cb(f"ovr:rm:p1:{flow._tag(RULES[0])}")
     _run(flow.on_callback(ctx, rm))
     assert [(r["text"], r["status"]) for r in saved[0]["voice_rules"]][0] == (RULES[0], "rejected")
     assert RULES[0] not in rm.message.sent[-1] and RULES[1] in rm.message.sent[-1]
-    bad = _Cb("ovr:rm:p1:7")
-    _run(flow.on_callback(ctx, bad))
-    assert "устарела" in bad.message.sent[-1]
+    again = _Cb(f"ovr:rm:p1:{flow._tag(RULES[0])}")             # та же кнопка второй раз — правила уже нет
+    _run(flow.on_callback(ctx, again))
+    assert "устарела" in again.message.sent[-1] and len(saved) == 1
+    other = _Cb(f"ovr:rm:p1:{flow._tag(RULES[1])}")             # соседняя кнопка по-прежнему бьёт в своё правило
+    _run(flow.on_callback(ctx, other))
+    assert [r["status"] for r in saved[-1]["voice_rules"]][:2] == ["rejected", "rejected"]
 
 
 def test_menu_with_many_profiles_asks_which(monkeypatch):

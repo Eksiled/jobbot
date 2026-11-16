@@ -580,3 +580,15 @@ CV, загруженный в бот, сохраняется как файл д�
 `core.scoring_v2_shadow_io.revalidate_scoring_v2(ctx)` (`_reload_note(ctx)` — тоже через неё): правка профиля, добавление,
 удаление, привязка HH-резюме. Сломанный `scoring:` выключает скоринг v2 с одним уведомлением владельцу, исправленный —
 включает обратно. На результат самого перечитывания и на v1 перепроверка не влияет и не бросает.
+
+## `part_onboard/manner_flow.py` + `manner_state.py` — шаг «манера письма» (#185 S3, 16.11)
+Новый шаг рядом со `style_flow` (его не трогает). В меню и анкету НЕ подключён: S4 за флагом `letters.engine` вызывает
+`manner_flow.start(ctx, profile_key)` и `register(ctx)`. Логика — `core/letter_manner.py` (`docs/modules/letters_manner.md`).
+- Поток: 6 вопросов `QUESTIONS` кнопками (`question_markup`; `omanner:a:<run>:<вопрос>:<значение>`) → `letters.manner_samples`
+  образцов текстом (по умолчанию 3; `check_sample` с лимитами `voice` и мягкими минимумами `letters.manner_min_chars/words` +
+  `ai_like_flags`/`is_ai_like`: образец с ≥ `letters.manner_ai_min_flags` разных признаков ИИ отклоняется с объяснением) → `style.manner` целевого профиля (`update_profile_yaml`, прежние поля `style` сохраняются)
+  + статистика + род (`infer_gender`); замаскированные образцы — `kv` `manner_samples:<ключ>`. Кнопки «⬅ Назад» (снять
+  последний образец, иначе ответ) и «✖ Отмена»; кнопка чужого прохождения (`run`) → «Кнопка устарела».
+- `manner_state` (чистый): `new_draft(profile_key, need)`, `check_draft`, `step` (question/sample/done — выводится из данных),
+  `current_question`, `answer` (только на текущий вопрос), `accept_sample`, `back`. Черновик — `kv` `manner_draft`.
+- Сбой записи профиля → черновик остаётся полным, кнопки «🔁 Повторить запись» (`omanner:retry:<run>`, только на шаге done) и «⬅ Назад». Без LLM; текст образцов не пишется в лог.

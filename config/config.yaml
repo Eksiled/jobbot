@@ -332,4 +332,5 @@ anomalies:
   consecutive_days: 2
 
 # habr:
-#   enabled: false
+#   enabled: true    # по умолчанию ВКЛ (#186); выключить — кнопкой /panel → «🟪 Хабр» или `enabled: false` в data/overrides.yaml
+#   divisions: []    # пусто = все удалённые вакансии, оценка по профилю; список — точные названия специализаций

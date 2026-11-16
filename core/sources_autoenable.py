@@ -11,17 +11,19 @@ from dataclasses import dataclass
 HH = "hh"
 DISCOVERY = "disc"
 LINKEDIN = "li"
-SOURCES = (HH, DISCOVERY, LINKEDIN)
+HABR = "habr"
+SOURCES = (HH, DISCOVERY, LINKEDIN, HABR)
 
 # Ключи настроек (путь в конфиге = путь в data/overrides.yaml), которыми управляет источник.
 SOURCE_KEYS: dict[str, tuple[tuple[str, ...], ...]] = {
     HH: (("hh", "screen_enabled"),),
     DISCOVERY: (("discovery", "enabled"), ("discovery", "auto_enabled")),
     LINKEDIN: (("linkedin", "enabled"),),
+    HABR: (("habr", "enabled"),),
 }
-SOURCE_NAMES = {HH: "HH", DISCOVERY: "Поиск каналов", LINKEDIN: "LinkedIn"}
+SOURCE_NAMES = {HH: "HH", DISCOVERY: "Поиск каналов", LINKEDIN: "LinkedIn", HABR: "Хабр Карьера"}
 SOURCE_OFF_LABELS = {HH: "Выключить фон HH", DISCOVERY: "Выключить поиск каналов",
-                     LINKEDIN: "Выключить LinkedIn"}
+                     LINKEDIN: "Выключить LinkedIn", HABR: "Выключить Хабр"}
 CB_OFF_PREFIX = "srcoff:"   # в меню настроек: callback_data = "set:srcoff:<источник>"
 
 # Результат пробы гостевого поиска LinkedIn.
@@ -68,6 +70,8 @@ def plan_autoenable(*, has_hh_roles: bool, starter_ok: bool, linkedin_probe: str
             out.append(Decision(LINKEDIN, False, "unreachable"))
         else:
             out.append(Decision(LINKEDIN, False, "unknown"))
+    if HABR not in explicit:   # открытый JSON, без логина и сети-пробы; роли HH и специализации не нужны (#186)
+        out.append(Decision(HABR, True))
     return out
 
 
@@ -119,6 +123,8 @@ _ENABLED_TEXT = {
     HH: "✅ HH — фоновый поиск включён: ищу вакансии по твоим ролям и присылаю карточки сюда.",
     DISCOVERY: "✅ Поиск каналов включён: сам подбираю похожие каналы и добавляю подходящие.",
     LINKEDIN: "✅ LinkedIn включён: гостевой поиск у тебя открывается (входить в аккаунт не нужно).",
+    HABR: ("✅ Хабр Карьера включён: удалённые вакансии оцениваю по твоему профилю (аккаунт не нужен, откликаешься сам). "
+           "Сузить по специализациям — ключ habr.divisions."),
 }
 
 

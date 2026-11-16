@@ -182,7 +182,7 @@ def _panel_kb() -> InlineKeyboardMarkup:
          _btn("📊 Сводка", "do_summary")],
         [_btn("🩺 Диагностика", "do_health")],
         [_btn("📱 Telegram ▸", "p_tg"), _btn("💼 HH ▸", "p_hh")],
-        [_btn("🔗 LinkedIn ▸", "p_li")],
+        [_btn("🔗 LinkedIn ▸", "p_li"), _btn("🟪 Хабр ▸", "p_habr")],
         [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
         [_btn("⚙️ Настройки ▸", "open"), _btn("🏓 Ping", "do_ping")],
         [_btn("❓ Команды", "do_help"), _btn("✖️ Закрыть", "close")],
@@ -206,6 +206,23 @@ def _linkedin_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f'📥 Сбор (фон): {state}', 'p_li_toggle')],
         [_btn('▶️ Запустить проход сейчас', 'do_li_run')],
+        [_btn('⬅ Назад', 'panel')],
+    ])
+    return '\n'.join(lines), keyboard
+
+
+def _habr_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
+    """Раздел «Хабр Карьера» (#186): статус и тумблер фонового сбора (по умолчанию вкл)."""
+    habr = ctx.app.cfg.habr
+    state = 'вкл ✅' if habr.enabled else 'выкл'
+    lines = ['🟪 Хабр Карьера (открытый поиск, отклик — вручную)', f'Сбор: {state}']
+    if habr.divisions:
+        lines.append(f'Специализации: {", ".join(habr.divisions)}')
+    else:
+        lines.append('Специализации не заданы — смотрю все удалённые вакансии, оцениваю по профилю (сузить: ключ habr.divisions).')
+    lines.append(f"Ожидают: {ctx.db.habr_count('pending')} · Подошли: {ctx.db.habr_count('matched')}")
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f'📥 Сбор (фон): {state}', 'p_habr_toggle')],
         [_btn('⬅ Назад', 'panel')],
     ])
     return '\n'.join(lines), keyboard
@@ -445,6 +462,17 @@ async def setup(ctx: AppContext) -> None:
                     if c.linkedin.enabled else "выкл"
                 )
                 await cb.answer(f"LinkedIn: сбор {state}")
+            else:
+                await cb.answer()
+            return
+        if data in ("p_habr", "p_habr_toggle"):
+            if data == "p_habr_toggle":
+                c.habr.enabled = not c.habr.enabled
+                set_override(["habr", "enabled"], c.habr.enabled)
+            text, keyboard = _habr_view(ctx)
+            await _edit_or_send(cb, text, keyboard)
+            if data == "p_habr_toggle":
+                await cb.answer("Хабр: сбор " + ("вкл — проход по расписанию (раз в ~6 ч)" if c.habr.enabled else "выкл"))
             else:
                 await cb.answer()
             return

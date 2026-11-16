@@ -419,3 +419,31 @@ def test_roles_path_hint_matches_real_buttons():
     # в справке мульти-профильного режима путь тот же, старого («HH → Роли») нет
     helped = diagnostics.help_text(NS(resumes=[1]))
     assert menu.ROLES_PATH_HINT in helped and 'HH → 👔 Роли' not in helped
+
+
+def test_habr_panel_and_toggle(monkeypatch):
+    """#186: кнопка Хабра в /panel, экран со статусом, тумблер пишет override и применяется без рестарта."""
+    ctx = context()
+    ctx.app.cfg.habr = NS(enabled=True, divisions=[])
+    ctx.db.habr_count = Mock(side_effect=lambda status: {'pending': 4, 'matched': 1}[status])
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    assert 'set:p_habr' in callbacks(menu._panel_kb())
+    handler = router(ctx)
+    cb = callback('p_habr')
+    asyncio.run(handler(cb))
+    text = cb.message.edit_text.await_args.args[0]
+    assert 'Сбор: вкл ✅' in text and 'Ожидают: 4 · Подошли: 1' in text
+    assert 'Специализации не заданы' in text and 'habr.divisions' in text
+    assert callbacks(cb.message.edit_text.await_args.kwargs['reply_markup']) == {'set:p_habr_toggle', 'set:panel'}
+    cb = callback('p_habr_toggle')
+    asyncio.run(handler(cb))
+    assert ctx.app.cfg.habr.enabled is False
+    override.assert_called_with(['habr', 'enabled'], False)
+    assert 'Сбор: выкл' in cb.message.edit_text.await_args.args[0]
+    ctx.app.cfg.habr.divisions = ['Рекрутинг']
+    cb = callback('p_habr_toggle')
+    asyncio.run(handler(cb))
+    assert ctx.app.cfg.habr.enabled is True
+    override.assert_called_with(['habr', 'enabled'], True)
+    assert 'Специализации: Рекрутинг' in cb.message.edit_text.await_args.args[0]

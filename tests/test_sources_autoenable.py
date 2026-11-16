@@ -62,9 +62,26 @@ def test_linkedin_untouched_without_probe():
 def test_explicit_sources_are_skipped_and_mentioned():
     explicit = frozenset({sa.HH, sa.DISCOVERY})
     decisions = sa.plan_autoenable(has_hh_roles=True, starter_ok=True, linkedin_probe=sa.PROBE_OK, explicit=explicit)
-    assert [d.source for d in decisions] == [sa.LINKEDIN]
+    assert [d.source for d in decisions] == [sa.LINKEDIN, sa.HABR]
     text, _ = sa.build_message(decisions, explicit, roles_hint=HINT)
     assert "HH: ты уже настроил сам" in text
+
+
+def test_habr_needs_neither_roles_nor_probe_nor_starter():
+    d = decide(has_hh_roles=False, starter_ok=False, linkedin_probe=None)
+    assert d[sa.HABR].enable
+    text, buttons = sa.build_message(list(d.values()), roles_hint=HINT)
+    assert ("Выключить Хабр", sa.HABR) in buttons and "Хабр Карьера включён" in text
+    assert "habr.divisions" in text   # без специализаций работает; как сузить — сказано
+
+
+def test_habr_explicit_off_is_respected():
+    explicit = frozenset({sa.HABR})
+    assert sa.HABR not in {d.source for d in sa.plan_autoenable(
+        has_hh_roles=True, starter_ok=True, linkedin_probe=sa.PROBE_OK, explicit=explicit)}
+    assert sa.is_explicit({"habr": {"enabled": False}}, sa.HABR) and not sa.is_explicit({}, sa.HABR)
+    text, buttons = sa.build_message([], explicit, roles_hint=HINT)
+    assert "Хабр Карьера: ты уже настроил сам" in text and not buttons
 
 
 def test_is_explicit_sees_false_values():
@@ -76,7 +93,7 @@ def test_is_explicit_sees_false_values():
 
 def test_buttons_only_for_enabled_sources():
     text, buttons = sa.build_message(list(decide(has_hh_roles=False).values()), roles_hint=HINT)
-    assert [s for _, s in buttons] == [sa.DISCOVERY, sa.LINKEDIN]
+    assert [s for _, s in buttons] == [sa.DISCOVERY, sa.LINKEDIN, sa.HABR]
     assert "Выключить" in text
 
 
@@ -176,13 +193,14 @@ def test_first_profile_enables_everything_and_persists(overrides):
     ctx, msg = make_ctx(discovery=False), Msg()
     run(ctx, msg)
     cfg = ctx.app.cfg
-    assert (cfg.hh.screen_enabled, cfg.discovery.enabled, cfg.discovery.auto_enabled, cfg.linkedin.enabled) == (True,) * 4
+    assert (cfg.hh.screen_enabled, cfg.discovery.enabled, cfg.discovery.auto_enabled, cfg.linkedin.enabled,
+            cfg.habr.enabled) == (True,) * 5
     saved = yaml.safe_load(overrides.read_text(encoding="utf-8"))
     assert saved == {"hh": {"screen_enabled": True}, "discovery": {"enabled": True, "auto_enabled": True},
-                     "linkedin": {"enabled": True}}
+                     "linkedin": {"enabled": True}, "habr": {"enabled": True}}
     _, markup = msg.sent[0]
     data = [b.callback_data for r in markup.inline_keyboard for b in r]
-    assert data == ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li"]
+    assert data == ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li", "set:srcoff:habr"]
     assert all(len(d.encode()) <= 64 for d in data)
 
 

@@ -99,3 +99,12 @@ def test_manner_from_style_cleans_stats_and_edges_flag():
     assert parse_answers({}) is None
     with_edges = manner_rules(manner, stats, 'ru')
     assert len(with_edges.splitlines()) == len(manner_rules(manner, stats, 'ru', edges=False).splitlines()) + 1
+
+
+def test_broken_manner_warns_once_per_record(caplog):
+    import logging
+    profile = Profile(style={'manner': {'capitals': 'zzz'}})
+    with caplog.at_level(logging.WARNING, logger='jobbot'):
+        for _ in range(3):
+            assert manner_block(profile, russian=True) == ''
+    assert sum('style.manner is broken' in r.message for r in caplog.records) == 1

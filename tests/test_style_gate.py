@@ -420,7 +420,7 @@ def test_ask_manner_failure_warns_and_stops(caplog):
     profile = Profile()
     ctx = gate_ctx(profile, triage='manner')
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(style_gate.ask(ctx, profile)) == style_gate.STYLE
+        assert asyncio.run(style_gate.ask(ctx, profile)) == style_gate.FAILED
     assert any('manner step' in r.message for r in caplog.records)
 
 
@@ -437,3 +437,25 @@ def test_manual_tg_manner_only_has_no_warning(monkeypatch):
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_not_awaited()
     ctx.notifier.confirm.assert_awaited_once()
+
+
+def test_manual_hh_manner_only_has_no_warning(monkeypatch):
+    ctx = hh_ctx(Profile(style=MANNER_STYLE), 'go')
+    assert run_hh(ctx, monkeypatch).action == 'submit'
+    ctx.notifier.triage.assert_not_awaited()
+    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral')
+
+
+def test_mail_task_manner_only_has_no_warning(monkeypatch):
+    ctx, _ = tg_ctx(monkeypatch, 'go')
+    ctx.db.row['apply_method'] = 'email'
+    ctx.app.profile.style = MANNER_STYLE
+    asyncio.run(outreach.mail_task(ctx, 1))
+    ctx.notifier.triage.assert_not_awaited()
+    ctx.textgen.outreach_draft.assert_called_once()
+
+
+def test_broken_manner_still_asks_the_gate(monkeypatch):
+    ctx = hh_ctx(Profile(style={'manner': {'capitals': 'x'}}), 'later')
+    assert run_hh(ctx, monkeypatch).action == 'style'
+    ctx.notifier.triage.assert_awaited_once()

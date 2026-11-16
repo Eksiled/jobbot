@@ -15,6 +15,7 @@ from core.text_gen import profile_tone
 GO = "go"
 STYLE = "style"
 LATER = "later"
+FAILED = "failed"   # the manner step could not be opened (profile not found / error); the caller stops like on LATER
 MANNER = "manner"
 STYLE_LABEL = "✍️ Настроить стиль"
 MANNER_LABEL = "✍️ Настроить манеру"
@@ -116,9 +117,9 @@ def _profile_key(ctx, profile):
 
 
 async def ask(ctx, profile=None) -> str:
-    """Warn before a manual reply with a neutral letter; returns `GO`, `STYLE` or `LATER`.
+    """Warn before a manual reply with a neutral letter; returns `GO`, `STYLE`, `LATER` or `FAILED`.
 
-    `STYLE` — the style menu or the manner step was opened; `LATER` — the owner declined for now. On both the caller
+    `STYLE` — the style menu or the manner step was opened; `LATER` — the owner declined for now; `FAILED` — the manner step could not be opened (the owner was told). On both the caller
     must stop and leave the vacancy as it was. Must run from a scheduler task / separate task, never from a message
     handler (`triage` awaits a button). `profile` — the one the letter is written for (the manner step is per profile).
     """
@@ -140,6 +141,7 @@ async def ask(ctx, profile=None) -> str:
         except Exception as exc:
             ctx.log.warning("[style_gate] could not open the manner step: %s", type(exc).__name__)
             await ctx.notifier.send("Не получилось открыть настройку манеры — открой её в меню «✍️ Стиль писем».")
+            return FAILED
         return STYLE
     if choice != STYLE:
         return LATER

@@ -23,10 +23,11 @@ SAMPLES = ["привет) глянул твоё резюме, выглядит �
            "добрый день) вакансию видел, откликнулся\nсейчас в поиске, готов на удалёнку)"]
 
 
-def _vacancy_text(install) -> str:
+def _vacancy_text(install) -> tuple[str, str]:
+    """(текст вакансии, пометка): пометка непуста, когда взята встроенная вакансия — причина попадает в отчёт."""
     db_path = Path(install.root) / "data" / "db.sqlite"
     if not db_path.is_file():
-        return SAMPLE_VACANCY
+        return SAMPLE_VACANCY, "базы нет — встроенная вакансия"
     try:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
         try:
@@ -34,9 +35,11 @@ def _vacancy_text(install) -> str:
                                "ORDER BY id DESC LIMIT 1").fetchone()
         finally:
             conn.close()
-    except sqlite3.Error:
-        return SAMPLE_VACANCY
-    return row[0] if row and row[0] else SAMPLE_VACANCY
+    except sqlite3.Error as exc:
+        return SAMPLE_VACANCY, f"БД не прочитана ({type(exc).__name__}) — встроенная вакансия"
+    if row and row[0]:
+        return row[0], ""
+    return SAMPLE_VACANCY, "в БД нет подходящей вакансии — встроенная вакансия"
 
 
 def _with_manner(profile):
@@ -82,8 +85,8 @@ def check_190(install) -> list:
         return [s.skip(SECTION, "смоук #190", "нет профилей")]
     live = os.environ.get("JOBBOT_SMOKE_LLM") == "1"
     profile = next(iter(install.profiles.values()))
-    vacancy = _vacancy_text(install)
-    results = []
+    vacancy, note = _vacancy_text(install)
+    results = [s.skip(SECTION, "вакансия для смоука", note)] if note else []
     gen, prompts = _recording_gen(install, live)
     for method in ("cover_letter", "outreach_draft"):
         out = {}

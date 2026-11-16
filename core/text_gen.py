@@ -210,6 +210,9 @@ def _neutral_edge_lines(russian: bool) -> list[str]:
             + _NEUTRAL_CLOSING[russian] + " Сформулируй своими словами на языке письма."]
 
 
+_broken_manner_seen: dict[int, dict] = {}
+
+
 def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) -> str:
     """Prompt block with the rules of the saved `style.manner` (#190), or "" when the profile has none.
 
@@ -221,7 +224,11 @@ def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) 
         return ""
     parsed = manner_from_style(style)
     if parsed is None:
-        logging.getLogger("jobbot").warning("[textgen] style.manner is broken; letters use the tone")
+        if id(style) not in _broken_manner_seen:      # one WARN per style record, like the tone cache in style_gate
+            if len(_broken_manner_seen) >= 64:
+                _broken_manner_seen.clear()
+            _broken_manner_seen[id(style)] = style      # keeps the dict alive so the id cannot be reused
+            logging.getLogger("jobbot").warning("[textgen] style.manner is broken; letters use the tone")
         return ""
     manner, stats = parsed
     lines = ["МАНЕРА КАНДИДАТА (по его анкете и образцам собственных сообщений; пиши в этой манере, факты бери только из профиля):",

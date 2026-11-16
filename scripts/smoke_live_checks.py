@@ -11,6 +11,10 @@
 Смоук #150 (онбординг: напоминания анкеты, тень, продолжение/кривой ввод/отмена анкеты, гейт до первого онборда, стиль
 писем, стартовые каналы, имеющиеся подписки) — `scripts/smoke_150.py` + `scripts/smoke_150_channels.py`: реальные функции
 бота на ВРЕМЕННЫХ БД (К6 «набор» — на копии боевой), фейковый Telegram, фиксированное время, пороги из конфига установки.
+Смоук #177 (автовключение источников после первой анкеты: фон HH, поиск каналов, LinkedIn; «выключено, включится само» без
+ролей и первая роль; не первая анкета; кнопки «Выключить») — `scripts/smoke_177.py`: реальные функции бота на копии конфига
+установки в «свежем» состоянии и ВРЕМЕННОМ overrides, фейковое сообщение Telegram, проба LinkedIn — настоящая функция с
+фейковым открывателем (запросов в сеть нет).
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -948,6 +952,12 @@ def check_150(install: Install | None, src: sqlite3.Connection | None) -> list[R
     return smoke_150.check_150(install, src)
 
 
+def check_177(install: Install | None) -> list[Result]:
+    """Смоук #177 (автовключение источников) — сценарии в `scripts/smoke_177.py`, здесь подключение."""
+    from scripts import smoke_177
+    return smoke_177.check_177(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -977,6 +987,7 @@ def run_all(root: Path) -> list[Result]:
             results += run_check("#150", "смоук онбординга", lambda: check_150(install, conn))
         finally:
             conn.close()
+    results += run_check("#177", "смоук автовключения источников", lambda: check_177(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

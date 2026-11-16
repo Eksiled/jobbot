@@ -217,6 +217,10 @@ def _neutral_edge_lines(russian: bool) -> list[str]:
 _broken_manner_seen: dict[int, dict] = {}
 
 
+VOICE_RULES_GUARD = ("- Эти черты не отменяют требований вакансии: отвечай на её прямые вопросы, пиши на языке вакансии, "
+                     "сохраняй обязательные части письма (контакт, упоминание CV — где они требуются).")
+
+
 def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) -> str:
     """Prompt block with the rules of the saved `style.manner` (#190), or "" when the profile has none.
 
@@ -239,7 +243,7 @@ def manner_block(profile: Profile, *, russian: bool, with_closing: bool = True) 
              manner_rules(manner, stats, "ru" if russian else "en", edges=False)]
     confirmed = rules_lines(style)
     if confirmed:       # #190 Ч2: черты голоса, которые человек сам подтвердил кнопкой
-        lines += ["Подтверждённые им черты его манеры:", confirmed]
+        lines += ["Подтверждённые им черты его манеры:", confirmed, VOICE_RULES_GUARD]
     lines += ["- Приветствие и завершение письма — всегда формальные; манера применяется только к его середине."]
     if with_closing:
         lines += _neutral_edge_lines(russian)

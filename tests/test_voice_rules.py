@@ -179,3 +179,16 @@ def test_draft_check_rejects_corrupt():
     for bad in (None, {}, {**good, "version": 2}, {**good, "run": ""}, {**good, "profile_key": 3}, {**good, "rules": []},
                 {**good, "rules": [1]}, {**good, "off": [5]}, {**good, "off": ["0"]}, {**good, "off": True}):
         assert check_draft(bad) is None
+
+
+def test_guard_line_only_with_confirmed_rules_in_both_letter_prompts():
+    from core.text_gen import VOICE_RULES_GUARD
+    plain = manner_block(Profile(style=_style()), russian=True)
+    assert VOICE_RULES_GUARD not in plain and VOICE_RULES_GUARD not in manner_block(
+        Profile(style=_style([{"text": "x", "status": "rejected", "at": "t"}])), russian=True)
+    rules = [{"text": RULES[0], "status": "confirmed", "at": "t"}]
+    profile = Profile(style=_style(rules))
+    for with_closing in (True, False):       # cover_letter uses the default, outreach_draft with_closing=False
+        block = manner_block(profile, russian=True, with_closing=with_closing)
+        assert block.count(VOICE_RULES_GUARD) == 1
+        assert block.index(RULES[0]) < block.index(VOICE_RULES_GUARD) < block.index("Приветствие и завершение")

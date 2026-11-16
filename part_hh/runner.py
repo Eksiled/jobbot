@@ -258,10 +258,10 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 profile = ctx.app.profile_for(chosen)
                 if chosen not in cover_cache:
                     tone = style_gate.effective_tone(ctx, profile)
-                    if tone is None and await style_gate.ask(ctx) != style_gate.GO:
+                    if style_gate.style_missing(ctx, profile) and await style_gate.ask(ctx, profile) != style_gate.GO:
                         return ApplyDialogOutcome('style')
                     await nf.send('✍️ Пишу сопроводительное…')
-                    variant = letter_variant(tone)
+                    variant = letter_variant(tone, profile)
                     cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg, tone=tone)
                     cover_cache[chosen] = (cover, variant, tone)
                 cover, variant, tone = cover_cache[chosen]

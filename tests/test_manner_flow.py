@@ -268,3 +268,39 @@ def test_register_wires_both_handlers(monkeypatch):
     ctx.notifier = _Notifier()
     flow.register(ctx)
     assert ctx.notifier.sent == ["msg", "cb"]
+
+
+class _Cb:
+    def __init__(self, data):
+        self.data = data
+        self.message = _Msg()
+        self.alerts = []
+
+    async def answer(self, text=None, show_alert=False):
+        self.alerts.append(text)
+
+
+def test_menu_button_starts_single_profile_directly(monkeypatch):
+    import part_onboard
+    ctx, _ = _ctx(monkeypatch)
+    ctx.notifier = _Notifier()
+    ctx.app.cfg.resumes = [SimpleNamespace(key="p1")]
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
+    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
+    assert flow.menu_button()[1] == "omanner:menu"
+    asyncio.run(flow.on_callback(ctx, _Cb("omanner:menu")))
+    assert flow.load_draft(ctx.db)["profile_key"] == "p1"
+
+
+def test_menu_button_asks_profile_when_several(monkeypatch):
+    import part_onboard
+    ctx, _ = _ctx(monkeypatch)
+    ctx.notifier = _Notifier()
+    ctx.app.cfg.resumes = [SimpleNamespace(key="p1"), SimpleNamespace(key="p2")]
+    monkeypatch.setattr(part_onboard, "profile_allowed", lambda root, resumes: True)
+    monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
+    cb = _Cb("omanner:menu")
+    asyncio.run(flow.on_callback(ctx, cb))
+    assert cb.message.sent and flow.load_draft(ctx.db) is None
+    asyncio.run(flow.on_callback(ctx, _Cb("omanner:pick:p2")))
+    assert flow.load_draft(ctx.db)["profile_key"] == "p2"

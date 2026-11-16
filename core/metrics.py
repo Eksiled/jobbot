@@ -85,7 +85,7 @@ def _fmt_funnel(f: dict, *, show_rate: bool = False) -> str:
     return "\n".join(lines)
 
 
-_VARIANT_LABELS = {'tone': 'тон кандидата', 'neutral': 'нейтральный тон'}
+_VARIANT_LABELS = {'tone': 'тон кандидата', 'manner': 'манера кандидата', 'neutral': 'нейтральный тон'}
 
 
 def _fmt_letter_variants(stats: list[dict]) -> str:
@@ -94,8 +94,9 @@ def _fmt_letter_variants(stats: list[dict]) -> str:
 
     def sort_key(row):
         variant = row['variant']
-        # Current labels first (tone, neutral), then historical ones (base/voice of the removed 50/50 test).
-        return (0 if variant == 'tone' else 1 if variant == 'neutral' else 3 if variant is None else 2,
+        # Current labels first (tone, manner, neutral), then historical ones (base/voice of the removed 50/50 test).
+        return (0 if variant == 'tone' else 1 if variant == 'manner' else 2 if variant == 'neutral'
+                else 4 if variant is None else 3,
                 variant or '')
 
     def percent(value, total):

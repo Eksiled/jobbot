@@ -1,7 +1,8 @@
 """Telegram I/O for the «манера письма» step (#185, S3): questions by buttons -> own samples -> `style.manner`.
 
-NOT wired into the menu or the questionnaire: S4 calls `start(ctx, profile_key)` and `register(ctx)` behind the
-`letters.engine` flag. The old `style_flow` is untouched.
+Entry points (#190): the «✍️ Настроить манеру» button of `core.style_gate.ask` (-> `start`) and the «✍️ Манера письма»
+button of the style menu (`omanner:menu`). `register(ctx)` is called from `part_onboard`; the rules reach the old
+letters module through `core.text_gen.manner_block`. The old `style_flow` only got the menu button.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from core import style_gate
 from core.letter_manner import (
     QUESTIONS,
     ai_like_flags,
@@ -191,8 +193,35 @@ async def on_message(ctx, message):
         await _prompt(message, draft)
 
 
+MENU_LABEL = "✍️ Манера письма"
+MENU_TEXT = "Для какого профиля настроить манеру письма?"
+
+
+def menu_button():
+    """Row for the style menu: (label, callback data)."""
+    return MENU_LABEL, PREFIX + "menu"
+
+
+async def _menu(ctx, cb):
+    keys = [b.key for b in ctx.app.cfg.resumes]
+    await cb.answer()
+    if len(keys) == 1:
+        await start(ctx, keys[0])
+    elif keys:
+        await cb.message.answer(MENU_TEXT, reply_markup=_kb([[(key, f"{PREFIX}pick:{key}")] for key in keys]))
+    else:
+        await cb.message.answer("Манера письма настраивается для профилей из меню; такого профиля сейчас нет.")
+
+
 async def on_callback(ctx, cb):
     action, _, rest = cb.data[len(PREFIX):].partition(":")
+    if action == "menu":
+        await _menu(ctx, cb)
+        return
+    if action == "pick":
+        await cb.answer()
+        await start(ctx, rest)
+        return
     run, _, payload = rest.partition(":")
     draft = load_draft(ctx.db)
     if not draft or run != draft["run"]:
@@ -236,8 +265,9 @@ async def on_callback(ctx, cb):
 
 
 def register(ctx):
-    """Register handlers; called by S4 behind the `letters.engine` flag."""
+    """Register handlers and the gate opener (called from `part_onboard.register`)."""
     owner = ctx.notifier.owner_id
+    style_gate.set_manner_opener(start)
 
     async def message_handler(message):
         await on_message(ctx, message)

@@ -28,6 +28,8 @@
   queue_existing_subscriptions`, `channel_onboard_io.onboard_loop/pull_pass/check_requested/existing_subs_once`. Пороги (24 ч, тихие часы,
   `daily_cap`, `existing_daily_cap`, квоты стартового набора) — из конфига установки. Чистая установка без профилей → ⏭ у К6 «набор».
 - `format_report`, `json_report`, `exit_code` (0 — нет ❌), `summary_line`.
+- `scripts/smoke_190.py` (#190 Ч1) — манера в старом модуле писем: `cover_letter`/`outreach_draft` с манерой и без (профиль — копия в памяти, БД `mode=ro` только ради текста вакансии); офлайн — блок «МАНЕРА КАНДИДАТА» есть/нет в промпте, при `JOBBOT_SMOKE_LLM=1` — ещё живые письма в отчёте. Подключён в `smoke_live_checks` (раздел «#190»).
+- `scripts/legacy_letters_eval.py` (17.11) — прогон СТАРОГО модуля писем на настоящих откликах владельца: 12 ушедших HH/TG-откликов из КОПИИ БД (`mode=ro`), текст HH читается анонимно со страницы вакансии, письма — `cover_letter` / `outreach_draft` на модели установки; отчёт `.md` локально. Чистые части: `best_profile_key`, `pick_mix`, `line_report`, `bare_ending`.
 
 ## Инварианты
 - Только чтение; пути — от корня репозитория или `--root`; примеры — фиксированные, ожидания — из профиля/конфига установки

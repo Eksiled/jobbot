@@ -582,8 +582,10 @@ CV, загруженный в бот, сохраняется как файл д�
 включает обратно. На результат самого перечитывания и на v1 перепроверка не влияет и не бросает.
 
 ## `part_onboard/manner_flow.py` + `manner_state.py` — шаг «манера письма» (#185 S3, 16.11)
-Новый шаг рядом со `style_flow` (его не трогает). В меню и анкету НЕ подключён: S4 за флагом `letters.engine` вызывает
-`manner_flow.start(ctx, profile_key)` и `register(ctx)`. Логика — `core/letter_manner.py` (`docs/modules/letters_manner.md`).
+Новый шаг рядом со `style_flow`. С #190 Ч1 подключён к СТАРОМУ модулю писем: `register(ctx)` зовёт `part_onboard.register`, он же ставит
+опенер гейта `style_gate.set_manner_opener(start)` (кнопка «✍️ Настроить манеру»); в меню «Стиль писем» (`style_flow.menu`) —
+кнопка `manner_flow.menu_button()` «✍️ Манера письма» (`omanner:menu`: один профиль — сразу `start`, несколько — выбор `omanner:pick:<ключ>`).
+Правила манеры в промпты писем кладёт `core.text_gen.manner_block`. Для нового модуля (#185, заморожен) S4 так же зовёт `start`. Логика — `core/letter_manner.py` (`docs/modules/letters_manner.md`).
 - Поток: 6 вопросов `QUESTIONS` кнопками (`question_markup`; `omanner:a:<run>:<вопрос>:<значение>`) → `letters.manner_samples`
   образцов текстом (по умолчанию 3; `check_sample` с лимитами `voice` и мягкими минимумами `letters.manner_min_chars/words` +
   `ai_like_flags`/`is_ai_like`: образец с ≥ `letters.manner_ai_min_flags` разных признаков ИИ отклоняется с объяснением) → `style.manner` целевого профиля (`update_profile_yaml`, прежние поля `style` сохраняются)

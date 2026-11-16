@@ -409,3 +409,11 @@ def test_message_filter_skips_form_lookup_without_style_draft(monkeypatch):
         raise AssertionError('questionnaire lookup was unnecessary')
     monkeypatch.setattr(form_flow, 'is_busy', unexpected)
     assert not style_flow._wants_message(ctx)
+
+
+def test_menu_has_manner_button():
+    ctx = context()
+    message = NS(answer=AsyncMock())
+    asyncio.run(style_flow.menu(ctx, message))
+    markup = message.answer.call_args.kwargs['reply_markup']
+    assert 'omanner:menu' in [b.callback_data for row in markup.inline_keyboard for b in row]

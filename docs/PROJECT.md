@@ -372,7 +372,7 @@ headless с временным профилем и перехватом всех
 | `/metrics` | 🎯 собесы + воронка TG+HH (сегодня/7д/всего), response-rate, «без реакции», вехи версий |
 | `/tg_replies` | проверить TG-переписку с рекрутёрами сейчас (ручные отклики + исходы ответов) |
 | `/applied <id>` | отметить ручной отклик в воронку |
-| `/responded <id> [reply\|interview\|offer\|reject\|viewed]` | записать исход (`viewed` = просмотрено) |
+| `/responded <id> [reply\|interview\|offer\|reject\|viewed]` | записать исход (`viewed` = просмотрено); Хабр/LinkedIn — `habr:<id>` / `li:<id>` (PR #189, #145) |
 | `/iter <label>` | поставить веху версии |
 
 ---

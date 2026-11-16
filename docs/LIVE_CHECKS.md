@@ -389,3 +389,7 @@ SmartCaptcha (B76) · retry TG-вакансий (A1) · распознавате
 
 ## #135 Проверка тегов на направлении `mixed` (PR #187, 16.11, в dev; в бою — после рестарта)
 - [ ] На машине со 2-м аккаунтом догнать 5 mixed-тегов ревизии 13.11: `python scripts/catalog_collector.py --session <2-й акк> --directions mixed validate --pages 2` — прогон без KeyError, у тегов есть вердикт (хиты/нет хитов), в логе нет WARN `no post markers` для `mixed`. Проверяет владелец (2-й аккаунт). До проверки #135 — «На ревью».
+
+## #145 `/responded` для Хабра и LinkedIn (PR #189, 17.11, в dev; в бою — после рестарта; миграция — колонки `outcome`/`outcome_at` в `habr_vacancies`/`linkedin_vacancies`, бэкап БД перед стартом)
+- [ ] Отметить реальную вакансию: `/responded habr:<id> interview` и `/responded li:<id> reply` — ответ «✅ …», без ошибки.
+- [ ] `/metrics` — исходы Хабра/LinkedIn видны в воронке, HH/TG-числа не изменились. Смоук миграции на копии БД — `scripts/smoke_145.py` (в `smoke_live_checks.py`), 3/3 ✅ 17.11.

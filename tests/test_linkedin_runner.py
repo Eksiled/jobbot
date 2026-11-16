@@ -706,3 +706,33 @@ def test_failed_attempt_warning_for_both_paths(setup, caplog):
     with caplog.at_level(logging.WARNING):
         asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert 'vacancy 1 failed after 1 attempts' in caplog.text
+
+
+LONG_DESC = 'We are hiring a recruiter to build our people team and hire engineers across the region remote'
+
+
+def _two_countries(source, second_posted='2026-11-02', second_desc=LONG_DESC):
+    first = LinkedInVacancy('1', 'Recruiter', 'Acme', 'acme', '', 'https://www.linkedin.com/jobs/view/1/', '2026-11-01', '')
+    second = LinkedInVacancy('2', 'Recruiter', 'Acme', 'acme', '', 'https://www.linkedin.com/jobs/view/2/', second_posted, '')
+    source.search.return_value = [first, second]
+
+    async def detail(ident):
+        return LinkedInDetail(LONG_DESC if ident == '1' else second_desc, '', {}, '')
+    source.fetch_detail = AsyncMock(side_effect=detail)
+
+
+def test_b97_same_vacancy_other_country_not_delivered_twice(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.max_age_days = 3650
+    _two_countries(source)
+    counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert counts['sent'] == 1 and counts['repeat'] == 1
+    assert ctx.db.linkedin_get('1')['delivered_at'] and not ctx.db.linkedin_get('2')['delivered_at']
+    assert ctx.db.linkedin_get('2')['status'] == 'repeat'
+
+
+def test_b97_other_description_or_late_publication_still_delivered(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.max_age_days = 3650
+    _two_countries(source, second_posted='2026-11-20')
+    assert asyncio.run(runner.run_linkedin_pass(ctx, source))['sent'] == 2

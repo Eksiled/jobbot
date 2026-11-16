@@ -267,6 +267,10 @@ linkedin:
   max_age_days: 14
   max_attempts: 3
   max_llm_errors: 6
+  dedup_window_days: 7        # повтор той же вакансии в другой стране: окно между публикациями, дней
+  dedup_text_words: 60        # сколько первых слов описания сравнивать
+  dedup_min_words: 8          # короче — данных мало, повтором не считаем
+  dedup_text_overlap: 0.8     # доля общих слов начала описания для «то же описание»
   proxy: null                 # резерв для будущего браузерного источника
 
 anomalies:

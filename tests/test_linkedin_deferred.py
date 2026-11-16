@@ -121,7 +121,7 @@ def test_deferred_bad_card_uses_fallback(db):
 
 def test_deferred_card_uses_saved_detail_salary(db):
     insert(db, 'pending')
-    db.linkedin_save_detail_salary('1', '$200')
+    db.linkedin_save_detail('1', '$200', None)
     db.linkedin_set_status('1', ('pending',), 'deferred')
     ctx = context(db)
     asyncio.run(show_deferred(ctx))

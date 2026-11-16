@@ -211,6 +211,11 @@ class LinkedInCfg(BaseModel):
     max_age_days: int = 14
     max_attempts: int = Field(3, ge=1)
     max_llm_errors: int = Field(6, ge=1)
+    # B97: повтор вакансии в другой стране (core/repeat_rule.py)
+    dedup_window_days: float = Field(7, gt=0)
+    dedup_text_words: int = Field(60, ge=8)
+    dedup_min_words: int = Field(8, ge=1)
+    dedup_text_overlap: float = Field(0.8, gt=0, le=1)
     proxy: str | None = None  # Reserved for a future browser source; unused by guest.
 
 

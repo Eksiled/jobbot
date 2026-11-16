@@ -55,6 +55,10 @@
   («🟦 LinkedIn: … — мэтч N%», «🧪 v2: N%» + предупреждения, «❓ удалёнка не указана», «⚠️ Похоже, уже есть: HH/Хабр (статус: …)»,
   строка «💰 з/п»: зарплата из выдачи, иначе со страницы вакансии (`detail_salary`), иначе из разбора LLM; кап 3500 с сохранением ссылки) · реэкспорт `norm_key`, `is_fresh`, `is_transient_analysis`, `next_sleep_seconds` из Хабра/ядра.
 
+### `core/repeat_rule.py` — правило повтора (чистое, без I/O; B97/#180, тесты `tests/test_repeat_rule.py`; переиспользуется в #181)
+- `is_repeat(a, b, *, window_days=7, min_words=8, min_overlap=0.8) -> True|False|None` — одна вакансия, опубликованная дважды. Порядок: компания (`company_slug`, иначе название) и позиция равны по словам → начало описания (множества слов, доля общих от меньшей подписи) → дата. Расхождение компании/позиции — уверенное `False` и без текста/даты; нет данных → `None`.
+- `text_head(text, limit)` — подпись описания (первые `limit` слов, casefold, ё→е, без пунктуации); `words(value)` — слова строки.
+
 ### `runner.py` — оркестратор
 - `run_linkedin_pass(ctx, source=None) -> dict` (счётчики pages/new/filtered/scored/sent/pending/errors/remote_cut/unclear + result):
   пары (запрос × локация), запросы = `cfg.queries` или `default_queries`, при `append_remote` к запросу добавляется слово `remote`
@@ -102,12 +106,13 @@
 - **Класс A:** формат работы — регэкспы по границе слова (`core.relocation`), не подстрока.
 - Гостю НЕ отдаётся ссылка на внешний ATS и нет поля «формат работы» — только текст.
 - Доставка at-least-once (как Хабр): `delivered_at` после `send`.
+- **Повтор в другой стране (B97, #180, 16.11):** LinkedIn публикует одну вакансию отдельным объявлением (свой `linkedin_id`) на страну. Перед отправкой `_deliver` сверяет строку с уже доставленными той же пары `norm_key` (компания+позиция) чистым правилом `core/repeat_rule.is_repeat`: компания и позиция равны по словам, начало описания (`desc_sig` — первые `dedup_text_words` слов, пишется при дочитывании карточки) совпадает на ≥`dedup_text_overlap` общих слов, `posted_at` (нет — `created_at`) различается меньше `dedup_window_days`. Повтор → статус `repeat`, карточка не шлётся, сноски нет. Нет данных (пустая/короткая подпись, нет даты, у старых доставленных строк нет `desc_sig`) → `None` → шлём (класс B). Гео-фильтр каждой страны работает как раньше (отсев — только на доставке).
 - Старая таблица `linkedin_actions` (заглушка эпохи коннектов/Easy Apply) не используется этим модулем.
 
 ## Конфиг — `linkedin:` (`core/config.LinkedInCfg`)
 `enabled` (false) · `source` ('guest') · `queries` ([] → из профилей) · `append_remote` (true) · `locations` ([] → страны профилей + Worldwide; непустой = ручной список) · `location_names` (EU→European Union, UAE→United Arab Emirates, Georgia→«Tbilisi, Georgia» — иначе LinkedIn берёт штат США, Armenia→«Yerevan, Armenia» — иначе город в Колумбии) · `min_match_score` (70, #140) ·
 `posted_within` ('r604800' = неделя, параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
-`max_details` (15) · `request_pause` ([6,12]) · `backoff_hours` (2) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) ·
+`max_details` (15) · `request_pause` ([6,12]) · `backoff_hours` (2) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `dedup_window_days` (7) · `dedup_text_words` (60) · `dedup_min_words` (8) · `dedup_text_overlap` (0.8) ·
 `proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
 
 ## Связи
@@ -120,7 +125,7 @@
 
 ## Таблицы БД
 `linkedin_vacancies` (linkedin_id UNIQUE; title, company, company_slug, location, url, posted_at, salary, work_format, norm_key;
-статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error`; attempts, llm_errors; match_scores/best_key/best_score/
-analysis_info; delivered_at; `detail_salary` — с 12.11, ALTER в `_migrate`, пишется при дочитывании карточки для любого исхода; `search_origin` — с 13.11, `worldwide`/`country`, ALTER в `_migrate`). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
+статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error/repeat`; attempts, llm_errors; match_scores/best_key/best_score/
+analysis_info; delivered_at; `detail_salary` — с 12.11, ALTER в `_migrate`, пишется при дочитывании карточки для любого исхода; `desc_sig` — с 16.11 (B97), начало нормализованного описания, ALTER в `_migrate`; `search_origin` — с 13.11, `worldwide`/`country`, ALTER в `_migrate`). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
 `linkedin_pending`, `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score`
-(+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`, `linkedin_save_detail_salary`, `linkedin_country_origin(id)` / `linkedin_country_origin_many(ids)` (13.11: строка pending или `scope_cut` увидена страновым запросом → `search_origin=country`, `status=pending`); `linkedin_save_score(..., search_origin=None)`; read-only `habr_status_by_key`.
+(+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`, `linkedin_save_detail(id, salary, desc_sig)` (вместо `linkedin_save_detail_salary`), `linkedin_delivered_peers(norm_key, exclude_id)`, `linkedin_country_origin(id)` / `linkedin_country_origin_many(ids)` (13.11: строка pending или `scope_cut` увидена страновым запросом → `search_origin=country`, `status=pending`); `linkedin_save_score(..., search_origin=None)`; read-only `habr_status_by_key`.

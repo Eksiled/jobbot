@@ -518,3 +518,5 @@ async def setup(ctx) -> None:
     style_flow.register(ctx)
     from part_onboard import manner_flow
     manner_flow.register(ctx)
+    from part_onboard import voice_rules_flow
+    voice_rules_flow.register(ctx)

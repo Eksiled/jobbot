@@ -3,7 +3,7 @@
 Только чтение: профиль — копия в памяти с подставленной манерой (на диск не пишется), БД — `mode=ro` (берётся текст одной
 свежей вакансии), отправок нет. Офлайн-часть (всегда): промпт с манерой содержит блок «МАНЕРА КАНДИДАТА», без неё — нет, а
 нейтральный блок тона остался. Живая часть (только при `JOBBOT_SMOKE_LLM=1`, тратит ~4 вызова нейросети установки): письма
-пишутся, в отчёт кладётся текст для глаз. Подключение — `scripts/smoke_live_checks.py` (раздел «#190»).
+пишутся, в отчёт кладётся текст для глаз. Часть Ч2 (правила голоса) — `check_190_voice`. Подключение — `scripts/smoke_live_checks.py` (раздел «#190»).
 """
 from __future__ import annotations
 
@@ -111,4 +111,68 @@ def check_190(install) -> list:
         if live:
             detail += f"\n--- без манеры ({len(plain)} зн.):\n{plain}\n--- с манерой ({len(manner)} зн.):\n{manner}"
         results.append(s.ok(SECTION, f"{method}: манера → промпт" + (" + живое письмо" if live else " (офлайн)"), detail))
+    return results
+
+
+def _stored_samples(install) -> tuple[list[str], str]:
+    """Замаскированные образцы шага манеры из БД (`mode=ro`); нет — встроенные, причина в пометке."""
+    db_path = Path(install.root) / "data" / "db.sqlite"
+    if db_path.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+            try:
+                row = conn.execute("SELECT value FROM kv WHERE key LIKE 'manner_samples:%' LIMIT 1").fetchone()
+            finally:
+                conn.close()
+            if row:
+                import json
+                data = json.loads(row[0])
+                if isinstance(data, list) and data and all(isinstance(x, str) for x in data):
+                    return data, ""
+        except (sqlite3.Error, ValueError) as exc:
+            return SAMPLES, f"образцы не прочитаны ({type(exc).__name__}) — встроенные"
+    return SAMPLES, "сохранённых образцов нет — встроенные"
+
+
+def check_190_voice(install) -> list:
+    """Ч2: офлайн — разбор ответа и блок в промпте; живая (`JOBBOT_SMOKE_LLM=1`) — правила от нейросети по образцам."""
+    from core.text_gen import build_textgen, manner_block
+    from core.voice_rules import parse_rules, with_decisions
+    from scripts import smoke_live_checks as s
+    section = "#190 Ч2"
+    if install is None:
+        return [s.skip(section, "смоук #190 Ч2", "конфиг установки не загрузился")]
+    letters = install.cfg.letters
+    results = []
+    canned = ('{"rules": ["Заканчивай фразу скобкой вместо точки", "Пиши короткими фразами без вводных слов", '
+              '"Обращайся на «ты», без официальных оборотов"]}')
+    rules = parse_rules(canned, SAMPLES, [], letters)
+    profile = _with_manner(next(iter(install.profiles.values()))) if install.profiles else None
+    if rules is None or profile is None:
+        results.append(s.fail(section, "разбор ответа", f"rules={rules}, профиль={'есть' if profile else 'нет'}"))
+        return results
+    style = {**profile.style, "voice_rules": with_decisions({}, [(r, "confirmed") for r in rules], "smoke")}
+    block = manner_block(profile.model_copy(update={"style": style}), russian=True)
+    plain = manner_block(profile, russian=True)
+    ok = all(r in block for r in rules) and not any(r in plain for r in rules)
+    results.append((s.ok if ok else s.fail)(section, "правила → manner_block (офлайн)", "промпты верны" if ok else "правила не там"))
+    if os.environ.get("JOBBOT_SMOKE_LLM") != "1":
+        return results
+    samples, note = _stored_samples(install)
+    if note:
+        results.append(s.skip(section, "образцы для смоука", note))
+    from core import config as c
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    if gen is None:
+        results.append(s.skip(section, "живое извлечение", "нейросеть не настроена"))
+        return results
+    try:
+        live = gen.extract_voice_rules(samples, [], cfg=install.cfg)
+    except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
+        results.append(s.fail(section, "живое извлечение", f"{type(exc).__name__}: {exc}"))
+        return results
+    if live is None:
+        results.append(s.fail(section, "живое извлечение", "нейросеть не дала пригодных правил (см. WARN в логе)"))
+    else:
+        results.append(s.ok(section, f"живое извлечение: {len(live)} правил", "\n".join(f"- {r}" for r in live)))
     return results

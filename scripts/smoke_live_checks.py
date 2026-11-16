@@ -975,7 +975,7 @@ def check_145(install: Install | None) -> list[Result]:
 def check_190(install: Install | None) -> list[Result]:
     """Смоук #190 Ч1 (манера в старом модуле писем) — сценарии в `scripts/smoke_190.py`; живая часть — при `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_190
-    return smoke_190.check_190(install)
+    return smoke_190.check_190(install) + smoke_190.check_190_voice(install)
 
 
 def run_all(root: Path) -> list[Result]:

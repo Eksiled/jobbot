@@ -142,6 +142,7 @@ async def start(ctx, profile_key):
 
 async def _finish(ctx, message, draft):
     import part_onboard
+    from part_onboard import voice_rules_flow
     manner = parse_answers(draft["answers"])
     binding = _binding(ctx, draft["profile_key"])
     if manner is None or binding is None:
@@ -166,6 +167,10 @@ async def _finish(ctx, message, draft):
     ctx.db.delete_meta(DRAFT_KEY)
     gender = {"male": "мужской", "female": "женский"}.get(manner.gender, "не определён (пишем нейтрально)")
     await message.answer("Манера письма сохранена. Род по твоим образцам: " + gender + ".")
+    try:       # #190 Ч2: сразу предложить правила голоса по этим образцам
+        await voice_rules_flow.propose(ctx, message, binding.key)
+    except Exception as exc:  # noqa: BLE001 — манера уже сохранена; сбой предложения не откатывает её
+        _LOG.warning("Voice rules proposal failed: %s", type(exc).__name__)
 
 
 async def on_message(ctx, message):

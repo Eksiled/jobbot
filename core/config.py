@@ -991,16 +991,17 @@ class LettersCfg(BaseModel):
     greeting: LettersGreetingCfg = Field(default_factory=LettersGreetingCfg)
     closings: dict[str, dict[str, list[str]]] = Field(default_factory=lambda: {
         "tg": {"ru": ["Актуально?", "У меня есть несколько вопросов — когда будет удобно созвониться?",
-                      "Подскажите, вакансия ещё открыта?", "Могу рассказать подробнее, если интересно."],
+                      "Подскажите, вакансия ещё открыта?", "Могу рассказать подробнее, если интересно.",
+                      "Буду рад, если мой профиль подойдёт."],
                "en": ["Still open?", "I have a few questions — when would be a good time for a quick call?",
                       "Happy to share more if it's relevant."]},
         "hh": {"ru": ["У меня есть несколько вопросов — когда будет удобно созвониться?",
-                      "Могу рассказать подробнее, если интересно."],
+                      "Могу рассказать подробнее, если интересно.", "Буду рад, если мой профиль подойдёт."],
                "en": ["I have a few questions — when would be a good time for a quick call?",
                       "Happy to share more if it's relevant."]},
     })
     banned_phrases: list[str] = Field(default_factory=lambda: [
-        "резюме во вложении", "cv attached", "надеюсь на сотрудничество", "буду рад, если мой профиль подойдёт"])
+        "резюме во вложении", "cv attached", "надеюсь на сотрудничество"])
     bureaucratese: list[str] = Field(default_factory=lambda: ["в рамках", "осуществлял", "данной вакансии", "являюсь"])
     # признание пробела (regex без учёта регистра)
     gap_patterns: list[str] = Field(default_factory=lambda: [

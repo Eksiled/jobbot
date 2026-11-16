@@ -15,7 +15,7 @@
 - `greeting(now_local, language, cfg)` — RU «утро/день/вечер» по `letters.greeting.hours` (начало периода включительно; до
   `morning` — вечер), EN — `letters.greeting.en`. Время уже локальное (пояс `general.timezone` применяет вызывающий).
 - `pick_closing(platform, language, key, cfg)` — набор `letters.closings[площадка][язык]`, индекс = sha256(`key`) → одна
-  вакансия — одно завершение. Нет набора → `""`.
+  вакансия — одно завершение. Завершения с формой рода («Буду рад…», `gendered_forms`) — только при `gender == "male"` (female/neutral/None их не получают). Нет набора → `""`.
 - `contact_line(platform, contacts)` — `telegram`/`email`/`phone` (первый непустой) только если площадка не `tg`, иначе `None`.
 - `format_line(asks_format, asks_location, profile_scoring, *, language, cfg)` — только по запросу вакансии, значения — из
   `scoring.format_preference`/`location_country`, тексты — `letters.format_templates`/`format_names`; зарплаты нет; нет значения

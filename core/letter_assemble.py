@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import lru_cache
 
 from core.config import LettersCfg
+from core.letter_checks import gendered_forms
 from core.letter_pieces import Language, Letter, Piece, PieceKind, Platform
 
 # Порядок контактов вне Telegram: первый непустой.
@@ -34,10 +35,14 @@ def greeting(now_local: datetime, language: Language, cfg: LettersCfg) -> str:
     return words["day"] if hour >= hours["day"] else words["morning"]
 
 
-def pick_closing(platform: Platform, language: Language, key: str, cfg: LettersCfg) -> str:
+def pick_closing(platform: Platform, language: Language, key: str, cfg: LettersCfg, gender: str | None = None) -> str:
     """Завершение из набора площадки и языка; выбор стабилен по `key` (одна вакансия — одно завершение).
-    Нет набора — пустая строка (кусок пропустится при сборке)."""
+    Завершения с формой рода («Буду рад…», см. `gendered_forms`) берутся только при `gender == "male"`: при female,
+    neutral и неизвестном роде такие фразы выпадают из набора (подставлять форму за пользователя нельзя).
+    Нет подходящего набора — пустая строка (кусок пропустится при сборке)."""
     items = [c.strip() for c in cfg.closings.get(platform, {}).get(language, []) if c and c.strip()]
+    if gender != "male" and language == "ru":
+        items = [c for c in items if not gendered_forms(c)]
     if not items:
         return ""
     digest = hashlib.sha256((key or "").encode("utf-8")).digest()
@@ -93,7 +98,7 @@ def format_line(asks_format: bool, asks_location: bool, profile_scoring: Mapping
 
 def assemble(*, platform: Platform, language: Language, llm_parts: Mapping[PieceKind, str], code_phrases: Sequence[str],
              now_local: datetime, closing_key: str, contacts: Mapping[str, str], asks_format: bool, asks_location: bool,
-             profile_scoring: Mapping, cfg: LettersCfg) -> Letter:
+             profile_scoring: Mapping, cfg: LettersCfg, gender: str | None = None) -> Letter:
     """Письмо из кусков: приветствие · кодовые фразы · ответы · зацепка · почему подхожу · формат/локация · завершение · контакт.
 
     Из `llm_parts` берутся только `answers`/`hook`/`why_me` (приветствие, формат, завершение и контакт пишет код — даже
@@ -110,6 +115,6 @@ def assemble(*, platform: Platform, language: Language, llm_parts: Mapping[Piece
     for kind in LLM_KINDS:
         add(kind, llm_parts.get(kind), "llm")
     add("format", format_line(asks_format, asks_location, profile_scoring, language=language, cfg=cfg), "code")
-    add("closing", pick_closing(platform, language, closing_key, cfg), "code")
+    add("closing", pick_closing(platform, language, closing_key, cfg, gender), "code")
     add("contact", contact_line(platform, contacts), "code")
     return Letter(tuple(pieces), language, platform)

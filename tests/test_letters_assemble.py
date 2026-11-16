@@ -90,7 +90,7 @@ def test_pick_closing_stable_by_key_and_from_set():
     first = pick_closing("tg", "ru", "sha-1", CFG)
     assert first in CFG.closings["tg"]["ru"]
     assert all(pick_closing("tg", "ru", "sha-1", CFG) == first for _ in range(5))
-    picked = {pick_closing("tg", "ru", f"k{i}", CFG) for i in range(60)}
+    picked = {pick_closing("tg", "ru", f"k{i}", CFG, "male") for i in range(80)}
     assert picked == set(CFG.closings["tg"]["ru"])  # ротация по ключам покрывает весь набор
 
 
@@ -331,3 +331,25 @@ def test_vacancy_language_undetected_does_not_block():
 
 def test_gender_nouns_not_flagged():
     assert gendered_forms("Стимул для роста команды и стол заказов.") == []
+
+
+def test_gendered_closing_only_for_male_and_no_longer_banned():
+    phrase = "Буду рад, если мой профиль подойдёт."
+    assert phrase in CFG.closings["tg"]["ru"] and phrase in CFG.closings["hh"]["ru"]
+    assert all("профиль подойд" not in b for b in CFG.banned_phrases)
+    for platform in ("tg", "hh"):
+        keys = [f"k{i}" for i in range(80)]
+        assert phrase in {pick_closing(platform, "ru", k, CFG, "male") for k in keys}
+        for gender in ("female", "neutral", None):
+            assert phrase not in {pick_closing(platform, "ru", k, CFG, gender) for k in keys}
+            assert all(pick_closing(platform, "ru", k, CFG, gender) for k in keys)   # набор не опустел
+    # письмо с этим завершением (код-кусок) проверка не ловит; в куске нейросети — тоже не запрещено
+    assert "banned_phrase" not in codes(issues(letter(("why_me", "Буду рад, если мой профиль подойдёт.", "llm"))))
+    en = {pick_closing("tg", "en", f"k{i}", CFG, None) for i in range(40)}
+    assert en == set(CFG.closings["tg"]["en"])      # EN род не фильтруется
+
+
+def test_assemble_passes_gender_to_closing():
+    for i in range(30):
+        l = build(closing_key=f"k{i}", gender=None)
+        assert "рад" not in next(p.text for p in l.pieces if p.kind == "closing").lower().split()[:2]

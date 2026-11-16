@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aiogram import F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import manner_edit, person_voice, style_gate
@@ -308,6 +309,11 @@ def param_markup(manner: dict, param: str):
 async def _edit(message, text, markup):
     try:
         await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return                       # повторное нажатие: экран уже такой, дубль не нужен
+        _LOG.info("Could not edit the manner screen (%s); sending a new message", type(exc).__name__)
+        await message.answer(text, reply_markup=markup)
     except Exception as exc:  # noqa: BLE001 — сообщение могло устареть: шлём новое
         _LOG.info("Could not edit the manner screen (%s); sending a new message", type(exc).__name__)
         await message.answer(text, reply_markup=markup)

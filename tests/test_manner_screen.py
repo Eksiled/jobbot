@@ -165,3 +165,26 @@ def test_busy_blocks_screen_actions(monkeypatch):
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: True)
     assert _click(ctx, "omanner:v:capitals:lower").alerts == ["Сначала закончи анкету."]
     assert person_voice.load(ctx.db)["manner"]["capitals"] == "upper"
+
+
+def test_edit_not_modified_is_silent_other_errors_resend():
+    from aiogram.exceptions import TelegramBadRequest
+
+    class Msg:
+        def __init__(self, error):
+            self.error, self.sent = error, []
+
+        async def edit_text(self, text, reply_markup=None):
+            raise self.error
+
+        async def answer(self, text, reply_markup=None):
+            self.sent.append(text)
+
+    same = Msg(TelegramBadRequest(method=None, message="Bad Request: message is not modified"))
+    asyncio.run(flow._edit(same, "t", None))
+    assert same.sent == []
+    other = Msg(TelegramBadRequest(method=None, message="Bad Request: message to edit not found"))
+    asyncio.run(flow._edit(other, "t", None))
+    generic = Msg(RuntimeError("x"))
+    asyncio.run(flow._edit(generic, "t", None))
+    assert other.sent == ["t"] and generic.sent == ["t"]

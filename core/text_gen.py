@@ -417,6 +417,11 @@ def _salary_expectation(profile: Profile, russian: bool, foreign_pay: bool = Fal
     return normalize(expectation)
 
 
+def letter_includes_salary(profile: Profile) -> bool:
+    """#192: писать ли ожидания по з/п в письмо; единая точка чтения флага профиля (нет поля → False)."""
+    return bool(getattr(profile, "letter_include_salary", False))
+
+
 def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> str:
     if russian is None:
         russian = is_russian(vacancy_text)
@@ -434,8 +439,8 @@ def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool 
         parts.append(f'«Нахожусь в <город>», город кандидата — «{city}»; название города согласуй в предложном падеже')
     if not parts:
         return ""
-    return ('- Перед закрытием, сразу после строки зарплаты (или на её месте), включи отдельной строкой: '
-            + ' и '.join(parts) + '.\n')
+    anchor = 'сразу после строки зарплаты (или на её месте), ' if letter_includes_salary(profile) else ''
+    return '- Перед закрытием, ' + anchor + 'включи отдельной строкой: ' + ' и '.join(parts) + '.\n'
 
 
 def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None = None, cfg) -> tuple[str, str]:
@@ -448,7 +453,7 @@ def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None
 
 
 def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, russian: bool | None = None) -> str:
-    if not getattr(profile, "letter_include_salary", False):
+    if not letter_includes_salary(profile):
         return NO_SALARY_RULE
     if states_salary(vacancy_text) or states_salary(salary_text):
         return NO_SALARY_RULE
@@ -1075,7 +1080,7 @@ def render_profile_for_letter(profile: Profile) -> str:
     fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
-    if not getattr(profile, "letter_include_salary", False):
+    if not letter_includes_salary(profile):
         sanitized.salary_expectation = ""   # #192: флаг выключен — ожиданий по з/п в промпте письма нет вовсе
     return render_profile(sanitized)
 

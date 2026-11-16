@@ -287,7 +287,7 @@ def check_192(install) -> list:
             results.append(s.fail(section, method, f"{type(exc).__name__}: {exc}"))
             continue
         text = getattr(value, "text", value)
-        joined = "\n".join(prompts)
+        joined = "\n".join(prompts).replace(vacancy, "")   # текст вакансии сам может содержать подстроки ожиданий
         bad = [name for name, hit in (("строка ожиданий", "назови ожидания кандидата" in joined),
                                       ("ожидания в профиле", expectation in joined)) if hit]
         if bad or "Про зарплату и ожидания по зарплате не пиши" not in joined:

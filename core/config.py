@@ -18,7 +18,15 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.catalog import DEFAULT_EMPLOYER_HOSTS
@@ -1193,11 +1201,13 @@ class Profile(BaseModel):
     @field_validator('letter_include_salary', mode='before')
     @classmethod
     def validate_letter_include_salary(cls, value):
-        if isinstance(value, bool):
-            return value
-        if value is not None:
+        if value is None:
+            return False
+        try:
+            return TypeAdapter(bool).validate_python(value)   # стандартный разбор pydantic: true/yes/on/1, false/no/off/0
+        except ValidationError:
             logging.getLogger(__name__).warning('Invalid profile letter_include_salary %r; using False', value)
-        return False
+            return False
 
     @field_validator('citizenship', mode='before')
     @classmethod

@@ -282,6 +282,27 @@ def test_salary_stated_by_vacancy_always_no_rule(flag):
     assert salary_rule(profile, 'Зарплата: 3000$') == NO_SALARY_RULE
 
 
-@pytest.mark.parametrize('value', ['yes', 1, None, []])
-def test_salary_flag_invalid_value_is_false(value):
-    assert Profile(letter_include_salary=value).letter_include_salary is False
+@pytest.mark.parametrize(('value', 'expected'), [
+    (True, True), ('true', True), ('yes', True), ('on', True), (1, True),
+    (False, False), ('false', False), ('no', False), (0, False), (None, False),
+    ('maybe', False), ([], False), (5, False),
+])
+def test_salary_flag_parsing(value, expected):
+    assert Profile(letter_include_salary=value).letter_include_salary is expected
+
+
+def test_render_profile_for_letter_salary_line():
+    from core.text_gen import render_profile_for_letter
+    off = Profile(name='Иван', salary_expectation='от 1500 USD/мес')
+    on = Profile(name='Иван', salary_expectation='от 1500 USD/мес', letter_include_salary=True)
+    assert 'Ожидания по зарплате' not in render_profile_for_letter(off)
+    assert 'Ожидания по зарплате: от 1500 USD/мес' in render_profile_for_letter(on)
+
+
+def test_location_rule_anchor_depends_on_flag():
+    from core.text_gen import _format_location_rule
+    kw = dict(location='Белград', scoring={'format_preference': 'remote_only'})
+    off = _format_location_rule(Profile(**kw), 'Ищем рекрутера')
+    on = _format_location_rule(Profile(letter_include_salary=True, **kw), 'Ищем рекрутера')
+    assert 'зарплаты' not in off and off.startswith('- Перед закрытием, включи отдельной строкой: ')
+    assert on.startswith('- Перед закрытием, сразу после строки зарплаты (или на её месте), включи отдельной строкой: ')

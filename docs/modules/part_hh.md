@@ -69,7 +69,10 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   реентранс-гард `hh_deferred_active`, что у `show_deferred` (один просмотр за раз); пусто → `NO_REACTION_EMPTY`; шапка с `total`
   («показываю N лучших по мэтчу», если больше лимита); элементы в порядке `db.no_reaction_items` (HH и TG вперемешку). HH — `_deferred_card`
   + `TRIAGE_OPTIONS` (apply→`apply_single`, defer→`hh_update_pre_send('deferred')`, decline→`hh_decline_if_pre_send`); TG — `tg_deferred_card`/`tg_deferred_options`.
-  Для `needs_manual` в HH и TG только две кнопки: отметить ручной отклик или убрать вакансию; HH использует отдельные гарды БД.
+  Для `needs_manual` в TG только две кнопки: отметить ручной отклик или убрать вакансию. Для `needs_manual` в HH (16.11, #132):
+  «🔁 Попробовать откликнуться ботом» (`hh_requeue_if_needs_manual` → `matched` → `apply_single`; не вышло — `apply_single`
+  сам возвращает `needs_manual`, без ложного статуса; гонка → «Статус вакансии уже изменился.»), «✅ Откликнулся вручную»,
+  «❌ Не интересно» + URL-кнопка «🌐 Открыть на HH» через `extra_rows` `triage` (как `_show_external_deferred`).
   Перед показом TG — `_tg_still_no_reaction(row)` (та же корзина, что в `db.no_reaction`), после триажа — перепроверка предиката + неизменного `outreach_status` и manual/defer/decline ПОД `part_tg_outreach._send_lock` (гонка с автопилотом). Без LLM.
 - **A4 (10.11): диалог с человеком — ВНЕ `_HH_LOCK`.** `run_apply_dialog(ctx, *, …)` больше не принимает `page` (фолбэк чтения
   текста в COVER — короткий `_guarded_page`). Браузерная работа под локом, ожидание кнопок — без лока; отправка —

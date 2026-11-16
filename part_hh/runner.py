@@ -648,13 +648,27 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 if cur is None or cur['status'] not in ('matched', 'needs_manual', 'drafted'):
                     continue
                 manual = cur['status'] == 'needs_manual'
-                options = ([('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
+                options = ([('retry', '🔁 Попробовать откликнуться ботом'),
+                            ('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
                            if manual else TRIAGE_OPTIONS)
-                choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), options, header="Без реакции:")
+                extra = None
+                if manual and cur['url']:
+                    from aiogram.types import InlineKeyboardButton
+                    extra = [[InlineKeyboardButton(text='🌐 Открыть на HH', url=cur['url'])]]
+                choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), options,
+                                         header="Без реакции:", extra_rows=extra)
                 if choice == 'apply':
                     if ctx.hh_stop_requested:
                         break
                     await apply_single(ctx, vid, dry_run=False)
+                elif manual and choice == 'retry':
+                    if ctx.hh_stop_requested:
+                        break
+                    if ctx.db.hh_requeue_if_needs_manual(vid):
+                        ctx.db.log('hh', 'manual_retry', target=vid, result='ok')
+                        await apply_single(ctx, vid, dry_run=False)
+                    else:
+                        await nf.send("Статус вакансии уже изменился.")
                 elif manual and choice in ('manual', 'decline'):
                     updated = (ctx.db.hh_mark_manual_if_needs_manual(vid) if choice == 'manual'
                                else ctx.db.hh_decline_if_needs_manual(vid))

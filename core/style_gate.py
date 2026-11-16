@@ -68,7 +68,8 @@ async def ask(ctx) -> str:
     try:
         if _manner_opener is None:
             await ctx.notifier.send("Открой настройку манеры:", reply_markup=manner_keyboard())
-        elif not await _manner_opener(ctx):
+            return MANNER
+        if not await _manner_opener(ctx):
             return LATER                      # start() already told the owner why
         await ctx.notifier.send(MANNER_RETRY_TEXT)
     except Exception as exc:

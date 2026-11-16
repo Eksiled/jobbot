@@ -99,3 +99,19 @@ def test_tone_modules_are_gone():
     import importlib.util
     assert importlib.util.find_spec('part_onboard.style_state') is None
     assert not hasattr(sf, 'load_draft') and not hasattr(sf, 'DRAFT_KEY')
+
+
+def test_manner_buttons_of_gate_autopilot_and_offer_start_the_step_without_a_manner(monkeypatch):
+    """Все три входа («Настроить манеру» гейта и автопилота, «Пройти сейчас» оффера) = omanner:menu → сразу шаг манеры."""
+    from core import style_gate
+    assert style_gate.manner_keyboard().inline_keyboard[0][0].callback_data == 'omanner:menu'
+    message, shown = _message()
+    asyncio.run(sf.offer(_ctx(), message))
+    assert _data(shown[-1][1])[0][1] == 'omanner:menu'
+    start = AsyncMock(return_value=True)
+    monkeypatch.setattr(manner_flow, 'start', start)
+    ctx = _ctx()                                    # манеры нет
+    cb = _cb('omanner:menu')
+    asyncio.run(manner_flow.on_callback(ctx, cb))
+    start.assert_awaited_once_with(ctx)
+    cb.message.answer.assert_not_awaited()          # экран параметров не показан

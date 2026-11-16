@@ -1,15 +1,12 @@
 """Меню «✍️ Стиль писем» (#195: тон убран — остались манера и правила голоса) и предложение настроить манеру."""
 from __future__ import annotations
 
-import logging
-
 from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import style_gate
 from part_onboard import form_flow, manner_flow, voice_rules_flow
 
-_LOG = logging.getLogger(__name__)
 PREFIX = "ostyle:"
 TEXT_OFFER = "Хочешь настроить манеру письма — как ты обычно пишешь рекрутёрам?"
 TEXT_MANNER_SET = "Манера письма настроена — письма пишутся в твоей манере."

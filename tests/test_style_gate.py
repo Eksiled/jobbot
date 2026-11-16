@@ -73,11 +73,12 @@ def test_ask_go_manner_later():
     ctx.notifier.send.assert_awaited_once_with(style_gate.MANNER_RETRY_TEXT)
 
 
-def test_ask_without_opener_sends_manner_button():
+def test_ask_without_opener_sends_manner_button_once():
     ctx = gate_ctx(Profile(), triage='manner')
     assert asyncio.run(style_gate.ask(ctx)) == style_gate.MANNER
     markup = ctx.notifier.send.await_args_list[0].kwargs['reply_markup']
     assert markup.inline_keyboard[0][0].callback_data == 'omanner:menu'
+    ctx.notifier.send.assert_awaited_once()      # без опенера «пройди шаг» не повторяется
 
 
 def test_no_tone_api_left():

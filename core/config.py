@@ -1016,6 +1016,30 @@ class LettersCfg(BaseModel):
     key_terms_max: int = Field(3, ge=1)
     addressee_hiring: bool = True           # подача для фаундера/нанимающего только по дословному самоназванию
     manner_samples: int = Field(3, ge=1)    # образцов в шаге «манера письма»
+    manner_min_chars: int = Field(60, ge=1)            # минимум знаков образца в шаге «манера письма»
+    manner_min_words: int = Field(10, ge=1)            # минимум слов образца
+    manner_perfect_min_chars: int = Field(400, ge=1)   # с этой длины «идеальная пунктуация» — признак текста нейросети
+    manner_perfect_min_words: int = Field(60, ge=1)
+    manner_ai_min_flags: int = Field(2, ge=1)          # сколько разных ИИ-признаков нужно, чтобы отклонить образец
+    # Самоназвание автора поста в 1-м лице с ролью (regex без учёта регистра): подача для нанимающего — только по такой цитате.
+    addressee_markers: dict[str, list[str]] = Field(default_factory=lambda: {
+        "ru": [r"\bя\s+(?:основатель|фаундер|сооснователь|ceo|cto|руководитель)\b",
+               r"\bищу\s+в\s+(?:свою|мою)\s+команду\b", r"\bв\s+мою\s+команду\b"],
+        "en": [r"\bi['’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b",
+               r"\bjoin\s+my\s+team\b", r"\bhiring\s+for\s+my\s+team\b"],
+    })
+
+    @field_validator("addressee_markers")
+    @classmethod
+    def _validate_markers(cls, value):
+        import re
+        for lang, items in value.items():
+            for raw in items:
+                try:
+                    re.compile(raw)
+                except re.error as exc:
+                    raise ValueError(f"addressee_markers.{lang}: bad regex {raw!r}: {exc}") from exc
+        return value
 
     @field_validator("closings")
     @classmethod

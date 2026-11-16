@@ -295,3 +295,18 @@ def test_config_rejects_bad_engine_and_empty_closings():
         LettersCfg(engine="v3")
     with pytest.raises(ValidationError):
         LettersCfg(closings={"tg": {"ru": []}})
+
+
+def test_addressee_and_manner_keys_load_and_regexes_compile():
+    import re
+    cfg = load_cfg().letters
+    assert (cfg.manner_min_chars, cfg.manner_min_words, cfg.manner_perfect_min_chars,
+            cfg.manner_perfect_min_words, cfg.manner_ai_min_flags) == (60, 10, 400, 60, 2)
+    assert cfg.addressee_markers == LettersCfg().addressee_markers
+    for lang, items in cfg.addressee_markers.items():
+        assert items and all(re.compile(p, re.I) for p in items), lang
+    assert re.search(cfg.addressee_markers["ru"][0], "Я основатель стартапа", re.I)
+    assert re.search(cfg.addressee_markers["en"][0], "I'm the CEO of X", re.I)
+    assert not re.search(cfg.addressee_markers["ru"][0], "Мы ищем рекрутера", re.I)
+    with pytest.raises(ValidationError):
+        LettersCfg(addressee_markers={"ru": ["(bad"]})

@@ -311,6 +311,20 @@ letters:
   key_terms_max: 3
   addressee_hiring: true    # подача для фаундера/нанимающего только по дословному самоназванию
   manner_samples: 3         # образцов в шаге «манера письма»
+  manner_min_chars: 60      # минимум знаков образца в шаге «манера письма»
+  manner_min_words: 10      # минимум слов образца
+  manner_perfect_min_chars: 400   # с какой длины «идеальная пунктуация» считается признаком текста нейросети
+  manner_perfect_min_words: 60
+  manner_ai_min_flags: 2    # сколько разных ИИ-признаков нужно, чтобы отклонить образец
+  addressee_markers:        # самоназвание автора поста в 1-м лице с ролью (regex): подача для нанимающего — только по такой цитате
+    ru:
+      - '\bя\s+(?:основатель|фаундер|сооснователь|ceo|cto|руководитель)\b'
+      - '\bищу\s+в\s+(?:свою|мою)\s+команду\b'
+      - '\bв\s+мою\s+команду\b'
+    en:
+      - '\bi[''’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b'
+      - '\bjoin\s+my\s+team\b'
+      - '\bhiring\s+for\s+my\s+team\b'
 
 anomalies:
   enabled: true

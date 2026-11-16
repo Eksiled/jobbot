@@ -313,6 +313,40 @@ def test_other_contact_roles_are_not_vacancies(text, direction):
     assert not direction_hit(text, direction)
 
 
+@pytest.mark.parametrize("text", [
+    "Ищем backend-разработчика, удалённо",
+    "Senior Recruiter — Remote",
+    "Вакансия: бухгалтер, удалённая работа",
+    "Hiring a UX designer, remote",
+])
+def test_mixed_direction_hits_any_role(text):
+    # Aggregator tags (#удаленная_работа и т.п.) постят вакансии любого направления:
+    # mixed = хит маркера хотя бы одного конкретного направления, без KeyError (#135).
+    assert direction_hit(text, "mixed")
+
+
+@pytest.mark.parametrize("text", [
+    "Просто мысли о поиске работы",
+    "Розыгрыш призов! Подпишись и отметь друга",
+])
+def test_mixed_direction_skips_posts_without_role(text):
+    assert not direction_hit(text, "mixed")
+
+
+@pytest.mark.parametrize("direction", ["other", "unknown_direction"])
+def test_markerless_direction_does_not_crash(direction, caplog):
+    # Класс B: направление без маркеров не роняет прогон — WARN один раз, хитов нет.
+    import logging
+
+    from core import direction as direction_module
+
+    direction_module._warned_markerless.discard(direction)
+    with caplog.at_level(logging.WARNING):
+        assert not direction_hit("Ищем рекрутера", direction)
+        assert not direction_hit("Ищем рекрутера", direction)
+    assert caplog.text.count(f"no post markers for direction: {direction}") == 1
+
+
 def test_profile_direction_retains_original_markers():
     def profile(headline, direction=''):
         return SimpleNamespace(headline=headline, direction=direction, target_roles=[])

@@ -121,8 +121,26 @@ def direction_hit_post(text: str, direction: str) -> bool:
     return _direction_hit_body(strip_contacts(text), direction)
 
 
+# 'mixed' matches a post of ANY concrete direction (aggregator tags like #удаленная_работа
+# post vacancies of every role family) — the same union semantics as profile_word_sets.
+_MIXED_POST_MARKERS = tuple(marker for markers in POST_MARKERS.values() for marker in markers)
+
+_warned_markerless: set[str] = set()
+
+
 def _direction_hit_body(body: str, direction: str) -> bool:
-    return any(_role_hit(body, marker) for marker in POST_MARKERS[direction])
+    if direction == "mixed":
+        markers = _MIXED_POST_MARKERS
+    else:
+        markers = POST_MARKERS.get(direction)
+        if markers is None:
+            # Class B: a markerless direction (e.g. 'other') must not crash the tag run.
+            if direction not in _warned_markerless:
+                logging.getLogger(__name__).warning(
+                    '[direction] no post markers for direction: %s', direction)
+                _warned_markerless.add(direction)
+            return False
+    return any(_role_hit(body, marker) for marker in markers)
 
 
 def _role_hit(text: str, marker: str) -> bool:

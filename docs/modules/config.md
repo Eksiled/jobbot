@@ -37,7 +37,7 @@
   рубежом без релокации (`core/relocation.py`; TG и HH).
 - `HabrCfg` (`cfg.habr`, 09.11) — источник Хабр Карьера (`part_habr`): `enabled`=**true** (#186, 16.11; было false; ручное `false` в overrides уважается) · `base_url` · `interval_hours`=6 ·
   `hours`=[9,23] · `per_page`=25 · `max_pages`=4 · `max_details`=15 · `request_pause`=[4,9] · `max_age_days`=14 · `max_attempts`=3 · `max_llm_errors`=6 ·
-  `divisions` (по умолчанию пусто = без фильтра; точное совпадение названий; сверить по INFO-логу первого прогона). См. `part_habr.md`.
+  `divisions` (по умолчанию пусто → подбор по ролям профиля, `part_habr/divisions.py`; ручной список — точное совпадение названий; сверить по INFO-логу первого прогона). См. `part_habr.md`.
 - `LinkedInCfg` (`cfg.linkedin`, 12.11) — гостевой источник LinkedIn (`part_linkedin`): `enabled`=**false** · `source`='guest' · `queries` (пусто → `target_roles` профилей) · `append_remote` · `locations` (13.11: пусто → страны профилей + Worldwide) · `location_names` (имена локаций для LinkedIn) · `min_match_score`=70 (свой порог LinkedIn, #140) · `posted_within` (`f_TPR`) · `interval_hours`=8 · `hours` · `max_pages`=6 · `pages_per_query` · `max_details`=15 · `request_pause`=[6,12] · `backoff_hours`=2 · `max_age_days` · `max_attempts` · `max_llm_errors` · `dedup_window_days`=7 / `dedup_text_words`=60 / `dedup_min_words`=8 / `dedup_text_overlap`=0.8 (B97: повтор вакансии в другой стране) · `proxy` (резерв). См. `part_linkedin.md`.
 - `HashtagDiscoveryCfg` (`cfg.hashtag`, 07.11, P0.1) — хэштег-discovery каналов: `enabled`=**false** (вкл. после живого
   прогона) · `tags` (вакансия, вакансии, vacancy, job, hiring, remote, удаленка, работа, рекрутер, hr, cryptojobs, web3jobs) ·

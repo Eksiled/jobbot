@@ -72,7 +72,12 @@ def test_habr_needs_neither_roles_nor_probe_nor_starter():
     assert d[sa.HABR].enable
     text, buttons = sa.build_message(list(d.values()), roles_hint=HINT)
     assert ("Выключить Хабр", sa.HABR) in buttons and "Хабр Карьера включён" in text
-    assert "habr.divisions" in text   # без специализаций работает; как сузить — сказано
+    assert "подберу по твоим ролям" in text   # специализации подбираются по ролям профиля (1б)
+
+
+def test_habr_message_for_custom_divisions_does_not_promise_selection():
+    text, _ = sa.build_message([sa.Decision(sa.HABR, True)], roles_hint=HINT, habr_custom_divisions=True)
+    assert "Специализации заданы тобой" in text and "подберу" not in text
 
 
 def test_habr_explicit_off_is_respected():
@@ -197,7 +202,7 @@ def test_first_profile_enables_everything_and_persists(overrides):
             cfg.habr.enabled) == (True,) * 5
     saved = yaml.safe_load(overrides.read_text(encoding="utf-8"))
     assert saved == {"hh": {"screen_enabled": True}, "discovery": {"enabled": True, "auto_enabled": True},
-                     "linkedin": {"enabled": True}, "habr": {"enabled": True}}
+                     "linkedin": {"enabled": True}}   # Хабр включён по умолчанию — не пишем (2а)
     _, markup = msg.sent[0]
     data = [b.callback_data for r in markup.inline_keyboard for b in r]
     assert data == ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li", "set:srcoff:habr"]
@@ -263,7 +268,26 @@ def test_write_failure_rolls_back_live_config_and_says_so(overrides):
     run(ctx, msg, write=Mock(side_effect=OSError("disk")))
     assert ctx.app.cfg.hh.screen_enabled is False and ctx.app.cfg.linkedin.enabled is False
     assert "не удалось сохранить настройку" in msg.sent[0][0]
-    assert msg.sent[0][1] is None
+    data = [b.callback_data for r in msg.sent[0][1].inline_keyboard for b in r]
+    assert data == ["set:srcoff:habr"]   # Хабр уже включён по умолчанию и не пишется — кнопка «Выключить» остаётся
+
+
+def test_habr_already_on_is_not_written_to_overrides(overrides):
+    ctx, msg = make_ctx(), Msg()
+    assert ctx.app.cfg.habr.enabled is True
+    write = Mock(side_effect=lambda path, value: app_config.set_override(path, value))
+    run(ctx, msg, write=write)
+    assert ["habr", "enabled"] not in [c.args[0] for c in write.call_args_list]
+    assert "habr" not in yaml.safe_load(overrides.read_text(encoding="utf-8"))
+    assert "set:srcoff:habr" in [b.callback_data for r in msg.sent[0][1].inline_keyboard for b in r]
+
+
+def test_habr_off_by_inherited_config_is_enabled_and_written(overrides):
+    ctx, msg = make_ctx(), Msg()
+    ctx.app.cfg.habr.enabled = False   # выключен в config.local.yaml, но в overrides ключа нет → не выбор пользователя
+    run(ctx, msg)
+    assert ctx.app.cfg.habr.enabled is True
+    assert yaml.safe_load(overrides.read_text(encoding="utf-8"))["habr"] == {"enabled": True}
 
 
 def test_unreadable_overrides_does_nothing(overrides):

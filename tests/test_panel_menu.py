@@ -434,7 +434,7 @@ def test_habr_panel_and_toggle(monkeypatch):
     asyncio.run(handler(cb))
     text = cb.message.edit_text.await_args.args[0]
     assert 'Сбор: вкл ✅' in text and 'Ожидают: 4 · Подошли: 1' in text
-    assert 'Специализации не заданы' in text and 'habr.divisions' in text
+    assert 'Специализации пока не подобраны' in text and 'habr.divisions' in text
     assert callbacks(cb.message.edit_text.await_args.kwargs['reply_markup']) == {'set:p_habr_toggle', 'set:panel'}
     cb = callback('p_habr_toggle')
     asyncio.run(handler(cb))
@@ -446,4 +446,23 @@ def test_habr_panel_and_toggle(monkeypatch):
     asyncio.run(handler(cb))
     assert ctx.app.cfg.habr.enabled is True
     override.assert_called_with(['habr', 'enabled'], True)
-    assert 'Специализации: Рекрутинг' in cb.message.edit_text.await_args.args[0]
+    assert 'Специализации (заданы тобой): Рекрутинг' in cb.message.edit_text.await_args.args[0]
+
+
+def test_habr_panel_survives_db_failure_and_shows_picked_divisions(monkeypatch):
+    """#186: сбой БД при счётчиках — WARN и «?», тумблер отвечает; подобранные по ролям специализации — на экране."""
+    ctx = context()
+    ctx.app.cfg.habr = NS(enabled=True, divisions=[])
+    ctx.app.profiles = {'p': NS(target_roles=['Recruiter'])}
+    ctx.db.habr_count = Mock(side_effect=RuntimeError('database is locked'))
+    from part_habr import divisions as habr_divisions
+    ctx.db.get_meta = Mock(return_value='["Рекрутинг"]')
+    override = Mock()
+    monkeypatch.setattr(menu, 'set_override', override)
+    handler = router(ctx)
+    cb = callback('p_habr_toggle')
+    asyncio.run(handler(cb))
+    text = cb.message.edit_text.await_args.args[0]
+    assert 'Ожидают: ? · Подошли: ?' in text and 'подобраны по твоим ролям): Рекрутинг' in text
+    cb.answer.assert_awaited_once()
+    ctx.db.get_meta.assert_called_with(habr_divisions._cache_key(['Recruiter']))

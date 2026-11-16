@@ -129,12 +129,12 @@ def check_all_on(install, tmp: Path):
         saved = _saved(path)
         if not (saved.get("hh", {}).get("screen_enabled") is True and saved.get("linkedin", {}).get("enabled") is True
                 and saved.get("discovery", {}).get("auto_enabled") is True
-                and saved.get("habr", {}).get("enabled") is True):
+                and "habr" not in saved):   # Хабр включён по умолчанию — в overrides не пишется (#186, 2а)
             problems.append(f"overrides: {saved}")
         if len(probe.calls) != 1:
             problems.append(f"проб LinkedIn: {len(probe.calls)} (нужна ровно одна)")
     return _verdict("1. первая анкета: HH + каналы + LinkedIn включены, сообщение и кнопки", problems,
-                    "4 источника включены и записаны в overrides, 4 кнопки «Выключить», проба 1 раз")
+                    "3 источника записаны в overrides, Хабр (вкл по умолчанию) не записан, 4 кнопки «Выключить», проба 1 раз")
 
 
 def check_linkedin_unavailable(install, tmp: Path):
@@ -344,7 +344,7 @@ def _settings_handler(ctx):
 def check_habr_first_profile(install, tmp: Path):
     """7. Хабр (#186): по умолчанию вкл; первая анкета без ролей HH — Хабр всё равно в «🔌» с кнопкой; без `divisions` не падает."""
     from core.config import HabrCfg
-    from part_habr.logic import HabrVacancy, division_matches
+    from part_habr.logic import division_matches, parse_list
 
     problems = []
     if HabrCfg().enabled is not True:
@@ -355,12 +355,11 @@ def check_habr_first_profile(install, tmp: Path):
         msg, _ = _run_first(ctx, roles=())   # без ролей HH: Хабру роли не нужны
         if "set:srcoff:habr" not in _buttons(msg) or "Хабр Карьера включён" not in _text(msg):
             problems.append(f"нет Хабра в сообщении/кнопках: {_buttons(msg)}")
-        if "habr.divisions" not in _text(msg):
-            problems.append("текст не говорит про habr.divisions")
-        if not ctx.app.cfg.habr.enabled or _saved(path).get("habr", {}).get("enabled") is not True:
-            problems.append(f"Хабр не включён/не записан: {_saved(path)}")
-    vac = HabrVacancy.__new__(HabrVacancy)
-    vac.divisions = ["Любая"]
+        if "подберу по твоим ролям" not in _text(msg):
+            problems.append("текст не говорит про подбор специализаций по ролям")
+        if not ctx.app.cfg.habr.enabled or "habr" in _saved(path):
+            problems.append(f"Хабр не включён или записан в overrides, хотя включён по умолчанию: {_saved(path)}")
+    vac = parse_list({"list": [{"id": 1, "title": "T", "divisions": [{"title": "Любая"}]}]}, "https://career.habr.com")[0]
     if not division_matches(vac, []):
         problems.append("пустой habr.divisions режет вакансии")
     return _verdict("7. Хабр: по умолчанию вкл, в «🔌 Что бот включил» без ролей HH и без divisions", problems,

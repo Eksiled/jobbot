@@ -370,3 +370,27 @@ def test_incomplete_divisions_reconsidered_and_explicit_filters(setup):
     listing.return_value['list'][0]['divisions'] = [{'title': 'Рекрутер'}]
     result = asyncio.run(runner.run_habr_pass(ctx))
     assert result['incomplete'] == 0 and ctx.db.habr_get('1')['status'] == 'matched'
+
+
+def _derived_ctx(setup, monkeypatch, selected):
+    ctx, listing, detail = setup
+    ctx.app.cfg.habr.divisions = []
+    ctx.app.profiles = {'p': SimpleNamespace(target_roles=['Recruiter'])}
+    monkeypatch.setattr(runner, 'effective_divisions', AsyncMock(return_value=selected))
+    base = listing.return_value['list'][0]
+    listing.return_value['list'] = [dict(base, id=1), dict(base, id=2, divisions=[{'title': 'Бэкенд разработчик'}])]
+    return ctx
+
+
+def test_divisions_selected_by_profile_roles_filter_the_pass(setup, monkeypatch):
+    """#186 (1б): пустой habr.divisions → отсев по специализациям, подобранным по ролям профиля."""
+    ctx = _derived_ctx(setup, monkeypatch, ['Рекрутер'])
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert ctx.db.habr_get('1')['status'] == 'matched' and ctx.db.habr_get('2')['status'] == 'filtered'
+
+
+def test_no_selected_divisions_means_no_division_filter(setup, monkeypatch):
+    """Подобрать не удалось (класс B) → фильтра нет, вакансии идут в скоринг, проход не падает."""
+    ctx = _derived_ctx(setup, monkeypatch, [])
+    asyncio.run(runner.run_habr_pass(ctx))
+    assert ctx.db.habr_get('1')['status'] == 'matched' and ctx.db.habr_get('2')['status'] == 'matched'

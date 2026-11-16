@@ -781,7 +781,8 @@ def test_finish_autoenable_end_to_end(tmp_path, monkeypatch, isolated):
     assert (cfg.hh.screen_enabled, cfg.discovery.auto_enabled, cfg.linkedin.enabled) == (True, True, True)
     written = {(tuple(c.args[0]), c.args[1]) for c in isolated.call_args_list if isinstance(c.args[1], bool)}
     assert {(("hh", "screen_enabled"), True), (("discovery", "enabled"), True),
-            (("discovery", "auto_enabled"), True), (("linkedin", "enabled"), True), (("habr", "enabled"), True)} <= written
+            (("discovery", "auto_enabled"), True), (("linkedin", "enabled"), True)} <= written
+    assert (("habr", "enabled"), True) not in written   # включён по умолчанию — в overrides не пишем (#186, 2а)
     texts = [t for t, _ in env.chat.sent]
     assert "Профиль „Specialist“ добавлен" in texts[next(i for i, t in enumerate(texts) if "добавлен" in t)]
     added = next(i for i, t in enumerate(texts) if "добавлен и уже работает" in t)

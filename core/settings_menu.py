@@ -211,16 +211,31 @@ def _linkedin_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
     return '\n'.join(lines), keyboard
 
 
+def _habr_count(ctx: AppContext, status: str):
+    """Счётчик Хабра для экрана; сбой БД — WARN и «?», экран и тумблер всё равно отвечают."""
+    try:
+        return ctx.db.habr_count(status)
+    except Exception:
+        logging.getLogger(__name__).warning("Could not count Habr vacancies (%s)", status, exc_info=True)
+        return "?"
+
+
 def _habr_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
     """Раздел «Хабр Карьера» (#186): статус и тумблер фонового сбора (по умолчанию вкл)."""
+    from part_habr.divisions import cached_divisions
+
     habr = ctx.app.cfg.habr
     state = 'вкл ✅' if habr.enabled else 'выкл'
     lines = ['🟪 Хабр Карьера (открытый поиск, отклик — вручную)', f'Сбор: {state}']
+    picked = [] if habr.divisions else cached_divisions(ctx)
     if habr.divisions:
-        lines.append(f'Специализации: {", ".join(habr.divisions)}')
+        lines.append(f'Специализации (заданы тобой): {", ".join(habr.divisions)}')
+    elif picked:
+        lines.append(f'Специализации (подобраны по твоим ролям): {", ".join(picked)}')
     else:
-        lines.append('Специализации не заданы — смотрю все удалённые вакансии, оцениваю по профилю (сузить: ключ habr.divisions).')
-    lines.append(f"Ожидают: {ctx.db.habr_count('pending')} · Подошли: {ctx.db.habr_count('matched')}")
+        lines.append('Специализации пока не подобраны — смотрю все удалённые вакансии, оцениваю по профилю '
+                     '(подберу по ролям на ближайшем проходе; свои — ключ habr.divisions).')
+    lines.append(f"Ожидают: {_habr_count(ctx, 'pending')} · Подошли: {_habr_count(ctx, 'matched')}")
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f'📥 Сбор (фон): {state}', 'p_habr_toggle')],
         [_btn('⬅ Назад', 'panel')],

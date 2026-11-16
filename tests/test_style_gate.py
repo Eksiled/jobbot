@@ -36,8 +36,10 @@ def gate_ctx(*profiles, triage='go'):
 @pytest.fixture(autouse=True)
 def _no_opener():
     style_gate.set_menu_opener(None)
+    style_gate.set_manner_opener(None)
     yield
     style_gate.set_menu_opener(None)
+    style_gate.set_manner_opener(None)
 
 
 def test_style_missing_follows_approved_tone():
@@ -372,3 +374,66 @@ def test_hh_cycle_style_exit_returns_cards_to_the_flow(tmp_path, monkeypatch, ch
             assert not db.hh_canonical_seen(key, 30)    # the card comes back next cycle
     finally:
         db.close()
+
+
+# ---- #190 Ч1: манера в гейте ----
+MANNER_STYLE = {'manner': {'capitals': 'lower', 'emoji': 'none', 'paren_smiley': True, 'length': 'short',
+                           'address': 'vy', 'informality': 'light', 'gender': None, 'stats': {}}}
+
+
+def test_style_missing_silent_with_own_manner_only():
+    with_manner, bare = Profile(style=MANNER_STYLE), Profile()
+    ctx = gate_ctx(with_manner, bare)
+    assert not style_gate.style_missing(ctx, with_manner)
+    assert style_gate.style_missing(ctx, bare)                      # манера — на профиль, как есть у письма
+    assert style_gate.style_missing(gate_ctx(Profile(style={'manner': {'capitals': 'x'}})), Profile())
+
+
+def test_ask_manner_button_starts_manner_step_for_the_profile():
+    opener = AsyncMock(return_value=True)
+    style_gate.set_manner_opener(opener)
+    profile = Profile()
+    ctx = gate_ctx(Profile(), profile, triage='manner')
+    assert asyncio.run(style_gate.ask(ctx, profile)) == style_gate.STYLE
+    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['style', 'manner', 'go', 'later']
+    assert ctx.notifier.triage.await_args.args[0] == style_gate.WARNING_TEXT
+    opener.assert_awaited_once_with(ctx, 'p1')
+    ctx.notifier.send.assert_awaited_once_with(style_gate.MANNER_RETRY_TEXT)
+
+
+def test_ask_without_profile_or_opener_has_no_manner_button():
+    ctx = gate_ctx(Profile(), triage='go')
+    asyncio.run(style_gate.ask(ctx, ctx.app.profile))
+    assert [key for key, _ in ctx.notifier.triage.await_args.args[1]] == ['style', 'go', 'later']
+
+
+def test_ask_manner_cannot_start_stops_quietly():
+    style_gate.set_manner_opener(AsyncMock(return_value=False))
+    profile = Profile()
+    ctx = gate_ctx(profile, triage='manner')
+    assert asyncio.run(style_gate.ask(ctx, profile)) == style_gate.LATER
+    ctx.notifier.send.assert_not_awaited()
+
+
+def test_ask_manner_failure_warns_and_stops(caplog):
+    style_gate.set_manner_opener(AsyncMock(side_effect=RuntimeError('boom')))
+    profile = Profile()
+    ctx = gate_ctx(profile, triage='manner')
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(style_gate.ask(ctx, profile)) == style_gate.STYLE
+    assert any('manner step' in r.message for r in caplog.records)
+
+
+def test_manner_flow_registers_the_gate_opener():
+    import part_onboard.manner_flow as manner_flow
+    dp = SimpleNamespace(message=SimpleNamespace(register=Mock()), callback_query=SimpleNamespace(register=Mock()))
+    manner_flow.register(SimpleNamespace(notifier=SimpleNamespace(owner_id=1, dp=dp)))
+    assert style_gate._manner_opener is manner_flow.start
+
+
+def test_manual_tg_manner_only_has_no_warning(monkeypatch):
+    ctx, deliver = tg_ctx(monkeypatch, 'go')
+    ctx.app.profile.style = MANNER_STYLE
+    asyncio.run(outreach.outreach_task(ctx, 1))
+    ctx.notifier.triage.assert_not_awaited()
+    ctx.notifier.confirm.assert_awaited_once()

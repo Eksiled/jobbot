@@ -516,3 +516,5 @@ async def setup(ctx) -> None:
                           args=[ctx], id="onboard_remind", replace_existing=True)
     from part_onboard import style_flow
     style_flow.register(ctx)
+    from part_onboard import manner_flow
+    manner_flow.register(ctx)

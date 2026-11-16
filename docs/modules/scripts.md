@@ -28,6 +28,7 @@
   queue_existing_subscriptions`, `channel_onboard_io.onboard_loop/pull_pass/check_requested/existing_subs_once`. Пороги (24 ч, тихие часы,
   `daily_cap`, `existing_daily_cap`, квоты стартового набора) — из конфига установки. Чистая установка без профилей → ⏭ у К6 «набор».
 - `format_report`, `json_report`, `exit_code` (0 — нет ❌), `summary_line`.
+- `scripts/legacy_letters_eval.py` (17.11) — прогон СТАРОГО модуля писем на настоящих откликах владельца: 12 ушедших HH/TG-откликов из КОПИИ БД (`mode=ro`), текст HH читается анонимно со страницы вакансии, письма — `cover_letter` / `outreach_draft` на модели установки; отчёт `.md` локально. Чистые части: `best_profile_key`, `pick_mix`, `line_report`, `bare_ending`.
 
 ## Инварианты
 - Только чтение; пути — от корня репозитория или `--root`; примеры — фиксированные, ожидания — из профиля/конфига установки

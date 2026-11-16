@@ -22,6 +22,8 @@ def _apply(ctx, decision: sa.Decision, write) -> bool:
     """Применить решение к живому конфигу и overrides. False — записать не удалось (конфиг откатили)."""
     if not decision.enable and not sa.source_is_on(ctx.app.cfg, decision.source):
         return True   # и так выключен — писать нечего
+    if decision.enable and decision.source == sa.HABR and sa.source_is_on(ctx.app.cfg, sa.HABR):
+        return True   # Хабр включён по умолчанию (#186, 2а): не пишем в overrides — значение остаётся неявным
     if not decision.enable and decision.source == sa.HH:
         # Фон HH без ролей: гасим только в живом конфиге, в overrides НЕ пишем — отсутствие ключа и есть сигнал
         # «пользователь не трогал», по нему первый /addrole включит фон сам (без ролей цикл HH ничего не ищет).
@@ -58,7 +60,8 @@ async def apply_autoenable(ctx, binding, *, first_profile: bool, starter_ok: boo
     decisions = sa.plan_autoenable(has_hh_roles=bool(effective_roles(binding)), starter_ok=starter_ok,
                                    linkedin_probe=li_probe, explicit=explicit)
     failed = frozenset(d.source for d in decisions if not _apply(ctx, d, write))
-    text, buttons = sa.build_message(decisions, explicit, failed, roles_hint=roles_hint)
+    text, buttons = sa.build_message(decisions, explicit, failed, roles_hint=roles_hint,
+                                     habr_custom_divisions=bool(ctx.app.cfg.habr.divisions))
     markup = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label, callback_data=f"set:{sa.CB_OFF_PREFIX}{source}")]
         for label, source in buttons]) if buttons else None

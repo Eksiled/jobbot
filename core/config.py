@@ -220,7 +220,7 @@ class LinkedInCfg(BaseModel):
 
 
 class HabrCfg(BaseModel):
-    enabled: bool = False
+    enabled: bool = True   # #186: по умолчанию вкл; ручное «false» в data/overrides.yaml уважается
     base_url: str = "https://career.habr.com"
     interval_hours: float = Field(6, gt=0)
     hours: IntPair = Field(default_factory=lambda: [9, 23])

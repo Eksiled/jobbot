@@ -44,6 +44,7 @@ def _fresh_ctx(install):
     cfg.hh.screen_enabled = False
     cfg.discovery.enabled = cfg.discovery.auto_enabled = False
     cfg.linkedin.enabled = False
+    cfg.habr.enabled = type(cfg.habr)().enabled   # Хабр (#186) в свежей установке — по умолчанию (вкл)
     return NS(app=NS(cfg=cfg))
 
 
@@ -121,18 +122,19 @@ def check_all_on(install, tmp: Path):
             problems.append(f"включено {_state(ctx)} вместо (HH, каналы, LinkedIn) = все")
         if len(msg.sent) != 1 or not _text(msg).startswith("🔌 Что бот включил сам после анкеты"):
             problems.append(f"итоговое сообщение: {_text(msg)[:60]!r}")
-        if _buttons(msg) != ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li"]:
+        if _buttons(msg) != ["set:srcoff:hh", "set:srcoff:disc", "set:srcoff:li", "set:srcoff:habr"]:
             problems.append(f"кнопки «Выключить»: {_buttons(msg)}")
         if any(len(b.encode()) > 64 for b in _buttons(msg)):
             problems.append("callback_data длиннее 64 байт")
         saved = _saved(path)
         if not (saved.get("hh", {}).get("screen_enabled") is True and saved.get("linkedin", {}).get("enabled") is True
-                and saved.get("discovery", {}).get("auto_enabled") is True):
+                and saved.get("discovery", {}).get("auto_enabled") is True
+                and "habr" not in saved):   # Хабр включён по умолчанию — в overrides не пишется (#186, 2а)
             problems.append(f"overrides: {saved}")
         if len(probe.calls) != 1:
             problems.append(f"проб LinkedIn: {len(probe.calls)} (нужна ровно одна)")
     return _verdict("1. первая анкета: HH + каналы + LinkedIn включены, сообщение и кнопки", problems,
-                    "3 источника включены и записаны в overrides, 3 кнопки «Выключить», проба 1 раз")
+                    "3 источника записаны в overrides, Хабр (вкл по умолчанию) не записан, 4 кнопки «Выключить», проба 1 раз")
 
 
 def check_linkedin_unavailable(install, tmp: Path):
@@ -320,6 +322,117 @@ def check_source_keys_in_config(install, tmp: Path):
     return _verdict("6. ключи источников есть в конфиге установки", problems, f"ключей проверено: {checked}, все — флаги")
 
 
+def _settings_handler(ctx):
+    """Настоящий обработчик колбэков `core.settings_menu` (+ фейковая БД: счётчики Хабра): `call(data) -> cb`."""
+    from unittest.mock import AsyncMock, Mock
+
+    from core import settings_menu
+
+    dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))
+    db = NS(habr_count=lambda status: 0)
+    full = NS(notifier=NS(dp=dp, owner_id=1), app=NS(cfg=ctx.app.cfg, profiles={}), log=Mock(), db=db)
+    asyncio.run(settings_menu.setup(full))
+    handler = dp.callback_query.register.call_args.args[0]
+
+    def call(data):
+        cb = NS(data=f"set:{data}", answer=AsyncMock(), message=NS(answer=AsyncMock(), edit_text=AsyncMock()))
+        asyncio.run(handler(cb))
+        return cb
+    return call
+
+
+def check_habr_first_profile(install, tmp: Path):
+    """7. Хабр (#186): по умолчанию вкл; первая анкета без ролей HH — Хабр всё равно в «🔌» с кнопкой; без `divisions` не падает."""
+    from core.config import HabrCfg
+    from part_habr.logic import division_matches, parse_list
+
+    problems = []
+    if HabrCfg().enabled is not True:
+        problems.append("HabrCfg.enabled по умолчанию не True")
+    with _isolated_overrides(tmp) as path:
+        ctx = _fresh_ctx(install)
+        ctx.app.cfg.habr.divisions = []
+        msg, _ = _run_first(ctx, roles=())   # без ролей HH: Хабру роли не нужны
+        if "set:srcoff:habr" not in _buttons(msg) or "Хабр Карьера включён" not in _text(msg):
+            problems.append(f"нет Хабра в сообщении/кнопках: {_buttons(msg)}")
+        if "подберу по твоим ролям" not in _text(msg):
+            problems.append("текст не говорит про подбор специализаций по ролям")
+        if not ctx.app.cfg.habr.enabled or "habr" in _saved(path):
+            problems.append(f"Хабр не включён или записан в overrides, хотя включён по умолчанию: {_saved(path)}")
+    vac = parse_list({"list": [{"id": 1, "title": "T", "divisions": [{"title": "Любая"}]}]}, "https://career.habr.com")[0]
+    if not division_matches(vac, []):
+        problems.append("пустой habr.divisions режет вакансии")
+    return _verdict("7. Хабр: по умолчанию вкл, в «🔌 Что бот включил» без ролей HH и без divisions", problems,
+                    "enabled=True по умолчанию; сообщение + кнопка «Выключить Хабр»; запись в overrides; пустые divisions фильтра не дают")
+
+
+def check_habr_respects_user_off(install, tmp: Path):
+    """8. Хабр, вручную выключенный в overrides, остаётся выкл (ни сообщение, ни кнопка его не включают)."""
+    problems = []
+    with _isolated_overrides(tmp) as path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("habr:\n  enabled: false\n", encoding="utf-8")
+        ctx = _fresh_ctx(install)
+        ctx.app.cfg.habr.enabled = False   # так бот читает overrides при старте
+        msg, _ = _run_first(ctx)
+        if ctx.app.cfg.habr.enabled or _saved(path)["habr"]["enabled"] is not False:
+            problems.append("Хабр включился поверх ручного «выкл»")
+        if "set:srcoff:habr" in _buttons(msg) or "Хабр Карьера: ты уже настроил сам" not in _text(msg):
+            problems.append("сообщение не отражает, что Хабр настроен пользователем")
+    return _verdict("8. ручное «habr.enabled: false» уважается при первой анкете", problems,
+                    "Хабр выкл, в overrides false, кнопки «Выключить Хабр» нет, строка «ты уже настроил сам»")
+
+
+def check_habr_buttons(install, tmp: Path):
+    """9. Хабр: кнопка «Выключить Хабр» из «🔌» и тумблер /panel → «🟪 Хабр» (настоящий обработчик) пишут overrides."""
+    from unittest.mock import AsyncMock
+
+    from core import settings_menu
+    from core import sources_autoenable as sa
+
+    problems = []
+    with _isolated_overrides(tmp) as path:
+        ctx = _fresh_ctx(install)
+        msg, _ = _run_first(ctx)
+        cb = NS(data=f"set:{sa.CB_OFF_PREFIX}{sa.HABR}",
+                message=NS(reply_markup=msg.sent[0][1], edit_reply_markup=AsyncMock()), answer=AsyncMock())
+        asyncio.run(settings_menu._source_off(ctx, cb, sa.HABR))
+        if ctx.app.cfg.habr.enabled or _saved(path).get("habr", {}).get("enabled") is not False:
+            problems.append("«Выключить Хабр» не выключил/не записал")
+        call = _settings_handler(ctx)
+        panel = [b.callback_data for row in settings_menu._panel_kb().inline_keyboard for b in row]
+        if "set:p_habr" not in panel:
+            problems.append("в /panel нет кнопки Хабра")
+        shown = call("p_habr")
+        if "Сбор: выкл" not in shown.message.edit_text.await_args.args[0]:
+            problems.append("экран Хабра не показал «Сбор: выкл»")
+        on = call("p_habr_toggle")
+        if (not ctx.app.cfg.habr.enabled or _saved(path)["habr"]["enabled"] is not True
+                or "Сбор: вкл" not in on.message.edit_text.await_args.args[0]):
+            problems.append("тумблер не включил Хабр / не записал")
+        call("p_habr_toggle")
+        if ctx.app.cfg.habr.enabled or _saved(path)["habr"]["enabled"] is not False:
+            problems.append("тумблер не выключил Хабр обратно")
+    return _verdict("9. Хабр: «Выключить Хабр» и тумблер в /panel пишут overrides и применяются без рестарта", problems,
+                    "кнопка из «🔌» → выкл; /panel → «🟪 Хабр» → вкл → выкл; overrides сходятся с живым конфигом")
+
+
+def check_habr_waits_for_profile(install, tmp: Path):
+    """10. Фон Хабра (включён по умолчанию) до первого полного профиля не стартует — цикл откладывается («ждёт профиль»)."""
+    from unittest.mock import Mock
+
+    from core.background import start_background_loop
+
+    ctx = NS(background_ready=False, background_status={}, log=Mock())
+    task = start_background_loop(ctx, "habr", lambda: None)
+    problems = []
+    if (task is not None or ctx.background_status.get("habr", {}).get("state") != "ждёт профиль"
+            or "habr" not in ctx.background_deferred):
+        problems.append(f"цикл не отложен: {ctx.background_status}")
+    return _verdict("10. фон Хабра ждёт первый полный профиль", problems,
+                    "start_background_loop при background_ready=False → отложен, статус «ждёт профиль»")
+
+
 CHECKS = (
     ("1 всё включено", check_all_on),
     ("2 LinkedIn недоступен", check_linkedin_unavailable),
@@ -327,6 +440,10 @@ CHECKS = (
     ("4 не первая анкета", check_not_first_profile),
     ("5 кнопки «Выключить»", check_off_buttons),
     ("6 ключи источников", check_source_keys_in_config),
+    ("7 Хабр: первая анкета", check_habr_first_profile),
+    ("8 Хабр: ручное «выкл»", check_habr_respects_user_off),
+    ("9 Хабр: кнопки", check_habr_buttons),
+    ("10 Хабр: ждёт профиль", check_habr_waits_for_profile),
 )
 
 

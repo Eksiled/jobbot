@@ -11,17 +11,19 @@ from dataclasses import dataclass
 HH = "hh"
 DISCOVERY = "disc"
 LINKEDIN = "li"
-SOURCES = (HH, DISCOVERY, LINKEDIN)
+HABR = "habr"
+SOURCES = (HH, DISCOVERY, LINKEDIN, HABR)
 
 # Ключи настроек (путь в конфиге = путь в data/overrides.yaml), которыми управляет источник.
 SOURCE_KEYS: dict[str, tuple[tuple[str, ...], ...]] = {
     HH: (("hh", "screen_enabled"),),
     DISCOVERY: (("discovery", "enabled"), ("discovery", "auto_enabled")),
     LINKEDIN: (("linkedin", "enabled"),),
+    HABR: (("habr", "enabled"),),
 }
-SOURCE_NAMES = {HH: "HH", DISCOVERY: "Поиск каналов", LINKEDIN: "LinkedIn"}
+SOURCE_NAMES = {HH: "HH", DISCOVERY: "Поиск каналов", LINKEDIN: "LinkedIn", HABR: "Хабр Карьера"}
 SOURCE_OFF_LABELS = {HH: "Выключить фон HH", DISCOVERY: "Выключить поиск каналов",
-                     LINKEDIN: "Выключить LinkedIn"}
+                     LINKEDIN: "Выключить LinkedIn", HABR: "Выключить Хабр"}
 CB_OFF_PREFIX = "srcoff:"   # в меню настроек: callback_data = "set:srcoff:<источник>"
 
 # Результат пробы гостевого поиска LinkedIn.
@@ -68,6 +70,8 @@ def plan_autoenable(*, has_hh_roles: bool, starter_ok: bool, linkedin_probe: str
             out.append(Decision(LINKEDIN, False, "unreachable"))
         else:
             out.append(Decision(LINKEDIN, False, "unknown"))
+    if HABR not in explicit:   # открытый JSON, без логина и сети-пробы; роли HH и специализации не нужны (#186)
+        out.append(Decision(HABR, True))
     return out
 
 
@@ -119,7 +123,11 @@ _ENABLED_TEXT = {
     HH: "✅ HH — фоновый поиск включён: ищу вакансии по твоим ролям и присылаю карточки сюда.",
     DISCOVERY: "✅ Поиск каналов включён: сам подбираю похожие каналы и добавляю подходящие.",
     LINKEDIN: "✅ LinkedIn включён: гостевой поиск у тебя открывается (входить в аккаунт не нужно).",
+    HABR: ("✅ Хабр Карьера включён: удалённые вакансии оцениваю по твоему профилю (аккаунт не нужен, откликаешься сам). "
+           "Специализации Хабра подберу по твоим ролям; не получится — смотрю все удалённые."),
 }
+_HABR_CUSTOM_TEXT = ("✅ Хабр Карьера включён: удалённые вакансии оцениваю по твоему профилю "
+                     "(аккаунт не нужен, откликаешься сам). Специализации заданы тобой — ключ habr.divisions.")
 
 
 def _disabled_text(decision: Decision, roles_hint: str) -> str:
@@ -136,11 +144,12 @@ def _disabled_text(decision: Decision, roles_hint: str) -> str:
 
 
 def build_message(decisions: list[Decision], explicit: frozenset[str] = frozenset(),
-                  failed: frozenset[str] = frozenset(), *, roles_hint: str
+                  failed: frozenset[str] = frozenset(), *, roles_hint: str, habr_custom_divisions: bool = False
                   ) -> tuple[str, list[tuple[str, str]]]:
     """Текст итогового сообщения и кнопки `(подпись, источник)` — по одной на каждый включённый источник.
 
-    `failed` — источники, которые включить решили, но записать настройку не удалось.
+    `failed` — источники, которые включить решили, но записать настройку не удалось. `habr_custom_divisions` —
+    у пользователя заданы `habr.divisions` (подбор по ролям не обещаем).
     """
     lines = ["🔌 Что бот включил сам после анкеты:"]
     buttons: list[tuple[str, str]] = []
@@ -149,7 +158,7 @@ def build_message(decisions: list[Decision], explicit: frozenset[str] = frozense
             lines.append(f"⚠️ {SOURCE_NAMES[d.source]}: не удалось сохранить настройку — "
                          "включи вручную: /panel.")
         elif d.enable:
-            lines.append(_ENABLED_TEXT[d.source])
+            lines.append(_HABR_CUSTOM_TEXT if d.source == HABR and habr_custom_divisions else _ENABLED_TEXT[d.source])
             buttons.append((SOURCE_OFF_LABELS[d.source], d.source))
         else:
             lines.append(_disabled_text(d, roles_hint))

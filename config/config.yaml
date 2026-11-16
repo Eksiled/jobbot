@@ -332,4 +332,5 @@ anomalies:
   consecutive_days: 2
 
 # habr:
-#   enabled: false
+#   enabled: true    # по умолчанию ВКЛ (#186); выключить — кнопкой /panel → «🟪 Хабр» или `enabled: false` в data/overrides.yaml
+#   divisions: []    # пусто → бот сам подберёт специализации по ролям профиля (справочник config/habr_divisions.json); не вышло — без фильтра. Список — точные названия, не трогается

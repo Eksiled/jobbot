@@ -18,6 +18,7 @@ from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour
 from part_habr import client
 from part_habr.card_state import remember_card
+from part_habr.divisions import effective_divisions
 from part_habr.logic import (
     HabrVacancy,
     division_matches,
@@ -119,7 +120,8 @@ async def run_habr_pass(ctx):
         remote_only = all_remote_only(ctx.app.profiles or {'default': ctx.app.profile})
         counts = dict.fromkeys(('pages', 'new', 'filtered', 'incomplete', 'scored', 'sent', 'pending', 'errors', 'geo_cut', 'office_cut'), 0)
         unmatched = set()
-        wanted = {normalize_division(title) for title in cfg.divisions}
+        divisions = await effective_divisions(ctx)   # вручную заданные или подобранные по ролям профиля (#186)
+        wanted = {normalize_division(title) for title in divisions}
         requests = 0
         result = 'ok'
         async def request(fn, *args):
@@ -140,12 +142,12 @@ async def run_habr_pass(ctx):
                         if wanted and normalize_division(division) not in wanted:
                             unmatched.add(division)
                 for vac in unseen:
-                    if cfg.divisions and not vac.divisions:
+                    if divisions and not vac.divisions:
                         counts['incomplete'] += 1
                         continue
                     filtered = ((remote_only and not vac.remote) or vac.archived or
                         not is_fresh(vac.published_at, datetime.now(UTC), cfg.max_age_days) or
-                        not division_matches(vac, cfg.divisions))
+                        not division_matches(vac, divisions))
                     fields = asdict(vac)
                     fields.pop('archived')
                     for name in ('divisions', 'skills', 'locations'):

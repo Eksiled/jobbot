@@ -7,7 +7,7 @@
 
 ## Раскладка (перестройка 07.11 — «настройка живёт там, на что она влияет»)
 - **🎛 Панель** (`_panel_kb`, `/panel`, `/menu`): Статус · Метрики · 📊 Сводка (`do_summary` = `daily_summary.send_daily_summary(force=True)`, как `/summary`; при `metrics.daily_summary_enabled=false` — алерт «выключена», без отправки: команда тогда не зарегистрирована, кнопки сводки мертвы) · Диагностика · 📱 Telegram ▸ · 💼 HH ▸ ·
-  LinkedIn ▸ · Стоп/Возобновить · ⚙️ Настройки ▸ · Ping · ❓ Команды · Закрыть.
+  LinkedIn ▸ · 🟪 Хабр ▸ · Стоп/Возобновить · ⚙️ Настройки ▸ · Ping · ❓ Команды · Закрыть.
 - **📱 Telegram ▸** (`p_tg`, `_tg_view` = шапка-счётчики + хаб): `📥 Очередь каналов ▸` (`p_tg_queue`,
   `_tg_queue_kb`: `do_onb_channels`/`do_onb_status`/`do_onb_cleanup` = те же `diagnostics.show_onboard`/
   `show_onboard_status`/`show_cleanup`, что и команды; `do_onb_unlisten` — ВРЕМЕННО подсказка «/unlisten @username»,
@@ -15,6 +15,7 @@
   похожие, ревью, как работает) · `⚙️ Настройки TG ▸` (`p_tg_set`, `_tg_set_kb`: порог TG-вакансий, автопилот
   TG-аутрич, порог автопилота TG) · `💬 Проверить ответы рекрутёров` (`do_tg_replies` = `part_tg_outreach.start_replies_scan(ctx)`, та же фоновая задача, что `/tg_replies`; в хендлере не ждём).
 - `auto_tgout` циклически меняет конфигурацию `off → shadow → on → off`, сохраняет режим и сбрасывает legacy bool; активный стоп-кран отображается в подписи.
+- **🟪 Хабр ▸** (`p_habr`, `_habr_view`, #186 16.11): «Сбор: вкл/выкл», специализации («заданы тобой» / «подобраны по твоим ролям» из `divisions.cached_divisions` / «пока не подобраны»), счётчики `habr_count` (`_habr_count`: сбой БД → WARN и «?», экран и тумблер отвечают); кнопка `p_habr_toggle` — флип `habr.enabled` + `set_override(['habr','enabled'])`, без рестарта (`habr_loop` перечитывает флаг). Хабр по умолчанию вкл.
 - **🔗 LinkedIn ▸** (`p_li`, `_linkedin_view`, 12.11 — вместо заглушки): шапка «🔗 LinkedIn (гость, только чтение)», «Сбор: вкл/выкл»,
   «Пауза после ограничения до HH:MM» при активном бэкоффе 429 (`part_linkedin.runner.backoff_time`), счётчики ожидают/подошли/отложены;
   кнопки `p_li_toggle` (флип `linkedin.enabled` + `set_override`; без рестарта — `linkedin_loop` перечитывает флаг каждый круг, при выключенном

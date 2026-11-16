@@ -4,8 +4,11 @@
 Фоновый сбор удалённых вакансий с career.habr.com из открытого фронтенд-JSON (без логина) →
 фильтр по специализации (divisions) → описание из HTML-страницы вакансии (JSON-LD `JobPosting`) →
 тот же мультипрофильный LLM-скоринг, что у HH → карточка владельцу. **Отклик — руками** (на Хабре нужен
-логин; автоотклика нет). Ценность — профиль `pm_hrtech` (PM/продукт; HR на Хабре почти нет). **Выключено по
-умолчанию** (`habr.enabled=false`) до первого живого прогона.
+логин; автоотклика нет). Ценность — профиль `pm_hrtech` (PM/продукт; HR на Хабре почти нет). **Включено по
+умолчанию** (#186, 16.11: `habr.enabled=true`; ручное `false` в `data/overrides.yaml` уважается; до первого полного профиля фон ждёт, как остальные
+— `core.background` «ждёт профиль»). Кнопка вкл/выкл — `/panel → 🟪 Хабр ▸` (`settings_menu._habr_view`, `p_habr_toggle`: флип + `set_override`, без рестарта — `habr_loop`
+перечитывает флаг каждый круг). Первая анкета — Хабр в «🔌 Что бот включил сам» (`core.sources_autoenable.HABR`) с кнопкой «Выключить Хабр»; роли HH, специализации и
+проба сети не нужны. Пустой `habr.divisions` (дефолт) → специализации подбираются по `target_roles` профилей (`divisions.effective_divisions`, ниже); не подобрались — фильтра нет, отсев только скоринг профилей. Заданные вручную не трогаются.
 
 Решения пользователя 09.11: опрос раз в 6 ч (джиттер ±20%, только в `habr.hours`); специализации PM + продукт + HR;
 описание дочитываем со страницы; карточка «🔗 Открыть» (URL-кнопка) + «📌 Отложить» + «👎 Не интересно»
@@ -32,6 +35,11 @@
 - `fetch_vacancy_html(url)` → `GET /vacancies/<id>`; 404/410 → `""` (вакансия снята).
 - `HabrUnavailable` — 429/5xx/403/таймаут/сеть/битый JSON: **транзиент**, проход прерывается, ничего не помечается
   отрицательно (класс B).
+
+### `divisions.py` (#186, 1б) — подбор `habr.divisions` по ролям профиля
+- Справочник — `config/habr_divisions.json` (снимок страницы career.habr.com/vacancies: `{id, group, title}`, 174 специализации без скрытых; обновление — `scripts/refresh_habr_divisions.py`; `parse_groups(html)`, `load_catalog()` → None при сбое).
+- `select_divisions(target_roles, textgen, catalog)` — LLM по образцу `core.onboard.select_hh_roles` (id из справочника; выдуманный id/мусор → None). `[]` = «ничего не подходит», None = не удалось (класс B). `parse_selection` — чистый разбор.
+- `effective_divisions(ctx)` — для прохода: ручные `habr.divisions` как есть; иначе роли всех профилей (`profile_roles`) → кэш `ctx.db` meta `habr_divs:<хэш ролей>` (пишется только ответ модели; сбой не кэшируется, следующий проход пробует снова) → иначе `[]`. `cached_divisions(ctx)` — то же без вызова модели (для экрана `/panel → Хабр`).
 
 ### `runner.py` — оркестратор
 - **#142 (13.11):** сразу после разбора описания, ДО гео и LLM — `core.relocation.office_cut(title + описание)` (НЕ `scoring_text`:
@@ -98,7 +106,7 @@
 - Кросс-дедуп с HH только аннотирует карточку (статус ПОСЛЕДНЕЙ строки `hh_applications` с тем же ключом).
 
 ## Конфиг — `habr:` (`core/config.HabrCfg`)
-`enabled` (false) · `base_url` · `interval_hours` (6) · `hours` ([9,23]) · `per_page` (25) · `max_pages` (4) ·
+`enabled` (true, #186) · `base_url` · `interval_hours` (6) · `hours` ([9,23]) · `per_page` (25) · `max_pages` (4) ·
 `max_details` (15) · `request_pause` ([4,9]) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `divisions`.
 
 ## Связи

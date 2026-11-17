@@ -34,10 +34,12 @@ def city_pattern(city: str) -> str:
     if not name:
         return ""
     cyrillic = bool(re.search(r"[а-я]$", name))
+    last = ""
     if cyrillic and name[-1] in "аяеоуыиьюй" and len(name) > 3:
-        name = name[:-1]
+        name, last = name[:-1], name[-1]       # основа; сама буква — для именительного («Тверь», «Токио»)
     body = r"\s+".join(re.escape(word) for word in name.split()).replace("е", "[её]")
-    return r"(?<!\w)" + body + (_ENDINGS if cyrillic else "") + r"(?!\w)"
+    tail = (_ENDINGS[:-2] + "|" + last + ")?") if cyrillic and last else (_ENDINGS if cyrillic else "")
+    return r"(?<!\w)" + body + tail + r"(?!\w)"
 
 
 def format_line_patterns(remote_lines: Sequence[str], city: str, location_prefix: str) -> tuple[str, ...]:

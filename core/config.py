@@ -1068,6 +1068,17 @@ class LettersCfg(BaseModel):
                r"\bjoin\s+my\s+team\b", r"\bhiring\s+for\s+my\s+team\b"],
     })
 
+    @field_validator("format_markers")
+    @classmethod
+    def _validate_format_markers(cls, value):
+        import re
+        for raw in value:
+            try:
+                re.compile(raw)
+            except re.error as exc:
+                raise ValueError(f"format_markers: bad regex {raw!r}: {exc}") from exc
+        return value
+
     @field_validator("addressee_markers")
     @classmethod
     def _validate_markers(cls, value):

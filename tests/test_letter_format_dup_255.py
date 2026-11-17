@@ -53,7 +53,7 @@ def test_clean_body_and_separate_lines_are_not_a_repeat():
 
 @pytest.mark.parametrize(("city", "form"), [
     ("Ереван", "Ереван"), ("Ереван", "Еревана"), ("Ереван", "Ереване"), ("Москва", "Москве"), ("Москва", "Москву"),
-    ("Орёл", "Орёл"), ("Yerevan", "Yerevan"), ("Ереван, Армения", "Ереване")])
+    ("Орёл", "Орёл"), ("Тверь", "Тверь"), ("Тверь", "Твери"), ("Токио", "Токио"), ("Токио", "Токио"), ("Yerevan", "Yerevan"), ("Ереван, Армения", "Ереване")])
 def test_city_declensions(city, form):
     assert re.search(city_pattern(city), f"из {form} сегодня", re.I)
 
@@ -183,3 +183,8 @@ def test_strong_start_rule_is_not_a_duplicate_of_narrow_case_rule():
     text = style_rules("story", russian=True)
     assert text.count("Не начинай письмо с того, чего у кандидата нет") == 1
     assert "не начинай с узкого нерелевантного кейса" in text
+
+
+def test_bad_format_marker_regex_is_a_config_error():
+    with pytest.raises(ValueError):
+        LettersCfg(format_markers=["(unclosed"])

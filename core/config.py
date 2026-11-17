@@ -1009,6 +1009,11 @@ class LettersCfg(BaseModel):
         r"\bsalary\b", r"\bcompensation\b", r"\bremuneration\b", r"\bpay\s+(?:expectations?|range)\b",
         r"\bexpected\s+pay\b", r"\bожидани\w*\s+по\s+(?:оплат|деньг|доход)\w*",
         r"[$€£₽]\s*\d", r"\d+(?:[\s.,]\d+)*\s?(?:k|к|тыс\w*|млн|m)?\s?(?:usd|eur|rub|gbp|руб\w*|долл\w*|евро|[$€£₽])(?!\w)"])
+    # Маркеры удалённого формата работы (#255): если правило строки формата активно и тот же формат упомянут в ТЕЛЕ письма
+    # («готов работать удалённо»), это проблема стиля (одна перегенерация). Regex без учёта регистра, по границе слова.
+    format_markers: list[str] = Field(default_factory=lambda: [
+        r"\bудал[её]нн\w*", r"\bудал[её]нк\w*", r"\bдистанционн\w*", r"\bремоут\w*", r"\bremote\w*",
+        r"\bиз\s+дома\b", r"\bwork(?:ing)?\s+from\s+home\b"])
     # Проверка фактов письма (#254): второй вызов нейросети ищет в готовом письме утверждения, которых нет в профиле или которые
     # его искажают; при находках — перегенерация (не больше fact_check_regens раз), сбой проверки письмо не блокирует.
     fact_check: bool = True
@@ -1062,6 +1067,17 @@ class LettersCfg(BaseModel):
         "en": [r"\bi['’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b",
                r"\bjoin\s+my\s+team\b", r"\bhiring\s+for\s+my\s+team\b"],
     })
+
+    @field_validator("format_markers")
+    @classmethod
+    def _validate_format_markers(cls, value):
+        import re
+        for raw in value:
+            try:
+                re.compile(raw)
+            except re.error as exc:
+                raise ValueError(f"format_markers: bad regex {raw!r}: {exc}") from exc
+        return value
 
     @field_validator("addressee_markers")
     @classmethod

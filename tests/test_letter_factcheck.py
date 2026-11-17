@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import logging
+import re
 from types import SimpleNamespace
 
 import pytest
 
 from core.config import LettersCfg
 from core.letter_factcheck import Claim, claims_instruction, parse_claims
-from core.letter_order import move_format_before_closing
+from core.letter_order import format_line_patterns, move_format_before_closing
 from core.text_gen import (
     _LOCATION_LINE,
     _REMOTE_LINE,
     _REMOTE_LINE_FULL,
-    FORMAT_LINE_PREFIXES,
     TextGen,
     _format_location_lines,
     _letters_cfg,
@@ -46,7 +46,7 @@ def test_instruction_has_previous_and_claims():
 
 # ---------- порядок концовки ----------
 CLOSING = "Если профиль подходит, давайте созвонимся."
-PREFIXES = FORMAT_LINE_PREFIXES
+PREFIXES = format_line_patterns((_REMOTE_LINE, _REMOTE_LINE_FULL), "Москва", _LOCATION_LINE.split("{city}")[0])
 
 
 def test_format_moved_before_closing():
@@ -165,14 +165,14 @@ def test_cover_draft_puts_location_before_closing():
     assert out.index("Нахожусь в Москве.") < out.index("давайте созвонимся")
 
 
-def test_prefixes_come_from_rule_constants():
+def test_line_patterns_come_from_rule_constants():
     for line in (_REMOTE_LINE, _REMOTE_LINE_FULL, _LOCATION_LINE.format(city="Москве")):
-        assert any(line.startswith(p) for p in FORMAT_LINE_PREFIXES)
+        assert any(re.fullmatch(p, line.casefold().replace("ё", "е")) for p in PREFIXES)
 
 
 def test_salary_line_stays_before_format_and_closing():
     text = f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nПо з/п рассматриваю от 3000 $.\n\nНахожусь в Москве."
-    out = move_format_before_closing(text, PREFIXES, LettersCfg().salary_markers)
+    out = move_format_before_closing(text, PREFIXES, LettersCfg().salary_markers, "от 3000 $")
     assert out == f"Привет!\n\nОпыт.\n\nПо з/п рассматриваю от 3000 $.\nНахожусь в Москве.\n\n{CLOSING}"
 
 

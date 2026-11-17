@@ -1010,6 +1010,12 @@ def check_254(install: Install | None) -> list[Result]:
     return smoke_254.check_254(install)
 
 
+def check_255(install: Install | None) -> list[Result]:
+    """Смоук #255 (повтор формата/города в теле письма, начало не со слабости; синтетические профиль/вакансии) — `scripts/smoke_255.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_255
+    return smoke_255.check_255(install)
+
+
 def check_256(install: Install | None) -> list[Result]:
     """Смоук #256 (режим писем «рассказ» / «цифры»; синтетические профиль/вакансии) — сценарии в `scripts/smoke_256.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_256
@@ -1054,6 +1060,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#194", "смоук: экран манеры (параметр + з/п по профилю, на копиях)", lambda: check_194(install))
     results += run_check("#252", "смоук: правила голоса не дублируют параметры манеры", lambda: check_252(install))
     results += run_check("#254", "смоук: проверка фактов письма и порядок концовки", lambda: check_254(install))
+    results += run_check("#255", "смоук: формат/город не повторяются в теле, начало не со слабости", lambda: check_255(install))
     results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))

@@ -37,7 +37,7 @@ INVENTED = (
 def sample_profile():
     from core.config import Profile
     return Profile(
-        name="Тест", headline="Рекрутёр", location="Ереван", target_roles=["Recruiter", "HRBP", "Head of HR"],
+        name="Тест", headline="Рекрутёр", location="Ереван", scoring={"format_preference": ["remote_only"]}, target_roles=["Recruiter", "HRBP", "Head of HR"],
         summary="Рекрутёр в финтехе, 5 лет в найме технических специалистов.",
         metrics=["IT-кластер необанка вырос вдвое, до 200 человек", "вёл найм технических специалистов"],
         experience=[{"company": "Необанк", "role": "Рекрутёр", "period": "2021-2024"}])
@@ -46,17 +46,21 @@ def sample_profile():
 def check_254(install) -> list:
     from core.letter_factcheck import parse_claims
     from core.letter_order import move_format_before_closing
-    from core.text_gen import LETTER_FACT_CHECK_PROMPT, render_profile_for_letter
+    from core.text_gen import (
+        FORMAT_LINE_PREFIXES,
+        LETTER_FACT_CHECK_PROMPT,
+        render_profile_for_letter,
+    )
     from scripts import smoke_live_checks as s
     results = []
     offline_ok = (parse_claims("мусор") is None and parse_claims('{"claims": []}') == []
                   and len(parse_claims('{"claims": [{"quote": "q", "problem": "p"}]}') or []) == 1)
     results.append((s.ok if offline_ok else s.fail)(SECTION, "разбор ответа: мусор ≠ «чисто» (офлайн)", "ок" if offline_ok else "разбор неверен"))
-    moved = move_format_before_closing(f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nНахожусь в Москве.")
+    moved = move_format_before_closing(f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nНахожусь в Москве.", FORMAT_LINE_PREFIXES)
     order_ok = moved.endswith(f"Нахожусь в Москве.\n\n{CLOSING}")
     results.append((s.ok if order_ok else s.fail)(SECTION, "строка локации перед финалом (офлайн)", "порядок верный" if order_ok else repr(moved)))
     profile = sample_profile()
-    prompt = LETTER_FACT_CHECK_PROMPT.format(profile=render_profile_for_letter(profile), letter=BAD_LETTER)
+    prompt = LETTER_FACT_CHECK_PROMPT.format(profile=render_profile_for_letter(profile), letter=BAD_LETTER, allowed="(нет)")
     prompt_ok = "вырос вдвое" in prompt and "Вывел IT-кластер" in prompt
     results.append((s.ok if prompt_ok else s.fail)(SECTION, "промпт проверки несёт профиль и письмо (офлайн)", "ок" if prompt_ok else "нет данных"))
     if install is None:
@@ -76,9 +80,13 @@ def check_254(install) -> list:
     cases = [("искажённое письмо → претензия найдена", BAD_LETTER, True),
              ("верное письмо → чисто", GOOD_LETTER, False)]
     cases += [(f"{name} → претензия найдена", letter, True) for name, letter in INVENTED]
+    from core.text_gen import _format_location_lines
+    lines = _format_location_lines(profile, "Ищем рекрутёра. Удалённая работа.", russian=True)
+    with_format = GOOD_LETTER.replace(CLOSING, "\n".join(lines) + "\n\n" + CLOSING)
+    cases.append(("верное письмо со строками формата/локации (допустимы) → чисто", with_format, False))
     for what, letter, want_claims in cases:
         try:
-            claims = gen._fact_claims(letter, profile, install.cfg.letters)
+            claims = gen._fact_claims(letter, profile, install.cfg.letters, lines)
         except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
             results.append(s.fail(SECTION, what, f"{type(exc).__name__}: {exc}"))
             continue

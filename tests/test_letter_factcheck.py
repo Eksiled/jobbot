@@ -9,7 +9,15 @@ import pytest
 from core.config import LettersCfg
 from core.letter_factcheck import Claim, claims_instruction, parse_claims
 from core.letter_order import move_format_before_closing
-from core.text_gen import TextGen
+from core.text_gen import (
+    _LOCATION_LINE,
+    _REMOTE_LINE,
+    _REMOTE_LINE_FULL,
+    FORMAT_LINE_PREFIXES,
+    TextGen,
+    _format_location_lines,
+    _letters_cfg,
+)
 
 
 # ---------- разбор ----------
@@ -38,22 +46,23 @@ def test_instruction_has_previous_and_claims():
 
 # ---------- порядок концовки ----------
 CLOSING = "Если профиль подходит, давайте созвонимся."
+PREFIXES = FORMAT_LINE_PREFIXES
 
 
 def test_format_moved_before_closing():
     text = f"Здравствуйте!\n\nОпыт.\n\n{CLOSING}\n\nРассматриваю удалённую работу.\nНахожусь в Москве."
-    assert move_format_before_closing(text) == (
+    assert move_format_before_closing(text, PREFIXES) == (
         f"Здравствуйте!\n\nОпыт.\n\nРассматриваю удалённую работу.\nНахожусь в Москве.\n\n{CLOSING}")
 
 
 def test_format_order_already_right_or_absent_unchanged():
     ok = f"Привет!\n\nОпыт.\n\nНахожусь в Москве.\n\n{CLOSING}"
-    assert move_format_before_closing(ok) == ok
+    assert move_format_before_closing(ok, PREFIXES) == ok
     plain = f"Привет!\n\nОпыт.\n\n{CLOSING}"
-    assert move_format_before_closing(plain) == plain
-    assert move_format_before_closing("") == ""
+    assert move_format_before_closing(plain, PREFIXES) == plain
+    assert move_format_before_closing("", PREFIXES) == ""
     only = "Нахожусь в Москве."
-    assert move_format_before_closing(only) == only
+    assert move_format_before_closing(only, PREFIXES) == only
 
 
 # ---------- подключение ----------
@@ -154,3 +163,51 @@ def test_cover_draft_puts_location_before_closing():
     fake = Fake([CLEAN], [letter])
     out = fake._cover_draft("Ищем рекрутёра. Удалённая работа.", Profile(name="Т", location="Москва"), cfg=Config())
     assert out.index("Нахожусь в Москве.") < out.index("давайте созвонимся")
+
+
+def test_prefixes_come_from_rule_constants():
+    for line in (_REMOTE_LINE, _REMOTE_LINE_FULL, _LOCATION_LINE.format(city="Москве")):
+        assert any(line.startswith(p) for p in FORMAT_LINE_PREFIXES)
+
+
+def test_salary_line_stays_before_format_and_closing():
+    text = f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nПо з/п рассматриваю от 3000 $.\n\nНахожусь в Москве."
+    out = move_format_before_closing(text, PREFIXES, LettersCfg().salary_markers)
+    assert out == f"Привет!\n\nОпыт.\n\nПо з/п рассматриваю от 3000 $.\nНахожусь в Москве.\n\n{CLOSING}"
+
+
+def test_no_closing_means_no_move():
+    text = "Привет!\n\nНахожусь в Москве."
+    assert move_format_before_closing(text, PREFIXES) == text
+
+
+def test_outreach_does_not_move_format_line():
+    from core.config import Config, Profile
+    letter = "Здравствуйте!\n\nОпыт в найме.\n\nCV приложил.\n\nНахожусь в Москве."
+    fake = Fake([CLEAN], [letter])
+    out = fake._outreach_with_doubts("Ищем рекрутёра. Удалённая работа.", Profile(name="Т", location="Москва"),
+                                     False, "", True, [], cfg=Config())
+    assert out == letter
+
+
+def test_regens_two_with_failed_recheck_does_not_crash():
+    fake = Fake([BAD, RuntimeError("timeout")], [LETTER, FIXED])
+    assert run(fake, fact_check_regens=2) == FIXED
+    assert len(fake.gen) == 2 and len(fake.checks) == 2
+
+
+def test_format_lines_are_given_to_check_as_allowed():
+    from core.config import Profile
+    lines = _format_location_lines(Profile(name="Т", location="Москва"), "Ищем рекрутёра. Удалённая работа.", russian=True)
+    assert lines and lines[0].startswith("Нахожусь в")
+    fake = Fake([CLEAN], [LETTER])
+    cfg = SimpleNamespace(letters=LettersCfg())
+    fake._letter_draft("PROMPT", 500, "Нужен рекрутёр", [], PROFILE, russian=True, cfg=cfg, allowed_lines=lines)
+    assert "- " + lines[0] in fake.checks[0]
+
+
+def test_letters_cfg_helper():
+    assert isinstance(_letters_cfg(None), LettersCfg)
+    assert isinstance(_letters_cfg(SimpleNamespace()), LettersCfg)
+    mine = LettersCfg(fact_check=False)
+    assert _letters_cfg(SimpleNamespace(letters=mine)) is mine

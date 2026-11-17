@@ -356,3 +356,53 @@ def test_cv_facts_skip_relocation_and_language_lines():
                     "Английский - C1 · Русский - родной и ещё много слов подряд для длины",
                     "Искал инженеров на смарт-контракты для криптобиржи через нетворк."])
     assert [f.number for f in lb.cv_facts(cv)] == [4]
+
+
+# ---- заход 2 (15а, 17б) ----
+
+def test_is_note_line_short_notes_dropped_descriptions_kept():
+    assert lb.is_note_line("Product Owner / разработка · действующая версия со стороны соискателя")
+    assert lb.is_note_line("Независимый HR Tech-проект - AI Matching Platform")
+    assert lb.is_note_line("Independent HR Tech Project - AI Matching Platform")
+    assert lb.is_note_line("Product Owner / Developer · working candidate-side version, ongoing development")
+    assert not lb.is_note_line("Полный цикл от брифа до оффера, работа с заказчиками в финтехе и крипте")    # описание без глагола
+    assert not lb.is_note_line("Полный цикл найма с основным упором на Python и Golang, точечный подбор Java и JS")
+    assert not lb.is_note_line("С нуля внедрил синхронизации - до этого единых практик не было")      # глагол + « - »: не заголовок
+
+
+def test_cv_facts_keep_verbless_description_and_self_assessment_lines():
+    cv = ("Полный цикл от брифа до оффера, работа с заказчиками в финтехе, крипте и trading\n"
+          "Итог этапа: пересобрал функцию найма, она стала прозрачной. Прокачался в delivery, operations и аналитике.\n"
+          "Независимый HR Tech-проект - AI Matching Platform\n")
+    assert [f.number for f in lb.cv_facts(cv)] == [1, 2]
+
+
+def test_trim_lists_cuts_long_list_to_first_three_outside_parentheses():
+    line = "Закрывал Smart Contract Engineers (Solidity/Solana), Backend (Golang/Node.js), C# (.NET, Xamarin), DevOps, ML/DL (Python), архитекторов и Product Manager-ов"
+    assert lb.trim_lists(line) == "Закрывал Smart Contract Engineers (Solidity/Solana), Backend (Golang/Node.js), C# (.NET, Xamarin)"
+    short = "Снимал брифы с нанимающих, уточнял портрет кандидата, договаривался о приоритетах и разбирал споры"
+    assert lb.trim_lists(short) == short                                       # 4 элемента — не трогаем
+    assert lb.trim_lists("Закрывал A, B, C, D, E, F; отдельные мандаты: CEO, CTO") == "Закрывал A, B, C; отдельные мандаты: CEO, CTO"
+    assert lb.trim_lists("") == ""
+
+
+def test_build_letter_passes_trimmed_list_to_paraphrase():
+    seen = []
+    fact = lb.Fact(1, "Закрывал фронтенд, бэкенд, девопс, аналитиков, архитекторов, продактов и дизайнеров")
+
+    def paraphrase(f, problems):
+        seen.append(f.text)
+        return "Закрывал фронтенд и бэкенд."
+
+    lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="", vacancy_text="Recruiter", vacancy_title="Recruiter",
+                    paraphrase=paraphrase, evidence=[fact], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1), want=1)
+    assert seen[0] == "Закрывал фронтенд, бэкенд, девопс"
+
+
+def test_excluded_work_format_label():
+    assert [f.number for f in lb.cv_facts("Work format: remote, hybrid or office and relocation possible\nRan intake meetings with hiring managers and refined profiles")] == [2]
+
+
+def test_digit_hits_catches_declined_three():
+    assert lb.digit_hits("Закрывал позиции по трём направлениям") == ["трём"]
+    assert lb.digit_hits("Работал с тремя командами") == ["тремя"]

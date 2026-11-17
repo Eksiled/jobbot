@@ -60,10 +60,10 @@ DOMAIN_ROLE_GROUPS = (
 )
 DOMAIN_ROLE_STEMS = tuple(stem for group in DOMAIN_ROLE_GROUPS for stem in group)    # совместимость: плоский список
 # строки CV, не являющиеся доказательством опыта (метки разделов)
-EXCLUDED_LABELS = ("формат работы", "языки", "languages", "язык", "локация", "location", "образование", "education", "relocat", "релокац")
+EXCLUDED_LABELS = ("формат работы", "языки", "languages", "язык", "локация", "location", "образование", "education", "relocat", "релокац", "work format", "format:")
 # числа словом: целое слово или начало слова (склонения: «двумя», «трёх», «пятнадцать», «twelve»)
 NUMBER_WORD_RE = re.compile(
-    r"^(?:дв(?:а|е|ух|ум|умя)|тр(?:и|ёх|ех|ем|емя)|четыр\w*|пят\w*|шест\w*|сем(?:ь|и|ью)|восем\w*|девят\w*|десят\w*|десять|"
+    r"^(?:дв(?:а|е|ух|ум|умя)|тр(?:и|ёх|ех|ем|ём|емя|ёмя)|четыр\w*|пят\w*|шест\w*|сем(?:ь|и|ью)|восем\w*|девят\w*|десят\w*|десять|"
     r"\w*надцат\w*|двадцат\w*|тридцат\w*|сорок\w*|сто|сот(?:ня|ни|ен)\w*|тысяч\w*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"\w*teen|twenty|thirty|forty|fifty|hundred|thousand|dozen)$", re.IGNORECASE)
 # Смежная должность: фраза ставится КОДОМ перед первым доказательством (нейросеть её не пишет, поэтому проверка её не трогает)
@@ -98,7 +98,9 @@ ACTION_VERB_RE = (          # русские: прошедшее м. р. («вы
     r"\b\w+(?:ал|ял|ил|ыл|ел|ул|ол|ёл)(?:ся)?\b|\b\w{3,}(?:аю|яю|ею|юсь|усь|ирую)\b|\b\w{2,}(?:ирован|ёван|ован)(?:а|ы|о)?\b")
 ACTION_VERB_EN_RE = (       # английские: только в строках на латинице («Ran», «built», «refined»)
     r"\b\w{3,}(?:ed|ing)\b|\b(?:ran|led|built|took|made|set|sent|kept|did|wrote|drove|grew|won|held|cut|met|spoke|got|put|hired)\b")
-NOTE_SEPARATORS = (" · ", " | ")      # «заголовок/роль · пометка»: строка-пометка, а не описание действия
+NOTE_SEPARATORS = (" · ", " | ", " - ")      # «заголовок/роль · пометка»: без глагола это пометка, а не описание действия
+NOTE_HEADING_WORDS = 12                      # «заголовок · пометка» не длиннее стольких слов — пометка
+NOTE_MAX_WORDS = 6                           # строка без глагола и без разделителя короче этого — пометка; длиннее — описание (15а)
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
 EVALUATIVE_STEMS = (
     "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
@@ -145,12 +147,48 @@ class Fact:
 _STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё])\d")      # число само по себе (не «L2», «C1», «Web3»)
 
 
-def is_note_line(line: str) -> bool:
-    """Строка-пометка (9а): «заголовок · пометка» или нет ни одного глагола, то есть строка не описывает действие."""
-    if any(sep in f" {line} " for sep in NOTE_SEPARATORS):
-        return True
+def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int = NOTE_HEADING_WORDS) -> bool:
+    """Строка-пометка (9а, смягчено 15а): короткая строка без описания действия, которую нет смысла пересказывать. Пометка:
+    (а) «заголовок · пометка» / «Проект - Название» (разделитель, не длиннее `heading_words` слов), если нет глагола или это заголовок
+    (слова с заглавной, без нормального предложения) либо разделитель « · » / « | »; (б) нет глагола и не длиннее `max_words` слов.
+    Описание без глагола («Полный цикл от брифа до оффера, работа с заказчиками…») и любая строка с глаголом без разделителя — не пометка."""
     pattern = ACTION_VERB_EN_RE if _cyrillic_share(line) == 0 else ACTION_VERB_RE      # «Matching»/«iGaming» в русской строке — не глагол
-    return not re.search(pattern, line, re.IGNORECASE)
+    has_verb = bool(re.search(pattern, line, re.IGNORECASE))
+    words = re.findall(r"[^\W\d_]{2,}", line)
+    if any(sep in f" {line} " for sep in NOTE_SEPARATORS) and len(words) <= heading_words:
+        dot = any(sep in f" {line} " for sep in (" · ", " | "))
+        titled = sum(1 for w in words if w[:1].isupper()) / len(words) >= 0.6 if words else False
+        if not has_verb or dot or titled:
+            return True
+    return not has_verb and len(words) <= max_words
+
+
+def trim_lists(line: str, max_items: int = 4, keep: int = 3) -> str:
+    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждой части строки (граница `;`) элементов через запятую
+    (вне скобок) / «и» / «and» больше `max_items` — остаются первые `keep`. Детерминированно; остальной текст и короткие перечни не трогаются."""
+    out = []
+    for part in re.split(r"(?<=;)\s+", line or ""):
+        items, buf, depth = [], [], 0
+        for ch in part:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+            if ch == "," and depth == 0:
+                items.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        items.append("".join(buf))
+        items = [x for x in items if x.strip()]
+        last = re.split(r"\s+(?:и|and)\s+", items[-1].strip()) if items else []
+        count = len(items) - 1 + len(last)
+        if count > max_items and len(items) > keep:
+            kept = ", ".join(x.strip() for x in items[:keep])
+            out.append(kept.rstrip(";") + (";" if part.rstrip().endswith(";") else ""))
+        else:
+            out.append(part)
+    return " ".join(out)
 
 
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
@@ -649,7 +687,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             break
         problems: list[str] = []
         text, history = "", []
-        shown = Fact(fact.number, mask(fact.text)) if mask else fact
+        shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items))      # перечень урезан кодом (15а)
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
             problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)

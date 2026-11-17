@@ -131,7 +131,8 @@ class Msg:
 @dataclass
 class Incoming:
     texts: list[str] = field(default_factory=list)
-    interview_link: bool = False
+    interview_link: bool = False     # ПОСЛЕДНЕЕ входящее сообщение — приглашение (ссылка на звонок / слово «ссылка»)
+    link_seen: bool = False          # приглашение было в любом из новых входящих: держится, пока позднее сообщение не стало отказом (#116)
     last_id: int = 0
     last_at: str = ''
     has_any: bool = False
@@ -170,6 +171,7 @@ def plan_dialog(messages: list[Msg], candidates: list[tuple[int, str]], applied_
             if msg.text:
                 incoming.texts.append(msg.text)
                 incoming.interview_link = invites_to_interview(msg.text)
+                incoming.link_seen = incoming.link_seen or incoming.interview_link
             incoming.last_id, incoming.last_at = msg.id, msg.at_iso
     plan.last_vacancy = current
     return plan

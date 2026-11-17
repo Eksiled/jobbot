@@ -88,7 +88,7 @@ def _started_at(ctx, now: datetime) -> str:
     return started
 
 
-def _targets(ctx, now: datetime):
+def _targets(ctx, now: datetime, started: str):
     """[(PingTarget, row, username)] по чистому правилу; контакты без опубликованного юзернейма пропускаются."""
     cfg = ctx.app.cfg.tg_outreach.autoping
     rows, usernames, by_id = [], {}, {}
@@ -102,7 +102,7 @@ def _targets(ctx, now: datetime):
         rows.append(PingRow(row["id"], key, row["outreach_sent_at"], row["ping_count"] or 0, row["ping_last_at"],
                             row["outcome"], row["user_feedback"]))
     targets = eligible_pings(rows, ctx.db.tg_replied_usernames(), now, silence_days=cfg.silence_days,
-                             max_pings=cfg.max_pings, not_before=_started_at(ctx, now))
+                             max_pings=cfg.max_pings, not_before=started)
     return [(t, by_id[t.vac_id], usernames[t.contact]) for t in targets
             if not ctx.db.get_meta(_skip_key(t.contact))]
 
@@ -181,10 +181,10 @@ async def autoping_tick(ctx) -> None:
         if not cfg.enabled:
             return
         now = datetime.now(UTC)
-        _started_at(ctx, now)             # первый тик фиксирует границу «после запуска» даже в тихие часы
+        started = _started_at(ctx, now)   # первый тик фиксирует границу «после запуска» даже в тихие часы
         if in_quiet_hours(datetime.now(tz_of(ctx.app.cfg)).hour, cfg.quiet_start, cfg.quiet_end):
             return
-        targets = _targets(ctx, now)
+        targets = _targets(ctx, now, started)
         if not targets:
             return
         client = ctx.tg_client

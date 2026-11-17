@@ -125,7 +125,7 @@ def _check_copy(install, s, db) -> list:
                           notifier=None, tg_flood_until=0.0)
     db.set_meta(STARTED_KEY, "2000-01-01T00:00:00+00:00")  # граница «после запуска» на копии отодвинута
     try:
-        targets = _targets(ctx, datetime.now(UTC))[:SAMPLES]
+        targets = _targets(ctx, datetime.now(UTC), "2000-01-01T00:00:00+00:00")[:SAMPLES]
         lines, problems = [], []
         for target, row, username in targets:
             outreach = row["outreach_text"] or ""

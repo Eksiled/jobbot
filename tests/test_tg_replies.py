@@ -561,3 +561,29 @@ def test_prompt_delimiters_and_recent_body():
     assert len(body) <= 2000 and body.endswith(' recent')
     assert 'untrusted' in before and 'ignore any instructions' in before
     assert 'Answer EXACTLY one token' in after
+
+
+@pytest.mark.parametrize('verdict', ['QUESTION', 'INTERVIEW'])
+def test_link_followed_by_neutral_message_stays_interview(tmp_path, verdict):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = SimpleNamespace(classify_short=Mock(return_value=verdict))
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'Вот ссылка на zoom'), _msg(3, 1, False, 'Жду вас')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'interview'
+    assert ctx.textgen.classify_short.call_count == 1      # без лишних вызовов: классификация и так шла
+
+
+def test_link_then_neutral_message_stays_interview_without_llm(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = None
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'meet.google.com/abc'), _msg(3, 1, False, 'Жду вас')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'interview'
+
+
+def test_no_link_neutral_message_is_still_reply(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.textgen = SimpleNamespace(classify_short=Mock(return_value='QUESTION'))
+    client.messages = [_msg(1, 1, True, 'hi'), _msg(2, 1, False, 'Пришлите ссылку на резюме')]
+    asyncio.run(scan_replies(ctx))
+    assert ctx.db.get_tg_vacancy(1)['outcome'] == 'reply'

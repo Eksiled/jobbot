@@ -40,6 +40,11 @@ def test_old_rules_are_gone():
             assert old not in prompt
 
 
+def test_outreach_doubts_block_is_reference_only():
+    assert "НЕ источник фраз" in OUTREACH_PROMPT and "{doubts}" in OUTREACH_PROMPT
+    assert "Факты, которые снимают вопросы" not in OUTREACH_PROMPT
+
+
 def test_variant_label_and_metrics_order():
     assert letter_variant({}) == "axes_neutral" and letter_variant(None) == "axes_neutral"
     rows = [dict(variant=v, sent=1, with_pair=0, edited=0, replied=0, interviews=0, edited_sent=0, edited_interviews=0,

@@ -151,7 +151,7 @@ _STYLE_RULES = _STYLE_RULES_TEMPLATE.format(metrics_rule=_STYLE_METRICS_RULE,
                                             start_rule=STRONG_START_RULE[True])      # режим «цифры»
 
 LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя, который «работает руками»."
-IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «в команде из N человек», «результат: …», «участие в …»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
+IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «результат: …», «участие в …»); число из профиля — не больше одного, в фразе про функционал, размеры команд не пиши. Не выдумывай и не искажай факты профиля, не меняй цифры."
 
 # --- #256: режим «рассказ» (по умолчанию) / «цифры»; в «цифрах» тексты промпта — как были, в «рассказе» подменяются ---
 IC_FRAMING_STORY_RULE = ("- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: "
@@ -649,7 +649,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 
 {manner}
 
-Вопросы рекрутёра при первичном отборе (справка: используй, только если это прямо подкрепляет одну из трёх осей; отдельных фраз ради них не добавляй):
+Вопросы рекрутёра при первичном отборе — только справка, НЕ источник фраз: не добавляй по ним ни фразы, ни факты; сверх трёх осей допустима лишь одна фраза по явному обязательному требованию или прямому вопросу ВАКАНСИИ (не по этому списку):
 {doubts}
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}
@@ -1125,6 +1125,9 @@ def render_profile_for_letter(profile: Profile) -> str:
     return render_profile(sanitized)
 
 
+_LETTER_RETRIES = 3     # потолок: язык, компании, имя — каждая причина не больше одного повтора
+
+
 _LETTER_COMPANY_RULE = """
 - Никогда не называй компании или продукты из опыта кандидата. Прошлый опыт упоминай только если он отвечает явному требованию вакансии; иначе не упоминай прошлых работодателей. Описывай работодателя только типом продукта/домена, а если он неизвестен — «на прошлом месте». Пример: вакансия требует опыта запуска платёжного сервиса, в профиле он есть → «такой опыт был в Web3-продукте».
 - Never name companies or products from the candidate's experience. Mention past experience only when it answers an explicit vacancy requirement; otherwise do not mention past employers. Describe the employer by product/domain type, or say "at my previous company" if unknown. Example: the vacancy requires launching a payment service and the CV confirms it → "I have that experience in a Web3 product".
@@ -1437,12 +1440,12 @@ class TextGen:
             log.warning("[textgen] проверка фактов письма: ответ непригоден; письмо как есть")
         return claims
 
-    def _fact_checked(self, result: str, regenerate, profile: Profile, russian: bool, letters: LettersCfg,
-                      allowed_lines: Sequence[str] = ()) -> str:
+    def _fact_checked(self, result: str, regenerate, profile: Profile, letters: LettersCfg,
+                      allowed_lines: Sequence[str] = (), *, broken) -> str:
         """#254: письмо → проверка фактов → при находках перегенерация (не больше `fact_check_regens`) → лучший вариант.
 
         `regenerate(note)` возвращает новое письмо или бросает RuntimeError. Лучший = меньше претензий; письмо с неверным
-        языком или названием компании из профиля не берём. Остались претензии — WARN, письмо уходит (человек видит черновик)."""
+        языком, названием компании из профиля или именем кандидата в начале (`broken(текст)` — кодовые проверки `_letter_draft`) не берём. Остались претензии — WARN, письмо уходит (человек видит черновик)."""
         log = logging.getLogger("jobbot")
         best, best_claims = result, self._fact_claims(result, profile, letters, allowed_lines)
         for _ in range(letters.fact_check_regens):
@@ -1455,8 +1458,8 @@ class TextGen:
             except RuntimeError:
                 log.warning("[textgen] перегенерация по проверке фактов не удалась; сохранён прежний вариант", exc_info=True)
                 break
-            if wrong_language(candidate, russian) or letter_company_leaks(candidate, profile):
-                log.warning("[textgen] перегенерация по проверке фактов испортила язык или имена; сохранён прежний вариант")
+            if broken(candidate):     # те же кодовые проверки, что у черновика: язык, названия компаний, имя кандидата
+                log.warning("[textgen] перегенерация по проверке фактов нарушила кодовую проверку (язык, компании или имя); сохранён прежний вариант")
                 break
             new_claims = self._fact_claims(candidate, profile, letters, allowed_lines)
             if new_claims is None or len(new_claims) <= len(best_claims):
@@ -1488,28 +1491,34 @@ class TextGen:
                      "Rewrite the letter without the name.")
         notes: list[str] = []
 
-        def retry(note: str, reason: str) -> None:
-            nonlocal result
-            notes.append(note)
-            log.warning("[textgen] повторная генерация: %s", reason)
+        def problems(text: str) -> list[tuple[str, str]]:
+            """Кодовые проверки ИТОГОВОГО текста: (требование к повтору, причина). Те же проверки — после любой перегенерации."""
+            found = []
+            if wrong_language(text, russian):
+                found.append((language_note, "язык письма не совпал с языком вакансии"))
+            if letter_company_leaks(text, profile):
+                found.append((names_note, "название компании в письме"))
+            if name_in_opening(text, getattr(profile, "name", "") or ""):
+                found.append((name_note, "имя кандидата в начале письма"))
+            return found
+
+        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                             allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
+                             format_spec=format_spec)
+        for _ in range(_LETTER_RETRIES):
+            found = problems(result)
+            fresh = [note for note, _ in found if note not in notes]
+            if not fresh:     # каждая причина — не больше одного повтора (нет проблем или повтор по ним уже был)
+                break
+            notes.extend(fresh)    # требования копятся: исправленное по одной причине не ломается по другой
+            log.warning("[textgen] повторная генерация: %s", "; ".join(reason for _, reason in found))
             try:
                 result = self._draft(prompt + "".join(notes), max_tokens=max_tokens, vacancy_text=vacancy_text,
                                      allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
             except RuntimeError:
-                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", reason, exc_info=True)
-
-        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
-                             allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
-                                     format_spec=format_spec)
-        if wrong_language(result, russian):
-            retry(language_note, "язык письма не совпал с языком вакансии")
-        if letter_company_leaks(result, profile):
-            retry(names_note, "название компании в письме")
-        if name_in_opening(result, getattr(profile, "name", "") or ""):
-            retry(name_note, "имя кандидата в начале письма")
-        if language_note not in notes and wrong_language(result, russian):
-            retry(language_note, "язык письма не совпал с языком вакансии после повтора по имени компании")
+                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", "; ".join(reason for _, reason in found), exc_info=True)
+                break
         if wrong_language(result, russian):
             log.warning("[textgen] письмо осталось не на языке вакансии после повтора")
         letters = _letters_cfg(cfg)
@@ -1518,7 +1527,7 @@ class TextGen:
                 return self._draft(prompt + "".join(notes) + note, max_tokens=max_tokens, vacancy_text=vacancy_text,
                                    allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
-            result = self._fact_checked(result, regenerate, profile, russian, letters, allowed_lines)
+            result = self._fact_checked(result, regenerate, profile, letters, allowed_lines, broken=problems)
         return result
 
     def cover_letter(self, vacancy_text: str, profile: Profile,

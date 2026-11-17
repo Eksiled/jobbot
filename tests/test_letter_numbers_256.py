@@ -113,7 +113,7 @@ def test_style_rules_by_mode(russian):
 
 
 def test_ic_rule_by_mode():
-    assert ic_framing_rule("numbers") == IC_FRAMING_RULE and "цифры и метрики сохраняй" in IC_FRAMING_RULE
+    assert ic_framing_rule("numbers") == IC_FRAMING_RULE and "цифры и метрики сохраняй" not in IC_FRAMING_RULE and "в команде из N" not in IC_FRAMING_RULE
     assert ic_framing_rule("story") == IC_FRAMING_STORY_RULE and "цифр" not in IC_FRAMING_STORY_RULE
 
 

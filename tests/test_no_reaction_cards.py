@@ -73,7 +73,8 @@ def test_mixed_cards_and_actions(db, choice):
     assert calls[0].args == ('✈️ TG: ' + tg_deferred_card(tg, 'Белград'), tg_deferred_options(tg))
     assert calls[1].args[0] == '🌐 HH: ' + runner._deferred_card(hh)
     assert calls[1].args[1] is runner.TRIAGE_OPTIONS
-    assert all(call.kwargs == {'header': 'Без реакции:'} for call in calls)
+    assert calls[0].kwargs == {'header': 'Без реакции:'}
+    assert calls[1].kwargs == {'header': 'Без реакции:', 'extra_rows': None}
     assert '5. Показываю 2' in ctx.notifier.send.await_args_list[0].args[0]
     assert not db.no_reaction_items(CUTOFF)
     assert not ctx.hh_deferred_active
@@ -87,6 +88,9 @@ def test_hh_needs_manual_actions(db, choice, status):
     asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
     assert ctx.notifier.triage.await_args.args[1] == [
         ('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
+    button = ctx.notifier.triage.await_args.kwargs['extra_rows'][0][0]
+    assert button.text == '🌐 Открыть на HH'
+    assert button.url == 'https://example.com/manual'
     row = db.hh_get('manual')
     assert row['status'] == status
     if choice == 'manual':
@@ -96,6 +100,156 @@ def test_hh_needs_manual_actions(db, choice, status):
         assert row['skip_reason'] == 'не интересно (владелец)'
         ctx.notifier.send.assert_any_await('❌ Убрал.')
     assert not db.no_reaction_items(CUTOFF)
+
+
+RETRY = ('retry', '🔁 Попробовать откликнуться ботом')
+FOREIGN = runner.MANUAL_REASON_FOREIGN
+
+
+def add_manual(db, vid, reason):
+    add_hh(db, vid, 80, 'needs_manual')
+    db.update_hh(vid, skip_reason=reason)
+
+
+@pytest.mark.parametrize('reason,shown', [
+    (FOREIGN, True),
+    (runner.MANUAL_REASON_QUESTIONNAIRE, False),
+    ('капча во время отклика — проверь «Мои отклики»', False),
+    ('Процесс остановился во время отклика; проверь HH перед повтором', False),
+    ('любой detail от HH', False),
+    ('', False),
+    (None, False),
+])
+def test_retry_button_only_for_safe_reasons(db, reason, shown):
+    assert runner.can_retry_manual(reason) is shown
+    add_manual(db, 'v', reason)
+    ctx = context(db, ['decline'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert (RETRY in ctx.notifier.triage.await_args.args[1]) is shown
+
+
+def test_hh_needs_manual_retry_requeues_and_applies(db, monkeypatch):
+    add_manual(db, 'manual', FOREIGN)
+    seen = {}
+
+    async def apply(ctx_, vid, dry_run):
+        seen['status'] = db.hh_get(vid)['status']
+        db.update_hh(vid, status='sent')
+
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    log = Mock()
+    monkeypatch.setattr(db, 'log', log)
+    ctx = context(db, ['retry'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert seen['status'] == 'matched'
+    assert db.hh_get('manual')['status'] == 'sent'
+    log.assert_called_once_with('hh', 'manual_retry', target='manual', result='ok')
+    assert not ctx.hh_deferred_active
+
+
+@pytest.mark.parametrize('after', ['matched', 'failed', 'drafted'])
+def test_hh_retry_failure_restores_needs_manual_with_old_reason(db, monkeypatch, after):
+    add_manual(db, 'manual', FOREIGN)
+
+    async def apply(ctx_, vid, dry_run):
+        db.update_hh(vid, status=after, skip_reason='шум')
+
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    ctx = context(db, ['retry'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    row = db.hh_get('manual')
+    assert row['status'] == 'needs_manual' and row['skip_reason'] == FOREIGN
+    ctx.notifier.send.assert_any_await('🔁 Повтор не удался — вакансия осталась в ручных (причина прежняя).')
+
+
+@pytest.mark.parametrize('after,reason', [
+    ('sent', None), ('declined', 'x'), ('deferred', 'x'), ('skipped', 'уже откликались'),
+    ('needs_manual', 'анкета работодателя')])
+def test_hh_retry_meaningful_result_not_overwritten(db, monkeypatch, after, reason):
+    add_manual(db, 'manual', FOREIGN)
+
+    async def apply(ctx_, vid, dry_run):
+        db.update_hh(vid, status=after, skip_reason=reason)
+
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    ctx = context(db, ['retry'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    row = db.hh_get('manual')
+    assert row['status'] == after and row['skip_reason'] == reason
+
+
+@pytest.mark.parametrize('meta,text', [
+    ('hh_blocked', 'HH на паузе из-за блока'),
+    ('hh_markup_broken', runner.block.MARKUP_PAUSE_NOTICE)])
+def test_hh_retry_paused_keeps_status(db, monkeypatch, meta, text):
+    add_manual(db, 'manual', FOREIGN)
+    db.set_meta(meta, '1')
+    apply = AsyncMock()
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    ctx = context(db, ['retry'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    row = db.hh_get('manual')
+    assert row['status'] == 'needs_manual' and row['skip_reason'] == FOREIGN
+    apply.assert_not_awaited()
+    assert text in ctx.notifier.send.await_args.args[0]
+
+
+def test_hh_retry_stop_requested_keeps_status(db, monkeypatch):
+    add_manual(db, 'manual', FOREIGN)
+    apply = AsyncMock()
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    ctx = context(db)
+
+    async def triage(*args, **kwargs):
+        ctx.hh_stop_requested = True
+        return 'retry'
+
+    ctx.notifier.triage.side_effect = triage
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert db.hh_get('manual')['status'] == 'needs_manual'
+    apply.assert_not_awaited()
+
+
+def test_hh_needs_manual_without_url_has_no_extra_rows(db):
+    add_manual(db, 'nourl', FOREIGN)
+    db.conn.execute("UPDATE hh_applications SET url=NULL WHERE vacancy_id='nourl'")
+    ctx = context(db, ['decline'])
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert ctx.notifier.triage.await_args.kwargs['extra_rows'] is None
+
+
+def test_hh_needs_manual_retry_race_reports_changed(db, monkeypatch):
+    add_manual(db, 'race', FOREIGN)
+    apply = AsyncMock()
+    monkeypatch.setattr(runner, 'apply_single', apply)
+    ctx = context(db)
+
+    async def triage(*args, **kwargs):
+        db.update_hh('race', status='sent')
+        return 'retry'
+
+    ctx.notifier.triage.side_effect = triage
+    asyncio.run(runner.show_no_reaction(ctx, db.no_reaction_items(CUTOFF), 1, 3))
+    assert db.hh_get('race')['status'] == 'sent'
+    apply.assert_not_awaited()
+    ctx.notifier.send.assert_any_await('Статус вакансии уже изменился.')
+
+
+@pytest.mark.parametrize('status', ['needs_manual', 'matched', 'sent'])
+def test_hh_restore_needs_manual_guard(db, status):
+    add_hh(db, 'g', 80, status)
+    ok = db.hh_restore_needs_manual('g', 'r', ('matched', 'failed'))
+    assert ok is (status == 'matched')
+    assert (db.hh_get('g')['skip_reason'] == 'r') is ok
+    assert not db.hh_restore_needs_manual('g', 'r', ())
+
+
+@pytest.mark.parametrize('status', ['matched', 'drafted', 'deferred', 'sent', 'declined'])
+def test_hh_requeue_guards_other_statuses(db, status):
+    add_hh(db, 'guard', 80, status)
+    before = dict(db.hh_get('guard'))
+    assert not db.hh_requeue_if_needs_manual('guard')
+    assert dict(db.hh_get('guard')) == before
 
 
 @pytest.mark.parametrize('choice,event,method', [

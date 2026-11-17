@@ -69,7 +69,15 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   реентранс-гард `hh_deferred_active`, что у `show_deferred` (один просмотр за раз); пусто → `NO_REACTION_EMPTY`; шапка с `total`
   («показываю N лучших по мэтчу», если больше лимита); элементы в порядке `db.no_reaction_items` (HH и TG вперемешку). HH — `_deferred_card`
   + `TRIAGE_OPTIONS` (apply→`apply_single`, defer→`hh_update_pre_send('deferred')`, decline→`hh_decline_if_pre_send`); TG — `tg_deferred_card`/`tg_deferred_options`.
-  Для `needs_manual` в HH и TG только две кнопки: отметить ручной отклик или убрать вакансию; HH использует отдельные гарды БД.
+  Для `needs_manual` в TG только две кнопки: отметить ручной отклик или убрать вакансию. Для `needs_manual` в HH (16.11, #132): «✅ Откликнулся вручную», «❌ Не интересно» + URL-кнопка «🌐 Открыть на HH» через `extra_rows`
+  `triage` (как `_show_external_deferred`); `extra_rows=None` без url. «🔁 Попробовать откликнуться ботом» — ТОЛЬКО если
+  `can_retry_manual(skip_reason)` (allowlist точных причин `_RETRY_SAFE_MANUAL_REASONS` = `MANUAL_REASON_FOREIGN`; не подстрока). Без кнопки:
+  анкета работодателя (`MANUAL_REASON_QUESTIONNAIRE`), «отклик мог уйти» (капча `sent_possible`, `unknown` с произвольным detail,
+  прерванный процесс `recover_interrupted_outbound`) и любая нераспознанная/пустая причина. Повтор — `_retry_manual_apply`: ДО requeue
+  проверка `markup_paused`/`paused` (пауза → сообщение, статус не тронут; `hh_stop_requested` проверяется в цикле раньше), затем
+  `hh_requeue_if_needs_manual` → `matched` → `apply_single`. Если после него статус остался `matched`/`failed`/`drafted` (отклик не ушёл,
+  нового осмысленного статуса нет) — `hh_restore_needs_manual` возвращает `needs_manual` с ПРЕЖНЕЙ причиной (гард «только из этих
+  статусов»); `sent`/`skipped`/`declined`/`deferred`/новый `needs_manual` не перезаписываются. Гонка → «Статус вакансии уже изменился.»
   Перед показом TG — `_tg_still_no_reaction(row)` (та же корзина, что в `db.no_reaction`), после триажа — перепроверка предиката + неизменного `outreach_status` и manual/defer/decline ПОД `part_tg_outreach._send_lock` (гонка с автопилотом). Без LLM.
 - **A4 (10.11): диалог с человеком — ВНЕ `_HH_LOCK`.** `run_apply_dialog(ctx, *, …)` больше не принимает `page` (фолбэк чтения
   текста в COVER — короткий `_guarded_page`). Браузерная работа под локом, ожидание кнопок — без лока; отправка —

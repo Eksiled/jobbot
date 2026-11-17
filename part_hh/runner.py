@@ -611,6 +611,45 @@ def _tg_still_no_reaction(row) -> bool:
             and row['outreach_status'] in (None, 'pending', 'no_contact', 'needs_manual'))
 
 
+# Причины needs_manual (skip_reason), по которым бот сам ставит статус. Повтор ботом из «⏳ Пропущенное»
+# предлагается только для причин из allowlist; остальное (анкета, «отклик мог уйти», `unknown` с произвольным
+# detail, прерванный процесс, пустая/нераспознанная причина) — без кнопки: безопасная сторона.
+MANUAL_REASON_QUESTIONNAIRE = "анкета работодателя"
+MANUAL_REASON_FOREIGN = "зарубежная вакансия — подтверждение «другая страна» не получено"
+_RETRY_SAFE_MANUAL_REASONS = frozenset({MANUAL_REASON_FOREIGN})
+# Статусы после apply_single, означающие «отклик не ушёл и новой осмысленной причины нет» → вернуть needs_manual.
+_RETRY_UNRESOLVED_STATUSES = ('matched', 'failed', 'drafted')
+
+
+def can_retry_manual(skip_reason: str | None) -> bool:
+    """Безопасно и осмысленно ли повторить отклик ботом по needs_manual с этой причиной (allowlist, точное сравнение)."""
+    return skip_reason in _RETRY_SAFE_MANUAL_REASONS
+
+
+async def _retry_manual_apply(ctx: AppContext, vid: str) -> None:
+    """Повтор отклика по needs_manual: проверки паузы ДО requeue; неудача → needs_manual с прежней причиной."""
+    nf = ctx.notifier
+    if block.markup_paused(ctx):
+        await nf.send(block.MARKUP_PAUSE_NOTICE)
+        return
+    if paused(ctx):
+        await nf.send("HH на паузе из-за блока — повтор отклика отложен, вакансия осталась в ручных.")
+        return
+    fresh = ctx.db.hh_get(vid)
+    if fresh is None or fresh['status'] != 'needs_manual' or not can_retry_manual(fresh['skip_reason']):
+        await nf.send("Статус вакансии уже изменился.")
+        return
+    prev_reason = fresh['skip_reason']
+    if not ctx.db.hh_requeue_if_needs_manual(vid):
+        await nf.send("Статус вакансии уже изменился.")
+        return
+    ctx.db.log('hh', 'manual_retry', target=vid, result='ok')
+    await apply_single(ctx, vid, dry_run=False)
+    if ctx.db.hh_restore_needs_manual(vid, prev_reason, _RETRY_UNRESOLVED_STATUSES):
+        ctx.db.log('hh', 'manual_retry', target=vid, result='restored')
+        await nf.send("🔁 Повтор не удался — вакансия осталась в ручных (причина прежняя).")
+
+
 async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
     nf = ctx.notifier
     if ctx.hh_deferred_active:
@@ -627,6 +666,8 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             await nf.send(f"⏳ Без реакции (старше {days} дн.): {total}. Показываю {len(items)} лучших по мэтчу.")
         else:
             await nf.send(f"⏳ Без реакции (старше {days} дн.): {len(items)}.")
+        from aiogram.types import InlineKeyboardButton
+
         from part_tg_outreach import (
             _send_lock,
             deferred_mail,
@@ -648,11 +689,21 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
                 manual = cur['status'] == 'needs_manual'
                 options = ([('manual', '✅ Откликнулся вручную'), ('decline', '❌ Не интересно')]
                            if manual else TRIAGE_OPTIONS)
-                choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), options, header="Без реакции:")
+                if manual and can_retry_manual(cur['skip_reason']):
+                    options = [('retry', '🔁 Попробовать откликнуться ботом'), *options]
+                extra = None
+                if manual and cur['url']:
+                    extra = [[InlineKeyboardButton(text='🌐 Открыть на HH', url=cur['url'])]]
+                choice = await nf.triage("🌐 HH: " + _deferred_card(cur, ctx_profiles(ctx)), options,
+                                         header="Без реакции:", extra_rows=extra)
                 if choice == 'apply':
                     if ctx.hh_stop_requested:
                         break
                     await apply_single(ctx, vid, dry_run=False)
+                elif manual and choice == 'retry':
+                    if ctx.hh_stop_requested:
+                        break
+                    await _retry_manual_apply(ctx, vid)
                 elif manual and choice in ('manual', 'decline'):
                     updated = (ctx.db.hh_mark_manual_if_needs_manual(vid) if choice == 'manual'
                                else ctx.db.hh_decline_if_needs_manual(vid))
@@ -1385,13 +1436,13 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 break
             elif st == "questionnaire":
                 ctx.db.update_hh(v["id"], status="needs_manual",
-                                 skip_reason="анкета работодателя")
+                                 skip_reason=MANUAL_REASON_QUESTIONNAIRE)
                 await nf.send(f"📋 У «{v['title']}» анкета работодателя — авто-отклик не "
                               f"шлю, ответь вручную:\n{v['url']}",
                               reply_markup=manual_needed_keyboard(v['id']))
             elif st == "foreign_declined":
                 ctx.db.update_hh(v["id"], status="needs_manual",
-                                 skip_reason="зарубежная вакансия — подтверждение «другая страна» не получено")
+                                 skip_reason=MANUAL_REASON_FOREIGN)
                 await nf.send(f"🌍 Отклик на «{v['title']}» не отправлен: вакансия в другой "
                               f"стране, подтверждения нет. Если хочешь откликнуться — "
                               f"сделай это вручную на сайте:\n{v['url']}",
@@ -1682,12 +1733,12 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         await nf.send(f"⚠️ Не удалось проверить блокировку HH — отклик на «{title}» пропущен, повтори позже:\n{url}")
     elif st == "questionnaire":
         ctx.db.update_hh(vac_id, status="needs_manual",
-                         skip_reason="анкета работодателя")
+                         skip_reason=MANUAL_REASON_QUESTIONNAIRE)
         await nf.send(f"📋 У «{title}» анкета работодателя — авто-отклик не шлю, "
                       f"ответь вручную:\n{url}", reply_markup=manual_needed_keyboard(vac_id))
     elif st == "foreign_declined":
         ctx.db.update_hh(vac_id, status="needs_manual",
-                         skip_reason="зарубежная вакансия — подтверждение «другая страна» не получено")
+                         skip_reason=MANUAL_REASON_FOREIGN)
         await nf.send(f"🌍 Отклик на «{title}» не отправлен: вакансия в другой стране, "
                       f"подтверждения нет. Если хочешь откликнуться — сделай это вручную "
                       f"на сайте:\n{url}", reply_markup=manual_needed_keyboard(vac_id))

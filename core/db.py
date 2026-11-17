@@ -1131,6 +1131,32 @@ class DB:
         return cur.rowcount == 1
 
     @_db_locked
+    def hh_requeue_if_needs_manual(self, vacancy_id: str) -> bool:
+        """Return a needs_manual vacancy to 'matched' so apply_single can retry it."""
+        cur = self.conn.execute(
+            "UPDATE hh_applications SET status='matched', skip_reason=NULL "
+            "WHERE vacancy_id=? AND status='needs_manual'",
+            (vacancy_id,),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def hh_restore_needs_manual(self, vacancy_id: str, skip_reason: str | None,
+                                from_statuses: tuple[str, ...]) -> bool:
+        """Вернуть вакансию в needs_manual с прежней причиной после неудачного повтора; только из from_statuses."""
+        if not from_statuses:
+            return False
+        marks = ",".join("?" for _ in from_statuses)
+        cur = self.conn.execute(
+            f"UPDATE hh_applications SET status='needs_manual', skip_reason=? "
+            f"WHERE vacancy_id=? AND status IN ({marks})",
+            (skip_reason, vacancy_id, *from_statuses),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
     def _hh_sent_count_since(self, since_iso: str, origin_pred: str) -> int:
         """Счётчик HH-откликов status='sent' с момента, с фикс-предикатом по origin
         (литерал из кода, без пользовательского ввода — как extra в funnel)."""

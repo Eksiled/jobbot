@@ -116,6 +116,7 @@ class BuilderConfig:
     min_fact_words: int = 6
     max_evidence: int = 3
     max_sentences: int = 2          # абзац-доказательство: 1–2 короткие фразы
+    max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
 
 
 # ------------------------------------------------------------------ разбор CV ------------------------------------------------------------------
@@ -496,6 +497,14 @@ def parse_judge(reply: str) -> list[str] | None:
     return None
 
 
+def longest_list(paragraph: str) -> int:
+    """Самый длинный перечень в абзаце: число элементов через запятую / «и» / «and» / «;» в одной фразе."""
+    best = 0
+    for sentence in re.split(r"(?<=[.!?])\s+", paragraph or ""):
+        best = max(best, len([x for x in re.split(r",|;|\s+и\s+|\s+and\s+", sentence) if x.strip()]))
+    return best
+
+
 def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderConfig, cv_text: str = "") -> list[str]:
     """Причины отказа абзацу-доказательству; пусто — прошёл. Проверка кодом, без нейросети."""
     problems = []
@@ -507,6 +516,8 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
         problems.append(f"маркеры нейросети: {', '.join(markers)}")
     if len([x for x in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if x]) > cfg.max_sentences:
         problems.append(f"длиннее {cfg.max_sentences} фраз")
+    if (items := longest_list(paragraph)) > cfg.max_list_items:
+        problems.append(f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
     if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
         problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
     if terms := new_terms(paragraph, source_line, vacancy_text, cfg, cv_text):
@@ -543,10 +554,13 @@ def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str) -> str
 def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacancy_text: str, vacancy_title: str,
                  paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
                  cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
-                 want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None) -> tuple[str, dict]:
+                 want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
+                 mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
-    названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. Возвращает (письмо, отчёт)."""
+    названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
+    замаскированными названиями работодателей (в письме их нет): нейросеть, проверки и судья видят только её; `leaks(абзац)` — названия
+    компаний, оставшиеся в абзаце (отказ). Возвращает (письмо, отчёт)."""
     specialty = specialty_label(headline)
     if adjacent is None:
         adjacent = is_adjacent(vacancy_title, specialty, cfg.generic_role_words)
@@ -563,14 +577,17 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             break
         problems: list[str] = []
         text, history = "", []
+        shown = Fact(fact.number, mask(fact.text)) if mask else fact
         for _ in (1, 2):
-            text = paraphrase(fact, problems).strip()
-            problems = check_paragraph(text, fact.text, vacancy_text, cfg, cv_text)
+            text = paraphrase(shown, problems).strip()
+            problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)
+            if leaks and (found := leaks(text)):
+                problems.append(f"название компании в письме: {', '.join(found)}")
             if not problems and (opening := opening_problem(text, results, link)):
                 problems = [opening]
             fatal = False
             if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
-                verdict = judge(fact, text)
+                verdict = judge(shown, text)
                 if verdict is None:
                     problems, fatal = ["смысл: не подтверждён (сбой проверки)"], True
                 elif verdict:

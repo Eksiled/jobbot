@@ -107,6 +107,9 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
         "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов).\n"
         "- Все глаголы в прошедшем времени (даже если факт про текущую работу).\n"
+        "- Не больше 3 однородных элементов в перечислении: из длинного перечня выбери 2-3 главных, остальное опусти.\n"
+        "- Термины и обороты резюме, непонятные без контекста или переведённые дословно (например «аудит как есть» из AS-IS), "
+        "перескажи простыми словами на языке письма или опусти.\n"
         "- Без тире любого вида, без двоеточий, без противопоставления «не X, а Y», без пафоса.\n"
         "- Без приветствия, без обращения, без заключения. Только сам абзац.\n"
         "- Манера ниже определяет длину фраз и степень неформальности: следуй ей реально, она важнее гладкости.\n"
@@ -205,9 +208,19 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
     def paraphrase(fact, problems):
         return call(paraphrase_prompt(fact, russian, manner, problems), PARAPHRASE_TOKENS, 0.5)
 
+    from core.text_gen import (  # названий работодателей в письме нет (правило бота)
+        _replace_company_names,
+        letter_company_leaks,
+    )
+    generic = None if russian else "a previous company"
+
+    def mask(text: str) -> str:
+        return _replace_company_names(text, profile, generic=generic)
+
     letter, report = lb.build_letter(
         russian=russian, name=profile.name, headline=profile.headline, cv_text=cv, vacancy_text=item["text"], vacancy_title=item["title"],
-        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want, title=title, judge=make_judge(call))
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want, title=title, judge=make_judge(call), mask=mask,
+        leaks=lambda text: letter_company_leaks(text, profile))
     return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "want": want, "letter": letter,
             "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts, "weak": weak, "title": title}
 

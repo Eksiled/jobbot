@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 from collections.abc import Callable, Sequence
@@ -76,7 +77,8 @@ ADJACENT_INTRO = {
 QUANTITY_STEMS = ("больш", "много", "многих", "множеств", "немало", "несколько", "высок", "десятк", "сотн", "постоянн", "регулярн",
                   "dozens", "hundreds", "many", "several", "high", "large", "numerous", "lots", "consistent")
 # строка-резюме (срок опыта в заголовке CV) повторяет представление и в доказательства не берётся
-SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+")
+SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+",
+                    r"переезд|релокац|relocat", r"\b(?:английск|english|русск|russian)\w*\s*[-–—·:]?\s*(?:[abc][12]\b|родной|native|fluent)")
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
 EVALUATIVE_STEMS = (
     "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
@@ -240,14 +242,18 @@ def similarity(a: str, b: str) -> float:
     return len(sa & sb) / len(sa | sb) if sa | sb else 0.0
 
 
-def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4) -> list[Fact]:
+def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4,
+                  groups: Sequence[Sequence[int]] = ()) -> list[Fact]:
     """Строки CV, названные нейросетью (по номерам, лучшие первыми), которые есть среди фактов. Почти одинаковая строка (общих слов не
-    меньше `similar`) пропускается: остаётся более сильная. Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
+    меньше `similar`, страховка) или та, что нейросеть пометила как строку с тем же смыслом (`groups`, только номера), пропускается:
+    остаётся более сильная. Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
     by_number = {f.number: f for f in facts}
     ranked: list[Fact] = []
     for n in numbers:
         fact = by_number.get(n)
         if fact is None or fact in ranked or any(similarity(fact.text, c.text) >= similar for c in ranked):
+            continue
+        if any(n in g and c.number in g for g in groups for c in ranked):
             continue
         ranked.append(fact)
     return ranked
@@ -412,6 +418,49 @@ def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVA
     return found
 
 
+_LEADING_PRONOUNS = frozenset({"i", "we", "my", "our", "я", "мы", "мой", "моя", "мои", "это", "also", "then", "ещё", "еще", "также"})
+
+
+def opening_word(paragraph: str) -> str:
+    """Первое значимое слово абзаца (без местоимений «I/Я/we/…»), стем 5 знаков, нижний регистр."""
+    for word in _tokens(paragraph):
+        if word.lower() not in _LEADING_PRONOUNS:
+            return word.lower()[:5]
+    return ""
+
+
+def opening_problem(paragraph: str, taken: Sequence[str], link_phrase: str = "") -> str:
+    """Начало абзаца повторяет начало другого абзаца письма или глагол связки про смежную должность («Занимался… Занимался…»); "" — нормально.
+    `taken` — тексты уже принятых абзацев."""
+    word = opening_word(paragraph)
+    if not word:
+        return ""
+    if any(opening_word(t) == word for t in taken):
+        return f"начало как у соседнего абзаца: {word}"
+    if link_phrase and word in _stems(link_phrase, min_len=4):
+        return f"начало повторяет связку: {word}"
+    return ""
+
+
+def parse_judge(reply: str) -> list[str] | None:
+    """Ответ судьи смысла: JSON {"ok": true/false, "issues": [..]}. `[]` — расхождений нет; список — расхождения; `None` — ответ не разобран
+    (сбой ≠ «чисто»: абзац без подтверждения не идёт)."""
+    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group())
+    except ValueError:
+        return None
+    ok = data.get("ok")
+    issues = [str(x).strip() for x in (data.get("issues") or []) if str(x).strip()]
+    if ok is True and not issues:
+        return []
+    if ok is False or issues:
+        return issues or ["расхождение не названо"]
+    return None
+
+
 def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderConfig, cv_text: str = "") -> list[str]:
     """Причины отказа абзацу-доказательству; пусто — прошёл. Проверка кодом, без нейросети."""
     problems = []
@@ -459,7 +508,7 @@ def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str) -> str
 def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacancy_text: str, vacancy_title: str,
                  paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
                  cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
-                 want: int | None = None) -> tuple[str, dict]:
+                 want: int | None = None, judge: Callable[[Fact, str], list[str] | None] | None = None) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. Возвращает (письмо, отчёт)."""
@@ -472,6 +521,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         years = None                       # опыта меньше, чем требует вакансия: срок в представлении не пишем
     report: dict = {"specialty": specialty, "adjacent": adjacent, "years": years, "paragraphs": []}
     want = len(evidence) if want is None else want       # `evidence` — очередь по силе; не прошёл проверку — берём следующий
+    link = rng.choice(cfg.adjacent_intro['ru' if russian else 'en']) if adjacent else ""
     results: list[str] = []
     for fact in evidence:
         if len(results) >= want:
@@ -481,8 +531,17 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         for _ in (1, 2):
             text = paraphrase(fact, problems).strip()
             problems = check_paragraph(text, fact.text, vacancy_text, cfg, cv_text)
+            if not problems and (opening := opening_problem(text, results, link)):
+                problems = [opening]
+            fatal = False
+            if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
+                verdict = judge(fact, text)
+                if verdict is None:
+                    problems, fatal = ["смысл: не подтверждён (сбой проверки)"], True
+                elif verdict:
+                    problems = [f"смысл: {x}" for x in verdict]
             history.append((text, list(problems)))
-            if not problems:
+            if not problems or fatal:
                 break
         ok = not problems
         report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history})
@@ -490,7 +549,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             results.append(text)
     kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
     if adjacent and kept:
-        kept[0] = f"{rng.choice(cfg.adjacent_intro['ru' if russian else 'en'])} {kept[0]}"
+        kept[0] = f"{link} {kept[0]}"
     letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian),
                       kept, closing(russian, cfg, rng))
     return letter, report

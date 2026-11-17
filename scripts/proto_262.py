@@ -74,20 +74,22 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         "выбирай только по номерам. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 "
         "(0 нет совпадения, 40 среднее, 70 высокое). Если вакансия на другую должность, чем специальность кандидата (смежную по "
         "функциям, а не ту же), оценивай строже и ставь adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
-        'Ответ - ТОЛЬКО JSON без пояснений: {"lines": [номера], "score": число, "adjacent": true или false}')
+        "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой.\n"
+        'Ответ - ТОЛЬКО JSON без пояснений: {"lines": [номера], "score": число, "adjacent": true или false, "groups": [[номера одного смысла]]}')
 
 
-def parse_select(reply: str) -> tuple[list[int], float, bool | None]:
+def parse_select(reply: str) -> tuple[list[int], float, bool | None, list[list[int]]]:
     m = re.search(r"\{.*\}", reply or "", re.DOTALL)
     if not m:
-        return [], 0.0, None
+        return [], 0.0, None, []
     try:
         data = json.loads(m.group())
         numbers = [int(x) for x in data.get("lines", []) if str(x).lstrip("-").isdigit()]
         adjacent = data.get("adjacent")
-        return numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None
+        groups = [[int(x) for x in g if str(x).lstrip("-").isdigit()] for g in data.get("groups", []) if isinstance(g, list)]
+        return numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups
     except (ValueError, TypeError):
-        return [], 0.0, None
+        return [], 0.0, None, []
 
 
 def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
@@ -112,6 +114,53 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         f"{retry}\n{manner}\n\nОтвет: только текст абзаца.")
 
 
+def judge_prompt(source: str, paragraph: str) -> str:
+    return (
+        "Ты проверяешь один абзац сопроводительного письма на точность. Есть ТОЛЬКО два текста.\n"
+        f"ИСХОДНАЯ СТРОКА РЕЗЮМЕ: {source}\n"
+        f"АБЗАЦ ПИСЬМА: {paragraph}\n\n"
+        "Скажи, утверждает ли абзац что-то, чего НЕТ в исходной строке: подмена смысла, усиление или замена глагола "
+        "(например «координировал» → «вёл/руководил», «участвовал» → «отвечал»), чужая сторона или роль (другая сторона продукта, другой "
+        "участник), добавленные действия, мотивы, результаты, обязанности («следил, чтобы всё шло по плану»). "
+        "НЕ считай расхождением: перефраз другими словами и синонимы; пропуск деталей (абзац может быть короче строки); пересказ числа или "
+        "результата словами без цифр («2-3 оффера» → «несколько офферов», «66%» → «заметная доля»), если слова не противоречат числу "
+        "(«почти все» вместо 60% - расхождение). Ничего другого не оценивай.\n"
+        'Ответ - ТОЛЬКО JSON: {"ok": true или false, "issues": ["короткое описание расхождения", ...]}; при ok=true issues пустой.')
+
+
+def make_judge(call: Counter):
+    def judge(fact: lb.Fact, paragraph: str):
+        try:
+            return lb.parse_judge(call(judge_prompt(fact.text, paragraph), 200, 0.0))
+        except Exception as exc:  # noqa: BLE001 — сбой вызова ≠ «чисто»: абзац не подтверждён
+            print(f"WARN: судья смысла не ответил ({type(exc).__name__}); абзац строки {fact.number} выбрасывается", file=sys.stderr)
+            return None
+    return judge
+
+
+# регрессии судьи смысла: (метка, исходная строка, абзац, ожидаем «не ok»)
+JUDGE_REGRESSIONS = (
+    ("№4 «владелец со стороны разработки»", "Product Owner / разработка · действующая версия со стороны соискателя, дальнейшее развитие",
+     "Вёл продукт как владелец со стороны разработки и занимался его дальнейшим развитием.", False),
+    ("№2 «вёл команду» вместо «координировал»", "Координировал delivery кросс-функциональной команды: 4 backend-разработчика, 2 frontend-разработчика, "
+     "3 QA-инженера и 4 специалиста технической поддержки L2.", "Вёл кросс-функциональную команду. В ней были разработчики, тестировщики и поддержка.", False),
+    ("№2 «следил, чтобы всё шло по плану»", "Координировал delivery кросс-функциональной команды: 4 backend-разработчика, 2 frontend-разработчика, "
+     "3 QA-инженера и 4 специалиста технической поддержки L2.", "Координировал работу команды из разработчиков, тестировщиков и поддержки. "
+     "Следил, чтобы задачи шли по плану и все были в курсе.", False),
+    ("контроль: верный пересказ", "Снимал брифы с нанимающих, уточнял портрет кандидата, договаривался о приоритетах и разбирал спорные ситуации "
+     "между командой и заказчиками", "Снимал брифы с руководителей, которые нанимают, уточнял портрет кандидата и договаривался о приоритетах.", True),
+)
+
+
+def run_regressions(call: Counter) -> list[tuple[str, bool, list[str] | None]]:
+    """Судья смысла на известных подменах: (метка, вердикт как ожидали, ответ). Ожидание: подмены → не ok, контроль → ok."""
+    out = []
+    for label, source, paragraph, want_ok in JUDGE_REGRESSIONS:
+        verdict = lb.parse_judge(call(judge_prompt(source, paragraph), 200, 0.0))
+        out.append((label, verdict is not None and (verdict == []) == want_ok, verdict))
+    return out
+
+
 def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dict:
     from core.text_gen import voice_block
     profile = install.profiles[item["profile"]]
@@ -131,8 +180,8 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
     specialty = lb.specialty_label(profile.headline)
     start = call.calls
     reply = call(select_prompt(item["text"], item["title"], facts, specialty), SELECT_TOKENS, 0.0)
-    numbers, score, adjacent = parse_select(reply)
-    evidence = lb.rank_evidence(numbers, facts)
+    numbers, score, adjacent, groups = parse_select(reply)
+    evidence = lb.rank_evidence(numbers, facts, groups=groups)
     want = min(lb.evidence_count(score, cfg.strength_steps), cfg.max_evidence)
     manner = voice_block(voice, russian=russian, with_closing=False)
 
@@ -141,15 +190,28 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
 
     letter, report = lb.build_letter(
         russian=russian, name=profile.name, headline=profile.headline, cv_text=cv, vacancy_text=item["text"], vacancy_title=item["title"],
-        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want)
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want, judge=make_judge(call))
     return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "want": want, "letter": letter,
             "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts, "weak": weak}
 
 
-def render(results: list[dict], total_calls: int, model: str) -> str:
+def render(results: list[dict], total_calls: int, model: str, regress: list | None = None) -> str:
     out = [f"# Прототип письма-конструктора #262 — прогон {date.today().isoformat()}", "",
            f"Только чтение: бот не менялся, отправок и записей нет. Модель: `{model}`. Вызовов нейросети всего: {total_calls}. "
            "Файл локальный — в git не добавлять.", ""]
+    rejected = {"код": 0, "смысл": 0, "начало": 0, "не подтверждено (сбой)": 0}
+    for r in results:
+        for p in r["report"]["paragraphs"]:
+            for _text, problems in p["history"]:
+                for x in problems:
+                    key = ("не подтверждено (сбой)" if "сбой проверки" in x else "смысл" if x.startswith("смысл:")
+                           else "начало" if x.startswith("начало") else "код")
+                    rejected[key] += 1
+    out += ["## Сводка проверок", "", "Отклонено попыток перефраза (одна попытка может нести несколько причин): "
+            + ", ".join(f"{k} {v}" for k, v in rejected.items()), ""]
+    if regress:
+        out += ["**Регрессии судьи смысла (известные подмены должны отклоняться, контроль проходить):**", ""]
+        out += [f"- {'ок' if good else 'НЕ ПОЙМАЛ'} · {label} · ответ судьи: {verdict}" for label, good, verdict in regress] + [""]
     for r in results:
         item, rep = r["item"], r["report"]
         out += [f"## №{item['n']} {item['kind']} · {item['lang']} · {item['title']}", "",
@@ -192,8 +254,9 @@ def main() -> int:
     items = [i for i in parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")) if i["n"] in wanted]
     call = Counter(gen, install.cfg.models.generation)
     today = date.today()
+    regress = run_regressions(call)
     results = [run_one(i, install, voice, call, today) for i in items]
-    report = render(results, call.calls, install.cfg.models.generation)
+    report = render(results, call.calls, install.cfg.models.generation, regress)
     out = Path(args.out) if args.out else root / "docs" / DEFAULT_OUT
     out.write_text(report, encoding="utf-8")
     print(f"отчёт: {out}; вызовов {call.calls}")

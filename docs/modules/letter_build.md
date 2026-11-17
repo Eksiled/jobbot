@@ -12,6 +12,7 @@
 - `is_adjacent(title, specialty)` (смежная должность), `specialty_stems`, `Job`, `shuffled` (случайный порядок доказательств).
 - `greeting` / `introduction` / `closing` / `first_name` (транслит для английского) / `specialty_label`: блоки письма из наборов `BuilderConfig`.
 - `required_years` (срок вакансии; опыт меньше — срок не пишем), `rank_evidence` (очередь без почти-дублей), `similarity`, `cv_for_language` (CV на языке письма по тексту), `QUANTITY_STEMS` (число словом допустимо).
+- `parse_judge` + аргумент `judge` у `build_letter`: узкая проверка смысла нейросетью (абзац против своей строки CV, температура 0); сбой или неразобранный ответ = абзац выбрасывается (класс B). `opening_word`, `opening_problem`: начало абзаца не повторяет соседние и глагол связки. `rank_evidence(groups=)`: группы одного смысла от нейросети.
 - `evaluative_hits` (оценочные слова вне строки), лимит `max_sentences` (1–2 фразы), `SUMMARY_PATTERNS` (строка-резюме со сроком опыта в доказательства не берётся).
 - `check_paragraph(paragraph, source_line, vacancy, cfg, cv_text)` → причины отказа: `digit_hits` (цифры и числа словом), `marker_hits` (тире, двоеточие, пафос «X, а не Y»), `new_terms` (названия/должности/домены, которых нет в своей строке CV).
 - `build_letter(...)`: сборка; абзац после одного повтора не прошёл — выбрасывается; при смежной должности фразу про схожий функционал ставит код.

@@ -267,3 +267,91 @@ def test_build_letter_takes_next_in_queue_when_paragraph_dropped():
         paraphrase=lambda fact, problems: texts[fact.number], evidence=facts, want=2, today=TODAY, cfg=cfg, rng=random.Random(2))
     assert [p["line"] for p in report["paragraphs"]] == [6, 10, 13]      # шестая выброшена, взяты десятая и тринадцатая
     assert "нетворк" in letter and "десерты" in letter and "Google" not in letter
+
+
+def _mk(judge=None, paraphrase=None, evidence=None, adjacent=False, want=None, seed=1):
+    cfg = lb.BuilderConfig()
+    facts = evidence if evidence is not None else lb.cv_facts(CV)[:1]
+    return lb.build_letter(
+        russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Рекрутер",
+        paraphrase=paraphrase or (lambda f, p: "Закрывал вакансии по бэкенду для продуктовых команд."), evidence=facts, today=TODAY, cfg=cfg,
+        rng=random.Random(seed), adjacent=adjacent, want=want, judge=judge)
+
+
+def test_parse_judge():
+    assert lb.parse_judge('{"ok": true, "issues": []}') == []
+    assert lb.parse_judge('{"ok": false, "issues": ["вёл вместо координировал"]}') == ["вёл вместо координировал"]
+    assert lb.parse_judge('{"ok": false, "issues": []}') == ["расхождение не названо"]
+    assert lb.parse_judge("не знаю") is None
+    assert lb.parse_judge('{"foo": 1}') is None
+
+
+def test_judge_rejects_then_retry_with_reason_then_passes():
+    seen = []
+
+    def paraphrase(fact, problems):
+        seen.append(list(problems))
+        return "Закрывал вакансии по бэкенду для продуктовых команд." if problems else "Вёл вакансии по бэкенду для продуктовых команд."
+
+    verdicts = iter([["вёл вместо закрывал"], []])
+    letter, report = _mk(judge=lambda fact, text: next(verdicts), paraphrase=paraphrase)
+    assert seen[1] == ["смысл: вёл вместо закрывал"]            # повтор получает расхождение
+    assert report["paragraphs"][0]["ok"] and report["paragraphs"][0]["attempts"] == 2
+    assert "Вёл вакансии" not in letter
+
+
+def test_judge_rejects_twice_drops_paragraph_and_failure_is_not_clean():
+    letter, report = _mk(judge=lambda fact, text: ["усилен глагол"])
+    assert report["paragraphs"][0]["ok"] is False and "Закрывал вакансии" not in letter
+    calls = []
+
+    def broken(fact, text):
+        calls.append(1)
+        return None                                                # сбой судьи ≠ «чисто»
+
+    letter, report = _mk(judge=broken)
+    assert report["paragraphs"][0]["ok"] is False and len(calls) == 1 and "сбой проверки" in report["paragraphs"][0]["history"][0][1][0]
+    assert "Закрывал вакансии" not in letter
+
+
+def test_judge_not_called_when_code_check_fails():
+    calls = []
+    _mk(judge=lambda f, t: calls.append(1) or [], paraphrase=lambda f, p: "Закрыл 14 вакансий.")
+    assert calls == []
+
+
+def test_opening_problem_neighbors_and_link_verb():
+    assert lb.opening_problem("Вёл подбор целиком.", ["Вёл задачи от брифа до оффера."]).startswith("начало как у соседнего")
+    assert lb.opening_problem("Закрывал вакансии.", ["Вёл задачи."]) == ""
+    assert lb.opening_problem("Занимался AI-агентом.", [], "Похожим функционалом я уже занимался.").startswith("начало повторяет связку")
+    assert lb.opening_problem("I ran intake meetings.", ["I sent weekly updates."]) == ""      # «I» не считается началом
+    assert lb.opening_problem("I ran meetings.", ["We ran reviews."]).startswith("начало как у соседнего")
+
+
+def test_build_letter_repeats_paraphrase_on_same_opening():
+    facts = lb.cv_facts(CV)
+    seen = {}
+
+    def paraphrase(fact, problems):
+        seen.setdefault(fact.number, []).append(list(problems))
+        if fact.number == 6:
+            return "Вёл вакансии по бэкенду для продуктовых команд."
+        return "Вёл поиск инженеров на смарт-контракты." if not problems else "Искал инженеров на смарт-контракты через нетворк."
+
+    letter, report = _mk(paraphrase=paraphrase, evidence=facts[:2])
+    assert seen[10][1] and seen[10][1][0].startswith("начало как у соседнего")
+    assert "Искал инженеров" in letter
+
+
+def test_rank_evidence_drops_group_members_from_model():
+    facts = [lb.Fact(1, "Полный цикл подбора от снятия профиля"), lb.Fact(2, "Закрывал вакансии по бэкенду и дата-науке команд"),
+             lb.Fact(3, "Строил отчётность по воронке найма для руководства")]
+    assert [f.number for f in lb.rank_evidence([1, 2, 3], facts, groups=[[1, 3]])] == [1, 2]
+
+
+def test_cv_facts_skip_relocation_and_language_lines():
+    cv = "\n".join(["Ереван · Готов к переезду: Грузия, Кипр, Дубай, ЕС, Вьетнам · Английский C1 и другие страны",
+                    "Yerevan - Open to relocation: Georgia, Cyprus, Dubai, EU, Vietnam and other countries",
+                    "Английский - C1 · Русский - родной и ещё много слов подряд для длины",
+                    "Искал инженеров на смарт-контракты для криптобиржи через нетворк."])
+    assert [f.number for f in lb.cv_facts(cv)] == [4]

@@ -4,14 +4,18 @@
 Проверяет: колонки появились после `DB()`; повторный `DB()` не ломает миграцию; число строк в `habr_vacancies` /
 `linkedin_vacancies` не изменилось; `PRAGMA integrity_check` = ok; на копии `mark_outcome('habr:<id>'|'li:<id>')`
 попадает в воронку, а голый id Хабр/LinkedIn не трогает.
+Обработчики `/responded` и `/metrics` — НАСТОЯЩИЕ (`core.metrics.setup` с фейковым диспетчером) на копии БД с реальными id
+Хабра/LinkedIn: ответ «✅ …», исход записан в копии, в тексте `/metrics` число собесов выросло ровно на отмеченные, строки TG/HH не изменились.
 Подключение — `scripts/smoke_live_checks.py` (раздел «#145»).
 """
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -68,7 +72,95 @@ def check_145(install) -> list:
                            else s.ok(SECTION, what, f"колонки есть, строк {before}, integrity ok"))
         results.append(s.fail(SECTION, "mark_outcome на копии", probe[1]) if probe[1]
                        else s.ok(SECTION, "mark_outcome на копии", probe[0]))
+        results += _handlers(install, dest, s)
     return results
+
+
+class _Dp:
+    """Фейковый диспетчер: запоминает обработчики сообщений по имени команды."""
+
+    def __init__(self):
+        self.handlers = {}
+        self.message = SimpleNamespace(register=self._register)
+
+    def _register(self, handler, flt):
+        for command in getattr(flt, "commands", ()):
+            self.handlers[str(command)] = handler
+
+
+class _Msg:
+    def __init__(self, text):
+        self.text, self.answers = text, []
+
+    async def answer(self, text, **_kw):
+        self.answers.append(text)
+
+
+def _interviews(text: str) -> int | None:
+    import re
+    m = re.search(r"Собесы: всего (\d+)", text)
+    return int(m.group(1)) if m else None
+
+
+def _handlers(install, dest: Path, s) -> list:
+    """Настоящие `/responded` и `/metrics` на копии: реальные id Хабра/LinkedIn без исхода (берутся из БД, не из кода)."""
+    from core import metrics
+    from core.db import DB
+    what = "обработчики /responded + /metrics на копии"
+    db = DB(dest)
+    try:
+        picks = []
+        for table, col, prefix, word in (("habr_vacancies", "habr_id", "habr:", "interview"),
+                                         ("linkedin_vacancies", "linkedin_id", "li:", "reply")):
+            row = db.conn.execute(f"SELECT {col} FROM {table} WHERE outcome IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+            if row is not None:
+                picks.append((prefix + str(row[0]), word, table))
+        if not picks:
+            return [s.skip(SECTION, what, "в копии нет вакансий Хабра/LinkedIn без исхода")]
+        dp = _Dp()
+        ctx = SimpleNamespace(db=db, app=SimpleNamespace(cfg=install.cfg), notifier=SimpleNamespace(dp=dp),
+                              log=SimpleNamespace(info=lambda *a, **k: None, exception=lambda *a, **k: None))
+        asyncio.run(metrics.setup(ctx))
+        if not {"responded", "metrics"} <= set(dp.handlers):
+            return [s.fail(SECTION, what, f"не зарегистрированы команды: {sorted(dp.handlers)}")]
+
+        def run(command: str, text: str) -> _Msg:
+            msg = _Msg(text)
+            asyncio.run(dp.handlers[command](msg))
+            return msg
+
+        before = run("metrics", "/metrics").answers[0]
+        problems, notes = [], []
+        for vac_id, word, table in picks:
+            reply = run("responded", f"/responded {vac_id} {word}").answers[0]
+            col = "habr_id" if table == "habr_vacancies" else "linkedin_id"
+            stored = db.conn.execute(f"SELECT outcome, outcome_at FROM {table} WHERE {col}=?", (vac_id.split(":", 1)[1],)).fetchone()
+            if not reply.startswith("✅") or f"#{vac_id}" not in reply:
+                problems.append(f"{vac_id}: ответ {reply!r}")
+            if stored is None or stored[0] != word or not stored[1]:
+                problems.append(f"{vac_id}: в копии исход {tuple(stored) if stored else None}")
+            notes.append(f"{vac_id} {word} → «{reply}»")
+        after = run("metrics", "/metrics").answers[0]
+        changed = [(a, b) for a, b in zip(before.splitlines(), after.splitlines(), strict=False) if a != b]
+        if len(before.splitlines()) != len(after.splitlines()):
+            problems.append("число строк /metrics изменилось")
+        # «по дням»: `TG ../.. · HH ..м/..откл · отв N` — «отв» (ответили) от исходов Хабра/LinkedIn меняться вправе, TG/HH — нет
+        hh_tg = [a for a, b in changed if a.startswith(("📥 TG", "🟥 HH"))
+                 or (": TG " in a and a.split(" · отв")[0] != b.split(" · отв")[0])]
+        if hh_tg:
+            problems.append(f"изменились строки TG/HH: {hh_tg}")
+        want = sum(1 for _, w, _ in picks if w == "interview")
+        got = (_interviews(after) or 0) - (_interviews(before) or 0)
+        if got != want:
+            problems.append(f"собесов в /metrics +{got}, ждали +{want}")
+        outcome_line = next((b for _, b in changed if b.startswith("   отдельно") or "→ ответили" in b), "")
+        if not changed:
+            problems.append("текст /metrics не изменился вообще")
+        detail = "; ".join(notes) + f"; строк /metrics изменилось {len(changed)} (только воронка исходов), собесов +{got}"
+        extra = f"\n{outcome_line}" if outcome_line else ""
+        return [s.fail(SECTION, what, "; ".join(problems)) if problems else s.ok(SECTION, what, detail + extra)]
+    finally:
+        db.close()
 
 
 def _probe_outcomes(db) -> tuple[str, str]:

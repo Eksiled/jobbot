@@ -10,6 +10,7 @@ HH-сопроводительное и TG-сообщение); страховк�
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -115,3 +116,170 @@ def check_256(install) -> list:
             else:
                 results.append(s.ok(SECTION, what, f"для сравнения (числа профиля в письме: {leaked or 'нет'})\n{letter}"))
     return results
+
+
+# ------------------------------------------ реальный профиль, черновики и журнал (чтение) ------------------------------------------
+
+ASKS_YEARS = ("Ищем рекрутёра на удалёнку. Обязанности: закрывать технические вакансии под ключ.\n"
+              "Для отклика обязательно напишите, сколько лет вы работаете в рекрутинге: этот срок для нас ключевой.")
+_YEARS_IN_PROFILE = re.compile(r"(\d{1,2})\+?\s*(?:лет|года|год|years?)\b", re.IGNORECASE)
+
+
+class _KvDb:
+    """Только чтение `kv` боевой БД (`mode=ro`): `person_voice.load` берёт запись голоса через `get_meta`."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def get_meta(self, key):
+        row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+
+def _ro_voice(install) -> dict:
+    """Запись голоса установки из БД (`mode=ro`); нет БД/записи — пусто."""
+    import sqlite3
+
+    from core import person_voice
+    db_path = Path(install.root) / "data" / "db.sqlite"
+    if not db_path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            return person_voice.load(_KvDb(conn))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+
+
+def _real_voice_and_drafts(install, since: str) -> tuple[dict, list[dict], str]:
+    """(голос из БД, черновики после `since` с профилем письма, пометка — почему пусто). БД `mode=ro`."""
+    import sqlite3
+
+    from core import person_voice
+    db_path = Path(install.root) / "data" / "db.sqlite"
+    if not db_path.is_file():
+        return {}, [], "базы нет — бот ещё не запускался"
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            voice = person_voice.load(_KvDb(conn))
+            rows = []
+            for table, kind in (("hh_applications", "HH"), ("tg_vacancies", "TG")):
+                rows += [{**dict(r), "kind": kind} for r in conn.execute(
+                    f"SELECT id, created_at, letter_profile, bot_draft FROM {table} WHERE bot_draft<>'' AND created_at>? "
+                    "AND letter_profile IS NOT NULL AND letter_profile<>'' ORDER BY created_at", (since,))]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return {}, [], f"БД не прочитана ({type(exc).__name__})"
+    return voice, rows, ""
+
+
+def check_256_real(install) -> list:
+    """Реальные профиль/черновики/журнал установки (только чтение). Офлайн: страховка кода на РЕАЛЬНОМ профиле (числа CV находит,
+    чужие числа нет); черновики после рестарта в «рассказе» — без чисел профиля; журнал — частота «числа профиля» в сутки.
+    Живая часть (`JOBBOT_SMOKE_LLM=1`, 1–2 вызова): вакансия прямо спрашивает срок опыта → в «рассказе» письмо отвечает числом."""
+    from core import person_voice
+    from core.letter_numbers import leaked_numbers
+    from core.text_gen import TextGen, _format_location_lines, render_profile_for_letter
+    from scripts import smoke_live_checks as s
+    from scripts.smoke_254 import log_counts, restart_info, split_contacts
+    if install is None:
+        return [s.skip(SECTION, "реальный профиль", "конфиг установки не загрузился")]
+    if not install.profiles:
+        return [s.skip(SECTION, "реальный профиль", "нет профилей")]
+    results = []
+    for key, profile in install.profiles.items():
+        text = render_profile_for_letter(profile)
+        forbidden = TextGen._forbidden_numbers("story", profile, text, "", "", [])
+        if not forbidden:
+            results.append(s.skip(SECTION, f"страховка на реальном профиле «{key}»", "в профиле нет чисел-метрик"))
+            continue
+        probe = max(forbidden, key=lambda n: (len(n), n))
+        found = leaked_numbers(f"Закрыл вакансии, результат {probe} за период. Работаю с потоком вакансий.", forbidden)
+        clean = leaked_numbers("Работаю с потоком вакансий и руководителями, подбираю людей под задачу.", forbidden)
+        good = found == [probe] and clean == []
+        results.append((s.ok if good else s.fail)(SECTION, f"страховка на реальном профиле «{key}» (офлайн)",
+                                                  f"чисел-метрик {len(forbidden)}; находит «{probe}», чистое письмо не трогает" if good
+                                                  else f"найдено {found}, на чистом {clean}"))
+    log_path = Path(install.root) / "data" / "jobbot.log"
+    since = ""
+    if log_path.is_file():
+        text_log = log_path.read_text(encoding="utf-8", errors="replace")
+        lines, since = restart_info(text_log)
+        if lines:
+            counts = log_counts(lines)
+            hours = _hours(lines)
+            per_day = f"{counts['numbers'] * 24 / hours:.1f}" if hours >= 1 else "—"
+            detail = (f"с {lines[0][:19]} ({hours:.1f} ч): «проблемы стиля … числа профиля» {counts['numbers']} "
+                      f"(всех «проблемы стиля» {counts['style']}); в пересчёте на сутки {per_day}")
+            if hours < 6:
+                results.append(s.skip(SECTION, "журнал: «числа профиля» в сутки", detail + " — наблюдений мало, перепрогон через сутки"))
+            else:
+                results.append(s.ok(SECTION, "журнал: «числа профиля» в сутки", detail))
+        else:
+            results.append(s.skip(SECTION, "журнал: «числа профиля» в сутки", "в логе нет строки старта процесса «LLM: …»"))
+    else:
+        results.append(s.skip(SECTION, "журнал: «числа профиля» в сутки", "лога нет"))
+    voice, rows, note = _real_voice_and_drafts(install, since) if since else ({}, [], "нет момента рестарта")
+    if not rows:
+        results.append(s.skip(SECTION, "черновики после рестарта: без чисел профиля в «рассказе»", note or "после рестарта писем ещё нет — перепрогон после первых писем"))
+    elif person_voice.numbers_mode(voice) != person_voice.MODE_STORY:
+        results.append(s.skip(SECTION, "черновики после рестарта: без чисел профиля в «рассказе»", "в записи голоса стоит «цифры»"))
+    else:
+        bad = []
+        for r in rows:
+            profile = install.profiles.get(r["letter_profile"])
+            if profile is None:
+                continue
+            letter = split_contacts(r["bot_draft"])
+            forbidden = TextGen._forbidden_numbers("story", profile, render_profile_for_letter(profile), "", "", _format_location_lines(profile, letter))
+            leaked = leaked_numbers(letter, forbidden)
+            if leaked:
+                bad.append(f"{r['kind']} #{r['id']}: {leaked}")
+        results.append(s.fail(SECTION, "черновики после рестарта: без чисел профиля в «рассказе»",
+                              "числа профиля (возможно, числа вакансии — её текст в БД HH не хранится): " + "; ".join(bad)) if bad
+                       else s.ok(SECTION, "черновики после рестарта: без чисел профиля в «рассказе»", f"писем {len(rows)}, чисел профиля в них нет"))
+    if os.environ.get("JOBBOT_SMOKE_LLM") != "1":
+        return results
+    from core import config as c
+    from core.config import Config
+    from core.text_gen import build_textgen
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    if gen is None:
+        return results + [s.skip(SECTION, "вакансия спрашивает срок опыта", "нейросеть не настроена")]
+    profile = next((p for p in install.profiles.values() if _YEARS_IN_PROFILE.search(render_profile_for_letter(p))), None)
+    if profile is None:
+        return results + [s.skip(SECTION, "вакансия спрашивает срок опыта", "в профилях установки нет срока опыта числом («N лет»)")]
+    years = {m.group(1) for m in _YEARS_IN_PROFILE.finditer(render_profile_for_letter(profile))}
+    cfg = Config()
+    cfg.letters.fact_check = False      # смоук про число в ответе: второй вызов проверки фактов не нужен
+    real_voice = _ro_voice(install)      # реальный голос владельца (манера + подтверждённые правила): ответ на вопрос не должен пропасть (#190 «1в»)
+    gen._voice = lambda: {**real_voice, "numbers_mode": "story"}
+    try:
+        letter = gen.cover_letter(ASKS_YEARS, profile, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
+        return results + [s.fail(SECTION, "вакансия спрашивает срок опыта", f"{type(exc).__name__}: {exc}")]
+    answered = any(re.search(rf"(?<!\d){y}\+?\s*(?:лет|года|год)\b", letter) for y in years)
+    results.append((s.ok if answered else s.fail)(SECTION, "вакансия спрашивает срок опыта: в «рассказе» письмо отвечает числом (живая)",
+                                                  f"сроки в профиле {sorted(years)}; голос: {'манера' if real_voice.get('manner') else 'без манеры'} + правил {len(real_voice.get('voice_rules') or [])}; "
+                                                  + ("ответ числом есть" if answered else "ответа числом нет") + f"\n{letter}"))
+    return results
+
+
+def _hours(lines: list[str]) -> float:
+    """Часов от строки старта до последней датированной строки журнала."""
+    from datetime import datetime
+
+    def stamp(line: str):
+        try:
+            return datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    first = stamp(lines[0])
+    last = next((m for m in map(stamp, reversed(lines)) if m is not None), None)
+    return (last - first).total_seconds() / 3600 if first and last else 0.0

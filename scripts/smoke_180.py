@@ -153,3 +153,49 @@ def main(argv: list[str]) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main(sys.argv))
+
+
+def check_180_delivered(install) -> list:
+    """Бой-часть #180 на реальных данных (БД `mode=ro`): среди доставленных карточек с `desc_sig` (подпись пишет код фикса — это
+    граница «после рестарта», дат из кода не берём) нет пар под `is_repeat`; пары «компания та же, вакансии разные» доставлены обе.
+    Мало данных — ⏭ с пометкой «перепрогон позже»."""
+    from itertools import combinations
+
+    from part_linkedin.runner import _repeat_rec
+    from scripts import smoke_live_checks as s
+    section = "#180 бой"
+    if install is None:
+        return [s.skip(section, "доставленные карточки LinkedIn", "конфиг установки не загрузился")]
+    db_path = Path(install.root) / 'data' / 'db.sqlite'
+    if not db_path.is_file():
+        return [s.skip(section, "доставленные карточки LinkedIn", "базы нет — бот ещё не запускался")]
+    try:
+        conn = sqlite3.connect(f'file:{db_path.as_posix()}?mode=ro', uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM linkedin_vacancies WHERE desc_sig IS NOT NULL AND desc_sig<>''")]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return [s.skip(section, "доставленные карточки LinkedIn", f"БД не прочитана ({type(exc).__name__}; колонки desc_sig нет — фикс не стартовал)")]
+    cfg = install.cfg.linkedin
+    kw = {'window_days': cfg.dedup_window_days, 'min_words': cfg.dedup_min_words, 'min_overlap': cfg.dedup_text_overlap}
+    delivered = [r for r in rows if r['delivered_at']]
+    suppressed = [r for r in rows if r['status'] == 'repeat']
+    bad, same_company_ok = [], []
+    for a, b in combinations(delivered, 2):
+        if a['norm_key'] == b['norm_key'] and is_repeat(_repeat_rec(a), _repeat_rec(b), **kw) is True:
+            bad.append(f"{a['linkedin_id']} + {b['linkedin_id']} ({a['company']} / {a['title']})")
+        elif a['company_slug'] and a['company_slug'] == b['company_slug'] and is_repeat(_repeat_rec(a), _repeat_rec(b), **kw) is not True:
+            same_company_ok.append(f"{a['company']}: «{a['title']}» + «{b['title']}»")
+    results = [s.fail(section, "среди доставленных карточек с desc_sig нет пар-повторов", "; ".join(bad)) if bad
+               else s.ok(section, "среди доставленных карточек с desc_sig нет пар-повторов",
+                         f"доставлено с desc_sig: {len(delivered)}, пар-повторов 0; правилом остановлено повторов (status=repeat): {len(suppressed)}; записей с desc_sig {len(rows)}")]
+    if same_company_ok:
+        results.append(s.ok(section, "разные вакансии одной компании доставляются", f"{len(same_company_ok)} пар: " + "; ".join(same_company_ok[:3])))
+    else:
+        results.append(s.skip(section, "разные вакансии одной компании доставляются",
+                              f"среди {len(delivered)} доставленных с desc_sig пар одной компании нет — данных мало, перепрогон через неделю накопления"))
+    if len(delivered) < 10 and not bad:
+        results.append(s.skip(section, "доказательная сила прогона", f"доставленных с desc_sig всего {len(delivered)} (<10) — недельный перепрогон обязателен"))
+    return results

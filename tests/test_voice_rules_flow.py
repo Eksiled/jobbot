@@ -100,7 +100,7 @@ def test_nothing_new_and_no_samples_and_no_llm():
     ctx, _ = _ctx(answers=[[]])
     msg = _Msg()
     _run(flow.propose(ctx, msg))
-    assert "Новых черт не нашёл" in msg.sent[-1] and flow.load_draft(ctx.db) is None
+    assert "Новых подходящих правил не нашёл" in msg.sent[-1] and flow.load_draft(ctx.db) is None
     ctx.db.delete_meta(person_voice.KEY)
     _run(flow.propose(ctx, msg))
     assert "Нет сохранённых образцов" in msg.sent[-1]
@@ -179,7 +179,7 @@ def test_menu_shows_current_without_profile_choice_and_removes_rule():
     _run(flow.on_callback(ctx, cb))                       # сразу текущие правила, без выбора профиля
     assert RULES[0] in cb.message.sent[-1] and RULES[2] not in cb.message.sent[-1]
     labels = [b.text for row in cb.message.markups[-1].inline_keyboard for b in row]
-    assert labels == ["🗑 1", "🗑 2", "🔁 Выделить заново"]
+    assert labels == ["🗑 1", "🗑 2", "🔁 Выделить заново", "⬅ К манере письма"]
     rm = _Cb(f"ovr:rm:{flow._tag(RULES[0])}")
     _run(flow.on_callback(ctx, rm))
     assert _rules(ctx)[0] == (RULES[0], "rejected")

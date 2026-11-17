@@ -204,8 +204,11 @@ OWNER_BAD = ["Пиши строчными буквами, без заглавн�
 def test_dimension_rules_are_dropped_before_the_person_sees_them():
     """Баг #252: правила про регистр/обращение/пунктуацию противоречили параметрам и показывались человеку."""
     assert parse_rules(_raw(OWNER_BAD + RULES[:3]), SAMPLES, [], CFG) == RULES[:3]
-    # одни правила про измерения: ответ годен, но остаётся меньше минимума → повтор (None), не «правил нет»
-    assert parse_rules(_raw(OWNER_BAD), SAMPLES, [], CFG) is None
+    # всё отсеяно по измерениям: «подходящих правил нет» ([]), а не сбой (None) — без повторного вызова нейросети
+    assert parse_rules(_raw(OWNER_BAD), SAMPLES, [], CFG) == []
+    assert parse_rules(_raw(OWNER_BAD[:2] + RULES[:1]), SAMPLES, [], CFG) == RULES[:1]     # 1 годное + 2 отсеянных ≥ минимума
+    assert parse_rules(_raw(OWNER_BAD[:1] + RULES[:1]), SAMPLES, [], CFG) is None          # мало и без «вины» фильтра — сбой
+    assert parse_rules(_raw(["x", 5]), SAMPLES, [], CFG) is None                           # мусор по-прежнему сбой
     assert parse_rules(_raw(OWNER_BAD), SAMPLES, [], CFG, min_valid=0) == []
 
 
@@ -292,3 +295,11 @@ def test_prompt_manner_block_follows_sample_language():
     gen = _gen(_raw(RULES))
     gen.extract_voice_rules(SAMPLES, [], cfg=Config(), voice=voice)
     assert "Каждая фраза с заглавной" in gen._call.call_args.args[1]
+
+
+def test_extract_all_dimension_rules_is_empty_without_retry():
+    gen = _gen(_raw(OWNER_BAD))
+    assert gen.extract_voice_rules(SAMPLES, [], cfg=Config()) == []
+    assert gen._call.call_count == 1                       # без второго вызова нейросети
+    gen = _gen("мусор", "ещё мусор")
+    assert gen.extract_voice_rules(SAMPLES, [], cfg=Config()) is None and gen._call.call_count == 2

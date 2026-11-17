@@ -206,3 +206,15 @@ def test_screen_without_rules_says_so(monkeypatch):
     msg = _Msg()
     asyncio.run(flow.show_screen(_ctx(monkeypatch), msg))
     assert "Правил голоса пока нет" in msg.edits[-1][0]
+
+
+def test_screen_has_rules_button_and_list_returns_to_screen(monkeypatch):
+    """#252: на экране манеры — кнопка «🧬 Правила голоса»; список правил возвращает на экран манеры."""
+    from part_onboard import voice_rules_flow as vrf
+    ctx = _ctx(monkeypatch)
+    msg = _Msg()
+    asyncio.run(flow.show_screen(ctx, msg))
+    buttons = [b for row in msg.edits[-1][1].inline_keyboard for b in row]
+    assert ("🧬 Правила голоса", "ovr:menu") in [(b.text, b.callback_data) for b in buttons]
+    back = [b for row in vrf.current_markup(ctx).inline_keyboard for b in row if b.callback_data == "omanner:sc"]
+    assert back and "манер" in back[0].text

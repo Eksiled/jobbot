@@ -139,9 +139,13 @@ def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg, *, 
     for sample in samples:
         sample_grams |= _ngrams(_words(sample), copy_n)
     valid: list[tuple[str, list[str]]] = []
+    dimension_dropped = 0
     for item in items:
         text = _clean(item, cfg)
-        if text is None or touches_manner_dimension(text, cfg):
+        if text is None:
+            continue
+        if touches_manner_dimension(text, cfg):
+            dimension_dropped += 1
             continue
         words = _words(text)
         if _ngrams(words, copy_n) & sample_grams:
@@ -150,7 +154,11 @@ def parse_rules(raw: Any, samples: Sequence[str], known: Iterable[str], cfg, *, 
             continue
         valid.append((text, words))
     if len(valid) < (cfg.voice_rules_min if min_valid is None else min_valid):
-        return None
+        # A shortfall caused by our own dimension filter is not a bad answer: «nothing suitable», not a retry (#252).
+        excused = dimension_dropped and (not valid or len(valid) + dimension_dropped >= (
+            cfg.voice_rules_min if min_valid is None else min_valid))
+        if not excused:
+            return None
     known_words = [_words(k) for k in known]
     fresh = [t for t, w in valid if not any(_near(w, k, cfg.voice_rules_dup_ratio) for k in known_words)]
     return fresh[:(cfg.voice_rules_max if max_rules is None else max_rules)]

@@ -187,5 +187,4 @@ def test_paren_question_text_uses_numbers_of_samples():
     samples = ["привет)\nкак дела", "ок)"]
     assert paren_counts(samples) == (2, 3)
     assert paren_question_text(samples) == "В твоих сообщениях «)» в конце 2 из 3 фраз — ставить в письмах?"
-    assert "2 of 3" in paren_question_text(samples, "en")
     assert paren_question_text(["всё хорошо, спасибо (за помощь) вам"]) is None      # скобка внутри фразы — не смайлик

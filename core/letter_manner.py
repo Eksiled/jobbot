@@ -173,13 +173,11 @@ def paren_counts(samples: Sequence[str]) -> tuple[int, int]:
     return sum(p.endswith(")") for p in phrases), len(phrases)
 
 
-def paren_question_text(samples: Sequence[str], language: str = "ru") -> str | None:
+def paren_question_text(samples: Sequence[str]) -> str | None:
     """The «)» question with the numbers from the person's own samples; None when no phrase ends with «)» (no question)."""
     found, total = paren_counts(samples)
     if not found:
         return None
-    if language == "en":
-        return f"In your messages «)» ends {found} of {total} sentences — use it in the letters?"
     return f"В твоих сообщениях «)» в конце {found} из {total} фраз — ставить в письмах?"
 
 

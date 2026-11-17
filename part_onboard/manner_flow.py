@@ -301,6 +301,8 @@ def screen_markup(manner: dict, profiles: list[tuple[str, str, bool]]):
     rows = [[(f"{title}: {value}", f"{PREFIX}p:{param}")] for param, title, value in manner_edit.describe(manner)]
     for key, title, flag in profiles:
         rows.append([(f"💰 {title}: з/п в письмах — {'да' if flag else 'нет'}", f"{PREFIX}sal:{key}:{0 if flag else 1}")])
+    from part_onboard import voice_rules_flow
+    rows.append([voice_rules_flow.menu_button()])              # #252: список правил с 🗑 — экран voice_rules_flow
     rows.append([("🔁 Пройти заново (вопросы + образцы)", f"{PREFIX}redo")])
     rows.append([("⬅ Назад", "ostyle:menu")])
     return _kb(rows)

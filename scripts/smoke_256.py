@@ -61,8 +61,7 @@ def check_256(install) -> list:
     from core.letter_numbers import leaked_numbers
     from core.text_gen import (
         _STYLE_METRICS_RULE,
-        COVER_PICK_RULE,
-        OUTREACH_FACTS_RULE,
+        AXES_NUMBERS_NOTE,
         STORY_METRICS_RULE,
         TextGen,
         render_profile_for_letter,
@@ -76,8 +75,9 @@ def check_256(install) -> list:
             story = _prompt(method, vacancy, {}, profile)
             numbers = _prompt(method, vacancy, {"numbers_mode": "numbers"}, profile)
             story_ok = (_STYLE_METRICS_RULE not in story and STORY_METRICS_RULE[russian] in story
-                        and COVER_PICK_RULE not in story and OUTREACH_FACTS_RULE not in story)
-            numbers_ok = (_STYLE_METRICS_RULE in numbers and STORY_METRICS_RULE[russian] not in numbers)
+                        and AXES_NUMBERS_NOTE[(russian, True)] in story and AXES_NUMBERS_NOTE[(russian, False)] not in story)
+            numbers_ok = (_STYLE_METRICS_RULE in numbers and STORY_METRICS_RULE[russian] not in numbers
+                          and AXES_NUMBERS_NOTE[(russian, False)] in numbers)
             results.append((s.ok if story_ok and numbers_ok else s.fail)(
                 SECTION, f"промпт {name}, {label}: «рассказ» без правила про метрики, «цифры» как раньше (офлайн)",
                 "ок" if story_ok and numbers_ok else f"рассказ={story_ok} цифры={numbers_ok}"))

@@ -182,7 +182,7 @@ def test_strong_start_rule_in_both_paths_both_modes(method, voice, vacancy, russ
 def test_strong_start_rule_is_not_a_duplicate_of_narrow_case_rule():
     text = style_rules("story", russian=True)
     assert text.count("Не начинай письмо с того, чего у кандидата нет") == 1
-    assert "не начинай с узкого нерелевантного кейса" in text
+    assert "Выбирай факты опыта" not in text      # #259: выбор фактов — три оси, а не «широта сфер»
 
 
 def test_bad_format_marker_regex_is_a_config_error():

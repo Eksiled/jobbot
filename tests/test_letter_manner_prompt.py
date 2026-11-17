@@ -131,7 +131,7 @@ def test_broken_manner_warns_once(caplog):
 def test_letter_variant_manner_label():
     from core.text_gen import letter_variant
     with_manner = _style()
-    assert letter_variant(with_manner) == 'manner'
-    assert letter_variant({}) == 'neutral'
-    assert letter_variant() == 'neutral'
-    assert letter_variant({'manner': {'capitals': 'x'}}) == 'neutral'
+    assert letter_variant(with_manner) == 'axes'
+    assert letter_variant({}) == 'axes_neutral'
+    assert letter_variant() == 'axes_neutral'
+    assert letter_variant({'manner': {'capitals': 'x'}}) == 'axes_neutral'

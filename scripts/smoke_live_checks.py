@@ -1004,6 +1004,12 @@ def check_252(install: Install | None) -> list[Result]:
     return smoke_252.check_252(install)
 
 
+def check_254(install: Install | None) -> list[Result]:
+    """Смоук #254 (проверка фактов письма + порядок концовки; синтетические профиль/письма) — сценарии в `scripts/smoke_254.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_254
+    return smoke_254.check_254(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1041,6 +1047,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#193", "смоук: голос один на человека (перенос на копиях)", lambda: check_193(install))
     results += run_check("#194", "смоук: экран манеры (параметр + з/п по профилю, на копиях)", lambda: check_194(install))
     results += run_check("#252", "смоук: правила голоса не дублируют параметры манеры", lambda: check_252(install))
+    results += run_check("#254", "смоук: проверка фактов письма и порядок концовки", lambda: check_254(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

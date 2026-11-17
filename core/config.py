@@ -1009,6 +1009,12 @@ class LettersCfg(BaseModel):
         r"\bsalary\b", r"\bcompensation\b", r"\bremuneration\b", r"\bpay\s+(?:expectations?|range)\b",
         r"\bexpected\s+pay\b", r"\bожидани\w*\s+по\s+(?:оплат|деньг|доход)\w*",
         r"[$€£₽]\s*\d", r"\d+(?:[\s.,]\d+)*\s?(?:k|к|тыс\w*|млн|m)?\s?(?:usd|eur|rub|gbp|руб\w*|долл\w*|евро|[$€£₽])(?!\w)"])
+    # Проверка фактов письма (#254): второй вызов нейросети ищет в готовом письме утверждения, которых нет в профиле или которые
+    # его искажают; при находках — перегенерация (не больше fact_check_regens раз), сбой проверки письмо не блокирует.
+    fact_check: bool = True
+    fact_check_regens: int = Field(1, ge=0)
+    fact_check_max_claims: int = Field(5, ge=1)
+    fact_check_max_tokens: int = Field(600, ge=100)
     voice_rules_min: int = Field(3, ge=1)              # правил голоса минимум в ответе нейросети (меньше — повтор, #190 Ч2)
     voice_rules_max: int = Field(6, ge=1)              # …и максимум за одно предложение
     voice_rule_min_chars: int = Field(15, ge=1)        # длина одного правила, знаков

@@ -66,6 +66,9 @@ def manner_voice() -> dict:
     return {"manner": {**manner_to_dict(manner), "stats": dict(sample_stats(SAMPLES))}, "samples": list(SAMPLES)}
 
 
+DOUBTS_PROMPT_HEAD = "Оцени первые 6 секунд"
+
+
 def _recording_gen(install, live: bool):
     """TextGen, пишущий промпты; без `live` — заглушка вместо нейросети."""
     from core import config as c
@@ -300,13 +303,28 @@ def check_192(install) -> list:
             results.append(s.fail(section, method, f"{type(exc).__name__}: {exc}"))
             continue
         text = getattr(value, "text", value)
-        joined = "\n".join(prompts).replace(vacancy, "")   # текст вакансии сам может содержать подстроки ожиданий
-        bad = [name for name, hit in (("строка ожиданий", "назови ожидания кандидата" in joined),
-                                      ("ожидания в профиле", expectation in joined)) if hit]
-        if bad or "Про зарплату и ожидания по зарплате не пиши" not in joined:
-            results.append(s.fail(section, f"{method}: з/п в промпте", ", ".join(bad) or "нет NO_SALARY_RULE"))
+        # промпт сомнений (#253) и промпт письма проверяем раздельно; без нейросети сомнения не запрашиваются
+        doubts_prompts = [p for p in prompts if p.startswith(DOUBTS_PROMPT_HEAD)]
+        letter_prompts = [p for p in prompts if not p.startswith(DOUBTS_PROMPT_HEAD)]
+        failed = []
+        for label, group, need_rule in (("промпт сомнений", doubts_prompts, False), ("промпт письма", letter_prompts, True)):
+            if not group:
+                continue
+            joined = "\n".join(group).replace(vacancy, "")   # текст вакансии сам может содержать подстроки ожиданий
+            bad = [name for name, hit in (("строка ожиданий", "назови ожидания кандидата" in joined),
+                                          ("Ожидания по зарплате", "Ожидания по зарплате" in joined),
+                                          ("категория «зарплата»", "дата выхода, зарплата" in joined),
+                                          ("ожидания в профиле", expectation in joined)) if hit]
+            if need_rule and "Про зарплату и ожидания по зарплате не пиши" not in joined:
+                bad.append("нет NO_SALARY_RULE")
+            if bad:
+                failed.append(f"{label}: " + ", ".join(bad))
+        if not letter_prompts:
+            failed.append("промпт письма не записан")
+        if failed:
+            results.append(s.fail(section, f"{method}: з/п в промпте", "; ".join(failed)))
             continue
-        detail = "промпт без з/п"
+        detail = "промпты без з/п" + (f" (сомнения: {len(doubts_prompts)}, письмо: {len(letter_prompts)})" if live else "")
         if live:
             detail += f"\n--- письмо ({len(text)} зн.):\n{text}"
         results.append(s.ok(section, f"{method}: з/п выкл по умолчанию" + (" + живое письмо" if live else " (офлайн)"), detail))

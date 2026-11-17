@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -354,11 +355,33 @@ def cover_gap_warning(text: str) -> bool:
 
 OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмотра кандидата рекрутёром для этой вакансии.
 Верни только JSON-массив до 3 объектов с полями "doubt" и "answer". Сомнения: соответствие роли,
-опыт и грейд, локация, часовой пояс и формат, дата выхода, зарплата, язык. Ответ — конкретный факт
+опыт и грейд, локация, часовой пояс и формат, дата выхода, {salary_item}язык. Ответ — конкретный факт
 ТОЛЬКО из профиля, который снимает сомнение, или пустая строка, если факта нет. Ничего не выдумывай.
 Поле "doubt" всегда пиши на русском языке. Поле "answer" пиши на языке вакансии.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}"""
+
+
+def _profile_without_salary(profile: Profile) -> Profile:
+    """#253: копия профиля без ожиданий по з/п (оригинал не трогаем)."""
+    if hasattr(profile, "model_copy"):
+        return profile.model_copy(update={"salary_expectation": ""})
+    clone = copy.copy(profile)
+    clone.salary_expectation = ""
+    return clone
+
+
+def drop_salary_doubts(doubts: list[tuple[str, str]], markers: Sequence[str]) -> list[tuple[str, str]]:
+    """#253: страховка при выключенном флаге з/п — отбросить сомнения, где сомнение или ответ говорят про деньги.
+    Маркеры — regex из `letters.salary_markers` (границы слова/структура); битый regex пропускается."""
+    patterns = []
+    for marker in markers:
+        try:
+            patterns.append(re.compile(marker, re.I))
+        except re.error:
+            logging.getLogger("jobbot").warning("[textgen] invalid salary marker %r skipped", marker)
+    return [(doubt, answer) for doubt, answer in doubts
+            if not any(p.search(doubt) or p.search(answer) for p in patterns)]
 
 
 def _parse_recruiter_doubts(raw: str) -> list[tuple[str, str]]:
@@ -1298,8 +1321,9 @@ class TextGen:
             return []
         stage = "cache"
         try:
-            profile_text = render_profile(profile)
-            key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
+            with_salary = letter_includes_salary(profile)
+            profile_text = render_profile(profile if with_salary else _profile_without_salary(profile))
+            key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text, with_salary], ensure_ascii=False).encode("utf-8")).digest()
             with _DOUBTS_CACHE_INIT_LOCK:
                 cache = getattr(self, "_doubts_cache", None)
                 if cache is None:
@@ -1312,7 +1336,8 @@ class TextGen:
                     cache.move_to_end(key)
                     return list(cache[key])
             stage = "model"
-            prompt = OUTREACH_DOUBTS_PROMPT.format(profile=profile_text, vacancy_text=vacancy_text)
+            prompt = OUTREACH_DOUBTS_PROMPT.format(
+                profile=profile_text, vacancy_text=vacancy_text, salary_item="зарплата, " if with_salary else "")
             raw = call(model, prompt, max_tokens=500, temperature=0.0)
             stage = "JSON"
             result = _parse_recruiter_doubts(raw)
@@ -1352,6 +1377,8 @@ class TextGen:
                        *, doubts: list[tuple[str, str]] | None = None, cfg) -> OutreachDraft:
         if doubts is None:
             doubts = self.recruiter_doubts(vacancy_text, profile)
+        if not letter_includes_salary(profile):   # #253: страховка — сомнения про деньги в письмо не идут
+            doubts = drop_salary_doubts(doubts, cfg.letters.salary_markers)
         text = self._outreach_with_doubts(vacancy_text, profile, with_signature, title, has_cv, doubts, cfg=cfg)
         normalized = [" ".join(doubt.casefold().split()) for doubt, _ in doubts]
         normalized = [doubt for doubt in normalized if len(doubt) >= 12]

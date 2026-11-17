@@ -1008,7 +1008,7 @@ class LettersCfg(BaseModel):
         r"(?<!\w)з\s*/\s*п(?!\w)", r"\bзарплат\w*", r"\bзаработн\w*", r"\bоклад\w*", r"\bвилк\w*", r"\bгонорар\w*",
         r"\bsalary\b", r"\bcompensation\b", r"\bremuneration\b", r"\bpay\s+(?:expectations?|range)\b",
         r"\bexpected\s+pay\b", r"\bожидани\w*\s+по\s+(?:оплат|деньг|доход)\w*",
-        r"[$€£₽]\s*\d", r"\d[\d\s.,]*\s*(?:k|к|тыс\w*|млн|m)?\s*(?:usd|eur|rub|gbp|руб\w*|долл\w*|евро|[$€£₽])(?!\w)"])
+        r"[$€£₽]\s*\d", r"\d+(?:[\s.,]\d+)*\s?(?:k|к|тыс\w*|млн|m)?\s?(?:usd|eur|rub|gbp|руб\w*|долл\w*|евро|[$€£₽])(?!\w)"])
     voice_rules_min: int = Field(3, ge=1)              # правил голоса минимум в ответе нейросети (меньше — повтор, #190 Ч2)
     voice_rules_max: int = Field(6, ge=1)              # …и максимум за одно предложение
     voice_rule_min_chars: int = Field(15, ge=1)        # длина одного правила, знаков

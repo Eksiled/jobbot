@@ -65,8 +65,9 @@ def test_prompt_has_placeholder():
     ("Сомнение", "Compensation flexible", True),
     ("Грейд", "Пять лет в найме IT", False),
     ("Срок", "Выйду через 2 недели, 100 вакансий закрыл", False),
-    ("Локация", "Работаю из Тбилиси, зарплатный проект не нужен".replace("зарплатный", "офис"), False),
-    ("Сомнение", "Работал в salaryfree-стартапе".replace("salaryfree", "ДжиЭс"), False),
+    ("Локация", "Работаю из Тбилиси, офис не нужен", False),
+    ("Сомнение", "Работал в ДжиЭс-стартапе", False),
+    ("Слово-подстрока", "Закрыл склад вакансий, соседний офис", False),
 ])
 def test_drop_salary_doubts(doubt, answer, dropped):
     assert (drop_salary_doubts([(doubt, answer)], MARKERS) == []) is dropped
@@ -76,8 +77,32 @@ def test_drop_salary_bad_regex_skipped():
     assert drop_salary_doubts([("a", "b")], ["("]) == [("a", "b")]
 
 
-def test_outreach_draft_with_passed_doubts_filtered():
-    gen, prompts = gen_with([])
-    draft = gen.outreach_draft("v", profile(False), doubts=[("Деньги", "Ожидаю 5000 USD"), ("Грейд", "Лид")], cfg=Config())
+def test_outreach_draft_doubts_filtered_via_recruiter_doubts():
+    gen, prompts = gen_with([{"doubt": "Деньги", "answer": "Ожидаю 5000 USD"}, {"doubt": "Грейд", "answer": "Лид"}])
+    draft = gen.outreach_draft("v", profile(False), cfg=Config())
     assert draft.doubts == [("Грейд", "Лид")]
-    assert "5000" not in prompts[0]
+    assert "5000" not in prompts[-1]
+
+
+def test_recruiter_doubts_direct_call_clean_without_cfg():
+    gen, _ = gen_with([{"doubt": "Деньги", "answer": "Ожидаю 5000 USD"}, {"doubt": "Грейд", "answer": "Лид"}])
+    assert gen.recruiter_doubts("v", profile(False)) == [("Грейд", "Лид")]
+    assert len(gen.recruiter_doubts("v", profile(True))) == 2   # флаг вкл — без фильтра, кэш не смешан
+
+
+def test_bad_marker_warns_once(caplog):
+    import logging
+
+    from core.text_gen import _compile_markers
+    _compile_markers.cache_clear()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            drop_salary_doubts([("a", "b")], ["(unclosed"])
+    assert caplog.text.count("invalid salary marker") == 1
+
+
+def test_amount_regex_no_catastrophic_backtracking():
+    import time
+    start = time.perf_counter()
+    drop_salary_doubts([("a", "1 " * 500 + "x")], MARKERS)
+    assert time.perf_counter() - start < 1

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -27,7 +28,7 @@ from typing import Any
 from core import person_voice, voice_learning
 from core.catalog import states_salary
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
-from core.config import ModelsCfg, Profile
+from core.config import LettersCfg, ModelsCfg, Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.language_req import LANGUAGES
 from core.letter_flags import detect_flags, flags_instruction
@@ -371,15 +372,22 @@ def _profile_without_salary(profile: Profile) -> Profile:
     return clone
 
 
-def drop_salary_doubts(doubts: list[tuple[str, str]], markers: Sequence[str]) -> list[tuple[str, str]]:
-    """#253: страховка при выключенном флаге з/п — отбросить сомнения, где сомнение или ответ говорят про деньги.
-    Маркеры — regex из `letters.salary_markers` (границы слова/структура); битый regex пропускается."""
+@functools.lru_cache(maxsize=8)
+def _compile_markers(markers: tuple[str, ...]) -> tuple[re.Pattern, ...]:
+    """Регулярки маркеров компилируются один раз на набор; битый маркер — один WARN на набор."""
     patterns = []
     for marker in markers:
         try:
             patterns.append(re.compile(marker, re.I))
         except re.error:
             logging.getLogger("jobbot").warning("[textgen] invalid salary marker %r skipped", marker)
+    return tuple(patterns)
+
+
+def drop_salary_doubts(doubts: list[tuple[str, str]], markers: Sequence[str]) -> list[tuple[str, str]]:
+    """#253: страховка при выключенном флаге з/п — отбросить сомнения, где сомнение или ответ говорят про деньги.
+    Маркеры — regex из `letters.salary_markers` (границы слова/структура); битый regex пропускается."""
+    patterns = _compile_markers(tuple(markers))
     return [(doubt, answer) for doubt, answer in doubts
             if not any(p.search(doubt) or p.search(answer) for p in patterns)]
 
@@ -1313,7 +1321,7 @@ class TextGen:
             return _ensure_code_phrases(result, phrases)
         return _finalize_contacts(_ensure_code_phrases(result, phrases), profile, include_email=False)
 
-    def recruiter_doubts(self, vacancy_text: str, profile: Profile) -> list[tuple[str, str]]:
+    def recruiter_doubts(self, vacancy_text: str, profile: Profile, *, cfg=None) -> list[tuple[str, str]]:
         model = getattr(self, "relevance_model", None)
         call = getattr(self, "_call", None)
         if not model or not callable(call):
@@ -1335,6 +1343,11 @@ class TextGen:
                 if key in cache:
                     cache.move_to_end(key)
                     return list(cache[key])
+            def clean(items):   # #253: флаг выкл — сомнения про деньги не отдаём ни одному вызывающему
+                if with_salary:
+                    return items
+                return drop_salary_doubts(items, (cfg.letters if cfg is not None else LettersCfg()).salary_markers)
+
             stage = "model"
             prompt = OUTREACH_DOUBTS_PROMPT.format(
                 profile=profile_text, vacancy_text=vacancy_text, salary_item="зарплата, " if with_salary else "")
@@ -1350,13 +1363,14 @@ class TextGen:
                 except Exception as exc:
                     logging.getLogger("jobbot").warning(
                         "[textgen] recruiter doubts retry failed: %s", type(exc).__name__)
-                    return first_russian
+                    return clean(first_russian)
                 else:
                     result = [item for item in retried if is_russian(item[0], DOUBT_RUSSIAN_SHARE)]
                     dropped = len(retried) - len(result)
                     if dropped:
                         logging.getLogger("jobbot").warning(
                             "[textgen] recruiter doubts not in Russian; dropped %d", dropped)
+            result = clean(result)
             stage = "cache"
             with lock:
                 cache[key] = tuple(result)
@@ -1376,9 +1390,7 @@ class TextGen:
                        title: str = "", has_cv: bool = True,
                        *, doubts: list[tuple[str, str]] | None = None, cfg) -> OutreachDraft:
         if doubts is None:
-            doubts = self.recruiter_doubts(vacancy_text, profile)
-        if not letter_includes_salary(profile):   # #253: страховка — сомнения про деньги в письмо не идут
-            doubts = drop_salary_doubts(doubts, cfg.letters.salary_markers)
+            doubts = self.recruiter_doubts(vacancy_text, profile, cfg=cfg)
         text = self._outreach_with_doubts(vacancy_text, profile, with_signature, title, has_cv, doubts, cfg=cfg)
         normalized = [" ".join(doubt.casefold().split()) for doubt, _ in doubts]
         normalized = [doubt for doubt in normalized if len(doubt) >= 12]

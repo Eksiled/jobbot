@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from core.letter_manner import CHOICES, GENDERS, QUESTIONS, manner_from_dict
+from core.letter_manner import ALL_QUESTIONS, CHOICES, GENDERS, PAREN_ID, manner_from_dict
 from core.voice_rules import confirmed_texts
 
 GENDER_ID = "gender"
@@ -22,21 +22,21 @@ TITLES: dict[str, str] = {
     "capitals": "Заглавные", "emoji": "Эмодзи", "paren_smiley": "«)» в конце фраз", "length": "Фразы",
     "address": "Обращение", "informality": "Неформальность", GENDER_ID: GENDER_TITLE,
 }
-PARAM_IDS: tuple[str, ...] = tuple(q.id for q in QUESTIONS) + (GENDER_ID,)
+PARAM_IDS: tuple[str, ...] = tuple(q.id for q in ALL_QUESTIONS) + (GENDER_ID,)
 
 
 def options(param: str) -> tuple[tuple[str, str], ...] | None:
     """(value, label) pairs for a parameter; unknown parameter -> None."""
     if param == GENDER_ID:
         return GENDER_OPTIONS
-    question = next((q for q in QUESTIONS if q.id == param), None)
+    question = next((q for q in ALL_QUESTIONS if q.id == param), None)
     return question.options if question else None
 
 
 def question_text(param: str) -> str | None:
     if param == GENDER_ID:
         return GENDER_QUESTION
-    question = next((q for q in QUESTIONS if q.id == param), None)
+    question = next((q for q in ALL_QUESTIONS if q.id == param), None)
     return question.text if question else None
 
 
@@ -58,8 +58,15 @@ def value_label(manner: Mapping[str, Any], param: str) -> str:
 
 
 def describe(manner: Mapping[str, Any]) -> list[tuple[str, str, str]]:
-    """[(param id, title, value in words)] for the screen, in questionnaire order, gender last."""
-    return [(p, TITLES[p], value_label(manner, p)) for p in PARAM_IDS]
+    """[(param id, title, value in words)] for the screen, in questionnaire order, gender last.
+
+    The «)» row is shown only when the person's samples had a trailing «)» (stats `paren_end` > 0) or the stored value is
+    «yes» — otherwise nobody was asked and there is nothing to change (#252).
+    """
+    stats = manner.get("stats")
+    has_parens = isinstance(stats, Mapping) and type(stats.get("paren_end")) in (int, float) and stats["paren_end"] > 0
+    return [(p, TITLES[p], value_label(manner, p)) for p in PARAM_IDS
+            if p != PAREN_ID or has_parens or manner.get(PAREN_ID) is True]
 
 
 def is_valid(param: str, value: str) -> bool:

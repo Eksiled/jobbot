@@ -272,3 +272,66 @@ def test_menu_button_starts_at_once_for_any_number_of_profiles(monkeypatch):
     assert flow.menu_button()[1] == "omanner:menu"
     asyncio.run(flow.on_callback(ctx, _Cb("omanner:menu")))
     assert flow.load_draft(ctx.db)["need"] == 2 and QUESTIONS[0].text in ctx.notifier.sent[-1]
+
+
+# --- #252: вопрос про «)» — после образцов и только если в них есть «)» в конце фраз ---
+
+PAREN_1 = "привет, глянул вашу вакансию вчера вечером, вроде подходит по задачам)\nя сделал похожее в прошлой компании)"
+PAREN_2 = "добрый день, по поводу найма: я закрыл пять позиций за квартал, процесс простой, могу рассказать подробнее"
+
+
+class _Cb:
+    def __init__(self, data):
+        self.data, self.message, self.alerts = data, _Msg(), []
+
+    async def answer(self, text=None, show_alert=False):
+        self.alerts.append(text)
+
+
+def test_paren_question_is_not_in_the_questionnaire():
+    assert all(q.id != "paren_smiley" for q in QUESTIONS)
+
+
+def test_no_parens_in_samples_means_no_question_and_false(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    flow.save_draft(ctx.db, state.accept_sample(_full(state.new_draft(2)), SAMPLE_1))
+    last = _Msg(SAMPLE_2)
+    asyncio.run(flow.on_message(ctx, last))
+    assert person_voice.load(ctx.db)["manner"]["paren_smiley"] is False
+    assert ctx.db.get_meta(flow.DRAFT_KEY) is None and not any("«)»" in t for t in last.sent)
+
+
+def test_parens_in_samples_ask_after_samples_with_numbers(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    flow.save_draft(ctx.db, state.accept_sample(_full(state.new_draft(2)), PAREN_1))
+    last = _Msg(PAREN_2)
+    asyncio.run(flow.on_message(ctx, last))
+    draft = flow.load_draft(ctx.db)
+    assert state.step(draft) == "paren" and not person_voice.exists(ctx.db)      # манера ещё не записана
+    assert "в конце 2 из 3 фраз" in last.sent[-1] and "ставить в письмах" in last.sent[-1]
+    answer = _Cb(f"{flow.PREFIX}a:{draft['run']}:paren_smiley:yes")
+    asyncio.run(flow.on_callback(ctx, answer))
+    assert person_voice.load(ctx.db)["manner"]["paren_smiley"] is True and ctx.db.get_meta(flow.DRAFT_KEY) is None
+
+
+def test_paren_answer_no_and_stale_paren_button(monkeypatch):
+    ctx, _ = _ctx(monkeypatch)
+    draft = state.accept_sample(state.accept_sample(_full(state.new_draft(2)), PAREN_1), PAREN_2)
+    flow.save_draft(ctx.db, draft)
+    early = _Cb(f"{flow.PREFIX}a:{draft['run']}:informality:formal")           # чужой вопрос на шаге «)» — устарела
+    asyncio.run(flow.on_callback(ctx, early))
+    assert early.alerts == ["Кнопка устарела."]
+    asyncio.run(flow.on_callback(ctx, _Cb(f"{flow.PREFIX}a:{draft['run']}:paren_smiley:no")))
+    assert person_voice.load(ctx.db)["manner"]["paren_smiley"] is False
+
+
+def test_state_paren_step_back_and_check():
+    draft = state.accept_sample(state.accept_sample(_full(state.new_draft(2)), PAREN_1), PAREN_2)
+    assert state.step(draft) == "paren" and state.current_question(draft).id == "paren_smiley"
+    answered = state.answer(draft, "paren_smiley", "yes")
+    assert state.step(answered) == "done" and state.final_answers(answered)["paren_smiley"] == "yes"
+    assert state.check_draft(answered) == answered and state.back(answered) == draft
+    quiet = state.accept_sample(state.accept_sample(_full(state.new_draft(2)), SAMPLE_1), SAMPLE_2)
+    assert state.step(quiet) == "done" and state.final_answers(quiet)["paren_smiley"] == "no"
+    assert state.answer(quiet, "paren_smiley", "yes") is None                  # без «)» в образцах вопроса нет
+    assert state.check_draft({**quiet, "answers": {**quiet["answers"], "paren_smiley": "yes"}}) is None

@@ -260,3 +260,35 @@ def test_extract_passes_saved_manner_to_the_prompt():
     assert gen.extract_voice_rules(SAMPLES, [], cfg=Config(), voice=voice) == RULES[:3]
     sent = gen._call.call_args.args[1]
     assert "Каждая фраза с заглавной буквы" in sent and "«)» не ставь" in sent
+
+
+def test_narrowed_markers_keep_lexical_rules_and_drop_dimension_ones():
+    """Фикс находки 1: слова-омонимы измерений («обращай внимание», «длинные слова») — лексика, а не параметры."""
+    lexical = ["Обращай внимание на детали вакансии", "Пиши короткими абзацами по делу", "Начинай с точки зрения компании",
+               "Избегай длинных слов и терминов", "Давай конкретные примеры вместо общих слов", "Keep the tone of the vacancy",
+               "Prefer long-term goals over short-term wording"]
+    for text in lexical:
+        assert touches_manner_dimension(text, CFG) is None, text
+    dimension = {"Ставь точку в конце фразы": "punctuation", "Не ставь точку": "punctuation", "Пиши на «ты»": "address",
+                 "Используй обращение к адресату по имени": "address",
+                 "Тон неформальный": "informality", "Пиши короткими фразами": "length", "Фразы длинные": "length",
+                 "Use short sentences": "length"}
+    for text, dim in dimension.items():
+        assert touches_manner_dimension(text, CFG) == dim, text
+    assert touches_manner_dimension("Пиши в дружелюбном тоне", CFG) == "informality"
+    assert touches_manner_dimension("Use a friendly tone", CFG) == "informality"
+
+
+def test_prompt_manner_block_follows_sample_language():
+    manner = parse_answers({"capitals": "upper", "emoji": "none", "paren_smiley": "no", "length": "medium",
+                            "address": "vy", "informality": "formal"})
+    voice = {"manner": {**manner_to_dict(manner), "stats": {}}}
+    en = ["Hi, I saw your vacancy yesterday and it looks like a good fit for me.\nI did something similar before.",
+          "Good afternoon, about hiring: I closed five positions last quarter, happy to share the details."]
+    gen = _gen(_raw(RULES))
+    gen.extract_voice_rules(en, [], cfg=Config(), voice=voice)
+    sent = gen._call.call_args.args[1]
+    assert "Capitalize every sentence" in sent and "Каждая фраза с заглавной" not in sent
+    gen = _gen(_raw(RULES))
+    gen.extract_voice_rules(SAMPLES, [], cfg=Config(), voice=voice)
+    assert "Каждая фраза с заглавной" in gen._call.call_args.args[1]

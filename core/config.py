@@ -1013,18 +1013,25 @@ class LettersCfg(BaseModel):
     voice_rules_dimension_markers: dict[str, list[str]] = Field(default_factory=lambda: {
         "capitals": [r"\bзаглавн\w*", r"\bпрописн\w*", r"\bстрочн\w*", r"\bрегистр\w*", r"\bс\s+(?:маленьк|больш)\w+\s+букв\w*",
                      r"\bcapitali[sz]\w*", r"\b(?:lower|upper)\s?case\b", r"\bcapital\s+letters?\b"],
-        "address": [r"\bты\b", r"\bвы\b", r"\bтебе\b", r"\bвам\b", r"\bобращ\w*", r"\bформальн\w*", r"\bофициальн\w*",
-                    r"\bformal\w*", r"\bpolite\w*"],
-        "informality": [r"\bнеформальн\w*", r"\bсленг\w*", r"\bразговорн\w*", r"\bпанибрат\w*", r"\bтон(?:а|е|у|ом)?\b",
-                        r"\binformal\w*", r"\bcasual\w*", r"\bslang\w*", r"\bcolloquial\w*", r"\btone\b"],
+        # «обращай внимание» — лексика, не обращение: «обращ*» целиком не маркер, только «обращение к/на» (форма обращения)
+        "address": [r"\bты\b", r"\bвы\b", r"\bтебе\b", r"\bвам\b", r"\bобращени[еяю]\s+(?:к|на)\b", r"\bформальн\w*",
+                    r"\bофициальн\w*", r"\bformal\w*", r"\baddress(?:ing)?\s+(?:them|him|her|the\s+\w+)\s+(?:as|with)\b"],
+        "informality": [r"\bнеформальн\w*", r"\bсленг\w*", r"\bразговорн\w*", r"\bпанибрат\w*",
+                        r"\b(?:тон|стиль)\w*\s+(?:формальн|неформальн|дружелюбн|строг|деловой|разговорн|официальн)\w*",
+                        r"\b(?:дружелюбн|строг|деловой)\w*\s+(?:тон|стил)\w*",
+                        r"\binformal\w*", r"\bcasual\w*", r"\bslang\w*", r"\bcolloquial\w*",
+                        r"\b(?:friendly|strict|chatty|business)\s+(?:tone|style|register)\b"],
         "punctuation": [r"\bскобк\w*", r"\bмноготочи\w*", r"\bтире\b", r"\bдефис\w*", r"\bвосклицательн\w*", r"\bзапят\w*",
-                        r"\bточк\w*", r"\bпунктуац\w*", r"\bзнак\w*\s+препинани\w*", r"\bparenthes\w*", r"\bbrackets?\b",
+                        r"\bточк\w*\s+(?:в\s+конце|после|вместо)\b", r"\b(?:ставь|ставить|убирай|опускай|пропускай|без)\s+(?:\w+\s+)?точк\w*",
+                        r"\bпунктуац\w*", r"\bзнак\w*\s+препинани\w*", r"\bparenthes\w*", r"\bbrackets?\b",
                         r"\bellips\w*", r"\bdash\w*", r"\bhyphen\w*", r"\bexclamation\b", r"\bcommas?\b", r"\bperiods?\b",
                         r"\bfull\s+stops?\b", r"\bpunctuation\b", r"[«\"“]\s*[()]+\s*[»\"”]", r"[:;]-?[()]"],
         "emoji": [r"\bэмодзи\b", r"\bсмайл\w*", r"\bэмотикон\w*", r"\bemoji\w*", r"\bsmileys?\b", r"\bemoticon\w*",
                   "[\U0001F300-\U0001FAFF]"],
-        "length": [r"\bдлин\w*", r"\bкоротк\w*", r"\bлаконичн\w*", r"\bразв[её]рнут\w*", r"\bshort\w*", r"\blong\w*",
-                   r"\bconcise\b", r"\bterse\b", r"\blength\b"],
+        # длина ФРАЗ: «короткие фразы/строки/предложения»; «короткими абзацами», «длинные слова» — построение/лексика, не маркер
+        "length": [r"\b(?:коротк|длинн|лаконичн|развёрнут|развернут)\w*\s+(?:фраз|строк|предложени|сообщени)\w*",
+                   r"\b(?:фраз|предложени|строк)\w*\s+(?:коротк|длинн|развёрнут|развернут)\w*", r"\bдлин\w*\s+(?:фраз|предложени|строк|сообщени)\w*",
+                   r"\b(?:short|long|brief|terse)\s+(?:sentences?|phrases?|lines?|messages?)\b", r"\bsentence\s+length\b"],
         "gender": [r"\b(?:мужск|женск)\w*", r"\bрод[аеу]?\b", r"\bgender\b"],
     })
     voice_learn_every: int = Field(2, ge=1)           # новых правленых писем на профиль до разбора «что человек меняет» (#190 Ч3)

@@ -180,3 +180,12 @@ def test_manner_rules_mixed_capitals_use_stats():
 def test_manner_rules_paren_and_emoji():
     text = manner_rules(_manner(paren_smiley=True, emoji="rare"), {}, "ru")
     assert "«)»" in text and "не в приветствии" in text and "не больше одного" in text
+
+
+def test_paren_question_text_uses_numbers_of_samples():
+    from core.letter_manner import paren_counts, paren_question_text
+    samples = ["привет)\nкак дела", "ок)"]
+    assert paren_counts(samples) == (2, 3)
+    assert paren_question_text(samples) == "В твоих сообщениях «)» в конце 2 из 3 фраз — ставить в письмах?"
+    assert "2 of 3" in paren_question_text(samples, "en")
+    assert paren_question_text(["всё хорошо, спасибо (за помощь) вам"]) is None      # скобка внутри фразы — не смайлик

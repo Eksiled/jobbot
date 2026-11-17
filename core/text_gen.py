@@ -35,6 +35,7 @@ from core.letter_lang import (
     final_is_russian,
     is_russian,
     language_rule,
+    text_language,
     wrong_language,
 )
 from core.letter_manner import manner_from_style, manner_rules
@@ -1440,7 +1441,8 @@ class TextGen:
         """
         letters = cfg.letters
         saved = manner_from_style(voice)
-        manner_lines = manner_rules(*saved, "ru", edges=False) if saved else ""
+        language = text_language(" ".join(samples)) or "ru"        # язык блока параметров — по образцам (#252)
+        manner_lines = manner_rules(*saved, language, edges=False) if saved else ""
         prompt = voice_rules_prompt(samples, known, max_chars=letters.voice_rule_max_chars, manner_lines=manner_lines)
         log = logging.getLogger("jobbot")
         for _attempt in (1, 2):

@@ -1586,3 +1586,31 @@ def test_bot_joined_set_by_process_one(tmp_path):
     rows = {r['username']: r for r in ctx.db.onboard_list()}
     assert [rows[n]['bot_joined'] for n in ('joined', 'asked', 'own')] == [1, 1, 0]
     ctx.db.close()
+
+
+def test_gate_denial_is_deferred_not_flood_and_leaves_queue_row_untouched(tmp_path):
+    """Находка 7: отказ гейта по бюджету ≠ FLOOD: попытка не считается, строка очереди не меняется."""
+    from core.resolve_gate import _day_key
+    from part_tg_monitor.channel_onboard import counts_as_join_attempt
+
+    class Client:
+        async def get_dialogs(self):
+            return []
+
+        async def get_entity(self, name):
+            raise AssertionError('сеть при исчерпанном бюджете запрещена')
+
+    ctx = _runtime_context(tmp_path)
+    ctx.db.set_meta(_day_key(ctx), str(ctx.app.cfg.tg_resolve.daily_cap))
+    ctx.db.onboard_enqueue([('a', 'push', 2)])
+    client = Client()
+
+    async def join(name, **kwargs):
+        return await join_channel(ctx, client, name, _index_dialogs_by_username, set())
+
+    result = asyncio.run(join('a'))
+    assert result.outcome == JoinOutcome.DEFERRED and not counts_as_join_attempt(result.outcome)
+    asyncio.run(process_one(ctx, client, ctx.db.onboard_next_queued(), join, _index_dialogs_by_username))
+    row = next(r for r in ctx.db.onboard_list() if r['username'] == 'a')
+    assert row['attempts'] == 0 and row['status'] == 'queued' and row['last_error'] is None
+    ctx.db.close()

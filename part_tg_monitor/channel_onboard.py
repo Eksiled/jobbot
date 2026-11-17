@@ -223,6 +223,7 @@ class JoinOutcome(Enum):
     JOIN_FAILED = 'join_failed'
     FLOOD = 'flood'
     NOT_RESOLVED = 'not_resolved'
+    DEFERRED = 'deferred'   # общий гейт резолвов отказал (бюджет/бэкофф): не сбой канала, попытка не считается
     REMOVED = 'removed'
 
 
@@ -542,7 +543,7 @@ def starter_report_text(targeted, general, direction_name, *, tick_minutes, dail
 def counts_as_join_attempt(outcome):
     """A join result spends a daily-cap slot only if a join request may have reached
     Telegram: an own subscription (found in dialogs) or a removed channel sends none."""
-    return outcome not in (JoinOutcome.ALREADY_MEMBER, JoinOutcome.REMOVED)
+    return outcome not in (JoinOutcome.ALREADY_MEMBER, JoinOutcome.REMOVED, JoinOutcome.DEFERRED)
 
 
 def final_catch_up(row):

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from datetime import UTC, datetime, timedelta
 
 from aiogram import F
@@ -26,7 +25,7 @@ from core.autopilot import (
 )
 from core.catalog import low_info_post
 from core.code_phrase import confirm_lines, phrase_keys, safe_phrases
-from core.config import profile_is_empty
+from core.config import TgResolveCfg, profile_is_empty
 from core.cv_store import cv_path_allowed
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -41,6 +40,12 @@ from core.relocation import (
     relocation_verdict,
 )
 from core.remote_geo import relocation_ready_codes
+from core.resolve_gate import (
+    SRC_OUTREACH,
+    ResolveDeferred,
+    is_permanent_resolve_error,
+    resolve_entity,
+)
 from core.scoring import (
     LOW_INFO_BADGE,
     _scores_of,
@@ -61,11 +66,17 @@ from core.text_gen import (
 from core.timeutils import local_day_bounds_utc, tz_of
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
-from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
+from part_tg_outreach.routing import (
+    author_only,
+    contact_key,
+    deferred_action,
+    entity_route,
+    resolve_retry_next,
+    resolve_retry_state,
+    target_username,
+)
 
-_resolve_lock = asyncio.Lock()
 _send_lock = send_lock
-_last_resolve = 0.0
 _active = set()
 _reply_tasks = set()
 _profile_missing_logged = False
@@ -223,13 +234,45 @@ def _manual_link(vacancy):
 
 
 async def _resolve(ctx, username):
-    global _last_resolve
-    async with _resolve_lock:
-        delay = 2.0 - (time.monotonic() - _last_resolve)
-        if delay > 0:
-            await asyncio.sleep(delay)
-        _last_resolve = time.monotonic()
-        return await ctx.tg_client.get_entity(username)
+    """Резолв получателя — только через общий гейт (замок, пауза, общий суточный бюджет, FloodWait; #7)."""
+    return await resolve_entity(ctx, ctx.tg_client, username, SRC_OUTREACH)
+
+
+def _resolve_retry_key(vac_id):
+    return f"tg_outreach_resolve_retry:{vac_id}"
+
+
+def _resolve_retry_wait(ctx, vac_id):
+    """Автопилот: вакансия в паузе после транзиентных сбоев резолва — пропускаем, не жжём бюджет каждый тик."""
+    _, until = resolve_retry_state(ctx.db.get_meta(_resolve_retry_key(vac_id)))
+    return until > datetime.now(UTC).timestamp()
+
+
+def _clear_resolve_retry(ctx, vac_id):
+    if ctx.db.get_meta(_resolve_retry_key(vac_id)):
+        ctx.db.set_meta(_resolve_retry_key(vac_id), "")
+
+
+async def _autopilot_resolve_failed(ctx, vacancy, username):
+    """Транзиентный сбой резолва в автопилоте: растущая пауза; по исчерпании попыток — needs_manual С ЯВНОЙ причиной
+    (это не вердикт «юзернейма нет»: Telegram не ответил)."""
+    cfg = getattr(ctx.app.cfg, "tg_resolve", None) or TgResolveCfg()
+    key = _resolve_retry_key(vacancy["id"])
+    fails = resolve_retry_state(ctx.db.get_meta(key))[0] + 1
+    exhausted, raw = resolve_retry_next(fails, datetime.now(UTC).timestamp(), cfg.vacancy_retry_base_minutes,
+                                        cfg.vacancy_retry_limit)
+    if not exhausted:
+        ctx.db.set_meta(key, raw)
+        ctx.log.info("[tg_outreach] автопилот: временный сбой резолва %s (%d/%d), повтор позже",
+                     username, fails, cfg.vacancy_retry_limit)
+        return
+    ctx.db.set_meta(key, "")
+    current = ctx.db.get_tg_vacancy(vacancy["id"])
+    if current is not None and current["outreach_status"] in (None, "pending"):
+        ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
+        await ctx.notifier.send(
+            f"Автопилот не смог проверить {username} (вакансия #{vacancy['id']}) за {cfg.vacancy_retry_limit} попыток из-за "
+            "временных сбоев Telegram — это не значит, что юзернейма нет. Проверь вручную." + _manual_link(vacancy))
 
 
 async def _prepare(ctx, vacancy, *, silent=False):
@@ -250,7 +293,10 @@ async def _prepare(ctx, vacancy, *, silent=False):
     if vacancy["outreach_status"] in ("sent", "needs_manual", "declined"):
         await notice("Вакансия уже обработана; проверьте её вручную.")
         return
-    username = target_username(vacancy["recruiter_contact"], vacancy["sender_username"])
+    username = target_username(vacancy["recruiter_contact"], vacancy["sender_username"], allow_author=not silent)
+    if not username and silent and author_only(vacancy["recruiter_contact"], vacancy["sender_username"]):
+        ctx.log.info("[tg_outreach] вакансия %s: контакт не опубликован, автору поста автопилот не пишет", vacancy["id"])
+        return
     if not username:
         ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="no_contact")
         await notice("Юзернейма нет — откройте вакансию вручную." + _manual_link(vacancy))
@@ -259,17 +305,30 @@ async def _prepare(ctx, vacancy, *, silent=False):
         return
     try:
         ent = await _resolve(ctx, username)
+    except ResolveDeferred as exc:
+        # Гейт отказал до сети (общий бэкофф / суточный бюджет резолвов): не вердикт, статус не трогаем.
+        ctx.log.info("[tg_outreach] резолв %s отложен гейтом (%s)", username, exc.reason)
+        await notice("Лимит резолвов Telegram на сегодня исчерпан, попробуйте позже." if exc.reason == "budget"
+                     else "Telegram-бэкофф активен, попробуйте позже.")
+        return
     except Exception as exc:
         secs = flood_seconds(exc)
         ctx.log.warning("[tg_outreach] ошибка резолва %s", username, exc_info=True)
         if secs is not None:
             set_flood_backoff(ctx, secs)
             await notice("Telegram FloodWait, аутрич на паузе.")
-        else:
+        elif is_permanent_resolve_error(exc, username):
             if silent:
                 mark_needs_manual_if_pending()
             await notice(f"Не удалось найти {username}, откройте вручную." + _manual_link(vacancy))
+        else:
+            # Сбой ≠ вердикт (класс B): сеть/«Request was unsuccessful»/таймаут — не «юзернейма нет»; статус не трогаем.
+            await notice(f"Не удалось проверить {username} (временный сбой Telegram), попробуйте позже."
+                         + _manual_link(vacancy))
+            if silent:
+                await _autopilot_resolve_failed(ctx, vacancy, username)
         return
+    _clear_resolve_retry(ctx, vacancy["id"])
     if entity_route(isinstance(ent, User), bool(getattr(ent, "bot", False)),
                     bool(getattr(ent, "megagroup", False) or getattr(ent, "broadcast", False))) != "send":
         if silent:
@@ -301,6 +360,8 @@ async def outreach_task(ctx, vac_id):
     prev = None if is_test else ctx.db.get_meta(contact_meta_key)
     header = ("🧪 Смоук: письмо уйдёт в Избранное (Saved Messages), НЕ рекрутёру"
               if is_test else f"Аутрич рекрутёру {username}")
+    if not is_test and author_only(vacancy["recruiter_contact"], vacancy["sender_username"]):
+        header += "\nℹ️ Контакт в вакансии не опубликован — пишем автору поста."
     if prev is not None:
         header = f"⚠️ Контакту {username} уже писали (вакансия #{prev}). {header}"
     options, default_key = profile_choices_for_vacancy(ctx, vacancy, "[tg_outreach]")
@@ -530,12 +591,14 @@ async def _shadow_tick(ctx):
             _warn_skipped_profile(ctx, warned, best_key, 'профиль неполный: ' + ', '.join(missing))
             continue
         text = vacancy['text'] or ''
-        username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+        username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'], allow_author=False)
         checks = autopilot_checks(text, profile, ctx.app.cfg, profiles=getattr(ctx.app, 'profiles', None) or {'default': profile},
                                   score=score, username=username)
         reason = None
         if not username:
-            reason = 'нет юзернейма рекрутёра'
+            reason = ('контакт не опубликован (только автор поста)'
+                      if author_only(vacancy['recruiter_contact'], vacancy['sender_username'])
+                      else 'нет юзернейма рекрутёра')
         elif (contacted := ctx.db.get_meta('tg_outreach_contacted:' + contact_key(username))) is not None and contacted != str(vacancy['id']):
             reason = 'рекрутёру уже писали'
         if reason is None and not first_failure(checks):
@@ -658,6 +721,8 @@ async def autopilot_tick(ctx):
                 return
             if vacancy["outreach_status"] not in (None, "pending"):
                 return
+            if _resolve_retry_wait(ctx, vacancy["id"]):
+                continue   # пауза после транзиентных сбоев резолва этой вакансии
             scores = _scores_of(ctx, vacancy, "[tg_outreach]")
             best_key = best_key_from_scores(scores)
             if best_key in warned:
@@ -672,7 +737,10 @@ async def autopilot_tick(ctx):
             if missing:
                 _warn_skipped_profile(ctx, warned, best_key, 'профиль неполный: ' + ', '.join(missing))
                 continue
-            username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'])
+            if author_only(vacancy['recruiter_contact'], vacancy['sender_username']):
+                ctx.log.info('[tg_outreach] автопилот пропустил %s: контакт не опубликован (только автор поста)', vacancy['id'])
+                continue
+            username = target_username(vacancy['recruiter_contact'], vacancy['sender_username'], allow_author=False)
             failure = first_failure(autopilot_checks(vacancy['text'] or '', profile, ctx.app.cfg,
                                                       profiles=profiles or {'default': profile},
                                                       score=score, username=username))

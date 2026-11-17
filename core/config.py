@@ -175,6 +175,36 @@ class TgMonitorCfg(BaseModel):
     sender_resolve_daily_cap: int = Field(default=20, ge=0)
 
 
+def _validate_float_pair(v: list[float]) -> list[float]:
+    if len(v) != 2 or v[0] < 0 or v[0] > v[1]:
+        raise ValueError("ожидается [min, max], где 0 <= min <= max")
+    return v
+
+
+FloatPair = Annotated[list[float], AfterValidator(_validate_float_pair)]
+
+
+class TgResolveCfg(BaseModel):
+    """Единый гейт резолвов Telegram (#7, `core/resolve_gate.py`): один замок на процесс для ВСЕХ мест
+    (discovery, онборд каналов, мониторинг, аутрич). Источники сверх этого держат свои под-лимиты
+    (`discovery.screen_resolve_daily_cap`, `tg_monitor.sender_resolve_daily_cap`, `discovery.startup_resolve_cap`)."""
+    gap_seconds: FloatPair = Field(default_factory=lambda: [2.0, 4.0])   # случайная пауза между любыми двумя резолвами
+    daily_cap: int = Field(default=150, ge=1)             # общий бюджет резолвов в сутки (все источники)
+    # Часть бюджета, которую фон не трогает: ручной аутрич («Написать») не должен упереться в потолок из-за discovery.
+    interactive_reserve: int = Field(default=30, ge=0)
+    # Таймаут сетевого вызова под замком гейта: зависший get_entity не должен держать резолвы всех мест. Таймаут = transient.
+    call_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Аутрич-автопилот: транзиентные сбои резолва ОДНОЙ вакансии — не более N раз, между попытками растущая пауза (base·2^n, мин).
+    vacancy_retry_limit: int = Field(default=3, ge=1)
+    vacancy_retry_base_minutes: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def _reserve_below_cap(self):
+        if self.interactive_reserve >= self.daily_cap:
+            raise ValueError("tg_resolve.interactive_reserve должен быть меньше daily_cap")
+        return self
+
+
 class HhSearchCfg(BaseModel):
     text: str = ""
     area: int | list[int] | None = None   # код(ы) региона/страны HH; список = несколько
@@ -1139,6 +1169,7 @@ class Config(BaseModel):
     linkedin: LinkedInCfg = Field(default_factory=LinkedInCfg)
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
+    tg_resolve: TgResolveCfg = Field(default_factory=TgResolveCfg)
     onboard: OnboardCfg = Field(default_factory=OnboardCfg)
     hashtag: HashtagDiscoveryCfg = Field(default_factory=HashtagDiscoveryCfg)
     post_search: PostSearchDiscoveryCfg = Field(default_factory=PostSearchDiscoveryCfg)

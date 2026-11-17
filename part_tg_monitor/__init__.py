@@ -48,6 +48,13 @@ from core.relocation import (
     relocation_verdict,
 )
 from core.remote_geo import geo_eligible_profiles, relocation_ready_codes
+from core.resolve_gate import (
+    SRC_MONITOR_POOL,
+    SRC_MONITOR_SENDER,
+    ResolveDeferred,
+    gate_of,
+    resolve_entity,
+)
 from core.scoring import (
     LOW_INFO_BADGE,
     apply_low_info_cap,
@@ -83,7 +90,6 @@ from part_tg_outreach.routing import (
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
 _sent_ids: set[int] = set()
 _inflight_ids: set[int] = set()
-_sender_resolve_lock = asyncio.Lock()
 _RETRY_BATCH = 10
 _RETRY_ALERT_KEY = "tg_retry_alert_pending"
 
@@ -1283,7 +1289,10 @@ async def _resolve(client: TelegramClient, ref: str, ctx: AppContext):
         if r.lower() in ("me", "self"):
             return await client.get_me()  # «Избранное» (Saved Messages)
         target = int(r) if r.lstrip("-").isdigit() else r
-        return await client.get_entity(target)
+        return await resolve_entity(ctx, client, target, SRC_MONITOR_POOL)
+    except ResolveDeferred as e:
+        ctx.log.info("[part_tg_monitor] резолв %r отложен гейтом (%s)", ref, e.reason)
+        return None
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -1385,30 +1394,32 @@ async def _sender_username(ctx, msg, sender_id, username):
         return None
     if isinstance(peer, PeerUser) and peer.user_id != sender_id:
         return None
-    async with _sender_resolve_lock:
+    try:   # дешёвые проверки (кэш, маркер сбоя, бэкофф, под-бюджет) — ДО общего замка: попадание в кэш не ждёт чужих резолвов
+        done, value, plan = _sender_plan(ctx, sender_id)
+    except Exception as exc:
+        ctx.log.warning("[part_tg_monitor] не удалось получить username отправителя %s: %s", sender_id, exc)
+        return None
+    if done:
+        return value
+    async with gate_of(ctx).session(ctx, SRC_MONITOR_SENDER) as slot:
         fail_key = None
         resolving = False
         try:
-            key = f"tg_user_uname:{sender_id}"
-            cached = ctx.db.get_meta(key)
-            if cached is not None:
-                return cached if cached.startswith("@") else None
-            client = getattr(ctx, "tg_client", None)
-            if client is None or in_flood_backoff(ctx):
-                return None
-            from core.timeutils import local_day_start_utc
-            day = local_day_start_utc(ctx.app.cfg)
-            fail_key = f"tg_user_uname_fail:{sender_id}:{day}"
-            if ctx.db.get_meta(fail_key) is not None:
-                return None
-            budget_key = f"tg_sender_resolves:{day}"
-            used = int(ctx.db.get_meta(budget_key) or 0)
-            if used >= ctx.app.cfg.tg_monitor.sender_resolve_daily_cap:
-                return None
-            # Reserve before the call, including failed attempts; the sender resolve lock serializes it.
+            # Замок взят только ради реального сетевого резолва; пока ждали, мог дорезолвить параллельный вызов — перепроверка.
+            done, value, plan = _sender_plan(ctx, sender_id)
+            if done:
+                return value
+            client, key, fail_key, budget_key, used = plan
+            # Reserve before the call, including failed attempts; the shared resolve gate serializes it.
             ctx.db.set_meta(budget_key, str(used + 1))
             resolving = True
-            ent = await client.get_entity(sender_id)
+            try:
+                ent = await slot.get_entity(client, sender_id)
+            except ResolveDeferred as deferred:
+                # Gate refused before any network call (flood backoff / global budget): not a verdict, refund.
+                ctx.db.set_meta(budget_key, str(used))
+                ctx.log.info("[part_tg_monitor] resolve of sender %s deferred by gate (%s)", sender_id, deferred.reason)
+                return None
             if not isinstance(ent, User) or ent.id != sender_id:
                 raise ValueError("sender resolve returned a different entity")
             resolving = False
@@ -1427,6 +1438,28 @@ async def _sender_username(ctx, msg, sender_id, username):
             ctx.log.warning("[part_tg_monitor] не удалось получить username отправителя %s: %s",
                             sender_id, exc)
             return None
+
+
+def _sender_plan(ctx, sender_id):
+    """Чистая по сети проверка перед резолвом автора: (done, value, plan). done=True — ответ готов (кэш/запрет/бэкофф/бюджет),
+    иначе plan=(client, cache_key, fail_key, budget_key, used) для резолва."""
+    key = f"tg_user_uname:{sender_id}"
+    cached = ctx.db.get_meta(key)
+    if cached is not None:
+        return True, (cached if cached.startswith("@") else None), None
+    client = getattr(ctx, "tg_client", None)
+    if client is None or in_flood_backoff(ctx):
+        return True, None, None
+    from core.timeutils import local_day_start_utc
+    day = local_day_start_utc(ctx.app.cfg)
+    fail_key = f"tg_user_uname_fail:{sender_id}:{day}"
+    if ctx.db.get_meta(fail_key) is not None:
+        return True, None, None
+    budget_key = f"tg_sender_resolves:{day}"
+    used = int(ctx.db.get_meta(budget_key) or 0)
+    if used >= ctx.app.cfg.tg_monitor.sender_resolve_daily_cap:
+        return True, None, None
+    return False, None, (client, key, fail_key, budget_key, used)
 
 
 def _entity_label(entity) -> str | None:

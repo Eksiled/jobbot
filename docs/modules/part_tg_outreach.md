@@ -58,7 +58,7 @@
   посчитанные при приёме (`filtering.classify_apply`).
 - `_prepare(ctx, vacancy, *, silent)` — гейты до отправки: метод = telegram и не forward; статус не
   sent/needs_manual; есть юзернейм (`target_username`); доступность (`_available`); резолв
-  (`_resolve`, троттлинг 2с + лок); маршрут (`entity_route` = send только для живого юзера, не бот/канал/группа).
+  (`_resolve` → общий гейт `core/resolve_gate`: замок + пауза + общий суточный бюджет; `ResolveDeferred` = отложить, статус не трогаем); маршрут (`entity_route` = send только для живого юзера, не бот/канал/группа).
 - `_deliver(ctx, …, auto, expected_status=None, cv_path="")` — под `_send_lock`. **Статус пишется в БД ДО уведомления**
   (сбой нотификации не вызовет повторную отправку). Ручной путь: гейт `current != expected_status` (TOCTOU —
   не слать, если статус сменился во время диалога). Обработка ошибок отправки: `PeerFloodError` → спам-флаг
@@ -155,7 +155,7 @@
 - **Пустой профиль (`core.config.profile_is_empty(ctx.app.profile)`, 12.11) — блок отправки:** кнопки `tgout:`/`tgmail:` →
   алерт «Профиль не найден — пройди /onboard» (без LLM); `outreach_task`/`mail_task`/`_deliver` → `core.onboard_gate.PROFILE_REQUIRED_TEXT` (#150 К5),
   `outreach_status` НЕ меняется; `autopilot_tick` (тень и вкл) — тихий выход, WARN раз за процесс (`_profile_missing_logged`).
-- **Анти-бан:** резолв троттлится (2с + лок, `_resolve`); отправка под `_send_lock`; дневной лимит
+- **Анти-бан:** резолв — через общий гейт `core/resolve_gate` (замок, пауза `tg_resolve.gap_seconds`, общий бюджет с резервом для ручного аутрича, FloodWait тормозит все места; #7/#251); сбой резолва ≠ вердикт: `needs_manual` только при постоянной ошибке (`is_permanent_resolve_error`), сеть/«Request was unsuccessful»/таймаут/отказ гейта — статус не меняется; автопилот при транзиентных сбоях пробует вакансию не более `tg_resolve.vacancy_retry_limit` раз с растущей паузой (meta `tg_outreach_resolve_retry:<id>` = «сбоев|epoch»; `resolve_retry_state`, `resolve_retry_next` в `routing`), по исчерпании — `needs_manual` с явным текстом «не значит, что юзернейма нет». Адресат (#251 п.1, решение «1в» 17.11): `target_username(contact, sender, allow_author=)` — опубликованный `@контакт`; автор поста (`sender_username`) — ТОЛЬКО в ручном аутриче, в заголовке диалога пометка «контакт не опубликован — пишем автору поста» (`author_only`); автопилот и тень зовут с `allow_author=False`: такие вакансии пропускают (в тени причина «контакт не опубликован (только автор поста)», статус не меняется); отправка под `_send_lock`; дневной лимит
   (`_limited`); FloodWait → общий бэкофф; PeerFlood → жёсткий стоп аутрича до ручного включения.
 - **Класс B:** транзиентные сбои (FloodWait) → pending/бэкофф (ретраибельно), НЕ needs_manual; статус
   до нотификации (идемпотентность отправки).

@@ -21,7 +21,7 @@
   (part_hh проверяет между вакансиями). **Резолв id резюме (авто-резолв):** `resume_ids` (ключ биндинга →
   резолвнутый hh_id из живого списка HH) · `hh_resume_ids_resolved` · `hh_resume_ids_attempts` (кап попыток;
   ставит `part_hh.ensure_resume_ids`, имеет приоритет над конфиг-`hh_id`).
-- **Анти-бан:** `tg_flood_until` (monotonic-дедлайн паузы авто-подписок по FloodWait).
+- **Анти-бан:** `tg_flood_until` (monotonic-дедлайн паузы авто-подписок по FloodWait) · `tg_resolve_gate` (единый гейт резолвов, лениво через `core.resolve_gate.gate_of`, см. `resolve_gate.md`).
 - **Фоновые петли:** `background_tasks`/`background_status` — именованные, трекаются и
   перезапускаются после необработанного сбоя (см. `core/background`, `core/health`).
 

@@ -146,8 +146,8 @@
   всё ещё «не дубль», резолв автора `_sender_username`;
   (3) ПОД локом — авторитетный дедуп, `low_match`/запись скоров, **v2-тень (`with_v2`, `_V2_TIMEOUT`=15 с) — осталась под локом
   сознательно**, запись `sender_username`, апгрейд метода, карточка, send, учёт. `_process_message` под локом держит только
-  перепроверку `tg_seen` + `add_tg_vacancy` + лог ingest. Резолвы автора сериализует свой `_sender_resolve_lock` (анти-бан: не
-  параллельно; RMW дневного бюджета `tg_sender_resolves:<день>` атомарен). `_inflight_ids` (в памяти) — строки, которые сейчас
+  перепроверку `tg_seen` + `add_tg_vacancy` + лог ingest. Кэш/маркер сбоя/бэкофф/под-бюджет проверяются ДО замка (`_sender_plan`), замок — только на сетевой резолв. Резолвы автора идут через общий гейт `core/resolve_gate` (`gate.session(ctx, SRC_MONITOR_SENDER)`; анти-бан: не
+  параллельно, пауза, общий бюджет; отказ гейта → возврат бюджета, НЕ `fail_key`; RMW дневного бюджета `tg_sender_resolves:<день>` атомарен). `_inflight_ids` (в памяти) — строки, которые сейчас
   доставляет live-путь или ретрай: `_retry_pending` их пропускает; после `failed` ретрай пишет `_retry_failure` под локом только при
   CAS (`status='new'` и тот же `retry_count`). Цена: копии одного поста, пришедшие одновременно из разных каналов, обе проходят
   предпроверку и обе тратят v1-скоринг (дубль отсекается под локом). **Порядок карточек ≠ порядок постов — осознанно** (решение владельца 11.11): карточка уходит, когда закончен её скоринг, быстрый пост может обогнать медленный. **v2-тень под локом (≤15 с) — оставлена до разбора v2 ~18.11** (решение владельца 11.11). Тесты `tests/test_tg_delivery_lock_scope.py`.
@@ -210,7 +210,7 @@
   (не пересекаться с ручными триггерами), с `mark_progress` на каждом шаге.
 - `screen_channel` — резолв → посты → фильтр → rate, пишет в БД. **FloodWait на резолве → `set_flood_backoff`
   + выход, канал НЕ помечается invalid** (класс B: сбой резолва ≠ вердикт по каналу). Только permanent-ошибки
-  → invalid. **Классификатор `is_permanent_resolve_error(e, username)` (чистый, класс A, B96/#178):** постоянный отказ =
+  → invalid. **Классификатор `is_permanent_resolve_error(e, username)` (чистый, класс A, B96/#178; живёт в `core/resolve_gate`, discovery реэкспортирует):** постоянный отказ =
   RPC-имя из `_PERMANENT_CHANNEL_ERRORS` ИЛИ `ValueError` с `__cause__` `UsernameNotOccupiedError` ИЛИ сообщение РОВНО
   `Cannot find any entity corresponding to "<username>"` (Telethon `get_entity(str)` бросает ValueError, не RPC); прочие
   ValueError («Request was unsuccessful N time(s)») и сетевые — transient. **Инвариант (класс B):** сетевые сбои (`is_network_error`: `OSError`/`ConnectionError`/`TimeoutError`) в счётчик НЕ идут — `{retry, network}`, стоп батча, кандидат не тронут. Прочий transient («Request was unsuccessful N time(s)») → `db.record_resolve_failure(username)` (запись `discovery/resolve_fail` в `action_log` без миграции + число сбоев после последнего успеха): < `discovery.resolve_fail_limit` (по умолч. 3) → `{deferred}` (батч идёт дальше, кандидат уходит в конец очереди — `get_screen_candidates` сортирует по времени последнего несброшенного сбоя), на пороге → `invalid`. Успешный резолв → `db.reset_resolve_failures` (отметка `resolve_ok`, только если сбои были) — счётчик «подряд». Резолв резервирует дневной бюджет ДО вызова, поэтому без лимита один кандидат жёг бюджет вечно. FloodWait в счётчик не идёт. Тест-канарейка гоняет реальный `telethon` из venv: упадёт при смене текстов `ValueError`.

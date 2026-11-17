@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import part_tg_monitor.discovery as discovery
-from core.config import NegationCfg
+from core.config import NegationCfg, TgResolveCfg
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
@@ -112,7 +112,9 @@ def test_neutral_screen_mixed_directions_warn_once_and_keep_known(unknown, caplo
 
 def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
          daily_budget: int = 20):
-    db = SimpleNamespace(asked_limit=None, resolves_used=0)
+    meta = {}
+    db = SimpleNamespace(asked_limit=None, resolves_used=0, get_meta=meta.get,
+                         set_meta=meta.__setitem__, log=lambda *a, **k: None)
 
     def get_candidates(status=None, limit=200):
         db.asked_limit = limit
@@ -133,7 +135,7 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
     db.reserve_discovery_screen_resolve = reserve_resolve
     dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
-    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
+    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg, tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
                                               general=SimpleNamespace(timezone="UTC")))
     return SimpleNamespace(app=app, db=db, monitoring_active=monitoring,
                            tg_flood_until=flood_until,
@@ -449,11 +451,13 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
     filt = SimpleNamespace()
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
+            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
+            general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
         tg_client=Client(), tg_flood_until=0.0, textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
-                           reset_resolve_failures=lambda _u: None),
-        log=SimpleNamespace(warning=lambda *args: None),
+                           reset_resolve_failures=lambda _u: None,
+                           get_meta=lambda _k: None, set_meta=lambda *_a: None, log=lambda *a, **k: None),
+        log=SimpleNamespace(warning=lambda *args: None, info=lambda *args: None),
     )
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
@@ -473,10 +477,12 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
-            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3))),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3),
+            general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
         tg_client=Client(), textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
-        log=SimpleNamespace(warning=lambda *args: None),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           get_meta=lambda _k: None, set_meta=lambda *_a: None, log=lambda *a, **k: None),
+        log=SimpleNamespace(warning=lambda *args: None, info=lambda *args: None),
     )
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
@@ -1023,3 +1029,50 @@ def test_resolve_fail_queries_use_action_log_index(tmp_path):
 def discovery_db_last_fail():
     from core.db import _LAST_RESOLVE_FAIL
     return _LAST_RESOLVE_FAIL
+
+
+# ---- второй заход (находки ревью 3, 4): гейт и скрининг кандидатов ----
+def test_exhausted_gate_budget_still_screens_hashed_candidates_but_not_username_resolves(monkeypatch):
+    from core.resolve_gate import _day_key
+    calls = []
+
+    async def fake_screen(ctx, username, row=None):
+        calls.append((username, row is not None))
+        return {"username": username, "status": "screened"}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake_screen)
+    ctx = _ctx(pool_n=4)
+    old = ctx.db.get_screen_candidates
+    ctx.db.get_screen_candidates = lambda h, limit: [
+        {**row, "channel_id": 1 if i % 2 == 0 else None, "access_hash": 2 if i % 2 == 0 else None}
+        for i, row in enumerate(old(h, limit))]
+    ctx.db.set_meta(_day_key(ctx), str(ctx.app.cfg.tg_resolve.daily_cap))   # общий бюджет гейта исчерпан
+    asyncio.run(screen_candidates(ctx, limit=10))
+    assert [hashed for _u, hashed in calls] == [True, True]    # peer есть — сеть не нужна — идут; по юзернейму — нет
+    assert ctx.db.resolves_used == 0                           # под-бюджет discovery не тронут
+
+
+def test_gate_denial_refunds_discovery_sub_budget(monkeypatch):
+    released = []
+
+    async def fake_screen(ctx, username, row=None):
+        return {"username": username, "status": "candidate", "retry": True, "gate": True}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake_screen)
+    ctx = _ctx(pool_n=3)
+    ctx.db.release_discovery_screen_resolve = released.append
+    asyncio.run(screen_candidates(ctx, limit=10))
+    assert released == ["c0"]                                  # резерв возвращён, батч остановлен
+
+
+def test_release_discovery_screen_resolve_removes_only_latest_started(tmp_path):
+    db = DB(tmp_path / "rel.sqlite")
+    try:
+        assert db.reserve_discovery_screen_resolve("2000-01-01", 5, "a")[0]
+        assert db.reserve_discovery_screen_resolve("2000-01-01", 5, "a")[0]
+        db.release_discovery_screen_resolve("a")
+        assert db.discovery_screen_resolves_since("2000-01-01") == 1
+        db.release_discovery_screen_resolve("nobody")
+        assert db.discovery_screen_resolves_since("2000-01-01") == 1
+    finally:
+        db.close()

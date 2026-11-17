@@ -8,7 +8,7 @@ import pytest
 from telethon.tl.types import Channel, User
 from test_scoring_v2_profiles import profiles
 
-from core.config import App, Config, Profile
+from core.config import App, Config, Profile, TgResolveCfg
 from core.notify import CHOOSE_CANCEL, Decision
 from core.text_gen import OutreachDraft
 from part_onboard import voice_learning_flow
@@ -279,7 +279,7 @@ def context():
                           tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20,
                               autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
                               shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70),
-                          resumes=[], letters=Config().letters)
+                          resumes=[], letters=Config().letters, tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))
 
     profile, _ = profiles()
     profile.headline = 'Recruiter'
@@ -675,7 +675,6 @@ def test_profile_for_vacancy_missing_match_scores_uses_default():
 def test_happy_and_duplicate(monkeypatch):
     import part_tg_outreach as outreach
     monkeypatch.setattr(outreach, 'letter_variant', Mock(return_value='tone'))
-    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'sent'
@@ -803,13 +802,11 @@ def test_repeat_contact_warns_but_can_send(monkeypatch):
 
 
 def test_skip(monkeypatch):
-    import part_tg_outreach as outreach
-    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     ctx.notifier.confirm.return_value = Decision('skip', '')
     run(ctx)
     assert ctx.db.row['outreach_status'] == 'deferred'
-    assert not ctx.db.meta
+    assert not [k for k in ctx.db.meta if not k.startswith('tg_resolves:')]   # счётчик резолвов гейта — не контакт
     ctx.tg_client.send_message.assert_not_awaited()
 
 
@@ -884,7 +881,6 @@ def test_block_before_resolve(reason, monkeypatch):
     ('UserIsBlockedError', 'needs_manual', False, False)])
 def test_send_errors(name, status, pause, disabled, monkeypatch):
     import part_tg_outreach as outreach
-    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     backoff = Mock()
     monkeypatch.setattr(outreach, 'set_flood_backoff', backoff)
     ctx = context()
@@ -929,8 +925,6 @@ def test_auto_deliver_does_not_send_deferred():
 
 @pytest.mark.parametrize('entity', [User(id=1, bot=True), Channel(id=1, title='channel', photo=None, date=None)])
 def test_nonhuman(entity, monkeypatch):
-    import part_tg_outreach as outreach
-    monkeypatch.setattr(outreach, '_last_resolve', -1000000)
     ctx = context()
     ctx.tg_client.get_entity.return_value = entity
     run(ctx)
@@ -996,3 +990,86 @@ def test_confirmation_warnings_flag_template_closing():
     draft = 'Опыт в найме. Спасибо за внимание'
     for warnings in (_draft_warnings(ctx, Profile(), draft, ''), _guard_cover(ctx, draft)):
         assert any('шаблонный финал' in line for line in warnings)
+
+
+# ---- #251: анти-бан аутрича поверх общего гейта резолвов (#7) ----
+def test_resolve_budget_exhausted_defers_without_network_or_status_change():
+    """Общий суточный бюджет резолвов исчерпан: сети нет, статус вакансии не трогаем (отказ гейта ≠ «нет юзернейма»)."""
+    from core.resolve_gate import used_today
+    ctx = context()
+    ctx.app.cfg.tg_resolve = TgResolveCfg(gap_seconds=[0, 0], daily_cap=2, interactive_reserve=1)
+    ctx.db.set_meta(_budget_key(ctx), '2')
+    assert used_today(ctx) == 2
+    run(ctx)
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] is None
+    ctx.notifier.send.assert_awaited()
+
+
+def _budget_key(ctx):
+    from core.resolve_gate import _day_key
+    return _day_key(ctx)
+
+
+@pytest.mark.parametrize('error,status', [
+    (type('UsernameNotOccupiedError', (Exception,), {})('no such user'), 'needs_manual'),
+    (ValueError('Request was unsuccessful 5 time(s)'), None),
+    (ConnectionError('network down'), None)])
+def test_autopilot_resolve_failure_only_permanent_is_verdict(error, status):
+    """Класс B: транзиентный сбой резолва не превращается в needs_manual («юзернейма нет»); постоянный — да."""
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.tg_client.get_entity.side_effect = error
+    result = asyncio.run(outreach._prepare(ctx, ctx.db.row, silent=True))
+    assert result is None
+    assert ctx.db.row['outreach_status'] == status
+
+
+def test_peerflood_stops_outreach_without_retry():
+    """PeerFlood: одна попытка отправки, аутрич выключен durable; повторный запуск не резолвит и не отправляет."""
+    ctx = context()
+    ctx.tg_client.send_message.side_effect = type('PeerFloodError', (Exception,), {})()
+    run(ctx)
+    assert ctx.tg_client.send_message.await_count == 1
+    assert ctx.db.get_meta('tg_outreach_disabled')
+    resolves = ctx.tg_client.get_entity.await_count
+    ctx.db.row['outreach_status'] = None
+    run(ctx)
+    run(ctx)
+    assert ctx.tg_client.send_message.await_count == 1
+    assert ctx.tg_client.get_entity.await_count == resolves
+
+
+def test_no_published_or_author_contact_means_no_contact_and_no_resolve():
+    ctx = context()
+    ctx.db.row.update(recruiter_contact='mail me: hr@example.com', sender_username='<no username>')
+    run(ctx)
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] == 'no_contact'
+
+
+# ---- #251 п.1, решение «1в»: автор поста — адресат только в ручном аутриче, с пометкой ----
+def test_author_only_routing():
+    from part_tg_outreach.routing import author_only
+    assert target_username('', '@authorx', allow_author=False) is None
+    assert target_username('', '@authorx') == '@authorx'
+    assert target_username('@pubuser', '@authorx', allow_author=False) == '@pubuser'
+    assert author_only('no contact here', '@authorx')
+    assert not author_only('@pubuser', '@authorx') and not author_only('', None)
+
+
+def test_manual_outreach_takes_post_author_with_note():
+    ctx = context()
+    ctx.db.row.update(recruiter_contact=None, sender_username='@authorx')
+    run(ctx)
+    ctx.tg_client.get_entity.assert_awaited_once_with('@authorx')
+    header = ctx.notifier.confirm.await_args.kwargs['header']
+    assert 'контакт в вакансии не опубликован' in header.lower() and '@authorx' in header
+
+
+def test_published_contact_has_no_author_note():
+    ctx = context()
+    run(ctx)
+    assert 'не опубликован' not in ctx.notifier.confirm.await_args.kwargs['header']

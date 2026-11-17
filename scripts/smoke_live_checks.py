@@ -17,7 +17,8 @@
 фейковым открывателем (запросов в сеть нет).
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
-Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 51 платный вызов нейросети (счётчик печатается в конце); без переменной — 0.
+Смоук #258 (B100, имя кандидата в приветствии) — `scripts/smoke_258.py`: проверка кодом на синтетике; живая — TG из кэша писем.
+Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 59 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -1024,6 +1025,12 @@ def check_256(install: Install | None) -> list[Result]:
     return smoke_256.check_256(install) + smoke_256.check_256_real(install)
 
 
+def check_258(install: Install | None) -> list[Result]:
+    """Смоук #258 (B100: имя кандидата не в приветствии письма; синтетика + TG-вакансии из кэша) — `scripts/smoke_258.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_258
+    return smoke_258.check_258(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1064,6 +1071,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#254", "смоук: проверка фактов письма и порядок концовки", lambda: check_254(install))
     results += run_check("#255", "смоук: формат/город не повторяются в теле, начало не со слабости", lambda: check_255(install))
     results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
+    results += run_check("#258", "смоук: имя кандидата не в приветствии письма", lambda: check_258(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

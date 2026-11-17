@@ -42,6 +42,7 @@ from core.letter_lang import (
     wrong_language,
 )
 from core.letter_manner import manner_from_style, manner_rules
+from core.letter_name import name_in_opening
 from core.letter_numbers import forbidden_numbers, leaked_numbers, numbers_instruction
 from core.letter_order import (
     FormatSpec,
@@ -1093,7 +1094,7 @@ def render_profile_for_letter(profile: Profile) -> str:
         company = entry.get("company", "") or ""
         entries.append({**{key: sanitize(value) for key, value in entry.items() if key != "company"},
                         "company": company_product_type(company, profile) or "прошлое место"})
-    fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
+    fields = ("headline", "target_roles", "location", "salary_expectation", "summary",       # без имени: B100 (#258)
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
     if not letter_includes_salary(profile):
@@ -1459,6 +1460,9 @@ class TextGen:
                          + " Предыдущий вариант был на другом языке, перепиши письмо целиком на нужном языке.")
         names_note = ("\n\nNever include these forbidden names: " + ", ".join(names)
                       + ". Rewrite the letter without them.")
+        name_note = ("\n\nDo not write the candidate's own name anywhere in the letter, least of all in the greeting or the first "
+                     "sentence (no «Здравствуйте, <имя>»): greet without a name and start with the role and the match. "
+                     "Rewrite the letter without the name.")
         notes: list[str] = []
 
         def retry(note: str, reason: str) -> None:
@@ -1479,6 +1483,8 @@ class TextGen:
             retry(language_note, "язык письма не совпал с языком вакансии")
         if letter_company_leaks(result, profile):
             retry(names_note, "название компании в письме")
+        if name_in_opening(result, getattr(profile, "name", "") or ""):
+            retry(name_note, "имя кандидата в начале письма")
         if language_note not in notes and wrong_language(result, russian):
             retry(language_note, "язык письма не совпал с языком вакансии после повтора по имени компании")
         if wrong_language(result, russian):

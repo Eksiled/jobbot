@@ -75,3 +75,24 @@ def test_long_list_triggers_retry_with_instruction():
         evidence=[fact], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1))
     assert "перечень из" in prompts[1][0] and report["paragraphs"][0]["ok"]
     assert "Smart Contract Engineers, Backend и DevOps." in letter
+
+
+def test_verified_title_accepts_nominative_form_with_same_words():
+    post = "Ищу рекрутера в свою команду. Требуется Руководителя направления по подбору персонала со знанием английского языка."
+    assert lb.verified_title("Рекрутер", post) == "Рекрутер"
+    assert lb.verified_title("Руководитель направления по подбору персонала со знанием английского языка", post)
+    assert lb.verified_title("Старший рекрутер", post) == ""            # слово «старший» не из поста
+    assert lb.verified_title("Рекрутер по подбору в крипто", post) == ""   # «крипто» не из поста
+    assert lb.verified_title("Senior HR Manager", "Нужен рекрутер") == ""
+
+
+def test_years_phrase_is_experience_in_profession_not_in_specialty():
+    ru = lb.introduction("Иван", "Recruitment Lead", 6, True, "", lb.BuilderConfig(), random.Random(1))
+    assert "В рекрутинге 6 лет." in ru and "в этой специальности" not in ru.lower()
+    en = lb.introduction("Ivan", "Senior IT Recruiter", 1, False, "", lb.BuilderConfig(), random.Random(1))
+    assert "1 year in recruitment." in en
+    pm = lb.introduction("Иван", "HR Tech Project Manager", 2, True, "", lb.BuilderConfig(), random.Random(1))
+    assert "В управлении проектами 2 года." in pm
+    other = lb.introduction("Иван", "Chef", 3, True, "", lb.BuilderConfig(), random.Random(1))
+    assert "В этой сфере 3 года." in other
+    assert lb.profession_phrase("Talent Acquisition Partner", False) == "talent acquisition"

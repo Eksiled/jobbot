@@ -73,6 +73,14 @@ ADJACENT_INTRO = {
     "en": ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.",
            "Tasks close to this role are familiar to me."],
 }
+# профессия для срока в представлении: (стем слова специальности, «в …» по-русски, «in …» по-английски); нет в таблице: «в этой сфере»
+PROFESSION_PHRASES = (
+    ("recru", "рекрутинге", "recruitment"), ("talen", "подборе персонала", "talent acquisition"), ("sourc", "сорсинге", "sourcing"),
+    ("proje", "управлении проектами", "project management"), ("produ", "управлении продуктом", "product management"),
+    ("analy", "аналитике", "analytics"), ("devel", "разработке", "software development"), ("marke", "маркетинге", "marketing"),
+    ("sales", "продажах", "sales"), ("accou", "бухгалтерии", "accounting"), ("desig", "дизайне", "design"),
+    ("рекру", "рекрутинге", "recruitment"), ("проек", "управлении проектами", "project management"),
+)
 # строка про вакансию в представлении: (с названием, без названия). Название вставляется дословно, как в вакансии
 VACANCY_LINES = {
     "ru": [("Откликаюсь на вакансию «{title}».", "Откликаюсь на вашу вакансию."), ("Пишу по поводу вакансии «{title}».", "Пишу по поводу вашей вакансии."),
@@ -111,6 +119,7 @@ class BuilderConfig:
     excluded_labels: tuple[str, ...] = EXCLUDED_LABELS
     summary_patterns: tuple[str, ...] = SUMMARY_PATTERNS
     evaluative_stems: tuple[str, ...] = EVALUATIVE_STEMS
+    profession_phrases: tuple[tuple[str, str, str], ...] = PROFESSION_PHRASES
     vacancy_lines: dict[str, list[tuple[str, str]]] = field(default_factory=lambda: {k: list(v) for k, v in VACANCY_LINES.items()})
     adjacent_intro: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ADJACENT_INTRO.items()})
     min_fact_words: int = 6
@@ -317,12 +326,31 @@ def specialty_label(headline: str) -> str:
 
 
 def verified_title(candidate: str, vacancy_text: str, max_len: int = 100) -> str:
-    """Название роли, которое нейросеть вытащила из поста: годится, только если оно ДОСЛОВНО есть в тексте вакансии (без учёта регистра и
-    пробелов). Иначе "" (в представлении будет нейтрально «на вашу вакансию»)."""
+    """Название роли из поста (12а): нейросеть приводит его к именительному падежу, код принимает, только если слова те же: каждое слово
+    названия совпадает по основе (первые 5 знаков; короткие слова целиком) со словом текста вакансии. Иначе "" (в представлении будет
+    нейтрально «на вашу вакансию»)."""
     cand = re.sub(r"\s+", " ", (candidate or "").strip(" \t\"'«»“”"))
     if not cand or len(cand) > max_len:
         return ""
-    return cand if cand.lower() in re.sub(r"\s+", " ", vacancy_text or "").lower() else ""
+    words = [w.lower() for w in _tokens(cand)]
+    if not words:
+        return ""
+    post = {w.lower() for w in _tokens(vacancy_text)}
+    post_stems = {w[:5] for w in post}
+    for w in words:
+        if (w[:5] not in post_stems) if len(w) >= 5 else (w not in post):
+            return ""
+    return cand
+
+
+def profession_phrase(specialty: str, russian: bool, cfg: BuilderConfig | None = None) -> str:
+    """Профессия для срока («рекрутинге» / «recruitment») по специальности; стаж в профессии, а не на должности лида. Нет в таблице: «этой сфере»."""
+    cfg = cfg or BuilderConfig()
+    low = (specialty or "").lower()
+    for stem, ru, en in cfg.profession_phrases:
+        if stem in low:
+            return ru if russian else en
+    return "этой сфере" if russian else "this field"
 
 
 def introduction(name: str, specialty: str, years: int | None, russian: bool, title: str = "", cfg: BuilderConfig | None = None,
@@ -334,11 +362,11 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
     if russian:
         who = f"Меня зовут {name}, я {specialty}."
         if years:
-            who += f" В этой специальности {years} {_ru_years(years)}."
+            who += f" В {profession_phrase(specialty, True, cfg)} {years} {_ru_years(years)}."
     else:
         who = f"My name is {name}, I am a {specialty}."
         if years:
-            who += f" I have {years} {'year' if years == 1 else 'years'} in this specialty."
+            who += f" {years} {'year' if years == 1 else 'years'} in {profession_phrase(specialty, False, cfg)}."
     with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
     clean = re.sub(r"\s+", " ", (title or "").strip())
     vacancy = with_title.format(title=clean) if clean else without

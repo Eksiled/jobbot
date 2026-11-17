@@ -6,6 +6,7 @@ from core.config import Config, Profile
 from core.text_gen import (
     COVER_PROMPT,
     IC_FRAMING_RULE,
+    IC_FRAMING_STORY_RULE,
     LEAD_FRAMING_RULE,
     OUTREACH_PROMPT,
     OutreachDraft,
@@ -363,7 +364,8 @@ def test_grade_framing_in_generated_prompt(method, vacancy, title, lead):
     gen.fallback = None
     getattr(gen, method)(vacancy, Profile(), title=title, cfg=Config())
     prompt = gen._call.call_args.args[1]
-    assert (IC_FRAMING_RULE in prompt) is (not lead)
+    assert (IC_FRAMING_STORY_RULE in prompt) is (not lead)      # #256: «рассказ» — режим по умолчанию
+    assert IC_FRAMING_RULE not in prompt
     assert (LEAD_FRAMING_RULE in prompt) is (lead and method == 'cover_letter')
 
 

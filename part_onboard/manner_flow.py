@@ -264,7 +264,7 @@ async def on_callback(ctx, cb):
 
 # ---------------------------------------- «✍️ Манера письма»: экран параметров (#194) ----------------------------------------
 
-SCREEN_ACTIONS = frozenset({"sc", "p", "v", "sal", "redo"})
+SCREEN_ACTIONS = frozenset({"sc", "p", "v", "sal", "num", "redo"})
 TEXT_SCREEN = "✍️ Манера письма — общая для всех профилей.\nНажми на параметр, чтобы изменить. Образцы не понадобятся."
 TEXT_SALARY_NOTE = "З/п в письмах — настройка профиля (по умолчанию «нет»)."
 
@@ -297,8 +297,9 @@ def salary_profiles(ctx) -> list[tuple[str, str, bool]]:
     return rows
 
 
-def screen_markup(manner: dict, profiles: list[tuple[str, str, bool]]):
+def screen_markup(manner: dict, profiles: list[tuple[str, str, bool]], numbers: str = person_voice.MODE_STORY):
     rows = [[(f"{title}: {value}", f"{PREFIX}p:{param}")] for param, title, value in manner_edit.describe(manner)]
+    rows.append([(manner_edit.numbers_button_text(numbers), f"{PREFIX}num:{manner_edit.other_numbers_mode(numbers)}")])
     for key, title, flag in profiles:
         rows.append([(f"💰 {title}: з/п в письмах — {'да' if flag else 'нет'}", f"{PREFIX}sal:{key}:{0 if flag else 1}")])
     from part_onboard import voice_rules_flow
@@ -335,9 +336,11 @@ async def show_screen(ctx, message, note: str = ""):
         await start(ctx)
         return
     profiles = salary_profiles(ctx)
+    voice = person_voice.load(ctx.db)
     text = ((f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
-            + "\n\n" + manner_edit.rules_text(person_voice.load(ctx.db)))     # параметры и правила голоса — на одном экране (#252)
-    await _edit(message, text, screen_markup(manner, profiles))
+            + "\n" + manner_edit.NUMBERS_NOTE
+            + "\n\n" + manner_edit.rules_text(voice))     # параметры и правила голоса — на одном экране (#252)
+    await _edit(message, text, screen_markup(manner, profiles, person_voice.numbers_mode(voice)))
 
 
 def _set_salary_single(ctx, value: bool):
@@ -408,6 +411,19 @@ async def _screen_callback(ctx, cb, action, rest):
         label = next((lab for val, lab in manner_edit.options(param) if val == value), value)
         await cb.answer()
         await show_screen(ctx, cb.message, f"Сохранено: {manner_edit.TITLES[param]} — {label}")
+    elif action == "num":
+        updated = person_voice.with_numbers_mode(person_voice.load(ctx.db), rest)
+        if updated is None:
+            await cb.answer("Кнопка устарела.", show_alert=True)
+            return
+        try:
+            person_voice.save(ctx.db, updated)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("Could not save the numbers mode: %s", type(exc).__name__)
+            await cb.answer("Не удалось записать, попробуй ещё раз.", show_alert=True)
+            return
+        await cb.answer()
+        await show_screen(ctx, cb.message, f"Цифры в письмах: {manner_edit.NUMBERS_LABELS[rest]}")
     elif action == "sal":
         key, _, flag = rest.rpartition(":")
         if flag not in ("0", "1"):

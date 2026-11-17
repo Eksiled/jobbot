@@ -1,0 +1,182 @@
+"""Прототип #262: письмо-конструктор на вакансиях кэша (только чтение, бот не трогается, отправок нет).
+
+Запуск: `.venv\\Scripts\\python.exe scripts\\proto_262.py [--root <папка установки>] [--vacancies 2,3,4,7,10] [--out <отчёт.md>]`.
+Платные вызовы нейросети установки. Профили/CV/голос — установки (голос — `mode=ro`, как в `smoke_256`).
+Вызовов на письмо: 1 (выбор строк CV и сила совпадения) + по 1–2 на каждое доказательство (перефраз и один повтор).
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import random
+import re
+import sys
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core import letter_build as lb  # noqa: E402
+from core.cv_read import read_cv  # noqa: E402
+from core.letter_lang import is_russian  # noqa: E402
+
+CACHE_NAME = "letters-eval-17nov-legacy-applied.md"
+DEFAULT_OUT = "letters-eval-18nov-builder-proto.md"
+SELECT_TOKENS, PARAPHRASE_TOKENS = 400, 300
+
+
+def default_root() -> Path:
+    """Папка установки: из worktree (`<root>/.claude/worktrees/<имя>`) — на два уровня выше `.claude`; иначе сам репозиторий."""
+    here = Path(__file__).resolve().parent.parent
+    return here.parents[2] if here.parent.name == "worktrees" and here.parents[1].name == ".claude" else here
+
+
+def parse_cache(text: str) -> list[dict]:
+    """Вакансии из отчёта-кэша: номер, название, профиль, текст вакансии (строки `> ` внутри `<details>`)."""
+    items = []
+    for block in re.split(r"(?m)^## (?=\d+\. )", text)[1:]:
+        head, _, rest = block.partition("\n")
+        m = re.match(r"(\d+)\.\s+(HH|TG)\s+·\s+(RU|EN)\s+·\s+(.*)", head.strip())
+        if not m:
+            continue
+        profile = re.search(r"профиль:\s*(\w+)", rest)
+        details = re.search(r"<details>.*?</summary>(.*?)</details>", rest, re.DOTALL)
+        body = "\n".join(re.sub(r"^>\s?", "", ln) for ln in (details.group(1) if details else "").split("\n") if ln.startswith(">")).strip()
+        items.append({"n": int(m.group(1)), "kind": m.group(2), "lang": m.group(3), "title": m.group(4).strip(),
+                      "profile": profile.group(1) if profile else "", "text": body})
+    return items
+
+
+class Counter:
+    """Обёртка над нейросетью установки: считает вызовы."""
+
+    def __init__(self, gen, model: str):
+        self.gen, self.model, self.calls = gen, model, 0
+
+    def __call__(self, prompt: str, max_tokens: int, temperature: float = 0.4) -> str:
+        self.calls += 1
+        return self.gen._call(self.model, prompt, max_tokens, temperature=temperature)
+
+
+def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str) -> str:
+    lines = "\n".join(f"{f.number}. {f.text}" for f in facts)
+    return (
+        "Ты помогаешь кандидату выбрать из его резюме факты для отклика. Вакансия:\n"
+        f"---\n{vacancy[:3500]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
+        f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
+        "Выбери до 3 строк резюме, которые прямо отвечают задачам или требованиям вакансии (лучшие первыми). Ничего не придумывай, "
+        "выбирай только по номерам. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 "
+        "(0 нет совпадения, 40 среднее, 70 высокое). Если вакансия на другую должность, чем специальность кандидата (смежную по "
+        "функциям, а не ту же), оценивай строже и ставь adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
+        'Ответ - ТОЛЬКО JSON без пояснений: {"lines": [номера], "score": число, "adjacent": true или false}')
+
+
+def parse_select(reply: str) -> tuple[list[int], float, bool | None]:
+    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
+    if not m:
+        return [], 0.0, None
+    try:
+        data = json.loads(m.group())
+        numbers = [int(x) for x in data.get("lines", []) if str(x).lstrip("-").isdigit()]
+        adjacent = data.get("adjacent")
+        return numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None
+    except (ValueError, TypeError):
+        return [], 0.0, None
+
+
+def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
+    lang = "на русском" if russian else "in English"
+    retry = (f"\nПрошлая попытка не прошла проверку: {'; '.join(problems)}. Исправь именно это.\n" if problems else "")
+    return (
+        f"Перепиши ОДИН факт из резюме как короткий абзац сопроводительного письма (1–2 предложения, от первого лица) {lang}.\n"
+        f"ФАКТ ИЗ РЕЗЮМЕ: {fact.text}\n\n"
+        "Жёсткие правила:\n"
+        "- Говори только то, что есть в этом факте. Никаких новых названий, должностей, отраслей, компаний, инструментов.\n"
+        "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
+        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов): говори качественно.\n"
+        "- Без тире любого вида, без двоеточий, без противопоставления «не X, а Y», без пафоса и канцелярита.\n"
+        "- Без приветствия, без обращения, без заключения. Только сам абзац.\n"
+        f"{retry}\n{manner}\n\nОтвет: только текст абзаца.")
+
+
+def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dict:
+    from core.text_gen import voice_block
+    profile = install.profiles[item["profile"]]
+    cv_file = sorted(glob.glob(str(Path(install.root) / "data" / "cv" / item["profile"] / "*.docx")))[0]
+    cv = read_cv(cv_file)
+    cfg = lb.BuilderConfig()
+    russian = is_russian(item["text"])
+    facts = lb.cv_facts(cv, cfg.min_fact_words, cfg.excluded_labels)
+    specialty = lb.specialty_label(profile.headline)
+    start = call.calls
+    reply = call(select_prompt(item["text"], item["title"], facts, specialty), SELECT_TOKENS, 0.0)
+    numbers, score, adjacent = parse_select(reply)
+    evidence = lb.pick_evidence(numbers, facts, score, cfg.strength_steps, cfg.max_evidence)
+    manner = voice_block(voice, russian=russian, with_closing=False)
+
+    def paraphrase(fact, problems):
+        return call(paraphrase_prompt(fact, russian, manner, problems), PARAPHRASE_TOKENS, 0.5)
+
+    letter, report = lb.build_letter(
+        russian=russian, name=profile.name, headline=profile.headline, cv_text=cv, vacancy_text=item["text"], vacancy_title=item["title"],
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent)
+    return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "letter": letter,
+            "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts}
+
+
+def render(results: list[dict], total_calls: int, model: str) -> str:
+    out = [f"# Прототип письма-конструктора #262 — прогон {date.today().isoformat()}", "",
+           f"Только чтение: бот не менялся, отправок и записей нет. Модель: `{model}`. Вызовов нейросети всего: {total_calls}. "
+           "Файл локальный — в git не добавлять.", ""]
+    for r in results:
+        item, rep = r["item"], r["report"]
+        out += [f"## №{item['n']} {item['kind']} · {item['lang']} · {item['title']}", "",
+                f"Профиль: `{item['profile']}` · специальность в представлении: «{rep['specialty']}» · смежная должность: "
+                f"{'да' if rep['adjacent'] else 'нет'} · годы в представлении: {rep['years'] if rep['years'] else 'нет (вакансия не требует срок или в CV нет подходящих периодов)'} · "
+                f"вызовов нейросети: {r['calls']}", "",
+                f"**Сила совпадения (оценка нейросети):** {r['score']:.0f} → доказательств по порогам: {lb.evidence_count(r['score'])}; "
+                f"нейросеть назвала строки {r['selected']}", "", "**Выбранные строки CV:**", ""]
+        out += [f"- {f.number}. {f.text}" for f in r["evidence"]] or ["- (нет)"]
+        out += ["", "**Итоговое письмо:**", ""] + [f"> {ln}" if ln else ">" for ln in r["letter"].split("\n")] + [""]
+        out.append("**Проверка абзацев:**")
+        out.append("")
+        for p in rep["paragraphs"]:
+            out.append(f"- строка {p['line']}: {'прошёл' if p['ok'] else 'ВЫБРОШЕН'}, попыток {p['attempts']}")
+            for attempt, (text, problems) in enumerate(p["history"], 1):
+                out.append(f"  - попытка {attempt}: «{text}» → {'; '.join(problems) if problems else 'чисто'}")
+        out.append("")
+    return "\n".join(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=str(default_root()))
+    ap.add_argument("--vacancies", default="2,3,4,7,10")
+    ap.add_argument("--out", default="")
+    args = ap.parse_args()
+    root = Path(args.root)
+    from core import config as c
+    from core.text_gen import build_textgen
+    from scripts.smoke_256 import _ro_voice
+    from scripts.smoke_live_checks import load_install
+    install = load_install(root)
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(root / ".env")), db=None, profiles=None)
+    if gen is None:
+        print("нейросеть не настроена")
+        return 1
+    voice = _ro_voice(install)
+    wanted = {int(x) for x in args.vacancies.split(",")}
+    items = [i for i in parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")) if i["n"] in wanted]
+    call = Counter(gen, install.cfg.models.generation)
+    today = date.today()
+    results = [run_one(i, install, voice, call, today) for i in items]
+    report = render(results, call.calls, install.cfg.models.generation)
+    out = Path(args.out) if args.out else root / "docs" / DEFAULT_OUT
+    out.write_text(report, encoding="utf-8")
+    print(f"отчёт: {out}; вызовов {call.calls}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

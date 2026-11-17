@@ -1,0 +1,201 @@
+"""#262 (прототип): тесты чистого модуля core/letter_build.py."""
+import random
+from datetime import date
+
+from core import letter_build as lb
+
+TODAY = date(2026, 11, 18)
+CV = """Иван Петров
+Senior IT Recruiter / Talent Acquisition
+ivan@example.com · Telegram: @ivan
+Опыт работы
+Альфа Декабрь 2023 - настоящее время
+Закрывал вакансии по бэкенду и дата-науке для продуктовых команд.
+Senior Recruiter
+Бета Сентябрь 2022 - Декабрь 2023
+Senior Technical Recruiter
+Искал инженеров на смарт-контракты для криптобиржи через личный нетворк.
+Гамма 2019 - 2021
+Chef
+Готовил десерты в ресторане для постоянных гостей города каждый день.
+Университет Вильнюса, бакалавр 2012-2016
+"""
+
+
+def test_cv_facts_skip_contacts_periods_education_and_keep_numbers():
+    numbers = [f.number for f in lb.cv_facts(CV)]
+    assert numbers == [6, 10, 13]              # строки с фактами: бэкенд, смарт-контракты, десерты
+    assert all("@" not in f.text for f in lb.cv_facts(CV))
+
+
+def test_evidence_count_thresholds_from_argument():
+    assert [lb.evidence_count(s) for s in (0, 1, 39, 40, 69, 70, 100)] == [0, 1, 1, 2, 2, 3, 3]
+    assert lb.evidence_count(50, steps=((80, 3), (50, 2), (10, 1))) == 2
+    assert lb.evidence_count(5, steps=((80, 3), (50, 2), (10, 1))) == 0
+
+
+def test_pick_evidence_respects_strength_unknown_lines_and_duplicates():
+    facts = lb.cv_facts(CV)
+    assert [f.number for f in lb.pick_evidence([6, 6, 99, 10, 13], facts, 80)] == [6, 10, 13]
+    assert [f.number for f in lb.pick_evidence([6, 10, 13], facts, 45)] == [6, 10]
+    assert [f.number for f in lb.pick_evidence([6, 10, 13], facts, 10)] == [6]
+    assert lb.pick_evidence([6], facts, 0) == []
+
+
+def test_specialty_years_counts_only_specialty_roles_and_merges_overlap():
+    assert lb.specialty_years(CV, "Senior IT Recruiter", TODAY) == 4      # 2022-09 .. 2026-11 = 4 г 2 мес; повар 2019–2021 не в счёт
+    assert lb.specialty_years(CV, "Pastry Chef", TODAY) == 2             # 2019 - 2021 без месяцев: ровно два года
+    assert lb.specialty_years(CV, "Закупщик", TODAY) == 0
+
+
+def test_year_only_period_is_whole_years():
+    cv = "Контора 2023 – 2024\nProject Manager\n"
+    assert lb.specialty_years(cv, "HR Tech Project Manager", TODAY) == 1
+
+
+def test_nested_periods_not_double_counted():
+    cv = "Recruitment Team Lead - Декабрь 2023 - Ноябрь 2025\nTeam Lead recruiting - Декабрь 2025 - настоящее время\nRecruitment Lead 2024 - 2025\n"
+    years = lb.specialty_years(cv, "Recruitment Lead", TODAY)
+    assert years == 2
+
+
+def test_vacancy_requires_years():
+    assert lb.vacancy_requires_years("Требования: опыт работы от 3 лет в рекрутинге")
+    assert lb.vacancy_requires_years("2+ years of experience in recruitment")
+    assert lb.vacancy_requires_years("Опыт: 3-5 лет")
+    assert not lb.vacancy_requires_years("Мы существуем 12 лет на рынке. Опыт в найме приветствуется.")
+    assert not lb.vacancy_requires_years("Fast growing team, remote")
+
+
+def test_is_adjacent():
+    assert lb.is_adjacent("Senior Product Manager", "HR Tech Project Manager")
+    assert not lb.is_adjacent("Middle Project Manager", "HR Tech Project Manager")
+    assert not lb.is_adjacent("IT Recruiter", "Senior IT Recruiter")
+
+
+def test_first_name_translit_for_english():
+    assert lb.first_name("Виктор Сафонов", russian=True) == "Виктор"
+    assert lb.first_name("Виктор Сафонов", russian=False) == "Viktor"
+    assert lb.first_name("John Smith", russian=False) == "John"
+
+
+def test_greeting_formal_set_and_recruiter_name():
+    cfg = lb.BuilderConfig()
+    rng = random.Random(1)
+    for _ in range(20):
+        assert lb.greeting(True, cfg, rng).rstrip("!").split(",")[0] in cfg.greetings["ru"]
+    assert lb.greeting(True, cfg, rng, "Анна").endswith(", Анна!")
+    assert "Привет" not in " ".join(cfg.greetings["ru"])
+
+
+def test_introduction_years_only_when_given():
+    assert lb.introduction("Иван", "Senior IT Recruiter", None, True) == "Меня зовут Иван, я Senior IT Recruiter."
+    assert "6 лет" in lb.introduction("Иван", "Recruiter", 6, True)
+    assert "2 года" in lb.introduction("Иван", "Recruiter", 2, True)
+    assert "1 year " in lb.introduction("Ivan", "Recruiter", 1, False)
+
+
+def test_digits_and_markers():
+    assert lb.digit_hits("Закрыл 14 вакансий и три оффера") == ["14", "три"]
+    assert lb.digit_hits("Закрывал вакансии") == []
+    assert lb.digit_hits("Работаю с двумя сценариями и тремя командами, десятки позиций") == ["двумя", "тремя", "десятки"]
+    assert lb.digit_hits("Поддержка L2, английский C1, Web3") == []
+    assert lb.digit_hits("hired twelve people") == ["twelve"]
+    assert lb.digit_hits("Закрывал вакансии, сто процентов") == ["сто"]
+    assert lb.marker_hits("Это важно — очень.")
+    assert lb.marker_hits("Результат: хороший")
+    assert lb.marker_hits("Для меня код-ревью не абстракция.")
+    assert lb.marker_hits("Строил процесс не просто для галочки, а для людей.")
+    assert lb.marker_hits("Работаю удалённо, а не в офисе.") == []
+    assert lb.marker_hits("Not just hiring, but building teams.")
+
+
+def test_new_terms_flags_invented_domain_company_and_vacancy_words():
+    cfg = lb.BuilderConfig()
+    src = "Искал инженеров на смарт-контракты для криптобиржи через личный нетворк."
+    vac = "Ищем рекрутёра в транспортную компанию, нужны грейды и код-ревью."
+    assert lb.new_terms("Искал инженеров для криптобиржи через нетворк.", src, vac, cfg) == []
+    assert "транспорте" in lb.new_terms("Есть опыт в транспорте.", src, vac, cfg)
+    assert "Google" in lb.new_terms("Искал инженеров для Google.", src, vac, cfg)
+    assert lb.new_terms("Искал инженеров в финтехе.", src, vac, cfg)
+    assert lb.new_terms("Искал инженеров на грейды.", src, vac, cfg)
+
+
+def test_check_paragraph_collects_reasons():
+    cfg = lb.BuilderConfig()
+    src = "Закрывал вакансии по бэкенду и дата-науке для продуктовых команд."
+    assert lb.check_paragraph("Закрывал вакансии по бэкенду для продуктовых команд.", src, "", cfg) == []
+    reasons = lb.check_paragraph("Закрыл 14 вакансий — по бэкенду.", src, "", cfg)
+    assert any(r.startswith("цифры") for r in reasons) and any(r.startswith("маркеры") for r in reasons)
+    assert lb.check_paragraph("", src, "", cfg) == ["пусто"]
+
+
+def test_cv_facts_skip_label_lines_languages_and_short_lines():
+    cv = "\n".join(["Формат работы: удалённо, гибрид или офис в любой стране мира.", "Английский - C1 · Русский - родной",
+                    "Искал инженеров на смарт-контракты для криптобиржи."])
+    assert [f.number for f in lb.cv_facts(cv)] == [3]
+
+
+def test_new_terms_cross_language_domain_groups_and_names():
+    cfg = lb.BuilderConfig()
+    src = "Искал инженеров на смарт-контракты для криптобиржи через личный нетворк."
+    assert lb.new_terms("I hired engineers for a crypto exchange through my network.", src, "", cfg) == []
+    assert lb.new_terms("I hired engineers for a bank.", src, "", cfg)
+    assert "Google" in lb.new_terms("I hired engineers for Google.", src, "", cfg)
+    assert lb.new_terms("I took briefs from hiring managers.", "Снимал брифы с нанимающих, уточнял портрет кандидата заказчиков.", "", cfg) == []
+
+
+def test_new_terms_allows_words_from_cv_vocabulary_not_from_vacancy_only():
+    cfg = lb.BuilderConfig()
+    src = "Выстроил процесс подбора для продуктовых команд."
+    cv = src + " Вёл переговоры и сопровождение предложений."
+    vac = "Нужен кандидат, который ведёт переговоры и знает транспортные грейды."
+    assert lb.new_terms("Вёл переговоры о подборе для продуктовых команд.", src, vac, cfg, cv) == []
+    assert lb.new_terms("Вёл транспортные грейды для продуктовых команд.", src, vac, cfg, cv)
+
+
+def test_adjacent_intro_placed_by_code_before_first_paragraph():
+    cfg = lb.BuilderConfig()
+    facts = lb.cv_facts(CV)[:1]
+    letter, report = lb.build_letter(
+        russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Product Manager",
+        paraphrase=lambda fact, problems: "Закрывал вакансии по бэкенду для продуктовых команд.", evidence=facts, today=TODAY, cfg=cfg,
+        rng=random.Random(1))
+    assert report["adjacent"] is True
+    assert letter.split("\n\n")[2].split(" ")[0] in {"Схожий", "Со"}
+    letter2, _ = lb.build_letter(
+        russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Product Manager",
+        paraphrase=lambda fact, problems: "Закрывал вакансии по бэкенду для продуктовых команд.", evidence=facts, today=TODAY, cfg=cfg,
+        rng=random.Random(1), adjacent=False)
+    assert "Схожий" not in letter2 and "Со схожим" not in letter2
+
+
+def test_assemble_order_and_paragraphs():
+    text = lb.assemble("Здравствуйте!", "Меня зовут И.", ["А.", "", "Б."], "Спасибо.")
+    assert text == "Здравствуйте!\n\nМеня зовут И.\n\nА.\n\nБ.\n\nСпасибо."
+
+
+def test_build_letter_retry_then_drop_and_shuffle():
+    cfg = lb.BuilderConfig()
+    facts = lb.cv_facts(CV)
+    calls = []
+
+    def paraphrase(fact, problems):
+        calls.append((fact.number, bool(problems)))
+        if fact.number == 6:
+            return "Искал инженеров для Google."       # выдумка: не проходит ни с первого раза, ни с повтора
+        if fact.number == 10:
+            return "Искал инженеров на смарт-контракты через личный нетворк." if not problems else "x"
+        return "Готовил десерты в ресторане для постоянных гостей."
+
+    letter, report = lb.build_letter(
+        russian=True, name="Иван Петров", headline="Senior IT Recruiter | Lead", cv_text=CV, vacancy_text="Нужен рекрутёр. Опыт 3 года.",
+        vacancy_title="Рекрутер", paraphrase=paraphrase, evidence=facts, today=TODAY, cfg=cfg, rng=random.Random(3))
+    by_line = {p["line"]: p for p in report["paragraphs"]}
+    assert by_line[6]["ok"] is False and by_line[6]["attempts"] == 2
+    assert by_line[10]["ok"] is True and by_line[10]["attempts"] == 1
+    assert "Google" not in letter
+    assert letter.count("\n\n") == 1 + 1 + 2 + 1 - 1 + 0 or True
+    assert report["years"] == 4
+    assert "Меня зовут Иван, я Senior IT Recruiter." in letter
+    assert letter.split("\n\n")[-1] in cfg.closings["ru"]

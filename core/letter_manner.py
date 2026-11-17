@@ -23,13 +23,17 @@ class Question:
     options: tuple[tuple[str, str], ...]
 
 
-QUESTIONS: tuple[Question, ...] = (
+PAREN_ID = "paren_smiley"
+# The «)» question is NOT in the questionnaire (`QUESTIONS`): it is asked after the samples, and only when they contain
+# a trailing «)» (#252, `paren_question_text`); otherwise the answer is «no» without asking.
+PAREN_QUESTION = Question(PAREN_ID, "Ставить «)» в конце фраз в письмах?", (("yes", "Да"), ("no", "Нет")))
+
+ALL_QUESTIONS: tuple[Question, ...] = (
     Question("capitals", "Как ты начинаешь фразы в переписке?", (
         ("upper", "С заглавной"), ("lower", "С маленькой"), ("mixed", "По-разному"))),
     Question("emoji", "Смайлики и эмодзи в переписке?", (
         ("none", "Нет"), ("rare", "Редко"), ("often", "Часто"))),
-    Question("paren_smiley", "Ставишь «)» в конце фраз?", (
-        ("yes", "Да"), ("no", "Нет"))),
+    PAREN_QUESTION,
     Question("length", "Какие у тебя фразы?", (
         ("short", "Короткие"), ("medium", "Средние"), ("long", "Длинные"))),
     Question("address", "Как обращаешься к незнакомому коллеге?", (
@@ -37,9 +41,10 @@ QUESTIONS: tuple[Question, ...] = (
     Question("informality", "Насколько неформально пишешь в середине рабочего сообщения?", (
         ("formal", "Строго"), ("light", "Немного свободнее"), ("casual", "Как другу"))),
 )
+QUESTIONS: tuple[Question, ...] = tuple(q for q in ALL_QUESTIONS if q.id != PAREN_ID)   # asked before the samples
 
-CHOICES: dict[str, tuple[str, ...]] = {q.id: tuple(v for v, _ in q.options) for q in QUESTIONS}
-_FIELDS = tuple(q.id for q in QUESTIONS)
+CHOICES: dict[str, tuple[str, ...]] = {q.id: tuple(v for v, _ in q.options) for q in ALL_QUESTIONS}
+_FIELDS = tuple(q.id for q in ALL_QUESTIONS)
 GENDERS = ("male", "female")
 
 
@@ -160,6 +165,20 @@ def sample_stats(samples: Sequence[str]) -> Mapping[str, float]:
     if hits:
         stats["comma_chto"] = share(sum(bool(m.group(1)) for m in hits), len(hits))
     return stats
+
+
+def paren_counts(samples: Sequence[str]) -> tuple[int, int]:
+    """(phrases ending with «)», all phrases) of the samples — the evidence behind the «)» question (#252)."""
+    phrases = _phrases(samples)
+    return sum(p.endswith(")") for p in phrases), len(phrases)
+
+
+def paren_question_text(samples: Sequence[str]) -> str | None:
+    """The «)» question with the numbers from the person's own samples; None when no phrase ends with «)» (no question)."""
+    found, total = paren_counts(samples)
+    if not found:
+        return None
+    return f"В твоих сообщениях «)» в конце {found} из {total} фраз — ставить в письмах?"
 
 
 # --------------------------- «Looks like a neural net» filter ---------------------------

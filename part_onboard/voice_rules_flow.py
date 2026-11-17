@@ -31,7 +31,8 @@ TEXT_WORKING = "Смотрю на твои образцы — выделяю ч�
 TEXT_NO_SAMPLES = "Нет сохранённых образцов. Сначала пройди «✍️ Манера письма»."
 TEXT_NO_LLM = "Нейросеть сейчас недоступна — попробуй позже из меню «Стиль писем» → «🧬 Правила голоса»."
 TEXT_FAILED = "Не получилось выделить правила (нейросеть недоступна или ответила непонятно). Попробуем ещё раз?"
-TEXT_NOTHING_NEW = "Новых черт не нашёл — всё, что заметно в образцах, ты уже обработал(а)."
+TEXT_NOTHING_NEW = ("Новых подходящих правил не нашёл — то, что заметно в образцах, ты уже обработал(а) "
+                    "или оно задано параметрами «✍️ Манера письма».")
 TEXT_SCREEN_EDITS = ("В последних письмах ты несколько раз правил(а) мои черновики одинаково. Заметил:\n\n{items}\n\n"
                      "Запомнить как правила твоего голоса? Отметь кнопками (✅ — запомнить, ⬜ — убрать) и сохрани. "
                      "Убранные больше предлагать не буду.")
@@ -123,7 +124,7 @@ async def propose(ctx, message, *, extra_known=()):
         await message.answer(TEXT_WORKING)
         known = [*vr.known_texts(voice), *extra_known]
         try:
-            rules = await asyncio.to_thread(ctx.textgen.extract_voice_rules, samples, known, cfg=ctx.app.cfg)
+            rules = await asyncio.to_thread(ctx.textgen.extract_voice_rules, samples, known, cfg=ctx.app.cfg, voice=voice)
         except Exception as exc:  # noqa: BLE001 — сбой нейросети ≠ «правил нет»
             _LOG.warning("Voice rules extraction crashed: %s", type(exc).__name__)
             rules = None
@@ -164,6 +165,7 @@ def current_markup(ctx):
     buttons = [(f"🗑 {i + 1}", f"{PREFIX}rm:{_tag(t)}") for i, t in enumerate(texts)]
     rows = [buttons[n:n + 3] for n in range(0, len(buttons), 3)]
     rows.append([("🔁 Выделить заново", f"{PREFIX}again")])
+    rows.append([("⬅ К манере письма", "omanner:sc")])      # #252: параметры и правила — один экран
     return _kb(rows)
 
 

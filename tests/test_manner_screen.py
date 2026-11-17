@@ -188,3 +188,33 @@ def test_edit_not_modified_is_silent_other_errors_resend():
     generic = Msg(RuntimeError("x"))
     asyncio.run(flow._edit(generic, "t", None))
     assert other.sent == ["t"] and generic.sent == ["t"]
+
+
+def test_screen_shows_confirmed_voice_rules_next_to_parameters(monkeypatch):
+    """#252: параметры манеры и подтверждённые правила голоса — на одном экране; отклонённые не показываются."""
+    ctx = _ctx(monkeypatch)
+    person_voice.save(ctx.db, {"manner": dict(REC), "samples": ["a"], "voice_rules": [
+        {"text": "Начинай сразу с сути", "status": "confirmed", "at": "t"},
+        {"text": "Не используй слово «кстати»", "status": "rejected", "at": "t"}]})
+    msg = _Msg()
+    asyncio.run(flow.show_screen(ctx, msg))
+    text = msg.edits[-1][0]
+    assert "1. Начинай сразу с сути" in text and "кстати" not in text and "Нажми на параметр" in text
+
+
+def test_screen_without_rules_says_so(monkeypatch):
+    msg = _Msg()
+    asyncio.run(flow.show_screen(_ctx(monkeypatch), msg))
+    assert "Правил голоса пока нет" in msg.edits[-1][0]
+
+
+def test_screen_has_rules_button_and_list_returns_to_screen(monkeypatch):
+    """#252: на экране манеры — кнопка «🧬 Правила голоса»; список правил возвращает на экран манеры."""
+    from part_onboard import voice_rules_flow as vrf
+    ctx = _ctx(monkeypatch)
+    msg = _Msg()
+    asyncio.run(flow.show_screen(ctx, msg))
+    buttons = [b for row in msg.edits[-1][1].inline_keyboard for b in row]
+    assert ("🧬 Правила голоса", "ovr:menu") in [(b.text, b.callback_data) for b in buttons]
+    back = [b for row in vrf.current_markup(ctx).inline_keyboard for b in row if b.callback_data == "omanner:sc"]
+    assert back and "манер" in back[0].text

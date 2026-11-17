@@ -20,12 +20,14 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import manner_edit, person_voice, style_gate
 from core.letter_manner import (
+    ALL_QUESTIONS,
     QUESTIONS,
     ai_like_flags,
     ai_reject_text,
     infer_gender,
     is_ai_like,
     manner_to_dict,
+    paren_question_text,
     parse_answers,
     sample_stats,
 )
@@ -119,8 +121,11 @@ def _wants_message(ctx):
 async def _prompt(message, draft):
     question = state.current_question(draft)
     if question is not None:
-        await message.answer(f"{len(draft['answers']) + 1}/{len(QUESTIONS)}. {question.text}",
-                             reply_markup=question_markup(draft))
+        if state.step(draft) == "paren":      # #252: asked after the samples, with the numbers from them
+            text = paren_question_text(draft["samples"]) or question.text
+        else:
+            text = f"{len(draft['answers']) + 1}/{len(QUESTIONS)}. {question.text}"
+        await message.answer(text, reply_markup=question_markup(draft))
         return
     await message.answer(TEXT_SAMPLE.format(n=len(draft["samples"]) + 1, total=draft["need"]),
                          reply_markup=_kb([_nav(draft)]))
@@ -140,7 +145,7 @@ async def start(ctx):
 
 async def _finish(ctx, message, draft):
     from part_onboard import voice_rules_flow
-    manner = parse_answers(draft["answers"])
+    manner = parse_answers(state.final_answers(draft))
     if manner is None:
         await message.answer("Не удалось собрать манеру. Начни шаг заново.")
         ctx.db.delete_meta(DRAFT_KEY)
@@ -249,7 +254,10 @@ async def on_callback(ctx, cb):
             return
         save_draft(ctx.db, updated)
         await cb.answer()
-        await _prompt(cb.message, updated)
+        if state.step(updated) == "done":         # the last answer is the «)» one, asked after the samples
+            await _finish(ctx, cb.message, updated)
+        else:
+            await _prompt(cb.message, updated)
         return
     await cb.answer("Кнопка устарела.", show_alert=True)
 
@@ -293,6 +301,8 @@ def screen_markup(manner: dict, profiles: list[tuple[str, str, bool]]):
     rows = [[(f"{title}: {value}", f"{PREFIX}p:{param}")] for param, title, value in manner_edit.describe(manner)]
     for key, title, flag in profiles:
         rows.append([(f"💰 {title}: з/п в письмах — {'да' if flag else 'нет'}", f"{PREFIX}sal:{key}:{0 if flag else 1}")])
+    from part_onboard import voice_rules_flow
+    rows.append([voice_rules_flow.menu_button()])              # #252: список правил с 🗑 — экран voice_rules_flow
     rows.append([("🔁 Пройти заново (вопросы + образцы)", f"{PREFIX}redo")])
     rows.append([("⬅ Назад", "ostyle:menu")])
     return _kb(rows)
@@ -325,7 +335,8 @@ async def show_screen(ctx, message, note: str = ""):
         await start(ctx)
         return
     profiles = salary_profiles(ctx)
-    text = (f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
+    text = ((f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
+            + "\n\n" + manner_edit.rules_text(person_voice.load(ctx.db)))     # параметры и правила голоса — на одном экране (#252)
     await _edit(message, text, screen_markup(manner, profiles))
 
 
@@ -428,7 +439,7 @@ def _styles(ctx) -> dict:
 def _summary(record) -> str:
     """One line «what the saved manner says» from the questionnaire labels (no sample text)."""
     parts = []
-    for question in QUESTIONS:
+    for question in ALL_QUESTIONS:
         label = next((lab for value, lab in question.options if value == record.get(question.id)), None)
         if label:
             parts.append(label)

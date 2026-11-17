@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +35,7 @@ from core.letter_lang import (
     final_is_russian,
     is_russian,
     language_rule,
+    text_language,
     wrong_language,
 )
 from core.letter_manner import manner_from_style, manner_rules
@@ -1428,14 +1429,21 @@ class TextGen:
         db = getattr(self, "db", None)
         return person_voice.load(db) if db is not None else {}
 
-    def extract_voice_rules(self, samples: Sequence[str], known: Sequence[str], *, cfg) -> list[str] | None:
+    def extract_voice_rules(self, samples: Sequence[str], known: Sequence[str], *, cfg,
+                            voice: Mapping[str, Any] | None = None) -> list[str] | None:
         """3-6 voice rules from the person's own samples (#190 Ч2); `known` = rules already confirmed/rejected.
+
+        `voice` = the saved voice record: its manner goes into the prompt so the model leaves the parameters' dimensions
+        alone (#252); rules that still touch them are dropped by `voice_rules.parse_rules`.
 
         `None` = LLM failed or the answer is unusable (WARN, the caller offers a retry — never «no rules»);
         `[]` = a valid answer with nothing new. One repeat on an unusable answer.
         """
         letters = cfg.letters
-        prompt = voice_rules_prompt(samples, known, max_chars=letters.voice_rule_max_chars)
+        saved = manner_from_style(voice)
+        language = text_language(" ".join(samples)) or "ru"        # язык блока параметров — по образцам (#252)
+        manner_lines = manner_rules(*saved, language, edges=False) if saved else ""
+        prompt = voice_rules_prompt(samples, known, max_chars=letters.voice_rule_max_chars, manner_lines=manner_lines)
         log = logging.getLogger("jobbot")
         for _attempt in (1, 2):
             try:

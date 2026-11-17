@@ -1,13 +1,14 @@
 """Pure state transitions for the letter-manner questionnaire (#185, S3).
 
-The step is derived, not stored: unanswered questions -> "question"; then samples until `need` -> "sample"; then "done".
+The step is derived, not stored: unanswered questions -> "question"; then samples until `need` -> "sample"; then, only when
+the samples contain a trailing «)», its question -> "paren" (#252); then "done".
 """
 from __future__ import annotations
 
 import re
 import secrets
 
-from core.letter_manner import CHOICES, QUESTIONS, Question
+from core.letter_manner import CHOICES, PAREN_ID, PAREN_QUESTION, QUESTIONS, Question, paren_counts
 
 VERSION = 1
 
@@ -27,10 +28,12 @@ def check_draft(value):
             or not isinstance(answers, dict) or not isinstance(samples, list)
             or any(not isinstance(s, str) for s in samples) or len(samples) > value["need"]):
         return None
-    ids = [q.id for q in QUESTIONS]
+    ids = [q.id for q in QUESTIONS] + [PAREN_ID]
     if list(answers) != ids[:len(answers)] or any(answers[k] not in CHOICES[k] for k in answers):
         return None
-    if samples and len(answers) < len(ids):
+    if samples and len(answers) < len(QUESTIONS):
+        return None
+    if PAREN_ID in answers and (len(samples) < value["need"] or not paren_counts(samples)[0]):
         return None
     return value
 
@@ -38,11 +41,21 @@ def check_draft(value):
 def step(draft: dict) -> str:
     if len(draft["answers"]) < len(QUESTIONS):
         return "question"
-    return "sample" if len(draft["samples"]) < draft["need"] else "done"
+    if len(draft["samples"]) < draft["need"]:
+        return "sample"
+    return "paren" if PAREN_ID not in draft["answers"] and paren_counts(draft["samples"])[0] else "done"
 
 
 def current_question(draft: dict) -> Question | None:
-    return QUESTIONS[len(draft["answers"])] if step(draft) == "question" else None
+    current = step(draft)
+    if current == "paren":
+        return PAREN_QUESTION
+    return QUESTIONS[len(draft["answers"])] if current == "question" else None
+
+
+def final_answers(draft: dict) -> dict[str, str]:
+    """Answers for `parse_answers`: no trailing «)» in the samples means «no», nobody was asked (#252)."""
+    return {PAREN_ID: "no", **draft["answers"]}
 
 
 def answer(draft: dict, question_id: str, value: str) -> dict | None:
@@ -60,7 +73,9 @@ def accept_sample(draft: dict, text: str) -> dict:
 
 
 def back(draft: dict) -> dict | None:
-    """One step back: drop the last sample, else the last answer; nothing to undo -> None."""
+    """One step back: drop the «)» answer, else the last sample, else the last answer; nothing to undo -> None."""
+    if PAREN_ID in draft["answers"]:
+        return {**draft, "answers": {k: v for k, v in draft["answers"].items() if k != PAREN_ID}}
     if draft["samples"]:
         return {**draft, "samples": draft["samples"][:-1]}
     if draft["answers"]:

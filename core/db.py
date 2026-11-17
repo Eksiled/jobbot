@@ -212,6 +212,7 @@ _TG_UPDATABLE = {
     "outreach_text", "outreach_status", "outreach_sent_at", "outreach_by",
     "outcome", "outcome_at", "match_score", "match_reason", "match_scores", "sender_username",
     "user_feedback", "feedback_at", "retry_count", "retry_last_at", "published_at",
+    "ping_count", "ping_last_at", "ping_text",
 }
 
 # Колонки, добавленные позже базовой схемы — доустанавливаем в существующих БД.
@@ -243,7 +244,9 @@ _MIGRATIONS = {
                      "origin_kind": "TEXT", "origin_label": "TEXT",
                      "user_feedback": "TEXT", "feedback_at": "TEXT",
                      "match_score": "INTEGER", "match_reason": "TEXT", "match_scores": "TEXT",
-                     "retry_count": "INTEGER DEFAULT 0", "retry_last_at": "TEXT", "published_at": "TEXT"},
+                     "retry_count": "INTEGER DEFAULT 0", "retry_last_at": "TEXT", "published_at": "TEXT",
+                     # #116: авто-пинг молчащему рекрутёру
+                     "ping_count": "INTEGER NOT NULL DEFAULT 0", "ping_last_at": "TEXT", "ping_text": "TEXT"},
     "hh_applications": {"bot_draft": "TEXT", "letter_variant": "TEXT", "letter_profile": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                         "applied_by": "TEXT",   # 'bot' / 'manual' — дневная квота считает только бота
                         "published_at": "TEXT",  # дата публикации вакансии (ранжирование свежесть×мэтч)
@@ -762,6 +765,35 @@ class DB:
     @_db_locked
     def tg_reply_candidates(self):
         return self.conn.execute("SELECT id,recruiter_contact,sender_username,created_at,outreach_status,outreach_sent_at,outreach_by,outcome FROM tg_vacancies WHERE is_test=0 AND status='digested' AND apply_method='telegram' AND COALESCE(origin_kind,'')<>'forward'").fetchall()
+
+    @_db_locked
+    def tg_autoping_rows(self):
+        """#116: отправленные ботом ЛС-аутричи (кандидаты в авто-пинг; отбор — чистое правило part_tg_outreach.autoping)."""
+        return self.conn.execute(
+            "SELECT id,recruiter_contact,sender_username,text,outreach_text,outreach_sent_at,letter_profile,ping_count,ping_last_at,ping_text,outcome,user_feedback "
+            "FROM tg_vacancies WHERE is_test=0 AND status='digested' AND apply_method='telegram' AND COALESCE(origin_kind,'')<>'forward' "
+            "AND outreach_status='sent' AND outreach_by='bot' AND outreach_sent_at IS NOT NULL").fetchall()
+
+    @_db_locked
+    def tg_ping_counts(self, since_iso: str, until_iso: str) -> tuple[int, int]:
+        """#116: (авто-пингов за окно по `ping_last_at`, всего). Пинг один на вакансию-аутрич: считаем ping_count."""
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN ping_last_at>=? AND ping_last_at<? THEN ping_count ELSE 0 END),0) AS win, "
+            "COALESCE(SUM(ping_count),0) AS total FROM tg_vacancies WHERE is_test=0 AND ping_count>0", (since_iso, until_iso)).fetchone()
+        return int(row["win"]), int(row["total"])
+
+    @_db_locked
+    def tg_replied_usernames(self) -> set[str]:
+        """#116: юзернеймы (нижний регистр, без @), от которых по данным сканера ответов был хоть один входящий."""
+        rows = self.conn.execute("SELECT username FROM tg_threads WHERE last_in_msg_id IS NOT NULL AND username IS NOT NULL").fetchall()
+        return {row["username"].lstrip("@").lower() for row in rows}
+
+    @_db_locked
+    def tg_mark_ping(self, vac_id: int, text: str, at_iso: str) -> None:
+        """#116: ping_count+1 (атомарно в SQL; зовётся ДО отправки — не больше одного пинга при сбое после отправки)."""
+        self.conn.execute("UPDATE tg_vacancies SET ping_count=COALESCE(ping_count,0)+1, ping_last_at=?, ping_text=? WHERE id=?",
+                          (at_iso, text, vac_id))
+        self.conn.commit()
 
     @_db_locked
     def tg_thread_upsert(self, peer_id, username, vacancy_id, *, first_out_msg_id=None,

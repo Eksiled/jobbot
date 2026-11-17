@@ -13,7 +13,7 @@ def context():
     cfg = NS(hh=NS(search=NS(schedule='remote', professional_role=[]), min_match_score=50,
                    daily_limit=5, screen_enabled=True, nanny_enabled=True),
              tg_monitor=NS(channels=[], min_match_score=40, filter=NS(require_remote=True)),
-             tg_outreach=NS(autopilot_min_match=70),
+             tg_outreach=NS(autopilot_min_match=70, autoping=NS(enabled=True)),
              general=NS(autopilot=NS(hh=False, tg_outreach=False, tg_outreach_mode='off')),
              discovery=NS(auto_enabled=False), models=NS(provider='deepseek'), resumes=[],
              onboard=NS(spam_cutoff=0.5, daily_cap=30, starter_general=20))
@@ -97,7 +97,7 @@ def test_navigation_keyboards():
         (menu._tg_view(ctx)[1], {'p_tg_queue', 'p_tg_disc', 'p_tg_set', 'do_tg_replies', 'panel'}),
         (menu._tg_disc_kb(ctx), {'p_autodisc', 'do_channels', 'do_similar', 'do_review', 'do_tg_help', 'p_tg'}),
         (menu._tg_queue_kb(), {'do_onb_channels', 'do_onb_status', 'do_onb_cleanup', 'do_onb_unlisten', 'p_tg'}),
-        (menu._tg_set_kb(ctx), {'tg_vac_thr_menu', 'auto_tgout', 'tg_thr_menu', 'p_tg'}),
+        (menu._tg_set_kb(ctx), {'tg_vac_thr_menu', 'auto_tgout', 'tg_thr_menu', 'auto_tgping', 'p_tg'}),
         (menu._hh_set_kb(ctx), {'thr_menu', 'lim_menu', 'p_screen', 'p_nanny', 'auto_hh', 'p_hh'}),
     ]
     for kb, values in expected:

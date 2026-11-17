@@ -143,6 +143,8 @@ def render_metrics(ctx: AppContext) -> str:
             f"  {d}: TG {fd['tg']['relevant']}рел/{fd['tg']['seen']} · "
             f"HH {fd['hh']['matched']}м/{fd['hh']['sent']}откл · отв {fd['replied']}")
     parts += ["", "Всего за всё время:", _fmt_funnel(total, show_rate=True)]
+    pings_today, pings_total = db.tg_ping_counts(s, u)
+    parts += ["", f"📨 Авто-пинги рекрутёрам: сегодня {pings_today} · всего {pings_total}"]
     letters = _fmt_letter_variants(db.letter_variant_stats())
     if letters:
         parts += ["", letters]

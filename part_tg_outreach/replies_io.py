@@ -155,6 +155,8 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                                         ctx.log.warning('[tg_replies] classification unavailable peer=%s vacancy=%s', peer_id, vac_id)
                                         failed = True
                                         continue
+                            if cls == 'reply' and incoming.link_seen:
+                                cls = 'interview'      # было приглашение, позднее сообщение — не отказ: собес не теряется
                             prev = matched[vac_id]['outcome']
                             new = merge_outcome(prev, cls)
                             if new:

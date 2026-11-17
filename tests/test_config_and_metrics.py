@@ -94,6 +94,9 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
         def letter_variant_stats(self):
             return []
 
+        def tg_ping_counts(self, since, until):
+            return 2, 5
+
         def funnel(self, since, until, *, all_time=False):
             assert all_time == (since == "0000" and until == "9999")
             return _funnel(0, 0)
@@ -116,6 +119,7 @@ def test_render_metrics_uses_outcome_window_for_week(monkeypatch):
             no_reaction_days=3, no_reaction_since="2026-11-01T00:00:00+00:00"))))
     text = metrics.render_metrics(ctx)
     assert "за 7 дней 3" in text
+    assert "📨 Авто-пинги рекрутёрам: сегодня 2 · всего 5" in text
     today = text.split("Сегодня (", 1)[1].split("По дням:", 1)[0]
     total = text.split("Всего за всё время:", 1)[1]
     assert "ответили 0 → собес" in today

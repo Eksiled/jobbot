@@ -329,3 +329,182 @@ def check_192(install) -> list:
             detail += f"\n--- письмо ({len(text)} зн.):\n{text}"
         results.append(s.ok(section, f"{method}: з/п выкл по умолчанию" + (" + живое письмо" if live else " (офлайн)"), detail))
     return results
+
+
+# ------------------------------------------ Ч3: фоновый разбор правок → экран правил → голос (на копии БД) ------------------------------------------
+
+RULE_A = "Начинай письмо без приветствия, сразу с сути"
+RULE_B = "Заканчивай письмо одной короткой фразой без благодарности"
+_PAIRS = (("Здравствуйте! Меня зовут Тест, я рекрутёр. Буду рад обсудить вакансию. Спасибо за внимание!", "Рекрутёр, нанимаю в финтех. Давайте обсудим вакансию"),
+          ("Добрый день! Я рекрутёр с опытом в крипто. Готов рассказать подробнее. С уважением, Тест", "Рекрутёр, крипто и найм. Расскажу подробнее"),
+          ("Здравствуйте! Хочу откликнуться на вакансию рекрутёра. Буду благодарен за ответ!", "Откликаюсь на вакансию рекрутёра. Жду ответа"),
+          ("Добрый день! Заинтересовала ваша вакансия. Спасибо за рассмотрение!", "Заинтересовала вакансия. Готов созвониться"))
+
+
+def _insert_sent(db, profile_key: str, index: int, at: str) -> None:
+    draft, final = _PAIRS[index % len(_PAIRS)]
+    db.conn.execute(
+        "INSERT INTO hh_applications (vacancy_id, title, company, url, cover_letter, status, sent_at, created_at, bot_draft, letter_profile, applied_by, letter_variant) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (f"smoke190ch3-{index}", "Recruiter", "Co", "https://example.invalid/v", final, "sent", at, at, draft, profile_key, "bot", "manner"))
+    db.conn.commit()
+
+
+def check_190_flow(install) -> list:
+    """Ч3 НАСТОЯЩИМИ `voice_learning_flow` + `voice_rules_flow` на копии БД: 2 правленых письма профиля с манерой → фоновый разбор → экран
+    «В последних письмах ты несколько раз правил(а)…» с ✅/⬜ → «💾» → голос в копии; отклонённое не предлагается снова; профиль без манеры — одно
+    сообщение про манеру, потом тишина; в промпте письма — страховка VOICE_RULES_GUARD. Нейросеть — заглушка (`JOBBOT_SMOKE_LLM=1`: 1 живой вызов
+    по тем же парам; пусто — правила заглушки). Боевая БД только `mode=ro`, Telegram — фейк."""
+    import asyncio
+    import tempfile
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from core import person_voice
+    from core import voice_rules as vr
+    from core.db import DB
+    from core.text_gen import VOICE_RULES_GUARD, manner_block
+    from part_onboard import voice_learning_flow as lf
+    from part_onboard import voice_rules_flow as flow
+    from scripts import smoke_live_checks as s
+    section = "#190 Ч3 поток"
+    if install is None:
+        return [s.skip(section, "смоук #190 Ч3 (поток)", "конфиг установки не загрузился")]
+    if not install.profiles:
+        return [s.skip(section, "смоук #190 Ч3 (поток)", "нет профилей")]
+    db_path = Path(install.root) / "data" / "db.sqlite"
+    if not db_path.is_file():
+        return [s.skip(section, "смоук #190 Ч3 (поток)", "базы нет — бот ещё не запускался")]
+    profile_key = next(iter(install.profiles))
+    results = []
+    live_note = ""
+    with tempfile.TemporaryDirectory(prefix="jobbot_smoke190f_") as tmpname:
+        ro = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            dest, reason = s.copy_db_with_retry(ro, Path(tmpname))
+        finally:
+            ro.close()
+        if dest is None:
+            return [s.skip(section, "копия БД", f"занята: {reason}")]
+        db = DB(dest)
+        try:
+            voice = person_voice.load(db)
+            if not isinstance(voice.get("manner"), dict):
+                return [s.skip(section, "смоук #190 Ч3 (поток)", "в записи голоса установки нет манеры — проверка «профиль с манерой» неприменима")]
+            now = datetime.now(UTC)
+            db.set_meta(person_voice.CURSOR_KEY, now.isoformat())      # реальные прежние письма копии не считаются «новыми»
+            db.delete_meta(flow.DRAFT_KEY)
+            db.delete_meta(person_voice.TOLD_KEY)
+            known_seen: list[list[str]] = []
+            proposals = [[RULE_A, RULE_B]]
+
+            def learn(pairs, known, *, cfg):
+                known_seen.append(list(known))
+                return proposals.pop(0) if proposals else []
+
+            sent: list[tuple[str, object]] = []
+
+            async def send(text, parse_mode=None, reply_markup=None):
+                sent.append((text, reply_markup))
+
+            ctx = SimpleNamespace(db=db, notifier=SimpleNamespace(send=send, owner_id=1), textgen=SimpleNamespace(learn_voice_from_edits=learn),
+                                  app=SimpleNamespace(cfg=install.cfg, profiles=install.profiles))
+            every = install.cfg.letters.voice_learn_every
+            for i in range(every):
+                _insert_sent(db, profile_key, i, (now + timedelta(minutes=i + 1)).isoformat())
+            if os.environ.get("JOBBOT_SMOKE_LLM") == "1":
+                from core import config as c
+                from core.text_gen import build_textgen
+                from core.voice_learning import edited_pairs, new_pairs
+                gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+                if gen is not None:
+                    pairs = new_pairs(edited_pairs(db.edited_letter_rows(db.get_meta(person_voice.CURSOR_KEY))), db.get_meta(person_voice.CURSOR_KEY))
+                    try:
+                        live = gen.learn_voice_from_edits(pairs, [], cfg=install.cfg)
+                    except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
+                        results.append(s.fail(section, "живой разбор правок на синтетических парах", f"{type(exc).__name__}: {exc}"))
+                        live = None
+                    if live:
+                        live_note = f"правила от живой нейросети: {live}"
+                        proposals[0] = list(live)[:2] if len(live) >= 2 else [*live, RULE_B]
+                    elif live is not None:
+                        live_note = "нейросеть не нашла систематики на парах — взяты правила заглушки"
+            asyncio.run(lf.learn(ctx, profile_key))
+            shown = sent[-1] if sent else ("", None)
+            labels = [b.text for row in shown[1].inline_keyboard for b in row] if shown[1] else []
+            has_intro = "В последних письмах ты несколько раз правил" in shown[0]
+            rules = flow.load_draft(db)["rules"] if flow.load_draft(db) else []
+            toggles = [x for x in labels if x[:1] in "✅⬜" and x[1:2] == " " and x[2:].isdigit()]
+            results.append((s.ok if has_intro and len(toggles) == len(rules) >= 1 and "💾 Сохранить выбранные" in labels else s.fail)(
+                section, f"после {every} правленых писем профиля с манерой приходит «В последних письмах ты несколько раз правил(а)…»",
+                f"{len(rules)} правил, переключатели {toggles}, «💾» есть" + (f"; {live_note}" if live_note else "")
+                if has_intro else f"сообщений: {len(sent)}; текст: {shown[0][:120]!r}"))
+            if not rules:
+                return results
+            draft = flow.load_draft(db)
+            run = draft["run"]
+
+            def press(data):
+                cb = SimpleNamespace(data=data, message=SimpleNamespace(answer=_ans(sent), edit_reply_markup=_noop), alerts=[])
+
+                async def answer(text=None, show_alert=False):
+                    cb.alerts.append(text)
+                cb.answer = answer
+                asyncio.run(flow.on_callback(ctx, cb))
+                return cb
+            press(f"{flow.PREFIX}t:{run}:0")                              # ⬜ у первого
+            after_toggle = flow.load_draft(db)
+            toggled = 0 in after_toggle["off"]
+            cb = press(f"{flow.PREFIX}save:{run}")
+            saved = person_voice.load(db)
+            confirmed, rejected = vr.confirmed_texts(saved), [t for t in vr.known_texts(saved) if t not in vr.confirmed_texts(saved)]
+            ok_save = toggled and set(confirmed) == {*vr.confirmed_texts(voice), *rules[1:]} and rules[0] in rejected and saved.get("manner") == voice.get("manner") and not db.get_meta(flow.DRAFT_KEY)
+            results.append((s.ok if ok_save else s.fail)(section, "переключатель ⬜ + «💾»: подтверждённое в голосе копии, отклонённое — в rejected, манера цела",
+                                                         f"подтверждено {confirmed}, отклонено {rejected}" if ok_save else f"toggled={toggled}, confirmed={confirmed}, rejected={rejected}, alerts={cb.alerts}"))
+            # подтверждённое видно в списке «🧬 Правила голоса» и в следующих письмах (страховка VOICE_RULES_GUARD)
+            listing = flow.current_text(ctx)
+            block = manner_block(person_voice.load(db), russian=True)
+            gen2, prompts = _recording_gen(install, False)
+            gen2.db = db
+            profile = install.profiles[profile_key]
+            vacancy, _ = _vacancy_text(install)
+            no_check = install.cfg.model_copy(deep=True)
+            no_check.letters.fact_check = False      # заглушка нейросети: без второго вызова проверки фактов
+            gen2.cover_letter(vacancy, profile, cfg=no_check)
+            joined = "\n".join(prompts).replace(vacancy, "")
+            seen = bool(confirmed) and all(t in listing and t in block and t in joined for t in confirmed) and VOICE_RULES_GUARD in joined
+            results.append((s.ok if seen else s.fail)(section, "подтверждённое видно в «🧬 Правила голоса» и в промпте следующего письма + страховка VOICE_RULES_GUARD",
+                                                      "список, блок манеры и промпт содержат правило; страховка в промпте" if seen
+                                                      else f"в списке={all(t in listing for t in confirmed)}, в промпте={all(t in joined for t in confirmed)}, страховка={VOICE_RULES_GUARD in joined}"))
+            # отклонённое больше не предлагается: следующая порция правок → known содержит и принятое, и отклонённое
+            for i in range(every):
+                _insert_sent(db, profile_key, every + i, (now + timedelta(minutes=10 + i)).isoformat())
+            asyncio.run(lf.learn(ctx, profile_key))
+            both = known_seen and set(known_seen[-1]) >= {rules[0], *confirmed}
+            results.append((s.ok if both else s.fail)(section, "отклонённое правило уходит в «known» следующего разбора (не предлагается снова)",
+                                                      f"known: {known_seen[-1] if known_seen else None}"))
+            # профиль без манеры: одно сообщение, потом тишина
+            db.delete_meta(person_voice.TOLD_KEY)
+            person_voice.save(db, {})
+            db.set_meta(person_voice.CURSOR_KEY, (now + timedelta(minutes=5)).isoformat())
+            sent.clear()
+            asyncio.run(lf.learn(ctx, profile_key))
+            first = list(sent)
+            asyncio.run(lf.learn(ctx, profile_key))
+            asyncio.run(lf.learn(ctx, profile_key))
+            quiet = len(sent) == len(first) == 1 and "Манера письма" in first[0][0]
+            results.append((s.ok if quiet else s.fail)(section, "профиль без манеры: одно сообщение про «✍️ Манера письма», дальше тишина",
+                                                       f"после трёх запусков сообщений: {len(sent)}" + (f"; «{first[0][0][:70]}…»" if first else "")))
+        finally:
+            db.close()
+    return results
+
+
+def _ans(sink):
+    async def answer(text, reply_markup=None, **_kw):
+        sink.append((text, reply_markup))
+    return answer
+
+
+async def _noop(*_a, **_kw):
+    return None

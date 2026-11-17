@@ -17,6 +17,7 @@
 фейковым открывателем (запросов в сеть нет).
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
+Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 51 платный вызов нейросети (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -965,7 +967,7 @@ def check_177(install: Install | None) -> list[Result]:
 def check_180(install: Install | None) -> list[Result]:
     """Смоук #180 (повторы LinkedIn) — сценарии в `scripts/smoke_180.py`, здесь подключение."""
     from scripts import smoke_180
-    return smoke_180.check_180(install)
+    return smoke_180.check_180(install) + smoke_180.check_180_delivered(install)
 
 
 def check_145(install: Install | None) -> list[Result]:
@@ -983,7 +985,7 @@ def check_192(install: Install | None) -> list[Result]:
 def check_190(install: Install | None) -> list[Result]:
     """Смоук #190 Ч1 (манера в старом модуле писем) — сценарии в `scripts/smoke_190.py`; живая часть — при `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_190
-    return smoke_190.check_190(install) + smoke_190.check_190_voice(install) + smoke_190.check_190_learning(install)
+    return smoke_190.check_190(install) + smoke_190.check_190_voice(install) + smoke_190.check_190_learning(install) + smoke_190.check_190_flow(install)
 
 
 def check_193(install: Install | None) -> list[Result]:
@@ -1007,7 +1009,7 @@ def check_252(install: Install | None) -> list[Result]:
 def check_254(install: Install | None) -> list[Result]:
     """Смоук #254 (проверка фактов письма + порядок концовки; синтетические профиль/письма) — сценарии в `scripts/smoke_254.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_254
-    return smoke_254.check_254(install)
+    return smoke_254.check_254(install) + smoke_254.check_254_real(install)
 
 
 def check_255(install: Install | None) -> list[Result]:
@@ -1019,7 +1021,7 @@ def check_255(install: Install | None) -> list[Result]:
 def check_256(install: Install | None) -> list[Result]:
     """Смоук #256 (режим писем «рассказ» / «цифры»; синтетические профиль/вакансии) — сценарии в `scripts/smoke_256.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_256
-    return smoke_256.check_256(install)
+    return smoke_256.check_256(install) + smoke_256.check_256_real(install)
 
 
 def run_all(root: Path) -> list[Result]:
@@ -1087,9 +1089,26 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     sys.path.insert(0, str(REPO_ROOT))
+    calls = _count_llm_calls() if os.environ.get("JOBBOT_SMOKE_LLM") == "1" else None
     results = run_all(args.root.resolve())
     print(json_report(results) if args.json else format_report(results))
+    if calls is not None:
+        print(f"Вызовов нейросети за прогон: {calls[0]} (ориентир — не больше ~30)", file=sys.stderr if args.json else sys.stdout)
     return exit_code(results)
+
+
+def _count_llm_calls() -> list[int]:
+    """Счётчик платных вызовов нейросети за прогон (`TextGen._call`; заглушки подменяют его на экземпляре и не считаются)."""
+    from core.text_gen import TextGen
+    counter = [0]
+    real = TextGen._call
+
+    def counted(self, *args, **kwargs):
+        counter[0] += 1
+        return real(self, *args, **kwargs)
+
+    TextGen._call = counted
+    return counter
 
 
 if __name__ == "__main__":

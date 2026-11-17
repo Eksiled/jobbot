@@ -72,7 +72,7 @@
   >1024 текст шлётся сообщением и коммитится ОДИН раз (sent+мета+счётчик), CV досылается `send_file` best-effort;
   при сбое досыла — мягкий алерт БЕЗ реверта в pending (анти-задвоение). `_tg_len(s)=len(s.encode('utf-16-le'))//2`.
 - **Метка письма (14.11, К7б; было — `pick_variant` 50/50 base/voice):** `outreach_task`/`autopilot_tick` берут
-  `text_gen.letter_variant(style_gate.voice_of(ctx))` (`axes` — есть манера, `axes_neutral` — нет, с #259; прежде `manner`/`neutral`; `tone` с #195 не пишется), `_deliver(letter_variant=)` пишет её в
+  `text_gen.letter_variant(style_gate.voice_of(ctx))` (`manner` — есть манера, `neutral` — нет; `tone` с #195 не пишется), `_deliver(letter_variant=)` пишет её в
   БД; в confirm не показывается; `mail_task` метку не пишет. Детектор флагов (`_draft_warnings(ctx, profile, draft, vacancy_text)`, `_autopilot_draft_block`) получает только кодовые фразы вакансии (`safe_phrases`); концовок тона больше нет (#195).
 - **Пара черновик→итог (09.11):** `_deliver(..., *, letter_variant, bot_draft=None)` — ручной путь и автопилот передают сгенерированный черновик,
 - **#190 Ч3:** `_deliver(..., letter_profile=None)` пишет `letter_profile` вместе с `bot_draft` (ручной путь — выбранный профиль, автопилот — `best_key`) и после успешной отправки (не `is_test`) зовёт `voice_learning_flow.schedule(ctx, letter_profile)`.

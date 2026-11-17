@@ -86,8 +86,7 @@ def _fmt_funnel(f: dict, *, show_rate: bool = False) -> str:
 
 
 # `tone` is historical (the tone step was removed in #195): old rows are still shown, after the current labels.
-_VARIANT_LABELS = {'axes': 'три оси + манера (с 17.11)', 'axes_neutral': 'три оси, нейтральный тон (с 17.11)',
-                   'manner': 'манера кандидата (прежние)', 'neutral': 'нейтральный тон (прежние)', 'tone': 'тон кандидата (старые)'}
+_VARIANT_LABELS = {'manner': 'манера кандидата', 'neutral': 'нейтральный тон', 'tone': 'тон кандидата (прежний)'}
 
 
 def _fmt_letter_variants(stats: list[dict]) -> str:
@@ -96,10 +95,9 @@ def _fmt_letter_variants(stats: list[dict]) -> str:
 
     def sort_key(row):
         variant = row['variant']
-        # Current labels first (axes, axes_neutral, then the earlier manner, neutral), then historical ones (tone, base/voice of the removed 50/50 test).
-        return (0 if variant == 'axes' else 1 if variant == 'axes_neutral'
-                else 2 if variant == 'manner' else 3 if variant == 'neutral'
-                else 5 if variant is None else 4,
+        # Current labels first (manner, neutral), then historical ones (tone, base/voice of the removed 50/50 test).
+        return (0 if variant == 'manner' else 1 if variant == 'neutral'
+                else 4 if variant is None else 3,
                 variant or '')
 
     def percent(value, total):

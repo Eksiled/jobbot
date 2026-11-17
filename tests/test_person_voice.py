@@ -185,7 +185,7 @@ def test_every_profile_gets_the_same_manner_block_and_variant():
     voice = {"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]}
     blocks = {manner_block(voice, russian=True) for _ in ("a", "b", "c")}
     assert len(blocks) == 1 and "Пиши коротко и просто" in blocks.pop()
-    assert letter_variant(voice) == "axes" and letter_variant({}) == "axes_neutral"
+    assert letter_variant(voice) == "manner" and letter_variant({}) == "neutral"
     assert manner_block({}, russian=True) == "" and manner_block(None, russian=True) == ""
 
 

@@ -180,16 +180,20 @@ def _real_drafts(install, limit: int) -> tuple[list[dict], str]:
     db_path = Path(install.root) / "data" / "db.sqlite"
     if not db_path.is_file():
         return [], "базы нет — бот ещё не запускался"
+    if not install.profiles:
+        return [], "нет профилей"
     try:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             rows = []
+            keys = list(install.profiles)       # профиль фильтруется ДО LIMIT: выборка не урезается чужими ключами
+            marks = ",".join("?" * len(keys))
             for table, kind in (("hh_applications", "HH"), ("tg_vacancies", "TG")):
                 rows += [{**dict(r), "kind": kind} for r in conn.execute(
                     f"SELECT id, created_at, letter_profile, bot_draft FROM {table} "
-                    "WHERE bot_draft IS NOT NULL AND bot_draft<>'' AND letter_profile IS NOT NULL AND letter_profile<>'' "
-                    "ORDER BY created_at DESC LIMIT ?", (limit,))]
+                    f"WHERE bot_draft IS NOT NULL AND bot_draft<>'' AND letter_profile IN ({marks}) "
+                    "ORDER BY created_at DESC LIMIT ?", (*keys, limit))]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -291,7 +295,6 @@ def check_254_real(install) -> list:
     if install is None:
         return [s.skip(SECTION, "реальные черновики", "конфиг установки не загрузился")]
     rows, note = _real_drafts(install, MAX_REAL_DRAFTS)
-    rows = [r for r in rows if r["letter_profile"] in install.profiles]
     results = check_254_order(install) + check_254_log(install)
     if not rows:
         return results + [s.skip(SECTION, "реальные черновики", note or "в БД нет черновиков с известным профилем письма (letter_profile)")]

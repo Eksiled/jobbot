@@ -122,6 +122,8 @@ def check_256(install) -> list:
 
 ASKS_YEARS = ("Ищем рекрутёра на удалёнку. Обязанности: закрывать технические вакансии под ключ.\n"
               "Для отклика обязательно напишите, сколько лет вы работаете в рекрутинге: этот срок для нас ключевой.")
+_WORDS = {"1": "один", "2": "два", "3": "три", "4": "четыре", "5": "пять", "6": "шесть", "7": "семь", "8": "восемь",
+          "9": "девять", "10": "десять", "11": "одиннадцать", "12": "двенадцать"}
 _YEARS_IN_PROFILE = re.compile(r"(\d{1,2})\+?\s*(?:лет|года|год|years?)\b", re.IGNORECASE)
 
 
@@ -247,7 +249,6 @@ def check_256_real(install) -> list:
     if os.environ.get("JOBBOT_SMOKE_LLM") != "1":
         return results
     from core import config as c
-    from core.config import Config
     from core.text_gen import build_textgen
     gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
     if gen is None:
@@ -256,7 +257,7 @@ def check_256_real(install) -> list:
     if profile is None:
         return results + [s.skip(SECTION, "вакансия спрашивает срок опыта", "в профилях установки нет срока опыта числом («N лет»)")]
     years = {m.group(1) for m in _YEARS_IN_PROFILE.finditer(render_profile_for_letter(profile))}
-    cfg = Config()
+    cfg = install.cfg.model_copy(deep=True)      # конфиг ЭТОЙ установки
     cfg.letters.fact_check = False      # смоук про число в ответе: второй вызов проверки фактов не нужен
     real_voice = _ro_voice(install)      # реальный голос владельца (манера + подтверждённые правила): ответ на вопрос не должен пропасть (#190 «1в»)
     gen._voice = lambda: {**real_voice, "numbers_mode": "story"}
@@ -264,7 +265,8 @@ def check_256_real(install) -> list:
         letter = gen.cover_letter(ASKS_YEARS, profile, cfg=cfg)
     except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
         return results + [s.fail(SECTION, "вакансия спрашивает срок опыта", f"{type(exc).__name__}: {exc}")]
-    answered = any(re.search(rf"(?<!\d){y}\+?\s*(?:лет|года|год)\b", letter) for y in years)
+    answered = any(re.search(rf"(?<!\w){y}\+?\s*(?:лет|года|год)\b|(?<!\w)(?:{_WORDS.get(y, '(?!)')})\s+(?:лет|года|год)\b", letter, re.IGNORECASE)
+                   for y in years)      # ответ числом: цифрами или словом («6 лет» / «шесть лет»)
     results.append((s.ok if answered else s.fail)(SECTION, "вакансия спрашивает срок опыта: в «рассказе» письмо отвечает числом (живая)",
                                                   f"сроки в профиле {sorted(years)}; голос: {'манера' if real_voice.get('manner') else 'без манеры'} + правил {len(real_voice.get('voice_rules') or [])}; "
                                                   + ("ответ числом есть" if answered else "ответа числом нет") + f"\n{letter}"))

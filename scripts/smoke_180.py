@@ -182,12 +182,16 @@ def check_180_delivered(install) -> list:
     kw = {'window_days': cfg.dedup_window_days, 'min_words': cfg.dedup_min_words, 'min_overlap': cfg.dedup_text_overlap}
     delivered = [r for r in rows if r['delivered_at']]
     suppressed = [r for r in rows if r['status'] == 'repeat']
-    bad, same_company_ok = [], []
+    bad, same_company_ok, unknown = [], [], 0
     for a, b in combinations(delivered, 2):
-        if a['norm_key'] == b['norm_key'] and is_repeat(_repeat_rec(a), _repeat_rec(b), **kw) is True:
+        verdict = is_repeat(_repeat_rec(a), _repeat_rec(b), **kw)
+        if a['norm_key'] == b['norm_key'] and verdict is True:
             bad.append(f"{a['linkedin_id']} + {b['linkedin_id']} ({a['company']} / {a['title']})")
-        elif a['company_slug'] and a['company_slug'] == b['company_slug'] and is_repeat(_repeat_rec(a), _repeat_rec(b), **kw) is not True:
-            same_company_ok.append(f"{a['company']}: «{a['title']}» + «{b['title']}»")
+        elif a['company_slug'] and a['company_slug'] == b['company_slug']:
+            if verdict is False:      # уверенное «разные вакансии»; None (нет данных) — не вердикт (класс B)
+                same_company_ok.append(f"{a['company']}: «{a['title']}» + «{b['title']}»")
+            else:
+                unknown += 1
     results = [s.fail(section, "среди доставленных карточек с desc_sig нет пар-повторов", "; ".join(bad)) if bad
                else s.ok(section, "среди доставленных карточек с desc_sig нет пар-повторов",
                          f"доставлено с desc_sig: {len(delivered)}, пар-повторов 0; правилом остановлено повторов (status=repeat): {len(suppressed)}; записей с desc_sig {len(rows)}")]
@@ -195,7 +199,7 @@ def check_180_delivered(install) -> list:
         results.append(s.ok(section, "разные вакансии одной компании доставляются", f"{len(same_company_ok)} пар: " + "; ".join(same_company_ok[:3])))
     else:
         results.append(s.skip(section, "разные вакансии одной компании доставляются",
-                              f"среди {len(delivered)} доставленных с desc_sig пар одной компании нет — данных мало, перепрогон через неделю накопления"))
+                              f"среди {len(delivered)} доставленных с desc_sig уверенных пар «одна компания, разные вакансии» нет (без данных для сравнения: {unknown}) — перепрогон через неделю накопления"))
     if len(delivered) < 10 and not bad:
         results.append(s.skip(section, "доказательная сила прогона", f"доставленных с desc_sig всего {len(delivered)} (<10) — недельный перепрогон обязателен"))
     return results

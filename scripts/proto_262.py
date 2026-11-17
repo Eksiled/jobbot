@@ -21,6 +21,11 @@ from core import letter_build as lb  # noqa: E402
 from core.cv_read import read_cv  # noqa: E402
 from core.letter_lang import is_russian  # noqa: E402
 
+# Английские CV для прототипа (читаются напрямую, только чтение). Допущение: Docs\Viktor_Safonov_CV_EN.docx отнесён к профилю lead (уточняется).
+EXTRA_CV = {
+    "pm_hrtech": [Path(r"C:\Users\1\Desktop\My CV\My\Viktor_Safonov_HRTech_PM_CV_EN.docx")],
+    "lead": [Path(r"C:\Users\1\Desktop\My CV\My\Docs\Viktor_Safonov_CV_EN.docx")],
+}
 CACHE_NAME = "letters-eval-17nov-legacy-applied.md"
 DEFAULT_OUT = "letters-eval-18nov-builder-proto.md"
 SELECT_TOKENS, PARAPHRASE_TOKENS = 400, 300
@@ -65,7 +70,7 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         "Ты помогаешь кандидату выбрать из его резюме факты для отклика. Вакансия:\n"
         f"---\n{vacancy[:3500]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
         f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
-        "Выбери до 3 строк резюме, которые прямо отвечают задачам или требованиям вакансии (лучшие первыми). Ничего не придумывай, "
+        "Выбери до 6 строк резюме, которые прямо отвечают задачам или требованиям вакансии (лучшие первыми; код отсеет почти одинаковые и возьмёт сколько нужно). Ничего не придумывай, "
         "выбирай только по номерам. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 "
         "(0 нет совпадения, 40 среднее, 70 высокое). Если вакансия на другую должность, чем специальность кандидата (смежную по "
         "функциям, а не ту же), оценивай строже и ставь adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
@@ -98,7 +103,8 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         "(быстро, успешно, эффективно, стабильно, в сжатые сроки, без потери темпа, directly и т.п.), никаких выводов и мотивов.\n"
         "- Никаких новых названий, должностей, отраслей, компаний, инструментов.\n"
         "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
-        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов): говори качественно.\n"
+        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов): если в факте число или результат, перескажи словами "
+        "(«несколько», «заметная доля»), но не придумывай ничего сверх этого.\n"
         "- Все глаголы в прошедшем времени (даже если факт про текущую работу).\n"
         "- Без тире любого вида, без двоеточий, без противопоставления «не X, а Y», без пафоса.\n"
         "- Без приветствия, без обращения, без заключения. Только сам абзац.\n"
@@ -109,16 +115,25 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
 def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dict:
     from core.text_gen import voice_block
     profile = install.profiles[item["profile"]]
-    cv_file = sorted(glob.glob(str(Path(install.root) / "data" / "cv" / item["profile"] / "*.docx")))[0]
-    cv = read_cv(cv_file)
-    cfg = lb.BuilderConfig()
     russian = is_russian(item["text"])
+    files = sorted(glob.glob(str(Path(install.root) / "data" / "cv" / item["profile"] / "*.docx")))
+    files += [str(x) for x in EXTRA_CV.get(item["profile"], []) if Path(x).is_file()]      # чужие CV только для чтения, не копируются
+    texts = {f: read_cv(f) for f in files}
+    cv = lb.cv_for_language(list(texts.values()), russian)
+    weak = False
+    if cv is None:
+        weak = True
+        cv = next(iter(texts.values()))
+        print(f"WARN: у профиля {item['profile']} нет CV на языке письма ({'ru' if russian else 'en'}); проверка слабее", file=sys.stderr)
+    cv_file = next(f for f, t in texts.items() if t == cv)
+    cfg = lb.BuilderConfig()
     facts = lb.cv_facts(cv, cfg.min_fact_words, cfg.excluded_labels, cfg.summary_patterns)
     specialty = lb.specialty_label(profile.headline)
     start = call.calls
     reply = call(select_prompt(item["text"], item["title"], facts, specialty), SELECT_TOKENS, 0.0)
     numbers, score, adjacent = parse_select(reply)
-    evidence = lb.pick_evidence(numbers, facts, score, cfg.strength_steps, cfg.max_evidence)
+    evidence = lb.rank_evidence(numbers, facts)
+    want = min(lb.evidence_count(score, cfg.strength_steps), cfg.max_evidence)
     manner = voice_block(voice, russian=russian, with_closing=False)
 
     def paraphrase(fact, problems):
@@ -126,9 +141,9 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
 
     letter, report = lb.build_letter(
         russian=russian, name=profile.name, headline=profile.headline, cv_text=cv, vacancy_text=item["text"], vacancy_title=item["title"],
-        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent)
-    return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "letter": letter,
-            "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts}
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want)
+    return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "want": want, "letter": letter,
+            "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts, "weak": weak}
 
 
 def render(results: list[dict], total_calls: int, model: str) -> str:
@@ -140,9 +155,10 @@ def render(results: list[dict], total_calls: int, model: str) -> str:
         out += [f"## №{item['n']} {item['kind']} · {item['lang']} · {item['title']}", "",
                 f"Профиль: `{item['profile']}` · специальность в представлении: «{rep['specialty']}» · смежная должность: "
                 f"{'да' if rep['adjacent'] else 'нет'} · годы в представлении: {rep['years'] if rep['years'] else 'нет (вакансия не требует срок или в CV нет подходящих периодов)'} · "
-                f"вызовов нейросети: {r['calls']}", "",
+                f"вызовов нейросети: {r['calls']} · CV: `{Path(r['cv_file']).name}`"
+                + (" · **нет CV на языке письма, проверка слабее (WARN)**" if r["weak"] else ""), "",
                 f"**Сила совпадения (оценка нейросети):** {r['score']:.0f} → доказательств по порогам: {lb.evidence_count(r['score'])}; "
-                f"нейросеть назвала строки {r['selected']}", "", "**Выбранные строки CV:**", ""]
+                f"нейросеть назвала строки {r['selected']}", "", "**Очередь строк CV (лучшие первыми; нужно доказательств: " + str(r["want"]) + "):**", ""]
         out += [f"- {f.number}. {f.text}" for f in r["evidence"]] or ["- (нет)"]
         out += ["", "**Итоговое письмо:**", ""] + [f"> {ln}" if ln else ">" for ln in r["letter"].split("\n")] + [""]
         out.append("**Проверка абзацев:**")

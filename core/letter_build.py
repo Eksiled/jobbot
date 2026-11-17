@@ -16,8 +16,8 @@ from datetime import date
 # ------------------------------------------------------------------ конфиг (значения по умолчанию) ------------------------------------------------------------------
 
 GREETINGS = {
-    "ru": ["Здравствуйте", "Добрый день", "Добрый вечер", "Доброе утро"],
-    "en": ["Hello", "Good afternoon", "Good morning", "Good evening"],
+    "ru": ["Здравствуйте", "Добрый день"],
+    "en": ["Hello", "Good day"],
 }
 CLOSINGS = {
     "ru": ["Буду рад обсудить детали.", "Если откликнется, готов рассказать подробнее.", "Готов ответить на вопросы, когда вам будет удобно.",
@@ -72,6 +72,9 @@ ADJACENT_INTRO = {
     "en": ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.",
            "Tasks close to this role are familiar to me."],
 }
+# количественные слова: допустимы вместо числа, если число есть в исходной строке (решение владельца: числа пересказываются словами)
+QUANTITY_STEMS = ("больш", "много", "многих", "множеств", "немало", "несколько", "высок", "десятк", "сотн", "постоянн", "регулярн",
+                  "dozens", "hundreds", "many", "several", "high", "large", "numerous", "lots", "consistent")
 # строка-резюме (срок опыта в заголовке CV) повторяет представление и в доказательства не берётся
 SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+")
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
@@ -207,12 +210,18 @@ _YEARS_REQ = re.compile(r"(?:(?<!\w)от\s+)?(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*
 _EXPERIENCE_WORD = re.compile(r"опыт|стаж|experience", re.IGNORECASE)
 
 
-def vacancy_requires_years(vacancy_text: str) -> bool:
-    """Вакансия строго называет срок опыта в годах: в одном предложении/строке есть «опыт/experience» и «N лет/years»."""
+def required_years(vacancy_text: str) -> int | None:
+    """Срок опыта в годах, который строго называет вакансия (наименьшее из названных): в одном предложении/строке есть
+    «опыт/experience» и «N лет/years». `None` — вакансия срок не требует."""
+    found = []
     for chunk in re.split(r"[\n.;!?]", vacancy_text or ""):
-        if _EXPERIENCE_WORD.search(chunk) and _YEARS_REQ.search(chunk):
-            return True
-    return False
+        if _EXPERIENCE_WORD.search(chunk):
+            found += [int(m.group(1)) for m in _YEARS_REQ.finditer(chunk)]
+    return min(found) if found else None
+
+
+def vacancy_requires_years(vacancy_text: str) -> bool:
+    return required_years(vacancy_text) is not None
 
 
 # ------------------------------------------------------------------ сила совпадения ------------------------------------------------------------------
@@ -225,16 +234,30 @@ def evidence_count(score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STE
     return 0
 
 
-def pick_evidence(numbers: Sequence[int], facts: Sequence[Fact], score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STEPS,
-                  max_count: int = 3) -> list[Fact]:
-    """Строки CV, названные нейросетью (по номерам), которые есть среди фактов; без повторов, не больше, чем даёт сила совпадения."""
+def similarity(a: str, b: str) -> float:
+    """Доля общих слов (стемы 5 знаков) двух строк: Жаккар. 1.0 — одни и те же слова."""
+    sa, sb = _stems(a), _stems(b)
+    return len(sa & sb) / len(sa | sb) if sa | sb else 0.0
+
+
+def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4) -> list[Fact]:
+    """Строки CV, названные нейросетью (по номерам, лучшие первыми), которые есть среди фактов. Почти одинаковая строка (общих слов не
+    меньше `similar`) пропускается: остаётся более сильная. Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
     by_number = {f.number: f for f in facts}
-    chosen: list[Fact] = []
+    ranked: list[Fact] = []
     for n in numbers:
         fact = by_number.get(n)
-        if fact is not None and fact not in chosen:
-            chosen.append(fact)
-    return chosen[:min(evidence_count(score, steps), max_count)]
+        if fact is None or fact in ranked or any(similarity(fact.text, c.text) >= similar for c in ranked):
+            continue
+        ranked.append(fact)
+    return ranked
+
+
+def pick_evidence(numbers: Sequence[int], facts: Sequence[Fact], score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STEPS,
+                  max_count: int = 3, similar: float = 0.4) -> list[Fact]:
+    """`rank_evidence`, обрезанный до числа доказательств по силе совпадения."""
+    want = min(evidence_count(score, steps), max_count)
+    return rank_evidence(numbers, facts, similar)[:want] if want > 0 else []
 
 
 # ------------------------------------------------------------------ имя, приветствие, представление ------------------------------------------------------------------
@@ -374,11 +397,15 @@ def new_terms(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderC
     return bad
 
 
-def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS) -> list[str]:
-    """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе."""
+def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS,
+                    quantity: Sequence[str] = QUANTITY_STEMS) -> list[str]:
+    """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе.
+    Если в строке есть число (результат), его пересказ словами («много», «несколько», «высокий») допустим."""
     src = (source_line or "").lower()
     found: list[str] = []
     for stem in stems:
+        if stem in quantity and re.search(r"\d", source_line or ""):
+            continue
         for m in re.finditer(rf"\b{re.escape(stem)}\w*", (paragraph or "").lower()):
             if stem not in src and m.group() not in found:
                 found.append(m.group())
@@ -403,6 +430,14 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
     return problems
 
 
+def cv_for_language(cv_texts: Sequence[str], russian: bool) -> str | None:
+    """Из текстов CV профиля — тот, что на языке письма (язык — по тексту, не по имени файла); `None` — такого CV нет."""
+    for text in cv_texts:
+        if (_cyrillic_share(text) >= 0.5) == russian:
+            return text
+    return None
+
+
 # ------------------------------------------------------------------ сборка ------------------------------------------------------------------
 
 def closing(russian: bool, cfg: BuilderConfig, rng: random.Random) -> str:
@@ -423,17 +458,24 @@ def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str) -> str
 
 def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacancy_text: str, vacancy_title: str,
                  paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
-                 cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None) -> tuple[str, dict]:
+                 cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
+                 want: int | None = None) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. Возвращает (письмо, отчёт)."""
     specialty = specialty_label(headline)
     if adjacent is None:
         adjacent = is_adjacent(vacancy_title, specialty, cfg.generic_role_words)
-    years = specialty_years(cv_text, specialty, today, cfg.generic_role_words) if vacancy_requires_years(vacancy_text) else None
+    need = required_years(vacancy_text)
+    years = specialty_years(cv_text, specialty, today, cfg.generic_role_words) if need is not None else None
+    if years is not None and years < need:
+        years = None                       # опыта меньше, чем требует вакансия: срок в представлении не пишем
     report: dict = {"specialty": specialty, "adjacent": adjacent, "years": years, "paragraphs": []}
-    kept: list[str] = []
-    for fact in shuffled(evidence, rng):
+    want = len(evidence) if want is None else want       # `evidence` — очередь по силе; не прошёл проверку — берём следующий
+    results: list[str] = []
+    for fact in evidence:
+        if len(results) >= want:
+            break
         problems: list[str] = []
         text, history = "", []
         for _ in (1, 2):
@@ -445,7 +487,8 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         ok = not problems
         report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history})
         if ok:
-            kept.append(text)
+            results.append(text)
+    kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
     if adjacent and kept:
         kept[0] = f"{rng.choice(cfg.adjacent_intro['ru' if russian else 'en'])} {kept[0]}"
     letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian),

@@ -223,4 +223,47 @@ def test_paragraph_longer_than_two_sentences_rejected():
     src = "Снимал брифы с нанимающих, уточнял портрет кандидата, договаривался о приоритетах."
     assert lb.check_paragraph("Снимал брифы. Уточнял портрет кандидата.", src, "", cfg) == []
     assert any("фраз" in r for r in lb.check_paragraph("Снимал брифы. Уточнял портрет. Договаривался о приоритетах.", src, "", cfg))
-    assert lb.evaluative_hits("Держал много позиций.", "до 35 вакансий одновременно")
+
+
+def test_required_years_and_omit_when_experience_is_less():
+    assert lb.required_years("Требования: опыт работы от 3 лет") == 3
+    assert lb.required_years("Опыт: 3-5 лет; опыт в найме от 2 лет") == 2
+    assert lb.required_years("Мы на рынке 12 лет") is None
+    cfg = lb.BuilderConfig()
+    kw = dict(russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_title="Рекрутер", paraphrase=lambda f, p: "x", evidence=[],
+              today=TODAY, cfg=cfg, rng=random.Random(1))
+    _, enough = lb.build_letter(vacancy_text="Нужен опыт 3 года", **kw)
+    _, too_long = lb.build_letter(vacancy_text="Нужен опыт 9 лет", **kw)
+    assert enough["years"] == 4 and too_long["years"] is None
+
+
+def test_pick_evidence_skips_near_duplicates_and_takes_next():
+    facts = [lb.Fact(1, "Полный цикл подбора от снятия профиля до выхода кандидата в команду"),
+             lb.Fact(2, "Полный цикл подбора от брифа до оффера и выхода кандидата"),
+             lb.Fact(3, "Строил отчётность для руководства по воронке найма и рискам")]
+    assert [f.number for f in lb.pick_evidence([1, 2, 3], facts, 80)] == [1, 3]
+
+
+def test_quantity_words_allowed_only_when_source_has_a_number():
+    assert lb.evaluative_hits("Держал много позиций.", "до 35 вакансий одновременно") == []
+    assert lb.evaluative_hits("Держал много позиций.", "вакансии одновременно")
+
+
+def test_greetings_only_neutral_and_cv_for_language():
+    cfg = lb.BuilderConfig()
+    assert cfg.greetings["ru"] == ["Здравствуйте", "Добрый день"]
+    ru, en = "Закрывал вакансии для продуктовых команд", "Closed roles for product teams"
+    assert lb.cv_for_language([ru, en], russian=False) == en
+    assert lb.cv_for_language([ru, en], russian=True) == ru
+    assert lb.cv_for_language([ru], russian=False) is None
+
+
+def test_build_letter_takes_next_in_queue_when_paragraph_dropped():
+    cfg = lb.BuilderConfig()
+    facts = lb.cv_facts(CV)           # строки 6, 10, 13
+    texts = {6: "Выдумал Google.", 10: "Искал инженеров на смарт-контракты через личный нетворк.", 13: "Готовил десерты в ресторане для постоянных гостей."}
+    letter, report = lb.build_letter(
+        russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Рекрутер",
+        paraphrase=lambda fact, problems: texts[fact.number], evidence=facts, want=2, today=TODAY, cfg=cfg, rng=random.Random(2))
+    assert [p["line"] for p in report["paragraphs"]] == [6, 10, 13]      # шестая выброшена, взяты десятая и тринадцатая
+    assert "нетворк" in letter and "десерты" in letter and "Google" not in letter

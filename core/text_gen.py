@@ -1517,7 +1517,7 @@ class TextGen:
                                    allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
             result = self._fact_checked(result, regenerate, profile, letters, allowed_lines, broken=problems)
-        return strip_salary_lines(result, salary_markers)[0]      # B101: строки з/п от модели — вон, свою ставит код
+        return strip_salary_lines(result, salary_markers, cut_sentences=True)[0]      # B101: з/п от модели — вон (строка, а после повтора и предложение), свою ставит код
 
     def cover_letter(self, vacancy_text: str, profile: Profile,
                      title: str = "", salary: str = "", *, cfg) -> str:

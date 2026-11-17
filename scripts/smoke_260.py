@@ -6,7 +6,7 @@
 Живая часть (только при `JOBBOT_SMOKE_LLM=1`, платные вызовы нейросети установки, ≤ 20 — счётчик на `_call`): 12 вакансий из кэша
 `docs/letters-eval-17nov-legacy-applied.md` (`scripts/legacy_letters_eval.parse_cache`; HH → `cover_letter`, TG → `outreach_draft`), профиль и
 голос (`person_voice`) установки, флаг з/п включён на копии профиля. В каждом письме: сумма з/п = ожидание профиля (`_salary_line_amount`
-на языке итогового письма), язык строки = язык письма, строка з/п одна. Письма и «з/п: ожидание профиля X / в письме Y» — в
+на языке итогового письма), язык строки = язык письма, строка з/п одна, порядок концовки (з/п до строк формата/города), строки модели целы (код вырезал только з/п). Письма и «з/п: ожидание профиля X / в письме Y» — в
 `docs/letters-eval-17nov-b101-run.md` (локальный файл, вне git; путь — `JOBBOT_SMOKE_B101_REPORT`, по умолчанию в `docs/` установки).
 Подключение — `scripts/smoke_live_checks.py` (раздел «#260»).
 """
@@ -27,9 +27,43 @@ _CYR = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
 def salary_lines(letter: str, markers) -> list[str]:
-    """Строки з/п в письме: маркер из конфига И число (как `strip_salary_lines`)."""
-    compiled = [re.compile(m, re.IGNORECASE) for m in markers if m]
-    return [ln.strip() for ln in letter.splitlines() if re.search(r"\d", ln) and any(m.search(ln) for m in compiled)]
+    """Строки з/п в письме — те, что код считает з/п (`strip_salary_lines`: слово про оплату + число или строка-голая-сумма) или з/п внутри длинной строки."""
+    from core.letter_salary import strip_salary_lines
+    found = []
+    for line in letter.splitlines():
+        cleaned, embedded = strip_salary_lines(line, markers)
+        if line.strip() and (embedded or not cleaned.strip()):
+            found.append(line.strip())
+    return found
+
+
+def _fold(text: str) -> str:
+    """Для сравнения строк до/после обработки: без регистра, «ё»→«е», только буквы и цифры (типографика и пробелы не важны)."""
+    return re.sub(r"[\W_]+", "", text.casefold().replace("ё", "е"))
+
+
+def lost_lines(raw: str, final: str, markers) -> list[str]:
+    """Строки ответа модели (кроме з/п и контактов), которых нет в итоговом письме: код вырезал лишнее."""
+    from core.letter_salary import strip_salary_lines
+    folded = _fold(final)
+    lost = []
+    for line in raw.splitlines():
+        if not line.strip() or re.search(r"@|telegram|email", line, re.IGNORECASE) or not strip_salary_lines(line, markers)[0].strip():
+            continue
+        if _fold(line) not in folded:
+            lost.append(line.strip())
+    return lost
+
+
+def order_issues(letter: str, salary: str, patterns) -> list[str]:
+    """Порядок концовки: строка з/п стоит ДО строк формата/города (з/п → формат → город → финал); контакты-подпись не считаются."""
+    from core.letter_order import _is_format_line
+    body = [ln.strip() for ln in letter.splitlines() if ln.strip() and not re.match(r"(?i)\s*(telegram|email)\s*:", ln)]
+    fmt = [i for i, ln in enumerate(body) if _is_format_line(ln, patterns)]
+    at = next((i for i, ln in enumerate(body) if ln == salary), None)
+    if at is None:
+        return ["строки з/п нет в теле письма"]
+    return [f"строка формата/города «{body[i]}» стоит выше строки з/п" for i in fmt if i < at]
 
 
 def digits_of(text: str) -> str:
@@ -66,7 +100,7 @@ def check_260(install) -> list:
 
 def _live(install, s, markers) -> list:
     from core import config as c
-    from core.text_gen import _salary_line_amount, build_textgen, final_is_russian
+    from core.text_gen import _format_spec, _salary_line_amount, build_textgen, final_is_russian
     from scripts.legacy_letters_eval import parse_cache
     from scripts.smoke_256 import _ro_voice
     cache = Path(install.root) / CACHE
@@ -79,13 +113,15 @@ def _live(install, s, markers) -> list:
     voice = _ro_voice(install)
     gen._voice = lambda: voice
     calls = {"n": 0}
+    raw = {"last": ""}             # последний ответ модели (fact_check выключен — это и есть черновик, из которого сделано письмо)
     real_call = gen._call
 
     def counted(*a, **k):
         if calls["n"] >= MAX_LLM_CALLS:
             raise RuntimeError("смоук: лимит вызовов нейросети исчерпан")
         calls["n"] += 1
-        return real_call(*a, **k)
+        raw["last"] = real_call(*a, **k)
+        return raw["last"]
     gen._call = counted
     cfg = install.cfg.model_copy(deep=True)
     cfg.letters.fact_check = False
@@ -118,6 +154,9 @@ def _live(install, s, markers) -> list:
                 issues.append(f"сумма в письме ≠ ожидание профиля («{found[0]}»)")
             elif (_CYR.search(found[0]) is not None) is not russian:
                 issues.append("язык строки з/п ≠ языку письма")
+            else:
+                issues += order_issues(letter, found[0], _format_spec(profile, item["text"], cfg, russian=russian).line_patterns)
+        issues += [f"из письма пропала строка модели «{ln}»" for ln in lost_lines(raw["last"], letter, markers)]
         done += 1
         problems += [f"{item['kind'].upper()} «{item['title']}»: {i}" for i in issues]
         out.append((s.fail if issues else s.ok)(SECTION, f"{item['kind'].upper()} «{item['title']}»",

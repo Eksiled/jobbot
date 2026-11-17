@@ -130,3 +130,55 @@ def test_tg_russian_line_for_russian_letter():
     gen = _gen("Здравствуйте!\n\nРекрутёр, шесть лет.\n\nПо з/п от 350 000 ₽.\n\nРезюме во вложении.")
     out = gen.outreach_draft(RU_VACANCY, Profile(**PROFILE), with_signature=False, doubts=[], cfg=_cfg()).text
     assert "350 000" not in out and "По з/п - рассматриваю от 150 000 ₽/мес." in out
+
+
+# ---------------------------------------------------------------- второй заход: находки ревью 1, 2, 3, 5
+
+def test_currency_amount_without_salary_word_is_not_salary():
+    text = "Здравствуйте!\n\nСэкономил 200 000 ₽ на агентствах за год.\nБюджет найма 50 000 $ в год, закрыл 12 вакансий за квартал и выстроил процесс.\n\nДавайте созвонимся."
+    assert strip_salary_lines(text, MARKERS) == (text, False)
+    assert strip_salary_lines(text, MARKERS, cut_sentences=True) == (text, False)
+
+
+def test_bare_amount_line_is_a_salary_line_but_a_year_is_not():
+    cleaned, _ = strip_salary_lines("Hi!\n\nFrom 2000 USD/month net.\n\n2024.\n\nBye.", MARKERS)
+    assert cleaned == "Hi!\n\n2024.\n\nBye."
+
+
+def test_cut_sentences_removes_only_the_salary_sentence():
+    line = "Закрыл вакансии под ключ. Мои ожидания по з/п составляют от 200 000 рублей в месяц на руки, это важно для меня. Веду полный цикл найма."
+    cleaned, embedded = strip_salary_lines(f"Здравствуйте!\n\n{line}\n\nДавайте созвонимся.", MARKERS, cut_sentences=True)
+    assert embedded and "200 000" not in cleaned and "Закрыл вакансии под ключ. Веду полный цикл найма." in cleaned
+
+
+def test_salary_inside_a_sentence_after_the_retry_never_leaves_two_amounts():
+    inline = ("Здравствуйте!\n\nЗакрыл вакансии под ключ. Мои ожидания по з/п составляют от 200 000 рублей в месяц на руки, это важно для меня.\n\n"
+              "Давайте созвонимся.")
+    gen = _gen(inline, inline)
+    out = gen.cover_letter(RU_VACANCY, Profile(**PROFILE), cfg=_cfg())
+    assert gen._call.call_count == 2 and "200 000" not in out and "Закрыл вакансии под ключ." in out
+    assert out.count("з/п") == 1 and "От 150 000".lower() in out.lower()
+
+
+def test_hh_letter_without_closing_keeps_the_order_salary_format_final():
+    """Закрытие — по позиции (последняя строка перед хвостом формата, как в #254): язык-независимо отличить закрытие от тела нельзя.
+    Порядок з/п → формат → город → последняя строка держится и когда модель закрытие не написала."""
+    gen = _gen("Здравствуйте!\n\nРаботал рекрутером шесть лет.\n\nРассматриваю удалённую, полную занятость.\nНахожусь в Ереване")
+    out = gen.cover_letter(RU_VACANCY, Profile(**PROFILE), cfg=_cfg())
+    lines = [ln for ln in out.split("\n") if ln.strip()]
+    salary = next(i for i, ln in enumerate(lines) if "з/п" in ln)
+    assert lines[0] == "Здравствуйте!" and "удаленную" in lines[salary + 1].replace("ё", "е") and "Ереван" in lines[salary + 2]
+    assert lines[-1].startswith("Работал рекрутером")      # финал — последняя строка перед хвостом (позиционно)
+    assert out.count("з/п") == 1
+
+
+def test_insert_with_format_tail_as_last_line_goes_before_the_tail():
+    text = "Здравствуйте!\n\nРаботал.\n\nРассматриваю удалённую, полную занятость.\nНахожусь в Ереване"
+    out = insert_salary_line(text, "Z.", FORMAT, before_closing=True)
+    assert out == "Здравствуйте!\n\nРаботал.\n\nZ.\nРассматриваю удалённую, полную занятость.\nНахожусь в Ереване"
+
+
+def test_tg_salary_goes_before_the_first_format_line_even_when_cv_comes_last():
+    text = "Здравствуйте!\n\nРекрутёр.\n\nРассматриваю удалённую, полную занятость.\nНахожусь в Ереване\n\nРезюме во вложении."
+    out = insert_salary_line(text, "Z.", FORMAT, before_closing=False)
+    assert out == "Здравствуйте!\n\nРекрутёр.\n\nZ.\nРассматриваю удалённую, полную занятость.\nНахожусь в Ереване\n\nРезюме во вложении."

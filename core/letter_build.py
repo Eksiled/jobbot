@@ -506,9 +506,14 @@ def opening_problem(paragraph: str, taken: Sequence[str], link_phrase: str = "")
     return ""
 
 
+JUDGE_CLASSES = {1: "новый факт", 2: "завышение роли", 3: "подмена смысла"}
+
+
 def parse_judge(reply: str) -> list[str] | None:
-    """Ответ судьи смысла: JSON {"ok": true/false, "issues": [..]}. `[]` — расхождений нет; список — расхождения; `None` — ответ не разобран
-    (сбой ≠ «чисто»: абзац без подтверждения не идёт)."""
+    """Ответ судьи смысла (14в): JSON {"ok": true/false, "issues": [{"class": 1|2|3, "text": "..."}]}. Классы: 1 новый факт, которого нет в
+    строке; 2 завышение роли/уровня/ответственности; 3 подмена или переворот смысла. `[]` — расхождений нет; список строк
+    «класс N (название): текст» — расхождения; `None` — ответ не разобран (сбой ≠ «чисто»: абзац без подтверждения не идёт).
+    Строки вместо объектов принимаются как есть."""
     m = re.search(r"\{.*\}", reply or "", re.DOTALL)
     if not m:
         return None
@@ -516,8 +521,21 @@ def parse_judge(reply: str) -> list[str] | None:
         data = json.loads(m.group())
     except ValueError:
         return None
+    if not isinstance(data, dict):
+        return None
     ok = data.get("ok")
-    issues = [str(x).strip() for x in (data.get("issues") or []) if str(x).strip()]
+    issues: list[str] = []
+    for item in data.get("issues") or []:
+        if isinstance(item, dict):
+            text = str(item.get("text") or "").strip()
+            try:
+                cls = int(item.get("class"))
+            except (TypeError, ValueError):
+                cls = 0
+            if text:
+                issues.append(f"класс {cls} ({JUDGE_CLASSES[cls]}): {text}" if cls in JUDGE_CLASSES else text)
+        elif str(item).strip():
+            issues.append(str(item).strip())
     if ok is True and not issues:
         return []
     if ok is False or issues:

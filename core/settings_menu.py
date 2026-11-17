@@ -313,6 +313,14 @@ def cycle_tg_autopilot(cfg) -> str:
     return set_tg_autopilot_mode(cfg, TG_AUTOPILOT_NEXT[tg_autopilot_mode(cfg)])
 
 
+def cycle_tg_autoping(cfg) -> str:
+    """#116: кнопка «Авто-пинг TG»: выкл → тень → вкл → выкл (в живом конфиге и overrides)."""
+    mode = TG_AUTOPILOT_NEXT[cfg.general.autopilot.tg_autoping_mode]
+    cfg.general.autopilot.tg_autoping_mode = mode
+    set_override(["general", "autopilot", "tg_autoping_mode"], mode)
+    return mode
+
+
 def enable_tg_shadow(cfg) -> bool:
     """Включить тень, только если автопилот выключен (не понижает «вкл»). True — включили."""
     if tg_autopilot_mode(cfg) != 'off':
@@ -325,12 +333,15 @@ def _tg_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
     c = ctx.app.cfg
     mode = tg_autopilot_mode(c)
     label = {'off': 'выкл', 'shadow': '👻 тень', 'on': 'вкл ✅'}[mode]
+    ping_label = {'off': 'выкл', 'shadow': '👻 тень', 'on': 'вкл ✅'}[c.general.autopilot.tg_autoping_mode]
     if ctx.db.get_meta('tg_autopilot_stopped'):
         label += ' (стоп-кран /autopilot_off)'
+        ping_label += ' (стоп-кран)'
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
         [_btn(f"🤖 Автопилот TG: {label}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
+        [_btn(f"📨 Авто-пинг TG: {ping_label}", "auto_tgping")],
         [_btn("⬅ Назад", "p_tg")],
     ])
 
@@ -716,6 +727,11 @@ async def setup(ctx: AppContext) -> None:
             toast = f"Автопилот TG: {TG_AUTOPILOT_NAMES[mode]}"
             await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
             await cb.answer(toast)
+            return
+        elif data == "auto_tgping":
+            mode = cycle_tg_autoping(c)
+            await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
+            await cb.answer(f"Авто-пинг TG: {TG_AUTOPILOT_NAMES[mode]}")
             return
         elif data == "lim_menu":
             kb = _lim_kb(ctx)

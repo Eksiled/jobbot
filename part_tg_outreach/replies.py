@@ -50,6 +50,23 @@ def has_interview_link(text: str) -> bool:
     return False
 
 
+_LINK_WORD = re.compile(r"(?<!\w)ссылк[ау](?!\w)", re.I)
+# «ссылку на (своё/ваше) резюме / CV / портфолио / LinkedIn» — просьба к нам, а не приглашение (решение владельца 17.11, #116);
+# между «на» и предметом — не больше двух слов без знаков препинания (запятая обрывает фразу).
+_LINK_REQUEST = re.compile(r"\s+на\s+(?:[^\s,.;:!?]+\s+){0,2}?(?:резюме|cv|портфолио|linkedin|линкедин)(?!\w)", re.I)
+
+
+def has_link_word(text: str) -> bool:
+    """Слово «ссылка/ссылку» (по границе слова) в сообщении рекрутёра = приглашение (собес), КРОМЕ «ссылку на резюме/CV/
+    портфолио/LinkedIn». Любое другое вхождение без такой оговорки засчитывается."""
+    return any(not _LINK_REQUEST.match(text, m.end()) for m in _LINK_WORD.finditer(text or ""))
+
+
+def invites_to_interview(text: str) -> bool:
+    """Ссылка на видеозвонок (хост) или слово «ссылка/ссылку» (кроме просьбы про резюме/портфолио)."""
+    return has_interview_link(text) or has_link_word(text)
+
+
 def to_utc(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
@@ -152,7 +169,7 @@ def plan_dialog(messages: list[Msg], candidates: list[tuple[int, str]], applied_
             incoming.has_any = True
             if msg.text:
                 incoming.texts.append(msg.text)
-                incoming.interview_link = has_interview_link(msg.text)
+                incoming.interview_link = invites_to_interview(msg.text)
             incoming.last_id, incoming.last_at = msg.id, msg.at_iso
     plan.last_vacancy = current
     return plan

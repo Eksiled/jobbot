@@ -78,6 +78,8 @@ class AutopilotCfg(BaseModel):
     tg_outreach: bool = False
     linkedin: bool = False
     tg_outreach_mode: Literal['off', 'shadow', 'on'] = 'off'
+    # #116: авто-пинг рекрутёру, не ответившему на аутрич (off/shadow/on, как автопилот; по умолчанию выкл)
+    tg_autoping_mode: Literal['off', 'shadow', 'on'] = 'off'
 
 
 class GeneralCfg(BaseModel):
@@ -332,8 +334,23 @@ class TgRepliesCfg(BaseModel):
     delay_seconds: IntPair = Field(default_factory=lambda: [1, 3])
 
 
+class TgAutopingCfg(BaseModel):
+    """#116: авто-пинг после тишины. Режим — `general.autopilot.tg_autoping_mode`."""
+    silence_days: float = Field(default=3, gt=0)         # решение владельца 17.11 «3б»
+    max_pings: int = Field(default=1, ge=1)              # «1а» — один пинг на аутрич
+    interval_min: int = Field(default=60, ge=1)
+    daily_limit: int = Field(default=3, ge=0)
+    max_age_days: float = Field(default=14, gt=0)        # аутрич старше — не пингуем (иначе первый запуск пингнул бы весь хвост)
+    max_chars: int = Field(default=80, ge=10)            # кодовая проверка фразы нейросети
+    # запасные фразы по языку аутрича (если у профиля нет своих `ping_phrases`); ротация по кругу
+    fallback_phrases: dict[str, list[str]] = Field(default_factory=lambda: {
+        "ru": ["Добрый день! Актуально?", "Напоминаю о себе — вакансия ещё актуальна?"],
+        "en": ["Hi! Is this still relevant?", "Just a quick reminder about my message — is the role still open?"]})
+
+
 class TgOutreachCfg(BaseModel):
     replies: TgRepliesCfg = Field(default_factory=TgRepliesCfg)
+    autoping: TgAutopingCfg = Field(default_factory=TgAutopingCfg)
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
     autopilot_min_match: int = Field(default=80, ge=0, le=100)
@@ -1233,6 +1250,8 @@ class Profile(BaseModel):
     seniority: str = ""
     target_domains: list[str] = Field(default_factory=list)
     contacts: dict[str, Any] = Field(default_factory=dict)
+    # #116: запасные фразы авто-пинга по языку аутрича {ru: [...], en: [...]}; пусто → tg_outreach.autoping.fallback_phrases
+    ping_phrases: dict[str, list[str]] = Field(default_factory=dict)
     domains: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     metrics: list[str] = Field(default_factory=list)

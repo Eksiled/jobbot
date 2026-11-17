@@ -64,6 +64,7 @@ from core.text_gen import (
     letter_variant,
 )
 from core.timeutils import local_day_bounds_utc, tz_of
+from part_tg_outreach.autoping_io import autoping_tick
 from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import (
@@ -893,6 +894,9 @@ async def setup(ctx):
     defer_until_ready(ctx, "job:tg_outreach_autopilot", lambda: ctx.scheduler.add_job(autopilot_tick, "interval", args=[ctx],
                           minutes=ctx.app.cfg.tg_outreach.autopilot_interval_min,
                           id="tg_outreach_autopilot"))
+    defer_until_ready(ctx, "job:tg_autoping", lambda: ctx.scheduler.add_job(autoping_tick, "interval", args=[ctx],
+                          minutes=ctx.app.cfg.tg_outreach.autoping.interval_min,
+                          id="tg_autoping"))
     async def autopilot_off(message):
         ctx.db.set_meta('tg_autopilot_stopped', utcnow_iso())
         await message.answer('🛑 Автопилот TG остановлен (режим off). Вернуть: /autopilot_on')

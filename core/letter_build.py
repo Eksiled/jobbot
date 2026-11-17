@@ -67,9 +67,21 @@ NUMBER_WORD_RE = re.compile(
     r"\w*teen|twenty|thirty|forty|fifty|hundred|thousand|dozen)$", re.IGNORECASE)
 # Смежная должность: фраза ставится КОДОМ перед первым доказательством (нейросеть её не пишет, поэтому проверка её не трогает)
 ADJACENT_INTRO = {
-    "ru": ["Схожий функционал входил в мои задачи.", "Со схожим функционалом я работал."],
-    "en": ["Similar duties were part of my work.", "I have worked with similar functions."],
+    "ru": ["Похожие задачи мне уже приходилось решать.", "С похожими задачами я уже сталкивался.", "Похожим функционалом я уже занимался.",
+           "Задачи, близкие к этой роли, у меня были."],
+    "en": ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.",
+           "Tasks close to this role are familiar to me."],
 }
+# строка-резюме (срок опыта в заголовке CV) повторяет представление и в доказательства не берётся
+SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+")
+# оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
+EVALUATIVE_STEMS = (
+    "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
+    "отличн", "лучш", "сильн", "ключев", "уверенн", "качествен", "оперативн", "масштабн", "глубок", "серьёзн", "серьезн", "многочисл",
+    "десятк", "сотн", "много", "многих", "множеств", "немало", "несколько", "постоянн", "всегда", "регулярн", "активн", "результативн", "безупречн", "надёжн", "надежн",
+    "quick", "fast", "rapid", "success", "effective", "efficient", "stable", "strong", "excellent", "extensive", "significant", "key",
+    "directly", "always", "consistent", "high", "large", "wide", "deep", "proven", "reliable", "constantly", "dozens", "hundreds", "many", "numerous", "several", "lots",
+)
 
 
 @dataclass
@@ -81,9 +93,12 @@ class BuilderConfig:
     ai_markers: tuple[str, ...] = AI_MARKERS
     domain_groups: tuple[tuple[str, ...], ...] = DOMAIN_ROLE_GROUPS
     excluded_labels: tuple[str, ...] = EXCLUDED_LABELS
+    summary_patterns: tuple[str, ...] = SUMMARY_PATTERNS
+    evaluative_stems: tuple[str, ...] = EVALUATIVE_STEMS
     adjacent_intro: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ADJACENT_INTRO.items()})
     min_fact_words: int = 6
     max_evidence: int = 3
+    max_sentences: int = 2          # абзац-доказательство: 1–2 короткие фразы
 
 
 # ------------------------------------------------------------------ разбор CV ------------------------------------------------------------------
@@ -99,13 +114,14 @@ class Fact:
     text: str
 
 
-def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS) -> list[Fact]:
+def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
+             summary: Sequence[str] = SUMMARY_PATTERNS) -> list[Fact]:
     """Строки CV, пригодные как факт-доказательство: достаточно длинные, не контакты/образование/строки-периоды. Номер — номер строки в CV."""
     facts = []
     for number, raw in enumerate((cv_text or "").split("\n"), 1):
         line = raw.strip(" \t•·-–—*")
         if (len(re.findall(r"[^\W\d_]{2,}", line)) < min_words or _CONTACT.search(line) or _EDU.search(line) or _PERIOD_LINE.match(line)
-                or line.lower().startswith(tuple(excluded))):
+                or line.lower().startswith(tuple(excluded)) or any(re.search(p, line, re.IGNORECASE) for p in summary)):
             continue
         facts.append(Fact(number, line))
     return facts
@@ -358,6 +374,17 @@ def new_terms(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderC
     return bad
 
 
+def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS) -> list[str]:
+    """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе."""
+    src = (source_line or "").lower()
+    found: list[str] = []
+    for stem in stems:
+        for m in re.finditer(rf"\b{re.escape(stem)}\w*", (paragraph or "").lower()):
+            if stem not in src and m.group() not in found:
+                found.append(m.group())
+    return found
+
+
 def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderConfig, cv_text: str = "") -> list[str]:
     """Причины отказа абзацу-доказательству; пусто — прошёл. Проверка кодом, без нейросети."""
     problems = []
@@ -367,6 +394,10 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
         problems.append(f"цифры: {', '.join(digits)}")
     if markers := marker_hits(paragraph, cfg.ai_markers):
         problems.append(f"маркеры нейросети: {', '.join(markers)}")
+    if len([x for x in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if x]) > cfg.max_sentences:
+        problems.append(f"длиннее {cfg.max_sentences} фраз")
+    if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
+        problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
     if terms := new_terms(paragraph, source_line, vacancy_text, cfg, cv_text):
         problems.append(f"нет в строке CV: {', '.join(terms)}")
     return problems

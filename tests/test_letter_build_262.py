@@ -162,12 +162,29 @@ def test_adjacent_intro_placed_by_code_before_first_paragraph():
         paraphrase=lambda fact, problems: "Закрывал вакансии по бэкенду для продуктовых команд.", evidence=facts, today=TODAY, cfg=cfg,
         rng=random.Random(1))
     assert report["adjacent"] is True
-    assert letter.split("\n\n")[2].split(" ")[0] in {"Схожий", "Со"}
+    intro_phrase = letter.split("\n\n")[2].split(". ")[0] + "."
+    assert intro_phrase in cfg.adjacent_intro["ru"]
     letter2, _ = lb.build_letter(
         russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Product Manager",
         paraphrase=lambda fact, problems: "Закрывал вакансии по бэкенду для продуктовых команд.", evidence=facts, today=TODAY, cfg=cfg,
         rng=random.Random(1), adjacent=False)
-    assert "Схожий" not in letter2 and "Со схожим" not in letter2
+    assert not any(p in letter2 for p in cfg.adjacent_intro["ru"])
+
+
+def test_cv_facts_skip_summary_line_with_experience_years():
+    cv = "\n".join(["Senior IT-рекрутер с 6-летним опытом полного цикла найма специалистов.",
+                    "Искал инженеров на смарт-контракты для криптобиржи через нетворк."])
+    assert [f.number for f in lb.cv_facts(cv)] == [2]
+
+
+def test_evaluative_words_not_in_source_are_flagged():
+    src = "Вёл до 35 вакансий одновременно, закрывал senior за 2-3 недели."
+    assert lb.evaluative_hits("Вёл вакансии одновременно.", src) == []
+    assert lb.evaluative_hits("Вёл вакансии в сжатые сроки без потери темпа.", src)
+    assert lb.evaluative_hits("I took briefs directly from managers.", "Снимал брифы с нанимающих.") == ["directly"]
+    assert lb.evaluative_hits("Закрывал быстро.", "Закрывал быстро и аккуратно.") == []
+    reasons = lb.check_paragraph("Эффективно вёл вакансии.", src, "", lb.BuilderConfig())
+    assert any(r.startswith("оценочные") for r in reasons)
 
 
 def test_assemble_order_and_paragraphs():
@@ -199,3 +216,11 @@ def test_build_letter_retry_then_drop_and_shuffle():
     assert report["years"] == 4
     assert "Меня зовут Иван, я Senior IT Recruiter." in letter
     assert letter.split("\n\n")[-1] in cfg.closings["ru"]
+
+
+def test_paragraph_longer_than_two_sentences_rejected():
+    cfg = lb.BuilderConfig()
+    src = "Снимал брифы с нанимающих, уточнял портрет кандидата, договаривался о приоритетах."
+    assert lb.check_paragraph("Снимал брифы. Уточнял портрет кандидата.", src, "", cfg) == []
+    assert any("фраз" in r for r in lb.check_paragraph("Снимал брифы. Уточнял портрет. Договаривался о приоритетах.", src, "", cfg))
+    assert lb.evaluative_hits("Держал много позиций.", "до 35 вакансий одновременно")

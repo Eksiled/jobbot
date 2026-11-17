@@ -43,7 +43,7 @@ def test_draft_prompt_and_wrapper(has_cv, instruction):
     prompt = gen._draft.call_args.args[0]
     assert 'five years recruiting' in prompt
     assert 'Hidden question' not in prompt
-    assert 'Не больше трёх коротких абзацев' in prompt
+    assert 'Три коротких абзаца' in prompt
     assert instruction in prompt
     assert 'Hidden question' not in result.text
     assert result.doubts == [('Hidden question', 'five years recruiting')]

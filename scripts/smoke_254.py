@@ -223,6 +223,7 @@ def _flat(line: str) -> str:
 def check_254_order(install) -> list:
     """Порядок концовки на ПРОФИЛЕ установки (код, заглушка вместо нейросети): HH — з/п → формат → город → финал; TG — без переноса."""
     from core.config import Config
+    from core.letter_salary import salary_line
     from core.text_gen import _format_location_lines, _salary_line_amount
     from scripts import smoke_live_checks as s
     profiles = list(getattr(install, "profiles", {}).values()) if install else []
@@ -240,11 +241,11 @@ def check_254_order(install) -> list:
         if not lines or not amount:
             results.append(s.skip(SECTION, f"порядок HH, профиль {index}", "строки формата/локации или з/п не действуют (нет города/ожиданий)"))
             continue
-        salary_line, closing = f"З/п: {amount}", "Если подходит, давайте созвонимся."
-        wrong = f"Здравствуйте!\n\nОпыт в найме.\n\n{closing}\n\n{salary_line}\n" + "\n".join(lines)
+        salary, closing = salary_line(amount, True), "Если подходит, давайте созвонимся."     # B101 (#260): строку з/п ставит код, а не модель
+        wrong = f"Здравствуйте!\n\nОпыт в найме.\n\n{closing}\n\n{salary}\n" + "\n".join(lines)
         cover = split_contacts(_stub_gen(wrong).cover_letter(vacancy, probe, cfg=cfg))
         tail = [_flat(line) for line in cover.split("\n") if line.strip()][-(len(lines) + 2):]
-        want = [_flat(x) for x in (salary_line, *lines, closing)]
+        want = [_flat(x) for x in (salary, *lines, closing)]
         results.append((s.ok if tail == want else s.fail)(
             SECTION, f"HH: з/п → формат → город → финал, профиль {index} (код, заглушка нейросети)",
             "порядок верный" if tail == want else "концовка:\n" + "\n".join(tail)))

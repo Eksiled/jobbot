@@ -111,9 +111,9 @@ def test_tone_is_removed():
 
 
 def test_variant_label():
-    assert letter_variant() == 'axes_neutral'
-    assert letter_variant({}) == 'axes_neutral'
-    assert letter_variant({'tone': {'formality': 'casual'}}) == 'axes_neutral'
+    assert letter_variant() == 'neutral'
+    assert letter_variant({}) == 'neutral'
+    assert letter_variant({'tone': {'formality': 'casual'}}) == 'neutral'
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -145,7 +145,7 @@ def test_hh_persists_variant_without_showing_it(monkeypatch):
                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))
     asyncio.run(runner.run_apply_dialog(ctx, vac_id='1', url='url', title='Role',
                                         decide_card='', triage_card=None, include_decide=False, text='vacancy'))
-    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='axes_neutral', profile_key='a')
+    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
     assert 'variant' not in ctx.textgen.cover_letter.call_args.kwargs
     assert 'tone' not in ctx.textgen.cover_letter.call_args.kwargs
     header = nf.confirm.await_args.kwargs['header'].lower()

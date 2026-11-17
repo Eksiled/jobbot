@@ -123,7 +123,7 @@ def test_manual_tg_no_manner_go_sends_neutral(monkeypatch):
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_awaited_once()
     ctx.notifier.confirm.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'axes_neutral'
+    assert deliver.await_args.kwargs['letter_variant'] == 'neutral'
 
 
 @pytest.mark.parametrize('choice', ['manner', 'later'])
@@ -233,7 +233,7 @@ def test_live_autopilot_with_manner_sends(monkeypatch):
     person_voice.save(ctx.db, MANNER_VOICE)
     asyncio.run(outreach.autopilot_tick(ctx))
     deliver.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'axes'
+    assert deliver.await_args.kwargs['letter_variant'] == 'manner'
 
 
 def test_shadow_autopilot_is_not_gated(monkeypatch):
@@ -274,7 +274,7 @@ def test_manual_hh_no_manner(monkeypatch, choice, expected):
         ctx.textgen.cover_letter.assert_not_called()
         ctx.db.hh_save_cover_draft.assert_not_called()
     else:
-        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='axes_neutral', profile_key='a')
+        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
 
 
 def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
@@ -354,14 +354,14 @@ def test_manual_tg_manner_only_has_no_warning(monkeypatch):
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_not_awaited()
     ctx.notifier.confirm.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'axes'
+    assert deliver.await_args.kwargs['letter_variant'] == 'manner'
 
 
 def test_manual_hh_manner_only_has_no_warning(monkeypatch):
     ctx = hh_ctx(Profile(), 'go', voice=MANNER_VOICE)
     assert run_hh(ctx, monkeypatch).action == 'submit'
     ctx.notifier.triage.assert_not_awaited()
-    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='axes', profile_key='a')
+    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='manner', profile_key='a')
 
 
 def test_mail_task_manner_only_has_no_warning(monkeypatch):

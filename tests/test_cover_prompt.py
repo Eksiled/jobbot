@@ -1,4 +1,4 @@
-from core.text_gen import AXES_RULE, COVER_PROMPT, cover_style_warning, pick_rule
+from core.text_gen import COVER_PICK_RULE, COVER_PROMPT, cover_style_warning
 
 
 def test_removed_profile_notice_is_not_exported():
@@ -20,8 +20,9 @@ def test_workplace_rule_in_both_rendered_prompts():
 
 def test_cover_prompt_constraints():
     assert 'не X, а Y' in COVER_PROMPT
-    assert '~70 слов' in COVER_PROMPT and '140 слов' not in COVER_PROMPT and 'ровно на 3' not in COVER_PROMPT
-    assert '{pick_rule}' in COVER_PROMPT and AXES_RULE[True] in pick_rule('story', russian=True)
+    assert 'ровно на 3 коротких абзаца' in COVER_PROMPT
+    assert '140 слов' in COVER_PROMPT
+    assert '{pick_rule}' in COVER_PROMPT and '1–2 сильнейших факта' in COVER_PICK_RULE
     assert 'пустой строкой между ними' in COVER_PROMPT
     assert 'короткий призыв к действию (1 строка)' in COVER_PROMPT
     assert 'Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания)' in COVER_PROMPT

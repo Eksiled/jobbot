@@ -18,9 +18,8 @@
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #258 (B100, имя кандидата в приветствии) — `scripts/smoke_258.py`: проверка кодом на синтетике; живая — TG из кэша писем.
-Смоук #259 (письма по трём осям, метка axes) — `scripts/smoke_259.py`: промпты офлайн; живая — 12 вакансий из кэша писем, ≤ 15 вызовов.
 Смоук #260 (B101, строка з/п кодом) — `scripts/smoke_260.py`: синтетика офлайн; живая — 12 писем из кэша, ≤ 20 вызовов, отчёт `docs/letters-eval-17nov-b101-run.md`.
-Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 94 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
+Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -891,7 +890,7 @@ def check_letter_block(install: Install) -> list[Result]:
                         "stats": {}, "updated_at": "smoke"}}
     with_manner = voice_block(voice, russian=True)
     problems = []
-    if letter_variant(voice) != "axes" or letter_variant({}) != "axes_neutral":
+    if letter_variant(voice) != "manner" or letter_variant({}) != "neutral":
         problems.append("метка письма не manner/neutral")
     if "МАНЕРА КАНДИДАТА" not in with_manner or "нейтральный (тон кандидата не настроен)" in with_manner:
         problems.append("с манерой промпт не по манере")
@@ -1033,12 +1032,6 @@ def check_258(install: Install | None) -> list[Result]:
     return smoke_258.check_258(install)
 
 
-def check_259(install: Install | None) -> list[Result]:
-    """Смоук #259 (письма по трём осям + метка axes; промпты офлайн, 12 вакансий из кэша) — `scripts/smoke_259.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_259
-    return smoke_259.check_259(install)
-
-
 def check_251(install: Install | None) -> list[Result]:
     """Смоук #7/#251 (единый гейт резолвов Telegram; аутрич без контакта; офлайн, БД `mode=ro`) — сценарии в `scripts/smoke_251.py`."""
     from scripts import smoke_251
@@ -1092,7 +1085,6 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#255", "смоук: формат/город не повторяются в теле, начало не со слабости", lambda: check_255(install))
     results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
     results += run_check("#258", "смоук: имя кандидата не в приветствии письма", lambda: check_258(install))
-    results += run_check("#259", "смоук: письма по трём осям, метка axes", lambda: check_259(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
     results += run_check("#260", "смоук: строка з/п ставится кодом, сумма из профиля", lambda: check_260(install))
     if install is None:

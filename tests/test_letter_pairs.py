@@ -63,13 +63,13 @@ def test_migration_and_stats(tmp_path):
 @pytest.mark.parametrize('cycle', [False, True])
 @pytest.mark.parametrize(('result', 'variant', 'count'), [
     ({'status': 'sent', 'letter_attached': False}, 'undelivered', 0),
-    ({'status': 'sent', 'letter_attached': False, 'letter_delivery_uncertain': True}, 'axes_neutral', 1),
+    ({'status': 'sent', 'letter_attached': False, 'letter_delivery_uncertain': True}, 'neutral', 1),
 ])
 def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant, count):
     db = DB(tmp_path / 'db.sqlite')
     db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
     db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
-    assert db.hh_save_cover_draft('1', 'Draft', variant='axes_neutral')
+    assert db.hh_save_cover_draft('1', 'Draft', variant='neutral')
     nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=['send', 'defer']),
                          confirm=AsyncMock(return_value=Decision('send', 'Final')),
                          choose=AsyncMock(return_value='a'))
@@ -105,7 +105,7 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
         assert sum(row['sent'] for row in stats.values()) == count
         assert 'undelivered' not in stats
         if count:
-            assert stats['axes_neutral']['sent'] == 1
+            assert stats['neutral']['sent'] == 1
     finally:
         db.close()
 
@@ -127,13 +127,12 @@ def test_format_variants():
                     interviews=interviews, edited_sent=edited, edited_interviews=0,
                     unedited_sent=paired-edited, unedited_interviews=interviews if paired else 0)
     assert _fmt_letter_variants([]) == ''
-    text = _fmt_letter_variants([row(None, 1, 0, 0, 0, 0), row('z', 0, 0, 0, 0, 0), row('axes_neutral', 1, 0, 0, 0, 0), row('axes', 1, 0, 0, 0, 0),
+    text = _fmt_letter_variants([row(None, 1, 0, 0, 0, 0), row('z', 0, 0, 0, 0, 0),
                                  row('neutral', 1, 1, 1, 0, 0), row('tone', 2, 2, 1, 1, 1), row('manner', 1, 0, 0, 0, 0),
                                  row('base', 0, 0, 0, 0, 0)])
-    assert (text.index('три оси + манера') < text.index('три оси, нейтральный') < text.index('манера кандидата (прежние):')
-            < text.index('нейтральный тон (прежние):') < text.index('base:') < text.index('тон кандидата (старые):')
+    assert (text.index('манера кандидата:') < text.index('нейтральный тон:') < text.index('base:') < text.index('тон кандидата (прежний):')
             < text.index('z:') < text.index('до разметки:'))
-    assert 'тон кандидата (старые): отправлено 2 · правил 1 (50% из 2 с парой) · ответили 1 (50%) · собес 1 (50%)' in text
+    assert 'тон кандидата (прежний): отправлено 2 · правил 1 (50% из 2 с парой) · ответили 1 (50%) · собес 1 (50%)' in text
     assert 'base: отправлено 0' in text
     assert 'z: отправлено 0 · правил — · ответили 0 (—) · собес 0 (—)' in text
     assert 'до разметки: отправлено 1 · правил —' in text

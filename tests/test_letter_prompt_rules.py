@@ -84,13 +84,13 @@ def test_cover_separate_salary(salary, line):
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 def test_content_rules(method):
     prompt = render(method)
-    for phrase in ('явным обязательным требованием', 'ничего об этом не пиши', 'пропусти целиком',
+    for phrase in ('явное жёсткое требование', 'Если подходящего факта в профиле нет',
                    'не относятся к требованиям или роли', 'Не пересказывай и не повторяй обязанности вакансии'):
         assert phrase in prompt
 
 
 def test_outreach_closing():
-    assert 'Последняя фраза: {cv_instruction}' in OUTREACH_PROMPT
+    assert 'Третья фраза: {cv_instruction}' in OUTREACH_PROMPT
 
 
 @pytest.mark.parametrize('method,next_rule', [
@@ -128,7 +128,8 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     assert expected not in prompt and excluded not in prompt      # в промпте суммы нет
     assert ('Рассматриваю удалённую, полную занятость.' in prompt) == vacancy.startswith('Ищем')
     assert ('город кандидата — «Белград»' in prompt) == vacancy.startswith('Ищем')
-    assert 'три центральных требования' in prompt or 'three central requirements' in prompt      # #259
+    assert 'сферу и бизнес работодателя' in prompt
+    assert 'конкретные направления работы из профиля' in prompt
     assert 'закрытых ролей' not in prompt and 'C-level' not in prompt
 
 

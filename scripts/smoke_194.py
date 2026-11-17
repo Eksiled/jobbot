@@ -8,6 +8,7 @@ LLM — заглушка. Подключение — `scripts/smoke_live_checks.
 """
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -26,6 +27,13 @@ def _prompt(gen, prompts, vacancy, profile, cfg) -> str:
     prompts.clear()
     gen.cover_letter(vacancy, profile, cfg=cfg)
     return "\n".join(prompts).replace(vacancy, "")
+
+
+def _letter_and_prompt(gen, prompts, vacancy, profile, cfg) -> tuple[str, str]:
+    """(письмо, промпт без текста вакансии): с B101 (#260) строку з/п ставит код в ИТОГОВОЕ письмо, а в промпте суммы нет."""
+    prompts.clear()
+    letter = gen.cover_letter(vacancy, profile, cfg=cfg)
+    return letter, "\n".join(prompts).replace(vacancy, "")
 
 
 def _manner_part(install, s) -> list:
@@ -54,6 +62,7 @@ def _salary_part(install, s) -> list:
     import yaml
 
     from core import config as c
+    from core.text_gen import _salary_line_amount
     from part_onboard import manner_flow
     from scripts.smoke_190 import SAMPLE_VACANCY, _recording_gen
     resumes = list(install.cfg.resumes)
@@ -81,13 +90,16 @@ def _salary_part(install, s) -> list:
             if not manner_flow.set_salary(ctx, key, want):
                 return results + [s.fail(SECTION, "set_salary", "профиль не найден")]
             profile = ctx.app.profiles[key]
-            text = _prompt(gen, prompts, SAMPLE_VACANCY, profile, install.cfg)
-            has = expectation in text
+            letter, prompt = _letter_and_prompt(gen, prompts, SAMPLE_VACANCY, profile, install.cfg)
+            amount = _salary_line_amount(profile, SAMPLE_VACANCY, "", True)       # код может перевести ожидание в валюту письма
+            digits = re.sub(r"\D", "", amount)
+            in_letter = bool(digits) and digits in re.sub(r"\D", "", letter)
+            has = in_letter and expectation not in prompt      # сумма — в письме (ставит код), модель её в промпте не видит
             on_disk = yaml.safe_load((tmp / resumes[0].profile).read_text(encoding="utf-8")).get("letter_include_salary")
             ok = profile.letter_include_salary is want and on_disk is want and has is want
             results.append((s.ok if ok else s.fail)(
-                SECTION, f"з/п {'вкл' if want else 'выкл'}: запись YAML + перезагрузка + промпт",
-                "ок" if ok else f"флаг {profile.letter_include_salary}, в YAML {on_disk}, ожидания в промпте {has}"))
+                SECTION, f"з/п {'вкл' if want else 'выкл'}: запись YAML + перезагрузка + строка з/п в письме (кодом)",
+                "ок" if ok else f"флаг {profile.letter_include_salary}, в YAML {on_disk}, сумма в письме и не в промпте {has}"))
         return results
 
 

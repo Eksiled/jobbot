@@ -73,12 +73,23 @@ ADJACENT_INTRO = {
     "en": ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.",
            "Tasks close to this role are familiar to me."],
 }
-# количественные слова: допустимы вместо числа, если число есть в исходной строке (решение владельца: числа пересказываются словами)
-QUANTITY_STEMS = ("больш", "много", "многих", "множеств", "немало", "несколько", "высок", "десятк", "сотн", "постоянн", "регулярн",
-                  "dozens", "hundreds", "many", "several", "high", "large", "numerous", "lots", "consistent")
+# строка про вакансию в представлении: (с названием, без названия). Название вставляется дословно, как в вакансии
+VACANCY_LINES = {
+    "ru": [("Откликаюсь на вакансию «{title}».", "Откликаюсь на вашу вакансию."), ("Пишу по поводу вакансии «{title}».", "Пишу по поводу вашей вакансии."),
+           ("Хочу откликнуться на вакансию «{title}».", "Хочу откликнуться на вашу вакансию."),
+           ("Меня заинтересовала вакансия «{title}».", "Меня заинтересовала ваша вакансия.")],
+    "en": [("I'm applying for the \"{title}\" position.", "I'm applying for your open position."),
+           ("I'm writing about the \"{title}\" role.", "I'm writing about your open role."),
+           ("I would like to apply for the \"{title}\" position.", "I would like to apply for your open position.")],
+}
 # строка-резюме (срок опыта в заголовке CV) повторяет представление и в доказательства не берётся
 SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+",
                     r"переезд|релокац|relocat", r"\b(?:английск|english|русск|russian)\w*\s*[-–—·:]?\s*(?:[abc][12]\b|родной|native|fluent)")
+# действие в строке: глагол прошедшего времени / 1 л. настоящего / страдательное причастие (ru), -ed/-ing и частые неправильные (en)
+ACTION_VERB_RE = (
+    r"\b\w+(?:ал|ял|ил|ыл|ел|ул|ол|ёл)(?:а|и)?(?:ся|сь)?\b|\b\w{3,}(?:аю|яю|ею|ую|юсь|усь)\b|\b\w{2,}(?:ирован|ёван|ован)\w*\b|"
+    r"\b\w{3,}(?:ed|ing)\b|\b(?:ran|led|built|took|made|set|sent|kept|did|wrote|drove|grew|won|held|cut|met|spoke|got|put|hired)\b")
+NOTE_SEPARATORS = (" · ", " | ")      # «заголовок/роль · пометка»: строка-пометка, а не описание действия
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
 EVALUATIVE_STEMS = (
     "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
@@ -100,6 +111,7 @@ class BuilderConfig:
     excluded_labels: tuple[str, ...] = EXCLUDED_LABELS
     summary_patterns: tuple[str, ...] = SUMMARY_PATTERNS
     evaluative_stems: tuple[str, ...] = EVALUATIVE_STEMS
+    vacancy_lines: dict[str, list[tuple[str, str]]] = field(default_factory=lambda: {k: list(v) for k, v in VACANCY_LINES.items()})
     adjacent_intro: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ADJACENT_INTRO.items()})
     min_fact_words: int = 6
     max_evidence: int = 3
@@ -119,14 +131,24 @@ class Fact:
     text: str
 
 
+_STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё])\d")      # число само по себе (не «L2», «C1», «Web3»)
+
+
+def is_note_line(line: str) -> bool:
+    """Строка-пометка (9а): «заголовок · пометка» или нет ни одного глагола, то есть строка не описывает действие."""
+    return any(sep in f" {line} " for sep in NOTE_SEPARATORS) or not re.search(ACTION_VERB_RE, line, re.IGNORECASE)
+
+
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
              summary: Sequence[str] = SUMMARY_PATTERNS) -> list[Fact]:
-    """Строки CV, пригодные как факт-доказательство: достаточно длинные, не контакты/образование/строки-периоды. Номер — номер строки в CV."""
+    """Строки CV, пригодные как факт-доказательство: достаточно длинные, не контакты/образование/периоды/строки-резюме, не пометки без
+    действия (9а) и без чисел (10б: строки с результатами в числах в доказательства не берутся, «цифры — в резюме»). Номер — номер строки CV."""
     facts = []
     for number, raw in enumerate((cv_text or "").split("\n"), 1):
         line = raw.strip(" \t•·-–—*")
         if (len(re.findall(r"[^\W\d_]{2,}", line)) < min_words or _CONTACT.search(line) or _EDU.search(line) or _PERIOD_LINE.match(line)
-                or line.lower().startswith(tuple(excluded)) or any(re.search(p, line, re.IGNORECASE) for p in summary)):
+                or line.lower().startswith(tuple(excluded)) or any(re.search(p, line, re.IGNORECASE) for p in summary)
+                or _STANDALONE_NUMBER.search(line) or is_note_line(line)):
             continue
         facts.append(Fact(number, line))
     return facts
@@ -293,17 +315,33 @@ def specialty_label(headline: str) -> str:
     return re.split(r"\s*[|/;]\s*", (headline or "").strip())[0].strip()
 
 
-def introduction(name: str, specialty: str, years: int | None, russian: bool) -> str:
-    """Представление: как зовут, специальность, годы (если `years`, т.е. вакансия строго требует опыт в годах и они есть в CV)."""
+def verified_title(candidate: str, vacancy_text: str, max_len: int = 100) -> str:
+    """Название роли, которое нейросеть вытащила из поста: годится, только если оно ДОСЛОВНО есть в тексте вакансии (без учёта регистра и
+    пробелов). Иначе "" (в представлении будет нейтрально «на вашу вакансию»)."""
+    cand = re.sub(r"\s+", " ", (candidate or "").strip(" \t\"'«»“”"))
+    if not cand or len(cand) > max_len:
+        return ""
+    return cand if cand.lower() in re.sub(r"\s+", " ", vacancy_text or "").lower() else ""
+
+
+def introduction(name: str, specialty: str, years: int | None, russian: bool, title: str = "", cfg: BuilderConfig | None = None,
+                 rng: random.Random | None = None) -> str:
+    """Представление: как зовут, специальность, годы (если `years`) и ОБЯЗАТЕЛЬНО на какую вакансию откликаемся: название дословно из
+    вакансии; нет названия — «на вашу вакансию». Формулировка и порядок (имя первым или вакансия первой) — случайно из наборов."""
+    cfg = cfg or BuilderConfig()
+    rng = rng or random.Random(0)
     if russian:
-        text = f"Меня зовут {name}, я {specialty}."
+        who = f"Меня зовут {name}, я {specialty}."
         if years:
-            text += f" В этой специальности {years} {_ru_years(years)}."
+            who += f" В этой специальности {years} {_ru_years(years)}."
     else:
-        text = f"My name is {name}, I am a {specialty}."
+        who = f"My name is {name}, I am a {specialty}."
         if years:
-            text += f" I have {years} {'year' if years == 1 else 'years'} in this specialty."
-    return text
+            who += f" I have {years} {'year' if years == 1 else 'years'} in this specialty."
+    with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
+    clean = re.sub(r"\s+", " ", (title or "").strip())
+    vacancy = with_title.format(title=clean) if clean else without
+    return f"{who} {vacancy}" if rng.random() < 0.5 else f"{vacancy} {who}"
 
 
 def _ru_years(n: int) -> str:
@@ -403,15 +441,12 @@ def new_terms(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderC
     return bad
 
 
-def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS,
-                    quantity: Sequence[str] = QUANTITY_STEMS) -> list[str]:
+def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS) -> list[str]:
     """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе.
-    Если в строке есть число (результат), его пересказ словами («много», «несколько», «высокий») допустим."""
+    Строки с числами в доказательства не берутся вовсе, поэтому исключений нет."""
     src = (source_line or "").lower()
     found: list[str] = []
     for stem in stems:
-        if stem in quantity and re.search(r"\d", source_line or ""):
-            continue
         for m in re.finditer(rf"\b{re.escape(stem)}\w*", (paragraph or "").lower()):
             if stem not in src and m.group() not in found:
                 found.append(m.group())
@@ -508,7 +543,7 @@ def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str) -> str
 def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacancy_text: str, vacancy_title: str,
                  paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
                  cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
-                 want: int | None = None, judge: Callable[[Fact, str], list[str] | None] | None = None) -> tuple[str, dict]:
+                 want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. Возвращает (письмо, отчёт)."""
@@ -550,6 +585,6 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
     kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
     if adjacent and kept:
         kept[0] = f"{link} {kept[0]}"
-    letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian),
+    letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng),
                       kept, closing(russian, cfg, rng))
     return letter, report

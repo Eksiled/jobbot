@@ -89,7 +89,8 @@ def test_greeting_formal_set_and_recruiter_name():
 
 
 def test_introduction_years_only_when_given():
-    assert lb.introduction("Иван", "Senior IT Recruiter", None, True) == "Меня зовут Иван, я Senior IT Recruiter."
+    assert "Меня зовут Иван, я Senior IT Recruiter." in lb.introduction("Иван", "Senior IT Recruiter", None, True)
+    assert "лет" not in lb.introduction("Иван", "Senior IT Recruiter", None, True)
     assert "6 лет" in lb.introduction("Иван", "Recruiter", 6, True)
     assert "2 года" in lb.introduction("Иван", "Recruiter", 2, True)
     assert "1 year " in lb.introduction("Ivan", "Recruiter", 1, False)
@@ -244,8 +245,8 @@ def test_pick_evidence_skips_near_duplicates_and_takes_next():
     assert [f.number for f in lb.pick_evidence([1, 2, 3], facts, 80)] == [1, 3]
 
 
-def test_quantity_words_allowed_only_when_source_has_a_number():
-    assert lb.evaluative_hits("Держал много позиций.", "до 35 вакансий одновременно") == []
+def test_no_quantity_words_even_when_source_has_a_number():
+    assert lb.evaluative_hits("Держал много позиций.", "до 35 вакансий одновременно")      # 10б: пересказ чисел словами не разрешён
     assert lb.evaluative_hits("Держал много позиций.", "вакансии одновременно")
 
 

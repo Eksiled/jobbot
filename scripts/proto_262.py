@@ -105,8 +105,7 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         "(быстро, успешно, эффективно, стабильно, в сжатые сроки, без потери темпа, directly и т.п.), никаких выводов и мотивов.\n"
         "- Никаких новых названий, должностей, отраслей, компаний, инструментов.\n"
         "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
-        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов): если в факте число или результат, перескажи словами "
-        "(«несколько», «заметная доля»), но не придумывай ничего сверх этого.\n"
+        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов).\n"
         "- Все глаголы в прошедшем времени (даже если факт про текущую работу).\n"
         "- Без тире любого вида, без двоеточий, без противопоставления «не X, а Y», без пафоса.\n"
         "- Без приветствия, без обращения, без заключения. Только сам абзац.\n"
@@ -122,9 +121,8 @@ def judge_prompt(source: str, paragraph: str) -> str:
         "Скажи, утверждает ли абзац что-то, чего НЕТ в исходной строке: подмена смысла, усиление или замена глагола "
         "(например «координировал» → «вёл/руководил», «участвовал» → «отвечал»), чужая сторона или роль (другая сторона продукта, другой "
         "участник), добавленные действия, мотивы, результаты, обязанности («следил, чтобы всё шло по плану»). "
-        "НЕ считай расхождением: перефраз другими словами и синонимы; пропуск деталей (абзац может быть короче строки); пересказ числа или "
-        "результата словами без цифр («2-3 оффера» → «несколько офферов», «66%» → «заметная доля»), если слова не противоречат числу "
-        "(«почти все» вместо 60% - расхождение). Ничего другого не оценивай.\n"
+        "НЕ считай расхождением: перефраз другими словами и синонимы; пропуск деталей (абзац может быть короче строки). "
+        "Ничего другого не оценивай.\n"
         'Ответ - ТОЛЬКО JSON: {"ok": true или false, "issues": ["короткое описание расхождения", ...]}; при ok=true issues пустой.')
 
 
@@ -161,6 +159,24 @@ def run_regressions(call: Counter) -> list[tuple[str, bool, list[str] | None]]:
     return out
 
 
+def title_prompt(vacancy: str) -> str:
+    return (f"Вот пост с вакансией:\n---\n{vacancy[:3000]}\n---\n"
+            "Назови название должности/роли, на которую ищут человека, ТОЧНО так, как оно написано в посте (скопируй слова из текста, "
+            "ничего не меняй и не переводи). Если названия роли в посте нет, верни пустую строку.\n"
+            'Ответ - ТОЛЬКО JSON: {"title": "..."}')
+
+
+def extract_title(call: Counter, vacancy: str) -> str:
+    """Название роли из поста TG: нейросеть выдаёт, код принимает только дословное совпадение с текстом вакансии."""
+    m = re.search(r"\{.*\}", call(title_prompt(vacancy), 100, 0.0) or "", re.DOTALL)
+    if not m:
+        return ""
+    try:
+        return lb.verified_title(str(json.loads(m.group()).get("title", "")), vacancy)
+    except ValueError:
+        return ""
+
+
 def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dict:
     from core.text_gen import voice_block
     profile = install.profiles[item["profile"]]
@@ -179,7 +195,8 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
     facts = lb.cv_facts(cv, cfg.min_fact_words, cfg.excluded_labels, cfg.summary_patterns)
     specialty = lb.specialty_label(profile.headline)
     start = call.calls
-    reply = call(select_prompt(item["text"], item["title"], facts, specialty), SELECT_TOKENS, 0.0)
+    title = item["title"] if item["kind"] == "HH" else extract_title(call, item["text"])      # HH: заголовок; TG: роль из поста или ""
+    reply = call(select_prompt(item["text"], title or "не указано", facts, specialty), SELECT_TOKENS, 0.0)
     numbers, score, adjacent, groups = parse_select(reply)
     evidence = lb.rank_evidence(numbers, facts, groups=groups)
     want = min(lb.evidence_count(score, cfg.strength_steps), cfg.max_evidence)
@@ -190,9 +207,9 @@ def run_one(item: dict, install, voice: dict, call: Counter, today: date) -> dic
 
     letter, report = lb.build_letter(
         russian=russian, name=profile.name, headline=profile.headline, cv_text=cv, vacancy_text=item["text"], vacancy_title=item["title"],
-        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want, judge=make_judge(call))
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=cfg, rng=random.Random(item["n"]), adjacent=adjacent, want=want, title=title, judge=make_judge(call))
     return {"item": item, "russian": russian, "score": score, "selected": numbers, "evidence": evidence, "want": want, "letter": letter,
-            "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts, "weak": weak}
+            "report": report, "calls": call.calls - start, "cv_file": cv_file, "facts": facts, "weak": weak, "title": title}
 
 
 def render(results: list[dict], total_calls: int, model: str, regress: list | None = None) -> str:
@@ -217,7 +234,7 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
         out += [f"## №{item['n']} {item['kind']} · {item['lang']} · {item['title']}", "",
                 f"Профиль: `{item['profile']}` · специальность в представлении: «{rep['specialty']}» · смежная должность: "
                 f"{'да' if rep['adjacent'] else 'нет'} · годы в представлении: {rep['years'] if rep['years'] else 'нет (вакансия не требует срок или в CV нет подходящих периодов)'} · "
-                f"вызовов нейросети: {r['calls']} · CV: `{Path(r['cv_file']).name}`"
+                f"вызовов нейросети: {r['calls']} · название вакансии в письме: {('«' + r['title'] + '»') if r['title'] else 'нет (нейтрально)'} · CV: `{Path(r['cv_file']).name}`"
                 + (" · **нет CV на языке письма, проверка слабее (WARN)**" if r["weak"] else ""), "",
                 f"**Сила совпадения (оценка нейросети):** {r['score']:.0f} → доказательств по порогам: {lb.evidence_count(r['score'])}; "
                 f"нейросеть назвала строки {r['selected']}", "", "**Очередь строк CV (лучшие первыми; нужно доказательств: " + str(r["want"]) + "):**", ""]
@@ -236,7 +253,7 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(default_root()))
-    ap.add_argument("--vacancies", default="2,3,4,7,10")
+    ap.add_argument("--vacancies", default="1,2,3,5,6,7,8,9,10,11")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
     root = Path(args.root)

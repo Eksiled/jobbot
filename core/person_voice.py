@@ -66,6 +66,25 @@ def samples(voice: Mapping[str, Any]) -> list[str] | None:
     return list(data) if isinstance(data, list) and data and all(isinstance(x, str) and x for x in data) else None
 
 
+NUMBERS_KEY = "numbers_mode"        # #256: how letters treat the numbers of the CV; absent/unknown = story
+MODE_STORY = "story"                # «рассказ»: no CV numbers, a specialisation/case in one phrase (default for everyone)
+MODE_NUMBERS = "numbers"            # «цифры»: concrete achievements and metrics from the profile
+NUMBERS_MODES = (MODE_STORY, MODE_NUMBERS)
+
+
+def numbers_mode(voice: Mapping[str, Any] | None) -> str:
+    """The letters' numbers mode of the voice; a missing or broken field means «рассказ» (no migration needed)."""
+    value = voice.get(NUMBERS_KEY) if isinstance(voice, Mapping) else None
+    return value if value in NUMBERS_MODES else MODE_STORY
+
+
+def with_numbers_mode(voice: Mapping[str, Any], mode: str) -> dict | None:
+    """Voice with the numbers mode set (manner, samples and rules stay); None for an unknown mode."""
+    if mode not in NUMBERS_MODES:
+        return None
+    return {**voice, NUMBERS_KEY: mode}
+
+
 def with_manner(voice: Mapping[str, Any], manner_record: dict, new_samples: list[str]) -> dict:
     """Voice with a new manner + samples; the voice rules stay."""
     return {**voice, "manner": manner_record, "samples": list(new_samples)}

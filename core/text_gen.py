@@ -51,6 +51,7 @@ from core.letter_order import (
     move_format_before_closing,
     repeats_instruction,
 )
+from core.letter_salary import insert_salary_line, salary_line, strip_salary_lines
 from core.privacy import mask_private
 from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
 from core.remote_geo import relocation_ready_codes
@@ -241,10 +242,7 @@ OUTREACH_RELOCATION_ASK_RULE = RELOCATION_ASK_RULE.replace(
 )
 _DOUBTS_CACHE_INIT_LOCK = threading.Lock()
 
-SALARY_LINE_RULE = ("- В вакансии зарплата не указана: отдельной короткой строкой перед закрытием назови ожидания кандидата "
-                    "по зарплате из профиля («{salary}») на языке письма, без обоснований "
-                    '(по смыслу: "По з/п - рассматриваю от ..." / "from ..."). Всегда используй «от» / "from", никогда «около» / "about". Цифры и валюту не меняй.\n')
-NO_SALARY_RULE = "- Про зарплату и ожидания по зарплате не пиши.\n"
+NO_SALARY_RULE = "- Про зарплату и ожидания по зарплате не пиши ни слова и ни цифры: нужную строку добавит код (B101).\n"
 
 _GENDER_NEUTRAL_RULE = ("- О кандидате пиши без форм с грамматическим родом: безличные конструкции и настоящее время "
                         "(например «опыт: …», «результат: …», «в команде из N человек»); не используй прилагательные "
@@ -403,10 +401,9 @@ def _format_location_rule(profile: Profile, vacancy_text: str, *, russian: bool 
     if not parts:
         return ""
     remote, city = _format_location_active(profile, vacancy_text, russian=russian)
-    anchor = 'сразу после строки зарплаты (или на её месте), ' if letter_includes_salary(profile) else ''
     names = ' и '.join(name for name, on in (('формат работы', remote), ('город кандидата', city)) if on)
     # #255: тело письма не повторяет то, что уже стоит отдельной строкой
-    return ('- Перед закрытием, ' + anchor + 'включи отдельной строкой: ' + ' и '.join(parts) + '.\n'
+    return ('- Перед закрытием включи отдельной строкой: ' + ' и '.join(parts) + '.\n'
             + f'- В остальном тексте письма не упоминай {names}: они только в этой отдельной строке.\n')
 
 
@@ -445,17 +442,6 @@ def _location_rules(profile: Profile, vacancy_text: str, *, russian: bool | None
     return '', ''
 
 
-def salary_rule(profile: Profile, vacancy_text: str, salary_text: str = "", *, russian: bool | None = None) -> str:
-    if not letter_includes_salary(profile):
-        return NO_SALARY_RULE
-    if states_salary(vacancy_text) or states_salary(salary_text):
-        return NO_SALARY_RULE
-    if russian is None:
-        russian = is_russian(vacancy_text)
-    expectation = _salary_expectation(profile, russian, _foreign_pay(vacancy_text))
-    return SALARY_LINE_RULE.format(salary=expectation) if expectation else ""
-
-
 COVER_PROMPT = """Напиши короткое, живое сопроводительное от лица кандидата на эту вакансию — как пишет человек, а не шаблон.
 
 {style}
@@ -465,7 +451,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
 {grade_rule}{relocation_rule}{salary_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
-- Письмо короткое: приветствие, основной текст, финальный призыв; всего не более ~70 слов. Абзацы с пустой строкой между ними. Строка о зарплате (если её требует правило выше) идёт отдельной строкой перед закрытием и в счёт слов не входит. Финальный абзац — короткий призыв к действию (1 строка).
+- Письмо короткое: приветствие, основной текст, финальный призыв; всего не более ~70 слов. Абзацы с пустой строкой между ними. Финальный абзац — короткий призыв к действию (1 строка).
 {pick_rule}
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 
@@ -1117,11 +1103,9 @@ def render_profile_for_letter(profile: Profile) -> str:
         company = entry.get("company", "") or ""
         entries.append({**{key: sanitize(value) for key, value in entry.items() if key != "company"},
                         "company": company_product_type(company, profile) or "прошлое место"})
-    fields = ("headline", "target_roles", "location", "salary_expectation", "summary",       # без имени: B100 (#258)
+    fields = ("headline", "target_roles", "location", "summary",       # без имени (B100, #258) и без ожиданий по з/п (B101: строку ставит код)
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
-    if not letter_includes_salary(profile):
-        sanitized.salary_expectation = ""   # #192: флаг выключен — ожиданий по з/п в промпте письма нет вовсе
     return render_profile(sanitized)
 
 
@@ -1489,6 +1473,9 @@ class TextGen:
         name_note = ("\n\nDo not write the candidate's own name anywhere in the letter, least of all in the greeting or the first "
                      "sentence (no «Здравствуйте, <имя>»): greet without a name and start with the role and the match. "
                      "Rewrite the letter without the name.")
+        salary_note = ("\n\nDo not mention salary or pay expectations anywhere in the letter, not even inside a sentence: "
+                       "the salary line is added by code. Rewrite the letter without it.")
+        salary_markers = _letters_cfg(cfg).salary_markers
         notes: list[str] = []
 
         def problems(text: str) -> list[tuple[str, str]]:
@@ -1500,6 +1487,8 @@ class TextGen:
                 found.append((names_note, "название компании в письме"))
             if name_in_opening(text, getattr(profile, "name", "") or ""):
                 found.append((name_note, "имя кандидата в начале письма"))
+            if strip_salary_lines(text, salary_markers)[1]:
+                found.append((salary_note, "сумма з/п внутри фразы письма"))
             return found
 
         result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
@@ -1528,7 +1517,7 @@ class TextGen:
                                    allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
             result = self._fact_checked(result, regenerate, profile, letters, allowed_lines, broken=problems)
-        return result
+        return strip_salary_lines(result, salary_markers, cut_sentences=True)[0]      # B101: з/п от модели — вон (строка, а после повтора и предложение), свою ставит код
 
     def cover_letter(self, vacancy_text: str, profile: Profile,
                      title: str = "", salary: str = "", *, cfg) -> str:
@@ -1552,7 +1541,7 @@ class TextGen:
             manner=voice_block(voice, russian=russian),
             profile=profile_text, vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else ic_framing_rule(mode)) + "\n",
-            salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
+            salary_rule=NO_SALARY_RULE + location_rule,
             relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
@@ -1571,8 +1560,12 @@ class TextGen:
                 vacancy_text, profile, title=title, salary=salary, cfg=cfg))
             return _ensure_code_phrases(result, phrases)
         result = _ensure_code_phrases(result, phrases)
-        if format_lines:     # #254: з/п и строки формата/локации — перед финальным призывом
-            amount = _salary_line_amount(profile, vacancy_text, salary, russian)
+        # B101: строку з/п ставит код на языке ИТОГОВОГО письма; #254: з/п → формат → город → финальный призыв
+        amount = _salary_line_amount(profile, vacancy_text, salary, final_is_russian(result, russian))
+        if amount:
+            result = insert_salary_line(result, salary_line(amount, final_is_russian(result, russian)),
+                                        spec.line_patterns if spec else (), before_closing=True)
+        if format_lines:
             result = move_format_before_closing(result, spec.line_patterns, _letters_cfg(cfg).salary_markers if amount else (), amount)
         return _finalize_contacts(result, profile, include_email=False)
 
@@ -1694,7 +1687,7 @@ class TextGen:
             manner=voice_block(voice, russian=russian, with_closing=False),
             profile=profile_text, vacancy_text=vacancy_text,
             grade_rule=ic_framing_rule(mode) + "\n" if grade != GRADE_LEAD else "",
-            salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
+            salary_rule=NO_SALARY_RULE + location_rule,
             relocation_rule=relocation_rule,
             doubts=_replace_company_names("\n".join(f"• {answer.strip()}" for _, answer in doubts if answer.strip()), profile) or "(пусто)",
             cv_instruction=outreach_cv_instruction(has_cv, russian),
@@ -1725,6 +1718,10 @@ class TextGen:
             return _ensure_code_phrases(result, phrases)
         result = _localize_cv_phrase_with_warning(result, final_is_russian(result, russian))
         result = _ensure_code_phrases(result, phrases)
+        amount = _salary_line_amount(profile, vacancy_text, "", final_is_russian(result, russian))     # B101: строка з/п — кодом
+        if amount:
+            result = insert_salary_line(result, salary_line(amount, final_is_russian(result, russian)),
+                                        spec.line_patterns if spec else (), before_closing=False)
         return _finalize_contacts(result, profile, with_signature)   # закрытия нет (with_closing=False) — формат не переносим
 
     @staticmethod

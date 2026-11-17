@@ -167,7 +167,6 @@ def run_prompt_ab(args) -> int:
         print("нейросеть недоступна")
         return 2
     gen.fallback = None
-    text_gen.salary_rule = lambda *a, **k: text_gen.NO_SALARY_RULE   # зарплату не пишем ни в одном варианте
     results = []
     for item in items:
         profile = install.profiles.get(item["profile"]) or next(iter(install.profiles.values()))

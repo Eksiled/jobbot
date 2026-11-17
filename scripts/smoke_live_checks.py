@@ -19,7 +19,8 @@
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #258 (B100, имя кандидата в приветствии) — `scripts/smoke_258.py`: проверка кодом на синтетике; живая — TG из кэша писем.
 Смоук #259 (письма по трём осям, метка axes) — `scripts/smoke_259.py`: промпты офлайн; живая — 12 вакансий из кэша писем, ≤ 15 вызовов.
-Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 74 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
+Смоук #260 (B101, строка з/п кодом) — `scripts/smoke_260.py`: синтетика офлайн; живая — 12 писем из кэша, ≤ 20 вызовов, отчёт `docs/letters-eval-17nov-b101-run.md`.
+Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 94 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -1044,6 +1045,12 @@ def check_251(install: Install | None) -> list[Result]:
     return smoke_251.check_251(install)
 
 
+def check_260(install: Install | None) -> list[Result]:
+    """Смоук #260 (B101: строку з/п ставит код; синтетика + 12 писем из кэша) — `scripts/smoke_260.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_260
+    return smoke_260.check_260(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1087,6 +1094,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#258", "смоук: имя кандидата не в приветствии письма", lambda: check_258(install))
     results += run_check("#259", "смоук: письма по трём осям, метка axes", lambda: check_259(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
+    results += run_check("#260", "смоук: строка з/п ставится кодом, сумма из профиля", lambda: check_260(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

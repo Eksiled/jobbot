@@ -4,7 +4,8 @@ import pytest
 
 from core.catalog import states_salary
 from core.config import Config, Profile
-from core.text_gen import NO_SALARY_RULE, OUTREACH_PROMPT, SALARY_LINE_RULE, TextGen
+from core.letter_lang import is_russian
+from core.text_gen import NO_SALARY_RULE, OUTREACH_PROMPT, TextGen, _salary_line_amount
 
 PAYTERIA = (
     'IT-рекрутер / HR-менеджер\n\nКомпания: Payteria\nЛокация: #remote\n\nТребования\n'
@@ -39,28 +40,45 @@ def render(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', include
     return gen._call.call_args.args[1]
 
 
+def reply_for(vacancy):
+    """Ответ модели на языке вакансии: язык итогового письма определяет язык строки з/п."""
+    if is_russian(vacancy):
+        return 'Здравствуйте.\n\nРаботал рекрутером.\n\nЕсли подходит, давайте созвонимся.'
+    return 'Hello.\n\nI worked as a recruiter.\n\nHappy to talk if my profile fits.'
+
+
+def amount_for(profile, vacancy, salary=''):
+    """Сумма строки з/п, которую ставит код (B101): ожидание профиля на языке вакансии; пусто — строки нет."""
+    return _salary_line_amount(profile, vacancy, salary, is_russian(vacancy))
+
+
+def letter(method, vacancy=PAYTERIA, expectation='от 1500 USD/мес', include=True, reply='Здравствуйте.\n\nРаботал рекрутером.\n\nЕсли подходит, давайте созвонимся.', **kwargs):
+    gen = TextGen.__new__(TextGen)
+    gen.generation_model = 'model'
+    gen.fallback = None
+    gen._call = Mock(return_value=reply)
+    cfg = Config()
+    cfg.letters.fact_check = False
+    return getattr(gen, method)(vacancy, Profile(salary_expectation=expectation, letter_include_salary=include), **kwargs, cfg=cfg)
+
+
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 def test_salary_rules(method):
-    prompt = render(method)
-    assert SALARY_LINE_RULE.format(salary='от 1500 USD/мес') in prompt
-    assert NO_SALARY_RULE not in prompt
-    prompt = render(method, vacancy='Зарплата: 3000$')
-    assert NO_SALARY_RULE in prompt
-    assert 'отдельной короткой строкой перед закрытием' not in prompt
-    prompt = render(method, expectation='')
-    assert NO_SALARY_RULE not in prompt
-    assert 'отдельной короткой строкой перед закрытием' not in prompt
+    """B101: нейросеть про з/п не пишет (в промпте всегда запрет), строку з/п ставит код."""
+    assert NO_SALARY_RULE in render(method) and NO_SALARY_RULE in render(method, vacancy='Зарплата: 3000$')
+    assert 'от 1500 USD/мес' not in render(method)
+    assert 'По з/п - рассматриваю от 1500 USD/мес.' in letter(method)
+    assert 'з/п' not in letter(method, vacancy='Зарплата: 3000$')
+    assert 'з/п' not in letter(method, expectation='')
 
 
-@pytest.mark.parametrize(('salary', 'expected'), [
-    ('от 3000 USD', NO_SALARY_RULE),
-    ('не указана', SALARY_LINE_RULE.format(salary='от 1500 USD/мес')),
+@pytest.mark.parametrize(('salary', 'line'), [
+    ('от 3000 USD', False),
+    ('не указана', True),
 ])
-def test_cover_separate_salary(salary, expected):
-    prompt = render('cover_letter', salary=salary)
-    assert expected in prompt
-    if expected == NO_SALARY_RULE:
-        assert 'отдельной короткой строкой перед закрытием' not in prompt
+def test_cover_separate_salary(salary, line):
+    assert ('По з/п - рассматриваю от 1500 USD/мес.' in letter('cover_letter', salary=salary)) is line
+    assert NO_SALARY_RULE in render('cover_letter', salary=salary)
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -103,11 +121,11 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
-    gen._call = Mock(return_value='Здравствуйте.')
-    getattr(gen, method)(vacancy, profile, cfg=Config())
-    prompt = gen._call.call_args.args[1]
-    assert SALARY_LINE_RULE.format(salary=expected) in prompt
-    assert SALARY_LINE_RULE.format(salary=excluded) not in prompt
+    gen._call = Mock(return_value=reply_for(vacancy))
+    result = getattr(gen, method)(vacancy, profile, cfg=Config())
+    prompt = gen._call.call_args_list[0].args[1]
+    assert expected in result and excluded not in result          # строку з/п ставит код (B101)
+    assert expected not in prompt and excluded not in prompt      # в промпте суммы нет
     assert ('Рассматриваю удалённую, полную занятость.' in prompt) == vacancy.startswith('Ищем')
     assert ('город кандидата — «Белград»' in prompt) == vacancy.startswith('Ищем')
     assert 'три центральных требования' in prompt or 'three central requirements' in prompt      # #259
@@ -119,10 +137,8 @@ def test_structured_salary_and_location(method, vacancy, expected, excluded):
     ('Hiring a recruiter', 'from 1500 USD/month'),
 ])
 def test_free_salary_plank(vacancy, expected):
-    from core.text_gen import salary_rule
-
     profile = Profile(letter_include_salary=True, salary_expectation='от 1500 USD/мес или от 120 000 ₽/мес')
-    assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
+    assert amount_for(profile, vacancy) == expected
 
 
 @pytest.mark.parametrize(('vacancy', 'free', 'expected'), [
@@ -130,13 +146,11 @@ def test_free_salary_plank(vacancy, expected):
     ('Hiring a recruiter', 'about 2,500 USD/month', 'from 2,500 USD/month'),
 ])
 def test_free_salary_wins_over_structured(vacancy, free, expected):
-    from core.text_gen import salary_rule
-
     profile = Profile(letter_include_salary=True, salary_expectation=free, scoring={'salary_expectations': [
         {'amount': 120000, 'currency': 'RUB', 'period': 'month'},
         {'amount': 1500, 'currency': 'USD', 'period': 'month'},
     ]})
-    assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
+    assert amount_for(profile, vacancy) == expected
 
 
 @pytest.mark.parametrize(('vacancy', 'free', 'period', 'expected'), [
@@ -145,21 +159,19 @@ def test_free_salary_wins_over_structured(vacancy, free, expected):
     ('Hiring a recruiter', 'около 175 000 ₽/мес', 'month', 'from 1,500 USD/month'),
 ])
 def test_structured_salary_fallback(vacancy, free, period, expected):
-    from core.text_gen import salary_rule
-
     profile = Profile(letter_include_salary=True, salary_expectation=free, scoring={'salary_expectations': [
         {'amount': 120000, 'currency': 'RUB', 'period': period},
         {'amount': 1500, 'currency': 'USD', 'period': period},
     ]})
-    assert salary_rule(profile, vacancy) == SALARY_LINE_RULE.format(salary=expected)
+    assert amount_for(profile, vacancy) == expected
 
 
 def test_salary_and_location_missing_or_stated():
-    from core.text_gen import _format_location_rule, salary_rule
+    from core.text_gen import _format_location_rule
 
     profile = Profile(letter_include_salary=True, location='Тбилиси; готов к переезду: Грузия', scoring={'format_preference': 'remote_only',
         'salary_expectations': [{'amount': 120000, 'currency': 'RUB', 'period': 'month'}]})
-    assert salary_rule(profile, 'Вакансия. Зарплата: 200 000 ₽') == NO_SALARY_RULE
+    assert amount_for(profile, 'Вакансия. Зарплата: 200 000 ₽') == ''
     rule = _format_location_rule(profile, 'Вакансия')
     assert '«Тбилиси»' in rule
     assert 'предложном падеже' in rule
@@ -214,9 +226,7 @@ def test_vacancy_language_uses_words(vacancy, russian):
     ('Ищем рекрутера', 'from 120 000 ₽/мес', 'от 120 000 ₽/мес'),
 ])
 def test_free_salary_language_normalization(vacancy, free, expected):
-    from core.text_gen import salary_rule
-
-    assert salary_rule(Profile(letter_include_salary=True, salary_expectation=free), vacancy) == SALARY_LINE_RULE.format(salary=expected)
+    assert amount_for(Profile(letter_include_salary=True, salary_expectation=free), vacancy) == expected
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -230,10 +240,10 @@ def test_currency_controls_plank_and_location(method, vacancy, expected, locatio
     gen = TextGen.__new__(TextGen)
     gen.generation_model = 'model'
     gen.fallback = None
-    gen._call = Mock(return_value='Здравствуйте.')
-    getattr(gen, method)(vacancy, profile, cfg=Config())
-    prompt = gen._call.call_args.args[1]
-    assert SALARY_LINE_RULE.format(salary=expected) in prompt
+    gen._call = Mock(return_value=reply_for(vacancy))
+    result = getattr(gen, method)(vacancy, profile, cfg=Config())
+    prompt = gen._call.call_args_list[0].args[1]
+    assert expected in result
     assert ('город кандидата — «Белград»' in prompt) is location
     assert ('Рассматриваю удалённую работу.' in prompt) is location
 
@@ -249,8 +259,8 @@ def test_foreign_pay_markers(marker):
 def test_salary_stated_skips_expectation_parsing(monkeypatch):
     from core import text_gen
     monkeypatch.setattr(text_gen, '_salary_expectation', Mock(side_effect=AssertionError))
-    assert text_gen.salary_rule(Profile(letter_include_salary=True), 'Зарплата: 200 000 ₽') == NO_SALARY_RULE
-    assert text_gen.salary_rule(Profile(letter_include_salary=True), 'Ищем рекрутера', '3000 USD') == NO_SALARY_RULE
+    assert text_gen._salary_line_amount(Profile(letter_include_salary=True), 'Зарплата: 200 000 ₽', '', True) == ''
+    assert text_gen._salary_line_amount(Profile(letter_include_salary=True), 'Ищем рекрутера', '3000 USD', True) == ''
 
 
 @pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
@@ -266,19 +276,15 @@ def test_language_detected_once_per_letter(method, monkeypatch):
 def test_salary_flag_off_by_default(method):
     """#192: поля нет в профиле → строки ожиданий нет, правило «не пиши про зарплату»; True → как раньше."""
     assert Profile().letter_include_salary is False
-    prompt = render(method, include=False)
-    assert NO_SALARY_RULE in prompt
-    assert 'отдельной короткой строкой перед закрытием' not in prompt
-    assert 'от 1500 USD/мес' not in prompt
-    on = render(method)
-    assert SALARY_LINE_RULE.format(salary='от 1500 USD/мес') in on and NO_SALARY_RULE not in on
+    assert NO_SALARY_RULE in render(method, include=False)
+    assert 'от 1500 USD/мес' not in letter(method, include=False)
+    assert 'от 1500 USD/мес' in letter(method)
 
 
 @pytest.mark.parametrize('flag', [True, False])
 def test_salary_stated_by_vacancy_always_no_rule(flag):
-    from core.text_gen import salary_rule
     profile = Profile(salary_expectation='от 1500 USD/мес', letter_include_salary=flag)
-    assert salary_rule(profile, 'Зарплата: 3000$') == NO_SALARY_RULE
+    assert amount_for(profile, 'Зарплата: 3000$') == ''
 
 
 @pytest.mark.parametrize(('value', 'expected'), [
@@ -290,18 +296,18 @@ def test_salary_flag_parsing(value, expected):
     assert Profile(letter_include_salary=value).letter_include_salary is expected
 
 
-def test_render_profile_for_letter_salary_line():
-    from core.text_gen import render_profile_for_letter
-    off = Profile(name='Иван', salary_expectation='от 1500 USD/мес')
-    on = Profile(name='Иван', salary_expectation='от 1500 USD/мес', letter_include_salary=True)
-    assert 'Ожидания по зарплате' not in render_profile_for_letter(off)
-    assert 'Ожидания по зарплате: от 1500 USD/мес' in render_profile_for_letter(on)
+def test_letter_profile_has_no_salary_expectation_at_all():
+    """B101: ожиданий по з/п в промпте письма нет ни при каком флаге — строку с суммой ставит код."""
+    from core.text_gen import render_profile, render_profile_for_letter
+    for flag in (False, True):
+        profile = Profile(name='Иван', headline='Рекрутёр', salary_expectation='от 1500 USD/мес', letter_include_salary=flag)
+        assert 'зарплат' not in render_profile_for_letter(profile) and '1500' not in render_profile_for_letter(profile)
+    assert 'Ожидания по зарплате: от 1500 USD/мес' in render_profile(profile)
 
 
-def test_location_rule_anchor_depends_on_flag():
+def test_location_rule_has_no_salary_anchor():
     from core.text_gen import _format_location_rule
     kw = dict(location='Белград', scoring={'format_preference': 'remote_only'})
-    off = _format_location_rule(Profile(**kw), 'Ищем рекрутера')
-    on = _format_location_rule(Profile(letter_include_salary=True, **kw), 'Ищем рекрутера')
-    assert 'зарплаты' not in off and off.startswith('- Перед закрытием, включи отдельной строкой: ')
-    assert on.startswith('- Перед закрытием, сразу после строки зарплаты (или на её месте), включи отдельной строкой: ')
+    for flag in (False, True):
+        rule = _format_location_rule(Profile(letter_include_salary=flag, **kw), 'Ищем рекрутера')
+        assert 'зарплаты' not in rule and rule.startswith('- Перед закрытием включи отдельной строкой: ')

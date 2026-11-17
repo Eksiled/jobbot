@@ -8,7 +8,7 @@ import pytest
 from telethon.tl.types import Channel, User
 from test_scoring_v2_profiles import profiles
 
-from core.config import App, Profile
+from core.config import App, Config, Profile
 from core.notify import CHOOSE_CANCEL, Decision
 from core.text_gen import OutreachDraft
 from part_onboard import voice_learning_flow
@@ -279,7 +279,7 @@ def context():
                           tg_outreach=SimpleNamespace(daily_limit=15, autopilot_min_match=70, autopilot_interval_min=20,
                               autopilot_daily_limit=4, autopilot_quiet_start=0, autopilot_quiet_end=0,
                               shadow_silence_days=3, shadow_window_days=7, shadow_min_samples=10, shadow_target=.9, shadow_min_match=70),
-                          resumes=[])
+                          resumes=[], letters=Config().letters)
 
     profile, _ = profiles()
     profile.headline = 'Recruiter'

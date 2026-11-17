@@ -18,6 +18,7 @@ from core.text_gen import (
     OUTREACH_FACTS_RULE,
     OUTREACH_PROMPT,
     STORY_METRICS_RULE,
+    STRONG_START_RULE,
     TextGen,
     facts_rule,
     ic_framing_rule,
@@ -100,7 +101,10 @@ def test_templates_contain_the_swapped_lines():
 
 @pytest.mark.parametrize('russian', [True, False])
 def test_style_rules_by_mode(russian):
-    assert style_rules("numbers", russian=russian) == _STYLE_RULES
+    if russian:
+        assert style_rules("numbers", russian=True) == _STYLE_RULES
+    else:       # #255: правило «не начинай со слабости» — на языке письма, остальное то же
+        assert style_rules("numbers", russian=False) == _STYLE_RULES.replace(STRONG_START_RULE[True], STRONG_START_RULE[False])
     story = style_rules("story", russian=russian)
     assert _STYLE_METRICS_RULE not in story and STORY_METRICS_RULE[russian] in story
     assert "Предпочитай конкретные достижения и метрики" not in story

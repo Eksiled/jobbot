@@ -45,9 +45,10 @@ def sample_profile():
 
 def check_254(install) -> list:
     from core.letter_factcheck import parse_claims
-    from core.letter_order import move_format_before_closing
+    from core.letter_order import format_line_patterns, move_format_before_closing
     from core.text_gen import (
-        FORMAT_LINE_PREFIXES,
+        _LOCATION_LINE,
+        _REMOTE_LINE,
         LETTER_FACT_CHECK_PROMPT,
         render_profile_for_letter,
     )
@@ -56,7 +57,8 @@ def check_254(install) -> list:
     offline_ok = (parse_claims("мусор") is None and parse_claims('{"claims": []}') == []
                   and len(parse_claims('{"claims": [{"quote": "q", "problem": "p"}]}') or []) == 1)
     results.append((s.ok if offline_ok else s.fail)(SECTION, "разбор ответа: мусор ≠ «чисто» (офлайн)", "ок" if offline_ok else "разбор неверен"))
-    moved = move_format_before_closing(f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nНахожусь в Москве.", FORMAT_LINE_PREFIXES)
+    moved = move_format_before_closing(f"Привет!\n\nОпыт.\n\n{CLOSING}\n\nНахожусь в Москве.",
+                                       format_line_patterns((_REMOTE_LINE,), "Москва", _LOCATION_LINE.split("{city}")[0]))
     order_ok = moved.endswith(f"Нахожусь в Москве.\n\n{CLOSING}")
     results.append((s.ok if order_ok else s.fail)(SECTION, "строка локации перед финалом (офлайн)", "порядок верный" if order_ok else repr(moved)))
     profile = sample_profile()

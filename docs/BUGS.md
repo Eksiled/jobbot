@@ -898,3 +898,8 @@ C:\Users\08A4~1\AppData\Local\Temp\playwright-artifacts-XXXXXX`. Причина 
 - Причина: `part_tg_outreach/__init__.py` и `part_hh/runner.py` импортировали `part_onboard.voice_learning_flow` на уровне модуля → `part_onboard` → `form_flow` → `core.diagnostics` (ещё не инициализирован при импорте из `main.py`). Набор тестов зелёный: в нём модули грузятся в другом порядке.
 - Решение (`056532b`, хотфикс мейна — бот лежал): импорт `voice_learning_flow` ленивый в месте вызова `schedule`; тест `tests/test_main_import.py` — `import main` в свежем интерпретаторе.
 - Тест: `test_main_import.py` (падает без фикса) · Смоук: рестарт 01:07, бот поднялся, `letter_profile` в обеих таблицах, `smoke_live_checks` 76 ✅ / 0 ❌ · LiveCheck: не нужен.
+
+### B100 — TG-сообщение: имя кандидата склеено с приветствием (17.11, issue #258) · `проверка: смоук`
+- Симптом (прогон голоса 17.11, `docs/letters-eval-17nov-voice-run6.md`, локально): «Здравствуйте, Виктор Сафонов, Recruitment Lead с шестью годами опыта…» — читается как обращение к адресату.
+- Где: `TextGen.outreach_draft` (`core/text_gen.py`) — модель представляется ФИО в первой фразе; кодом не проверяется.
+- Статус: заведён, в «Следующие».

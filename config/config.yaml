@@ -245,6 +245,15 @@ tg_outreach:
   # autopilot_daily_limit: 4 # суточный лимит автопилота
   # autopilot_quiet_start: 22 # начало тихих часов
   # autopilot_quiet_end: 9 # конец тихих часов
+  # autoping:               # #116: авто-пинг молчащему рекрутёру (не зависит от автопилота откликов)
+  #   enabled: true         # выключатель; кнопка в «⚙️ Настройки TG»
+  #   silence_days: 3       # дней тишины после аутрича
+  #   max_pings: 1          # пингов на контакт
+  #   daily_limit: 3        # пингов в сутки
+  #   quiet_start: 22       # тихие часы
+  #   quiet_end: 9
+  #   interval_min: 60      # тик задачи, минут
+  #   fallback_phrases: {ru: ["Добрый день! Актуально?"], en: ["Hi! Is this still relevant?"]}
   # shadow_silence_days: 3 # срок ожидания решения
   # shadow_window_days: 7 # окно отчёта
   # shadow_min_samples: 10 # минимум решений

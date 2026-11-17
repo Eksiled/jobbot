@@ -332,8 +332,25 @@ class TgRepliesCfg(BaseModel):
     delay_seconds: IntPair = Field(default_factory=lambda: [1, 3])
 
 
+class TgAutopingCfg(BaseModel):
+    """#116: авто-пинг молчащему рекрутёру. Не зависит от автопилота откликов: свой флаг, свои тихие часы."""
+    enabled: bool = True                                 # решение владельца 17.11: работает сразу; выключатель — в «⚙️ Настройки TG»
+    silence_days: float = Field(default=3, gt=0)         # «3б»
+    max_pings: int = Field(default=1, ge=1)              # «1а» — один пинг на аутрич
+    interval_min: int = Field(default=60, ge=1)
+    daily_limit: int = Field(default=3, ge=0)
+    quiet_start: int = Field(default=22, ge=0, le=23)    # тихие часы (как у автопилота)
+    quiet_end: int = Field(default=9, ge=0, le=23)
+    max_chars: int = Field(default=80, ge=10)            # кодовая проверка фразы нейросети
+    # запасные фразы по языку аутрича (если у профиля нет своих `ping_phrases`); ротация по кругу. Без тире (маркер нейросети)
+    fallback_phrases: dict[str, list[str]] = Field(default_factory=lambda: {
+        "ru": ["Добрый день! Актуально?", "Актуально?", "Пинг", "Напоминаю о себе, вакансия ещё актуальна?"],
+        "en": ["Hi! Is this still relevant?", "Still relevant?", "Ping", "Just a quick reminder about my message, is the role still open?"]})
+
+
 class TgOutreachCfg(BaseModel):
     replies: TgRepliesCfg = Field(default_factory=TgRepliesCfg)
+    autoping: TgAutopingCfg = Field(default_factory=TgAutopingCfg)
     daily_limit: int = 15
     delay_seconds: IntPair = Field(default_factory=lambda: [120, 600])
     autopilot_min_match: int = Field(default=80, ge=0, le=100)
@@ -1233,6 +1250,8 @@ class Profile(BaseModel):
     seniority: str = ""
     target_domains: list[str] = Field(default_factory=list)
     contacts: dict[str, Any] = Field(default_factory=dict)
+    # #116: запасные фразы авто-пинга по языку аутрича {ru: [...], en: [...]}; пусто → tg_outreach.autoping.fallback_phrases
+    ping_phrases: dict[str, list[str]] = Field(default_factory=dict)
     domains: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     metrics: list[str] = Field(default_factory=list)

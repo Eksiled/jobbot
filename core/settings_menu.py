@@ -331,6 +331,7 @@ def _tg_set_kb(ctx: AppContext) -> InlineKeyboardMarkup:
         [_btn(f"🎯 Порог мэтча TG-вакансий: {c.tg_monitor.min_match_score}%", "tg_vac_thr_menu")],
         [_btn(f"🤖 Автопилот TG: {label}", "auto_tgout")],
         [_btn(f"🎯 Порог автопилота TG: {c.tg_outreach.autopilot_min_match}%", "tg_thr_menu")],
+        [_btn(f"📨 Авто-пинг TG: {'вкл ✅' if c.tg_outreach.autoping.enabled else 'выкл'}", "auto_tgping")],
         [_btn("⬅ Назад", "p_tg")],
     ])
 
@@ -716,6 +717,13 @@ async def setup(ctx: AppContext) -> None:
             toast = f"Автопилот TG: {TG_AUTOPILOT_NAMES[mode]}"
             await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
             await cb.answer(toast)
+            return
+        elif data == "auto_tgping":
+            # #116: независимый от автопилота выключатель авто-пинга (вкл по умолчанию)
+            c.tg_outreach.autoping.enabled = not c.tg_outreach.autoping.enabled
+            set_override(["tg_outreach", "autoping", "enabled"], c.tg_outreach.autoping.enabled)
+            await _edit_or_send(cb, "⚙️ Настройки TG", _tg_set_kb(ctx))
+            await cb.answer("Авто-пинг TG: " + ("вкл" if c.tg_outreach.autoping.enabled else "выкл"))
             return
         elif data == "lim_menu":
             kb = _lim_kb(ctx)

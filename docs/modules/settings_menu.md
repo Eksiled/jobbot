@@ -79,6 +79,7 @@
 - **Автопилот TG — функции режима (#150 К4, 15.11):** `tg_autopilot_mode(cfg)` (off/shadow/on; старый флаг `tg_outreach` = on),
   `set_tg_autopilot_mode(cfg, mode)` (живой cfg + `set_override`), `cycle_tg_autopilot(cfg)` (кнопка `auto_tgout`: выкл → тень → вкл),
   `enable_tg_shadow(cfg)` (только из off; не понижает «вкл»; зовёт и анкета — `form_flow._shadow_on`).
+- **Авто-пинг TG (#116):** кнопка `auto_tgping` в «⚙️ Настройки TG» (под порогом автопилота) — выключатель вкл/выкл `tg_outreach.autoping.enabled` (живой cfg + `set_override`); не связан с режимом и стоп-краном автопилота.
 
 ## Связи
 - **Зовёт:** `core/config.set_override` (+ пути `data/overrides.yaml`), `core/catalogs` (справочники

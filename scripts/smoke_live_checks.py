@@ -19,7 +19,8 @@
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #258 (B100, имя кандидата в приветствии) — `scripts/smoke_258.py`: проверка кодом на синтетике; живая — TG из кэша писем.
 Смоук #260 (B101, строка з/п кодом) — `scripts/smoke_260.py`: синтетика офлайн; живая — 12 писем из кэша, ≤ 20 вызовов, отчёт `docs/letters-eval-17nov-b101-run.md`.
-Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети (счётчик печатается в конце); без переменной — 0.
+Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
+Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
@@ -1038,6 +1039,12 @@ def check_251(install: Install | None) -> list[Result]:
     return smoke_251.check_251(install)
 
 
+def check_116(install: Install | None) -> list[Result]:
+    """Смоук #116 (авто-пинг молчащему рекрутёру: правила + отбор и фразы на копии БД) — `scripts/smoke_116.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_116
+    return smoke_116.check_116(install)
+
+
 def check_260(install: Install | None) -> list[Result]:
     """Смоук #260 (B101: строку з/п ставит код; синтетика + 12 писем из кэша) — `scripts/smoke_260.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_260
@@ -1086,6 +1093,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
     results += run_check("#258", "смоук: имя кандидата не в приветствии письма", lambda: check_258(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
+    results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))
     results += run_check("#260", "смоук: строка з/п ставится кодом, сумма из профиля", lambda: check_260(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))

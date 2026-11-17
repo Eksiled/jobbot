@@ -167,6 +167,8 @@ meta хэштег-discovery: `hashtag_paid_guard` (стоп при платно�
   `first_out_*` — сохраняется самое раннее, `last_in_*`, `last_class`; `UNIQUE(peer_id, vacancy_id)`, индекс по `peer_id`
   в `_migrate`). Методы: `tg_reply_candidates()`, `tg_thread_upsert(...)`,
   `tg_thread_last_in_ids(peer_id)` — словарь vacancy_id → last_in_msg_id (или 0), для планирования ответов;
+  
+  **#116 авто-пинг:** колонки `tg_vacancies.ping_count` (INTEGER NOT NULL DEFAULT 0) / `ping_last_at` / `ping_text` (через `_MIGRATIONS`, индексов нет); методы `tg_autoping_rows()` (отправленные ботом ЛС-аутричи: `outreach_status='sent' AND outreach_by='bot' AND apply_method='telegram'`, не forward, не is_test), `tg_replied_usernames()` (юзернеймы из `tg_threads` с входящим), `tg_ping_counts(since, until)` → (пингов за окно, всего; для /metrics), `tg_mark_ping(vac_id, text, at)` (атомарный `ping_count+1`, зовётся ДО отправки); откат — `update_tg_vacancy(ping_*=)`.
   `tg_replies_save_cursor(peer, cursor, vacancy)`,
   `tg_mark_applied_manual(vac, at)` (идемпотентно, только если не `sent`), `tg_set_outcome_if(vac, outcome, prev)`
   (compare-and-set, NULL-safe). `funnel.applied_by.tg_manual`.

@@ -383,6 +383,7 @@ def test_busy_v2_pool_returns_none_at_once_and_default_pool_still_works(monkeypa
         stuck = await asyncio.gather(*(compute_v2(ctx, "вакансия", _profile())
                                        for _ in range(shadow_io.V2_MAX_WORKERS)))
         assert stuck == [None] * shadow_io.V2_MAX_WORKERS   # таймаут; потоки пула всё ещё висят
+        monkeypatch.setattr(shadow_io, "V2_LLM_TIMEOUT", 30)   # занятый пул не должен ждать таймаут
         started = time.monotonic()
         with caplog.at_level(logging.WARNING):
             busy = await compute_v2(ctx, "вакансия", _profile())
@@ -398,7 +399,7 @@ def test_busy_v2_pool_returns_none_at_once_and_default_pool_still_works(monkeypa
         return busy, waited, other, calls_while_busy, await compute_v2(ctx, "вакансия", _profile())
 
     busy, waited, other, calls_while_busy, after = asyncio.run(run())
-    assert busy is None and waited < 0.015 and "пул v2 занят" in caplog.text
+    assert busy is None and waited < 5 and "пул v2 занят" in caplog.text
     assert calls_while_busy == shadow_io.V2_MAX_WORKERS   # занятый пул: вызов не ставится в очередь
     assert other == 42 and after == _entry()
 

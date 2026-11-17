@@ -1048,3 +1048,28 @@ def test_no_published_or_author_contact_means_no_contact_and_no_resolve():
     ctx.tg_client.get_entity.assert_not_awaited()
     ctx.tg_client.send_message.assert_not_awaited()
     assert ctx.db.row['outreach_status'] == 'no_contact'
+
+
+# ---- #251 п.1, решение «1в»: автор поста — адресат только в ручном аутриче, с пометкой ----
+def test_author_only_routing():
+    from part_tg_outreach.routing import author_only
+    assert target_username('', '@authorx', allow_author=False) is None
+    assert target_username('', '@authorx') == '@authorx'
+    assert target_username('@pubuser', '@authorx', allow_author=False) == '@pubuser'
+    assert author_only('no contact here', '@authorx')
+    assert not author_only('@pubuser', '@authorx') and not author_only('', None)
+
+
+def test_manual_outreach_takes_post_author_with_note():
+    ctx = context()
+    ctx.db.row.update(recruiter_contact=None, sender_username='@authorx')
+    run(ctx)
+    ctx.tg_client.get_entity.assert_awaited_once_with('@authorx')
+    header = ctx.notifier.confirm.await_args.kwargs['header']
+    assert 'контакт в вакансии не опубликован' in header.lower() and '@authorx' in header
+
+
+def test_published_contact_has_no_author_note():
+    ctx = context()
+    run(ctx)
+    assert 'не опубликован' not in ctx.notifier.confirm.await_args.kwargs['header']

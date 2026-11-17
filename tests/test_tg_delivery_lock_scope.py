@@ -376,3 +376,18 @@ def test_precheck_duplicate_that_disappears_continues_delivery(env, monkeypatch,
     ctx.textgen.match_score.assert_called_once()
     ctx.notifier.send.assert_awaited_once()
     assert "duplicate precheck changed" in caplog.text
+
+
+def test_sender_cache_hit_does_not_wait_for_gate_lock(env):
+    """Находка 5: кэшированный автор отдаётся ДО общего замка — не ждёт чужих резолвов."""
+    ctx = env
+    ctx.db.set_meta("tg_user_uname:101", "@cached")
+
+    async def run():
+        gate = gate_of(ctx)
+        async with gate.session(ctx, "discovery"):        # замок занят «чужим» резолвом
+            return await asyncio.wait_for(
+                monitor._sender_username(ctx, NS(sender=None, from_id=PeerUser(101)), 101, None), 0.5)
+
+    assert asyncio.run(run()) == "@cached"
+    ctx.tg_client.get_entity.assert_not_awaited()

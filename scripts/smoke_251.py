@@ -191,7 +191,7 @@ def check_251(install) -> list:
     if db_path.is_file():
         try:
             total, fallback, sent = _author_fallback_count(db_path)
-            results.append(s.ok(SECTION, "#251(1): адресат только из автора поста (БД mode=ro)",
+            results.append(s.ok(SECTION, "#251(1): адресат только из автора поста — автопилот их не пишет (БД mode=ro)",
                                 f"{fallback} из {total} TG-вакансий; из них отправлено {sent}"))
         except sqlite3.Error as exc:
             results.append(s.skip(SECTION, "#251(1): адресат из автора поста", f"БД не прочитана: {type(exc).__name__}"))

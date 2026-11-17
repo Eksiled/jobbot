@@ -21,13 +21,15 @@
   Фон упирается в `daily_cap − interactive_reserve`, ручной аутрич — в `daily_cap`.
 - FloodWait из резолва → `set_flood_backoff` (общий `ctx.tg_flood_until`) и исходное исключение летит вызывающему; пока бэкофф — все
   источники получают `ResolveDeferred(flood)` без сети. После паузы бэкофф/бюджет перепроверяются (за паузу мог прийти FloodWait).
+- Сетевой вызов под замком ограничен `tg_resolve.call_timeout_seconds` (`wait_for`): таймаут = `TimeoutError` (transient, не вердикт), замок свободен.
+- Приоритет: ручной резолв (`SRC_OUTREACH`) считается ждущим; фон не встаёт в очередь за замок, пока ждёт ручной (уже стоящие в очереди фоновые идут как есть — минимальная версия).
 - Под замком гейта НЕ брать другие замки; под-лимиты источников остаются (`discovery.screen_resolve_daily_cap`, `tg_monitor.sender_resolve_daily_cap`,
   `discovery.startup_resolve_cap`) — гейт добавляет общий потолок поверх. `DISCOVERY_LOCK`/`tg_onboard_lock` — замки батчей, не резолвов.
 - `get_me()` («Избранное») и `get_input_entity` по уже известной сущности/кэшированному peer — не резолв, мимо гейта.
 - Скрипты `scripts/*` (catalog_collector, probe_hr_chats, dreamoffer_seed) — отдельные процессы со своим клиентом, гейтом не охвачены.
 
 ## Конфиг
-`tg_resolve:` (`TgResolveCfg`) — `gap_seconds` [2, 4] · `daily_cap` 150 · `interactive_reserve` 30 (< `daily_cap`).
+`tg_resolve:` (`TgResolveCfg`) — `gap_seconds` [2, 4] · `daily_cap` 150 · `interactive_reserve` 30 (< `daily_cap`) · `call_timeout_seconds` 30 · `vacancy_retry_limit` 3 · `vacancy_retry_base_minutes` 30 (последние два — автопилот аутрича).
 
 ## Связи
 Зовёт: `core/flood` (`flood_seconds`, `set_flood_backoff`), `core/timeutils`. Зовут: `part_tg_outreach._resolve`, `part_tg_monitor._resolve`/`_sender_username`,

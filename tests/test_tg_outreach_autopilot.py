@@ -646,3 +646,55 @@ def test_shadow_checks_stored_and_migrated(tmp_path):
 
 
 pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py
+
+
+# ---- #251/#7 второй заход: лимит попыток резолва в автопилоте (находка 2) ----
+def test_resolve_retry_pure_helpers():
+    from part_tg_outreach.routing import resolve_retry_next, resolve_retry_state
+    assert resolve_retry_state(None) == (0, 0.0) and resolve_retry_state('junk') == (0, 0.0)
+    assert resolve_retry_next(1, 1000.0, 30, 3) == (False, '1|' + str(1000.0 + 30 * 60))
+    assert resolve_retry_next(2, 1000.0, 30, 3) == (False, '2|' + str(1000.0 + 60 * 60))
+    assert resolve_retry_next(3, 1000.0, 30, 3) == (True, None)
+    assert resolve_retry_state('2|123.5') == (2, 123.5)
+
+
+def test_autopilot_transient_resolve_failures_back_off_then_exhaust_with_explicit_status():
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.tg_client.get_entity.side_effect = ConnectionError('offline')
+
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.tg_client.get_entity.await_count == 1
+    assert ctx.db.row['outreach_status'] is None                       # транзиент ≠ вердикт
+    asyncio.run(autopilot_tick(ctx))                                    # пауза: сеть не трогаем, бюджет не жжём
+    assert ctx.tg_client.get_entity.await_count == 1
+    for _ in range(2):                                                  # паузу «проходим»
+        ctx.db.set_meta(outreach._resolve_retry_key(1), ctx.db.get_meta(outreach._resolve_retry_key(1)).split('|')[0] + '|0')
+        asyncio.run(autopilot_tick(ctx))
+    assert ctx.tg_client.get_entity.await_count == 3
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    text = ctx.notifier.send.await_args.args[0]
+    assert 'не значит, что юзернейма нет' in text
+
+
+def test_autopilot_never_writes_post_author_without_published_contact():
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.row.update(recruiter_contact=None, sender_username='@authorx')
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    asyncio.run(autopilot_tick(ctx))
+    ctx.tg_client.get_entity.assert_not_awaited()
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.textgen.outreach.assert_not_called()
+    assert ctx.db.row['outreach_status'] is None     # остаётся для ручного аутрича
+
+
+def test_prepare_silent_skips_author_only_without_status_change():
+    import part_tg_outreach as outreach
+    ctx = context()
+    ctx.db.row.update(recruiter_contact='', sender_username='@authorx')
+    assert asyncio.run(outreach._prepare(ctx, ctx.db.row, silent=True)) is None
+    ctx.tg_client.get_entity.assert_not_awaited()
+    assert ctx.db.row['outreach_status'] is None

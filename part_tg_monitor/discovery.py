@@ -139,7 +139,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     except ResolveDeferred as e:
         # Гейт отказал (общий бэкофф/суточный бюджет) — не вердикт: кандидат остаётся, батч стоп.
         ctx.log.info("[discovery] %s: резолв отложен гейтом (%s)", username, e.reason)
-        return {"username": username, "status": "candidate", "retry": True}
+        return {"username": username, "status": "candidate", "retry": True, "gate": True}
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -379,7 +379,7 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     dcfg = ctx.app.cfg.discovery
     lo, hi = dcfg.screen_delay_seconds
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
-    if in_flood_backoff(ctx) or not can_resolve(ctx, SRC_DISCOVERY):
+    if in_flood_backoff(ctx):
         return []
     if not union_keywords(gate_profiles(ctx)):
         # без ключей профилей скрининг отложен целиком: не резервируем резолвы впустую
@@ -393,6 +393,7 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     rows = ctx.db.get_screen_candidates(hash_limit, resolve_limit)
     day_start = local_day_start_utc(ctx.app.cfg)
     results = []
+    gate_logged = False
     for row in rows:
         if not ctx.monitoring_active:
             break
@@ -400,6 +401,12 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
         if hashed:
             res = await screen_channel(ctx, row["username"], row)
         else:
+            if not can_resolve(ctx, SRC_DISCOVERY):
+                # Гейт откажет (общий бюджет): без сети и без траты под-бюджета; кандидаты с peer (выше) идут как раньше.
+                if not gate_logged:
+                    ctx.log.info("[discovery] общий бюджет резолвов исчерпан — скрининг по юзернейму отложен")
+                    gate_logged = True
+                continue
             reserved, used = ctx.db.reserve_discovery_screen_resolve(
                 day_start, dcfg.screen_resolve_daily_cap, row["username"])
             if not reserved:
@@ -407,6 +414,8 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
                              used, dcfg.screen_resolve_daily_cap)
                 break
             res = await screen_channel(ctx, row["username"])
+            if res.get("gate"):
+                ctx.db.release_discovery_screen_resolve(row["username"])   # отказ гейта до сети — под-бюджет не тратим
         if res.get("flood") or res.get("retry"):   # упёрлись в FloodWait — стоп батч, не хаммерим резолв
             break
         if res.get("deferred"):

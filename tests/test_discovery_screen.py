@@ -1029,3 +1029,50 @@ def test_resolve_fail_queries_use_action_log_index(tmp_path):
 def discovery_db_last_fail():
     from core.db import _LAST_RESOLVE_FAIL
     return _LAST_RESOLVE_FAIL
+
+
+# ---- второй заход (находки ревью 3, 4): гейт и скрининг кандидатов ----
+def test_exhausted_gate_budget_still_screens_hashed_candidates_but_not_username_resolves(monkeypatch):
+    from core.resolve_gate import _day_key
+    calls = []
+
+    async def fake_screen(ctx, username, row=None):
+        calls.append((username, row is not None))
+        return {"username": username, "status": "screened"}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake_screen)
+    ctx = _ctx(pool_n=4)
+    old = ctx.db.get_screen_candidates
+    ctx.db.get_screen_candidates = lambda h, limit: [
+        {**row, "channel_id": 1 if i % 2 == 0 else None, "access_hash": 2 if i % 2 == 0 else None}
+        for i, row in enumerate(old(h, limit))]
+    ctx.db.set_meta(_day_key(ctx), str(ctx.app.cfg.tg_resolve.daily_cap))   # общий бюджет гейта исчерпан
+    asyncio.run(screen_candidates(ctx, limit=10))
+    assert [hashed for _u, hashed in calls] == [True, True]    # peer есть — сеть не нужна — идут; по юзернейму — нет
+    assert ctx.db.resolves_used == 0                           # под-бюджет discovery не тронут
+
+
+def test_gate_denial_refunds_discovery_sub_budget(monkeypatch):
+    released = []
+
+    async def fake_screen(ctx, username, row=None):
+        return {"username": username, "status": "candidate", "retry": True, "gate": True}
+
+    monkeypatch.setattr(discovery, "screen_channel", fake_screen)
+    ctx = _ctx(pool_n=3)
+    ctx.db.release_discovery_screen_resolve = released.append
+    asyncio.run(screen_candidates(ctx, limit=10))
+    assert released == ["c0"]                                  # резерв возвращён, батч остановлен
+
+
+def test_release_discovery_screen_resolve_removes_only_latest_started(tmp_path):
+    db = DB(tmp_path / "rel.sqlite")
+    try:
+        assert db.reserve_discovery_screen_resolve("2000-01-01", 5, "a")[0]
+        assert db.reserve_discovery_screen_resolve("2000-01-01", 5, "a")[0]
+        db.release_discovery_screen_resolve("a")
+        assert db.discovery_screen_resolves_since("2000-01-01") == 1
+        db.release_discovery_screen_resolve("nobody")
+        assert db.discovery_screen_resolves_since("2000-01-01") == 1
+    finally:
+        db.close()

@@ -247,3 +247,62 @@ def test_no_direct_get_entity_outside_gate():
                 if pattern.search(code):
                     offenders.append(f"{path.relative_to(root)}:{n}")
     assert offenders == [], "резолв мимо core/resolve_gate: " + ", ".join(offenders)
+
+
+# ---- второй заход (находки ревью 1, 10) ----
+def test_hung_resolve_times_out_as_transient_and_releases_lock():
+    ctx = make_ctx(call_timeout_seconds=0.05)
+    instant_gate(ctx, [])
+
+    async def hang(_t):
+        await asyncio.sleep(10)
+
+    client = NS(get_entity=hang)
+    good = NS(get_entity=AsyncMock(return_value=object()))
+
+    async def go():
+        with pytest.raises(TimeoutError) as exc:
+            await resolve_entity(ctx, client, "a", SRC_OUTREACH)
+        assert not is_permanent_resolve_error(exc.value, "a")       # не вердикт
+        assert not gate_of(ctx).locked()                            # замок свободен
+        await resolve_entity(ctx, good, "b", SRC_DISCOVERY)         # другие места работают
+
+    asyncio.run(go())
+    assert good.get_entity.await_count == 1
+
+
+def test_interactive_resolve_goes_before_late_background():
+    ctx = make_ctx()
+    gate = instant_gate(ctx, [])
+
+    async def real_sleep(_s):
+        await asyncio.sleep(0.01)
+
+    gate.sleep = real_sleep
+    order = []
+
+    async def get_entity(t):
+        await asyncio.sleep(0.01)
+        order.append(t)
+        return object()
+
+    client = NS(get_entity=get_entity)
+
+    async def go():
+        holder = asyncio.create_task(resolve_entity(ctx, client, "holder", SRC_DISCOVERY))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        interactive = asyncio.create_task(resolve_entity(ctx, client, "user_click", SRC_OUTREACH))
+        await asyncio.sleep(0)
+        background = asyncio.create_task(resolve_entity(ctx, client, "bg_late", SRC_DISCOVERY))
+        await asyncio.gather(holder, interactive, background)
+
+    asyncio.run(go())
+    assert order == ["holder", "user_click", "bg_late"]
+
+
+def test_new_config_fields_validated():
+    cfg = Config().tg_resolve
+    assert cfg.call_timeout_seconds == 30.0 and cfg.vacancy_retry_limit == 3
+    with pytest.raises(ValueError):
+        TgResolveCfg(call_timeout_seconds=0)

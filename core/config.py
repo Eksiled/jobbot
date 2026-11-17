@@ -192,6 +192,11 @@ class TgResolveCfg(BaseModel):
     daily_cap: int = Field(default=150, ge=1)             # общий бюджет резолвов в сутки (все источники)
     # Часть бюджета, которую фон не трогает: ручной аутрич («Написать») не должен упереться в потолок из-за discovery.
     interactive_reserve: int = Field(default=30, ge=0)
+    # Таймаут сетевого вызова под замком гейта: зависший get_entity не должен держать резолвы всех мест. Таймаут = transient.
+    call_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Аутрич-автопилот: транзиентные сбои резолва ОДНОЙ вакансии — не более N раз, между попытками растущая пауза (base·2^n, мин).
+    vacancy_retry_limit: int = Field(default=3, ge=1)
+    vacancy_retry_base_minutes: int = Field(default=30, ge=1)
 
     @model_validator(mode="after")
     def _reserve_below_cap(self):

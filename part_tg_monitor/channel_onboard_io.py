@@ -12,7 +12,7 @@ from core.background import background_sleep, mark_progress
 from core.config import add_removed_channel, append_extra_channel
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
-from core.resolve_gate import SRC_ONBOARD, ResolveDeferred, resolve_entity
+from core.resolve_gate import SRC_ONBOARD, ResolveDeferred, can_resolve, resolve_entity
 from core.scoring import gate_profiles
 from core.timeutils import local_day_start_utc
 from part_tg_monitor.channel_onboard import (
@@ -502,9 +502,10 @@ async def join_channel(ctx, client, username, index_dialogs, removed, *,
             with reconnect_cancel_as_network():
                 entity = await resolve_entity(ctx, client, name, SRC_ONBOARD)
     except ResolveDeferred as exc:
-        # Общий гейт резолвов отказал (бэкофф/суточный бюджет) — не вердикт и не сбой канала: как FloodWait, повтор позже.
+        # Общий гейт резолвов отказал (бэкофф/суточный бюджет) — не вердикт и не сбой канала. Строка очереди не трогается;
+        # пока бюджет исчерпан, очередь берёт только строки с сохранённым peer (cached_only в onboard_loop).
         ctx.log.info('[tg_onboard] %s: резолв отложен гейтом (%s)', name, exc.reason)
-        return JoinResult(JoinOutcome.FLOOD)
+        return JoinResult(JoinOutcome.DEFERRED)
     except Exception as exc:
         secs = _error(ctx, exc)
         return JoinResult(JoinOutcome.FLOOD if secs is not None else JoinOutcome.NOT_RESOLVED,
@@ -580,7 +581,9 @@ async def process_one(ctx, client, row, join, index_dialogs):
                     fields['access_hash'] = access_hash
                 if fields:
                     ctx.db.onboard_mark(name, **fields)
-            if result.outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
+            if result.outcome == JoinOutcome.DEFERRED:
+                pass   # отказ гейта ≠ сбой канала: ни attempts, ни last_error; повтор, когда гейт откроется
+            elif result.outcome in (JoinOutcome.JOINED, JoinOutcome.ALREADY_MEMBER):
                 ctx.db.onboard_mark(name, status='active',
                                     was_member=int(result.outcome == JoinOutcome.ALREADY_MEMBER),
                                     done_at=utcnow_iso(), last_error=None,
@@ -801,7 +804,8 @@ async def onboard_loop(ctx, client, join, index_dialogs):
                     break
         attempts = ctx.db.onboard_attempts_since(local_day_start_utc(ctx.app.cfg))
         push_paused = bool(ctx.db.get_meta('onboard_push_paused'))
-        cached_only = attempts >= cfg.daily_cap
+        # исчерпан дневной кап подписок ИЛИ общий бюджет резолвов гейта: берём только строки с сохранённым peer (сеть не нужна)
+        cached_only = attempts >= cfg.daily_cap or not can_resolve(ctx, SRC_ONBOARD)
         row = ctx.db.onboard_next_queued(skip_push=push_paused, cached_only=cached_only)
         # Истёкшая заявка не открывает пакет (Р1); но за ней в очереди может стоять обычная
         # строка (LIMIT 1 отдал первой истёкшую) — тогда второй запрос по batch_only.

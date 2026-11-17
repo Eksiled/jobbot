@@ -85,6 +85,7 @@ class Limits:
     gap_max: float
     daily_cap: int
     interactive_reserve: int
+    call_timeout: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,8 @@ def limits_of(ctx) -> Limits:
         from core.config import TgResolveCfg
         cfg = TgResolveCfg()
     lo, hi = cfg.gap_seconds
-    return Limits(float(lo), float(hi), int(cfg.daily_cap), int(cfg.interactive_reserve))
+    return Limits(float(lo), float(hi), int(cfg.daily_cap), int(cfg.interactive_reserve),
+                  float(cfg.call_timeout_seconds))
 
 
 def _day_key(ctx) -> str:
@@ -160,7 +162,8 @@ class _Slot:
         ctx.db.set_meta(key, str(used_today(ctx) + 1))
         gate.last_at = time.monotonic()
         try:
-            return await factory()
+            # Таймаут под замком: зависший вызов не должен держать резолвы всех мест (TimeoutError — transient, не вердикт).
+            return await asyncio.wait_for(factory(), limits.call_timeout)
         except Exception as exc:
             secs = flood_seconds(exc)
             if secs is not None:
@@ -178,6 +181,7 @@ class ResolveGate:
     def __init__(self, *, rng: Callable[[float, float], float] = random.uniform,
                  sleep: Callable[[float], Awaitable] = asyncio.sleep):
         self._lock = asyncio.Lock()
+        self._interactive_waiting = 0   # ручные резолвы, ждущие замок: фон уступает им очередь
         self.last_at: float | None = None
         self.rng = rng
         self.sleep = sleep
@@ -188,8 +192,21 @@ class ResolveGate:
     @asynccontextmanager
     async def session(self, ctx, source: str):
         """Взять замок на критическую секцию (проверка кэша → `slot.get_entity`). Внутри НЕ брать другие замки."""
-        async with self._lock:
+        if source in INTERACTIVE_SOURCES:
+            self._interactive_waiting += 1
+            try:
+                await self._lock.acquire()
+            finally:
+                self._interactive_waiting -= 1
+        else:
+            # Фон не встаёт в очередь за замок, пока ждёт ручной резолв («Написать» не стоит за пачкой фона).
+            while self._interactive_waiting:
+                await self.sleep(0.05)
+            await self._lock.acquire()
+        try:
             yield _Slot(self, ctx, source)
+        finally:
+            self._lock.release()
 
 
 def gate_of(ctx) -> ResolveGate:

@@ -1266,6 +1266,14 @@ class DB:
         return True, used + 1
 
     @_db_locked
+    def release_discovery_screen_resolve(self, username: str) -> None:
+        """Вернуть резерв `reserve_discovery_screen_resolve` (гейт отказал до сети): удалить последнюю `started`-запись кандидата."""
+        self.conn.execute(
+            "DELETE FROM action_log WHERE id=(SELECT MAX(id) FROM action_log WHERE module='discovery' "
+            "AND action='screen_resolve' AND target=? AND result='started')", (username,))
+        self.conn.commit()
+
+    @_db_locked
     def discovery_auto_add_count_since(self, since_iso: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM action_log WHERE module='discovery' "

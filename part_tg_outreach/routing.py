@@ -22,14 +22,39 @@ def contact_key(username):
     return username.lstrip("@").lower()
 
 
-def target_username(contact, sender_username):
+def target_username(contact, sender_username, *, allow_author=True):
+    """Адресат ЛС: опубликованный в вакансии `@контакт`, иначе (только если `allow_author`) автор поста.
+    Автопилот и тень зовут с `allow_author=False` — пишут лишь тому, кто сам опубликовал контакт (#251, решение владельца 17.11)."""
     match = re.search(r"(?<![\w@])@(" + _USERNAME + r")(?![\w])", contact or "")
     if match:
         return "@" + match.group(1)
+    if not allow_author:
+        return None
     sender = (sender_username or "").strip()
     if re.fullmatch(r"@?" + _USERNAME, sender):
         return "@" + sender.lstrip("@")
     return None
+
+
+def author_only(contact, sender_username):
+    """Контакт в вакансии не опубликован, адресат — только автор поста (ручной аутрич пишет с пометкой, автопилот пропускает)."""
+    return target_username(contact, None, allow_author=False) is None and target_username(contact, sender_username) is not None
+
+
+def resolve_retry_state(raw):
+    """Разбор `meta` «fails|until_epoch» → (число сбоев, epoch-секунды, до которых не пробуем). Мусор → (0, 0.0)."""
+    try:
+        fails, until = (raw or "").split("|", 1)
+        return max(0, int(fails)), float(until)
+    except (ValueError, TypeError):
+        return 0, 0.0
+
+
+def resolve_retry_next(fails, now, base_minutes, limit):
+    """Транзиентный сбой резолва вакансии №fails: (исчерпано ли, строка meta). Пауза растёт: base·2^(fails-1) минут."""
+    if fails >= limit:
+        return True, None
+    return False, f"{fails}|{now + base_minutes * 60 * 2 ** (fails - 1)}"
 
 
 def entity_route(is_user, is_bot, is_group):

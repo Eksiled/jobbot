@@ -194,7 +194,9 @@ def test_textgen_prompt_reads_voice_from_db_for_any_profile():
     person_voice.save(db, {"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]})
     gen = TextGen("ollama", "m", "m", db=db)
     prompts = []
-    gen._call = lambda model, prompt, **kw: prompts.append(prompt) or "Текст письма"
+    # проверку фактов (#254) считать отдельно: здесь — только промпты генерации
+    gen._call = lambda model, prompt, **kw: ("{}" if "Ты проверяешь готовое письмо" in prompt
+                                             else prompts.append(prompt) or "Текст письма")
     for profile in (Profile(), Profile(style={"tone": {"x": 1}})):             # профили без собственной манеры
         gen._cover_draft("Нужен рекрутер, удалённо", profile, cfg=Config())
     assert len(prompts) == 2 and all("МАНЕРА КАНДИДАТА" in p and "Пиши коротко и просто" in p for p in prompts)

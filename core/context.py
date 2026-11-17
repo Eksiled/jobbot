@@ -56,6 +56,8 @@ class AppContext:
     hh_deferred_active: bool = False
     # До этого момента (time.monotonic) авто-подписки на паузе — бэкофф по FloodWait Telegram
     tg_flood_until: float = 0.0
+    # Единый гейт резолвов Telegram (core/resolve_gate.gate_of создаёт лениво)
+    tg_resolve_gate: Any = None
     # Long-running loops are named, tracked and restarted after uncaught failures.
     background_tasks: dict[str, Any] = field(default_factory=dict)
     background_status: dict[str, dict[str, Any]] = field(default_factory=dict)

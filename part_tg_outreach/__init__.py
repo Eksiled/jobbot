@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from datetime import UTC, datetime, timedelta
 
 from aiogram import F
@@ -41,6 +40,12 @@ from core.relocation import (
     relocation_verdict,
 )
 from core.remote_geo import relocation_ready_codes
+from core.resolve_gate import (
+    SRC_OUTREACH,
+    ResolveDeferred,
+    is_permanent_resolve_error,
+    resolve_entity,
+)
 from core.scoring import (
     LOW_INFO_BADGE,
     _scores_of,
@@ -63,9 +68,7 @@ from part_tg_outreach.locks import send_lock
 from part_tg_outreach.replies_io import replies_config, scan_replies
 from part_tg_outreach.routing import contact_key, deferred_action, entity_route, target_username
 
-_resolve_lock = asyncio.Lock()
 _send_lock = send_lock
-_last_resolve = 0.0
 _active = set()
 _reply_tasks = set()
 _profile_missing_logged = False
@@ -223,13 +226,8 @@ def _manual_link(vacancy):
 
 
 async def _resolve(ctx, username):
-    global _last_resolve
-    async with _resolve_lock:
-        delay = 2.0 - (time.monotonic() - _last_resolve)
-        if delay > 0:
-            await asyncio.sleep(delay)
-        _last_resolve = time.monotonic()
-        return await ctx.tg_client.get_entity(username)
+    """Резолв получателя — только через общий гейт (замок, пауза, общий суточный бюджет, FloodWait; #7)."""
+    return await resolve_entity(ctx, ctx.tg_client, username, SRC_OUTREACH)
 
 
 async def _prepare(ctx, vacancy, *, silent=False):
@@ -259,16 +257,26 @@ async def _prepare(ctx, vacancy, *, silent=False):
         return
     try:
         ent = await _resolve(ctx, username)
+    except ResolveDeferred as exc:
+        # Гейт отказал до сети (общий бэкофф / суточный бюджет резолвов): не вердикт, статус не трогаем.
+        ctx.log.info("[tg_outreach] резолв %s отложен гейтом (%s)", username, exc.reason)
+        await notice("Лимит резолвов Telegram на сегодня исчерпан, попробуйте позже." if exc.reason == "budget"
+                     else "Telegram-бэкофф активен, попробуйте позже.")
+        return
     except Exception as exc:
         secs = flood_seconds(exc)
         ctx.log.warning("[tg_outreach] ошибка резолва %s", username, exc_info=True)
         if secs is not None:
             set_flood_backoff(ctx, secs)
             await notice("Telegram FloodWait, аутрич на паузе.")
-        else:
+        elif is_permanent_resolve_error(exc, username):
             if silent:
                 mark_needs_manual_if_pending()
             await notice(f"Не удалось найти {username}, откройте вручную." + _manual_link(vacancy))
+        else:
+            # Сбой ≠ вердикт (класс B): сеть/«Request was unsuccessful» — не «юзернейма нет»; статус не трогаем.
+            await notice(f"Не удалось проверить {username} (временный сбой Telegram), попробуйте позже."
+                         + _manual_link(vacancy))
         return
     if entity_route(isinstance(ent, User), bool(getattr(ent, "bot", False)),
                     bool(getattr(ent, "megagroup", False) or getattr(ent, "broadcast", False))) != "send":

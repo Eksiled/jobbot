@@ -9,9 +9,10 @@ import pytest
 from telethon.tl.types import PeerUser, User
 
 import part_tg_monitor as monitor
-from core.config import Config, Profile, TgMonitorCfg
+from core.config import Config, Profile, TgMonitorCfg, TgResolveCfg
 from core.db import DB
 from core.relocation import OFFICE_CUT_REASON
+from core.resolve_gate import gate_of
 from core.timeutils import local_day_start_utc
 
 
@@ -20,10 +21,9 @@ def env(tmp_path, monkeypatch):
     db = DB(tmp_path / "scope.sqlite")
     monkeypatch.setattr(monitor, "_delivery_lock", asyncio.Lock())
     monkeypatch.setattr(monitor, "_v1_scoring_sem", asyncio.Semaphore(2))
-    monkeypatch.setattr(monitor, "_sender_resolve_lock", asyncio.Lock())
     monkeypatch.setattr(monitor, "_inflight_ids", set())
     monkeypatch.setattr(monitor, "_sent_ids", set())
-    cfg = NS(general=NS(timezone="UTC"), tg_monitor=TgMonitorCfg(),
+    cfg = NS(general=NS(timezone="UTC"), tg_monitor=TgMonitorCfg(), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
              discovery=NS(enabled=False))
     ctx = NS(db=db, app=NS(cfg=cfg, profile=NS(filter_keywords=['recruiter', 'remote', 'duplicate'])), textgen=None,
              notifier=NS(send=AsyncMock()), log=logging.getLogger("test.scope"),
@@ -254,7 +254,7 @@ def test_sender_resolves_are_serialized_with_atomic_budget(env):
     async def resolve(sender_id):
         nonlocal active, maximum
         assert not monitor._delivery_lock.locked()
-        assert monitor._sender_resolve_lock.locked()
+        assert gate_of(ctx).locked()
         active += 1
         maximum = max(maximum, active)
         await asyncio.sleep(0.01)
@@ -281,7 +281,7 @@ def test_delivery_resolves_outside_delivery_lock(env):
 
     async def resolve(sender_id):
         assert not monitor._delivery_lock.locked()
-        assert monitor._sender_resolve_lock.locked()
+        assert gate_of(ctx).locked()
         return User(id=sender_id, username="recruiter")
 
     ctx.tg_client.get_entity.side_effect = resolve

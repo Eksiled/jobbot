@@ -1024,6 +1024,12 @@ def check_256(install: Install | None) -> list[Result]:
     return smoke_256.check_256(install) + smoke_256.check_256_real(install)
 
 
+def check_251(install: Install | None) -> list[Result]:
+    """Смоук #7/#251 (единый гейт резолвов Telegram; аутрич без контакта; офлайн, БД `mode=ro`) — сценарии в `scripts/smoke_251.py`."""
+    from scripts import smoke_251
+    return smoke_251.check_251(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1064,6 +1070,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#254", "смоук: проверка фактов письма и порядок концовки", lambda: check_254(install))
     results += run_check("#255", "смоук: формат/город не повторяются в теле, начало не со слабости", lambda: check_255(install))
     results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
+    results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

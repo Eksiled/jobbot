@@ -14,6 +14,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 _FLOOD_PAD_SECONDS = 30      # запас поверх запрошенного ожидания
+_FLOOD_DEDUP_SECONDS = 5      # повторный set_flood_backoff с тем же сроком в пределах этого — не событие
 _FLOOD_DEFAULT_SECONDS = 300  # если Telegram не сообщил длительность — пауза по умолчанию
 
 
@@ -37,6 +38,8 @@ def set_flood_backoff(ctx, secs: int | None) -> None:
     secs=None/0 -> пауза по умолчанию (не оставляем аккаунт без бэкоффа)."""
     duration = (secs or _FLOOD_DEFAULT_SECONDS) + _FLOOD_PAD_SECONDS
     now = time.monotonic()
+    if getattr(ctx, "tg_flood_until", 0) >= now + duration - _FLOOD_DEDUP_SECONDS:
+        return   # тот же FloodWait уже учтён (гейт резолвов и вызывающий ставят бэкофф оба) — без дубля события
     ctx.tg_flood_until = max(getattr(ctx, "tg_flood_until", 0), now + duration)
     db = getattr(ctx, "db", None)
     if callable(getattr(db, "log", None)):

@@ -22,6 +22,16 @@ from core.background import background_sleep, mark_progress
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.resolve_gate import (  # noqa: F401 — классификаторы переехали в гейт; реэкспорт для тестов
+    _PERMANENT_CHANNEL_ERRORS,
+    SRC_DISCOVERY,
+    SRC_SIMILAR,
+    ResolveDeferred,
+    can_resolve,
+    is_network_error,
+    is_permanent_resolve_error,
+    resolve_entity,
+)
 from core.scoring import gate_profiles
 from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
@@ -30,9 +40,8 @@ from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normaliz
 from part_tg_monitor.filtering import generic_vacancy, union_keywords
 from part_tg_monitor.screen_profile import discovery_directions, neutral_screen_profile
 
-# Один доступ к резолвам discovery за раз (анти-флуд): фон-цикл и ручные триггеры
-# (/new_channels, /similar, кнопки, добавление из ревью) НЕ гоняют get_entity параллельно —
-# как _HH_LOCK у HH. Параллельные ResolveUsername = усиление FloodWait-риска (инциденты 23–24.10).
+# Один прогон скрининга discovery за раз: фон-цикл и ручные триггеры (/new_channels, /similar, кнопки,
+# добавление из ревью) не перемешивают батчи. Сами резолвы сериализует общий гейт core/resolve_gate (#7).
 DISCOVERY_LOCK = asyncio.Lock()
 SCREEN_RULES_VERSION = 2
 _SCREEN_RULES_KEY = f"discovery_screen_rules_v{SCREEN_RULES_VERSION}_since"
@@ -57,34 +66,6 @@ def _screen_is_current(screened_at, since: str) -> bool:
 _RE_TME = re.compile(r"(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,31})", re.I)
 # служебные пути t.me, которые не являются каналами
 _SKIP = TG_SERVICE_PATHS
-_PERMANENT_CHANNEL_ERRORS = {
-    "UsernameInvalidError", "UsernameNotOccupiedError", "ChannelPrivateError",
-    "ChannelInvalidError",
-}
-# Telethon `get_entity(<строка>)` для «нет такой сущности» бросает ValueError, а не RPC-ошибку.
-# Структурные признаки (telethon/client/users.py): (1) __cause__ = UsernameNotOccupiedError
-# («No user has "x" as username»); (2) фиксированный префикс «Cannot find any entity corresponding
-# to "x"» (юзернейм есть, но это не сущность/не найден). Остальные ValueError — transient
-# («Request was unsuccessful N time(s)») или не про юзернейм → не вердикт.
-_NOT_FOUND_PREFIX = 'Cannot find any entity corresponding to "'
-
-
-def is_network_error(error: Exception) -> bool:
-    """Потеря сети/таймаут/обрыв соединения (ConnectionError, TimeoutError ⊂ OSError) — не вердикт."""
-    return isinstance(error, (OSError, asyncio.TimeoutError))
-
-
-def is_permanent_resolve_error(error: Exception, username: str) -> bool:
-    """Постоянный отказ резолва юзернейма (канала нет) -> `invalid`; иначе сбой ≠ вердикт."""
-    if type(error).__name__ in _PERMANENT_CHANNEL_ERRORS:
-        return True
-    if not isinstance(error, ValueError):
-        return False
-    if type(error.__cause__).__name__ == "UsernameNotOccupiedError":
-        return True
-    return str(error) == f'{_NOT_FOUND_PREFIX}{username}"'
-
-
 def harvest_usernames(msg) -> set[str]:
     """Потенциальные каналы из сообщения -> set username (нижний регистр).
 
@@ -154,7 +135,11 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     cached = peer_row is not None
     try:
         ent = (InputPeerChannel(peer_row["channel_id"], peer_row["access_hash"])
-               if cached else await client.get_entity(username))
+               if cached else await resolve_entity(ctx, client, username, SRC_DISCOVERY))
+    except ResolveDeferred as e:
+        # Гейт отказал (общий бэкофф/суточный бюджет) — не вердикт: кандидат остаётся, батч стоп.
+        ctx.log.info("[discovery] %s: резолв отложен гейтом (%s)", username, e.reason)
+        return {"username": username, "status": "candidate", "retry": True}
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -335,10 +320,13 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
         if not ctx.monitoring_active or in_flood_backoff(ctx):
             return {"checked": checked, "added": added, "skipped": True}
         try:
-            ent = await ctx.tg_client.get_entity(ch)
+            ent = await resolve_entity(ctx, ctx.tg_client, ch, SRC_SIMILAR)
             if in_flood_backoff(ctx):
                 return {"checked": checked, "added": added, "skipped": True}
             res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+        except ResolveDeferred as exc:
+            ctx.log.info("[discovery] similar: резолв отложен гейтом (%s)", exc.reason)
+            return {"checked": checked, "added": added, "skipped": True}
         except Exception as exc:
             secs = flood_seconds(exc)
             if secs is not None:
@@ -365,10 +353,13 @@ async def harvest_similar_from(ctx: AppContext, channel: str) -> int | None:
         return None
     monitored = {c.lstrip("@").lower() for c in ctx.app.cfg.tg_monitor.channels}
     try:
-        ent = await ctx.tg_client.get_entity(channel)
+        ent = await resolve_entity(ctx, ctx.tg_client, channel, SRC_SIMILAR)
         if in_flood_backoff(ctx):
             return None
         res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+    except ResolveDeferred as exc:
+        ctx.log.info("[discovery] similar_from %s: резолв отложен гейтом (%s)", channel, exc.reason)
+        return None
     except Exception as exc:
         secs = flood_seconds(exc)
         if secs is not None:
@@ -388,7 +379,7 @@ async def screen_candidates(ctx: AppContext, limit: int | None = None) -> list[d
     dcfg = ctx.app.cfg.discovery
     lo, hi = dcfg.screen_delay_seconds
     # Во время FloodWait резолв юзернеймов не делаем — только продлевает флуд.
-    if in_flood_backoff(ctx):
+    if in_flood_backoff(ctx) or not can_resolve(ctx, SRC_DISCOVERY):
         return []
     if not union_keywords(gate_profiles(ctx)):
         # без ключей профилей скрининг отложен целиком: не резервируем резолвы впустую

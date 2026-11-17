@@ -48,6 +48,13 @@ from core.relocation import (
     relocation_verdict,
 )
 from core.remote_geo import geo_eligible_profiles, relocation_ready_codes
+from core.resolve_gate import (
+    SRC_MONITOR_POOL,
+    SRC_MONITOR_SENDER,
+    ResolveDeferred,
+    gate_of,
+    resolve_entity,
+)
 from core.scoring import (
     LOW_INFO_BADGE,
     apply_low_info_cap,
@@ -83,7 +90,6 @@ from part_tg_outreach.routing import (
 _client: TelegramClient | None = None  # держим ссылку, чтобы не собрал GC
 _sent_ids: set[int] = set()
 _inflight_ids: set[int] = set()
-_sender_resolve_lock = asyncio.Lock()
 _RETRY_BATCH = 10
 _RETRY_ALERT_KEY = "tg_retry_alert_pending"
 
@@ -1283,7 +1289,10 @@ async def _resolve(client: TelegramClient, ref: str, ctx: AppContext):
         if r.lower() in ("me", "self"):
             return await client.get_me()  # «Избранное» (Saved Messages)
         target = int(r) if r.lstrip("-").isdigit() else r
-        return await client.get_entity(target)
+        return await resolve_entity(ctx, client, target, SRC_MONITOR_POOL)
+    except ResolveDeferred as e:
+        ctx.log.info("[part_tg_monitor] резолв %r отложен гейтом (%s)", ref, e.reason)
+        return None
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -1385,7 +1394,7 @@ async def _sender_username(ctx, msg, sender_id, username):
         return None
     if isinstance(peer, PeerUser) and peer.user_id != sender_id:
         return None
-    async with _sender_resolve_lock:
+    async with gate_of(ctx).session(ctx, SRC_MONITOR_SENDER) as slot:
         fail_key = None
         resolving = False
         try:
@@ -1405,10 +1414,16 @@ async def _sender_username(ctx, msg, sender_id, username):
             used = int(ctx.db.get_meta(budget_key) or 0)
             if used >= ctx.app.cfg.tg_monitor.sender_resolve_daily_cap:
                 return None
-            # Reserve before the call, including failed attempts; the sender resolve lock serializes it.
+            # Reserve before the call, including failed attempts; the shared resolve gate serializes it.
             ctx.db.set_meta(budget_key, str(used + 1))
             resolving = True
-            ent = await client.get_entity(sender_id)
+            try:
+                ent = await slot.get_entity(client, sender_id)
+            except ResolveDeferred as deferred:
+                # Gate refused before any network call (flood backoff / global budget): not a verdict, refund.
+                ctx.db.set_meta(budget_key, str(used))
+                ctx.log.info("[part_tg_monitor] resolve of sender %s deferred by gate (%s)", sender_id, deferred.reason)
+                return None
             if not isinstance(ent, User) or ent.id != sender_id:
                 raise ValueError("sender resolve returned a different entity")
             resolving = False

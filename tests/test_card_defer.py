@@ -186,7 +186,7 @@ def test_autopilot_prepare_preserves_status_changed_during_resolve(db, monkeypat
         if changed:
             db.update_tg_vacancy(vid, outreach_status='deferred')
         if resolve_failure:
-            raise ValueError('resolve failed')
+            raise type('UsernameNotOccupiedError', (Exception,), {})('no such user')
         return object()
 
     monkeypatch.setattr(outreach, '_can_send', Mock(return_value=True))

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import part_tg_monitor.discovery as discovery
-from core.config import NegationCfg
+from core.config import NegationCfg, TgResolveCfg
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
@@ -112,7 +112,9 @@ def test_neutral_screen_mixed_directions_warn_once_and_keep_known(unknown, caplo
 
 def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
          daily_budget: int = 20):
-    db = SimpleNamespace(asked_limit=None, resolves_used=0)
+    meta = {}
+    db = SimpleNamespace(asked_limit=None, resolves_used=0, get_meta=meta.get,
+                         set_meta=meta.__setitem__, log=lambda *a, **k: None)
 
     def get_candidates(status=None, limit=200):
         db.asked_limit = limit
@@ -133,7 +135,7 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
     db.reserve_discovery_screen_resolve = reserve_resolve
     dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
-    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg,
+    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg, tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
                                               general=SimpleNamespace(timezone="UTC")))
     return SimpleNamespace(app=app, db=db, monitoring_active=monitoring,
                            tg_flood_until=flood_until,
@@ -449,11 +451,13 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
     filt = SimpleNamespace()
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg)),
+            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
+            general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
         tg_client=Client(), tg_flood_until=0.0, textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
-                           reset_resolve_failures=lambda _u: None),
-        log=SimpleNamespace(warning=lambda *args: None),
+                           reset_resolve_failures=lambda _u: None,
+                           get_meta=lambda _k: None, set_meta=lambda *_a: None, log=lambda *a, **k: None),
+        log=SimpleNamespace(warning=lambda *args: None, info=lambda *args: None),
     )
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))
@@ -473,10 +477,12 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
-            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3))),
+            discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3),
+            general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
         tg_client=Client(), textgen=None,
-        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw))),
-        log=SimpleNamespace(warning=lambda *args: None),
+        db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
+                           get_meta=lambda _k: None, set_meta=lambda *_a: None, log=lambda *a, **k: None),
+        log=SimpleNamespace(warning=lambda *args: None, info=lambda *args: None),
     )
 
     result = asyncio.run(discovery.screen_channel(ctx, "test_channel"))

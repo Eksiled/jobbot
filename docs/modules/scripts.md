@@ -44,5 +44,7 @@
 `core.config` (Config, Profile, load_profiles) · `core.text_match` · `core.onboard_form` · `part_onboard.form_flow.build_refs` ·
 `core.text_gen` · `part_tg_monitor.channel_onboard` (`cleanup_sets`, `classify_unlisten`, `normalize`) · `scripts/backup_db.ps1`.
 
+**Смоук #7/#251 (`scripts/smoke_251.py`, подключён в `smoke_live_checks.check_251`):** офлайн (фейковый клиент и пауза) — гейт резолвов (сериализация, пауза, бюджет с резервом аутрича, общий FloodWait), `_prepare` без контакта → `no_contact` без сети/отправки, подсчёт «адресат только из автора поста» по БД `mode=ro`.
+
 ## Таблицы
 Читает: `channel_onboard`, `channel_catalog`. Не пишет ничего. Тесты — `tests/test_smoke_live_checks.py`, `tests/test_smoke_150.py` (чистые части, мутации «смоук умеет падать», изоляция путей; реальную `data/` не читают).

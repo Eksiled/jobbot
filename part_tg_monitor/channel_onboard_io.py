@@ -12,6 +12,7 @@ from core.background import background_sleep, mark_progress
 from core.config import add_removed_channel, append_extra_channel
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
+from core.resolve_gate import SRC_ONBOARD, ResolveDeferred, resolve_entity
 from core.scoring import gate_profiles
 from core.timeutils import local_day_start_utc
 from part_tg_monitor.channel_onboard import (
@@ -499,7 +500,11 @@ async def join_channel(ctx, client, username, index_dialogs, removed, *,
             entity = InputPeerChannel(peer_id, access_hash)
         else:
             with reconnect_cancel_as_network():
-                entity = await client.get_entity(name)
+                entity = await resolve_entity(ctx, client, name, SRC_ONBOARD)
+    except ResolveDeferred as exc:
+        # Общий гейт резолвов отказал (бэкофф/суточный бюджет) — не вердикт и не сбой канала: как FloodWait, повтор позже.
+        ctx.log.info('[tg_onboard] %s: резолв отложен гейтом (%s)', name, exc.reason)
+        return JoinResult(JoinOutcome.FLOOD)
     except Exception as exc:
         secs = _error(ctx, exc)
         return JoinResult(JoinOutcome.FLOOD if secs is not None else JoinOutcome.NOT_RESOLVED,
@@ -612,7 +617,7 @@ async def process_one(ctx, client, row, join, index_dialogs):
                 elif entity is None:
                     if in_flood_backoff(ctx):
                         return
-                    entity = await client.get_entity(name)
+                    entity = await resolve_entity(ctx, client, name, SRC_ONBOARD)
                     peer = await client.get_input_entity(entity)
                 else:
                     peer = await client.get_input_entity(entity)
@@ -625,6 +630,9 @@ async def process_one(ctx, client, row, join, index_dialogs):
                                     was_member=int(was_member and not row['bot_joined']),
                                     peer_id=peer.channel_id, access_hash=peer.access_hash,
                                     done_at=utcnow_iso(), last_error=None)
+        except ResolveDeferred as exc:
+            ctx.log.info('[tg_onboard] %s: резолв отложен гейтом (%s)', name, exc.reason)
+            return
         except Exception as exc:
             secs = _error(ctx, exc)
             reason = type(exc).__name__

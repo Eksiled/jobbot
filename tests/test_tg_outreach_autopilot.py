@@ -128,7 +128,7 @@ def test_failed_resolve_removes_candidate(tmp_path, monkeypatch):
         "apply_method, outreach_status, recruiter_contact) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         ('channel', 1, 'vacancy remote', '2026-01-01', 90, 'telegram', 'pending', '@recruiter'))
     ctx.db.conn.commit()
-    monkeypatch.setattr(outreach, '_resolve', AsyncMock(side_effect=ValueError('unknown username')))
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(side_effect=type('UsernameNotOccupiedError', (Exception,), {})('unknown username')))
     asyncio.run(autopilot_tick(ctx))
     assert ctx.db.get_tg_vacancy(1)['outreach_status'] == 'needs_manual'
     assert ctx.db.tg_outreach_autopilot_candidates(70) == []

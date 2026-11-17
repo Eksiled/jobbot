@@ -303,3 +303,14 @@ def test_extract_all_dimension_rules_is_empty_without_retry():
     assert gen._call.call_count == 1                       # без второго вызова нейросети
     gen = _gen("мусор", "ещё мусор")
     assert gen.extract_voice_rules(SAMPLES, [], cfg=Config()) is None and gen._call.call_count == 2
+
+
+def test_address_markers_are_the_form_of_address_not_pronouns_or_formality_words():
+    """Находка ревью: местоимение в цитате и «официальные обороты» — лексика, а не параметр «обращение»."""
+    for text in ("Смягчай просьбы оборотами вроде «если вам удобно»", "Пиши, чем ты полезен команде",
+                 "Избегай официальных оборотов вроде «в рамках»", "Avoid formal phrases like «kindly note»"):
+        assert touches_manner_dimension(text, CFG) is None, text
+    for text, dim in {"Обращайся на «ты» по имени": "address", "Пиши на вы": "address", "Тон официальный": "informality",
+                      "Обращайся к адресату по имени": "address", "Не выкай коллегам": "address",
+                      "Write on a first-name basis": "address", "Use a formal tone": "informality"}.items():
+        assert touches_manner_dimension(text, CFG) == dim, text

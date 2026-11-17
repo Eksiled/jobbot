@@ -42,6 +42,7 @@ from core.letter_lang import (
     wrong_language,
 )
 from core.letter_manner import manner_from_style, manner_rules
+from core.letter_name import name_in_opening
 from core.letter_numbers import forbidden_numbers, leaked_numbers, numbers_instruction
 from core.letter_order import (
     FormatSpec,
@@ -129,16 +130,14 @@ def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True,
 
 
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
-_STYLE_METRICS_RULE = "- Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы."
-_STYLE_RULES_TEMPLATE = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
+_STYLE_METRICS_RULE = "- Режим «цифры»: фраза про функционал может нести одно число из профиля (масштаб или результат) под требования ЭТОЙ вакансии, больше одного числа в письме не пиши; убирай общие прилагательные и пустые фразы."
+_STYLE_RULES_TEMPLATE = """- Пиши как живой человек, коротко, без воды и канцелярита.
 {metrics_rule}
 {start_rule}
-- Выбирай факты опыта под сферу и бизнес работодателя. Если конкретные кейсы кандидата относятся к другой сфере, не начинай с узкого нерелевантного кейса: назови широту сфер из профиля и конкретные направления работы из профиля, а не расплывчатые обобщения вроде «разные задачи в разных областях». Не выдумывай сферы и опыт.
 - Одно утверждение = одно место работы: каждый факт привязывай к той компании/проекту, где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт разных компаний и не переноси тип бизнеса или продукт одной компании на другую.
 - Не добавляй пояснение, которое заново пересказывает факт и оправдывает его значимость.
 - Без клише и общих самооценок ("командный игрок", "стрессоустойчив", "быстро обучаюсь", "ответственный").
 - Без длинного тире; без "резюме прикладываю"/"CV приложил"; не повторяй одну мысль двумя формулировками.
-- Если в вакансии есть явное жёсткое требование (например «опыт в X от N лет», "N+ years in X", «обязательно», must-have), ответь на него одной короткой фактической строкой с подходящим фактом из профиля. Если подходящего факта в профиле нет, ничего об этом требовании не пиши и ничего не выдумывай. Это ответ на требование, а не пересказ вакансии.
 - Не включай достижения и факты, которые не относятся к требованиям или роли этой вакансии, даже если они сильные.
 - Не пересказывай и не повторяй обязанности вакансии своими словами (например «отвечать за задачу от постановки до результата мне привычно»): пиши о том, что кандидат делал, а не о том, что ему предстоит делать."""
 # #255: письмо не начинается со слабости; тот же смысл на языке письма (в тексте шаблона правило одно, без дубля «узкого кейса»)
@@ -152,11 +151,9 @@ _STYLE_RULES = _STYLE_RULES_TEMPLATE.format(metrics_rule=_STYLE_METRICS_RULE,
                                             start_rule=STRONG_START_RULE[True])      # режим «цифры»
 
 LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя, который «работает руками»."
-IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «в команде из N человек», «результат: …», «участие в …»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
+IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «результат: …», «участие в …»); число из профиля — не больше одного, в фразе про функционал, размеры команд не пиши. Не выдумывай и не искажай факты профиля, не меняй цифры."
 
 # --- #256: режим «рассказ» (по умолчанию) / «цифры»; в «цифрах» тексты промпта — как были, в «рассказе» подменяются ---
-COVER_PICK_RULE = "- Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти."
-OUTREACH_FACTS_RULE = "- Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе."
 IC_FRAMING_STORY_RULE = ("- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: "
                          "тот же опыт подавай через личное участие и результат своими словами. Не выдумывай и не искажай факты профиля.")
 
@@ -172,13 +169,39 @@ STORY_METRICS_RULE = {
             "One thought per vacancy requirement, no enumerations; the details and numbers are in the CV. "
             "Exception: if the vacancy directly asks for a number (e.g. years of experience), answer with it."),
 }
-STORY_PICK_RULE = {
-    True: "- Выбери из профиля то, что отвечает главному требованию вакансии, и скажи об этом одной-двумя фразами своими словами, без цифр и перечислений; остальное опусти. Объём задаёт логика рассказа.",
-    False: "- Pick what answers the vacancy's main requirement and say it in one or two phrases in your own words, without numbers or enumerations; leave the rest out. The story's logic sets the length.",
+AXES_RULE = {
+    True: ("три центральных требования вакансии, каждое — не больше одной короткой фразы: (1) должность в домене вакансии "
+           "(например «финансовый директор в крипте»); (2) функционал — что кандидат делал по главным обязанностям вакансии; "
+           "(3) опыт — сколько лет релевантного опыта на такой должности (формулируй сам по профилю; годы и должность часто умещаются в одну фразу). "
+           "В основном тексте всего не больше трёх коротких фраз: по одной на ось, без второй фразы на ту же ось; не перечисляй функции, инструменты, "
+           "системы, методологии (HRIS, ATS, Scrum и т.п.) и ИИ — выбери одно самое главное. "
+           "Ось, которая не совпадает с вакансией или не подтверждена профилем, пропусти целиком — без натяжек и «смежного опыта». "
+           "Метрики, инструменты, ИИ, размеры команд и прочие детали резюме не пиши: они есть в резюме. "
+           "Сверх этих трёх осей допустима одна короткая фраза, только если вакансия явным обязательным требованием или прямым вопросом "
+           "просит это (например, уровень английского, конкретная система): ответь фактом из профиля, а если такого факта нет — ничего об этом не пиши."),
+    False: ("the vacancy's three central requirements, each in no more than one short sentence: (1) the position in the vacancy's domain "
+            "(e.g. \"CFO in crypto\"); (2) the function: what the candidate did on the vacancy's main duties; "
+            "(3) experience: how many years of relevant experience in such a position (word it yourself from the profile; the years and the position often fit one sentence). "
+            "The body has no more than three short sentences in total: one per axis, no second sentence on the same axis; do not list duties, tools, "
+            "systems, methodologies (HRIS, ATS, Scrum, etc.) or AI: pick the one that matters most. "
+            "Skip an axis that does not match the vacancy or is not backed by the profile, entirely: no stretching, no \"related experience\". "
+            "Do not write metrics, tools, AI, team sizes or other CV details: they are in the CV. "
+            "Beyond the three axes one short sentence is allowed only if the vacancy asks for it with an explicit mandatory requirement or a direct question "
+            "(e.g. English level, a specific system): answer with a fact from the profile, and if there is none, write nothing about it."),
 }
-STORY_OUTREACH_FACTS_RULE = {
-    True: "- Вторая фраза: одна мысль под требование вакансии своими словами (специализация или кейс), без цифр и перечислений.",
-    False: "- Second sentence: one thought tied to the vacancy's requirement in your own words (specialisation or a case), no numbers or enumerations.",
+AXES_NUMBERS_NOTE = {
+    (True, True): " Цифр из профиля в письме нет (годы опыта на должности — не метрика, их назови).",
+    (True, False): " В фразе про функционал допустимо одно число из профиля (масштаб или результат); больше одного числа не пиши.",
+    (False, True): " No numbers from the profile in the letter (years of experience in the position are not a metric: state them).",
+    (False, False): " The sentence about the function may carry one number from the profile (scale or result); no more than one number.",
+}
+AXES_COVER_LEAD = {True: "- Основной текст письма — ответы ровно на ", False: "- The body of the letter answers exactly "}
+AXES_OUTREACH_LEAD = {True: "- Содержание сообщения — ответы ровно на ", False: "- The message answers exactly "}
+AXES_OUTREACH_LAYOUT = {
+    True: (" Первая фраза: должность в домене вакансии и годы релевантного опыта (оси 1 и 3; локация или формат — только если важно). "
+           "Вторая фраза: функционал (ось 2). Фраза про пропущенную ось не пишется — фраз становится меньше."),
+    False: (" First sentence: the position in the vacancy's domain and the years of relevant experience (axes 1 and 3; location or format only if it matters). "
+            "Second sentence: the function (axis 2). A skipped axis gets no sentence, so there are fewer sentences."),
 }
 
 
@@ -193,13 +216,14 @@ def style_rules(mode: str, *, russian: bool) -> str:
 
 
 def pick_rule(mode: str, *, russian: bool) -> str:
-    """Строка «какие факты брать» для сопроводительного (`{pick_rule}` в `COVER_PROMPT`)."""
-    return STORY_PICK_RULE[russian] if story_mode(mode) else COVER_PICK_RULE
+    """Три оси сопроводительного (`{pick_rule}` в `COVER_PROMPT`, #259): должность в домене, функционал, опыт; режим — про числа."""
+    return AXES_COVER_LEAD[russian] + AXES_RULE[russian] + AXES_NUMBERS_NOTE[(russian, story_mode(mode))]
 
 
 def facts_rule(mode: str, *, russian: bool) -> str:
-    """Строка второй фразы аутрича (`{facts_rule}` в `OUTREACH_PROMPT`)."""
-    return STORY_OUTREACH_FACTS_RULE[russian] if story_mode(mode) else OUTREACH_FACTS_RULE
+    """Три оси аутрича (`{facts_rule}` в `OUTREACH_PROMPT`, #259): та же логика, раскладка по фразам."""
+    return (AXES_OUTREACH_LEAD[russian] + AXES_RULE[russian] + AXES_NUMBERS_NOTE[(russian, story_mode(mode))]
+            + AXES_OUTREACH_LAYOUT[russian])
 
 
 def ic_framing_rule(mode: str) -> str:
@@ -289,10 +313,12 @@ def voice_block(voice: dict | None, *, russian: bool, with_closing: bool = True)
 
 
 def letter_variant(voice: dict | None = None) -> str:
-    """Label stored next to a bot letter: "manner" when the person has a saved manner, otherwise "neutral"."""
+    """Label stored next to a bot letter (#259): letters built on the three axes — "axes" with a saved manner, otherwise "axes_neutral".
+
+    The earlier labels "manner" / "neutral" stay in old rows: `/metrics` compares the new letters with the already sent ones."""
     if voice is not None and manner_from_style(voice) is not None:
-        return "manner"
-    return "neutral"
+        return "axes"
+    return "axes_neutral"
 
 
 def _foreign_pay(text: str) -> bool:
@@ -439,7 +465,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Запрещены ИИ-штампы и противопоставления «не X, а Y» и аналогичные шаблонные зачины.
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
 {grade_rule}{relocation_rule}{salary_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
-- Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Строка о зарплате (если её требует правило выше) идёт отдельной строкой перед закрытием и в счёт абзацев не входит. Финальный абзац — короткий призыв к действию (1 строка).
+- Письмо короткое: приветствие, основной текст, финальный призыв; всего не более ~70 слов. Абзацы с пустой строкой между ними. Строка о зарплате (если её требует правило выше) идёт отдельной строкой перед закрытием и в счёт слов не входит. Финальный абзац — короткий призыв к действию (1 строка).
 {pick_rule}
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 
@@ -612,21 +638,19 @@ def _localize_cv_phrase_with_warning(text: str, russian: bool) -> str:
 OUTREACH_PROMPT = """Ты пишешь короткое первое сообщение рекрутеру по конкретной вакансии от лица кандидата.
 - Используй только факты из профиля, не выдумывай опыт, действия и детали.
 - Не упоминай отсутствующий опыт и пробелы. Запрещены ИИ-штампы и противопоставления «не X, а Y».
-- Три коротких абзаца с пустой строкой между ними, по одной фразе в каждом (фраза может состоять из двух коротких предложений).
+- Не больше трёх коротких абзацев с пустой строкой между ними, по одной фразе в каждом (фраза может состоять из двух коротких предложений).
 - Живой тон мессенджера; правило 6 секунд: соответствие роли понятно с первого взгляда.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
-- Первая фраза: роль, соответствие по опыту и, если важно, локации или формату.
 {facts_rule}
-- Третья фраза: {cv_instruction} После неё ничего не добавляй, никаких формальных заключений.
+- Последняя фраза: {cv_instruction} После неё ничего не добавляй, никаких формальных заключений.
 {grade_rule}{relocation_rule}{salary_rule}{language_rule}- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
 {style}
 
 {manner}
 
-Факты, которые снимают вопросы при первичном отборе:
+Вопросы рекрутёра при первичном отборе — только справка, НЕ источник фраз: не добавляй по ним ни фразы, ни факты; сверх трёх осей допустима лишь одна фраза по явному обязательному требованию или прямому вопросу ВАКАНСИИ (не по этому списку):
 {doubts}
-Если фактов нет, выбери самые релевантные факты из профиля.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}
 Верни только текст сообщения."""
@@ -1093,12 +1117,15 @@ def render_profile_for_letter(profile: Profile) -> str:
         company = entry.get("company", "") or ""
         entries.append({**{key: sanitize(value) for key, value in entry.items() if key != "company"},
                         "company": company_product_type(company, profile) or "прошлое место"})
-    fields = ("name", "headline", "target_roles", "location", "salary_expectation", "summary",
+    fields = ("headline", "target_roles", "location", "salary_expectation", "summary",       # без имени: B100 (#258)
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
     if not letter_includes_salary(profile):
         sanitized.salary_expectation = ""   # #192: флаг выключен — ожиданий по з/п в промпте письма нет вовсе
     return render_profile(sanitized)
+
+
+_LETTER_RETRIES = 3     # потолок: язык, компании, имя — каждая причина не больше одного повтора
 
 
 _LETTER_COMPANY_RULE = """
@@ -1413,12 +1440,12 @@ class TextGen:
             log.warning("[textgen] проверка фактов письма: ответ непригоден; письмо как есть")
         return claims
 
-    def _fact_checked(self, result: str, regenerate, profile: Profile, russian: bool, letters: LettersCfg,
-                      allowed_lines: Sequence[str] = ()) -> str:
+    def _fact_checked(self, result: str, regenerate, profile: Profile, letters: LettersCfg,
+                      allowed_lines: Sequence[str] = (), *, broken) -> str:
         """#254: письмо → проверка фактов → при находках перегенерация (не больше `fact_check_regens`) → лучший вариант.
 
         `regenerate(note)` возвращает новое письмо или бросает RuntimeError. Лучший = меньше претензий; письмо с неверным
-        языком или названием компании из профиля не берём. Остались претензии — WARN, письмо уходит (человек видит черновик)."""
+        языком, названием компании из профиля или именем кандидата в начале (`broken(текст)` — кодовые проверки `_letter_draft`) не берём. Остались претензии — WARN, письмо уходит (человек видит черновик)."""
         log = logging.getLogger("jobbot")
         best, best_claims = result, self._fact_claims(result, profile, letters, allowed_lines)
         for _ in range(letters.fact_check_regens):
@@ -1431,8 +1458,8 @@ class TextGen:
             except RuntimeError:
                 log.warning("[textgen] перегенерация по проверке фактов не удалась; сохранён прежний вариант", exc_info=True)
                 break
-            if wrong_language(candidate, russian) or letter_company_leaks(candidate, profile):
-                log.warning("[textgen] перегенерация по проверке фактов испортила язык или имена; сохранён прежний вариант")
+            if broken(candidate):     # те же кодовые проверки, что у черновика: язык, названия компаний, имя кандидата
+                log.warning("[textgen] перегенерация по проверке фактов нарушила кодовую проверку (язык, компании или имя); сохранён прежний вариант")
                 break
             new_claims = self._fact_claims(candidate, profile, letters, allowed_lines)
             if new_claims is None or len(new_claims) <= len(best_claims):
@@ -1459,28 +1486,39 @@ class TextGen:
                          + " Предыдущий вариант был на другом языке, перепиши письмо целиком на нужном языке.")
         names_note = ("\n\nNever include these forbidden names: " + ", ".join(names)
                       + ". Rewrite the letter without them.")
+        name_note = ("\n\nDo not write the candidate's own name anywhere in the letter, least of all in the greeting or the first "
+                     "sentence (no «Здравствуйте, <имя>»): greet without a name and start with the role and the match. "
+                     "Rewrite the letter without the name.")
         notes: list[str] = []
 
-        def retry(note: str, reason: str) -> None:
-            nonlocal result
-            notes.append(note)
-            log.warning("[textgen] повторная генерация: %s", reason)
+        def problems(text: str) -> list[tuple[str, str]]:
+            """Кодовые проверки ИТОГОВОГО текста: (требование к повтору, причина). Те же проверки — после любой перегенерации."""
+            found = []
+            if wrong_language(text, russian):
+                found.append((language_note, "язык письма не совпал с языком вакансии"))
+            if letter_company_leaks(text, profile):
+                found.append((names_note, "название компании в письме"))
+            if name_in_opening(text, getattr(profile, "name", "") or ""):
+                found.append((name_note, "имя кандидата в начале письма"))
+            return found
+
+        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
+                             allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
+                             format_spec=format_spec)
+        for _ in range(_LETTER_RETRIES):
+            found = problems(result)
+            fresh = [note for note, _ in found if note not in notes]
+            if not fresh:     # каждая причина — не больше одного повтора (нет проблем или повтор по ним уже был)
+                break
+            notes.extend(fresh)    # требования копятся: исправленное по одной причине не ломается по другой
+            log.warning("[textgen] повторная генерация: %s", "; ".join(reason for _, reason in found))
             try:
                 result = self._draft(prompt + "".join(notes), max_tokens=max_tokens, vacancy_text=vacancy_text,
                                      allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
             except RuntimeError:
-                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", reason, exc_info=True)
-
-        result = self._draft(prompt, max_tokens=max_tokens, vacancy_text=vacancy_text,
-                             allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
-                                     format_spec=format_spec)
-        if wrong_language(result, russian):
-            retry(language_note, "язык письма не совпал с языком вакансии")
-        if letter_company_leaks(result, profile):
-            retry(names_note, "название компании в письме")
-        if language_note not in notes and wrong_language(result, russian):
-            retry(language_note, "язык письма не совпал с языком вакансии после повтора по имени компании")
+                log.warning("[textgen] повтор (%s) не удался; сохранён прежний вариант", "; ".join(reason for _, reason in found), exc_info=True)
+                break
         if wrong_language(result, russian):
             log.warning("[textgen] письмо осталось не на языке вакансии после повтора")
         letters = _letters_cfg(cfg)
@@ -1489,7 +1527,7 @@ class TextGen:
                 return self._draft(prompt + "".join(notes) + note, max_tokens=max_tokens, vacancy_text=vacancy_text,
                                    allowed_phrases=allowed_phrases, forbidden_numbers=forbidden_numbers,
                                      format_spec=format_spec)
-            result = self._fact_checked(result, regenerate, profile, russian, letters, allowed_lines)
+            result = self._fact_checked(result, regenerate, profile, letters, allowed_lines, broken=problems)
         return result
 
     def cover_letter(self, vacancy_text: str, profile: Profile,

@@ -11,11 +11,11 @@ from core.text_gen import (
     _STYLE_METRICS_RULE,
     _STYLE_RULES,
     _STYLE_RULES_TEMPLATE,
-    COVER_PICK_RULE,
+    AXES_NUMBERS_NOTE,
+    AXES_RULE,
     COVER_PROMPT,
     IC_FRAMING_RULE,
     IC_FRAMING_STORY_RULE,
-    OUTREACH_FACTS_RULE,
     OUTREACH_PROMPT,
     STORY_METRICS_RULE,
     STRONG_START_RULE,
@@ -94,9 +94,11 @@ def test_old_record_without_the_field_loads_as_story():
 def test_templates_contain_the_swapped_lines():
     assert "{pick_rule}" in COVER_PROMPT and "{facts_rule}" in OUTREACH_PROMPT and "{metrics_rule}" in _STYLE_RULES_TEMPLATE
     assert _STYLE_METRICS_RULE in _STYLE_RULES and "{" not in _STYLE_RULES
-    for russian in (True, False):
-        assert pick_rule("numbers", russian=russian) == COVER_PICK_RULE and facts_rule("numbers", russian=russian) == OUTREACH_FACTS_RULE
-        assert pick_rule("story", russian=russian) != COVER_PICK_RULE and facts_rule("story", russian=russian) != OUTREACH_FACTS_RULE
+    for russian in (True, False):      # #259: три оси в ОБОИХ режимах, различается только строка про числа
+        for rule in (pick_rule, facts_rule):
+            numbers, story = rule("numbers", russian=russian), rule("story", russian=russian)
+            assert AXES_RULE[russian] in numbers and AXES_RULE[russian] in story and numbers != story
+            assert AXES_NUMBERS_NOTE[(russian, False)] in numbers and AXES_NUMBERS_NOTE[(russian, True)] in story
 
 
 @pytest.mark.parametrize('russian', [True, False])
@@ -111,7 +113,7 @@ def test_style_rules_by_mode(russian):
 
 
 def test_ic_rule_by_mode():
-    assert ic_framing_rule("numbers") == IC_FRAMING_RULE and "цифры и метрики сохраняй" in IC_FRAMING_RULE
+    assert ic_framing_rule("numbers") == IC_FRAMING_RULE and "цифры и метрики сохраняй" not in IC_FRAMING_RULE and "в команде из N" not in IC_FRAMING_RULE
     assert ic_framing_rule("story") == IC_FRAMING_STORY_RULE and "цифр" not in IC_FRAMING_STORY_RULE
 
 
@@ -136,12 +138,11 @@ def test_story_is_default_and_numbers_is_as_before(method, vacancy, russian):
     story = _prompt(method, vacancy)
     assert "Предпочитай конкретные достижения и метрики" not in story
     assert STORY_METRICS_RULE[russian] in story
-    assert COVER_PICK_RULE not in story and OUTREACH_FACTS_RULE not in story
-    assert "1–2 сильнейших факта" not in story and "цифры и метрики сохраняй" not in story
+    assert AXES_NUMBERS_NOTE[(russian, True)] in story and AXES_NUMBERS_NOTE[(russian, False)] not in story
+    assert "цифры и метрики сохраняй" not in story
     numbers = _prompt(method, vacancy, voice={"numbers_mode": "numbers"})
     assert _STYLE_METRICS_RULE in numbers and STORY_METRICS_RULE[russian] not in numbers
-    assert (COVER_PICK_RULE in numbers) is (method == 'cover_letter')
-    assert (OUTREACH_FACTS_RULE in numbers) is (method == 'outreach')
+    assert AXES_NUMBERS_NOTE[(russian, False)] in numbers and AXES_NUMBERS_NOTE[(russian, True)] not in numbers
 
 
 def test_story_rule_keeps_the_exception_and_has_no_char_limit():

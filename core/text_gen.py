@@ -124,8 +124,8 @@ def _finalize_contacts(text: str, profile: Profile, with_signature: bool = True,
 
 # --------------------------- промпт-шаблоны (из ТЗ) ---------------------------
 _STYLE_METRICS_RULE = "- Предпочитай конкретные достижения и метрики из профиля под требования ЭТОЙ вакансии; убирай общие прилагательные и пустые фразы."
-_STYLE_RULES = f"""- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
-{_STYLE_METRICS_RULE}
+_STYLE_RULES_TEMPLATE = """- Пиши как живой человек, коротко: 4-7 предложений, без воды и канцелярита.
+{metrics_rule}
 - Выбирай факты опыта под сферу и бизнес работодателя. Если конкретные кейсы кандидата относятся к другой сфере, не начинай с узкого нерелевантного кейса: назови широту сфер из профиля и конкретные направления работы из профиля, а не расплывчатые обобщения вроде «разные задачи в разных областях». Не выдумывай сферы и опыт.
 - Одно утверждение = одно место работы: каждый факт привязывай к той компании/проекту, где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт разных компаний и не переноси тип бизнеса или продукт одной компании на другую.
 - Не добавляй пояснение, которое заново пересказывает факт и оправдывает его значимость.
@@ -134,13 +134,14 @@ _STYLE_RULES = f"""- Пиши как живой человек, коротко: 
 - Если в вакансии есть явное жёсткое требование (например «опыт в X от N лет», "N+ years in X", «обязательно», must-have), ответь на него одной короткой фактической строкой с подходящим фактом из профиля. Если подходящего факта в профиле нет, ничего об этом требовании не пиши и ничего не выдумывай. Это ответ на требование, а не пересказ вакансии.
 - Не включай достижения и факты, которые не относятся к требованиям или роли этой вакансии, даже если они сильные.
 - Не пересказывай и не повторяй обязанности вакансии своими словами (например «отвечать за задачу от постановки до результата мне привычно»): пиши о том, что кандидат делал, а не о том, что ему предстоит делать."""
+_STYLE_RULES = _STYLE_RULES_TEMPLATE.format(metrics_rule=_STYLE_METRICS_RULE)      # режим «цифры»
 
 LEAD_FRAMING_RULE = "- Позиционируй кандидата на целевом уровне Lead/Senior/Head через ответственность и руководство, а не как исполнителя, который «работает руками»."
 IC_FRAMING_RULE = "- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: тот же опыт подавай через личное участие и результат (например, «в команде из N человек», «результат: …», «участие в …»), цифры и метрики сохраняй. Не выдумывай и не искажай факты профиля, не меняй цифры."
 
 # --- #256: режим «рассказ» (по умолчанию) / «цифры»; в «цифрах» тексты промпта — как были, в «рассказе» подменяются ---
-_COVER_PICK_RULE = "- Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти."
-_OUTREACH_FACTS_RULE = "- Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе."
+COVER_PICK_RULE = "- Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти."
+OUTREACH_FACTS_RULE = "- Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе."
 IC_FRAMING_STORY_RULE = ("- Эта вакансия - линейная (не руководящая) роль. Не делай лидерство (руководство людьми, управление командой) главным тезисом письма: "
                          "тот же опыт подавай через личное участие и результат своими словами. Не выдумывай и не искажай факты профиля.")
 
@@ -166,19 +167,23 @@ STORY_OUTREACH_FACTS_RULE = {
 }
 
 
-def numbers_mode_of(voice: Mapping[str, Any] | None) -> str:
-    return person_voice.numbers_mode(voice)
-
-
 def story_mode(mode: str) -> bool:
     return mode == person_voice.MODE_STORY
 
 
 def style_rules(mode: str, *, russian: bool) -> str:
     """`_STYLE_RULES` for the numbers mode: «рассказ» swaps the «prefer metrics» line for the story rule."""
-    if not story_mode(mode):
-        return _STYLE_RULES
-    return _STYLE_RULES.replace(_STYLE_METRICS_RULE, STORY_METRICS_RULE[russian])
+    return _STYLE_RULES_TEMPLATE.format(metrics_rule=STORY_METRICS_RULE[russian] if story_mode(mode) else _STYLE_METRICS_RULE)
+
+
+def pick_rule(mode: str, *, russian: bool) -> str:
+    """Строка «какие факты брать» для сопроводительного (`{pick_rule}` в `COVER_PROMPT`)."""
+    return STORY_PICK_RULE[russian] if story_mode(mode) else COVER_PICK_RULE
+
+
+def facts_rule(mode: str, *, russian: bool) -> str:
+    """Строка второй фразы аутрича (`{facts_rule}` в `OUTREACH_PROMPT`)."""
+    return STORY_OUTREACH_FACTS_RULE[russian] if story_mode(mode) else OUTREACH_FACTS_RULE
 
 
 def ic_framing_rule(mode: str) -> str:
@@ -397,7 +402,7 @@ COVER_PROMPT = """Напиши короткое, живое сопроводит
 - Пиши короткими прямыми предложениями, избегай длинных перечислений через запятую.
 {grade_rule}{relocation_rule}{salary_rule}- Не добавляй в конце предложений перечисления инструментов и метрик вроде «через Jira и метрики».
 - Разбей письмо ровно на 3 коротких абзаца с пустой строкой между ними, всего не более ~140 слов. Строка о зарплате (если её требует правило выше) идёт отдельной строкой перед закрытием и в счёт абзацев не входит. Финальный абзац — короткий призыв к действию (1 строка).
-- Выбери 1–2 сильнейших факта или достижения из профиля именно под ЭТУ вакансию, свяжи их с её требованиями; остальные факты и метрики опусти.
+{pick_rule}
 - Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 
 {manner}
@@ -573,7 +578,7 @@ OUTREACH_PROMPT = """Ты пишешь короткое первое сообщ�
 - Живой тон мессенджера; правило 6 секунд: соответствие роли понятно с первого взгляда.
 - Не добавляй оправдательные мета-пояснения, повторяющие, почему факт важен.
 - Первая фраза: роль, соответствие по опыту и, если важно, локации или формату.
-- Вторая фраза: 1–2 факта из профиля, снимающие вопросы при первичном отборе.
+{facts_rule}
 - Третья фраза: {cv_instruction} После неё ничего не добавляй, никаких формальных заключений.
 {grade_rule}{relocation_rule}{salary_rule}{language_rule}- Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания): подпись с контактом добавляется автоматически кодом вне твоего текста, не пиши её сам.
 - Те же стилевые запреты, что для сопроводительного:
@@ -1452,23 +1457,23 @@ class TextGen:
         extra = (profile.style or {}).get("extra_ban_phrases") or []
         russian = is_russian(vacancy_text)
         voice = self._voice()
-        mode = numbers_mode_of(voice)
+        mode = person_voice.numbers_mode(voice)
         style = style_rules(mode, russian=russian)
         if extra:
             style += "\n- Дополнительно запрещено: " + "; ".join(extra)
         location_rule, relocation_rule = _location_rules(profile, vacancy_text, russian=russian, cfg=cfg)
-        template = COVER_PROMPT.replace(_COVER_PICK_RULE, STORY_PICK_RULE[russian]) if story_mode(mode) else COVER_PROMPT
-        prompt = template.format(
-            language_rule=language_rule(russian), style=style,
+        profile_text = render_profile_for_letter(profile)
+        prompt = COVER_PROMPT.format(
+            language_rule=language_rule(russian), style=style, pick_rule=pick_rule(mode, russian=russian),
             manner=voice_block(voice, russian=russian),
-            profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
+            profile=profile_text, vacancy_text=vacancy_text,
             grade_rule=(LEAD_FRAMING_RULE if grade == GRADE_LEAD else ic_framing_rule(mode)) + "\n",
             salary_rule=salary_rule(profile, vacancy_text, salary, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
         )
         prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
         format_lines = _format_location_lines(profile, vacancy_text, russian=russian) if location_rule else []
-        forbidden = self._forbidden_numbers(mode, profile, vacancy_text, salary, format_lines)
+        forbidden = self._forbidden_numbers(mode, profile, profile_text, vacancy_text, salary, format_lines)
         try:
             result = self._letter_draft(prompt, max_tokens=2000, vacancy_text=vacancy_text,
                                         allowed_phrases=phrases,
@@ -1596,13 +1601,13 @@ class TextGen:
         if relocation_rule:
             relocation_rule = OUTREACH_RELOCATION_ASK_RULE.format(city=candidate_city(getattr(profile, 'location', '') or ''))
         voice = self._voice()
-        mode = numbers_mode_of(voice)
-        template = (OUTREACH_PROMPT.replace(_OUTREACH_FACTS_RULE, STORY_OUTREACH_FACTS_RULE[russian])
-                    if story_mode(mode) else OUTREACH_PROMPT)
-        prompt = template.format(
+        mode = person_voice.numbers_mode(voice)
+        profile_text = render_profile_for_letter(profile)
+        prompt = OUTREACH_PROMPT.format(
             language_rule=language_rule(russian), style=style_rules(mode, russian=russian),
+            facts_rule=facts_rule(mode, russian=russian),
             manner=voice_block(voice, russian=russian, with_closing=False),
-            profile=render_profile_for_letter(profile), vacancy_text=vacancy_text,
+            profile=profile_text, vacancy_text=vacancy_text,
             grade_rule=ic_framing_rule(mode) + "\n" if grade != GRADE_LEAD else "",
             salary_rule=salary_rule(profile, vacancy_text, russian=russian) + location_rule,
             relocation_rule=relocation_rule,
@@ -1611,7 +1616,7 @@ class TextGen:
         )
         prompt += _phrase_instruction(phrases) + _LETTER_COMPANY_RULE
         format_lines = _format_location_lines(profile, vacancy_text, russian=russian) if location_rule else []
-        forbidden = self._forbidden_numbers(mode, profile, vacancy_text, "", format_lines)
+        forbidden = self._forbidden_numbers(mode, profile, profile_text, vacancy_text, "", format_lines)
         try:
             result = self._letter_draft(prompt, max_tokens=1000, vacancy_text=vacancy_text,
                                         allowed_phrases=phrases,
@@ -1637,7 +1642,7 @@ class TextGen:
         return _finalize_contacts(result, profile, with_signature)   # закрытия нет (with_closing=False) — формат не переносим
 
     @staticmethod
-    def _forbidden_numbers(mode: str, profile: Profile, vacancy_text: str, salary_text: str,
+    def _forbidden_numbers(mode: str, profile: Profile, profile_text: str, vacancy_text: str, salary_text: str,
                            format_lines: Sequence[str]) -> frozenset[str]:
         """#256: в «рассказе» — числа профиля, которых не должно быть в письме (кроме чисел вакансии, строк формата/локации и з/п)."""
         if not story_mode(mode):
@@ -1645,7 +1650,7 @@ class TextGen:
         allowed = [vacancy_text, salary_text, *format_lines]
         if letter_includes_salary(profile):
             allowed.append(getattr(profile, "salary_expectation", "") or "")
-        return forbidden_numbers(render_profile_for_letter(profile), allowed)
+        return forbidden_numbers(profile_text, allowed)
 
     def _voice(self) -> dict:
         """The person's saved voice (`core.person_voice`); `{}` without a DB or a record."""

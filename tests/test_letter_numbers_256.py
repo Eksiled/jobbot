@@ -1,5 +1,4 @@
 """#256: режим писем «рассказ» / «цифры» — правила промпта, страховка по числам, переключатель в голосе и на экране."""
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,21 +8,25 @@ from core import manner_edit, person_voice
 from core.config import Config, Profile
 from core.letter_numbers import forbidden_numbers, leaked_numbers, numbers_in
 from core.text_gen import (
-    _COVER_PICK_RULE,
-    _OUTREACH_FACTS_RULE,
     _STYLE_METRICS_RULE,
     _STYLE_RULES,
+    _STYLE_RULES_TEMPLATE,
+    COVER_PICK_RULE,
     COVER_PROMPT,
     IC_FRAMING_RULE,
     IC_FRAMING_STORY_RULE,
+    OUTREACH_FACTS_RULE,
     OUTREACH_PROMPT,
     STORY_METRICS_RULE,
     TextGen,
+    facts_rule,
     ic_framing_rule,
+    pick_rule,
     style_rules,
 )
 from part_onboard import manner_flow as flow
 from scripts.smoke_190 import MemDb
+from tests.manner_screen_support import REC, click, labels
 
 PROFILE = Profile(
     headline="Recruiter", summary="Закрыл 6 из 6 мандатов (CEO, COO), 12 офферов при 86% acceptance, команда 15 человек.",
@@ -41,15 +44,26 @@ def test_numbers_in_normalizes_and_skips_words_digits_and_durations():
 
 def test_forbidden_excludes_numbers_from_allowed_texts():
     profile = "Закрыл 6 мандатов, 86% acceptance, команда 15 человек, от 300 000 руб"
-    assert forbidden_numbers(profile) == {"6", "86%", "15", "300000"}
-    assert forbidden_numbers(profile, ["команда из 15 человек", "от 300 000 руб"]) == {"6", "86%"}
+    assert forbidden_numbers(profile) == {"6", "86", "15", "300000"}
+    assert forbidden_numbers(profile, ["команда из 15 человек", "от 300 000 руб"]) == {"6", "86"}
 
 
 def test_leaked_numbers_only_forbidden_in_order_without_repeats():
-    forbidden = frozenset({"6", "86%"})
-    assert leaked_numbers("6 из 6 при 86%, 7 человек", forbidden) == ["6", "86%"]
+    forbidden = frozenset({"6", "86"})
+    assert leaked_numbers("6 из 6 при 86%, 7 человек", forbidden) == ["6", "86"]
     assert leaked_numbers("Последние 2 года в exec search", forbidden) == []
     assert leaked_numbers("6 из 6", frozenset()) == []
+
+
+@pytest.mark.parametrize("text", ["принято 86%", "принято 86 %", "принято 86 процентов", "accepted 86 percent",
+                                  "accepted 86 per cent", "принято 86 из 100", "86"])
+def test_percent_forms_and_bare_number_match_profile_percent(text):
+    forbidden = forbidden_numbers("Offer acceptance 86%")
+    assert leaked_numbers(text, forbidden) == ["86"]
+
+
+def test_percent_normalized_in_numbers_in():
+    assert numbers_in("86 %, 12 процентов, 3 percent") == ["86%", "12%", "3%"]
 
 
 # --------------------------------------------------------------------------- голос: режим
@@ -77,8 +91,11 @@ def test_old_record_without_the_field_loads_as_story():
 # --------------------------------------------------------------------------- правила промпта
 
 def test_templates_contain_the_swapped_lines():
-    assert _COVER_PICK_RULE in COVER_PROMPT and _OUTREACH_FACTS_RULE in OUTREACH_PROMPT
-    assert _STYLE_METRICS_RULE in _STYLE_RULES
+    assert "{pick_rule}" in COVER_PROMPT and "{facts_rule}" in OUTREACH_PROMPT and "{metrics_rule}" in _STYLE_RULES_TEMPLATE
+    assert _STYLE_METRICS_RULE in _STYLE_RULES and "{" not in _STYLE_RULES
+    for russian in (True, False):
+        assert pick_rule("numbers", russian=russian) == COVER_PICK_RULE and facts_rule("numbers", russian=russian) == OUTREACH_FACTS_RULE
+        assert pick_rule("story", russian=russian) != COVER_PICK_RULE and facts_rule("story", russian=russian) != OUTREACH_FACTS_RULE
 
 
 @pytest.mark.parametrize('russian', [True, False])
@@ -100,7 +117,12 @@ def _prompt(method, vacancy, *, voice=None, profile=None, **kwargs):
     gen.fallback = None
     gen._call = Mock(return_value="Hello")
     gen._voice = lambda: voice or {}
-    getattr(gen, method)(vacancy, profile or Profile(), **kwargs, cfg=Config())
+    cfg = Config()
+    cfg.letters.fact_check = False
+    if method == 'outreach':
+        kwargs.setdefault('doubts', [])
+        method = 'outreach_draft'
+    getattr(gen, method)(vacancy, profile or Profile(), **kwargs, cfg=cfg)
     return gen._call.call_args.args[1]
 
 
@@ -110,12 +132,12 @@ def test_story_is_default_and_numbers_is_as_before(method, vacancy, russian):
     story = _prompt(method, vacancy)
     assert "Предпочитай конкретные достижения и метрики" not in story
     assert STORY_METRICS_RULE[russian] in story
-    assert _COVER_PICK_RULE not in story and _OUTREACH_FACTS_RULE not in story
+    assert COVER_PICK_RULE not in story and OUTREACH_FACTS_RULE not in story
     assert "1–2 сильнейших факта" not in story and "цифры и метрики сохраняй" not in story
     numbers = _prompt(method, vacancy, voice={"numbers_mode": "numbers"})
     assert _STYLE_METRICS_RULE in numbers and STORY_METRICS_RULE[russian] not in numbers
-    assert (_COVER_PICK_RULE in numbers) is (method == 'cover_letter')
-    assert (_OUTREACH_FACTS_RULE in numbers) is (method == 'outreach')
+    assert (COVER_PICK_RULE in numbers) is (method == 'cover_letter')
+    assert (OUTREACH_FACTS_RULE in numbers) is (method == 'outreach')
 
 
 def test_story_rule_keeps_the_exception_and_has_no_char_limit():
@@ -160,11 +182,11 @@ def test_draft_second_attempt_failure_keeps_first():
 def test_forbidden_numbers_by_mode_vacancy_salary_and_format_lines():
     profile = Profile(summary="Закрыл 6 мандатов, команда 7 человек, 45 дней", salary_expectation="от 300 000 руб",
                       letter_include_salary=True)
-    assert TextGen._forbidden_numbers("numbers", profile, "v", "", []) == frozenset()
-    got = TextGen._forbidden_numbers("story", profile, "команда из 7 человек", "", [])
+    assert TextGen._forbidden_numbers("numbers", profile, "Закрыл 6", "v", "", []) == frozenset()
+    got = TextGen._forbidden_numbers("story", profile, "Закрыл 6 мандатов, команда 7 человек, 45 дней, от 300 000 руб", "команда из 7 человек", "", [])
     assert "6" in got and "45" in got and "7" not in got and "300000" not in got
     no_salary = Profile(summary="Закрыл 6 мандатов", salary_expectation="от 300 000 руб")
-    assert "300000" not in TextGen._forbidden_numbers("story", no_salary, "v", "", [])   # з/п выключена: её нет и в промпте
+    assert "300000" not in TextGen._forbidden_numbers("story", no_salary, "Закрыл 6 мандатов", "v", "", [])   # з/п выключена: её нет и в промпте
 
 
 def test_cover_letter_story_regenerates_on_cv_numbers_end_to_end():
@@ -189,45 +211,12 @@ def test_cover_letter_story_regenerates_on_cv_numbers_end_to_end():
 
 # --------------------------------------------------------------------------- экран
 
-REC = {"capitals": "upper", "emoji": "rare", "paren_smiley": False, "length": "medium", "address": "mixed",
-       "informality": "formal", "gender": "male", "stats": {"x": 0.5}, "updated_at": "old"}
-
-
-class _Msg:
-    def __init__(self):
-        self.edits = []
-
-    async def answer(self, text, reply_markup=None):
-        self.edits.append((text, reply_markup))
-
-    async def edit_text(self, text, reply_markup=None):
-        self.edits.append((text, reply_markup))
-
-
-class _Cb:
-    def __init__(self, data):
-        self.data, self.message, self.alerts = data, _Msg(), []
-
-    async def answer(self, text=None, show_alert=False):
-        self.alerts.append(text)
-
-
 def _ctx(monkeypatch, extra=None):
     db = MemDb()
     person_voice.save(db, {"manner": dict(REC), "samples": ["a"], "voice_rules": [], **(extra or {})})
     app = SimpleNamespace(cfg=SimpleNamespace(resumes=[]), profiles={}, profile=None, root=".")
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
     return SimpleNamespace(db=db, app=app, notifier=SimpleNamespace(owner_id=1))
-
-
-def _click(ctx, data):
-    cb = _Cb(data)
-    asyncio.run(flow.on_callback(ctx, cb))
-    return cb
-
-
-def _labels(markup):
-    return [b.text for row in markup.inline_keyboard for b in row]
 
 
 def test_button_text_and_other_mode():
@@ -238,21 +227,21 @@ def test_button_text_and_other_mode():
 
 def test_screen_shows_story_by_default_and_toggle_saves_without_samples(monkeypatch):
     ctx = _ctx(monkeypatch)
-    text, markup = _click(ctx, "omanner:menu").message.edits[0]
-    assert "📊 Цифры в письмах: рассказ" in _labels(markup) and "Рассказ" in text
+    text, markup = click(ctx, "omanner:menu").message.edits[0]
+    assert "📊 Цифры в письмах: рассказ" in labels(markup) and "Рассказ" in text
     data = next(b.callback_data for row in markup.inline_keyboard for b in row if b.text.startswith("📊"))
     assert len(data.encode()) <= 64
-    cb = _click(ctx, data)
+    cb = click(ctx, data)
     voice = person_voice.load(ctx.db)
     assert voice["numbers_mode"] == "numbers" and voice["samples"] == ["a"] and voice["manner"]["stats"] == REC["stats"]
     text, markup = cb.message.edits[0]
-    assert "📊 Цифры в письмах: цифры" in _labels(markup) and text.startswith("Цифры в письмах: цифры")
+    assert "📊 Цифры в письмах: цифры" in labels(markup) and text.startswith("Цифры в письмах: цифры")
     assert not ctx.db.get_meta("manner_draft")      # повторных образцов нет
 
 
 def test_toggle_unknown_mode_is_stale_and_manner_edit_keeps_mode(monkeypatch):
     ctx = _ctx(monkeypatch, {"numbers_mode": "numbers"})
-    cb = _click(ctx, "omanner:num:weird")
+    cb = click(ctx, "omanner:num:weird")
     assert cb.alerts == ["Кнопка устарела."] and person_voice.numbers_mode(person_voice.load(ctx.db)) == "numbers"
-    _click(ctx, "omanner:v:capitals:lower")
+    click(ctx, "omanner:v:capitals:lower")
     assert person_voice.numbers_mode(person_voice.load(ctx.db)) == "numbers"

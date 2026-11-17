@@ -1,4 +1,4 @@
-from core.text_gen import COVER_PROMPT, cover_style_warning
+from core.text_gen import COVER_PICK_RULE, COVER_PROMPT, cover_style_warning
 
 
 def test_removed_profile_notice_is_not_exported():
@@ -14,7 +14,7 @@ def test_workplace_rule_in_both_rendered_prompts():
             "где он был (блоки «Опыт» и «Достижения» профиля); не склеивай в одной фразе опыт "
             "разных компаний и не переноси тип бизнеса или продукт одной компании на другую.")
     for template in (COVER_PROMPT, OUTREACH_PROMPT):
-        rendered = template.format(style=_STYLE_RULES, profile="Profile", vacancy_text="Vacancy", manner="", grade_rule="", relocation_rule="", salary_rule="", doubts="", cv_instruction="", language_rule="")
+        rendered = template.format(style=_STYLE_RULES, profile="Profile", vacancy_text="Vacancy", manner="", grade_rule="", relocation_rule="", salary_rule="", doubts="", cv_instruction="", language_rule="", pick_rule="", facts_rule="")
         assert rule in rendered
 
 
@@ -22,7 +22,7 @@ def test_cover_prompt_constraints():
     assert 'не X, а Y' in COVER_PROMPT
     assert 'ровно на 3 коротких абзаца' in COVER_PROMPT
     assert '140 слов' in COVER_PROMPT
-    assert '1–2 сильнейших факта' in COVER_PROMPT
+    assert '{pick_rule}' in COVER_PROMPT and '1–2 сильнейших факта' in COVER_PICK_RULE
     assert 'пустой строкой между ними' in COVER_PROMPT
     assert 'короткий призыв к действию (1 строка)' in COVER_PROMPT
     assert 'Не добавляй никаких контактов (телефон, email, Telegram, ссылки, @-упоминания)' in COVER_PROMPT
@@ -40,7 +40,7 @@ def test_cover_prompt_relocation_rule_has_no_extra_blank_line():
 
     for rule in ('', RELOCATION_ASK_RULE.format(city='Белград')):
         rendered = COVER_PROMPT.format(style='', profile='', vacancy_text='', manner='',
-                                       grade_rule='grade\n', relocation_rule=rule, salary_rule='', language_rule='')
+                                       grade_rule='grade\n', relocation_rule=rule, salary_rule='', language_rule='', pick_rule='')
         assert 'grade\n\n' not in rendered
         assert '\n\n- Не добавляй в конце предложений' not in rendered
 

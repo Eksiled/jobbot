@@ -47,13 +47,25 @@ def _prompt(method, vacancy, voice, profile):
     gen.fallback = None
     gen._call = Mock(return_value="Hello")
     gen._voice = lambda: voice
-    getattr(gen, method)(vacancy, profile, cfg=Config())
+    cfg = Config()
+    cfg.letters.fact_check = False                 # офлайн-промпт: без второго вызова проверки фактов и без шумных WARN
+    if method == "outreach":
+        gen.outreach_draft(vacancy, profile, doubts=[], cfg=cfg)      # doubts заданы — recruiter_doubts не зовётся
+    else:
+        gen.cover_letter(vacancy, profile, cfg=cfg)
     return gen._call.call_args.args[1]
 
 
 def check_256(install) -> list:
     from core.letter_numbers import leaked_numbers
-    from core.text_gen import _OUTREACH_FACTS_RULE, _STYLE_METRICS_RULE, STORY_METRICS_RULE, TextGen
+    from core.text_gen import (
+        _STYLE_METRICS_RULE,
+        COVER_PICK_RULE,
+        OUTREACH_FACTS_RULE,
+        STORY_METRICS_RULE,
+        TextGen,
+        render_profile_for_letter,
+    )
     from scripts import smoke_live_checks as s
     profile = sample_profile()
     results = []
@@ -63,15 +75,17 @@ def check_256(install) -> list:
             story = _prompt(method, vacancy, {}, profile)
             numbers = _prompt(method, vacancy, {"numbers_mode": "numbers"}, profile)
             story_ok = (_STYLE_METRICS_RULE not in story and STORY_METRICS_RULE[russian] in story
-                        and "1–2 сильнейших факта" not in story and _OUTREACH_FACTS_RULE not in story)
+                        and COVER_PICK_RULE not in story and OUTREACH_FACTS_RULE not in story)
             numbers_ok = (_STYLE_METRICS_RULE in numbers and STORY_METRICS_RULE[russian] not in numbers)
             results.append((s.ok if story_ok and numbers_ok else s.fail)(
                 SECTION, f"промпт {name}, {label}: «рассказ» без правила про метрики, «цифры» как раньше (офлайн)",
                 "ок" if story_ok and numbers_ok else f"рассказ={story_ok} цифры={numbers_ok}"))
-    forbidden = TextGen._forbidden_numbers("story", profile, VACANCIES[0][1], "", [])
+    profile_text = render_profile_for_letter(profile)
+    forbidden = TextGen._forbidden_numbers("story", profile, profile_text, VACANCIES[0][1], "", [])
     guard_ok = (leaked_numbers("Закрыл 14 из 15 мандатов.", forbidden) == ["14", "15"]
+                and leaked_numbers("Приняли 86 %, то есть 86 процентов офферов.", forbidden) == ["86"]
                 and leaked_numbers("Работаю с потоком вакансий, команда 40 человек, опыт 5 лет.", forbidden) == []
-                and TextGen._forbidden_numbers("numbers", profile, "", "", []) == frozenset())
+                and TextGen._forbidden_numbers("numbers", profile, profile_text, "", "", []) == frozenset())
     results.append((s.ok if guard_ok else s.fail)(SECTION, "страховка: число профиля находит, числа вакансии и сроки нет (офлайн)",
                                                   "ок" if guard_ok else f"набор: {sorted(forbidden)}"))
     if install is None:
@@ -94,7 +108,7 @@ def check_256(install) -> list:
             except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте
                 results.append(s.fail(SECTION, what, f"{type(exc).__name__}: {exc}"))
                 continue
-            leaked = leaked_numbers(letter, TextGen._forbidden_numbers("story", profile, vacancy, "", []))
+            leaked = leaked_numbers(letter, TextGen._forbidden_numbers("story", profile, render_profile_for_letter(profile), vacancy, "", []))
             if mode == "story":
                 verdict = s.ok if not leaked else s.fail
                 results.append(verdict(SECTION, what, f"{'чисел-метрик профиля нет' if not leaked else f'в письме числа профиля {leaked}'}\n{letter}"))

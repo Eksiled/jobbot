@@ -94,8 +94,9 @@ VACANCY_LINES = {
 SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+",
                     r"переезд|релокац|relocat", r"\b(?:английск|english|русск|russian)\w*\s*[-–—·:]?\s*(?:[abc][12]\b|родной|native|fluent)")
 # действие в строке: глагол прошедшего времени / 1 л. настоящего / страдательное причастие (ru), -ed/-ing и частые неправильные (en)
-ACTION_VERB_RE = (
-    r"\b\w+(?:ал|ял|ил|ыл|ел|ул|ол|ёл)(?:а|и)?(?:ся|сь)?\b|\b\w{3,}(?:аю|яю|ею|ую|юсь|усь)\b|\b\w{2,}(?:ирован|ёван|ован)\w*\b|"
+ACTION_VERB_RE = (          # русские: прошедшее м. р. («выстроил»), 1 л. наст. («разрабатываю», «планирую»), причастие «реализован»
+    r"\b\w+(?:ал|ял|ил|ыл|ел|ул|ол|ёл)(?:ся)?\b|\b\w{3,}(?:аю|яю|ею|юсь|усь|ирую)\b|\b\w{2,}(?:ирован|ёван|ован)(?:а|ы|о)?\b")
+ACTION_VERB_EN_RE = (       # английские: только в строках на латинице («Ran», «built», «refined»)
     r"\b\w{3,}(?:ed|ing)\b|\b(?:ran|led|built|took|made|set|sent|kept|did|wrote|drove|grew|won|held|cut|met|spoke|got|put|hired)\b")
 NOTE_SEPARATORS = (" · ", " | ")      # «заголовок/роль · пометка»: строка-пометка, а не описание действия
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
@@ -146,7 +147,10 @@ _STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё])\d")      # чис�
 
 def is_note_line(line: str) -> bool:
     """Строка-пометка (9а): «заголовок · пометка» или нет ни одного глагола, то есть строка не описывает действие."""
-    return any(sep in f" {line} " for sep in NOTE_SEPARATORS) or not re.search(ACTION_VERB_RE, line, re.IGNORECASE)
+    if any(sep in f" {line} " for sep in NOTE_SEPARATORS):
+        return True
+    pattern = ACTION_VERB_EN_RE if _cyrillic_share(line) == 0 else ACTION_VERB_RE      # «Matching»/«iGaming» в русской строке — не глагол
+    return not re.search(pattern, line, re.IGNORECASE)
 
 
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
@@ -369,6 +373,7 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
             who += f" {years} {'year' if years == 1 else 'years'} in {profession_phrase(specialty, False, cfg)}."
     with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
     clean = re.sub(r"\s+", " ", (title or "").strip())
+    clean = clean[:1].upper() + clean[1:]
     vacancy = with_title.format(title=clean) if clean else without
     return f"{who} {vacancy}" if rng.random() < 0.5 else f"{vacancy} {who}"
 
@@ -488,8 +493,20 @@ _LEADING_PRONOUNS = frozenset({"i", "we", "my", "our", "я", "мы", "мой", "
 def opening_word(paragraph: str) -> str:
     """Первое значимое слово абзаца (без местоимений «I/Я/we/…»), стем 5 знаков, нижний регистр."""
     for word in _tokens(paragraph):
-        if word.lower() not in _LEADING_PRONOUNS:
+        if word.lower() not in _LEADING_PRONOUNS and len(word) >= 3:       # предлоги («С нуля») пропускаются
             return word.lower()[:5]
+    return ""
+
+
+def repeated_phrase(paragraph: str, taken: Sequence[str], n: int = 3) -> str:
+    """Оборот из `n` слов подряд (по основам), который уже был в другом абзаце письма («Раньше этого не было» дважды); "" — нет повтора."""
+    def grams(text: str) -> set[tuple[str, ...]]:
+        words = [w.lower()[:5] for w in _tokens(text)]
+        return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+    seen = set().union(*(grams(t) for t in taken)) if taken else set()
+    for gram in grams(paragraph):
+        if gram in seen:
+            return " ".join(gram)
     return ""
 
 
@@ -509,11 +526,16 @@ def opening_problem(paragraph: str, taken: Sequence[str], link_phrase: str = "")
 JUDGE_CLASSES = {1: "новый факт", 2: "завышение роли", 3: "подмена смысла"}
 
 
+_SELF_NEGATION = re.compile(r"пропуск\s+детал|не\s+(?:является\s+)?расхожден|не\s+новый\s+факт|не\s+(?:является\s+)?ошибк|omission|"
+                             r"not\s+a\s+discrepancy|не\s+считается", re.IGNORECASE)
+
+
 def parse_judge(reply: str) -> list[str] | None:
-    """Ответ судьи смысла (14в): JSON {"ok": true/false, "issues": [{"class": 1|2|3, "text": "..."}]}. Классы: 1 новый факт, которого нет в
-    строке; 2 завышение роли/уровня/ответственности; 3 подмена или переворот смысла. `[]` — расхождений нет; список строк
-    «класс N (название): текст» — расхождения; `None` — ответ не разобран (сбой ≠ «чисто»: абзац без подтверждения не идёт).
-    Строки вместо объектов принимаются как есть."""
+    """Ответ судьи смысла (14в): JSON {"ok": bool, "issues": [{"class": 1|2|3, "text": "...", "is_discrepancy": bool}]}. Классы: 1 новый факт;
+    2 завышение роли/уровня; 3 подмена или переворот смысла. Отказ — только если есть хотя бы один issue с `is_discrepancy=true` одного из трёх
+    классов (нет поля — считается true); issue, который сам себя отрицает («пропуск деталей», «не расхождение», «omission»), не отказ.
+    `[]` — абзац проходит; список «класс N (название): текст» — расхождения; `None` — ответ не разобран (сбой ≠ «чисто»: без подтверждения
+    абзац не идёт). Строки вместо объектов принимаются как расхождения (если не самоотрицание)."""
     m = re.search(r"\{.*\}", reply or "", re.DOTALL)
     if not m:
         return None
@@ -524,22 +546,26 @@ def parse_judge(reply: str) -> list[str] | None:
     if not isinstance(data, dict):
         return None
     ok = data.get("ok")
+    raw = data.get("issues") or []
     issues: list[str] = []
-    for item in data.get("issues") or []:
+    for item in raw:
         if isinstance(item, dict):
             text = str(item.get("text") or "").strip()
             try:
                 cls = int(item.get("class"))
             except (TypeError, ValueError):
                 cls = 0
-            if text:
-                issues.append(f"класс {cls} ({JUDGE_CLASSES[cls]}): {text}" if cls in JUDGE_CLASSES else text)
-        elif str(item).strip():
+            flag = item.get("is_discrepancy")
+            if cls in JUDGE_CLASSES and flag is not False and not _SELF_NEGATION.search(text):
+                issues.append(f"класс {cls} ({JUDGE_CLASSES[cls]}): {text or 'расхождение не названо'}")
+        elif str(item).strip() and not _SELF_NEGATION.search(str(item)):
             issues.append(str(item).strip())
-    if ok is True and not issues:
-        return []
-    if ok is False or issues:
-        return issues or ["расхождение не названо"]
+    if issues:
+        return issues
+    if ok is False and not raw:
+        return ["расхождение не названо"]
+    if ok is True or ok is False:
+        return []                          # расхождений нужных классов нет (issue с is_discrepancy=false / самоотрицанием не отказ)
     return None
 
 
@@ -631,6 +657,8 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                 problems.append(f"название компании в письме: {', '.join(found)}")
             if not problems and (opening := opening_problem(text, results, link)):
                 problems = [opening]
+            if not problems and (phrase := repeated_phrase(text, results)):
+                problems = [f"оборот уже был в письме: «{phrase}»"]
             fatal = False
             if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
                 verdict = judge(shown, text)

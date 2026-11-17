@@ -15,8 +15,8 @@ def test_parse_judge_classes():
     assert lb.parse_judge(reply) == ["класс 2 (завышение роли): вёл вместо координировал", "класс 3 (подмена смысла): чужая сторона",
                                      "класс 1 (новый факт): новый домен"]
     assert lb.parse_judge('{"ok": true, "issues": []}') == []
-    assert lb.parse_judge('{"ok": false, "issues": [{"class": 9, "text": "x"}]}') == ["x"]       # неизвестный класс — текст как есть
-    assert lb.parse_judge('{"ok": false, "issues": [{"class": 1}]}') == ["расхождение не названо"]
+    assert lb.parse_judge('{"ok": false, "issues": [{"class": 9, "text": "x"}]}') == []          # не один из трёх классов — не отказ
+    assert lb.parse_judge('{"ok": false, "issues": [{"class": 1}]}') == ["класс 1 (новый факт): расхождение не названо"]
     assert lb.parse_judge("[1, 2]") is None and lb.parse_judge("мусор") is None
 
 

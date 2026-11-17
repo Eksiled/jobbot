@@ -78,8 +78,6 @@ class AutopilotCfg(BaseModel):
     tg_outreach: bool = False
     linkedin: bool = False
     tg_outreach_mode: Literal['off', 'shadow', 'on'] = 'off'
-    # #116: авто-пинг рекрутёру, не ответившему на аутрич (off/shadow/on, как автопилот; по умолчанию выкл)
-    tg_autoping_mode: Literal['off', 'shadow', 'on'] = 'off'
 
 
 class GeneralCfg(BaseModel):
@@ -335,17 +333,19 @@ class TgRepliesCfg(BaseModel):
 
 
 class TgAutopingCfg(BaseModel):
-    """#116: авто-пинг после тишины. Режим — `general.autopilot.tg_autoping_mode`."""
-    silence_days: float = Field(default=3, gt=0)         # решение владельца 17.11 «3б»
+    """#116: авто-пинг молчащему рекрутёру. Не зависит от автопилота откликов: свой флаг, свои тихие часы."""
+    enabled: bool = True                                 # решение владельца 17.11: работает сразу; выключатель — в «⚙️ Настройки TG»
+    silence_days: float = Field(default=3, gt=0)         # «3б»
     max_pings: int = Field(default=1, ge=1)              # «1а» — один пинг на аутрич
     interval_min: int = Field(default=60, ge=1)
     daily_limit: int = Field(default=3, ge=0)
-    max_age_days: float = Field(default=14, gt=0)        # аутрич старше — не пингуем (иначе первый запуск пингнул бы весь хвост)
+    quiet_start: int = Field(default=22, ge=0, le=23)    # тихие часы (как у автопилота)
+    quiet_end: int = Field(default=9, ge=0, le=23)
     max_chars: int = Field(default=80, ge=10)            # кодовая проверка фразы нейросети
-    # запасные фразы по языку аутрича (если у профиля нет своих `ping_phrases`); ротация по кругу
+    # запасные фразы по языку аутрича (если у профиля нет своих `ping_phrases`); ротация по кругу. Без тире (маркер нейросети)
     fallback_phrases: dict[str, list[str]] = Field(default_factory=lambda: {
-        "ru": ["Добрый день! Актуально?", "Напоминаю о себе — вакансия ещё актуальна?"],
-        "en": ["Hi! Is this still relevant?", "Just a quick reminder about my message — is the role still open?"]})
+        "ru": ["Добрый день! Актуально?", "Актуально?", "Пинг", "Напоминаю о себе, вакансия ещё актуальна?"],
+        "en": ["Hi! Is this still relevant?", "Still relevant?", "Ping", "Just a quick reminder about my message, is the role still open?"]})
 
 
 class TgOutreachCfg(BaseModel):

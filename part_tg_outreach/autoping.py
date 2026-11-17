@@ -42,10 +42,11 @@ def _utc(value: str) -> datetime:
 
 
 def eligible_pings(rows: Iterable[PingRow], replied_contacts: set[str], now: datetime, *,
-                   silence_days: float, max_pings: int, max_age_days: float) -> list[PingTarget]:
+                   silence_days: float, max_pings: int, not_before: str) -> list[PingTarget]:
     """Кого пингуем: контакт без единого ответа, тишина ≥ `silence_days` от последнего нашего сообщения (аутрич или
-    пинг), пингов < `max_pings`, ни у одной вакансии контакта нет исхода reply/interview/offer/reject, аутрич не старше
-    `max_age_days` (иначе первый запуск пингнул бы весь старый хвост). Один пинг на контакта; самые тихие — первыми."""
+    пинг), пингов < `max_pings`, ни у одной вакансии контакта нет исхода reply/interview/offer/reject; пингуем только аутрич,
+    отправленный не раньше `not_before` (момент первого запуска авто-пинга: старые отправки не пингуем вообще). Один пинг на контакта; самые тихие — первыми."""
+    floor = _utc(not_before)
     by_contact: dict[str, list[PingRow]] = {}
     for row in rows:
         by_contact.setdefault(row.contact, []).append(row)
@@ -61,10 +62,9 @@ def eligible_pings(rows: Iterable[PingRow], replied_contacts: set[str], now: dat
             continue
         last = max(touches)
         silent = now - last
-        first_sent = min(_utc(r.sent_at) for r in group)
-        if silent < timedelta(days=silence_days) or now - first_sent > timedelta(days=max_age_days):
-            continue
         latest = max(group, key=lambda r: _utc(r.sent_at))
+        if silent < timedelta(days=silence_days) or _utc(latest.sent_at) < floor:
+            continue
         out.append(PingTarget(latest.vac_id, contact, silent / timedelta(days=1), pings))
     return sorted(out, key=lambda t: -t.silent_days)
 
@@ -92,6 +92,8 @@ def phrase_problem(phrase: str, russian: bool, outreach_text: str, max_chars: in
         return "пусто"
     if len(text) > max_chars:
         return f"длиннее {max_chars} символов"
+    if "—" in text or "–" in text:
+        return "тире (маркер нейросети)"
     if _BAD_CONTENT.search(text):
         return "цифры, ссылка или @-упоминание"
     if sum(bool(part.strip()) for part in re.split(r"[.!?…]+", text)) > 2:
@@ -116,7 +118,7 @@ def build_ping_prompt(outreach_text: str, russian: bool, manner_rules: str, samp
         f"Write ONE very short follow-up message in {lang} (at most {max_chars} characters, one or two short sentences) "
         "to a recruiter who has not answered my earlier message below. Just remind about myself and ask if the role is "
         "still relevant. Do not repeat the pitch, do not add any new facts, numbers, links, names or company names, "
-        "do not apologise, no emoji. Sound like a real busy person, not like a template. "
+        "do not apologise, no emoji, no dashes (neither - nor — nor –). Sound like a real busy person, not like a template. "
         "Output only the message text, no quotes.",
     ]
     if manner_rules:

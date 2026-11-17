@@ -33,7 +33,7 @@ def iso(days_ago):
 
 
 def pick(rs, replied=(), **kw):
-    kw = {'silence_days': 3, 'max_pings': 1, 'max_age_days': 14, **kw}
+    kw = {'silence_days': 3, 'max_pings': 1, 'not_before': iso(30), **kw}
     return eligible_pings(rs, set(replied), NOW, **kw)
 
 
@@ -49,8 +49,11 @@ def test_too_fresh_not_eligible():
     assert pick([PingRow(1, 'bob', iso(2.9))]) == []
 
 
-def test_too_old_not_eligible():
-    assert pick([PingRow(1, 'bob', iso(15))]) == []
+def test_outreach_before_first_start_is_never_pinged():
+    assert pick([PingRow(1, 'bob', iso(5))], not_before=iso(4)) == []
+    assert len(pick([PingRow(1, 'bob', iso(5))], not_before=iso(6))) == 1
+    # старая отправка + новая: решает последняя
+    assert len(pick([PingRow(1, 'bob', iso(9)), PingRow(2, 'bob', iso(5))], not_before=iso(6))) == 1
 
 
 def test_replied_contact_not_eligible():
@@ -99,7 +102,7 @@ def test_has_incoming():
 
 # ---------- проверка фразы ----------
 
-@pytest.mark.parametrize('phrase', ['Добрый день! Актуально?', 'Напоминаю о себе — вакансия ещё актуальна?'])
+@pytest.mark.parametrize('phrase', ['Добрый день! Актуально?', 'Напоминаю о себе, вакансия ещё актуальна?'])
 def test_good_ru_phrases(phrase):
     assert phrase_problem(phrase, True, OUTREACH_RU, 80) is None
 
@@ -117,6 +120,8 @@ def test_good_en_phrase():
     ('Актуально? У меня 5 лет опыта', 'цифры'),
     ('Is this still relevant?', 'языке'),
     ('Привет, Андрей! Актуально?', 'выдуманное'),
+    ('Актуально? — жду ответа', 'тире'),
+    ('Актуально? – жду ответа', 'тире'),
 ])
 def test_bad_phrases(phrase, part):
     assert part in (phrase_problem(phrase, True, OUTREACH_RU, 80) or '')
@@ -200,8 +205,8 @@ def add_vac(db, *, vid, contact='@bob_hr', days=4, status='sent', by='bot', outc
 def make_ctx(mode='on', *, llm='Актуально ещё?', outreach=OUTREACH_RU):
     db = DB(":memory:")
     cfg = Config()
-    cfg.general.autopilot.tg_autoping_mode = mode
-    cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
+    cfg.tg_outreach.autoping.enabled = mode != 'off'
+    cfg.tg_outreach.autoping.quiet_start = cfg.tg_outreach.autoping.quiet_end = 0
     app = SimpleNamespace(cfg=cfg, profile=Profile(), profiles={})
     app.profile_for = lambda key: app.profile
     textgen = SimpleNamespace(classify_short=Mock(return_value=llm))
@@ -216,6 +221,7 @@ def make_ctx(mode='on', *, llm='Актуально ещё?', outreach=OUTREACH_R
     ctx = SimpleNamespace(db=db, app=app, log=logging.getLogger('test'), textgen=textgen, tg_client=client,
                           notifier=SimpleNamespace(send=AsyncMock()), tg_flood_until=0,
                           scheduler=SimpleNamespace(add_job=Mock()), dialog=dialog)
+    db.set_meta('tg_autoping_started', iso(30))
     ctx.vac = lambda **kw: add_vac(db, outreach=kw.pop('outreach', outreach), **kw)
     return ctx
 
@@ -239,26 +245,8 @@ def test_off_mode_does_nothing():
     ctx.notifier.send.assert_not_awaited()
 
 
-def test_stop_switch_turns_autoping_off():
-    ctx = make_ctx('on')
-    ctx.vac(vid=1)
-    ctx.db.set_meta('tg_autopilot_stopped', 'x')
-    run(ctx)
-    ctx.tg_client.send_message.assert_not_awaited()
 
 
-def test_shadow_only_notifies_and_is_idempotent():
-    ctx = make_ctx('shadow')
-    ctx.vac(vid=1)
-    run(ctx)
-    ctx.tg_client.send_message.assert_not_awaited()
-    ctx.tg_client.get_entity.assert_not_awaited()
-    ctx.notifier.send.assert_awaited_once()
-    text = ctx.notifier.send.await_args.args[0]
-    assert '@bob_hr' in text and 'Актуально ещё?' in text and 'Тень' in text
-    run(ctx)
-    ctx.notifier.send.assert_awaited_once()          # повторный тик не шлёт то же второй раз
-    assert ctx.db.get_tg_vacancy(1)['ping_count'] == 0
 
 
 def test_on_sends_one_ping_and_marks_db():
@@ -355,8 +343,8 @@ def test_quiet_hours_block():
     ctx = make_ctx('on')
     ctx.vac(vid=1)
     hour = datetime.now(UTC).hour
-    ctx.app.cfg.tg_outreach.autopilot_quiet_start = hour
-    ctx.app.cfg.tg_outreach.autopilot_quiet_end = (hour + 1) % 24
+    ctx.app.cfg.tg_outreach.autoping.quiet_start = hour
+    ctx.app.cfg.tg_outreach.autoping.quiet_end = (hour + 1) % 24
     run(ctx)
     ctx.tg_client.send_message.assert_not_awaited()
 
@@ -373,7 +361,9 @@ def test_make_phrase_bad_llm_falls_back_with_rotation():
     first = asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))
     second = asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))
     assert first[1] == second[1] == 'fallback' and first[0] != second[0]
-    assert asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))[0] == first[0]
+    for _ in range(2):
+        asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))
+    assert asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))[0] == first[0]   # 4 фразы, круг замкнулся
 
 
 def test_make_phrase_llm_down_uses_profile_phrases_in_outreach_language():
@@ -399,3 +389,127 @@ def test_ping_text_language_follows_outreach_en():
     ctx.vac(vid=1)
     run(ctx)
     assert ctx.tg_client.send_message.await_args.args[1] == 'Hi! Is the role still open?'
+
+
+# ---------- второй заход (ревью): откат отметки, прерывание тика, метка тени ----------
+
+def _named_error(name, **attrs):
+    return type(name, (Exception,), attrs)()
+
+
+@pytest.mark.parametrize('exc', [ConnectionError('net'), TimeoutError('t'), RuntimeError('x')])
+def test_transient_send_failure_rolls_back_mark_and_retries_next_tick(exc):
+    ctx = make_ctx('on')
+    ctx.vac(vid=1)
+    ctx.tg_client.send_message = AsyncMock(side_effect=exc)
+    run(ctx)
+    assert ctx.db.get_tg_vacancy(1)['ping_count'] == 0
+    ctx.tg_client.send_message = AsyncMock()
+    run(ctx)
+    ctx.tg_client.send_message.assert_awaited_once()
+    assert ctx.db.get_tg_vacancy(1)['ping_count'] == 1
+
+
+@pytest.mark.parametrize('name', ['UserPrivacyRestrictedError', 'UserIsBlockedError'])
+def test_permanent_send_failure_keeps_mark_and_goes_next(name):
+    ctx = make_ctx('on')
+    ctx.vac(vid=1, contact='@amy_hr', days=6)
+    ctx.vac(vid=2, contact='@bob_hr', days=4)
+    ctx.tg_client.send_message = AsyncMock(side_effect=[_named_error(name), None])
+    run(ctx)
+    assert ctx.db.get_tg_vacancy(1)['ping_count'] == 1       # не повторяем
+    assert ctx.db.get_tg_vacancy(2)['ping_count'] == 1       # ушёл следующему в том же тике
+    assert ctx.tg_client.send_message.await_count == 2
+
+
+def test_flood_on_send_stops_tick_and_rolls_back():
+    ctx = make_ctx('on')
+    ctx.vac(vid=1, contact='@amy_hr', days=6)
+    ctx.vac(vid=2, contact='@bob_hr', days=4)
+    ctx.tg_client.send_message = AsyncMock(side_effect=_named_error('FloodWaitError', seconds=30))
+    run(ctx)
+    assert ctx.tg_client.send_message.await_count == 1
+    assert ctx.db.get_tg_vacancy(1)['ping_count'] == 0 and ctx.db.get_tg_vacancy(2)['ping_count'] == 0
+
+
+def test_resolve_deferred_stops_tick():
+    from core.resolve_gate import ResolveDeferred
+    ctx = make_ctx('on')
+    ctx.vac(vid=1, contact='@amy_hr', days=6)
+    ctx.vac(vid=2, contact='@bob_hr', days=4)
+    ctx.tg_client.get_entity = AsyncMock(side_effect=ResolveDeferred('budget'))
+    run(ctx)
+    assert ctx.tg_client.get_entity.await_count <= 1
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_resolve_flood_stops_tick_but_plain_resolve_error_goes_next():
+    ctx = make_ctx('on')
+    ctx.vac(vid=1, contact='@amy_hr', days=6)
+    ctx.vac(vid=2, contact='@bob_hr', days=4)
+    ctx.tg_client.get_entity = AsyncMock(side_effect=_named_error('FloodWaitError', seconds=30))
+    run(ctx)
+    assert ctx.tg_client.get_entity.await_count == 1
+    ctx2 = make_ctx('on')
+    ctx2.vac(vid=1, contact='@amy_hr', days=6)
+    ctx2.vac(vid=2, contact='@bob_hr', days=4)
+    ctx2.tg_client.get_entity = AsyncMock(side_effect=[ConnectionError('net'), User(id=7)])
+    run(ctx2)
+    ctx2.tg_client.send_message.assert_awaited_once()
+
+
+
+# ---------- третий заход: независимость от автопилота, граница запуска, тире, дефолтные фразы ----------
+
+def test_independent_from_autopilot_stop_switch_and_mode():
+    ctx = make_ctx('on')
+    ctx.vac(vid=1)
+    ctx.db.set_meta('tg_autopilot_stopped', 'x')                  # /autopilot_off его не гасит
+    ctx.app.cfg.general.autopilot.tg_outreach_mode = 'off'
+    run(ctx)
+    ctx.tg_client.send_message.assert_awaited_once()
+
+
+def test_enabled_by_default_and_own_quiet_hours_defaults():
+    cfg = Config().tg_outreach
+    assert cfg.autoping.enabled is True
+    assert (cfg.autoping.quiet_start, cfg.autoping.quiet_end) == (cfg.autopilot_quiet_start, cfg.autopilot_quiet_end)
+    assert not hasattr(cfg.autoping, 'max_age_days')
+
+
+def test_first_tick_records_start_and_old_outreach_is_not_pinged():
+    ctx = make_ctx('on')
+    ctx.db.set_meta('tg_autoping_started', '')                    # первого тика ещё не было
+    ctx.vac(vid=1)                                                # отправлен 4 дня назад, до запуска
+    run(ctx)
+    ctx.tg_client.send_message.assert_not_awaited()
+    started = ctx.db.get_meta('tg_autoping_started')
+    assert started and datetime.fromisoformat(started) > datetime.now(UTC) - timedelta(minutes=1)
+    run(ctx)
+    assert ctx.db.get_meta('tg_autoping_started') == started      # пишется один раз
+    ctx.tg_client.send_message.assert_not_awaited()
+
+
+def test_default_fallback_phrases_have_no_dashes_and_include_owner_phrases():
+    phrases = Config().tg_outreach.autoping.fallback_phrases
+    for lang, items in phrases.items():
+        assert all('—' not in p and '–' not in p for p in items)
+        assert all(phrase_problem(p, lang == 'ru', '', 80) is None for p in items)
+    assert 'Актуально?' in phrases['ru'] and 'Пинг' in phrases['ru']
+
+
+def test_llm_phrase_with_dash_goes_to_fallback():
+    ctx = make_ctx(llm='Добрый день — вакансия актуальна?')
+    phrase, source = asyncio.run(make_phrase(ctx, Profile(), OUTREACH_RU))
+    assert source == 'fallback' and '—' not in phrase
+
+
+def test_ping_is_silent_and_counted_in_metrics_query():
+    ctx = make_ctx('on')
+    ctx.vac(vid=1)
+    run(ctx)
+    ctx.tg_client.send_message.assert_awaited_once()
+    ctx.notifier.send.assert_not_awaited()                        # решение «8б»: без уведомления
+    now = datetime.now(UTC)
+    assert ctx.db.tg_ping_counts((now - timedelta(hours=1)).isoformat(), (now + timedelta(hours=1)).isoformat()) == (1, 1)
+    assert ctx.db.tg_ping_counts('2000-01-01', '2000-01-02') == (0, 1)

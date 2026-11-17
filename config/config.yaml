@@ -29,7 +29,6 @@ general:
     hh: false
     tg_outreach: false
     # tg_outreach_mode: off  # off | shadow | on
-    # tg_autoping_mode: off  # #116: авто-пинг рекрутёру, не ответившему 3 дня (off | shadow | on); кнопка в «⚙️ Настройки TG»
     linkedin: false
 
 # Реальные привязки — в config/config.local.yaml или data/overrides.yaml (через меню бота).
@@ -246,11 +245,13 @@ tg_outreach:
   # autopilot_daily_limit: 4 # суточный лимит автопилота
   # autopilot_quiet_start: 22 # начало тихих часов
   # autopilot_quiet_end: 9 # конец тихих часов
-  # autoping:               # #116: авто-пинг молчащему рекрутёру (режим — general.autopilot.tg_autoping_mode)
+  # autoping:               # #116: авто-пинг молчащему рекрутёру (не зависит от автопилота откликов)
+  #   enabled: true         # выключатель; кнопка в «⚙️ Настройки TG»
   #   silence_days: 3       # дней тишины после аутрича
   #   max_pings: 1          # пингов на контакт
   #   daily_limit: 3        # пингов в сутки
-  #   max_age_days: 14      # аутрич старше — не пингуем
+  #   quiet_start: 22       # тихие часы
+  #   quiet_end: 9
   #   interval_min: 60      # тик задачи, минут
   #   fallback_phrases: {ru: ["Добрый день! Актуально?"], en: ["Hi! Is this still relevant?"]}
   # shadow_silence_days: 3 # срок ожидания решения

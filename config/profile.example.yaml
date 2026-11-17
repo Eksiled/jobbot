@@ -49,10 +49,10 @@ contacts:
   phone: ""
   linkedin: ""        # если есть ссылка — впиши
 # Запасные фразы авто-пинга молчащему рекрутёру по языку аутрича (если нейросеть недоступна или фраза не прошла проверку);
-# выбираются по кругу. Пусто — берутся общие из config.yaml (tg_outreach.autoping.fallback_phrases). Без цифр и ссылок.
+# выбираются по кругу. Пусто — берутся общие из config.yaml (tg_outreach.autoping.fallback_phrases). Без цифр, ссылок и тире (длинное тире — маркер нейросети).
 ping_phrases:
-  ru: ["Добрый день! Актуально?", "Напоминаю о себе — вакансия ещё актуальна?"]
-  en: ["Hi! Is this still relevant?", "Just a quick reminder about my message — is the role still open?"]
+  ru: ["Добрый день! Актуально?", "Актуально?", "Пинг"]
+  en: ["Hi! Is this still relevant?", "Still relevant?", "Ping"]
 domains: ["финтех", "крипта", "IT"]
 skills:
   - "Подбор специалистов"

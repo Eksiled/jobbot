@@ -13,8 +13,8 @@ def context():
     cfg = NS(hh=NS(search=NS(schedule='remote', professional_role=[]), min_match_score=50,
                    daily_limit=5, screen_enabled=True, nanny_enabled=True),
              tg_monitor=NS(channels=[], min_match_score=40, filter=NS(require_remote=True)),
-             tg_outreach=NS(autopilot_min_match=70),
-             general=NS(autopilot=NS(hh=False, tg_outreach=False, tg_outreach_mode='off', tg_autoping_mode='off')),
+             tg_outreach=NS(autopilot_min_match=70, autoping=NS(enabled=True)),
+             general=NS(autopilot=NS(hh=False, tg_outreach=False, tg_outreach_mode='off')),
              discovery=NS(auto_enabled=False), models=NS(provider='deepseek'), resumes=[],
              onboard=NS(spam_cutoff=0.5, daily_cap=30, starter_general=20))
     dp = NS(message=NS(register=Mock()), callback_query=NS(register=Mock()))

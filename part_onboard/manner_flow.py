@@ -325,7 +325,8 @@ async def show_screen(ctx, message, note: str = ""):
         await start(ctx)
         return
     profiles = salary_profiles(ctx)
-    text = (f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
+    text = ((f"{note}\n\n" if note else "") + TEXT_SCREEN + (f"\n{TEXT_SALARY_NOTE}" if profiles else "")
+            + "\n\n" + manner_edit.rules_text(person_voice.load(ctx.db)))     # параметры и правила голоса — на одном экране (#252)
     await _edit(message, text, screen_markup(manner, profiles))
 
 

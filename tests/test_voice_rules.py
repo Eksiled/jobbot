@@ -11,6 +11,7 @@ from core.voice_rules import (
     known_texts,
     parse_rules,
     rules_lines,
+    touches_manner_dimension,
     voice_rules_from_style,
     with_decisions,
 )
@@ -18,8 +19,8 @@ from core.voice_rules import (
 CFG = Config().letters
 SAMPLES = ["привет) глянул твоё резюме, выглядит интересно\nпо опыту совпадаем, давай созвонимся)",
            "добрый день) вакансию видел, откликнулся\nсейчас в поиске, готов на удалёнку)"]
-RULES = ["Заканчивай фразу скобкой вместо точки", "Пиши короткими фразами без вводных слов",
-         "Обращайся на «ты», без официальных оборотов", "Не ставь восклицательные знаки"]
+RULES = ["Начинай сообщение сразу с сути, без вступлений", "Избегай вводных слов вроде «кстати»",
+         "Предпочитай глаголы действия отглагольным существительным", "Завершай мысль вопросом, а не утверждением"]
 
 
 def _raw(rules):
@@ -41,9 +42,9 @@ def test_parse_garbage_is_none_not_empty():
 
 
 def test_parse_caps_at_max():
-    many = ["Пиши короткими фразами", "Ставь скобку вместо точки", "Обращайся на «ты»", "Не используй эмодзи",
-            "Начинай фразы с маленькой буквы", "Избегай вводных слов", "Соединяй мысли через запятую",
-            "Не пиши восклицательных знаков"]
+    many = ["Начинай сообщение сразу с сути", "Избегай вводных слов вроде «кстати»", "Предпочитай глаголы действия",
+            "Называй вещи прямо, без эвфемизмов", "Ставь главное слово в начало фразы", "Опускай уточнения, которые не нужны",
+            "Связывай мысли союзом «и»", "Завершай мысль вопросом"]
     assert len(parse_rules(_raw(many), SAMPLES, [], CFG)) == CFG.voice_rules_max
 
 
@@ -58,7 +59,7 @@ def test_parse_strips_list_markers():
 
 
 def test_parse_drops_duplicates():
-    rules = RULES[:3] + ["Заканчивай фразу скобкой вместо точки!", "заканчивай фразу скобкой вместо точки"]
+    rules = RULES[:3] + [RULES[0] + "!", RULES[0].lower()]
     assert parse_rules(_raw(rules), SAMPLES, [], CFG) == RULES[:3]
 
 
@@ -192,3 +193,70 @@ def test_guard_line_only_with_confirmed_rules_in_both_letter_prompts():
         block = manner_block(profile, russian=True, with_closing=with_closing)
         assert block.count(VOICE_RULES_GUARD) == 1
         assert block.index(RULES[0]) < block.index(VOICE_RULES_GUARD) < block.index("Приветствие и завершение")
+
+
+# --- #252: правила не трогают измерения параметров манеры ---
+
+OWNER_BAD = ["Пиши строчными буквами, без заглавных", "Обращайся на «ты», допускай сленг",
+             "Используй скобки и многоточия в конце фраз"]
+
+
+def test_dimension_rules_are_dropped_before_the_person_sees_them():
+    """Баг #252: правила про регистр/обращение/пунктуацию противоречили параметрам и показывались человеку."""
+    assert parse_rules(_raw(OWNER_BAD + RULES[:3]), SAMPLES, [], CFG) == RULES[:3]
+    # одни правила про измерения: ответ годен, но остаётся меньше минимума → повтор (None), не «правил нет»
+    assert parse_rules(_raw(OWNER_BAD), SAMPLES, [], CFG) is None
+    assert parse_rules(_raw(OWNER_BAD), SAMPLES, [], CFG, min_valid=0) == []
+
+
+def test_touches_manner_dimension_names_the_dimension():
+    cases = {
+        "Начинай фразы с заглавной буквы": "capitals", "Write in lowercase": "capitals",
+        "Обращайся на «вы»": "address", "Use a casual tone": "informality", "Пиши без смайликов": "emoji",
+        "Never use exclamation marks": "punctuation", "Ставь «)» после фразы": "punctuation",
+        "Делай фразы короткими": "length", "Пиши о себе в женском роде": "gender",
+    }
+    for text, dimension in cases.items():
+        assert touches_manner_dimension(text, CFG) == dimension, text
+
+
+def test_dimension_match_is_by_word_not_substring():
+    """Класс A: «вы» не должно срабатывать внутри «выбирай»/«выражение», «ты» — внутри «мысли»/«цветы»."""
+    for text in ("Выбирай глаголы вместо оборотов", "Избегай выражений вроде «в рамках»", "Связывай мысли союзом «и»",
+                 "Начинай с сути, без вступлений", "Prefer verbs over nouns", "Avoid hedging words like «maybe»"):
+        assert touches_manner_dimension(text, CFG) is None, text
+
+
+def test_markers_come_from_config():
+    cfg = CFG.model_copy(update={"voice_rules_dimension_markers": {"x": [r"\bкстати\b"]}})
+    assert touches_manner_dimension("Избегай слова «кстати»", cfg) == "x"
+    assert touches_manner_dimension("Обращайся на «ты»", cfg) is None
+    assert touches_manner_dimension("Обращайся на «ты»", object()) is None      # нет ключа — проверка выключена, не константа
+
+
+def test_config_rejects_bad_marker_regex():
+    import pytest
+    with pytest.raises(ValueError):
+        Config(letters={"voice_rules_dimension_markers": {"x": ["("]}})
+
+
+def test_prompt_shows_manner_and_forbids_its_dimensions():
+    manner = parse_answers({"capitals": "upper", "emoji": "none", "paren_smiley": "no", "length": "medium",
+                            "address": "vy", "informality": "formal"})
+    from core.letter_manner import manner_rules
+    lines = manner_rules(manner, sample_stats(SAMPLES), "ru", edges=False)
+    prompt = build_prompt(SAMPLES, [], max_chars=160, manner_lines=lines)
+    assert "«)» не ставь" in prompt and "НЕ предлагай правил" in prompt and "ТОЛЬКО лексика" in prompt
+    assert "пунктуация и регистр" not in prompt                  # прежний перечень «о чём правила» убран
+    bare = build_prompt(SAMPLES, [], max_chars=160)
+    assert "НЕ предлагай" in bare and "«)» не ставь" not in bare
+
+
+def test_extract_passes_saved_manner_to_the_prompt():
+    manner = parse_answers({"capitals": "upper", "emoji": "none", "paren_smiley": "no", "length": "medium",
+                            "address": "vy", "informality": "formal"})
+    voice = {"manner": {**manner_to_dict(manner), "stats": dict(sample_stats(SAMPLES))}}
+    gen = _gen(_raw(OWNER_BAD + RULES[:3]))
+    assert gen.extract_voice_rules(SAMPLES, [], cfg=Config(), voice=voice) == RULES[:3]
+    sent = gen._call.call_args.args[1]
+    assert "Каждая фраза с заглавной буквы" in sent and "«)» не ставь" in sent

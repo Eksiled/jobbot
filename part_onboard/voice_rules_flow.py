@@ -123,7 +123,7 @@ async def propose(ctx, message, *, extra_known=()):
         await message.answer(TEXT_WORKING)
         known = [*vr.known_texts(voice), *extra_known]
         try:
-            rules = await asyncio.to_thread(ctx.textgen.extract_voice_rules, samples, known, cfg=ctx.app.cfg)
+            rules = await asyncio.to_thread(ctx.textgen.extract_voice_rules, samples, known, cfg=ctx.app.cfg, voice=voice)
         except Exception as exc:  # noqa: BLE001 — сбой нейросети ≠ «правил нет»
             _LOG.warning("Voice rules extraction crashed: %s", type(exc).__name__)
             rules = None

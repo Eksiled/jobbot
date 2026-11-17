@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from core.letter_manner import CHOICES, GENDERS, QUESTIONS, manner_from_dict
+from core.voice_rules import confirmed_texts
 
 GENDER_ID = "gender"
 GENDER_TITLE = "Род"
@@ -85,3 +86,15 @@ def with_param(voice: Mapping[str, Any], param: str, value: str, at: str) -> dic
 def is_valid_record(manner: Any) -> bool:
     """True for a complete, valid saved manner (the screen is shown only for it)."""
     return isinstance(manner, Mapping) and manner_from_dict(manner) is not None
+
+
+RULES_TITLE = "🧬 Правила голоса (идут в письма вместе с параметрами):"
+RULES_NONE = "🧬 Правил голоса пока нет — их можно выделить из образцов в меню «🧬 Правила голоса»."
+
+
+def rules_text(voice: Mapping[str, Any]) -> str:
+    """The confirmed voice rules for the manner screen (#252): numbered, or a hint when there are none."""
+    texts = confirmed_texts(voice) if isinstance(voice, Mapping) else []
+    if not texts:
+        return RULES_NONE
+    return RULES_TITLE + "\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))

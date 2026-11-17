@@ -55,12 +55,12 @@ def test_parse_zero_rules_is_valid_but_garbage_is_not():
 
 
 def test_parse_caps_and_known_and_quote():
-    rules = ["Убирай восклицательные знаки в конце", "Пиши приветствие одним словом", "Сокращай письмо до трёх фраз",
-             "Заменяй точку на скобку"]
+    rules = ["Убирай вводные слова в начале", "Пиши приветствие одним словом", "Сокращай письмо до трёх фраз",
+             "Заменяй канцелярит простыми словами"]
     raw = json.dumps({"rules": rules}, ensure_ascii=False)
     assert len(parse_rules(raw, [], [], CFG, min_valid=0, max_rules=3)) == 3
     assert parse_rules(raw, [], [rules[0]], CFG, min_valid=0, max_rules=5) == rules[1:]
-    assert parse_rules(raw, ["убирай восклицательные знаки в конце письма всегда"], [], CFG,
+    assert parse_rules(raw, ["убирай вводные слова в начале письма всегда"], [], CFG,
                        min_valid=0, max_rules=5) == rules[1:]
 
 
@@ -75,7 +75,7 @@ PAIRS = edited_pairs([_row(at="2026-11-16T10:00:00"), _row(at="2026-11-16T11:00:
 
 
 def test_learn_ok_empty_and_failures():
-    rule = "Убирай восклицательные знаки в конце"
+    rule = "Убирай вводные слова в начале"
     assert _gen(json.dumps({"rules": [rule]}, ensure_ascii=False)).learn_voice_from_edits(PAIRS, [], cfg=Config()) == [rule]
     assert _gen('{"rules": []}').learn_voice_from_edits(PAIRS, [], cfg=Config()) == []
     assert _gen("мусор", '{"rules": []}').learn_voice_from_edits(PAIRS, [], cfg=Config()) == []

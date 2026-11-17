@@ -9,7 +9,7 @@ from core.config import Config
 from part_onboard import voice_learning_flow as lf
 from part_onboard import voice_rules_flow as flow
 
-RULE = "Убирай восклицательные знаки в конце"
+RULE = "Убирай вводные слова в начале"
 MANNER = {"capitals": "lower", "emoji": "none", "paren_smiley": True, "length": "short", "address": "vy",
           "informality": "light", "gender": None, "stats": {}}
 CURSOR = person_voice.CURSOR_KEY

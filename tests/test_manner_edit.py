@@ -38,3 +38,12 @@ def test_rejects_bad_input():
 
 def test_is_valid_record():
     assert me.is_valid_record(REC) and not me.is_valid_record({}) and not me.is_valid_record(None)
+
+
+def test_rules_text_numbers_confirmed_only():
+    from core.manner_edit import RULES_NONE, rules_text
+    voice = {"voice_rules": [{"text": "А", "status": "confirmed", "at": "t"}, {"text": "Б", "status": "rejected", "at": "t"},
+                             {"text": "В", "status": "confirmed", "at": "t"}]}
+    out = rules_text(voice)
+    assert "1. А" in out and "2. В" in out and "Б" not in out
+    assert rules_text({}) == RULES_NONE and rules_text(None) == RULES_NONE

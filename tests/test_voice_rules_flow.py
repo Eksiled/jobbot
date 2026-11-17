@@ -6,8 +6,8 @@ from core import person_voice
 from core.config import Config
 from part_onboard import voice_rules_flow as flow
 
-RULES = ["Заканчивай фразу скобкой вместо точки", "Пиши короткими фразами без вводных слов",
-         "Обращайся на «ты», без официальных оборотов"]
+RULES = ["Начинай сообщение сразу с сути, без вступлений", "Избегай вводных слов вроде «кстати»",
+         "Предпочитай глаголы действия отглагольным существительным"]
 
 
 class _Db:
@@ -49,11 +49,12 @@ MANNER = {"capitals": "lower", "emoji": "none", "paren_smiley": True, "length": 
 
 
 def _ctx(*, answers=None, voice=None):
-    calls = []
+    calls, seen_voice = [], []
     voice = {"manner": MANNER, "samples": ["привет) как дела", "ок) сделаю"]} if voice is None else voice
 
-    def extract(samples, known, *, cfg):
+    def extract(samples, known, *, cfg, voice=None):
         calls.append(list(known))
+        seen_voice.append(voice)
         return answers.pop(0)
 
     ctx = SimpleNamespace(
@@ -61,6 +62,7 @@ def _ctx(*, answers=None, voice=None):
         app=SimpleNamespace(cfg=SimpleNamespace(letters=Config().letters)))
     if voice:
         person_voice.save(ctx.db, voice)
+    ctx.seen_voice = seen_voice
     return ctx, calls
 
 
@@ -77,6 +79,7 @@ def test_propose_shows_screen_and_stores_draft():
     msg = _Msg()
     _run(flow.propose(ctx, msg))
     draft = flow.load_draft(ctx.db)
+    assert ctx.seen_voice[0]["manner"] == MANNER          # #252: извлечение видит параметры манеры
     assert draft["rules"] == RULES and draft["off"] == []
     assert RULES[0] in msg.sent[-1]
     buttons = [b for row in msg.markups[-1].inline_keyboard for b in row]
@@ -141,7 +144,7 @@ def test_save_failure_keeps_draft(monkeypatch):
 
 
 def test_redo_excludes_shown_rules_and_known():
-    other = ["Не используй эмодзи вообще", "Начинай фразы с маленькой буквы", "Избегай восклицательных знаков"]
+    other = ["Называй вещи прямо, без эвфемизмов", "Ставь главное слово в начало фразы", "Связывай мысли союзом «и»"]
     voice = {"manner": MANNER, "samples": ["привет) как дела", "ок) сделаю"],
              "voice_rules": [{"text": "Старое отклонённое правило", "status": "rejected", "at": "t"}]}
     ctx, calls = _ctx(answers=[RULES, other], voice=voice)

@@ -1008,7 +1008,26 @@ class LettersCfg(BaseModel):
     voice_rule_max_chars: int = Field(160, ge=1)
     voice_rules_copy_words: int = Field(4, ge=2)       # столько слов подряд из образца в правиле = цитата, правило отбрасывается
     voice_rules_dup_ratio: float = Field(0.7, gt=0, le=1)  # доля общих слов, с которой правила считаются дублями
-    voice_learn_every: int = Field(2, ge=1)            # новых правленых писем на профиль до разбора «что человек меняет» (#190 Ч3)
+    # Измерения, уже заданные параметрами манеры (#252): правило голоса с маркером (regex без учёта регистра, по границе слова)
+    # отсеивается до показа человеку. Ключ — измерение, значение — маркеры обоих языков (RU/EN).
+    voice_rules_dimension_markers: dict[str, list[str]] = Field(default_factory=lambda: {
+        "capitals": [r"\bзаглавн\w*", r"\bпрописн\w*", r"\bстрочн\w*", r"\bрегистр\w*", r"\bс\s+(?:маленьк|больш)\w+\s+букв\w*",
+                     r"\bcapitali[sz]\w*", r"\b(?:lower|upper)\s?case\b", r"\bcapital\s+letters?\b"],
+        "address": [r"\bты\b", r"\bвы\b", r"\bтебе\b", r"\bвам\b", r"\bобращ\w*", r"\bформальн\w*", r"\bофициальн\w*",
+                    r"\bformal\w*", r"\bpolite\w*"],
+        "informality": [r"\bнеформальн\w*", r"\bсленг\w*", r"\bразговорн\w*", r"\bпанибрат\w*", r"\bтон(?:а|е|у|ом)?\b",
+                        r"\binformal\w*", r"\bcasual\w*", r"\bslang\w*", r"\bcolloquial\w*", r"\btone\b"],
+        "punctuation": [r"\bскобк\w*", r"\bмноготочи\w*", r"\bтире\b", r"\bдефис\w*", r"\bвосклицательн\w*", r"\bзапят\w*",
+                        r"\bточк\w*", r"\bпунктуац\w*", r"\bзнак\w*\s+препинани\w*", r"\bparenthes\w*", r"\bbrackets?\b",
+                        r"\bellips\w*", r"\bdash\w*", r"\bhyphen\w*", r"\bexclamation\b", r"\bcommas?\b", r"\bperiods?\b",
+                        r"\bfull\s+stops?\b", r"\bpunctuation\b", r"[«\"“]\s*[()]+\s*[»\"”]", r"[:;]-?[()]"],
+        "emoji": [r"\bэмодзи\b", r"\bсмайл\w*", r"\bэмотикон\w*", r"\bemoji\w*", r"\bsmileys?\b", r"\bemoticon\w*",
+                  "[\U0001F300-\U0001FAFF]"],
+        "length": [r"\bдлин\w*", r"\bкоротк\w*", r"\bлаконичн\w*", r"\bразв[её]рнут\w*", r"\bshort\w*", r"\blong\w*",
+                   r"\bconcise\b", r"\bterse\b", r"\blength\b"],
+        "gender": [r"\b(?:мужск|женск)\w*", r"\bрод[аеу]?\b", r"\bgender\b"],
+    })
+    voice_learn_every: int = Field(2, ge=1)           # новых правленых писем на профиль до разбора «что человек меняет» (#190 Ч3)
     voice_learn_max_rules: int = Field(3, ge=1)        # правил за один разбор правок
     voice_learn_pairs_max: int = Field(8, ge=1)        # сколько последних пар «черновик → отправлено» идёт в промпт
     voice_draft_ttl_hours: int = Field(72, ge=1)       # через сколько часов неотвеченный экран правил голоса перестаёт блокировать новые (#190 Ч3)
@@ -1031,6 +1050,18 @@ class LettersCfg(BaseModel):
                     re.compile(raw)
                 except re.error as exc:
                     raise ValueError(f"addressee_markers.{lang}: bad regex {raw!r}: {exc}") from exc
+        return value
+
+    @field_validator("voice_rules_dimension_markers")
+    @classmethod
+    def _validate_dimension_markers(cls, value):
+        import re
+        for dimension, items in value.items():
+            for raw in items:
+                try:
+                    re.compile(raw)
+                except re.error as exc:
+                    raise ValueError(f"voice_rules_dimension_markers.{dimension}: bad regex {raw!r}: {exc}") from exc
         return value
 
     @field_validator("closings")

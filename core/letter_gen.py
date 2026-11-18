@@ -1,6 +1,6 @@
 """#262: письмо-конструктор — вызовы нейросети (по краям) вокруг чистого `core/letter_build.py`.
 
-Что сказать решает код (строки CV и их число по силе совпадения), нейросеть: (1) выбирает строки CV под ЗАДАЧИ вакансии и оценивает силу
+Что сказать решает код (строки CV и их число по силе совпадения), нейросеть: (1) выделяет главные обязанности вакансии, привязывает к ним строки CV (одним вызовом) и оценивает силу
 совпадения, (2) перефразирует ОДНУ строку в манере человека, (3) судья смысла сверяет абзац со своей строкой CV (новый факт, завышение
 роли, подмена смысла), (4) для TG приводит название роли из поста к именительному падежу (слова только из поста). Вызов нейросети —
 параметр `call(prompt, max_tokens, temperature) -> str`; `RuntimeError` вызова поднимается наверх (там фолбэк), сбой судьи ≠ «чисто»."""
@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from typing import NamedTuple
 
 from core import letter_build as lb
 from core import letter_phrases as lp
@@ -39,31 +40,74 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         "Ты помогаешь кандидату выбрать из его резюме факты для отклика. Вакансия:\n"
         f"---\n{vacancy[:chars]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
         f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
-        "Выбери до 6 строк резюме, которые прямо отвечают ЗАДАЧАМ вакансии, то есть тому, что человек будет делать на этой должности "
-        "(лучшие первыми; код отсеет почти одинаковые и возьмёт сколько нужно). "
-        "Сила совпадения считается по задачам вакансии, а не по общим словам. Строку, которая не отвечает ни одной задаче вакансии "
-        "(другая должность, другой тип работы, например найм технических специалистов для вакансии про управление проектом), "
-        "НЕ выбирай, даже чтобы набрать больше строк: лучше меньше, но по делу (допустимо вернуть пустой список). Ничего не придумывай, "
-        "выбирай только по номерам. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 "
-        "(0 нет совпадения, 40 среднее, 70 высокое). Если вакансия на другую должность, чем специальность кандидата (смежную по "
-        "функциям, а не ту же), оценивай строже и ставь adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
-        "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой.\n"
-        'Ответ - ТОЛЬКО JSON без пояснений: {"lines": [номера], "score": число, "adjacent": true или false, "groups": [[номера одного смысла]]}')
+        "Шаг 1. Выдели из вакансии 3-5 ГЛАВНЫХ обязанностей или требований, то есть что человек будет делать на этой должности, "
+        "по порядку важности (самая важная первой; короткая формулировка по тексту вакансии, ничего не придумывай).\n"
+        "Шаг 2. Для каждой обязанности назови номера строк резюме, которые прямо её закрывают (лучшая строка первой; пустой список, "
+        "если в резюме такого нет). Привязывай по смыслу к именно этой обязанности, а не по общим словам; одна и та же «универсальная» "
+        "строка не должна закрывать все обязанности подряд, ищи для каждой обязанности свою. Строку, которая не закрывает ни одной "
+        "обязанности (другая должность, другой тип работы, например найм технических специалистов для вакансии про управление проектом), "
+        "в ответ НЕ включай, даже если она звучит сильно: лучше меньше, но по делу (допустимо вернуть пустые списки).\n"
+        "Шаг 3. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 (0 нет совпадения, 40 среднее, 70 высокое). "
+        "Если вакансия на другую должность, чем специальность кандидата (смежную по функциям, а не ту же), оценивай строже и ставь "
+        "adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
+        "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой. "
+        "Ничего не придумывай, выбирай только по номерам.\n"
+        'Ответ - ТОЛЬКО JSON без пояснений: {"duties": [{"duty": "обязанность", "lines": [номера строк]}], "score": число, '
+        '"adjacent": true или false, "groups": [[номера одного смысла]]}')
 
 
-def parse_select(reply: str) -> tuple[list[int], float, bool | None, list[list[int]]]:
-    """(номера строк, сила 0..100, смежная ли, группы одного смысла); непонятный ответ — пустой результат (сила 0: письмо «мало фактов»)."""
-    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
-    if not m:
-        return [], 0.0, None, []
+class Selection(NamedTuple):
+    numbers: list[int]                 # строки CV, лучшие первыми
+    score: float                       # сила совпадения 0..100
+    adjacent: bool | None
+    groups: list[list[int]]            # строки одного смысла
+    duties: tuple[tuple[str, list[int]], ...] = ()      # обязанности вакансии по важности и номера закрывающих строк (порядок и отчёт)
+
+
+def _ints(values) -> list[int]:
+    return [int(x) for x in values if str(x).lstrip("-").isdigit()] if isinstance(values, list) else []
+
+
+_DUTY_PAIR = re.compile(r'"duty"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"lines"\s*:\s*\[([^\]]*)\]')
+
+
+def _salvage_select(text: str) -> Selection:
+    """Ответ оборван или не разбирается как JSON (например, упёрся в лимит токенов): берём целые пары «обязанность + строки» и `score`/`adjacent`,
+    если они успели прийти. Ничего целого нет — пусто (с WARN у вызывающего)."""
+    duties = tuple((d.replace('\\"', '"').strip(), _ints(re.findall(r"-?\d+", nums))) for d, nums in _DUTY_PAIR.findall(text))
+    flat = re.search(r'"lines"\s*:\s*\[([^\]]*)\]', text) if not duties else None
+    numbers = [n for _, lines in duties for n in lines] or (_ints(re.findall(r"-?\d+", flat.group(1))) if flat else [])
+    score = re.search(r'"score"\s*:\s*(\d+(?:\.\d+)?)', text)
+    adj = re.search(r'"adjacent"\s*:\s*(true|false)', text)
+    return Selection(numbers, float(score.group(1)) if score else 0.0, (adj.group(1) == "true") if adj else None, [], duties)
+
+
+def parse_select(reply: str) -> Selection:
+    """Ответ выбора строк. Новый формат — `duties: [{duty, lines}]`; старый (`lines` плоским списком) разбирается как раньше, без привязки.
+    Оборванный или битый JSON — разбор по частям (`_salvage_select`) с WARN: сбой ≠ вердикт «ничего не подходит». Нет и частей — пусто
+    (сила 0: письмо «мало фактов»)."""
+    log = logging.getLogger("jobbot")
+    text = reply or ""
+    start = text.find("{")
+    if start < 0:
+        return Selection([], 0.0, None, [])
+    m = re.search(r"\{.*\}", text, re.DOTALL)
     try:
+        if not m:
+            raise ValueError("нет закрывающей скобки")
         data = json.loads(m.group())
-        numbers = [int(x) for x in data.get("lines", []) if str(x).lstrip("-").isdigit()]
+        raw = data.get("duties")
+        duties = tuple((str(d.get("duty", "")).strip(), _ints(d.get("lines"))) for d in raw if isinstance(d, dict)) if isinstance(raw, list) else ()
+        flat = _ints(data.get("lines"))
+        numbers = flat or [n for _, lines in duties for n in lines]
         adjacent = data.get("adjacent")
-        groups = [[int(x) for x in g if str(x).lstrip("-").isdigit()] for g in data.get("groups", []) if isinstance(g, list)]
-        return numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups
+        groups = [_ints(g) for g in data.get("groups", []) if isinstance(g, list)]
+        return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties)
     except (ValueError, TypeError, AttributeError):
-        return [], 0.0, None, []
+        sel = _salvage_select(text[start:])
+        log.warning("[letter_gen] ответ выбора строк не разобран целиком (оборван или битый JSON); взято по частям: строк %d, обязанностей %d",
+                    len(sel.numbers), len(sel.duties))
+        return sel
 
 
 def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
@@ -171,12 +215,13 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         specialty = lb.clean_specialty(strip_names(specialty))
     if title_from_post:
         title = extract_title(call, vacancy_text, cfg.title_max_tokens)
-    numbers, score, adjacent, groups = [], 0.0, None, []
+    sel = Selection([], 0.0, None, [])
     if facts:
         shown = [lb.Fact(f.number, mask(f.text)) for f in facts]      # названий работодателей нет и в выборе строк
         reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
-        numbers, score, adjacent, groups = parse_select(reply)
-    evidence = lb.rank_evidence(numbers, facts, groups=groups)
+        sel = parse_select(reply)
+    numbers, score, adjacent = sel.numbers, sel.score, sel.adjacent
+    evidence = lb.rank_evidence(numbers, facts, groups=sel.groups, duties=[lines for _, lines in sel.duties])
     from_match = match_score is not None and not isinstance(match_score, bool)
     basis = max(0.0, min(100.0, float(match_score))) if from_match else score      # решение 1а (#264): общий мэтч бота главнее оценки конструктора; зажат в 0..100
     want = min(lb.evidence_count(basis, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
@@ -188,5 +233,5 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
         want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
-    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "selected": numbers, "want": want, "title": title})
+    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

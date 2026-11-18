@@ -111,6 +111,9 @@ NOTE_SEPARATORS = (" · ", " | ", " - ")      # «заголовок/роль ·
 NOTE_HEADING_WORDS = 12                      # «заголовок · пометка» не длиннее стольких слов — пометка
 NOTE_MAX_WORDS = 6                           # строка без глагола и без разделителя короче этого — пометка; длиннее — описание (15а)
 # оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
+# усилители самостоятельности: в абзаце допустимы, только если то же слово есть в строке CV («Вёл заказчика» → «вёл сам» — домысел о роли)
+SELF_EMPHASIS = ("сам", "сама", "сами", "самостоятельно", "лично", "собственноручно", "в одиночку", "своими силами",
+                 "myself", "on my own", "by myself", "single-handedly", "personally", "independently")
 EVALUATIVE_STEMS = (
     "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
     "отличн", "лучш", "сильн", "ключев", "уверенн", "качествен", "оперативн", "масштабн", "глубок", "серьёзн", "серьезн", "многочисл",
@@ -131,6 +134,7 @@ class BuilderConfig:
     excluded_labels: tuple[str, ...] = EXCLUDED_LABELS
     summary_patterns: tuple[str, ...] = SUMMARY_PATTERNS
     evaluative_stems: tuple[str, ...] = EVALUATIVE_STEMS
+    self_emphasis: tuple[str, ...] = SELF_EMPHASIS      # усилители самостоятельности: только если есть в строке CV
     profession_phrases: tuple[tuple[str, str, str], ...] = PROFESSION_PHRASES
     vacancy_lines: dict[str, list[tuple[str, str]]] = field(default_factory=lambda: {k: list(v) for k, v in VACANCY_LINES.items()})
     adjacent_intro: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ADJACENT_INTRO.items()})
@@ -165,7 +169,7 @@ class BuilderConfig:
                 value = {str(k): int(v) for k, v in value.items()}
             elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
                 value = {lang: list(items) for lang, items in value.items()}
-            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "abbreviations", "allowed_capitalized"):
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "self_emphasis", "abbreviations", "allowed_capitalized"):
                 value = tuple(value)
             elif key == "generic_role_words":
                 value = frozenset(value)
@@ -622,6 +626,14 @@ def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVA
     return found
 
 
+def self_emphasis_hits(paragraph: str, source_line: str, words: Sequence[str] = SELF_EMPHASIS) -> list[str]:
+    """Усилители самостоятельности («сам», «лично», «myself»…) в абзаце, которых нет в исходной строке: домысел о роли. Только перечисленные
+    формы, по границе слова («сам» не ловит «самый», «само собой»)."""
+    def has(word: str, text: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text or "", re.IGNORECASE) is not None
+    return [w for w in words if has(w, paragraph) and not has(w, source_line)]
+
+
 _LEADING_PRONOUNS = frozenset({"i", "we", "my", "our", "я", "мы", "мой", "моя", "мои", "это", "also", "then", "ещё", "еще", "также"})
 
 
@@ -765,6 +777,8 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
         problems.append(f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
     if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
         problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
+    if emphasis := self_emphasis_hits(paragraph, source_line, cfg.self_emphasis):
+        problems.append(f"усилитель не из CV: {', '.join(emphasis)}")
     if terms := new_terms(paragraph, source_line, vacancy_text, cfg, cv_text):
         problems.append(f"нет в строке CV: {', '.join(terms)}")
     return problems

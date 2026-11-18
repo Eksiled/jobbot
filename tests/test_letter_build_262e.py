@@ -108,3 +108,20 @@ def test_builder_config_threshold_and_caps_above_max_evidence():
         LettersBuilderCfg(strength_steps=[[150, 2]])
     with pytest.raises(ValueError, match="max_evidence"):
         LettersBuilderCfg(length_caps={"short": 1, "medium": 2, "long": 9})
+
+
+def test_self_emphasis_only_when_in_source():
+    cfg = lb.BuilderConfig()
+    src = "Вёл заказчика от брифа до оффера"
+    assert "сам" in lb.self_emphasis_hits("Вел заказчика сам, от первого брифа до оффера.", src)
+    assert any("усилитель не из CV" in p and "сам" in p for p in lb.check_paragraph("Вел заказчика сам, от первого брифа до оффера.", src, "", cfg))
+    assert lb.self_emphasis_hits("Лично закрыл вакансии по бэкенду.", "Лично закрыл вакансии по бэкенду") == []
+    assert lb.self_emphasis_hits("Разбирал самый сложный случай, само собой.", "Разбирал сложные случаи") == []      # граница слова
+    assert lb.self_emphasis_hits("I handled it myself.", "Handled hiring for the team") == ["myself"]
+    assert lb.self_emphasis_hits("I handled it myself.", "Handled it myself for the team") == []
+    assert "лично" in lb.BuilderConfig.from_mapping({"self_emphasis": ["лично"]}).self_emphasis
+
+
+def test_paraphrase_prompt_forbids_self_emphasis():
+    from core import letter_gen
+    assert "самостоятельно" in letter_gen.paraphrase_prompt(lb.Fact(1, "Вёл заказчика"), True, "манера", [])

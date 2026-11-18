@@ -131,3 +131,14 @@ def test_foreign_office_blocks_even_if_profile_lists_relocation():
 
 def test_autopilot_threshold_default():
     assert TgOutreachCfg().autopilot_min_match == 80
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('Human Resources Business Partner\nв Компания — финтех.\nОфис (Санкт-Петербург).\nПодробности у Имя, его пост на LinkedIn.', 'onsite'),
+    ('Офис, Москва', 'onsite'),
+    ('Офис (Санкт-Петербург) или удалёнка', 'remote'),
+    ('Офис (по желанию)', 'unclear'),
+])
+def test_russian_office_with_city_in_parens_is_onsite(text, expected):
+    # B105: «Офис (Город)» по-русски не распознавался (был только латинский office)
+    assert work_format(text) == expected

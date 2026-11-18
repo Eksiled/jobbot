@@ -13,7 +13,7 @@ _ONSITE = re.compile(
     r"\b(?:on[\s-]?site|онсайт\w*|в офисе|из офиса|только офис|office only|офисный формат|офисная работа|офисный режим|работа в офис\w*|полный офис|office[- ]based|in[- ]office|work(?:ing)?\s+(?:from|in)\s+(?:(?:the|our)\s+)?office)\b"
     r"|(?<!\w)#(?:office|офис)(?![\w-])"
     r"|\bофис(?:е)?\s+в\s+(?:г\.\s*)?(?-i:[А-ЯЁA-Z])\w*"
-    r"|\boffice\s*[(,]\s*(?!(?:word|excel|teams|onedrive|sharepoint|outlook|powerpoint|project|access|bitrix\w*|1с)\b)(?-i:[А-ЯЁA-Z])\w*"
+    r"|\b(?:office|офис)\s*[(,]\s*(?!(?:word|excel|teams|onedrive|sharepoint|outlook|powerpoint|project|access|bitrix\w*|1с)\b)(?-i:[А-ЯЁA-Z])\w*"
     r"|\b(?:office|офис)\s*:\s*(?!(?:word|excel|teams|onedrive|sharepoint|outlook|powerpoint|project|access|bitrix\w*|1с)\b)(?-i:[А-ЯЁA-Z])\w*"
     r"|\b(?:формат(?:\s+работы)?|локация|location|format|work\s+format)\s*:\s*#?(?:офис|office)(?![\w-])",
     re.I,
@@ -83,7 +83,7 @@ _COUNTRY_PATTERNS['AT'] += (re.compile(
 ),)
 
 def _valid_onsite_match(text, match):
-    if re.match(r'(?:office\s*[(,]|(?:office|офис)\s*:)', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
+    if re.match(r'(?:office|офис)\s*[(:,]', match.group(), re.I) and _OFFICE_QUALIFIER.search(text[:match.start()]):
         return False
     before = _CLAUSE_BREAK.split(text[max(0, match.start() - 40):match.start()])[-1]
     tail = _CLAUSE_BREAK.split(text[match.end():match.end() + 40], maxsplit=1)[0]

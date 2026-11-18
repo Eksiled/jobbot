@@ -157,3 +157,27 @@ def test_normal_reply_is_not_no_duties_269():
 def test_select_prompt_forbids_cv_duties_and_has_no_duties_flag_269():
     p = lg.select_prompt("Только название", "HRBP", FACTS, "Recruiter", 3500)
     assert "ТОЛЬКО из текста вакансии" in p and '"no_duties": true' in p
+
+
+def test_old_format_flat_lines_is_not_no_duties_269():
+    sel = lg.parse_select('{"lines": [1, 2], "score": 55}')
+    assert sel.no_duties is False and sel.numbers == [1, 2]
+
+
+def test_no_duties_string_true_accepted_269():
+    sel = lg.parse_select('{"duties": [{"duty": "из CV", "lines": [2]}], "no_duties": "true", "lines": [4], "score": 50}')
+    assert sel.no_duties is True and sel.duties == () and sel.numbers == [4]
+
+
+def test_salvage_keeps_no_duties_flag_269():
+    sel = lg.parse_select('{"duties": [], "no_duties": true, "lines": [4, 1], "score": 40, "adjacent": fa')      # оборван
+    assert sel.no_duties is True and sel.numbers == [4, 1] and sel.duties == ()
+    sel = lg.parse_select('{"duties": [{"duty": "подбор", "lines": [4]}], "score": 40, "adj')      # без признака — как раньше
+    assert sel.no_duties is False and sel.duties == (("подбор", [4]),)
+
+
+def test_generate_reports_no_duties_269():
+    res = _generate('{"duties": [], "no_duties": true, "lines": [4, 1], "score": 60, "adjacent": false, "groups": []}')
+    assert res.report["no_duties"] is True and res.report["duties"] == [] and res.report["named"] == [4, 1]
+    res = _generate('{"duties": [{"duty": "подбор", "lines": [4]}], "score": 60, "adjacent": false, "groups": []}')
+    assert res.report["no_duties"] is False and res.report["duties"] == [{"duty": "подбор", "lines": [4]}]

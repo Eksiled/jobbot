@@ -78,12 +78,13 @@ _DUTY_PAIR = re.compile(r'"duty"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"lines"\s*:\s*\
 def _salvage_select(text: str) -> Selection:
     """Ответ оборван или не разбирается как JSON (например, упёрся в лимит токенов): берём целые пары «обязанность + строки» и `score`/`adjacent`,
     если они успели прийти. Ничего целого нет — пусто (с WARN у вызывающего)."""
-    duties = tuple((d.replace('\\"', '"').strip(), _ints(re.findall(r"-?\d+", nums))) for d, nums in _DUTY_PAIR.findall(text))
+    no_duties = bool(re.search(r'"no_duties"\s*:\s*"?true"?', text))      # признак успел прийти (#269): обязанности не берём, строки плоским списком
+    duties = () if no_duties else tuple((d.replace('\\"', '"').strip(), _ints(re.findall(r"-?\d+", nums))) for d, nums in _DUTY_PAIR.findall(text))
     flat = re.search(r'"lines"\s*:\s*\[([^\]]*)\]', text) if not duties else None
     numbers = [n for _, lines in duties for n in lines] or (_ints(re.findall(r"-?\d+", flat.group(1))) if flat else [])
     score = re.search(r'"score"\s*:\s*(\d+(?:\.\d+)?)', text)
     adj = re.search(r'"adjacent"\s*:\s*(true|false)', text)
-    return Selection(numbers, float(score.group(1)) if score else 0.0, (adj.group(1) == "true") if adj else None, [], duties)
+    return Selection(numbers, float(score.group(1)) if score else 0.0, (adj.group(1) == "true") if adj else None, [], duties, no_duties)
 
 
 def parse_select(reply: str) -> Selection:
@@ -103,7 +104,9 @@ def parse_select(reply: str) -> Selection:
         raw = data.get("duties")
         duties = tuple((str(d.get("duty", "")).strip(), _ints(d.get("lines"))) for d in raw if isinstance(d, dict)) if isinstance(raw, list) else ()
         duties = tuple((d, lines) for d, lines in duties if d)
-        no_duties = data.get("no_duties") is True or not duties      # признак от модели или обязанностей нет вовсе (#269)
+        flag = data.get("no_duties")
+        # признак от модели (true или "true") либо список duties есть, но пуст/безымянный; старый формат (плоский lines, ключа duties нет) — не он (#269)
+        no_duties = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true") or (isinstance(raw, list) and not duties)
         if no_duties:
             duties = ()      # обязанности не из текста вакансии не принимаем
         flat = _ints(data.get("lines"))

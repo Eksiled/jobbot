@@ -6,7 +6,7 @@ from datetime import date
 from core import letter_build as lb
 
 TODAY = date(2026, 11, 18)
-STRONG = "закрыл позиции топ-менеджмента: руководителей, директоров, партнёров для крупных клиентов"
+STRONG = "закрыл позиции топ-менеджмента для руководителей, директоров, партнёров крупных клиентов"
 WEAK = "Вёл сорсинг кандидатов и проводил первичные интервью для команды"
 
 
@@ -28,7 +28,7 @@ def _paraphrase(fact, problems):
 def test_verbatim_replaces_next_line_when_both_paraphrases_rejected():
     cv = STRONG + "\n" + WEAK + "\n"
     letter, report = _run(cv, _paraphrase)
-    assert "Закрыл позиции топ-менеджмента, руководителей, директоров, партнёров" in letter
+    assert "Закрыл позиции топ-менеджмента для руководителей, директоров, партнёров" in letter
     assert "Нашёл кандидатов" not in letter and report["evidence"] == 1
     first = report["paragraphs"][0]
     assert first["ok"] and first["verbatim"] and first["attempts"] == 2
@@ -36,7 +36,7 @@ def test_verbatim_replaces_next_line_when_both_paraphrases_rejected():
 
 
 def test_long_list_cut_by_code_in_verbatim():
-    cv = "Закрывал вакансии: разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов\n"
+    cv = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов\n"
     letter, report = _run(cv, _bad)
     assert report["paragraphs"][0]["verbatim"]
     assert "разработчиков, аналитиков, дизайнеров" in letter and "юристов" not in letter
@@ -74,7 +74,7 @@ def test_flag_false_keeps_old_behaviour():
 
 def test_verbatim_paragraph_normalizes():
     cfg = lb.BuilderConfig()
-    assert lb.verbatim_paragraph("  • вёл найм - в крипто:  сорсинг", cfg) == "Вёл найм, в крипто, сорсинг."
+    assert lb.verbatim_paragraph("  • вёл найм - в крипто  и сорсинг", cfg) == "Вёл найм, в крипто и сорсинг."
     assert lb.verbatim_paragraph("Один. Два. Три.", cfg) == "Один. Два."
     assert lb.verbatim_paragraph("  - ", cfg) == ""
 
@@ -84,8 +84,24 @@ def test_config_flag_default_true():
     assert LettersBuilderCfg().verbatim_fallback is True and lb.BuilderConfig.from_mapping(LettersBuilderCfg().model_dump()).verbatim_fallback is True
 
 
-def test_colon_heading_list_is_trimmed_after_normalization():
-    """«Заголовок: a, b, c, d» — до замены двоеточия 4 элемента (не режется), после — 5: код режет снова, абзац проходит."""
-    cv = "Executive search по отдельным проектам: CEO, CTO, Treasury со знанием крипторынка, регулярная коммуникация с C-level\n"
-    letter, report = _run(cv, _bad)
-    assert report["paragraphs"][0]["verbatim"] and "Executive search по отдельным проектам, CEO, CTO." in letter
+def test_label_with_colon_is_not_taken_verbatim():
+    """#266 решение 2а: «Метка: текст» дословно не берём — следующая строка."""
+    cv = "Executive search по отдельным проектам: CEO, CTO, Treasury со знанием крипторынка"+"\n"+WEAK+"\n"
+    letter, report = _run(cv, _paraphrase)
+    first = report["paragraphs"][0]
+    assert not first["ok"] and first["verbatim_tried"] and first["history"][-1][1] == ["дословно: пусто"]
+    assert "Executive search" not in letter and "Нашёл кандидатов" in letter
+    assert lb.verbatim_paragraph("Проект: сервис поиска", lb.BuilderConfig()) == ""
+
+
+def test_judge_failure_does_not_trigger_verbatim(caplog):
+    """#266 решение 1а: сбой судьи (None) — дословный ход не применяется, WARN, следующая строка."""
+    cv = STRONG + "\n" + WEAK + "\n"
+    facts = lb.cv_facts(cv)
+    with caplog.at_level("WARNING", logger="jobbot"):
+        letter, report = lb.build_letter(
+            russian=True, name="Иван", headline="Recruiter", cv_text=cv, vacancy_text="", vacancy_title="Рекрутер",
+            paraphrase=lambda f, p: "Нашёл кандидатов и провёл интервью.", evidence=facts, today=TODAY, cfg=lb.BuilderConfig(),
+            rng=random.Random(1), want=1, judge=lambda f, t: None)
+    assert all(not p["verbatim_tried"] and not p["ok"] for p in report["paragraphs"]) and report["evidence"] == 0
+    assert "Закрыл позиции" not in letter and "судья не ответил" in caplog.text

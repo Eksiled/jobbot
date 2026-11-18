@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 from collections.abc import Callable, Sequence
@@ -808,12 +809,14 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
 
 
 def verbatim_paragraph(line: str, cfg: BuilderConfig) -> str:
-    """Абзац из самой строки CV почти дословно (#266), кодом: пробелы и маркеры списка убраны, тире и двоеточие-«заголовок» → запятая, первая
-    буква заглавная, точка в конце, не больше `max_sentences` фраз. Длинный перечень (после замены двоеточия) урезает `trim_lists` до 3 первых (строка приходит замаскированной). Типографика кавычек — `finalize` письма. Пусто — строка не годится."""
+    """Абзац из самой строки CV почти дословно (#266), кодом: пробелы и маркеры списка убраны, тире → запятая, первая
+    буква заглавная, точка в конце, не больше `max_sentences` фраз. Строка вида «Метка: текст» → пусто (дословно не берётся). Длинный перечень урезает `trim_lists` до 3 первых (строка приходит замаскированной). Типографика кавычек — `finalize` письма. Пусто — строка не годится."""
     text = re.sub(r"\s+", " ", (line or "").strip(" \t•·*-–—"))
     text = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", text)
-    text = re.sub(r"(?<=[^\W\d_]):(?=\s|$)", ",", text).strip(" ,;")
-    text = trim_lists(text, cfg.max_list_items, abbreviations=cfg.abbreviations)      # после замены двоеточия перечень мог вырасти: урезаем снова
+    text = text.strip(" ,;")
+    if re.search(r"(?<=[^\W\d_]):(?=\s|$)", text):
+        return ""      # «Метка: текст»: метка в письме читается рублено — такую строку дословно не берём
+    text = trim_lists(text, cfg.max_list_items, abbreviations=cfg.abbreviations)      # тире стали запятыми: перечень мог вырасти
     sentences = [x for x in re.split(r"(?<=[.!?…])\s+", text) if x]
     text = " ".join(sentences[:max(1, cfg.max_sentences)]).rstrip(" ,;")
     if not text:
@@ -895,11 +898,10 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         text, history = "", []
         masked = mask(fact.text) if mask else fact.text
         shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
-        verbatim = verbatim_tried = False
+        verbatim = verbatim_tried = fatal = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
             problems = code_problems(text, shown.text)
-            fatal = False
             if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
                 verdict = judge(shown, text)
                 if verdict is None:
@@ -910,7 +912,9 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             if not problems or fatal:
                 break
         masked_company = masked != fact.text      # маска что-то заменила (название работодателя): дословный абзац получился бы с дырой/плейсхолдером
-        if problems and cfg.verbatim_fallback and not masked_company:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
+        if fatal:
+            logging.getLogger("jobbot").warning("[letter_build] судья не ответил по строке %s: дословный ход не применяется, берём следующую", fact.number)
+        if problems and cfg.verbatim_fallback and not masked_company and not fatal:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
             verbatim_tried = True
             text = verbatim_paragraph(shown.text, cfg)
             problems = code_problems(text, shown.text) if text else ["пусто"]

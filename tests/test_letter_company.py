@@ -133,10 +133,12 @@ def test_paragraph_with_company_is_rejected_and_letter_has_no_name(profile, meth
     """Название компании профиля в абзаце — отказ, повтор, затем абзац выбрасывается: в письме названия нет, письмо «мало фактов»."""
     gen = _gen("Работал в Soft-Construct.")
     vacancy = "Требуется нанимать DevOps"
+    cfg = Config()
+    cfg.letters.builder.verbatim_fallback = False      # #266: без дословного запасного хода абзац просто выбрасывается
     if method == "cover_letter":
-        draft = gen.cover_letter_draft(vacancy, profile, cfg=Config(), cv_texts=[CV_LINE])
+        draft = gen.cover_letter_draft(vacancy, profile, cfg=cfg, cv_texts=[CV_LINE])
     else:
-        draft = gen.outreach_draft(vacancy, profile, doubts=[], cfg=Config(), cv_texts=[CV_LINE])
+        draft = gen.outreach_draft(vacancy, profile, doubts=[], cfg=cfg, cv_texts=[CV_LINE])
     assert "Soft" not in draft.text and not letter_company_leaks(draft.text, profile)
     assert draft.low_facts
     assert sum("ФАКТ ИЗ РЕЗЮМЕ" in p for p in gen.prompts) == 2          # один повтор по причине «название компании»

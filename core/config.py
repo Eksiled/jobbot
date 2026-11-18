@@ -1008,6 +1008,7 @@ class LettersBuilderCfg(BaseModel):
     max_evidence: int = Field(3, ge=1)           # доказательств в письме не больше
     length_caps: dict[str, int] = Field(default_factory=lambda: dict(lb.LENGTH_CAPS))      # `length` манеры → потолок доказательств (short 1 / medium 2 / long 3)
     length_default: str = "medium"               # нет манеры или значения нет в length_caps: потолок как у этого значения
+    verbatim_fallback: bool = True               # #266: все попытки перефраза строки отклонены — абзац из самой строки CV почти дословно, а не следующая строка
     min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
     max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
     abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)

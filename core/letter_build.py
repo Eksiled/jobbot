@@ -151,6 +151,7 @@ class BuilderConfig:
     intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
     length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
     length_default: str = "medium"  # нет манеры / значение не из таблицы — как у этого значения
+    verbatim_fallback: bool = True  # все попытки перефраза отклонены — абзац из самой строки CV почти дословно (#266), а не следующая строка очереди
 
     @classmethod
     def from_mapping(cls, data: dict) -> BuilderConfig:
@@ -806,6 +807,21 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
     return problems
 
 
+def verbatim_paragraph(line: str, cfg: BuilderConfig) -> str:
+    """Абзац из самой строки CV почти дословно (#266), кодом: пробелы и маркеры списка убраны, тире и двоеточие-«заголовок» → запятая, первая
+    буква заглавная, точка в конце, не больше `max_sentences` фраз. Длинный перечень (после замены двоеточия) урезает `trim_lists` до 3 первых (строка приходит замаскированной). Типографика кавычек — `finalize` письма. Пусто — строка не годится."""
+    text = re.sub(r"\s+", " ", (line or "").strip(" \t•·*-–—"))
+    text = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", text)
+    text = re.sub(r"(?<=[^\W\d_]):(?=\s|$)", ",", text).strip(" ,;")
+    text = trim_lists(text, cfg.max_list_items, abbreviations=cfg.abbreviations)      # после замены двоеточия перечень мог вырасти: урезаем снова
+    sentences = [x for x in re.split(r"(?<=[.!?…])\s+", text) if x]
+    text = " ".join(sentences[:max(1, cfg.max_sentences)]).rstrip(" ,;")
+    if not text:
+        return ""
+    text = text[0].upper() + text[1:]
+    return text if text[-1] in ".!?…" else text + "."
+
+
 def cv_for_language(cv_texts: Sequence[str], russian: bool) -> str | None:
     """Из текстов CV профиля — тот, что на языке письма (язык — по тексту, не по имени файла); `None` — такого CV нет."""
     for text in cv_texts:
@@ -856,25 +872,32 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
     want = len(evidence) if want is None else want       # `evidence` — очередь по силе; не прошёл проверку — берём следующий
     link = rng.choice(cfg.adjacent_intro['ru' if russian else 'en']) if adjacent else ""
     results: list[str] = []
+
+    def code_problems(candidate: str, source: str) -> list[str]:
+        """Проверки кодом абзаца (без судьи): сам абзац, компании/имя, начало, связки, повторы оборотов и темы."""
+        found = check_paragraph(candidate, source, vacancy_text, cfg, cv_text)
+        if leaks and (names := leaks(candidate)):
+            found.append(f"запрещено в письме (название компании или имя кандидата): {', '.join(names)}")
+        if not found and (opening := opening_problem(candidate, results, link)):
+            found = [opening]
+        if not found and (conn := connective_problem(candidate, results, cfg.connective_words, cfg.max_connectives)):
+            found = [conn]
+        if not found and (phrase := repeated_phrase(candidate, results)):
+            found = [f"оборот уже был в письме: «{phrase}»"]
+        if not found and (topic := topic_problem(candidate, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
+            found = [topic]
+        return found
+
     for fact in evidence:
         if len(results) >= want:
             break
         problems: list[str] = []
         text, history = "", []
         shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
+        verbatim = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
-            problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)
-            if leaks and (found := leaks(text)):
-                problems.append(f"запрещено в письме (название компании или имя кандидата): {', '.join(found)}")
-            if not problems and (opening := opening_problem(text, results, link)):
-                problems = [opening]
-            if not problems and (conn := connective_problem(text, results, cfg.connective_words, cfg.max_connectives)):
-                problems = [conn]
-            if not problems and (phrase := repeated_phrase(text, results)):
-                problems = [f"оборот уже был в письме: «{phrase}»"]
-            if not problems and (topic := topic_problem(text, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
-                problems = [topic]
+            problems = code_problems(text, shown.text)
             fatal = False
             if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
                 verdict = judge(shown, text)
@@ -885,8 +908,13 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             history.append((text, list(problems)))
             if not problems or fatal:
                 break
+        if problems and cfg.verbatim_fallback:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
+            text = verbatim_paragraph(shown.text, cfg)
+            problems = code_problems(text, shown.text) if text else ["пусто"]
+            history.append((text, [f"дословно: {x}" for x in problems]))
+            verbatim = not problems
         ok = not problems
-        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history})
+        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history, "verbatim": ok and verbatim})
         if ok:
             results.append(text)
     report["evidence"] = len(results)

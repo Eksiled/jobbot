@@ -71,7 +71,9 @@ CV = "Закрывал вакансии по бэкенду и дата-наук
 def test_full_name_in_paragraph_is_rejected_once_retried_and_dropped():
     """#258 в конструкторе: приветствие и представление — код (имя только первым словом), абзац с полным именем кандидата — отказ."""
     gen = _gen("Виктор Сафонов закрывал вакансии по бэкенду.")
-    draft = gen.cover_letter_draft("Нужен рекрутер", Profile(name=NAME, headline="Recruiter"), cfg=Config(), cv_texts=[CV])
+    cfg = Config()
+    cfg.letters.builder.verbatim_fallback = False      # #266: без дословного запасного хода абзац выбрасывается
+    draft = gen.cover_letter_draft("Нужен рекрутер", Profile(name=NAME, headline="Recruiter"), cfg=cfg, cv_texts=[CV])
     assert gen.paraphrases == 2 and draft.low_facts                # один повтор, затем абзац выброшен
     assert "Сафонов" not in draft.text and "Меня зовут Виктор" in draft.text
 

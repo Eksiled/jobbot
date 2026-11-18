@@ -178,7 +178,7 @@ def test_assemble_order_and_paragraphs():
 
 
 def test_build_letter_retry_then_drop_and_shuffle():
-    cfg = lb.BuilderConfig()
+    cfg = lb.BuilderConfig(verbatim_fallback=False)      # без дословного запасного хода (#266): отклонённая строка выбрасывается
     facts = lb.cv_facts(CV)
     calls = []
 
@@ -237,7 +237,7 @@ def test_greetings_only_neutral_and_cv_for_language():
 
 
 def test_build_letter_takes_next_in_queue_when_paragraph_dropped():
-    cfg = lb.BuilderConfig()
+    cfg = lb.BuilderConfig(verbatim_fallback=False)
     facts = lb.cv_facts(CV)           # строки 6, 10, 13
     texts = {6: "Выдумал Google.", 10: "Искал инженеров на смарт-контракты через личный нетворк.", 13: "Готовил десерты в ресторане для постоянных гостей."}
     letter, report = lb.build_letter(
@@ -247,8 +247,8 @@ def test_build_letter_takes_next_in_queue_when_paragraph_dropped():
     assert "нетворк" in letter and "десерты" in letter and "Google" not in letter
 
 
-def _mk(judge=None, paraphrase=None, evidence=None, adjacent=False, want=None, seed=1):
-    cfg = lb.BuilderConfig()
+def _mk(judge=None, paraphrase=None, evidence=None, adjacent=False, want=None, seed=1, verbatim=False):
+    cfg = lb.BuilderConfig(verbatim_fallback=verbatim)      # по умолчанию без дословного запасного хода (#266): тесты про отказ/выброс
     facts = evidence if evidence is not None else lb.cv_facts(CV)[:1]
     return lb.build_letter(
         russian=True, name="Иван", headline="Senior IT Recruiter", cv_text=CV, vacancy_text="", vacancy_title="Рекрутер",

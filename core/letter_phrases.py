@@ -2,7 +2,7 @@
 
 Письмо = приветствие · представление · абзацы-доказательства · кодовые строки (формат/локация, «резюме во вложении») · завершение · подпись.
 Правка приветствия или завершения → развилка кнопками «добавить в набор» / «заменить все»; правка ФОРМУЛИРОВКИ представления → то же, но
-сохраняется шаблон (имя, специальность, срок, название вакансии — плейсхолдеры `{name}` `{specialty}` `{years}` `{title}`); правка ФАКТА
+сохраняется шаблон (имя, специальность, срок, название вакансии — плейсхолдеры `{name}` `{specialty}` `{years}` `{years_text}` `{title}`); правка ФАКТА
 (имя, должность, срок, вакансия) шаблоном не становится — человеку подсказка. Правки абзацев-доказательств — обычное обучение голосу
 (`core/voice_learning.py`), а кодовые части ему не отдаются (`learnable`). Наборы живут в записи голоса (`voice["phrases"]`):
 `{"greetings": {"ru": [...], "en": [...]}, "closings": {...}, "intros": {...}}`; пусто — наборы конфига `letters.builder`.
@@ -19,6 +19,7 @@ from core.letter_build import PLACEHOLDERS, BuilderConfig, render_intro  # noqa:
 KEY = "phrases"
 KINDS = ("greeting", "closing", "intro")
 _SET_KEY = {"greeting": "greetings", "closing": "closings", "intro": "intros"}
+_YEARS_WORD = re.compile(r"\{years\}\s+(?:лет|года|год|years?)(?!\w)", re.IGNORECASE)
 _SIGNATURE = re.compile(r"^(?:telegram|email|e-mail)\s*:", re.IGNORECASE)
 # кодовые строки письма (формат/локация, релокация, «резюме во вложении»): правки в них обучению не отдаются
 CODE_LINES = (
@@ -115,6 +116,7 @@ def intro_edit(draft: str, final: str, facts: Mapping[str, str]) -> tuple[str, E
         if not re.search(pattern, template):
             return ("facts", None)
         template = re.sub(pattern, "{" + key + "}", template)
+    template = _YEARS_WORD.sub("{years_text}", template)      # «{years} лет/года/год» (en «years/year»): слово склоняет код, не человек
     if "{name}" not in template:
         return ("facts", None)
     return ("template", Edit("intro", template, _lang(fi)))

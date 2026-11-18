@@ -9,6 +9,7 @@
 - `cv_facts(cv_text)` → `Fact(номер строки, текст)`: строки CV, годные как доказательство (не контакты, образование, периоды, метки «Формат работы»/«Языки»).
 - `evidence_count(score, steps)` + `evidence_cap(length, cfg)`: сила совпадения 0..100 → 3/2/1 доказательств (пороги — `STRENGTH_STEPS`/аргумент), потолок — длина манеры (решение 22); `rank_evidence` отбрасывает строки не из CV. `pick_evidence` удалён 18.11.
 - `specialty_years(cv, specialty, today)` + `parse_jobs`: полные годы по периодам CV для должностей специальности (объединение периодов; год без месяца — середина года). `required_years(text)` — срок, который строго называет вакансия.
+- `years_phrase(n, russian)`: срок со склонённым словом («1 год / 2 года / 5 лет», en «1 year / 6 years»); плейсхолдер `{years_text}` шаблона представления (человек пишет «{years} лет» — `letter_phrases` сворачивает в `{years_text}`).
 - `is_adjacent(title, specialty)` (смежная должность), `specialty_stems`, `Job`, `shuffled` (случайный порядок доказательств).
 - `greeting` / `introduction` / `closing` / `first_name` (транслит для английского) / `specialty_label`: блоки письма из наборов `BuilderConfig`.
 - `required_years` (срок вакансии; опыт меньше — срок не пишем), `rank_evidence` (очередь без почти-дублей), `similarity`, `cv_for_language` (CV на языке письма по тексту), `QUANTITY_STEMS` (число словом допустимо).

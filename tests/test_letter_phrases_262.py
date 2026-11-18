@@ -122,7 +122,7 @@ def test_intro_wording_edit_becomes_template_with_placeholders():
     final = DRAFT.replace("Меня зовут Виктор, я Recruiter. В рекрутинге 6 лет. Откликаюсь на вакансию «Рекрутер».",
                           "Я Виктор, работаю как Recruiter уже 6 лет. Пишу по поводу «Рекрутер».")
     kind, edit = lp.intro_edit(DRAFT, final, FACTS)
-    assert kind == "template" and edit.text == "Я {name}, работаю как {specialty} уже {years} лет. Пишу по поводу «{title}»." and edit.lang == "ru"
+    assert kind == "template" and edit.text == "Я {name}, работаю как {specialty} уже {years_text}. Пишу по поводу «{title}»." and edit.lang == "ru"
     assert lp.is_known(edit, {}, CFG) is False
 
 
@@ -134,7 +134,7 @@ def test_intro_fact_edit_gives_no_template():
 
 
 def test_intro_template_rendering_and_fallback_when_value_missing():
-    cfg = lb.BuilderConfig(intro_templates={"ru": ["Я {name}, {specialty}, {years} лет в деле. Пишу про «{title}»."]})
+    cfg = lb.BuilderConfig(intro_templates={"ru": ["Я {name}, {specialty}, {years_text} в деле. Пишу про «{title}»."]})
     with_years = lb.introduction("Иван", "Recruiter", 6, True, "рекрутер", cfg, random.Random(1))
     assert with_years == "Я Иван, Recruiter, 6 лет в деле. Пишу про «Рекрутер»."
     no_years = lb.introduction("Иван", "Recruiter", None, True, "рекрутер", cfg, random.Random(1))
@@ -217,3 +217,57 @@ def test_offer_texts_and_schedule_noop_without_changes():
     assert "приветствие" in flow.offer_text("greeting", "Привет") and "<имя>" in flow.offer_text("intro", "Я {name}")
     flow.schedule(SimpleNamespace(), DRAFT, DRAFT, "p")        # без правок — ничего, не падает (и без цикла событий)
     flow.schedule(SimpleNamespace(), None, "x", "p")
+
+
+def test_years_phrase_declension_ru_and_en():
+    from core import letter_build as lb2
+    assert [lb2.years_phrase(n, True) for n in (1, 2, 5, 11, 21, 22)] == ["1 год", "2 года", "5 лет", "11 лет", "21 год", "22 года"]
+    assert [lb2.years_phrase(n, False) for n in (1, 6)] == ["1 year", "6 years"]
+
+
+def test_intro_template_years_word_declined_by_code():
+    cfg = lb.BuilderConfig(intro_templates={"ru": ["Я {name}, {years_text} в деле. Пишу про «{title}»."], "en": ["I am {name}, {years_text} in the field. Re {title}."]})
+    for years, ru_expected in ((1, "1 год"), (2, "2 года"), (5, "5 лет")):
+        assert lb.introduction("Иван", "Recruiter", years, True, "рекрутер", cfg, random.Random(1)).startswith(f"Я Иван, {ru_expected} в деле")
+    assert "1 year in" in lb.introduction("Ivan", "Recruiter", 1, False, "Recruiter", cfg, random.Random(1))
+    assert "6 years in" in lb.introduction("Ivan", "Recruiter", 6, False, "Recruiter", cfg, random.Random(1))
+
+
+def test_saved_template_collapses_years_word_ru_and_en():
+    res = lp.intro_edit("Привет!\n\nМеня зовут Виктор, 6 лет.\n\nФакт.", "Привет!\n\nЯ Виктор, опыт 6 лет, Recruiter, Рекрутер.\n\nФакт.",
+                        {"name": "Виктор", "specialty": "Recruiter", "years": "6", "title": "Рекрутер"})
+    assert res and res[1] and "{years_text}" in res[1].text and "{years}" not in res[1].text
+    res_en = lp.intro_edit("Hi!\n\nMy name is Viktor, 1 year.\n\nFact.", "Hi!\n\nViktor here, 1 year as Recruiter for Recruiter.\n\nFact.",
+                           {"name": "Viktor", "specialty": "Recruiter", "years": "1", "title": "Recruiter"})
+    assert res_en and res_en[1] and "{years_text}" in res_en[1].text
+
+
+def test_no_manner_cap_is_two_evidences():
+    assert lb.evidence_cap(None, lb.BuilderConfig()) == 2
+
+
+def test_judge_prompt_covers_improve_vs_create_and_stage_swap():
+    from core import letter_gen
+    prompt = letter_gen.judge_prompt("строка", "абзац")
+    assert "доработал" in prompt and "класс 2" in prompt
+    assert "до оффера" in prompt and "класс 3" in prompt
+
+
+def test_location_line_uses_ready_phrase_else_city():
+    from core import text_gen
+    ru = SimpleNamespace(location_phrase_ru="в Ереване", location_phrase_en="in Yerevan")
+    assert text_gen._where(ru, "Ереван", True) == "в Ереване" and text_gen._where(ru, "Ереван", False) == "in Yerevan"
+    empty = SimpleNamespace(location_phrase_ru="", location_phrase_en="")
+    assert text_gen._where(empty, "Ереван", True) == "в городе Ереван" and text_gen._where(empty, "Yerevan", False) == "in Yerevan"
+    assert text_gen._RELOCATION_LINE[True].format(where="в Ереване") == "Сейчас я в Ереване. Предусмотрена ли помощь с релокацией?"
+    assert text_gen._LOCATION_LINE_CODE[True].format(where="в Ереване") == "Нахожусь в Ереване."
+
+
+def test_location_phrase_fields_in_form_and_profile():
+    from core import onboard_form
+    keys = [f.key for f in onboard_form.FIELDS]
+    assert "location_phrase_ru" in keys and "location_phrase_en" in keys
+    assert Profile(location_phrase_ru="в Ереване").location_phrase_ru == "в Ереване"
+    field = next(f for f in onboard_form.FIELDS if f.key == "location_phrase_ru")
+    assert field.parse("  в   Ереване ", None, None) == "в Ереване"
+    assert isinstance(field.parse("a: b", None, None), onboard_form.Reject)

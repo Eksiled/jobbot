@@ -1241,6 +1241,9 @@ class Profile(BaseModel):
         return ''
     summary: str = ""
     location: str = ""
+    # Готовые фразы «где нахожусь» для кодовой строки письма (без склонения нейросетью): «в Ереване» / «in Yerevan». Пусто — «в городе X».
+    location_phrase_ru: str = ""
+    location_phrase_en: str = ""
     # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
     salary_expectation: str = ""     # учитывается в match-скоринге HH
     target_roles: list[str] = Field(default_factory=list)

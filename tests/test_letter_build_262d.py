@@ -45,7 +45,7 @@ class _FakeCall:
 
 def test_regression_set_covers_owner_cases_and_runs_with_mock():
     labels = [r[0] for r in proto.JUDGE_REGRESSIONS]
-    assert sum("класс 3" in x for x in labels) == 3 and sum("класс 2" in x for x in labels) == 1 and sum("класс 1" in x for x in labels) == 1
+    assert sum("класс 3" in x for x in labels) == 4 and sum("класс 2" in x for x in labels) == 2 and sum("класс 1" in x for x in labels) == 1
     assert sum(1 for r in proto.JUDGE_REGRESSIONS if r[3]) == 2            # два контроля: «Сделал AI-агента» и верный пересказ
     fake = _FakeCall()
     out = proto.run_regressions(fake)

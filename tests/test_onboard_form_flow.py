@@ -191,6 +191,7 @@ ANSWERS = {
     "citizenship": ("text", "Германия"), "employment_preference": ("press", "oform:o:{fi}:0"),
     "salary_expectations": ("text", "2500"), "languages": ("text", "английский"),
     "target_domains": ("press", "oform:x:{fi}:s"), "contacts": ("press", "oform:x:{fi}:s"),
+    "location_phrase_ru": ("press", "oform:x:{fi}:s"), "location_phrase_en": ("press", "oform:x:{fi}:s"),
 }
 
 

@@ -28,7 +28,7 @@ CLOSINGS = {
 }
 # `length` манеры (short/medium/long) → потолок числа доказательств (решение 22)
 LENGTH_CAPS = {"short": 1, "medium": 2, "long": 3}
-PLACEHOLDERS = ("name", "specialty", "years", "title")      # плейсхолдеры шаблона представления
+PLACEHOLDERS = ("name", "specialty", "years", "years_text", "title")      # плейсхолдеры шаблона представления
 # сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
 STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
 # слова-уровни и общие слова, которые не считаются «специальностью» при подсчёте лет
@@ -468,22 +468,28 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
     clean_title = (re.sub(r"\s+", " ", (title or "").strip()))
     clean_title = clean_title[:1].upper() + clean_title[1:]
     if templates := cfg.intro_templates.get(lang):          # шаблон установки (правка человека): нужного значения нет — обычное представление
-        rendered = render_intro(rng.choice(templates), {"name": name, "specialty": specialty, "years": str(years or ""), "title": clean_title})
+        rendered = render_intro(rng.choice(templates), {"name": name, "specialty": specialty, "years": str(years or ""),
+                                                     "years_text": years_phrase(years, russian) if years else "", "title": clean_title})
         if rendered:
             return rendered
     if russian:
         who = f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}."
         if years:
-            who += f" В {profession_phrase(specialty, True, cfg)} {years} {_ru_years(years)}."
+            who += f" В {profession_phrase(specialty, True, cfg)} {years_phrase(years, True)}."
     else:
         who = f"My name is {name}, I am a {specialty}." if specialty else f"My name is {name}."
         if years:
-            who += f" {years} {'year' if years == 1 else 'years'} in {profession_phrase(specialty, False, cfg)}."
+            who += f" {years_phrase(years, False)} in {profession_phrase(specialty, False, cfg)}."
     with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
     clean = re.sub(r"\s+", " ", (title or "").strip())
     clean = clean[:1].upper() + clean[1:]
     vacancy = with_title.format(title=clean) if clean else without
     return f"{who} {vacancy}" if rng.random() < 0.5 else f"{vacancy} {who}"
+
+
+def years_phrase(n: int, russian: bool) -> str:
+    """Срок со склонённым словом: «1 год» / «2 года» / «5 лет» / «1 year» / «6 years» (плейсхолдер `{years_text}` шаблона представления)."""
+    return f"{n} {_ru_years(n)}" if russian else f"{n} {'year' if n == 1 else 'years'}"
 
 
 def _ru_years(n: int) -> str:

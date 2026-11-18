@@ -219,9 +219,17 @@ def _letters_cfg(cfg) -> LettersCfg:
     return letters if letters is not None else LettersCfg()
 
 
-_RELOCATION_LINE = {True: "Сейчас я в городе {city}. Предусмотрена ли помощь с релокацией?",
-                    False: "I'm currently in {city}. Is relocation assistance available?"}
-_LOCATION_LINE_CODE = {True: "Нахожусь в городе {city}.", False: "Based in {city}."}
+_RELOCATION_LINE = {True: "Сейчас я {where}. Предусмотрена ли помощь с релокацией?",
+                    False: "I'm currently {where}. Is relocation assistance available?"}
+_LOCATION_LINE_CODE = {True: "Нахожусь {where}.", False: "Based {where}."}
+
+
+def _where(profile: Profile, city: str, russian: bool) -> str:
+    """Где находится кандидат: готовая фраза профиля («в Ереване» / «in Yerevan») — без склонения; нет её — прежнее «в городе X» (EN — «in X»)."""
+    phrase = " ".join(str(getattr(profile, "location_phrase_ru" if russian else "location_phrase_en", "") or "").split())
+    if phrase:
+        return phrase
+    return f"в городе {city}" if russian else f"in {city}"
 
 
 def _code_lines(profile: Profile, vacancy_text: str, *, russian: bool, cfg) -> list[str]:
@@ -230,11 +238,11 @@ def _code_lines(profile: Profile, vacancy_text: str, *, russian: bool, cfg) -> l
     location = getattr(profile, "location", "") or ""
     if relocation_verdict(vacancy_text, location, relocation_ready_codes(profile, cfg)) == RELOC_ABROAD:
         city = candidate_city(location)
-        return [_RELOCATION_LINE[russian].format(city=city)] if city else []
+        return [_RELOCATION_LINE[russian].format(where=_where(profile, city, russian))] if city else []
     if work_format(vacancy_text) not in ("remote", "unclear"):
         return []
     remote, city = _format_location_active(profile, vacancy_text, russian=russian)
-    return [" ".join(x for x in (remote, _LOCATION_LINE_CODE[True].format(city=city) if city else "") if x)] if (remote or city) else []
+    return [" ".join(x for x in (remote, _LOCATION_LINE_CODE[True].format(where=_where(profile, city, True)) if city else "") if x)] if (remote or city) else []
 
 
 def cover_gap_warning(text: str) -> bool:

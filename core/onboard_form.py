@@ -827,6 +827,27 @@ def _yes_no_options() -> tuple[Option, ...]:
 TARGET_ROLES_LIMIT = 10
 TARGET_ROLES_TOTAL_LIMIT = 2 * TARGET_ROLES_LIMIT  # Entered roles and their translations.
 
+def _read_phrase(key: str) -> Callable:
+    def read(obj: Any) -> Any:
+        value = _get(obj, key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+    return read
+
+
+def _parse_phrase(text: str, refs: Refs, limit: int | None) -> Any:
+    value = " ".join((text or "").split())
+    if not 2 <= len(value) <= 60 or any(ch in value for ch in "\n:;"):
+        return Reject("Нужна короткая фраза без двоеточий.", "в Ереване")
+    return value
+
+
+def _phrase_field(key: str, question: str, title: str) -> "Field":
+    return Field(
+        key=key, title=title, question=question, kind=KIND_TEXT, covers=(), read=_read_phrase(key), store=_store_top(key), render=str,
+        extra_buttons=(Option(BUTTON_SKIP, "Пропустить"),), parse=_parse_phrase, required=False,
+    )
+
+
 FIELDS = (
     Field(
         key="direction",
@@ -935,6 +956,8 @@ FIELDS = (
         render=str,
         parse=lambda t, r, limit: resolve_country(t, r),
     ),
+    _phrase_field("location_phrase_ru", "Как сказать в письме, где ты находишься, по-русски? Готовой фразой, например «в Ереване». Или нажми „Пропустить“", "Где нахожусь (ru)"),
+    _phrase_field("location_phrase_en", "То же по-английски, например «in Yerevan». Или нажми „Пропустить“", "Где нахожусь (en)"),
     Field(
         key="relocation_ready",
         title="Переезд",

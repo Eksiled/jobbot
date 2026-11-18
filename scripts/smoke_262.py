@@ -39,6 +39,11 @@ FIXTURES = (
               "Подготовка оффера и сопровождение кандидата до выхода на работу.\nОнбординг новых сотрудников.\n"
               "Ведение и пополнение базы кандидатов.\nКонтроль и анализ отчётности сотрудников.\nРазработка и поддержка регламентов.\n"
               "HR-отчётность.")},
+    # #269: пост без обязанностей (TG 78827, обезличен) - обязанности не выдумываются из CV, строки по названию роли
+    {"n": 78827, "kind": "TG", "lang": "EN", "title": "Human Resources Business Partner / Human Resources People Partner", "profile": "",
+     "text": ("Human Resources Business Partner / Human Resources People Partner\n\n"
+              "Продуктовая финтех-компания (ипотека, недвижимость). Офис.\n"
+              "Подробности у рекрутёра в LinkedIn.")},
 )
 
 
@@ -192,7 +197,7 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
                 f"годы: {rep['years'] if rep['years'] else 'нет'} · вызовов нейросети: {r['calls']} · название вакансии: "
                 f"{('«' + rep['title'] + '»') if rep['title'] else 'нет (нейтрально)'} · сила совпадения {rep['score']:.0f}", "",
                 "**Обязанности вакансии (по важности) → строки CV, выбранные нейросетью:**", ""]
-        out += [f"- {d['duty'] or '—'} → {d['lines'] or 'нет строки'}" for d in rep.get("duties", [])] or ["- нейросеть привязку не вернула (старый формат)"]
+        out += [f"- {d['duty'] or '—'} → {d['lines'] or 'нет строки'}" for d in rep.get("duties", [])] or ["- в вакансии обязанностей нет (no_duties): строки по названию роли, без привязки" if rep.get("no_duties") else "- нейросеть привязку не вернула (старый формат)"]
         out += ["", "**Строки в очереди (первые берутся в письмо):** " + "; ".join(f"{n}. {t[:110]}" for n, t in rep.get("queue", [])[:4]), "",
                 "**Итоговое письмо:**", ""] + [f"> {ln}" if ln else ">" for ln in r["letter"].split(NL)] + ["", "**Проверка абзацев:**", ""]
         for p in rep["paragraphs"]:

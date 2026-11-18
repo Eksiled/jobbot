@@ -134,3 +134,26 @@ def test_rank_evidence_best_line_of_first_duty_is_first_b104():
     facts = [lb.Fact(n, t) for n, t in texts.items()]
     got = lb.rank_evidence([21, 29, 30, 51, 42, 55, 29, 21], facts, duties=[[21, 29, 30], [51, 42, 55], [29, 21]])
     assert got[0].number == 21 and 21 in [f.number for f in got]
+
+
+def test_no_duties_flag_goes_by_role_lines_without_binding_269():
+    sel = lg.parse_select('{"duties": [{"duty": "Работа с C-level", "lines": [2]}], "no_duties": true, "lines": [4, 1], "score": 50}')
+    assert sel.no_duties is True and sel.duties == () and sel.numbers == [4, 1]      # выдуманные обязанности отброшены, строки — по роли
+    assert lb.rank_evidence(sel.numbers, FACTS, groups=sel.groups, duties=[l for _, l in sel.duties])[0].number == 4
+
+
+def test_empty_duties_mean_no_duties_269():
+    sel = lg.parse_select('{"duties": [], "lines": [4], "score": 40}')
+    assert sel.no_duties is True and sel.duties == () and sel.numbers == [4]
+    sel = lg.parse_select('{"duties": [{"duty": "  ", "lines": [3]}], "score": 40}')      # пустое название обязанности — не обязанность
+    assert sel.no_duties is True and sel.duties == ()
+
+
+def test_normal_reply_is_not_no_duties_269():
+    sel = lg.parse_select('{"duties": [{"duty": "подбор", "lines": [4]}], "no_duties": false, "score": 70}')
+    assert sel.no_duties is False and sel.duties == (("подбор", [4]),) and sel.numbers == [4]
+
+
+def test_select_prompt_forbids_cv_duties_and_has_no_duties_flag_269():
+    p = lg.select_prompt("Только название", "HRBP", FACTS, "Recruiter", 3500)
+    assert "ТОЛЬКО из текста вакансии" in p and '"no_duties": true' in p

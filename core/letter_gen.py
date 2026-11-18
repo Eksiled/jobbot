@@ -41,7 +41,10 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         f"---\n{vacancy[:chars]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
         f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
         "Шаг 1. Выдели из вакансии 3-5 ГЛАВНЫХ обязанностей или требований, то есть что человек будет делать на этой должности, "
-        "по порядку важности (самая важная первой; короткая формулировка по тексту вакансии, ничего не придумывай).\n"
+        "по порядку важности (самая важная первой; короткая формулировка по тексту вакансии, ничего не придумывай). Обязанности берутся ТОЛЬКО из текста вакансии: "
+        "строки резюме и специальность кандидата источником обязанностей быть не могут. Если в вакансии обязанностей и требований нет (одно название "
+        "должности, компания, контакты), не выделяй их: верни \"duties\": [] и \"no_duties\": true, а в \"lines\" назови номера строк резюме, "
+        "подходящих под название должности и специальность кандидата (лучшая первой).\n"
         "Шаг 2. Для каждой обязанности назови номера строк резюме, которые прямо её закрывают (лучшая строка первой; пустой список, "
         "если в резюме такого нет). Привязывай по смыслу к именно этой обязанности, а не по общим словам; одна и та же «универсальная» "
         "строка не должна закрывать все обязанности подряд, ищи для каждой обязанности свою. Строку, которая не закрывает ни одной "
@@ -52,8 +55,8 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         "adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
         "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой. "
         "Ничего не придумывай, выбирай только по номерам.\n"
-        'Ответ - ТОЛЬКО JSON без пояснений: {"duties": [{"duty": "обязанность", "lines": [номера строк]}], "score": число, '
-        '"adjacent": true или false, "groups": [[номера одного смысла]]}')
+        'Ответ - ТОЛЬКО JSON без пояснений: {"duties": [{"duty": "обязанность", "lines": [номера строк]}], "no_duties": false, "score": число, '
+        '"adjacent": true или false, "groups": [[номера одного смысла]]}; без обязанностей в вакансии: {"duties": [], "no_duties": true, "lines": [номера строк], ...}')
 
 
 class Selection(NamedTuple):
@@ -62,6 +65,7 @@ class Selection(NamedTuple):
     adjacent: bool | None
     groups: list[list[int]]            # строки одного смысла
     duties: tuple[tuple[str, list[int]], ...] = ()      # обязанности вакансии по важности и номера закрывающих строк (порядок и отчёт)
+    no_duties: bool = False            # в вакансии обязанностей нет: строки по названию роли, без привязки (#269)
 
 
 def _ints(values) -> list[int]:
@@ -98,11 +102,15 @@ def parse_select(reply: str) -> Selection:
         data = json.loads(m.group())
         raw = data.get("duties")
         duties = tuple((str(d.get("duty", "")).strip(), _ints(d.get("lines"))) for d in raw if isinstance(d, dict)) if isinstance(raw, list) else ()
+        duties = tuple((d, lines) for d, lines in duties if d)
+        no_duties = data.get("no_duties") is True or not duties      # признак от модели или обязанностей нет вовсе (#269)
+        if no_duties:
+            duties = ()      # обязанности не из текста вакансии не принимаем
         flat = _ints(data.get("lines"))
         numbers = flat or [n for _, lines in duties for n in lines]
         adjacent = data.get("adjacent")
         groups = [_ints(g) for g in data.get("groups", []) if isinstance(g, list)]
-        return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties)
+        return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties, no_duties)
     except (ValueError, TypeError, AttributeError):
         sel = _salvage_select(text[start:])
         log.warning("[letter_gen] ответ выбора строк не разобран целиком (оборван или битый JSON); взято по частям: строк %d, обязанностей %d",
@@ -233,5 +241,5 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
         want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
-    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
+    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

@@ -1012,6 +1012,7 @@ class LettersBuilderCfg(BaseModel):
     max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
     abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)
     allowed_capitalized: list[str] = Field(default_factory=lambda: list(lb.ALLOWED_CAPITALIZED))      # слова с заглавной посреди текста, не имена (наборы установки)
+    self_emphasis: list[str] = Field(default_factory=lambda: list(lb.SELF_EMPHASIS))      # «сам/лично/myself…»: в абзаце только если есть в строке CV
     max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ
     max_connectives: int = Field(1, ge=0)        # связка «Ещё/Also» не чаще раза на письмо
     connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))

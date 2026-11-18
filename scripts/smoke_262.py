@@ -2,7 +2,7 @@ r"""Смоук #262: письмо-конструктор (`core/letter_build.py`
 
 Офлайн (всегда, `check_262`): сборка письма на синтетике с заглушкой нейросети — блоки, без цифр, строки формата/CV перед завершением, пометка
 «мало фактов» при нуле доказательств. Живая часть (`JOBBOT_SMOKE_LLM=1`, платные вызовы нейросети установки; ~10 вызовов на письмо):
-регрессии судьи смысла + 10 вакансий кэша `docs/letters-eval-17nov-legacy-applied.md` → отчёт `docs/letters-eval-18nov-builder-proto.md`.
+регрессии судьи смысла + 10 вакансий кэша `docs/letters-eval-17nov-legacy-applied.md` → отчёт `docs/letters-eval-18nov-builder-proto.md` (относительный `--out` кладётся в `docs/` репозитория; #265: фикстура HH 139623139 — `FIXTURES`, `--vacancies 1,6,11,12,139623139`).
 Запуск отчёта: `.venv\Scripts\python.exe scripts\smoke_262.py [--root <папка установки>] [--vacancies 1,2,3] [--out <отчёт.md>]`.
 Английские CV владельца (в `data/cv` их нет) подаются через `JOBBOT_SMOKE_EXTRA_CV` = JSON `{"профиль": ["путь.docx"]}` (читаются, не копируются).
 Голос — установки, БД `mode=ro` (`smoke_252._ro_voice`).
@@ -29,6 +29,16 @@ from core.letter_lang import is_russian  # noqa: E402
 SECTION = "#262"
 CACHE_NAME = "letters-eval-17nov-legacy-applied.md"
 DEFAULT_OUT = "letters-eval-18nov-builder-proto.md"
+REPO = Path(__file__).resolve().parent.parent
+# #265: вакансии-фикстуры вне кэша (номер — id вакансии HH; в `--vacancies` задаётся как номер из кэша). Профиль — из установки.
+FIXTURES = (
+    {"n": 139623139, "kind": "HH", "lang": "RU", "title": "HR-менеджер / специалист по подбору и координации персонала", "profile": "lead",
+     "text": ("HR-менеджер / специалист по подбору и координации персонала. Удалённая работа.\n\nЧто нужно делать\n"
+              "Подбор персонала: размещение вакансий и поиск кандидатов на площадках.\nПервичные интервью с кандидатами.\n"
+              "Подготовка оффера и сопровождение кандидата до выхода на работу.\nОнбординг новых сотрудников.\n"
+              "Ведение и пополнение базы кандидатов.\nКонтроль и анализ отчётности сотрудников.\nРазработка и поддержка регламентов.\n"
+              "HR-отчётность.")},
+)
 
 
 def default_root() -> Path:
@@ -180,6 +190,9 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
                 f"Профиль: `{item['profile']}` · специальность: «{rep['specialty']}» · смежная должность: {'да' if rep['adjacent'] else 'нет'} · "
                 f"годы: {rep['years'] if rep['years'] else 'нет'} · вызовов нейросети: {r['calls']} · название вакансии: "
                 f"{('«' + rep['title'] + '»') if rep['title'] else 'нет (нейтрально)'} · сила совпадения {rep['score']:.0f}", "",
+                "**Обязанности вакансии (по важности) → строки CV, выбранные нейросетью:**", ""]
+        out += [f"- {d['duty'] or '—'} → {d['lines'] or 'нет строки'}" for d in rep.get("duties", [])] or ["- нейросеть привязку не вернула (старый формат)"]
+        out += ["", "**Строки в очереди (первые берутся в письмо):** " + "; ".join(f"{n}. {t[:110]}" for n, t in rep.get("queue", [])[:4]), "",
                 "**Итоговое письмо:**", ""] + [f"> {ln}" if ln else ">" for ln in r["letter"].split(NL)] + ["", "**Проверка абзацев:**", ""]
         for p in rep["paragraphs"]:
             out.append(f"- строка {p['line']}: {'прошёл' if p['ok'] else 'ВЫБРОШЕН'}, попыток {p['attempts']}")
@@ -241,6 +254,12 @@ def split_by_profiles(items: list[dict], profiles) -> tuple[list[dict], list[str
 NO_VACANCIES = 2      # код возврата `_live`: после фильтра по профилям вакансий не осталось
 
 
+def report_path(out_path: str) -> Path:
+    """Куда лечь отчёту: без `--out` или с относительным именем — `docs/` этого репозитория (не корень и не текущая папка); абсолютный путь — как есть."""
+    p = Path(out_path or DEFAULT_OUT)
+    return p if p.is_absolute() else REPO / "docs" / p
+
+
 def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -> int:
     from core import config as c
     from core.text_gen import build_textgen
@@ -252,7 +271,7 @@ def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -
         return 1
     voice = _ro_voice(install)
     wanted = {int(x) for x in vacancies.split(",")}
-    items = [i for i in parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")) if i["n"] in wanted]
+    items = [i for i in [*parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")), *FIXTURES] if i["n"] in wanted]
     items, skipped = split_by_profiles(items, install.profiles)
     for line in skipped:
         print(line)
@@ -270,7 +289,7 @@ def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -
     regress = run_regressions(call)
     results = [run_one(i, install, gen, voice, call, match) for i in items]
     report = render(results, call.calls, install.cfg.models.generation, regress) + "".join(f"{NL}- {line}" for line in skipped) + NL
-    out = Path(out_path) if out_path else root / "docs" / DEFAULT_OUT
+    out = report_path(out_path)
     out.write_text(report, encoding="utf-8")
     print(f"отчёт: {out}; вызовов {call.calls}")
     return 0

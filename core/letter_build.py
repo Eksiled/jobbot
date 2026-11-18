@@ -395,11 +395,32 @@ def similarity(a: str, b: str) -> float:
     return len(sa & sb) / len(sa | sb) if sa | sb else 0.0
 
 
+def order_by_duties(numbers: Sequence[int], duties: Sequence[Sequence[int]]) -> list[int]:
+    """#265: порядок строк по обязанностям вакансии. `duties` — номера строк CV, закрывающих каждую обязанность, обязанности по важности.
+    Сначала по одной (лучшей) строке на каждую обязанность по порядку важности — так одна «универсальная» строка не забирает все места;
+    затем остальные строки по обязанностям. Строка, не закрывающая ни одной обязанности, отбрасывается. Привязки нет (пустая или без
+    единого номера) — порядок нейросети как был: сбой разбора ≠ вердикт «ничего не подходит»."""
+    if not any(duties):
+        return list(numbers)
+    rank = {n: i for i, n in enumerate(numbers)}      # порядок, в котором строки названы (лучшие первыми)
+    per_duty = [sorted(dict.fromkeys(d), key=lambda n: rank.get(n, len(rank))) for d in duties]
+    out: list[int] = []
+    for d in per_duty:                                  # по лучшей строке каждой обязанности
+        first = next((n for n in d if n not in out), None)
+        if first is not None:
+            out.append(first)
+    for d in per_duty:                                  # остальные строки, закрывающие обязанности
+        out.extend(n for n in d if n not in out)
+    return out
+
+
 def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4,
-                  groups: Sequence[Sequence[int]] = ()) -> list[Fact]:
+                  groups: Sequence[Sequence[int]] = (), duties: Sequence[Sequence[int]] = ()) -> list[Fact]:
     """Строки CV, названные нейросетью (по номерам, лучшие первыми), которые есть среди фактов. Почти одинаковая строка (общих слов не
     меньше `similar`, страховка) или та, что нейросеть пометила как строку с тем же смыслом (`groups`, только номера), пропускается:
-    остаётся более сильная. Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
+    остаётся более сильная. `duties` (#265) — привязка строк к обязанностям вакансии: порядок по важности обязанностей, строки вне
+    обязанностей не берутся (`order_by_duties`). Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
+    numbers = order_by_duties(numbers, duties)
     by_number = {f.number: f for f in facts}
     ranked: list[Fact] = []
     for n in numbers:

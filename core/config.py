@@ -1018,7 +1018,7 @@ class LettersBuilderCfg(BaseModel):
     connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))
     repeat_shared_min: int = Field(2, ge=1)      # общих «содержательных» слов с другим абзацем: с этого числа — повтор темы
     repeat_stop_stems: list[str] = Field(default_factory=lambda: list(lb.REPEAT_STOP_STEMS))
-    select_max_tokens: int = Field(400, ge=100)      # выбор строк CV и сила совпадения
+    select_max_tokens: int = Field(800, ge=100)      # выбор строк CV: обязанности + привязка + сила совпадения
     paraphrase_max_tokens: int = Field(300, ge=100)
     judge_max_tokens: int = Field(200, ge=50)
     title_max_tokens: int = Field(100, ge=20)        # название роли из поста TG

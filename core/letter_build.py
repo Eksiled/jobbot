@@ -28,6 +28,8 @@ CLOSINGS = {
 }
 # `length` манеры (short/medium/long) → потолок числа доказательств (решение 22)
 LENGTH_CAPS = {"short": 1, "medium": 2, "long": 3}
+ABBREVIATIONS = ("sr.", "jr.", "mr.", "mrs.", "ms.", "dr.", "vs.", "etc.", "e.g.", "i.e.", "approx.", "inc.", "ltd.",
+                 "т.е.", "т.д.", "т.п.", "т.к.", "т.н.", "напр.", "др.", "пр.", "см.", "г.", "гг.")      # точка после них не конец предложения
 PLACEHOLDERS = ("name", "specialty", "years", "years_text", "title")      # плейсхолдеры шаблона представления
 # сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
 STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
@@ -138,6 +140,7 @@ class BuilderConfig:
     max_connectives: int = 1        # «Ещё…» и подобные связки: не чаще стольких раз на письмо
     repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
     repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
+    abbreviations: tuple[str, ...] = ABBREVIATIONS      # сокращения: точка после них не граница предложения (trim_lists)
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
     intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
     length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
@@ -160,7 +163,7 @@ class BuilderConfig:
                 value = {str(k): int(v) for k, v in value.items()}
             elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
                 value = {lang: list(items) for lang, items in value.items()}
-            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems"):
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "abbreviations"):
                 value = tuple(value)
             elif key == "generic_role_words":
                 value = frozenset(value)
@@ -200,13 +203,29 @@ def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int 
     return not has_verb and len(words) <= max_words
 
 
-def trim_lists(line: str, max_items: int = 4, keep: int = 3) -> str:
-    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждом предложении (границы `;` `.` `!` `?` `…`) элементов
-    через запятую (вне скобок) / «и» / «and» больше `max_items` — остаются первые `min(keep, max_items)`. Соседние предложения не склеиваются
-    и не режутся друг через друга. Детерминированно; остальной текст и короткие перечни не трогаются."""
+def _split_sentences(line: str, abbreviations: Sequence[str]) -> list[tuple[str, str]]:
+    """[(часть, разделитель после неё)]: границы `;` `.` `!` `?` `…` + пробел; точка после сокращения (`abbreviations`) границей не считается.
+    Разделители сохраняются как есть (склейка возвращает исходную строку)."""
+    known = {a.lower() for a in abbreviations}
+    out, start = [], 0
+    for m in re.finditer(r"(?<=[;.!?…])(\s+)", line):
+        last_word = line[start:m.start()].split()[-1].lower() if line[start:m.start()].split() else ""
+        if line[m.start() - 1] == "." and last_word in known:
+            continue
+        out.append((line[start:m.start()], m.group(1)))
+        start = m.end()
+    out.append((line[start:], ""))
+    return out
+
+
+def trim_lists(line: str, max_items: int = 4, keep: int = 3, abbreviations: Sequence[str] = ABBREVIATIONS) -> str:
+    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждом предложении (границы `;` `.` `!` `?` `…`, кроме точки после
+    сокращения из `abbreviations`) элементов через запятую (вне скобок) / «и» / «and» больше `max_items` — остаются первые `min(keep, max_items)`.
+    Соседние предложения не склеиваются и не режутся друг через друга; разделители между ними сохраняются как были. Детерминированно;
+    остальной текст и короткие перечни не трогаются."""
     keep = max(1, min(keep, max_items))
     out = []
-    for part in re.split(r"(?<=[;.!?…])\s+", line or ""):
+    for part, sep in _split_sentences(line or "", abbreviations):
         items, buf, depth = [], [], 0
         for ch in part:
             if ch in "([":
@@ -225,10 +244,10 @@ def trim_lists(line: str, max_items: int = 4, keep: int = 3) -> str:
         if count > max_items and len(items) > keep:
             tail = re.search(r"[;.!?…]+\s*$", part)
             kept = ", ".join(x.strip() for x in items[:keep]).rstrip(";.!?…, ")
-            out.append(kept + (tail.group().strip() if tail else ""))
+            out.append(kept + (tail.group().strip() if tail else "") + sep)
         else:
-            out.append(part)
-    return " ".join(out)
+            out.append(part + sep)
+    return "".join(out)
 
 
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
@@ -804,7 +823,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             break
         problems: list[str] = []
         text, history = "", []
-        shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items))      # перечень урезан кодом (15а)
+        shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
             problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)

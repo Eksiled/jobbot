@@ -191,6 +191,7 @@ class _Cb:
 
 def _offer(ctx, kind="greeting", lang="ru", text="Привет", offer_id="ab12cd"):
     ctx.db.set_meta(flow.OFFER_KEY + offer_id, f"{kind}\n{lang}\n{text}")
+    flow._index_add(ctx, offer_id)
     return offer_id
 
 
@@ -271,3 +272,52 @@ def test_location_phrase_fields_in_form_and_profile():
     field = next(f for f in onboard_form.FIELDS if f.key == "location_phrase_ru")
     assert field.parse("  в   Ереване ", None, None) == "в Ереване"
     assert isinstance(field.parse("a: b", None, None), onboard_form.Reject)
+
+
+# ---------------------------------------------------------------- заход 4: фиксы ревью + решение 35а
+
+def test_closing_edit_only_when_the_draft_closing_slot_was_edited():
+    only_closing = DRAFT.replace("Буду рад обсудить детали.", "Жду ответа.")
+    assert [e.text for e in lp.edge_edits(DRAFT, only_closing) if e.kind == "closing"] == ["Жду ответа."]
+    appended = DRAFT.replace("Telegram: @own", "Мой сайт про портфолио.\n\nTelegram: @own")           # дописан абзац ПОСЛЕ завершения
+    assert not [e for e in lp.edge_edits(DRAFT, appended) if e.kind == "closing"]
+    two_new = DRAFT.replace("Буду рад обсудить детали.", "Жду ответа.\n\nСпасибо за время.")      # вместо завершения два новых абзаца: не гадаем
+    assert not [e for e in lp.edge_edits(DRAFT, two_new) if e.kind == "closing"]
+
+
+def test_offer_skips_text_with_company_or_person_names(caplog):
+    ctx = _ctx()
+    ctx.app.profile_for = lambda key: Profile(name="Виктор Сафонов", headline="Recruiter", experience=[{"company": "Acme Corp"}])
+    assert flow._unsafe("Буду рад обсудить вакансию с Анной.", ctx.app.profile_for("p")) is True
+    assert flow._unsafe("Хорошего дня. Виктор", ctx.app.profile_for("p")) is True
+    assert flow._unsafe("Буду рад обсудить детали.", ctx.app.profile_for("p")) is False
+    assert flow._unsafe("Меня зовут {name}, я {specialty}.", ctx.app.profile_for("p")) is False
+    assert "Анн" not in caplog.text
+
+
+def test_offers_expire_after_ttl_and_ids_are_long():
+    ctx = _ctx()
+    old = _offer(ctx, offer_id="old1")
+    ctx.db.set_meta(flow.OFFER_INDEX_KEY, '{"old1": 1}')                     # давно
+    flow._purge_expired(ctx)
+    assert ctx.db.get_meta(flow.OFFER_KEY + old) is None
+    cb = _Cb(f"ophr:add:{old}")
+    asyncio.run(flow.on_callback(ctx, cb))
+    assert cb.alerts == ["Кнопка устарела."]
+    import inspect
+    assert "token_hex(8)" in inspect.getsource(flow.offer)
+
+
+def test_intro_facts_years_only_next_to_year_word():
+    profile = Profile(name="Виктор", headline="Recruiter")
+    assert flow.intro_facts(profile, "Откликаюсь на «Recruiter 2». В рекрутинге 6 лет.", True)["years"] == "6"
+    assert flow.intro_facts(profile, "Откликаюсь на «Recruiter 2».", True)["years"] == ""
+    assert flow.intro_facts(profile, "I apply for Recruiter 2. 1 year in recruitment.", False)["years"] == "1"
+
+
+def test_voice_update_is_one_locked_read_modify_write():
+    db = Db()
+    person_voice.update(db, lambda v: {**v, "a": 1})
+    person_voice.update(db, lambda v: {**v, "b": 2})
+    data = person_voice.load(db)
+    assert data["a"] == 1 and data["b"] == 2

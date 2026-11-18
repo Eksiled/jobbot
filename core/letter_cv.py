@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 from core import letter_build as lb
@@ -10,6 +11,7 @@ from core.cv_read import read_cv
 from core.cv_store import cv_path_allowed
 
 CV_SUFFIXES = (".docx", ".pdf", ".txt", ".md")
+_CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, tuple[int, int, str]] = {}      # путь → (mtime, размер, текст): одна последняя версия на файл
 
 
@@ -18,10 +20,11 @@ def _read_cached(path: Path) -> str | None:
     try:
         stat = path.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
-        hit = _CACHE.get(str(path))
-        if hit is None or hit[:2] != stamp:
-            _CACHE[str(path)] = hit = (*stamp, read_cv(path))      # старая версия файла вытесняется: кэш не растёт при правках CV
-        return hit[2]
+        with _CACHE_LOCK:
+            hit = _CACHE.get(str(path))
+            if hit is None or hit[:2] != stamp:
+                _CACHE[str(path)] = hit = (*stamp, read_cv(path))      # старая версия файла вытесняется: кэш не растёт при правках CV
+            return hit[2]
     except (OSError, ValueError) as exc:
         logging.getLogger("jobbot").warning("[letter_cv] CV %s не прочитан: %s", path.name, type(exc).__name__)
         return None

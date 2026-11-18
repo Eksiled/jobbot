@@ -19,3 +19,20 @@ def test_generate_requires_mask_and_leaks():
     from core import letter_gen
     params = inspect.signature(letter_gen.generate).parameters
     assert params["mask"].default is inspect.Parameter.empty and params["leaks"].default is inspect.Parameter.empty
+
+
+def test_unchanged_file_is_read_once(tmp_path, monkeypatch):
+    letter_cv._CACHE.clear()
+    f = tmp_path / "cv.txt"
+    f.write_text("резюме про рекрутинг " * 10, encoding="utf-8")
+    reads = []
+    real = letter_cv.read_cv
+    monkeypatch.setattr(letter_cv, "read_cv", lambda p: reads.append(p) or real(p))
+    for _ in range(3):
+        letter_cv._read_cached(f)
+    assert len(reads) == 1
+
+
+def test_cache_has_a_lock():
+    import threading
+    assert isinstance(letter_cv._CACHE_LOCK, type(threading.Lock()))

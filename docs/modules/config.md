@@ -166,3 +166,5 @@
 Пустой YAML style: (None) нормализуется в пустой словарь без предупреждения; другие значения не-словаря дают WARN.
 
 - `letters.builder.length_caps` (short 1 / medium 2 / long 3) и `length_default` (medium) — потолок доказательств по параметру манеры «длина фраз» (#262, решение 22).
+
+- **LettersBuilderCfg (#262):** `abbreviations` — сокращения, после которых точка не граница предложения при урезании перечней CV (`Sr.`, `т.е.`, `e.g.`…); валидатор согласует `strength_steps` (порог ≥0, число доказательств 1..`max_evidence`), `length_caps` (≥1) и `length_default` (есть в `length_caps`) — иначе ошибка конфига.

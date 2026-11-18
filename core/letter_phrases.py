@@ -91,8 +91,30 @@ def edge_edits(draft: str, final: str) -> list[Edit]:
     out: list[Edit] = []
     if _norm(d[0]) != _norm(f[0]) and 0 < len(f[0].split()) <= MAX_GREETING_WORDS and (word := greeting_word(f[0])):
         out.append(Edit("greeting", word, _lang(word)))
-    if _norm(d[-1]) != _norm(f[-1]) and 0 < len(f[-1].split()) <= MAX_CLOSING_WORDS and not is_code_line(f[-1]):
-        out.append(Edit("closing", f[-1], _lang(f[-1])))
+    closing = _edited_closing(d, f)
+    if closing and 0 < len(closing.split()) <= MAX_CLOSING_WORDS and not is_code_line(closing):
+        out.append(Edit("closing", closing, _lang(closing)))
+    return out
+
+
+def _edited_closing(d: list[str], f: list[str]) -> str | None:
+    """Поправленное завершение (решение 35а): сопоставление по позиции блока черновика. Последний блок итога, идущий сразу за последним
+    неизменённым блоком черновика, и есть поправленное завершение. Завершение цело (человек дописал абзацы после него) или стоящее после
+    неизменённой части не единственное (человек дописал/переписал больше) — не завершение, развилки нет."""
+    norm_d = [_norm(b) for b in d]
+    matched = [i for i, b in enumerate(f) if _norm(b) in norm_d]
+    last = max(matched, default=-1)
+    if last < 0 or last + 1 != len(f) - 1 or _norm(f[last]) == norm_d[-1]:
+        return None
+    return f[-1] if _norm(f[-1]) != norm_d[-1] else None
+
+
+def name_like_words(text: str) -> list[str]:
+    """Слова с заглавной посреди предложения (возможные имена людей, компании): в набор установки такое не берётся (решение 35а)."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text or ""):
+        words = re.sub(r"\{[a-z_]+\}", " ", sentence).split()
+        out += [w.strip(",;:()«»\"'") for w in words[1:] if re.match(r"[A-ZА-ЯЁ][a-zа-яё]+", w.strip(",;:()«»\"'"))]
     return out
 
 

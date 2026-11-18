@@ -457,3 +457,12 @@ def test_trim_lists_counts_per_sentence_not_across_boundaries():
 
 def test_trim_lists_keeps_at_most_max_items():
     assert lb.trim_lists("Закрывал A, B, C, D", max_items=2) == "Закрывал A, B"
+
+
+def test_trim_lists_keeps_abbreviations_and_original_separators():
+    line = "Закрывал Sr. Engineers, Backend, Frontend, QA, DevOps"
+    assert lb.trim_lists(line) == "Закрывал Sr. Engineers, Backend, Frontend"            # «Sr.» не граница предложения
+    assert lb.trim_lists("Закрывал роли, т.е. A, B, C, D, E") == "Закрывал роли, т.е. A, B"
+    assert lb.trim_lists("Сделал  раз, два.  Потом\tтри") == "Сделал  раз, два.  Потом\tтри"      # разделители как были
+    assert lb.trim_lists("Закрывал A, B, C, D, E.\n\nДругое.", 4) == "Закрывал A, B, C.\n\nДругое."
+    assert lb.trim_lists("Держал Foo. A, B, C, D, E", abbreviations=("foo.",)) == "Держал Foo. A, B, C"

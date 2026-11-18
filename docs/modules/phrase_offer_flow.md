@@ -7,6 +7,7 @@
 - Тексты — `TEXTS` (решения 32б/33б): «Запомнить эту формулировку?» + «➕ Как ещё один вариант» · «🔁 Вместо всех прежних» · «✖ Не запоминать»; правка факта — «Это правка фактов, а не формулировки…».
 - `plan(draft, final, profile, voice, cfg)` → `(правки, подсказка_факта)` — чистая часть поверх `letter_phrases`.
 - `schedule(ctx, draft, final, profile_key)` — ставит фоновую задачу (из `part_hh/runner.py` и `part_tg_outreach._deliver`); не из обработчика сообщений, `confirm()` не ждём.
+- `_unsafe(text, profile)` — текст с названием компании (`letter_company_leaks`) или именем человека (слова с заглавной посреди предложения, имя кандидата) молча не предлагается, WARN без текста. Предложения живут `OFFER_TTL_SEC` (7 дней, индекс `phrase_offer_index`), просроченные чистятся при создании нового; id — `token_hex(8)`; запись голоса — `person_voice.update` (общая блокировка).
 - `offer(ctx, draft, final, profile_key)` — шлёт сообщение с кнопками `ophr:`; предложение хранится под ключом `phrase_offer:<id>`.
 - `on_callback(ctx, cb)` / `register(ctx)` — колбэки `ophr:` пишут набор в `person_voice` (ключ `phrases`).
 - `offer_text`, `offer_markup`, `intro_facts`, `TEXTS`, `KIND_NAMES` — тексты и клавиатура.

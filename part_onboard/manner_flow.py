@@ -153,7 +153,7 @@ async def _finish(ctx, message, draft):
     manner = replace(manner, gender=infer_gender(draft["samples"]))
     record = {**manner_to_dict(manner), "stats": stats, "updated_at": datetime.now(UTC).isoformat()}
     try:
-        person_voice.save(ctx.db, person_voice.with_manner(person_voice.load(ctx.db), record, draft["samples"]))
+        person_voice.update(ctx.db, lambda voice: person_voice.with_manner(voice, record, draft["samples"]))
     except Exception as exc:
         _LOG.warning("Could not save the manner: %s", type(exc).__name__)
         await message.answer("Не удалось записать манеру. Нажми «Повторить запись» или «Назад», "

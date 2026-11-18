@@ -143,7 +143,7 @@ async def propose(ctx, message, *, extra_known=()):
 
 def _write(ctx, decisions):
     """Store decisions in the voice record's `voice_rules` (the manner and samples are kept). Raises on a failed write."""
-    person_voice.save(ctx.db, person_voice.with_rule_decisions(person_voice.load(ctx.db), decisions,
+    person_voice.update(ctx.db, lambda voice: person_voice.with_rule_decisions(voice, decisions,
                                                                datetime.now(UTC).isoformat()))
 
 

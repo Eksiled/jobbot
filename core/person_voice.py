@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,6 +33,9 @@ _warned_raw = None
 OLD_SAMPLES_PREFIX = "manner_samples:"
 OLD_CURSOR_PREFIX = "voice_learn_cursor:"
 OLD_TOLD_PREFIX = "voice_learn_nomanner_told:"
+
+
+_WRITE_LOCK = threading.RLock()
 
 
 def load(db) -> dict:
@@ -54,6 +58,15 @@ def load(db) -> dict:
 
 def save(db, voice: Mapping[str, Any]) -> None:
     db.set_meta(KEY, json.dumps({**voice, "version": VERSION}, ensure_ascii=False))
+
+
+def update(db, change) -> dict:
+    """Прочитать запись, применить `change(voice) -> новая запись` и сохранить под одной блокировкой (общий путь read-modify-write:
+    два параллельных изменения голоса не затирают друг друга). Возвращает сохранённую запись."""
+    with _WRITE_LOCK:
+        updated = change(load(db))
+        save(db, updated)
+        return updated
 
 
 def exists(db) -> bool:

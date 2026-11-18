@@ -83,3 +83,18 @@ def test_build_letter_retries_when_phrase_repeats():
         russian=True, name="Иван", headline="Recruiter", cv_text=cv, vacancy_text="", vacancy_title="Рекрутер", paraphrase=paraphrase,
         evidence=facts, today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1))
     assert any(x.startswith("оборот уже был") for x in seen[2][1]) and letter.count("Раньше этого не было") == 1
+
+
+def test_builder_config_cross_validation():
+    import pytest
+
+    from core.config import LettersBuilderCfg
+    LettersBuilderCfg()
+    with pytest.raises(ValueError, match="strength_steps"):
+        LettersBuilderCfg(strength_steps=[[70, 5]], max_evidence=3)
+    with pytest.raises(ValueError, match="strength_steps"):
+        LettersBuilderCfg(strength_steps=[[70, 0]])
+    with pytest.raises(ValueError, match="length_caps"):
+        LettersBuilderCfg(length_caps={"short": 0, "medium": 2})
+    with pytest.raises(ValueError, match="length_default"):
+        LettersBuilderCfg(length_default="huge")

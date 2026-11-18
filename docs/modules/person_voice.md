@@ -10,6 +10,7 @@
 - `load(db) -> dict` / `save(db, voice)` / `exists(db)` — чтение/запись записи `{"version": 1, "manner": {…поля + stats + updated_at},
   "voice_rules": [{text, status, at}], "samples": [str]}`. Нет/битая запись → `{}` (битая — WARN); запись «style-образная»: на ней
   без изменений работают `letter_manner.manner_from_style` и читатели `voice_rules` (`confirmed_texts`, `known_texts`, `rules_lines`, `with_decisions`).
+- `update(db, change) -> dict | None` (#262) — прочитать → `change(voice)` → сохранить под одной блокировкой `_WRITE_LOCK` (RLock); `change` вернула `None` → запись не трогается. Все пути записи голоса (манера, правила, обучение на правках, наборы фраз `phrases`, перенос `migrate`) идут через неё — два параллельных изменения не затирают друг друга. Ключ `phrases` — наборы приветствий/завершений/шаблонов представления (`core/letter_phrases`, `part_onboard/phrase_offer_flow`).
 - `samples(voice)` — замаскированные образцы шага манеры или `None`; `with_manner(voice, record, samples)` — новая манера, правила целы;
   `with_rule_decisions(voice, decisions, at)` — решения по правилам, манера целая.
 - `plan_migration(styles, cursors) -> Plan` — чистый сбор из `{ключ профиля: style}`: профили с одинаковой манерой (все поля кроме

@@ -219,9 +219,26 @@ def check_262(install) -> list:
         results.append(s.skip(SECTION, "живая часть: 10 вакансий", "нужен JOBBOT_SMOKE_LLM=1 (платные вызовы нейросети)"))
         return results
     code = _live(Path(install.root), "1,2,3,5,6,7,8,9,10,11", "")
-    results.append(s.ok(SECTION, "живая часть: 10 вакансий", f"отчёт docs/{DEFAULT_OUT}") if code == 0
-                   else s.fail(SECTION, "живая часть", "нейросеть не настроена"))
+    if code == NO_VACANCIES:
+        results.append(s.skip(SECTION, "живая часть: 10 вакансий", "в кэше нет вакансий с профилем из этой установки"))
+    else:
+        results.append(s.ok(SECTION, "живая часть: 10 вакансий", f"отчёт docs/{DEFAULT_OUT}") if code == 0
+                       else s.fail(SECTION, "живая часть", "нейросеть не настроена"))
     return results
+
+
+def split_by_profiles(items: list[dict], profiles) -> tuple[list[dict], list[str]]:
+    """(вакансии, чей профиль есть в установке; строки «пропущено: профиля X нет в установке» по одной на вакансию)."""
+    kept, skipped = [], []
+    for item in items:
+        if item["profile"] in profiles:
+            kept.append(item)
+        else:
+            skipped.append(f"пропущено: профиля {item['profile']} нет в установке (вакансия №{item['n']})")
+    return kept, skipped
+
+
+NO_VACANCIES = 2      # код возврата `_live`: после фильтра по профилям вакансий не осталось
 
 
 def _live(root: Path, vacancies: str, out_path: str) -> int:
@@ -236,6 +253,12 @@ def _live(root: Path, vacancies: str, out_path: str) -> int:
     voice = _ro_voice(install)
     wanted = {int(x) for x in vacancies.split(",")}
     items = [i for i in parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")) if i["n"] in wanted]
+    items, skipped = split_by_profiles(items, install.profiles)
+    for line in skipped:
+        print(line)
+    if not items:
+        print("нет вакансий с профилем из установки: прогон пропущен")
+        return NO_VACANCIES
     call = Counter(gen, install.cfg.models.generation)
     original = gen._call
 
@@ -246,7 +269,7 @@ def _live(root: Path, vacancies: str, out_path: str) -> int:
     gen._call = counted
     regress = run_regressions(call)
     results = [run_one(i, install, gen, voice, call) for i in items]
-    report = render(results, call.calls, install.cfg.models.generation, regress)
+    report = render(results, call.calls, install.cfg.models.generation, regress) + "".join(f"{NL}- {line}" for line in skipped) + NL
     out = Path(out_path) if out_path else root / "docs" / DEFAULT_OUT
     out.write_text(report, encoding="utf-8")
     print(f"отчёт: {out}; вызовов {call.calls}")

@@ -68,3 +68,12 @@ def test_judge_class_goes_into_retry_instruction_and_rejection_is_per_class():
         evidence=[fact], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1), judge=lambda f, t: next(verdicts))
     assert seen[1] == ["смысл: класс 2 (завышение роли): вёл вместо координировал"]
     assert report["paragraphs"][0]["ok"] and "Координировал команду" in letter and "Вёл команду" not in letter
+
+
+def test_live_skips_vacancies_with_profile_missing_in_install():
+    items = [{"n": 1, "profile": "lead"}, {"n": 2, "profile": "other"}, {"n": 3, "profile": "lead"}]
+    kept, skipped = proto.split_by_profiles(items, {"lead": object()})
+    assert [i["n"] for i in kept] == [1, 3]
+    assert skipped == ["пропущено: профиля other нет в установке (вакансия №2)"]
+    kept, skipped = proto.split_by_profiles(items[1:2], {"lead": object()})
+    assert kept == [] and len(skipped) == 1

@@ -927,3 +927,4 @@ C:\Users\08A4~1\AppData\Local\Temp\playwright-artifacts-XXXXXX`. Причина 
 
 ### B105 — TG-пост «Офис (Санкт-Петербург)» помечен подходящим при «только удалёнка» (18.11, issue #271) · `проверка: тест`
 - tg_vacancies 78827 (@forhr), relevance=relevant, match 35.
+- **Причина:** `core/relocation.py` `_ONSITE` ловил «office (Город)» только латиницей; русское «Офис (Санкт-Петербург)» / «Офис, Город» не давало сигнала onsite → `office_format` = None, формат-гейт не резал. **Фикс:** `(?:office|офис)\s*[(,]` (+ `_valid_onsite_match`). Тест `test_russian_office_with_city_in_parens_is_onsite`. Пост оставлен в БД как есть (запись в боевую БД — по апрувy).

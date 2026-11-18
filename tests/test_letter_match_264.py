@@ -1,4 +1,5 @@
 """#264: число фактов в письме — по общему мэтчу бота (если передан), иначе по оценке конструктора; потолок по манере остаётся."""
+import logging
 import random
 from datetime import date
 from types import SimpleNamespace
@@ -44,6 +45,12 @@ def test_steps_and_cap_by_manner():
     assert _gen(85, length="long").report["want"] == 3
 
 
+def test_match_is_clamped_and_bool_ignored():
+    assert _gen(250, length="long").report["count_score"] == 100 and _gen(-5).report["count_score"] == 0
+    assert _gen(-5).report["want"] == 0
+    assert _gen(True).report["count_score_source"] == "builder"      # bool — не мэтч
+
+
 def test_no_match_uses_builder_score():
     result = _gen(None)
     assert result.report["want"] == 2 and result.report["count_score"] == 80      # 80 → 3 по ступеням, потолок манеры по умолчанию (medium) = 2 and result.report["count_score_source"] == "builder"
@@ -83,7 +90,16 @@ def test_tg_card_match_prefers_chosen_profile_score_then_general():
     import part_tg_outreach as outreach
 
     vac = {"id": 1, "match_scores": '{"a": {"score": 45}, "b": {"score": 90}}', "match_score": 90}
-    ctx = SimpleNamespace(log=None)
+    ctx = SimpleNamespace(log=logging.getLogger("test"))
     assert outreach._card_match(ctx, vac, "a") == 45
     assert outreach._card_match(ctx, vac, "zzz") == 90      # нет оценки профиля — общий match_score
     assert outreach._card_match(ctx, {"id": 1, "match_scores": None, "match_score": None}, "a") is None
+
+
+def test_tg_card_match_ignores_malformed_score_entries():
+    import part_tg_outreach as outreach
+
+    ctx = SimpleNamespace(log=logging.getLogger("test"))
+    for raw in ('{"a": null}', '{"a": 5}', '{"a": {"score": "x"}}', '[1, 2]'):
+        vac = {"id": 1, "match_scores": raw, "match_score": 70}
+        assert outreach._card_match(ctx, vac, "a") == 70      # не падает, берёт общий match_score

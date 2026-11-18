@@ -1075,3 +1075,24 @@ def test_published_contact_has_no_author_note():
     ctx = context()
     run(ctx)
     assert 'не опубликован' not in ctx.notifier.confirm.await_args.kwargs['header']
+
+
+def test_manual_outreach_passes_card_match():
+    ctx = context()
+    run(ctx)
+    assert ctx.textgen.outreach_draft.call_args.kwargs['match_score'] == 90      # #264: match_score строки вакансии
+
+
+def test_shadow_draft_passes_match(monkeypatch):
+    import part_tg_outreach as outreach
+
+    ctx = context()
+    ctx.db.row['recruiter_contact'] = '@recruiter'
+    ctx.db.tg_autopilot_shadow_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.db.tg_autopilot_shadow_send_count = lambda *args: 0
+    ctx.db.add_tg_autopilot_shadow = Mock()
+    monkeypatch.setattr(outreach, 'autopilot_checks', lambda *args, **kwargs: [])
+    monkeypatch.setattr(outreach, '_letter_inputs', AsyncMock(return_value=('', [])))
+    monkeypatch.setattr(outreach, '_autopilot_draft_block', lambda *args: None)
+    asyncio.run(outreach._shadow_tick(ctx))
+    assert ctx.textgen.outreach_draft.call_args.kwargs['match_score'] == 90

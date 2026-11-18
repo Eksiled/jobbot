@@ -124,7 +124,9 @@ async def _letter_inputs(ctx, key, vacancy_text):
 
 def _card_match(ctx, vacancy, key):
     """#264: общий мэтч бота для письма — тот, что пользователь видит в карточке (профиль `key`, иначе общий `match_score`); нет — `None`."""
-    score = (_scores_of(ctx, vacancy, "[tg_outreach]") or {}).get(key, {}).get("score") if key else None
+    scores = _scores_of(ctx, vacancy, "[tg_outreach]")
+    entry = scores.get(key) if key and isinstance(scores, dict) else None
+    score = entry.get("score") if isinstance(entry, dict) else None
     if type(score) is not int:
         score = vacancy["match_score"]
     return score if type(score) in (int, float) else None

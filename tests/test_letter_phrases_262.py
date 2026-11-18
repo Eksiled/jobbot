@@ -321,3 +321,36 @@ def test_voice_update_is_one_locked_read_modify_write():
     person_voice.update(db, lambda v: {**v, "b": 2})
     data = person_voice.load(db)
     assert data["a"] == 1 and data["b"] == 2
+
+
+# ---------------------------------------------------------------- заход 5
+
+def test_name_after_sentence_end_is_found_and_allowed_words_pass():
+    assert lp.name_like_words("Спасибо. Анна, до связи.") == ["Анна"]
+    assert lp.name_like_words("Буду рад. Спасибо за время.") == ["Спасибо"]
+    assert lp.name_like_words("Буду рад. Спасибо за время.", ("спасибо",)) == []
+    assert lp.name_like_words("Рад созвониться в Zoom или Telegram.", lb.ALLOWED_CAPITALIZED) == []
+
+
+def test_unsafe_without_profile_warns_and_skips(caplog):
+    assert flow._unsafe("Буду рад обсудить детали.", None) is True
+    assert flow._unsafe("Рад созвониться в Zoom.", Profile(name="Виктор", headline="R"), lb.ALLOWED_CAPITALIZED) is False
+
+
+def test_index_entry_dropped_after_button():
+    ctx = _ctx()
+    oid = _offer(ctx)
+    asyncio.run(flow.on_callback(ctx, _Cb(f"ophr:no:{oid}")))
+    assert oid not in flow._index(ctx)
+    oid2 = _offer(ctx, offer_id="zz99")
+    asyncio.run(flow.on_callback(ctx, _Cb(f"ophr:add:{oid2}")))
+    assert oid2 not in flow._index(ctx)
+
+
+def test_ambiguous_abbreviations_not_default():
+    assert "др." not in lb.ABBREVIATIONS and "г." not in lb.ABBREVIATIONS and "т.е." in lb.ABBREVIATIONS
+
+
+def test_voice_update_none_leaves_record_untouched():
+    db = Db()
+    assert person_voice.update(db, lambda v: None) is None and person_voice.load(db) == {}

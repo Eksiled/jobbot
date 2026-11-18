@@ -98,3 +98,13 @@ def test_builder_config_cross_validation():
         LettersBuilderCfg(length_caps={"short": 0, "medium": 2})
     with pytest.raises(ValueError, match="length_default"):
         LettersBuilderCfg(length_default="huge")
+
+
+def test_builder_config_threshold_and_caps_above_max_evidence():
+    import pytest
+
+    from core.config import LettersBuilderCfg
+    with pytest.raises(ValueError, match="strength_steps"):
+        LettersBuilderCfg(strength_steps=[[150, 2]])
+    with pytest.raises(ValueError, match="max_evidence"):
+        LettersBuilderCfg(length_caps={"short": 1, "medium": 2, "long": 9})

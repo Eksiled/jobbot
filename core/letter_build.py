@@ -29,7 +29,8 @@ CLOSINGS = {
 # `length` манеры (short/medium/long) → потолок числа доказательств (решение 22)
 LENGTH_CAPS = {"short": 1, "medium": 2, "long": 3}
 ABBREVIATIONS = ("sr.", "jr.", "mr.", "mrs.", "ms.", "dr.", "vs.", "etc.", "e.g.", "i.e.", "approx.", "inc.", "ltd.",
-                 "т.е.", "т.д.", "т.п.", "т.к.", "т.н.", "напр.", "др.", "пр.", "см.", "г.", "гг.")      # точка после них не конец предложения
+                 "т.е.", "т.д.", "т.п.", "т.к.", "т.н.", "напр.")      # точка после них не конец предложения (однозначные: «др.», «г.» бывают концом)
+ALLOWED_CAPITALIZED = ("Спасибо", "Thanks", "Thank", "Zoom", "Telegram", "LinkedIn", "CV", "Skype", "Meet", "Teams", "Google", "Email", "Резюме")
 PLACEHOLDERS = ("name", "specialty", "years", "years_text", "title")      # плейсхолдеры шаблона представления
 # сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
 STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
@@ -141,6 +142,7 @@ class BuilderConfig:
     repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
     repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
     abbreviations: tuple[str, ...] = ABBREVIATIONS      # сокращения: точка после них не граница предложения (trim_lists)
+    allowed_capitalized: tuple[str, ...] = ALLOWED_CAPITALIZED      # слова с заглавной, не считающиеся именами в наборах установки
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
     intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
     length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
@@ -163,7 +165,7 @@ class BuilderConfig:
                 value = {str(k): int(v) for k, v in value.items()}
             elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
                 value = {lang: list(items) for lang, items in value.items()}
-            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "abbreviations"):
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "abbreviations", "allowed_capitalized"):
                 value = tuple(value)
             elif key == "generic_role_words":
                 value = frozenset(value)

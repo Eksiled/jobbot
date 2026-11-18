@@ -93,7 +93,7 @@ async def offer(ctx, draft: str, final: str, profile_key: str | None) -> None:
         edits, facts_edit = plan(draft, final, ctx.app.profile_for(profile_key), voice, cfg)
         _purge_expired(ctx)
         for edit in edits:
-            if _unsafe(edit.text, ctx.app.profile_for(profile_key)):
+            if _unsafe(edit.text, ctx.app.profile_for(profile_key), cfg.allowed_capitalized):
                 continue
             offer_id = secrets.token_hex(8)
             ctx.db.set_meta(OFFER_KEY + offer_id, f"{edit.kind}\n{edit.lang}\n{edit.text}")
@@ -105,10 +105,13 @@ async def offer(ctx, draft: str, final: str, profile_key: str | None) -> None:
         _LOG.warning("Phrase offer crashed: %s", type(exc).__name__)
 
 
-def _unsafe(text: str, profile) -> bool:
+def _unsafe(text: str, profile, allowed=()) -> bool:
     """В набор установки не берётся текст с названием компании или именем человека (решение 35а). WARN без текста письма."""
     from core.text_gen import letter_company_leaks
-    names = lp.name_like_words(text)      # включая имя самого кандидата: оно в шаблоне только через {name}
+    if profile is None:      # профиль не найден: проверить нечем, не предлагаем (не молчаливое «чисто»)
+        _LOG.warning("Phrase offer skipped: profile not found, the text cannot be checked")
+        return True
+    names = lp.name_like_words(text, allowed)      # включая имя самого кандидата: оно в шаблоне только через {name}
     own = [w for w in re.findall(r"\w{2,}", getattr(profile, "name", "") or "") if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.IGNORECASE)]
     names += own      # имя кандидата в тексте: в шаблоне оно только через {name}
     leaks = letter_company_leaks(re.sub(r"\{[a-z_]+\}", "x", text), profile)
@@ -130,6 +133,12 @@ def _index_add(ctx, offer_id: str) -> None:
     data = _index(ctx)
     data[offer_id] = int(time.time())
     ctx.db.set_meta(OFFER_INDEX_KEY, json.dumps(data))
+
+
+def _index_drop(ctx, offer_id: str) -> None:
+    data = _index(ctx)
+    if data.pop(offer_id, None) is not None:
+        ctx.db.set_meta(OFFER_INDEX_KEY, json.dumps(data))
 
 
 def _purge_expired(ctx) -> None:
@@ -161,6 +170,7 @@ async def on_callback(ctx, cb) -> None:
         return
     if action == "no":
         ctx.db.delete_meta(OFFER_KEY + offer_id)
+        _index_drop(ctx, offer_id)
         await cb.answer()
         await cb.message.answer(TEXTS["skipped"])
         return
@@ -172,6 +182,7 @@ async def on_callback(ctx, cb) -> None:
         await cb.answer("Не удалось записать — нажми ещё раз.", show_alert=True)
         return
     ctx.db.delete_meta(OFFER_KEY + offer_id)
+    _index_drop(ctx, offer_id)
     await cb.answer()
     count = len(lp.effective(edit.kind, edit.lang, updated, cfg))
     text = (TEXTS["added"] if action == "add" else TEXTS["replaced"]).format(kind=KIND_NAMES[edit.kind], lang=edit.lang, n=count)

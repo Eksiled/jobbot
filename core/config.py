@@ -1011,6 +1011,7 @@ class LettersBuilderCfg(BaseModel):
     min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
     max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
     abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)
+    allowed_capitalized: list[str] = Field(default_factory=lambda: list(lb.ALLOWED_CAPITALIZED))      # слова с заглавной посреди текста, не имена (наборы установки)
     max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ
     max_connectives: int = Field(1, ge=0)        # связка «Ещё/Also» не чаще раза на письмо
     connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))
@@ -1026,13 +1027,15 @@ class LettersBuilderCfg(BaseModel):
     def _check_evidence_tables(self):
         """Согласованность таблиц числа доказательств: иначе письмо молча выходит без доказательств."""
         for step in self.strength_steps:
-            if len(step) != 2 or step[0] < 0 or step[1] < 1:
+            if len(step) != 2 or not 0 <= step[0] <= 100 or step[1] < 1:
                 raise ValueError(f"letters.builder.strength_steps: шаг {step} должен быть [порог 0..100, число доказательств >= 1]")
             if step[1] > self.max_evidence:
                 raise ValueError(f"letters.builder.strength_steps: {step[1]} доказательств больше max_evidence={self.max_evidence}")
         for name, cap in self.length_caps.items():
             if cap < 1:
                 raise ValueError(f"letters.builder.length_caps['{name}']={cap}: потолок должен быть >= 1")
+            if cap > self.max_evidence:
+                raise ValueError(f"letters.builder.length_caps['{name}']={cap} больше max_evidence={self.max_evidence}")
         if self.length_default not in self.length_caps:
             raise ValueError(f"letters.builder.length_default='{self.length_default}' нет в length_caps")
         return self

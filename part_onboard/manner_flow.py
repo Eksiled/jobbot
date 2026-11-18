@@ -344,12 +344,13 @@ async def _screen_callback(ctx, cb, action, rest):
         await _edit(cb.message, text, param_markup(_saved_manner(ctx), rest))
     elif action == "v":
         param, _, value = rest.partition(":")
-        updated = manner_edit.with_param(person_voice.load(ctx.db), param, value, datetime.now(UTC).isoformat())
-        if updated is None:
-            await cb.answer("Кнопка устарела.", show_alert=True)
-            return
+        def change(voice):
+            return manner_edit.with_param(voice, param, value, datetime.now(UTC).isoformat())      # None: кнопка устарела, запись не трогаем
+
         try:
-            person_voice.save(ctx.db, updated)
+            if person_voice.update(ctx.db, change) is None:
+                await cb.answer("Кнопка устарела.", show_alert=True)
+                return
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("Could not save the manner parameter: %s", type(exc).__name__)
             await cb.answer("Не удалось записать, попробуй ещё раз.", show_alert=True)

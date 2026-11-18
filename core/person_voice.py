@@ -60,11 +60,13 @@ def save(db, voice: Mapping[str, Any]) -> None:
     db.set_meta(KEY, json.dumps({**voice, "version": VERSION}, ensure_ascii=False))
 
 
-def update(db, change) -> dict:
+def update(db, change) -> dict | None:
     """Прочитать запись, применить `change(voice) -> новая запись` и сохранить под одной блокировкой (общий путь read-modify-write:
     два параллельных изменения голоса не затирают друг друга). Возвращает сохранённую запись."""
     with _WRITE_LOCK:
         updated = change(load(db))
+        if updated is None:      # `change` отказалась (например, кнопка устарела): запись не трогаем
+            return None
         save(db, updated)
         return updated
 
@@ -218,6 +220,7 @@ def migrate(db, styles: Mapping[str, Any], chosen: int | None = None) -> tuple[s
             data = None
         if isinstance(data, list) and data and all(isinstance(x, str) and x for x in data):
             samples_by_key[k] = data
-    save(db, build_voice(plan, chosen or 0, samples_by_key))
+    with _WRITE_LOCK:
+        save(db, build_voice(plan, chosen or 0, samples_by_key))
     _retire_old_keys(db, styles, plan.old_cursors)
     return "done", plan

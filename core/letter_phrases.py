@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -109,12 +109,16 @@ def _edited_closing(d: list[str], f: list[str]) -> str | None:
     return f[-1] if _norm(f[-1]) != norm_d[-1] else None
 
 
-def name_like_words(text: str) -> list[str]:
-    """Слова с заглавной посреди предложения (возможные имена людей, компании): в набор установки такое не берётся (решение 35а)."""
+def name_like_words(text: str, allowed: Sequence[str] = ()) -> list[str]:
+    """Слова с заглавной в тексте, кроме самого первого слова и слов из `allowed` (возможные имена людей, названия компаний): в набор
+    установки такое не берётся (решение 35а). Слово после «. » «! » «? » внутри текста тоже проверяется."""
+    ok = {a.lower() for a in allowed}
+    words = re.sub(r"\{[a-z_]+\}", " ", text or "").split()
     out = []
-    for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text or ""):
-        words = re.sub(r"\{[a-z_]+\}", " ", sentence).split()
-        out += [w.strip(",;:()«»\"'") for w in words[1:] if re.match(r"[A-ZА-ЯЁ][a-zа-яё]+", w.strip(",;:()«»\"'"))]
+    for w in words[1:]:
+        bare = w.strip(",;:()«»\"'.!?…")
+        if re.match(r"[A-ZА-ЯЁ][a-zа-яё]+", bare) and bare.lower() not in ok:
+            out.append(bare)
     return out
 
 

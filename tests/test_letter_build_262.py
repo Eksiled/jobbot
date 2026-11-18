@@ -406,3 +406,38 @@ def test_excluded_work_format_label():
 def test_digit_hits_catches_declined_three():
     assert lb.digit_hits("Закрывал позиции по трём направлениям") == ["трём"]
     assert lb.digit_hits("Работал с тремя командами") == ["тремя"]
+
+
+# ---- 19б и связка «Ещё» ----
+
+def test_connective_limit_once_per_letter():
+    assert lb.connective_problem("Ещё вёл ресурсный план.", []) == ""
+    assert lb.connective_problem("Ещё вёл ресурсный план.", ["Ещё готовил отчёты."])
+    assert lb.connective_problem("Вёл ресурсный план.", ["Ещё готовил отчёты."]) == ""
+    assert lb.connective_problem("I also wrote tools.", ["Also ran intake."])
+    assert lb.connective_count("Ещё, еще и также. Мещёра") == 3          # по границе слова
+
+
+def test_topic_repeat_between_paragraphs():
+    first = "Собирал требования и раскладывал их на части. Вёл список задач по важности."
+    second = "Настроил в ClickUp работу с задачами. Собрал требования в одном месте и распределял задачи."
+    assert "требования" in lb.shared_topics(second, [first])
+    assert lb.topic_problem(second, [first])
+    assert lb.topic_problem("I worked on fintech and iGaming clients.", ["I hired rare specialists for fintech, iGaming and crypto."])
+    assert lb.topic_problem("Вёл ресурсный план.", [first]) == ""
+    assert lb.topic_problem("Работал с кандидатами и командой.", ["Подбирал кандидатов в команду."]) == ""      # общие слова профессии не тема
+
+
+def test_build_letter_retries_on_connective_and_topic():
+    facts = [lb.Fact(1, "Снимал брифы с нанимающих руководителей и согласовывал требования"),
+             lb.Fact(2, "Готовил отчёты для руководителей по воронке подбора и согласовывал требования")]
+    calls = []
+
+    def paraphrase(f, problems):
+        calls.append((f.number, list(problems)))
+        return {1: "Ещё снимал брифы.", 2: "Ещё готовил отчёты по воронке."}[f.number] if not problems else "Готовил отчёты по воронке."
+
+    letter, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="", vacancy_text="Recruiter", vacancy_title="Recruiter",
+                                     paraphrase=paraphrase, evidence=facts, today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1), want=2)
+    assert "Ещё снимал брифы." in letter and lb.connective_count(letter) == 1
+    assert any(n == 2 and problems and "связка" in problems[0] for n, problems in calls)

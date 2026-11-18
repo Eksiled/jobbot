@@ -37,6 +37,10 @@ MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 PRESENT = ("настоящее время", "настоящее", "н.в.", "по настоящее", "present", "now", "current")
+# связка-повтор «Ещё…»/«Also…»: слова (regex по границе слова), которых в письме не больше `max_connectives` раз
+CONNECTIVE_WORDS = (r"ещё", r"еще", r"также", r"also", r"plus")
+# общие слова профессии: их повтор между абзацами не считается повтором темы (стемы 5 знаков)
+REPEAT_STOP_STEMS = ("recru", "hirin", "candi", "кандид", "подбор", "найм", "нанима", "команд", "заказч", "client", "team", "работ", "рабо", "worke", "стороны")
 # маркеры нейросети (regex без учёта регистра): тире любое, дефис-тире между словами, двоеточие внутри фразы, пафос «X, а не Y»
 AI_MARKERS = (
     r"[—–]", r"(?<=\S)\s+-\s+(?=\S)", r"(?<=[^\W\d_]):(?=\s|$)",
@@ -128,6 +132,10 @@ class BuilderConfig:
     min_fact_words: int = 6
     max_evidence: int = 3
     max_sentences: int = 2          # абзац-доказательство: 1–2 короткие фразы
+    connective_words: tuple[str, ...] = CONNECTIVE_WORDS
+    max_connectives: int = 1        # «Ещё…» и подобные связки: не чаще стольких раз на письмо
+    repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
+    repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
 
 
@@ -561,6 +569,44 @@ def opening_problem(paragraph: str, taken: Sequence[str], link_phrase: str = "")
     return ""
 
 
+def connective_count(text: str, words: Sequence[str] = CONNECTIVE_WORDS) -> int:
+    """Сколько раз в тексте встречаются слова-связки («Ещё», «Also»): по границе слова, без учёта регистра."""
+    return sum(len(re.findall(rf"(?<![^\W\d_])(?:{w})(?![^\W\d_])", text or "", re.IGNORECASE)) for w in words)
+
+
+def connective_problem(paragraph: str, taken: Sequence[str], words: Sequence[str] = CONNECTIVE_WORDS, limit: int = 1) -> str:
+    """Связка «Ещё…» повторяется: всего в письме (принятые абзацы и этот) больше `limit` раз; "" — нормально. Один абзац сам по себе
+    может нести связку, если в остальных её не было."""
+    total = connective_count(paragraph, words) + sum(connective_count(t, words) for t in taken)
+    return f"однообразная связка «Ещё/Also»: уже {total} раз(а) в письме, нужно не больше {limit}" if total > limit else ""
+
+
+def shared_topics(paragraph: str, taken: Sequence[str], stop: Sequence[str] = REPEAT_STOP_STEMS, min_len: int = 5) -> list[str]:
+    """Содержательные слова абзаца (от `min_len` знаков, стем 5 знаков, без общих слов профессии `stop`), которые уже есть в одном
+    из принятых абзацев письма: тема/ключевые слова повторяются («требования» дважды, «fintech, iGaming» дважды)."""
+    def content(text: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for word in _tokens(text):
+            stem = word.lower()[:5]
+            if len(word) >= min_len and stem not in stop and not any(x.startswith(stem) for x in stop):
+                out.setdefault(stem, word)
+        return out
+    mine = content(paragraph)
+    best: list[str] = []
+    for other in taken:
+        theirs = content(other)
+        shared = [mine[stem] for stem in mine if stem in theirs]
+        if len(shared) > len(best):
+            best = shared
+    return best
+
+
+def topic_problem(paragraph: str, taken: Sequence[str], stop: Sequence[str] = REPEAT_STOP_STEMS, min_shared: int = 2) -> str:
+    """19б: абзац повторяет тему другого абзаца письма (общих содержательных слов не меньше `min_shared`); "" — нормально."""
+    shared = shared_topics(paragraph, taken, stop)
+    return f"тема уже была в другом абзаце письма: {', '.join(shared)}" if len(shared) >= min_shared else ""
+
+
 JUDGE_CLASSES = {1: "новый факт", 2: "завышение роли", 3: "подмена смысла"}
 
 
@@ -695,6 +741,10 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                 problems.append(f"название компании в письме: {', '.join(found)}")
             if not problems and (opening := opening_problem(text, results, link)):
                 problems = [opening]
+            if not problems and (conn := connective_problem(text, results, cfg.connective_words, cfg.max_connectives)):
+                problems = [conn]
+            if not problems and (topic := topic_problem(text, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
+                problems = [topic]
             if not problems and (phrase := repeated_phrase(text, results)):
                 problems = [f"оборот уже был в письме: «{phrase}»"]
             fatal = False

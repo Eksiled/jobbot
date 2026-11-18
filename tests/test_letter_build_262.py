@@ -29,7 +29,7 @@ def test_cv_facts_skip_contacts_periods_education_and_keep_numbers():
 
 
 def test_evidence_count_thresholds_from_argument():
-    assert [lb.evidence_count(s) for s in (0, 1, 39, 40, 69, 70, 100)] == [0, 1, 1, 2, 2, 3, 3]
+    assert [lb.evidence_count(s) for s in (0, 1, 59, 60, 79, 80, 100)] == [0, 1, 1, 2, 2, 3, 3]
     assert lb.evidence_count(50, steps=((80, 3), (50, 2), (10, 1))) == 2
     assert lb.evidence_count(5, steps=((80, 3), (50, 2), (10, 1))) == 0
 

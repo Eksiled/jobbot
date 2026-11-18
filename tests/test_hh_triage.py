@@ -51,6 +51,7 @@ def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
                                             'apply': 'sent'}[choice]
         fetch.assert_awaited_once()
         cover.assert_called_once()
+        assert cover.call_args.kwargs['match_score'] == 90      # #264: число фактов — по мэтчу из карточки
         if choice == 'apply':
             apply.assert_awaited_once()
             assert apply.await_args.args[2] == 'edited cover'

@@ -122,6 +122,14 @@ async def _letter_inputs(ctx, key, vacancy_text):
     return attach, await asyncio.to_thread(letter_cv.cv_texts, ctx.app.root, cv_path)
 
 
+def _card_match(ctx, vacancy, key):
+    """#264: общий мэтч бота для письма — тот, что пользователь видит в карточке (профиль `key`, иначе общий `match_score`); нет — `None`."""
+    score = (_scores_of(ctx, vacancy, "[tg_outreach]") or {}).get(key, {}).get("score") if key else None
+    if type(score) is not int:
+        score = vacancy["match_score"]
+    return score if type(score) in (int, float) else None
+
+
 def _draft_warnings(ctx, profile, draft, vacancy_text):
     flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text))
     _, phrase_warns = confirm_lines(draft, vacancy_text)
@@ -390,7 +398,8 @@ async def outreach_task(ctx, vac_id):
             variant = letter_variant(style_gate.voice_of(ctx))
             cv_path, cv_texts = await _letter_inputs(ctx, chosen, vacancy["text"])
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                             with_signature=False, has_cv=bool(cv_path), cfg=ctx.app.cfg, cv_texts=cv_texts)
+                                             with_signature=False, has_cv=bool(cv_path), cfg=ctx.app.cfg, cv_texts=cv_texts,
+                                             match_score=_card_match(ctx, vacancy, chosen))
             draft = result.text
             draft_header = ((LOW_FACTS_NOTE if result.low_facts else "") + company_leak_warning(result.company_leak)
                             + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
@@ -632,7 +641,7 @@ async def _shadow_tick(ctx):
         try:
             _cv_path, cv_texts = await _letter_inputs(ctx, best_key, text)
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, text, profile, with_signature=False, has_cv=bool(_cv_path),
-                                             doubts=[], cfg=ctx.app.cfg, cv_texts=cv_texts)
+                                             doubts=[], cfg=ctx.app.cfg, cv_texts=cv_texts, match_score=score)
             draft, low_facts = result.text, result.low_facts
         except RuntimeError:
             ctx.log.warning('[tg_outreach] shadow draft failed', exc_info=True)
@@ -792,7 +801,7 @@ async def autopilot_tick(ctx):
         low_facts = False
         try:
             result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile, with_signature=False,
-                                             has_cv=bool(cv_path), doubts=[], cfg=ctx.app.cfg, cv_texts=cv_texts)
+                                             has_cv=bool(cv_path), doubts=[], cfg=ctx.app.cfg, cv_texts=cv_texts, match_score=score)
             draft, low_facts = result.text, result.low_facts
         except RuntimeError as exc:
             ctx.log.warning("[tg_outreach] ошибка генерации черновика: %s", type(exc).__name__)
@@ -848,9 +857,10 @@ async def mail_task(ctx, vac_id):
     profile = profile_for_vacancy(ctx, vacancy, "[tg_outreach]")
     if style_gate.style_missing(ctx) and await style_gate.ask(ctx) != style_gate.GO:
         return
-    _cv_path, cv_texts = await _letter_inputs(ctx, best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]")), vacancy["text"])
+    email_key = best_key_from_scores(_scores_of(ctx, vacancy, "[tg_outreach]"))
+    _cv_path, cv_texts = await _letter_inputs(ctx, email_key, vacancy["text"])
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
-                                     has_cv=True, cfg=ctx.app.cfg, cv_texts=cv_texts)
+                                     has_cv=True, cfg=ctx.app.cfg, cv_texts=cv_texts, match_score=_card_match(ctx, vacancy, email_key))
     draft = result.text
     warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
     keys = phrase_keys(draft, vacancy["text"])

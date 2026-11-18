@@ -448,6 +448,7 @@ def test_mail_task_keeps_signature():
     asyncio.run(mail_task(ctx, 1))
     assert ctx.textgen.outreach.call_args.kwargs.get('with_signature', True) is True
     assert ctx.textgen.outreach_draft.call_args.kwargs['has_cv'] is True
+    assert 'match_score' in ctx.textgen.outreach_draft.call_args.kwargs      # #264
 
 
 def test_mail_task_does_not_record_variant():
@@ -529,6 +530,7 @@ def test_autopilot_uses_same_cv_path_without_doubts_call(monkeypatch):
     asyncio.run(outreach.autopilot_tick(ctx))
     paths.assert_called_once()
     assert gen.outreach_draft.call_args.kwargs['has_cv'] is True and gen.outreach_draft.call_args.kwargs['doubts'] == []
+    assert gen.outreach_draft.call_args.kwargs['match_score'] == ctx.db.row['match_score']      # #264
     assert deliver.await_args.kwargs['cv_path'] == 'data/cv/first.pdf'
 
 

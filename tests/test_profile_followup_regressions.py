@@ -36,22 +36,15 @@ def test_missing_roles_alert_has_profile_path_only():
     assert '/panel → ⚙️ Настройки → 👔 Роли' in text and '/addrole' not in text
 
 
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
-def test_letters_use_profile_relocation_preset(method):
+def test_letters_use_profile_relocation_preset():
     cfg = Config()
     cfg.scoring_v2.country_groups = {'custom': ['Germany']}
     ready = Profile(location='Yerevan', scoring={'relocation_ready': ['custom']})
     other = Profile(location='Yerevan', scoring={'relocation_ready': []})
-    gen = TextGen.__new__(TextGen)
-    gen.generation_model = 'model'
-    gen.fallback = None
-    gen._call = Mock(return_value='Hello.')
-    gen.recruiter_doubts = Mock(return_value=[])
-    from core.text_gen import OUTREACH_RELOCATION_ASK_RULE, RELOCATION_ASK_RULE
-    rule = OUTREACH_RELOCATION_ASK_RULE if method == 'outreach' else RELOCATION_ASK_RULE
-    for profile, expected in ((ready, False), (other, True)):
-        getattr(gen, method)('On-site in Berlin', profile, cfg=cfg)
-        assert (rule.format(city='Yerevan') in gen._call.call_args.args[1]) is expected
+    from core.text_gen import _code_lines
+    for profile, expected in ((ready, False), (other, True)):       # #262: вопрос о релокации — кодовая строка
+        lines = _code_lines(profile, 'On-site in Berlin', russian=False, cfg=cfg)
+        assert any('Is relocation assistance available?' in line and 'Yerevan' in line for line in lines) is expected
 
 
 def test_deferred_card_uses_selected_profile():
@@ -122,9 +115,9 @@ def test_letter_methods_require_config(method):
 def test_internal_letter_config_is_required_keyword_only():
     import inspect
 
-    from core.text_gen import _location_rules
+    from core.text_gen import _code_lines
 
-    for method in (_location_rules, TextGen._outreach_with_doubts):
+    for method in (_code_lines, TextGen._letter):
         parameter = inspect.signature(method).parameters['cfg']
         assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
         assert parameter.default is inspect.Parameter.empty

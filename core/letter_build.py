@@ -1,0 +1,864 @@
+"""#262 (прототип): письмо-конструктор. Чистый домен без I/O.
+
+Что сказать — решает код (строки CV), как сказать — нейросеть (перефраз ОДНОЙ готовой строки). Здесь: разбор CV на строки-факты,
+число доказательств по силе совпадения, годы по периодам CV, сборка письма из блоков, проверка абзаца против своей строки CV
+(цифры, названия, должности, маркеры нейросети). Наборы приветствий/завершений, пороги и словари — параметры (`BuilderConfig`),
+не логика; значения по умолчанию — общие, не под конкретного человека.
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, fields, replace
+from datetime import date
+
+# ------------------------------------------------------------------ конфиг (значения по умолчанию) ------------------------------------------------------------------
+
+GREETINGS = {
+    "ru": ["Здравствуйте", "Добрый день"],
+    "en": ["Hello", "Good day"],
+}
+CLOSINGS = {
+    "ru": ["Буду рад обсудить детали.", "Если откликнется, готов рассказать подробнее.", "Готов ответить на вопросы, когда вам будет удобно.",
+           "Буду благодарен за обратную связь."],
+    "en": ["I would be glad to discuss the details.", "Happy to tell you more if it fits.", "Ready to answer any questions at a convenient time.",
+           "I would appreciate your feedback."],
+}
+# `length` манеры (short/medium/long) → потолок числа доказательств (решение 22)
+LENGTH_CAPS = {"short": 1, "medium": 2, "long": 3}
+ABBREVIATIONS = ("sr.", "jr.", "mr.", "mrs.", "ms.", "dr.", "vs.", "etc.", "e.g.", "i.e.", "approx.", "inc.", "ltd.",
+                 "т.е.", "т.д.", "т.п.", "т.к.", "т.н.", "напр.")      # точка после них не конец предложения (однозначные: «др.», «г.» бывают концом)
+ALLOWED_CAPITALIZED = ("Спасибо", "Thanks", "Thank", "Zoom", "Telegram", "LinkedIn", "CV", "Skype", "Meet", "Teams", "Google", "Email", "Резюме")
+PLACEHOLDERS = ("name", "specialty", "years", "years_text", "title")      # плейсхолдеры шаблона представления
+# сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
+STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
+# слова-уровни и общие слова, которые не считаются «специальностью» при подсчёте лет
+GENERIC_ROLE_WORDS = frozenset({"senior", "junior", "middle", "lead", "head", "chief", "principal", "старший", "младший", "ведущий",
+                                "tech", "hr", "it", "team", "manager"})
+MONTHS = {
+    "январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8, "сентябр": 9, "октябр": 10,
+    "ноябр": 11, "декабр": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+PRESENT = ("настоящее время", "настоящее", "н.в.", "по настоящее", "present", "now", "current")
+# связка-повтор «Ещё…»/«Also…»: слова (regex по границе слова), которых в письме не больше `max_connectives` раз
+CONNECTIVE_WORDS = (r"ещё", r"еще", r"также", r"also", r"plus")
+# общие слова профессии: их повтор между абзацами не считается повтором темы (стемы 5 знаков)
+REPEAT_STOP_STEMS = ("recru", "hirin", "candi", "кандид", "подбор", "найм", "нанима", "команд", "заказч", "client", "team", "работ", "рабо", "worke", "стороны")
+# маркеры нейросети (regex без учёта регистра): тире любое, дефис-тире между словами, двоеточие внутри фразы, пафос «X, а не Y»
+AI_MARKERS = (
+    r"[—–]", r"(?<=\S)\s+-\s+(?=\S)", r"(?<=[^\W\d_]):(?=\s|$)",
+    r"\bдля\s+меня\s+(?:[\w-]+\s+){0,3}(?:не\s+)?абстракци\w+", r"\bдля\s+меня\s+(?:\w+\s+){0,2}(?:это\s+)?(?:всегда\s+)?про\b",
+    r",\s*а\s+не\s+(?:ради|просто|только|для\s+того|чтобы|по\s+инерции|формально)\b", r"\bне\s+ради\b",
+    r"\bне\s+(?:просто|только)\s+[^,.!?]{1,60},?\s*(?:а|но)\b", r"\bnot\s+(?:just|only|merely|simply)\s+[^,.!?]{1,60},?\s+but\b",
+    r"\bfrom\s+the\s+ground\s+up\b", r"\bproven\s+track\s+record\b", r"\bpassion(?:ate)?\s+(?:for|about)\b",
+    r"\bbuilt\s+not\s+on\b", r"\brather\s+than\b", r",\s*not\s+(?:just\s+)?(?:a|an|the)\b",
+)
+# словарь «доменов и должностей»: группа синонимов (стемы ru+en); понятие в абзаце допустимо, только если оно есть в исходной строке CV
+DOMAIN_ROLE_GROUPS = (
+    ("крипт", "crypto", "web3", "блокч", "blockc"), ("финте", "fintech", "финанс", "financ"), ("igaming", "iгейм", "гейминг", "gaming", "казино", "casino"),
+    ("трейд", "trading", "trader", "hft"), ("банк", "bank"), ("транспорт", "transport", "логист", "logist"), ("ритейл", "retail", "торгов"),
+    ("медиц", "medic", "health", "здравоох"), ("образован", "educat"), ("страхов", "insur"), ("телеком", "telecom"), ("маркетпл", "marketpl"),
+    ("saas",), ("b2b",), ("b2c",), ("стартап", "startup"), ("корпорац", "corporat"),
+    ("рекрут", "recruit", "подбор", "найм", "нанима", "hiring"), ("менеджер", "manager", "manage", "нанимающ"), ("директор", "director"), ("руководит", "head of"),
+    ("лидер", "leader"), ("аналитик", "analyst"), ("разработч", "developer", "programmer"), ("инженер", "engineer"),
+    ("продакт", "product", "продукт"), ("проджект", "project", "проект"), ("hrbp", "бизнес-партн", "business partner"),
+    ("executive", "эксек"), ("c-level", "с-level"), ("тимлид", "team lead", "тим-лид"), ("консульт", "consult"), ("специалист", "specialist"),
+    ("координат", "coordinat"), ("сорсер", "sourcer"), ("хедхант", "headhunt"),
+)
+# строки CV, не являющиеся доказательством опыта (метки разделов)
+EXCLUDED_LABELS = ("формат работы", "языки", "languages", "язык", "локация", "location", "образование", "education", "relocat", "релокац", "work format", "format:")
+# числа словом: целое слово или начало слова (склонения: «двумя», «трёх», «пятнадцать», «twelve»)
+NUMBER_WORD_RE = re.compile(
+    r"^(?:дв(?:а|е|ух|ум|умя)|тр(?:и|ёх|ех|ем|ём|емя|ёмя)|четыр\w*|пят\w*|шест\w*|сем(?:ь|и|ью)|восем\w*|девят\w*|десят\w*|десять|"
+    r"\w*надцат\w*|двадцат\w*|тридцат\w*|сорок\w*|сто|сот(?:ня|ни|ен)\w*|тысяч\w*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"\w*teen|twenty|thirty|forty|fifty|hundred|thousand|dozen)$", re.IGNORECASE)
+# Смежная должность: фраза ставится КОДОМ перед первым доказательством (нейросеть её не пишет, поэтому проверка её не трогает)
+ADJACENT_INTRO = {
+    "ru": ["Похожие задачи мне уже приходилось решать.", "С похожими задачами я уже сталкивался.", "Похожим функционалом я уже занимался.",
+           "Задачи, близкие к этой роли, у меня были."],
+    "en": ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.",
+           "Tasks close to this role are familiar to me."],
+}
+# профессия для срока в представлении: (стем слова специальности, «в …» по-русски, «in …» по-английски); нет в таблице: «в этой сфере»
+PROFESSION_PHRASES = (
+    ("recru", "рекрутинге", "recruitment"), ("talen", "подборе персонала", "talent acquisition"), ("sourc", "сорсинге", "sourcing"),
+    ("proje", "управлении проектами", "project management"), ("produ", "управлении продуктом", "product management"),
+    ("analy", "аналитике", "analytics"), ("devel", "разработке", "software development"), ("marke", "маркетинге", "marketing"),
+    ("sales", "продажах", "sales"), ("accou", "бухгалтерии", "accounting"), ("desig", "дизайне", "design"),
+    ("рекру", "рекрутинге", "recruitment"), ("проек", "управлении проектами", "project management"),
+)
+# строка про вакансию в представлении: (с названием, без названия). Название вставляется дословно, как в вакансии
+VACANCY_LINES = {
+    "ru": [("Откликаюсь на вакансию «{title}».", "Откликаюсь на вашу вакансию."), ("Пишу по поводу вакансии «{title}».", "Пишу по поводу вашей вакансии."),
+           ("Хочу откликнуться на вакансию «{title}».", "Хочу откликнуться на вашу вакансию."),
+           ("Меня заинтересовала вакансия «{title}».", "Меня заинтересовала ваша вакансия.")],
+    "en": [("I'm applying for the \"{title}\" position.", "I'm applying for your open position."),
+           ("I'm writing about the \"{title}\" role.", "I'm writing about your open role."),
+           ("I would like to apply for the \"{title}\" position.", "I would like to apply for your open position.")],
+}
+# строка-резюме (срок опыта в заголовке CV) повторяет представление и в доказательства не берётся
+SUMMARY_PATTERNS = (r"\d+\+?[-\s]*(?:лет|год|years?|yrs?)\w*", r"\bопыт\w*\s+(?:работы\s+)?(?:в|на)\s+\w+\s+\d+",
+                    r"переезд|релокац|relocat", r"\b(?:английск|english|русск|russian)\w*\s*[-–—·:]?\s*(?:[abc][12]\b|родной|native|fluent)")
+# действие в строке: глагол прошедшего времени / 1 л. настоящего / страдательное причастие (ru), -ed/-ing и частые неправильные (en)
+ACTION_VERB_RE = (          # русские: прошедшее м. р. («выстроил»), 1 л. наст. («разрабатываю», «планирую»), причастие «реализован»
+    r"\b\w+(?:ал|ял|ил|ыл|ел|ул|ол|ёл)(?:ся)?\b|\b\w{3,}(?:аю|яю|ею|юсь|усь|ирую)\b|\b\w{2,}(?:ирован|ёван|ован)(?:а|ы|о)?\b")
+ACTION_VERB_EN_RE = (       # английские: только в строках на латинице («Ran», «built», «refined»)
+    r"\b\w{3,}(?:ed|ing)\b|\b(?:ran|led|built|took|made|set|sent|kept|did|wrote|drove|grew|won|held|cut|met|spoke|got|put|hired)\b")
+NOTE_SEPARATORS = (" · ", " | ", " - ")      # «заголовок/роль · пометка»: без глагола это пометка, а не описание действия
+NOTE_HEADING_WORDS = 12                      # «заголовок · пометка» не длиннее стольких слов — пометка
+NOTE_MAX_WORDS = 6                           # строка без глагола и без разделителя короче этого — пометка; длиннее — описание (15а)
+# оценочные слова: в абзаце допустимы, только если есть в исходной строке CV (стемы, без учёта регистра)
+EVALUATIVE_STEMS = (
+    "быстр", "в сжатые", "сжат", "успешн", "эффективн", "стабильн", "высок", "без потер", "широк", "больш", "огромн", "значитель",
+    "отличн", "лучш", "сильн", "ключев", "уверенн", "качествен", "оперативн", "масштабн", "глубок", "серьёзн", "серьезн", "многочисл",
+    "десятк", "сотн", "много", "многих", "множеств", "немало", "несколько", "постоянн", "всегда", "регулярн", "активн", "результативн", "безупречн", "надёжн", "надежн",
+    "quick", "fast", "rapid", "success", "effective", "efficient", "stable", "strong", "excellent", "extensive", "significant", "key",
+    "directly", "always", "consistent", "high", "large", "wide", "deep", "proven", "reliable", "constantly", "dozens", "hundreds", "many", "numerous", "several", "lots",
+)
+
+
+@dataclass
+class BuilderConfig:
+    greetings: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in GREETINGS.items()})
+    closings: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in CLOSINGS.items()})
+    strength_steps: tuple[tuple[int, int], ...] = STRENGTH_STEPS
+    generic_role_words: frozenset[str] = GENERIC_ROLE_WORDS
+    ai_markers: tuple[str, ...] = AI_MARKERS
+    domain_groups: tuple[tuple[str, ...], ...] = DOMAIN_ROLE_GROUPS
+    excluded_labels: tuple[str, ...] = EXCLUDED_LABELS
+    summary_patterns: tuple[str, ...] = SUMMARY_PATTERNS
+    evaluative_stems: tuple[str, ...] = EVALUATIVE_STEMS
+    profession_phrases: tuple[tuple[str, str, str], ...] = PROFESSION_PHRASES
+    vacancy_lines: dict[str, list[tuple[str, str]]] = field(default_factory=lambda: {k: list(v) for k, v in VACANCY_LINES.items()})
+    adjacent_intro: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ADJACENT_INTRO.items()})
+    min_fact_words: int = 6
+    max_evidence: int = 3
+    max_sentences: int = 2          # абзац-доказательство: 1–2 короткие фразы
+    connective_words: tuple[str, ...] = CONNECTIVE_WORDS
+    max_connectives: int = 1        # «Ещё…» и подобные связки: не чаще стольких раз на письмо
+    repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
+    repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
+    abbreviations: tuple[str, ...] = ABBREVIATIONS      # сокращения: точка после них не граница предложения (trim_lists)
+    allowed_capitalized: tuple[str, ...] = ALLOWED_CAPITALIZED      # слова с заглавной, не считающиеся именами в наборах установки
+    max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
+    intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
+    length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
+    length_default: str = "medium"  # нет манеры / значение не из таблицы — как у этого значения
+
+    @classmethod
+    def from_mapping(cls, data: dict) -> BuilderConfig:
+        """Конфиг из словаря (`letters.builder` из config.yaml): известные ключи заменяют значения по умолчанию, списки → кортежи."""
+        base = cls()
+        known = {f.name for f in fields(cls)}
+        out = {}
+        for key, value in (data or {}).items():
+            if key not in known or value is None:
+                continue
+            if key == "strength_steps":
+                value = tuple((int(a), int(b)) for a, b in value)
+            elif key == "vacancy_lines":
+                value = {lang: [(str(a), str(b)) for a, b in items] for lang, items in value.items()}
+            elif key == "length_caps":
+                value = {str(k): int(v) for k, v in value.items()}
+            elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
+                value = {lang: list(items) for lang, items in value.items()}
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "abbreviations", "allowed_capitalized"):
+                value = tuple(value)
+            elif key == "generic_role_words":
+                value = frozenset(value)
+            out[key] = value
+        return replace(base, **out)
+
+
+# ------------------------------------------------------------------ разбор CV ------------------------------------------------------------------
+
+_CONTACT = re.compile(r"@|\bhttps?://|\blinkedin\b|\bemail\b|\bтелефон\b", re.IGNORECASE)
+_PERIOD_LINE = re.compile(r"^\W*(?:\w+\s+)?\d{4}\s*[-–—]\s*(?:\w+\s+)?(?:\d{4}|настоящ|present)", re.IGNORECASE)
+_EDU = re.compile(r"\b(?:университет|university|бакалавр|bachelor|магистр|master|институт)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Fact:
+    number: int      # номер строки CV (с 1) — как в отчёте и в ответе нейросети
+    text: str
+
+
+_STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё])\d")      # число само по себе (не «L2», «C1», «Web3»)
+
+
+def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int = NOTE_HEADING_WORDS) -> bool:
+    """Строка-пометка (9а, смягчено 15а): короткая строка без описания действия, которую нет смысла пересказывать. Пометка:
+    (а) «заголовок · пометка» / «Проект - Название» (разделитель, не длиннее `heading_words` слов), если нет глагола или это заголовок
+    (слова с заглавной, без нормального предложения) либо разделитель « · » / « | »; (б) нет глагола и не длиннее `max_words` слов.
+    Описание без глагола («Полный цикл от брифа до оффера, работа с заказчиками…») и любая строка с глаголом без разделителя — не пометка."""
+    pattern = ACTION_VERB_EN_RE if _cyrillic_share(line) == 0 else ACTION_VERB_RE      # «Matching»/«iGaming» в русской строке — не глагол
+    has_verb = bool(re.search(pattern, line, re.IGNORECASE))
+    words = re.findall(r"[^\W\d_]{2,}", line)
+    if any(sep in f" {line} " for sep in NOTE_SEPARATORS) and len(words) <= heading_words:
+        dot = any(sep in f" {line} " for sep in (" · ", " | "))
+        titled = sum(1 for w in words if w[:1].isupper()) / len(words) >= 0.6 if words else False
+        if not has_verb or dot or titled:
+            return True
+    return not has_verb and len(words) <= max_words
+
+
+def _split_sentences(line: str, abbreviations: Sequence[str]) -> list[tuple[str, str]]:
+    """[(часть, разделитель после неё)]: границы `;` `.` `!` `?` `…` + пробел; точка после сокращения (`abbreviations`) границей не считается.
+    Разделители сохраняются как есть (склейка возвращает исходную строку)."""
+    known = {a.lower() for a in abbreviations}
+    out, start = [], 0
+    for m in re.finditer(r"(?<=[;.!?…])(\s+)", line):
+        last_word = line[start:m.start()].split()[-1].lower() if line[start:m.start()].split() else ""
+        if line[m.start() - 1] == "." and last_word in known:
+            continue
+        out.append((line[start:m.start()], m.group(1)))
+        start = m.end()
+    out.append((line[start:], ""))
+    return out
+
+
+def trim_lists(line: str, max_items: int = 4, keep: int = 3, abbreviations: Sequence[str] = ABBREVIATIONS) -> str:
+    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждом предложении (границы `;` `.` `!` `?` `…`, кроме точки после
+    сокращения из `abbreviations`) элементов через запятую (вне скобок) / «и» / «and» больше `max_items` — остаются первые `min(keep, max_items)`.
+    Соседние предложения не склеиваются и не режутся друг через друга; разделители между ними сохраняются как были. Детерминированно;
+    остальной текст и короткие перечни не трогаются."""
+    keep = max(1, min(keep, max_items))
+    out = []
+    for part, sep in _split_sentences(line or "", abbreviations):
+        items, buf, depth = [], [], 0
+        for ch in part:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+            if ch == "," and depth == 0:
+                items.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        items.append("".join(buf))
+        items = [x for x in items if x.strip()]
+        last = re.split(r"\s+(?:и|and)\s+", items[-1].strip()) if items else []
+        count = len(items) - 1 + len(last)
+        if count > max_items and len(items) > keep:
+            tail = re.search(r"[;.!?…]+\s*$", part)
+            kept = ", ".join(x.strip() for x in items[:keep]).rstrip(";.!?…, ")
+            out.append(kept + (tail.group().strip() if tail else "") + sep)
+        else:
+            out.append(part + sep)
+    return "".join(out)
+
+
+def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
+             summary: Sequence[str] = SUMMARY_PATTERNS) -> list[Fact]:
+    """Строки CV, пригодные как факт-доказательство: достаточно длинные, не контакты/образование/периоды/строки-резюме, не пометки без
+    действия (9а) и без чисел (10б: строки с результатами в числах в доказательства не берутся, «цифры — в резюме»). Номер — номер строки CV."""
+    facts = []
+    for number, raw in enumerate((cv_text or "").split("\n"), 1):
+        line = raw.strip(" \t•·-–—*")
+        if (len(re.findall(r"[^\W\d_]{2,}", line)) < min_words or _CONTACT.search(line) or _EDU.search(line) or _PERIOD_LINE.match(line)
+                or line.lower().startswith(tuple(excluded)) or any(re.search(p, line, re.IGNORECASE) for p in summary)
+                or _STANDALONE_NUMBER.search(line) or is_note_line(line)):
+            continue
+        facts.append(Fact(number, line))
+    return facts
+
+
+# ------------------------------------------------------------------ годы по периодам ------------------------------------------------------------------
+
+_MONTH_WORD = r"[A-Za-zА-Яа-яЁё]+"
+_PERIOD = re.compile(
+    rf"(?:(?P<m1>{_MONTH_WORD})\s+)?(?P<y1>(?:19|20)\d{{2}})\s*[-–—]\s*"
+    rf"(?:(?P<m2>{_MONTH_WORD})\s+(?P<y2>(?:19|20)\d{{2}})|(?P<y2b>(?:19|20)\d{{2}})|(?P<now>настоящее\s+время|н\.\s?в\.|present|now))", re.IGNORECASE)
+
+
+def _month(word: str | None) -> int | None:
+    if not word:
+        return None
+    low = word.lower()
+    for stem, number in sorted(MONTHS.items(), key=lambda kv: -len(kv[0])):
+        if low.startswith(stem):
+            return number
+    return None
+
+
+def _ordinal(year: int, month: int | None) -> float:
+    """Время в годах; год без месяца — середина года (договорённость прототипа: «2023–2024» = ровно один год)."""
+    return year + ((month - 1) / 12 if month else 0.5)
+
+
+@dataclass(frozen=True)
+class Job:
+    line: int
+    start: float
+    end: float
+    role_text: str      # строка периода и соседние строки-заголовки (для сверки со специальностью)
+
+
+def parse_jobs(cv_text: str, today: date) -> list[Job]:
+    """Периоды работы из CV: строка с «Месяц ГГГГ - Месяц ГГГГ / настоящее время». Роль — эта строка и 3 соседние (заголовки)."""
+    lines = (cv_text or "").split("\n")
+    jobs = []
+    for i, line in enumerate(lines):
+        for m in _PERIOD.finditer(line):
+            start = _ordinal(int(m.group("y1")), _month(m.group("m1")))
+            if m.group("now"):
+                end = today.year + (today.month - 1) / 12
+            elif m.group("y2"):
+                end = _ordinal(int(m.group("y2")), _month(m.group("m2")))
+            else:
+                end = _ordinal(int(m.group("y2b")), None)
+            if end < start:
+                continue
+            around = [lines[j] for j in range(max(0, i - 1), min(len(lines), i + 3)) if len(lines[j]) <= 140]
+            jobs.append(Job(i + 1, start, end, " ".join(around)))
+    return jobs
+
+
+def specialty_stems(specialty: str, generic: frozenset[str] = GENERIC_ROLE_WORDS) -> list[str]:
+    """Стемы (5 знаков) значимых слов специальности: «Senior IT Recruiter» → ['recru']."""
+    words = re.findall(r"[^\W\d_]{4,}", (specialty or "").lower())
+    return sorted({w[:5] for w in words if w not in generic})
+
+
+def specialty_years(cv_text: str, specialty: str, today: date, generic: frozenset[str] = GENERIC_ROLE_WORDS) -> int:
+    """Полных лет по должностям специальности (объединение периодов, перекрытия не считаются дважды). 0 — нет подходящих периодов."""
+    stems = specialty_stems(specialty, generic)
+    if not stems:
+        return 0
+    spans = sorted((j.start, j.end) for j in parse_jobs(cv_text, today) if any(s in j.role_text.lower() for s in stems))
+    total, cur_start, cur_end = 0.0, None, None
+    for start, end in spans:
+        if cur_end is None or start > cur_end:
+            if cur_end is not None:
+                total += cur_end - cur_start
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    if cur_end is not None:
+        total += cur_end - cur_start
+    return int(total + 1e-9)
+
+
+_YEARS_REQ = re.compile(r"(?:(?<!\w)от\s+)?(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?(?:лет|года|год|years?|yrs?)\b", re.IGNORECASE)
+_EXPERIENCE_WORD = re.compile(r"опыт|стаж|experience", re.IGNORECASE)
+
+
+def required_years(vacancy_text: str) -> int | None:
+    """Срок опыта в годах, который строго называет вакансия (наименьшее из названных): в одном предложении/строке есть
+    «опыт/experience» и «N лет/years». `None` — вакансия срок не требует."""
+    found = []
+    for chunk in re.split(r"[\n.;!?]", vacancy_text or ""):
+        if _EXPERIENCE_WORD.search(chunk):
+            found += [int(m.group(1)) for m in _YEARS_REQ.finditer(chunk)]
+    return min(found) if found else None
+
+
+# ------------------------------------------------------------------ сила совпадения ------------------------------------------------------------------
+
+def evidence_count(score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STEPS) -> int:
+    """Число доказательств по оценке совпадения 0..100: первая ступень (порог, число), для которой score >= порога; ниже всех — 0."""
+    for threshold, count in sorted(steps, reverse=True):
+        if score >= threshold:
+            return count
+    return 0
+
+
+def evidence_cap(length: str | None, cfg: BuilderConfig) -> int:
+    """Потолок доказательств по `length` манеры (решение 22); нет манеры или значения нет в таблице — потолок `length_default`; не больше `max_evidence`."""
+    cap = cfg.length_caps.get(length or "", cfg.length_caps.get(cfg.length_default, cfg.max_evidence))
+    return max(0, min(cap, cfg.max_evidence))
+
+
+def render_intro(template: str, values: dict[str, str]) -> str | None:
+    """Шаблон представления с подставленными значениями; нужного значения нет (срок, вакансия) — None (берётся обычное представление)."""
+    out = template
+    for key in PLACEHOLDERS:
+        token = "{" + key + "}"
+        if token in out:
+            if not values.get(key):
+                return None
+            out = out.replace(token, values[key])
+    return out
+
+
+def similarity(a: str, b: str) -> float:
+    """Доля общих слов (стемы 5 знаков) двух строк: Жаккар. 1.0 — одни и те же слова."""
+    sa, sb = _stems(a), _stems(b)
+    return len(sa & sb) / len(sa | sb) if sa | sb else 0.0
+
+
+def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4,
+                  groups: Sequence[Sequence[int]] = ()) -> list[Fact]:
+    """Строки CV, названные нейросетью (по номерам, лучшие первыми), которые есть среди фактов. Почти одинаковая строка (общих слов не
+    меньше `similar`, страховка) или та, что нейросеть пометила как строку с тем же смыслом (`groups`, только номера), пропускается:
+    остаётся более сильная. Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
+    by_number = {f.number: f for f in facts}
+    ranked: list[Fact] = []
+    for n in numbers:
+        fact = by_number.get(n)
+        if fact is None or fact in ranked or any(similarity(fact.text, c.text) >= similar for c in ranked):
+            continue
+        if any(n in g and c.number in g for g in groups for c in ranked):
+            continue
+        ranked.append(fact)
+    return ranked
+
+
+# ------------------------------------------------------------------ имя, приветствие, представление ------------------------------------------------------------------
+
+_TRANSLIT = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k",
+             "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts",
+             "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"}
+
+
+def first_name(full_name: str, russian: bool) -> str:
+    """Имя для представления: первое слово ФИО; в английском письме — транслитерация, если имя кириллицей."""
+    name = (full_name or "").strip().split(" ")[0] if (full_name or "").strip() else ""
+    if russian or not re.search(r"[А-Яа-яЁё]", name):
+        return name
+    out = "".join(_TRANSLIT.get(ch.lower(), ch) for ch in name)
+    return out[:1].upper() + out[1:]
+
+
+def greeting(russian: bool, cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "") -> str:
+    """Официальное приветствие из набора вариантов; имя рекрутёра — если знаем."""
+    word = rng.choice(cfg.greetings["ru" if russian else "en"])
+    return f"{word}, {recruiter_name.strip()}!" if recruiter_name.strip() else f"{word}!"
+
+
+def specialty_label(headline: str) -> str:
+    """Специальность для представления: первый сегмент заголовка профиля («HR Tech PM | Lead | Ops» → «HR Tech PM»)."""
+    return re.split(r"\s*[|/;]\s*", (headline or "").strip())[0].strip()
+
+
+_DANGLING = re.compile(r"(?:^|(?<=\s))(?:at|@|from|for|with|в|на|из|для|c|с)\s*$", re.IGNORECASE)
+
+
+def clean_specialty(text: str) -> str:
+    """Специальность после удаления названия компании из заголовка («Recruiter at » → «Recruiter»): висящие предлоги и знаки по краям
+    убираются. Пустая строка — специальности в представлении не пишем."""
+    out = re.sub(r"[(\[]\s*[)\]]", " ", text or "")
+    out = re.sub(r"\s+", " ", out).strip(" ,;:-–—|/")
+    for _ in range(3):
+        trimmed = _DANGLING.sub("", out).strip(" ,;:-–—|/")
+        if trimmed == out:
+            break
+        out = trimmed
+    return out
+
+
+def verified_title(candidate: str, vacancy_text: str, max_len: int = 100) -> str:
+    """Название роли из поста (12а): нейросеть приводит его к именительному падежу, код принимает, только если слова те же: каждое слово
+    названия совпадает по основе (первые 5 знаков; короткие слова целиком) со словом текста вакансии. Иначе "" (в представлении будет
+    нейтрально «на вашу вакансию»)."""
+    cand = re.sub(r"\s+", " ", (candidate or "").strip(" \t\"'«»“”"))
+    if not cand or len(cand) > max_len:
+        return ""
+    words = [w.lower() for w in _tokens(cand)]
+    if not words:
+        return ""
+    post = {w.lower() for w in _tokens(vacancy_text)}
+    post_stems = {w[:5] for w in post}
+    for w in words:
+        if (w[:5] not in post_stems) if len(w) >= 5 else (w not in post):
+            return ""
+    return cand
+
+
+def profession_phrase(specialty: str, russian: bool, cfg: BuilderConfig | None = None) -> str:
+    """Профессия для срока («рекрутинге» / «recruitment») по специальности; стаж в профессии, а не на должности лида. Нет в таблице: «этой сфере»."""
+    cfg = cfg or BuilderConfig()
+    low = (specialty or "").lower()
+    for stem, ru, en in cfg.profession_phrases:
+        if stem in low:
+            return ru if russian else en
+    return "этой сфере" if russian else "this field"
+
+
+def introduction(name: str, specialty: str, years: int | None, russian: bool, title: str = "", cfg: BuilderConfig | None = None,
+                 rng: random.Random | None = None) -> str:
+    """Представление: как зовут, специальность, годы (если `years`) и ОБЯЗАТЕЛЬНО на какую вакансию откликаемся: название дословно из
+    вакансии; нет названия — «на вашу вакансию». Формулировка и порядок (имя первым или вакансия первой) — случайно из наборов."""
+    cfg = cfg or BuilderConfig()
+    rng = rng or random.Random(0)
+    lang = "ru" if russian else "en"
+    clean_title = (re.sub(r"\s+", " ", (title or "").strip()))
+    clean_title = clean_title[:1].upper() + clean_title[1:]
+    if templates := cfg.intro_templates.get(lang):          # шаблон установки (правка человека): нужного значения нет — обычное представление
+        rendered = render_intro(rng.choice(templates), {"name": name, "specialty": specialty, "years": str(years or ""),
+                                                     "years_text": years_phrase(years, russian) if years else "", "title": clean_title})
+        if rendered:
+            return rendered
+    if russian:
+        who = f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}."
+        if years:
+            who += f" В {profession_phrase(specialty, True, cfg)} {years_phrase(years, True)}."
+    else:
+        who = f"My name is {name}, I am a {specialty}." if specialty else f"My name is {name}."
+        if years:
+            who += f" {years_phrase(years, False)} in {profession_phrase(specialty, False, cfg)}."
+    with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
+    clean = re.sub(r"\s+", " ", (title or "").strip())
+    clean = clean[:1].upper() + clean[1:]
+    vacancy = with_title.format(title=clean) if clean else without
+    return f"{who} {vacancy}" if rng.random() < 0.5 else f"{vacancy} {who}"
+
+
+def years_phrase(n: int, russian: bool) -> str:
+    """Срок со склонённым словом: «1 год» / «2 года» / «5 лет» / «1 year» / «6 years» (плейсхолдер `{years_text}` шаблона представления)."""
+    return f"{n} {_ru_years(n)}" if russian else f"{n} {'year' if n == 1 else 'years'}"
+
+
+def _ru_years(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "год"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "года"
+    return "лет"
+
+
+def is_adjacent(vacancy_title: str, specialty: str, generic: frozenset[str] = GENERIC_ROLE_WORDS) -> bool:
+    """Вакансия на смежную должность: в её названии нет ни одного значимого слова специальности."""
+    stems = specialty_stems(specialty, generic)
+    return bool(stems) and not any(s in (vacancy_title or "").lower() for s in stems)
+
+
+# ------------------------------------------------------------------ проверка абзаца ------------------------------------------------------------------
+
+def _tokens(text: str) -> list[str]:
+    """Слова без цифр и подчёркиваний; дефисные составные («C-level», «код-ревью») режутся на части."""
+    return re.findall(r"[^\W\d_]+", text or "")
+
+
+def _stems(text: str, n: int = 5, min_len: int = 3) -> set[str]:
+    return {w.lower()[:n] for w in _tokens(text) if len(w) >= min_len}
+
+
+def _cyrillic_share(text: str) -> float:
+    letters = re.findall(r"[^\W\d_]", text or "")
+    return sum(1 for ch in letters if "а" <= ch.lower() <= "я" or ch.lower() == "ё") / len(letters) if letters else 0.0
+
+
+def marker_hits(text: str, markers: Sequence[str] = AI_MARKERS) -> list[str]:
+    found: list[str] = []
+    for marker in markers:
+        try:
+            for m in re.finditer(marker, text or "", re.IGNORECASE):
+                snippet = (m.group().strip() or m.group())[:40]
+                if snippet not in found:
+                    found.append(snippet)
+        except re.error:
+            continue
+    return found
+
+
+def digit_hits(text: str) -> list[str]:
+    """Цифры и числа словом («три», «two»): в доказательствах чисел нет вообще."""
+    found = re.findall(r"(?<![^\W\d_])\d+(?:[.,]\d+)*", text or "")          # «L2», «C1» из строки CV — названия, не числа
+    for word in re.findall(r"[^\W\d_]+", text or ""):
+        if NUMBER_WORD_RE.match(word):
+            found.append(word.lower())
+    return found
+
+
+def _concepts(text: str, groups: Sequence[Sequence[str]]) -> set[int]:
+    low = (text or "").lower()
+    return {i for i, group in enumerate(groups) if any(stem in low for stem in group)}
+
+
+def new_terms(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderConfig, cv_text: str = "") -> list[str]:
+    """Названия, должности и домены в абзаце, которых нет в исходной строке CV.
+    (а) имя собственное (с заглавной в середине предложения) и, в русском абзаце, слово латиницей, которых нет в строке;
+    (б) понятие из словаря доменов/должностей (группы синонимов ru+en), которого нет в строке;
+    (в) только когда абзац и строка на одном языке: слово из вакансии (6+ знаков), которого нет ни в строке, ни во всём CV.
+    Сверка по стемам (5 знаков), склонения не мешают."""
+    src = _stems(source_line, min_len=2)
+    cross = (_cyrillic_share(paragraph) >= 0.5) != (_cyrillic_share(source_line) >= 0.5)      # письмо и строка CV на разных языках
+    ru_paragraph = _cyrillic_share(paragraph) >= 0.5
+    bad: list[str] = []
+    seen: set[str] = set()
+
+    def add(word: str) -> None:
+        if word.lower() not in seen:
+            seen.add(word.lower())
+            bad.append(word)
+
+    for sentence in re.split(r"(?<=[.!?])\s+", paragraph or ""):
+        words = re.findall(r"[A-Za-zА-Яа-яЁё][\w+#-]*", sentence)
+        for pos, word in enumerate(words):
+            parts = [w.lower()[:5] for w in _tokens(word) if len(w) >= 2]
+            if parts and all(p in src for p in parts):
+                continue
+            latin = bool(re.search(r"[A-Za-z]{2,}", word))
+            if (ru_paragraph and latin) or (pos > 0 and word[:1].isupper() and len(word) > 2):
+                add(word)
+    para_concepts = _concepts(paragraph, cfg.domain_groups)
+    source_concepts = _concepts(source_line, cfg.domain_groups)
+    for i in sorted(para_concepts - source_concepts):
+        word = next((w for w in re.findall(r"[^\W\d_][\w-]*", paragraph) if any(st in w.lower() for st in cfg.domain_groups[i])), cfg.domain_groups[i][0])
+        add(word)
+    if not cross:
+        vac, cv_vocab = _stems(vacancy_text), _stems(cv_text) | src
+        for word in _tokens(paragraph):
+            low = word.lower()
+            if len(word) >= 6 and low[:5] in vac and low[:5] not in cv_vocab:
+                add(word)
+    return bad
+
+
+def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS) -> list[str]:
+    """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе.
+    Строки с числами в доказательства не берутся вовсе, поэтому исключений нет."""
+    src = (source_line or "").lower()
+    found: list[str] = []
+    for stem in stems:
+        for m in re.finditer(rf"\b{re.escape(stem)}\w*", (paragraph or "").lower()):
+            if stem not in src and m.group() not in found:
+                found.append(m.group())
+    return found
+
+
+_LEADING_PRONOUNS = frozenset({"i", "we", "my", "our", "я", "мы", "мой", "моя", "мои", "это", "also", "then", "ещё", "еще", "также"})
+
+
+def opening_word(paragraph: str) -> str:
+    """Первое значимое слово абзаца (без местоимений «I/Я/we/…»), стем 5 знаков, нижний регистр."""
+    for word in _tokens(paragraph):
+        if word.lower() not in _LEADING_PRONOUNS and len(word) >= 3:       # предлоги («С нуля») пропускаются
+            return word.lower()[:5]
+    return ""
+
+
+def repeated_phrase(paragraph: str, taken: Sequence[str], n: int = 3) -> str:
+    """Оборот из `n` слов подряд (по основам), который уже был в другом абзаце письма («Раньше этого не было» дважды); "" — нет повтора."""
+    def grams(text: str) -> set[tuple[str, ...]]:
+        words = [w.lower()[:5] for w in _tokens(text)]
+        return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+    seen = set().union(*(grams(t) for t in taken)) if taken else set()
+    for gram in grams(paragraph):
+        if gram in seen:
+            return " ".join(gram)
+    return ""
+
+
+def opening_problem(paragraph: str, taken: Sequence[str], link_phrase: str = "") -> str:
+    """Начало абзаца повторяет начало другого абзаца письма или глагол связки про смежную должность («Занимался… Занимался…»); "" — нормально.
+    `taken` — тексты уже принятых абзацев."""
+    word = opening_word(paragraph)
+    if not word:
+        return ""
+    if any(opening_word(t) == word for t in taken):
+        return f"начало как у соседнего абзаца: {word}"
+    if link_phrase and word in _stems(link_phrase, min_len=4):
+        return f"начало повторяет связку: {word}"
+    return ""
+
+
+def connective_count(text: str, words: Sequence[str] = CONNECTIVE_WORDS) -> int:
+    """Сколько раз в тексте встречаются слова-связки («Ещё», «Also»): по границе слова, без учёта регистра."""
+    return sum(len(re.findall(rf"(?<![^\W\d_])(?:{w})(?![^\W\d_])", text or "", re.IGNORECASE)) for w in words)
+
+
+def connective_problem(paragraph: str, taken: Sequence[str], words: Sequence[str] = CONNECTIVE_WORDS, limit: int = 1) -> str:
+    """Связка «Ещё…» повторяется: всего в письме (принятые абзацы и этот) больше `limit` раз; "" — нормально. Один абзац сам по себе
+    может нести связку, если в остальных её не было."""
+    total = connective_count(paragraph, words) + sum(connective_count(t, words) for t in taken)
+    return f"однообразная связка «Ещё/Also»: уже {total} раз(а) в письме, нужно не больше {limit}" if total > limit else ""
+
+
+def shared_topics(paragraph: str, taken: Sequence[str], stop: Sequence[str] = REPEAT_STOP_STEMS, min_len: int = 5) -> list[str]:
+    """Содержательные слова абзаца (от `min_len` знаков, стем 5 знаков, без общих слов профессии `stop`), которые уже есть в одном
+    из принятых абзацев письма: тема/ключевые слова повторяются («требования» дважды, «fintech, iGaming» дважды)."""
+    def content(text: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for word in _tokens(text):
+            stem = word.lower()[:5]
+            if len(word) >= min_len and stem not in stop and not any(x.startswith(stem) for x in stop):
+                out.setdefault(stem, word)
+        return out
+    mine = content(paragraph)
+    best: list[str] = []
+    for other in taken:
+        theirs = content(other)
+        shared = [mine[stem] for stem in mine if stem in theirs]
+        if len(shared) > len(best):
+            best = shared
+    return best
+
+
+def topic_problem(paragraph: str, taken: Sequence[str], stop: Sequence[str] = REPEAT_STOP_STEMS, min_shared: int = 2) -> str:
+    """19б: абзац повторяет тему другого абзаца письма (общих содержательных слов не меньше `min_shared`); "" — нормально."""
+    shared = shared_topics(paragraph, taken, stop)
+    return f"тема уже была в другом абзаце письма: {', '.join(shared)}" if len(shared) >= min_shared else ""
+
+
+JUDGE_CLASSES = {1: "новый факт", 2: "завышение роли", 3: "подмена смысла"}
+
+
+_SELF_NEGATION = re.compile(r"пропуск\s+детал|не\s+(?:является\s+)?расхожден|не\s+новый\s+факт|не\s+(?:является\s+)?ошибк|omission|"
+                             r"not\s+a\s+discrepancy|не\s+считается", re.IGNORECASE)
+
+
+def parse_judge(reply: str) -> list[str] | None:
+    """Ответ судьи смысла (14в): JSON {"ok": bool, "issues": [{"class": 1|2|3, "text": "...", "is_discrepancy": bool}]}. Классы: 1 новый факт;
+    2 завышение роли/уровня; 3 подмена или переворот смысла. Отказ — только если есть хотя бы один issue с `is_discrepancy=true` одного из трёх
+    классов (нет поля — считается true); issue, который сам себя отрицает («пропуск деталей», «не расхождение», «omission»), не отказ.
+    `[]` — абзац проходит; список «класс N (название): текст» — расхождения; `None` — ответ не разобран (сбой ≠ «чисто»: без подтверждения
+    абзац не идёт). Строки вместо объектов принимаются как расхождения (если не самоотрицание)."""
+    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group())
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    ok = data.get("ok")
+    raw = data.get("issues") or []
+    issues: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            text = str(item.get("text") or "").strip()
+            try:
+                cls = int(item.get("class"))
+            except (TypeError, ValueError):
+                cls = 0
+            flag = item.get("is_discrepancy")
+            if cls in JUDGE_CLASSES and flag is not False and not _SELF_NEGATION.search(text):
+                issues.append(f"класс {cls} ({JUDGE_CLASSES[cls]}): {text or 'расхождение не названо'}")
+        elif str(item).strip() and not _SELF_NEGATION.search(str(item)):
+            issues.append(str(item).strip())
+    if issues:
+        return issues
+    if ok is False and not raw:
+        return ["расхождение не названо"]
+    if ok is True or ok is False:
+        return []                          # расхождений нужных классов нет (issue с is_discrepancy=false / самоотрицанием не отказ)
+    return None
+
+
+def longest_list(paragraph: str) -> int:
+    """Самый длинный перечень в абзаце: число элементов через запятую / «и» / «and» / «;» в одной фразе."""
+    best = 0
+    for sentence in re.split(r"(?<=[.!?])\s+", paragraph or ""):
+        best = max(best, len([x for x in re.split(r",|;|\s+и\s+|\s+and\s+", sentence) if x.strip()]))
+    return best
+
+
+def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderConfig, cv_text: str = "") -> list[str]:
+    """Причины отказа абзацу-доказательству; пусто — прошёл. Проверка кодом, без нейросети."""
+    problems = []
+    if not (paragraph or "").strip():
+        return ["пусто"]
+    if digits := digit_hits(paragraph):
+        problems.append(f"цифры: {', '.join(digits)}")
+    if markers := marker_hits(paragraph, cfg.ai_markers):
+        problems.append(f"маркеры нейросети: {', '.join(markers)}")
+    if len([x for x in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if x]) > cfg.max_sentences:
+        problems.append(f"длиннее {cfg.max_sentences} фраз")
+    if (items := longest_list(paragraph)) > cfg.max_list_items:
+        problems.append(f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
+    if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
+        problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
+    if terms := new_terms(paragraph, source_line, vacancy_text, cfg, cv_text):
+        problems.append(f"нет в строке CV: {', '.join(terms)}")
+    return problems
+
+
+def cv_for_language(cv_texts: Sequence[str], russian: bool) -> str | None:
+    """Из текстов CV профиля — тот, что на языке письма (язык — по тексту, не по имени файла); `None` — такого CV нет."""
+    for text in cv_texts:
+        if (_cyrillic_share(text) >= 0.5) == russian:
+            return text
+    return None
+
+
+# ------------------------------------------------------------------ сборка ------------------------------------------------------------------
+
+def closing(russian: bool, cfg: BuilderConfig, rng: random.Random) -> str:
+    return rng.choice(cfg.closings["ru" if russian else "en"])
+
+
+def shuffled(items: Sequence, rng: random.Random) -> list:
+    out = list(items)
+    rng.shuffle(out)
+    return out
+
+
+def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str, extras: Sequence[str] = ()) -> str:
+    """Письмо: приветствие, представление, доказательства (каждое отдельным абзацем), кодовые строки (формат/локация, «резюме во
+    вложении»), завершение."""
+    blocks = [greet, intro, *[p.strip() for p in paragraphs if p and p.strip()], *[x.strip() for x in extras if x and x.strip()], end]
+    return "\n\n".join(b.strip() for b in blocks if b and b.strip())
+
+
+def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacancy_text: str, vacancy_title: str,
+                 paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
+                 cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
+                 want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
+                 mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None,
+                 extras: Sequence[str] = (), specialty: str | None = None, finalize: Callable[[str], str] | None = None) -> tuple[str, dict]:
+    """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
+    для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
+    названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
+    замаскированными названиями работодателей (в письме их нет): нейросеть, проверки и судья видят только её; `leaks(абзац)` — названия
+    компаний, оставшиеся в абзаце (отказ). `extras` — кодовые строки перед завершением. Возвращает (письмо, отчёт); `report["evidence"]` —
+    число принятых доказательств (0 — «мало фактов»)."""
+    specialty = specialty_label(headline) if specialty is None else specialty        # `specialty` — уже очищенная от названий компаний
+    if adjacent is None:
+        adjacent = is_adjacent(vacancy_title, specialty, cfg.generic_role_words)
+    need = required_years(vacancy_text)
+    years = specialty_years(cv_text, specialty, today, cfg.generic_role_words) if need is not None else None
+    if years is not None and years < need:
+        years = None                       # опыта меньше, чем требует вакансия: срок в представлении не пишем
+    report: dict = {"specialty": specialty, "adjacent": adjacent, "years": years, "paragraphs": []}
+    want = len(evidence) if want is None else want       # `evidence` — очередь по силе; не прошёл проверку — берём следующий
+    link = rng.choice(cfg.adjacent_intro['ru' if russian else 'en']) if adjacent else ""
+    results: list[str] = []
+    for fact in evidence:
+        if len(results) >= want:
+            break
+        problems: list[str] = []
+        text, history = "", []
+        shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
+        for _ in (1, 2):
+            text = paraphrase(shown, problems).strip()
+            problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)
+            if leaks and (found := leaks(text)):
+                problems.append(f"запрещено в письме (название компании или имя кандидата): {', '.join(found)}")
+            if not problems and (opening := opening_problem(text, results, link)):
+                problems = [opening]
+            if not problems and (conn := connective_problem(text, results, cfg.connective_words, cfg.max_connectives)):
+                problems = [conn]
+            if not problems and (phrase := repeated_phrase(text, results)):
+                problems = [f"оборот уже был в письме: «{phrase}»"]
+            if not problems and (topic := topic_problem(text, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
+                problems = [topic]
+            fatal = False
+            if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
+                verdict = judge(shown, text)
+                if verdict is None:
+                    problems, fatal = ["смысл: не подтверждён (сбой проверки)"], True
+                elif verdict:
+                    problems = [f"смысл: {x}" for x in verdict]
+            history.append((text, list(problems)))
+            if not problems or fatal:
+                break
+        ok = not problems
+        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history})
+        if ok:
+            results.append(text)
+    report["evidence"] = len(results)
+    if finalize is not None:
+        results = [finalize(t) for t in results]                  # типографика только в абзацах нейросети: имя и название вакансии не трогаем
+    kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
+    if adjacent and kept:
+        kept[0] = f"{link} {kept[0]}"
+    letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng),
+                      kept, closing(russian, cfg, rng), extras)
+    return letter, report

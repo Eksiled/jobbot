@@ -22,13 +22,12 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     Field,
-    TypeAdapter,
-    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from core import letter_build as lb
 from core.catalog import DEFAULT_EMPLOYER_HOSTS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -999,6 +998,49 @@ class LettersGreetingCfg(BaseModel):
         return {"morning": 5, "day": 12, "evening": 18}
 
 
+class LettersBuilderCfg(BaseModel):
+    """Письмо-конструктор (#262): `core/letter_build.py`. Значения по умолчанию — общие, не под конкретного человека."""
+    greetings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.GREETINGS.items()})
+    closings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.CLOSINGS.items()})
+    adjacent_intro: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.ADJACENT_INTRO.items()})
+    vacancy_lines: dict[str, list[list[str]]] = Field(default_factory=lambda: {k: [list(x) for x in v] for k, v in lb.VACANCY_LINES.items()})
+    strength_steps: list[list[int]] = Field(default_factory=lambda: [list(x) for x in lb.STRENGTH_STEPS])   # [порог силы 0..100, число доказательств]
+    max_evidence: int = Field(3, ge=1)           # доказательств в письме не больше
+    length_caps: dict[str, int] = Field(default_factory=lambda: dict(lb.LENGTH_CAPS))      # `length` манеры → потолок доказательств (short 1 / medium 2 / long 3)
+    length_default: str = "medium"               # нет манеры или значения нет в length_caps: потолок как у этого значения
+    min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
+    max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
+    abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)
+    allowed_capitalized: list[str] = Field(default_factory=lambda: list(lb.ALLOWED_CAPITALIZED))      # слова с заглавной посреди текста, не имена (наборы установки)
+    max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ
+    max_connectives: int = Field(1, ge=0)        # связка «Ещё/Also» не чаще раза на письмо
+    connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))
+    repeat_shared_min: int = Field(2, ge=1)      # общих «содержательных» слов с другим абзацем: с этого числа — повтор темы
+    repeat_stop_stems: list[str] = Field(default_factory=lambda: list(lb.REPEAT_STOP_STEMS))
+    select_max_tokens: int = Field(400, ge=100)      # выбор строк CV и сила совпадения
+    paraphrase_max_tokens: int = Field(300, ge=100)
+    judge_max_tokens: int = Field(200, ge=50)
+    title_max_tokens: int = Field(100, ge=20)        # название роли из поста TG
+    select_vacancy_chars: int = Field(3500, ge=500)  # сколько знаков вакансии видит выбор строк
+
+    @model_validator(mode="after")
+    def _check_evidence_tables(self):
+        """Согласованность таблиц числа доказательств: иначе письмо молча выходит без доказательств."""
+        for step in self.strength_steps:
+            if len(step) != 2 or not 0 <= step[0] <= 100 or step[1] < 1:
+                raise ValueError(f"letters.builder.strength_steps: шаг {step} должен быть [порог 0..100, число доказательств >= 1]")
+            if step[1] > self.max_evidence:
+                raise ValueError(f"letters.builder.strength_steps: {step[1]} доказательств больше max_evidence={self.max_evidence}")
+        for name, cap in self.length_caps.items():
+            if cap < 1:
+                raise ValueError(f"letters.builder.length_caps['{name}']={cap}: потолок должен быть >= 1")
+            if cap > self.max_evidence:
+                raise ValueError(f"letters.builder.length_caps['{name}']={cap} больше max_evidence={self.max_evidence}")
+        if self.length_default not in self.length_caps:
+            raise ValueError(f"letters.builder.length_default='{self.length_default}' нет в length_caps")
+        return self
+
+
 class LettersCfg(BaseModel):
     """Модуль писем v2 (#185). `engine: legacy` — работает старый `core/text_gen.py`; ключи читают letter_* модули."""
     engine: Literal["legacy", "v2"] = "legacy"
@@ -1043,30 +1085,20 @@ class LettersCfg(BaseModel):
     facts_max: int = Field(2, ge=1)
     key_terms_max: int = Field(3, ge=1)
     addressee_hiring: bool = True           # подача для фаундера/нанимающего только по дословному самоназванию
+    builder: LettersBuilderCfg = Field(default_factory=LettersBuilderCfg)      # письмо-конструктор (#262)
     manner_samples: int = Field(3, ge=1)    # образцов в шаге «манера письма»
     manner_min_chars: int = Field(60, ge=1)            # минимум знаков образца в шаге «манера письма»
     manner_min_words: int = Field(10, ge=1)            # минимум слов образца
     manner_perfect_min_chars: int = Field(400, ge=1)   # с этой длины «идеальная пунктуация» — признак текста нейросети
     manner_perfect_min_words: int = Field(60, ge=1)
     manner_ai_min_flags: int = Field(2, ge=1)          # сколько разных ИИ-признаков нужно, чтобы отклонить образец
-    # Маркеры денег/зарплаты (#253): при выключенном флаге letter_include_salary ответы-сомнения с ними отбрасываются
+    # Маркеры денег/зарплаты (#253): ответы-сомнения с ними отбрасываются (в письмах з/п нет, решение 18.11)
     # до подстановки в промпт письма (regex без учёта регистра, по границе слова; суммы с валютой — структурно).
     salary_markers: list[str] = Field(default_factory=lambda: [
         r"(?<!\w)з\s*/\s*п(?!\w)", r"\bзарплат\w*", r"\bзаработн\w*", r"\bоклад\w*", r"\bвилк\w*", r"\bгонорар\w*",
         r"\bsalary\b", r"\bcompensation\b", r"\bremuneration\b", r"\bpay\s+(?:expectations?|range)\b",
         r"\bexpected\s+pay\b", r"\bожидани\w*\s+по\s+(?:оплат|деньг|доход)\w*",
         r"[$€£₽]\s*\d", r"\d+(?:[\s.,]\d+)*\s?(?:k|к|тыс\w*|млн|m)?\s?(?:usd|eur|rub|gbp|руб\w*|долл\w*|евро|[$€£₽])(?!\w)"])
-    # Маркеры удалённого формата работы (#255): если правило строки формата активно и тот же формат упомянут в ТЕЛЕ письма
-    # («готов работать удалённо»), это проблема стиля (одна перегенерация). Regex без учёта регистра, по границе слова.
-    format_markers: list[str] = Field(default_factory=lambda: [
-        r"\bудал[её]нн\w*", r"\bудал[её]нк\w*", r"\bдистанционн\w*", r"\bремоут\w*", r"\bremote\w*",
-        r"\bиз\s+дома\b", r"\bwork(?:ing)?\s+from\s+home\b"])
-    # Проверка фактов письма (#254): второй вызов нейросети ищет в готовом письме утверждения, которых нет в профиле или которые
-    # его искажают; при находках — перегенерация (не больше fact_check_regens раз), сбой проверки письмо не блокирует.
-    fact_check: bool = True
-    fact_check_regens: int = Field(1, ge=0)
-    fact_check_max_claims: int = Field(5, ge=1)
-    fact_check_max_tokens: int = Field(600, ge=100)
     voice_rules_min: int = Field(3, ge=1)              # правил голоса минимум в ответе нейросети (меньше — повтор, #190 Ч2)
     voice_rules_max: int = Field(6, ge=1)              # …и максимум за одно предложение
     voice_rule_min_chars: int = Field(15, ge=1)        # длина одного правила, знаков
@@ -1114,17 +1146,6 @@ class LettersCfg(BaseModel):
         "en": [r"\bi['’]?m\s+(?:the\s+)?(?:founder|co-founder|ceo|cto|hiring\s+manager|head\s+of)\b",
                r"\bjoin\s+my\s+team\b", r"\bhiring\s+for\s+my\s+team\b"],
     })
-
-    @field_validator("format_markers")
-    @classmethod
-    def _validate_format_markers(cls, value):
-        import re
-        for raw in value:
-            try:
-                re.compile(raw)
-            except re.error as exc:
-                raise ValueError(f"format_markers: bad regex {raw!r}: {exc}") from exc
-        return value
 
     @field_validator("addressee_markers")
     @classmethod
@@ -1239,10 +1260,11 @@ class Profile(BaseModel):
         return ''
     summary: str = ""
     location: str = ""
+    # Готовые фразы «где нахожусь» для кодовой строки письма (без склонения нейросетью): «в Ереване» / «in Yerevan». Пусто — «в городе X».
+    location_phrase_ru: str = ""
+    location_phrase_en: str = ""
     # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
     salary_expectation: str = ""     # учитывается в match-скоринге HH
-    # Писать ли ожидания по з/п строкой в сопровод/аутрич (#192). По умолчанию НЕТ (решение владельца 17.11); нет ключа → False.
-    letter_include_salary: bool = False
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""
     relevant_examples: list[str] = Field(default_factory=list)
@@ -1260,7 +1282,7 @@ class Profile(BaseModel):
     languages: list[str] = Field(default_factory=list)
     # Страны гражданства кандидата; пусто = неизвестно.
     citizenship: list[str] = Field(default_factory=list)
-    # Letter style. `extra_ban_phrases` (list[str]) — optional extra banned phrases; `letter_include_salary` (bool).
+    # Letter style. `extra_ban_phrases` (list[str]) — optional extra banned phrases. deprecated 2026-11-18 (#262): `letter_include_salary` (з/п в письме не пишется) is ignored.
     # The manner itself is per person, not here (core.person_voice). deprecated 2026-11-17 (#195): `tone` +
     # `approved_at` (the removed tone step) and, since 2026-11-14, `max_len_cover`, `max_len_outreach`,
     # `anglicism_max_ratio`, `closing_cover` are ignored — nothing reads them (kept only so old yaml loads).
@@ -1277,17 +1299,6 @@ class Profile(BaseModel):
             logging.getLogger(__name__).warning("Invalid profile style; using empty mapping")
             return {}
         return value
-
-    @field_validator('letter_include_salary', mode='before')
-    @classmethod
-    def validate_letter_include_salary(cls, value):
-        if value is None:
-            return False
-        try:
-            return TypeAdapter(bool).validate_python(value)   # стандартный разбор pydantic: true/yes/on/1, false/no/off/0
-        except ValidationError:
-            logging.getLogger(__name__).warning('Invalid profile letter_include_salary %r; using False', value)
-            return False
 
     @field_validator('citizenship', mode='before')
     @classmethod

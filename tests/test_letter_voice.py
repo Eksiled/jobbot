@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import pytest
 import yaml
 
 import core.text_gen as text_gen
@@ -58,16 +57,6 @@ def test_neutral_block_is_unchanged_text():
     assert voice_block(None, russian=True) == NEUTRAL_RU
 
 
-@pytest.mark.parametrize('style', [{}, {'tone': {'formality': 'casual'}, 'approved_at': '2026-11-14'}])
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
-def test_without_manner_letters_are_neutral(method, style):
-    # an old profile.style.tone is garbage now: it is neither read nor rewritten
-    prompt = _prompt(method, RU_VACANCY, Profile(style=style))
-    assert 'нейтральный (тон кандидата не настроен)' in prompt
-    assert 'без грамматического рода' in prompt or 'без форм с грамматическим родом' in prompt
-    assert 'ТОН КАНДИДАТА' not in prompt and 'МАНЕРА КАНДИДАТА' not in prompt
-    for marker in OWNER_MARKERS:
-        assert marker not in prompt
 
 
 def test_neutral_closing_hint_follows_language():
@@ -77,18 +66,8 @@ def test_neutral_closing_hint_follows_language():
     assert 'Закрытие' not in neutral_block(russian=True, with_closing=False)
 
 
-@pytest.mark.parametrize('vacancy,hint', [
-    (RU_VACANCY, 'нейтральное приветствие без имени'),
-    (EN_VACANCY, 'a neutral greeting without a name'),
-])
-def test_cover_opening_follows_language(vacancy, hint):
-    prompt = _prompt('cover_letter', vacancy, Profile())
-    assert 'Здравствуйте' not in prompt and 'Hello' not in prompt
-    assert hint in prompt
 
 
-def test_outreach_opening_does_not_force_neutral_greeting():
-    assert 'нейтрального приветствия' not in neutral_block(russian=True, with_closing=False)
 
 
 def test_no_owner_voice_in_module_constants():
@@ -97,10 +76,6 @@ def test_no_owner_voice_in_module_constants():
         assert not any(marker in value for value in constants), marker
     for name in ('VOICE_BLOCK', 'VOICE_VARIANT', 'LETTER_VARIANT', 'DEFAULT_COVER_CLOSING', 'pick_variant'):
         assert not hasattr(text_gen, name)
-    for name in ('_STYLE_RULES', 'IC_FRAMING_RULE', 'LEAD_FRAMING_RULE'):
-        value = getattr(text_gen, name)
-        for word in ('C-level', 'закрытых ролей', 'вести найм', 'работал', 'закрывал', 'вывел', 'готов'):
-            assert word not in value
 
 
 def test_tone_is_removed():
@@ -111,26 +86,11 @@ def test_tone_is_removed():
 
 
 def test_variant_label():
-    assert letter_variant() == 'neutral'
-    assert letter_variant({}) == 'neutral'
-    assert letter_variant({'tone': {'formality': 'casual'}}) == 'neutral'
+    assert letter_variant() == 'builder'      # #262: одна метка у писем-конструктора
+    assert letter_variant({}) == 'builder'
+    assert letter_variant({'tone': {'formality': 'casual'}}) == 'builder'
 
 
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
-def test_fallback_gets_the_same_call(method):
-    gen = _gen()
-    gen._draft.side_effect = RuntimeError('offline')
-    gen.fallback = Mock()
-    profile = Profile()
-    if method == 'cover_letter':
-        gen.fallback._cover_draft.return_value = 'Fallback'
-        assert gen.cover_letter(RU_VACANCY, profile, cfg=Config()) == 'Fallback'
-        assert 'tone' not in gen.fallback._cover_draft.call_args.kwargs
-    else:
-        gen.fallback.outreach_draft.return_value = text_gen.OutreachDraft('Fallback', [])
-        assert gen.outreach(RU_VACANCY, profile, cfg=Config()) == 'Fallback'
-        assert gen.fallback.outreach_draft.call_args.args[1] is profile
-        assert 'tone' not in gen.fallback.outreach_draft.call_args.kwargs
 
 
 def test_hh_persists_variant_without_showing_it(monkeypatch):
@@ -142,11 +102,11 @@ def test_hh_persists_variant_without_showing_it(monkeypatch):
     db = SimpleNamespace(hh_get=Mock(return_value={}), hh_save_cover_draft=Mock(return_value=True), get_meta=Mock(return_value=None))
     ctx = SimpleNamespace(notifier=nf, db=db,
                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: Profile()),
-                          textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=text_gen.LetterDraft('Draft'))))
     asyncio.run(runner.run_apply_dialog(ctx, vac_id='1', url='url', title='Role',
                                         decide_card='', triage_card=None, include_decide=False, text='vacancy'))
-    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
-    assert 'variant' not in ctx.textgen.cover_letter.call_args.kwargs
-    assert 'tone' not in ctx.textgen.cover_letter.call_args.kwargs
+    db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='builder', profile_key='a')
+    assert 'variant' not in ctx.textgen.cover_letter_draft.call_args.kwargs
+    assert 'tone' not in ctx.textgen.cover_letter_draft.call_args.kwargs
     header = nf.confirm.await_args.kwargs['header'].lower()
     assert 'tone' not in header and 'neutral' not in header

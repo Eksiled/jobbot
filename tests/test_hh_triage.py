@@ -9,6 +9,7 @@ import pytest
 from core.config import Config, Profile
 from core.db import DB
 from core.notify import CHOOSE_BACK, CHOOSE_CANCEL, Decision, Notifier
+from core.text_gen import LetterDraft
 from part_hh import runner
 
 
@@ -23,9 +24,9 @@ def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
         decisions.append(Decision('send', 'edited cover'))
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=decisions),
                          choose=AsyncMock(return_value='a'), triage=AsyncMock(return_value=choice))
-    cover = Mock(return_value='cover')
+    cover = Mock(return_value=LetterDraft('cover'))
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter'), profile_for=lambda key: key),
-                          notifier=nf, textgen=SimpleNamespace(cover_letter=cover),
+                          notifier=nf, textgen=SimpleNamespace(cover_letter_draft=cover),
                           hh_stop_requested=False, log=logging.getLogger('test'))
 
     @asynccontextmanager
@@ -84,7 +85,7 @@ def test_apply_dialog_stray_back_without_decide_requests_triage(monkeypatch):
                          confirm=AsyncMock(), triage=AsyncMock(return_value='defer'))
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(profile_for=Mock()),
-                          textgen=SimpleNamespace(cover_letter=cover))
+                          textgen=SimpleNamespace(cover_letter_draft=cover))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A'), ('b', 'B')], 'a')))
 
@@ -149,7 +150,7 @@ def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
                          triage=AsyncMock(return_value='decline'))
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: key),
-                          textgen=SimpleNamespace(cover_letter=Mock(return_value='cover')))
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('cover'))))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy',
                         Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
@@ -174,7 +175,7 @@ def test_apply_dialog_warns_about_company_leak(tmp_path, monkeypatch):
                          triage=AsyncMock())
     ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: profile),
-                          textgen=SimpleNamespace(cover_letter=Mock(return_value='Worked at Acme')))
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('Worked at Acme'))))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
     try:
@@ -205,10 +206,10 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     nf = SimpleNamespace(send=AsyncMock(), confirm=AsyncMock(side_effect=confirmations),
                          choose=AsyncMock(return_value=CHOOSE_CANCEL if stage == 'choose' else 'a'),
                          triage=AsyncMock(side_effect=['send', choice]))
-    cover = Mock(return_value='cover')
+    cover = Mock(return_value=LetterDraft('cover'))
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile={},
                           profile_for=lambda key: key), notifier=nf,
-                          textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
+                          textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False,
                           hh_stop_requested=False, log=logging.getLogger('test'))
     ctx.app.cfg.hh.search.professional_role = [118]

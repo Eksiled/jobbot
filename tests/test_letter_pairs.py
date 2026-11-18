@@ -12,6 +12,7 @@ from core.db import DB, SCHEMA
 from core.letter_pairs import normalize_letter, was_edited
 from core.metrics import _fmt_letter_variants
 from core.notify import Decision
+from core.text_gen import LetterDraft
 from part_hh import runner
 from part_hh.runner import _handle_apply_result
 
@@ -63,19 +64,19 @@ def test_migration_and_stats(tmp_path):
 @pytest.mark.parametrize('cycle', [False, True])
 @pytest.mark.parametrize(('result', 'variant', 'count'), [
     ({'status': 'sent', 'letter_attached': False}, 'undelivered', 0),
-    ({'status': 'sent', 'letter_attached': False, 'letter_delivery_uncertain': True}, 'neutral', 1),
+    ({'status': 'sent', 'letter_attached': False, 'letter_delivery_uncertain': True}, 'builder', 1),
 ])
 def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant, count):
     db = DB(tmp_path / 'db.sqlite')
     db.add_hh('1', 'Recruiter', 'Example', 'https://hh.ru/vacancy/1', status='matched')
     db.update_hh('1', recommendation_data='{"score": 90}', match_scores='{}')
-    assert db.hh_save_cover_draft('1', 'Draft', variant='neutral')
+    assert db.hh_save_cover_draft('1', 'Draft', variant='builder')
     nf = SimpleNamespace(send=AsyncMock(), triage=AsyncMock(side_effect=['send', 'defer']),
                          confirm=AsyncMock(return_value=Decision('send', 'Final')),
                          choose=AsyncMock(return_value='a'))
     ctx = SimpleNamespace(db=db, notifier=nf, log=logging.getLogger('test'),
                           app=SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key),
-                          textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')),
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('Draft'))),
                           run_id='new-run', hh_resume_ids_resolved=True, resume_ids={},
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
     ctx.app.cfg.hh.search.professional_role = [118]
@@ -105,7 +106,7 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
         assert sum(row['sent'] for row in stats.values()) == count
         assert 'undelivered' not in stats
         if count:
-            assert stats['neutral']['sent'] == 1
+            assert stats['builder']['sent'] == 1
     finally:
         db.close()
 

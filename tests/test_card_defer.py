@@ -163,7 +163,7 @@ def test_manual_hh_decide_defer(db):
     db.add_hh('1', status='matched')
     cover = Mock()
     nf = NS(triage=AsyncMock(return_value='defer'), send=AsyncMock())
-    ctx = NS(db=db, notifier=nf, textgen=NS(cover_letter=cover))
+    ctx = NS(db=db, notifier=nf, textgen=NS(cover_letter_draft=cover))
     outcome = asyncio.run(runner.run_apply_dialog(
         ctx, vac_id='1', title='Title', url='url', decide_card='',
         triage_card=None, include_decide=True))

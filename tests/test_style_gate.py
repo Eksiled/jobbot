@@ -1,3 +1,4 @@
+
 """Rule 4b (#150 К7г, #195): no saved manner → manual replies warn, live autopilot does not send."""
 import asyncio
 import logging
@@ -15,6 +16,7 @@ import part_tg_outreach as outreach
 from core import person_voice, style_gate
 from core.config import Config, Profile
 from core.notify import Decision
+from core.text_gen import LetterDraft
 
 
 class KvDb:
@@ -123,7 +125,7 @@ def test_manual_tg_no_manner_go_sends_neutral(monkeypatch):
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_awaited_once()
     ctx.notifier.confirm.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'neutral'
+    assert deliver.await_args.kwargs['letter_variant'] == 'builder'
 
 
 @pytest.mark.parametrize('choice', ['manner', 'later'])
@@ -233,7 +235,7 @@ def test_live_autopilot_with_manner_sends(monkeypatch):
     person_voice.save(ctx.db, MANNER_VOICE)
     asyncio.run(outreach.autopilot_tick(ctx))
     deliver.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'manner'
+    assert deliver.await_args.kwargs['letter_variant'] == 'builder'
 
 
 def test_shadow_autopilot_is_not_gated(monkeypatch):
@@ -253,7 +255,7 @@ def hh_ctx(profile, choice, voice=None):
     db = SimpleNamespace(hh_get=Mock(return_value={}), hh_save_cover_draft=Mock(return_value=True), get_meta=kv.get_meta)
     return SimpleNamespace(notifier=nf, db=db, log=logging.getLogger('test'),
                            app=SimpleNamespace(cfg=Config(), profile_for=lambda key: profile),
-                           textgen=SimpleNamespace(cover_letter=Mock(return_value='Draft')))
+                           textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('Draft'))))
 
 
 def run_hh(ctx, monkeypatch):
@@ -271,10 +273,10 @@ def test_manual_hh_no_manner(monkeypatch, choice, expected):
     ctx.notifier.triage.assert_awaited_once()
     assert outcome.action == expected
     if expected == 'style':
-        ctx.textgen.cover_letter.assert_not_called()
+        ctx.textgen.cover_letter_draft.assert_not_called()
         ctx.db.hh_save_cover_draft.assert_not_called()
     else:
-        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='neutral', profile_key='a')
+        ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='builder', profile_key='a')
 
 
 def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
@@ -290,7 +292,7 @@ def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
                          triage=AsyncMock(return_value='later'))
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(cfg=Config(), profile=profile, profile_for=lambda key: profile),
-                          textgen=SimpleNamespace(cover_letter=Mock(return_value='cover')), log=logging.getLogger('test'))
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('cover'))), log=logging.getLogger('test'))
 
     @asynccontextmanager
     async def page_context(_ctx):
@@ -305,7 +307,7 @@ def test_apply_single_style_exit_changes_nothing(tmp_path, monkeypatch):
         asyncio.run(runner.apply_single(ctx, '1'))
         nf.triage.assert_awaited_once()
         assert nf.triage.await_args.args[0] == style_gate.WARNING_TEXT   # only the style warning, no cancel triage
-        ctx.textgen.cover_letter.assert_not_called()
+        ctx.textgen.cover_letter_draft.assert_not_called()
         submit.assert_not_awaited()
         assert db.hh_get('1')['status'] == 'matched'
     finally:
@@ -354,14 +356,14 @@ def test_manual_tg_manner_only_has_no_warning(monkeypatch):
     asyncio.run(outreach.outreach_task(ctx, 1))
     ctx.notifier.triage.assert_not_awaited()
     ctx.notifier.confirm.assert_awaited_once()
-    assert deliver.await_args.kwargs['letter_variant'] == 'manner'
+    assert deliver.await_args.kwargs['letter_variant'] == 'builder'
 
 
 def test_manual_hh_manner_only_has_no_warning(monkeypatch):
     ctx = hh_ctx(Profile(), 'go', voice=MANNER_VOICE)
     assert run_hh(ctx, monkeypatch).action == 'submit'
     ctx.notifier.triage.assert_not_awaited()
-    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='manner', profile_key='a')
+    ctx.db.hh_save_cover_draft.assert_called_once_with('1', 'Draft', variant='builder', profile_key='a')
 
 
 def test_mail_task_manner_only_has_no_warning(monkeypatch):

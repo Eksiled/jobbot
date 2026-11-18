@@ -17,7 +17,7 @@ from core.scoring_v2 import (
     resolve_preset,
     validate_scoring_v2_split,
 )
-from core.text_gen import _candidate_grade, _format_location_rule
+from core.text_gen import _candidate_grade, _format_location_active
 
 
 def profile(**changes):
@@ -61,8 +61,8 @@ def test_employment_sets_and_grade_synonyms(caplog):
 
 def test_employment_text_and_label():
     assert field_by_key("format_preference").render(["remote_only"]) == "Удалёнка"
-    assert "полную занятость" in _format_location_rule(profile(employment_preference=["full_time"]), "", russian=True)
-    assert "полную занятость" not in _format_location_rule(profile(employment_preference=["full_time", "contract"]), "", russian=True)
+    assert "полную занятость" in _format_location_active(profile(employment_preference=["full_time"]), "", russian=True)[0]
+    assert "полную занятость" not in _format_location_active(profile(employment_preference=["full_time", "contract"]), "", russian=True)[0]
 
 
 @pytest.mark.parametrize("key,value", [("grade", []), ("grade", ["lead", "unknown"]),
@@ -105,7 +105,7 @@ def test_form_and_text():
     p = profile(grade=["lead", "junior"], format_preference=["remote_only", "office"])
     assert _candidate_grade(p) == "junior, lead"
     assert sync_free_fields({"scoring": p.scoring}, {})["seniority"] == "Junior, Lead"
-    assert "Рассматриваю удалённую" not in _format_location_rule(p, "вакансия", russian=True)
+    assert "Рассматриваю удалённую" not in _format_location_active(p, "вакансия", russian=True)[0]
     field = field_by_key("format_preference")
     obj = {}
     field.store(obj, "any")

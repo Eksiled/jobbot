@@ -319,6 +319,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   текста вакансии нет) без сохранённого v2 его не получает — страницу HH ради v2 не открываем. Со сохранённым v2 — берёт его.
 
 
-Метка письма — `letter_variant(style_gate.voice_of(ctx))` (`manner`/`neutral`), проверка `_guard_cover(ctx, cover, salary, text)` без тона (#195).
+Метка письма — `letter_variant(style_gate.voice_of(ctx))` (с 18.11 всегда `builder`, #262), проверка `_guard_cover(ctx, cover, salary, text)` без тона (#195).
 
 **Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без манеры (`style_gate.style_missing(ctx)`; тон с #195 удалён) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить манеру» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).
+
+**Письмо-конструктор (#262, 18.11):** состояние COVER зовёт `ctx.textgen.cover_letter_draft(text, profile, title=, cfg=, cv_texts=)` (CV профиля — `_cv_texts(ctx, key)` = `letter_cv.cv_texts` по `effective_cv_path`; язык письма выбирается по тексту CV). Метка варианта теперь всегда `builder`. `low_facts` (ни одной принятой строки CV) → в шапку карточки подтверждения `LOW_FACTS_WARNING` («Мало фактов для письма…»); отправка — только по кнопке человека, как всегда (отдельного HH-автопилота отправки нет). Параметра `salary=` у генерации больше нет; `_guard_cover` по-прежнему получает з/п вакансии для LetterGuard.

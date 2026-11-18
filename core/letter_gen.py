@@ -1,0 +1,187 @@
+"""#262: письмо-конструктор — вызовы нейросети (по краям) вокруг чистого `core/letter_build.py`.
+
+Что сказать решает код (строки CV и их число по силе совпадения), нейросеть: (1) выбирает строки CV под ЗАДАЧИ вакансии и оценивает силу
+совпадения, (2) перефразирует ОДНУ строку в манере человека, (3) судья смысла сверяет абзац со своей строкой CV (новый факт, завышение
+роли, подмена смысла), (4) для TG приводит название роли из поста к именительному падежу (слова только из поста). Вызов нейросети —
+параметр `call(prompt, max_tokens, temperature) -> str`; `RuntimeError` вызова поднимается наверх (там фолбэк), сбой судьи ≠ «чисто»."""
+from __future__ import annotations
+
+import json
+import logging
+import random
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+
+from core import letter_build as lb
+from core import letter_phrases as lp
+from core.config import LettersBuilderCfg
+
+Call = Callable[[str, int, float], str]
+
+
+@dataclass
+class LetterResult:
+    text: str
+    evidence: int                    # принятых доказательств; 0 — «мало фактов»
+    weak_cv: bool = False            # нет CV на языке письма: письмо по другому языку, проверка слабее
+    report: dict = field(default_factory=dict)
+
+    @property
+    def low_facts(self) -> bool:
+        return self.evidence == 0
+
+
+def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str, chars: int) -> str:
+    lines = "\n".join(f"{f.number}. {f.text}" for f in facts)
+    return (
+        "Ты помогаешь кандидату выбрать из его резюме факты для отклика. Вакансия:\n"
+        f"---\n{vacancy[:chars]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
+        f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
+        "Выбери до 6 строк резюме, которые прямо отвечают ЗАДАЧАМ вакансии, то есть тому, что человек будет делать на этой должности "
+        "(лучшие первыми; код отсеет почти одинаковые и возьмёт сколько нужно). "
+        "Сила совпадения считается по задачам вакансии, а не по общим словам. Строку, которая не отвечает ни одной задаче вакансии "
+        "(другая должность, другой тип работы, например найм технических специалистов для вакансии про управление проектом), "
+        "НЕ выбирай, даже чтобы набрать больше строк: лучше меньше, но по делу (допустимо вернуть пустой список). Ничего не придумывай, "
+        "выбирай только по номерам. Оцени, насколько кандидат подходит вакансии по этим строкам: score от 0 до 100 "
+        "(0 нет совпадения, 40 среднее, 70 высокое). Если вакансия на другую должность, чем специальность кандидата (смежную по "
+        "функциям, а не ту же), оценивай строже и ставь adjacent=true; та же специальность (в том числе названная на другом языке) - false.\n"
+        "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой.\n"
+        'Ответ - ТОЛЬКО JSON без пояснений: {"lines": [номера], "score": число, "adjacent": true или false, "groups": [[номера одного смысла]]}')
+
+
+def parse_select(reply: str) -> tuple[list[int], float, bool | None, list[list[int]]]:
+    """(номера строк, сила 0..100, смежная ли, группы одного смысла); непонятный ответ — пустой результат (сила 0: письмо «мало фактов»)."""
+    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
+    if not m:
+        return [], 0.0, None, []
+    try:
+        data = json.loads(m.group())
+        numbers = [int(x) for x in data.get("lines", []) if str(x).lstrip("-").isdigit()]
+        adjacent = data.get("adjacent")
+        groups = [[int(x) for x in g if str(x).lstrip("-").isdigit()] for g in data.get("groups", []) if isinstance(g, list)]
+        return numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups
+    except (ValueError, TypeError, AttributeError):
+        return [], 0.0, None, []
+
+
+def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
+    lang = "на русском" if russian else "in English"
+    retry = (f"\nПрошлая попытка не прошла проверку: {'; '.join(problems)}. Исправь именно это.\n" if problems else "")
+    return (
+        f"Расскажи ОДИН факт из резюме {lang} так, как человек рассказывает про себя рекрутёру: 1–2 КОРОТКИЕ фразы, разговорно, своими словами.\n"
+        "Не пересказывай строку резюме перечнем и не копируй её обороты (никакого канцелярита вроде «приоритизация с учётом ценности»): "
+        "скажи, что ты делал, простыми словами.\n"
+        f"ФАКТ ИЗ РЕЗЮМЕ: {fact.text}\n\n"
+        "Жёсткие правила:\n"
+        "- Говори ТОЛЬКО то, что прямо есть в этом факте. Ничего не добавляй от себя: никаких оценок и усилителей "
+        "(быстро, успешно, эффективно, стабильно, в сжатые сроки, без потери темпа, directly и т.п.), никаких выводов и мотивов.\n"
+        "- Никаких новых названий, должностей, отраслей, компаний, инструментов.\n"
+        "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
+        "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов).\n"
+        "- Все глаголы в прошедшем времени (даже если факт про текущую работу).\n"
+        "- Не больше 3 однородных элементов в перечислении: из длинного перечня выбери 2-3 главных, остальное опусти.\n"
+        "- Не начинай фразы со слов «Ещё», «Также», «Also», не используй их связкой между фразами.\n"
+        "- Термины и обороты резюме, непонятные без контекста или переведённые дословно (например «аудит как есть» из AS-IS), "
+        "перескажи простыми словами на языке письма или опусти.\n"
+        "- Без тире любого вида, без двоеточий, без противопоставления «не X, а Y», без пафоса.\n"
+        "- Без приветствия, без обращения, без заключения. Только сам абзац.\n"
+        "- Манера ниже определяет длину фраз и степень неформальности: следуй ей реально, она важнее гладкости.\n"
+        f"{retry}\n{manner}\n\nОтвет: только текст абзаца.")
+
+
+def judge_prompt(source: str, paragraph: str) -> str:
+    return (
+        "Ты проверяешь один абзац сопроводительного письма на точность. Есть ТОЛЬКО два текста.\n"
+        f"ИСХОДНАЯ СТРОКА РЕЗЮМЕ: {source}\n"
+        f"АБЗАЦ ПИСЬМА: {paragraph}\n\n"
+        "Ищи ТОЛЬКО три класса расхождений:\n"
+        "1) НОВЫЙ ФАКТ: абзац называет то, чего нет в строке: домен, задачу, инструмент, роль, результат, обязанность, мотив "
+        "(«следил, чтобы все были в курсе», «работал в финтехе», когда в строке этого нет).\n"
+        "2) ЗАВЫШЕНИЕ: роль, уровень или ответственность выше, чем в строке («координировал» → «руководил/вёл команду», участие → "
+        "единоличное владение, «помогал» → «отвечал»).\n"
+        "Улучшение или доработка существующего НЕ равно созданию с нуля: «доработал / улучшал / развивал» → «сделал / создал / построил» это "
+        "класс 2 (завышение). «внедрил → сделал» не завышение.\n"
+        "3) ПОДМЕНА или ПЕРЕВОРОТ СМЫСЛА: тот же набор слов, но другой смысл («со стороны соискателя» → «со стороны разработки», "
+        "«closed vacancies in the trading segment» → «closed the trading segment»).\n"
+        "Замена этапа или итога процесса на другой («до выхода кандидата» → «до оффера», «закрыл вакансию» → «вёл поиск») это класс 3 (подмена смысла).\n"
+        "Пример 3б: строка «закрывал вакансии ML/DL» → абзац «вёл ML/DL» это класс 3 (занимался подбором или обслуживал такие задачи, "
+        "а не руководил направлением).\n"
+        "НЕ считай расхождением: синонимы глаголов без смены уровня («внедрил / сделал / занимался / запустил»), перефраз другими словами, "
+        "пропуск деталей (абзац короче строки), смена порядка слов, расшифровка слова из той же строки без смены смысла "
+        "(«нанимающие» → «те, кто нанимает»). Такое в issues НЕ пиши.\n"
+        'Ответ - ТОЛЬКО JSON: {"ok": true или false, "issues": [{"class": 1 или 2 или 3, "text": "коротко, что именно", '
+        '"is_discrepancy": true или false}]}. is_discrepancy=true только если это именно расхождение одного из трёх классов; '
+        "при ok=true issues пустой.")
+
+
+def title_prompt(vacancy: str) -> str:
+    return (f"Вот пост с вакансией:\n---\n{vacancy[:3000]}\n---\n"
+            "Назови название должности/роли, на которую ищут человека, в именительном падеже (как название вакансии). Бери только слова "
+            "из поста, ничего не добавляй, не заменяй и не переводи; меняй только падеж и число. Если названия роли в посте нет, "
+            "верни пустую строку.\n"
+            'Ответ - ТОЛЬКО JSON: {"title": "..."}')
+
+
+def extract_title(call: Call, vacancy: str, max_tokens: int) -> str:
+    """Название роли из поста TG: нейросеть выдаёт, код принимает только слова из текста вакансии. Сбой ≠ вердикт: пусто → «на вашу вакансию»."""
+    try:
+        m = re.search(r"\{.*\}", call(title_prompt(vacancy), max_tokens, 0.0) or "", re.DOTALL)
+        return lb.verified_title(str(json.loads(m.group()).get("title", "")), vacancy) if m else ""
+    except RuntimeError:
+        raise
+    except (ValueError, AttributeError):
+        return ""
+
+
+def make_judge(call: Call, max_tokens: int) -> Callable[[lb.Fact, str], list[str] | None]:
+    def judge(fact: lb.Fact, paragraph: str):
+        try:
+            return lb.parse_judge(call(judge_prompt(fact.text, paragraph), max_tokens, 0.0))
+        except Exception as exc:  # noqa: BLE001 — сбой вызова ≠ «чисто»: абзац не подтверждён и выбрасывается
+            logging.getLogger("jobbot").warning("[letter_gen] судья смысла не ответил (%s); абзац строки %s выбрасывается", type(exc).__name__, fact.number)
+            return None
+    return judge
+
+
+def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv_texts: list[str], vacancy_text: str, title: str,
+             russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str],
+             leaks: Callable[[str], list[str]], extras: list[str] | None = None, recruiter_name: str = "",
+             title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
+             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
+    """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
+    кодом. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
+    log = logging.getLogger("jobbot")
+    bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
+    cv = lb.cv_for_language(cv_texts, russian)
+    weak = cv is None and bool(cv_texts)
+    if cv is None:
+        cv = cv_texts[0] if cv_texts else ""
+    if weak:
+        log.warning("[letter_gen] нет CV на языке письма (%s): письмо по другому языку, проверка слабее", "ru" if russian else "en")
+    if not cv:
+        log.warning("[letter_gen] у профиля нет CV: письмо без доказательств")
+    facts = lb.cv_facts(cv, bcfg.min_fact_words, bcfg.excluded_labels, bcfg.summary_patterns) if cv else []
+    specialty = lb.specialty_label(headline)
+    if strip_names is not None and leaks(specialty):      # «Recruiter at Acme»: названия компаний в письме нет
+        specialty = lb.clean_specialty(strip_names(specialty))
+    if title_from_post:
+        title = extract_title(call, vacancy_text, cfg.title_max_tokens)
+    numbers, score, adjacent, groups = [], 0.0, None, []
+    if facts:
+        shown = [lb.Fact(f.number, mask(f.text)) for f in facts]      # названий работодателей нет и в выборе строк
+        reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
+        numbers, score, adjacent, groups = parse_select(reply)
+    evidence = lb.rank_evidence(numbers, facts, groups=groups)
+    want = min(lb.evidence_count(score, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
+
+    def paraphrase(fact: lb.Fact, problems: list[str]) -> str:
+        return call(paraphrase_prompt(fact, russian, manner, problems), cfg.paraphrase_max_tokens, 0.5)
+
+    letter, report = lb.build_letter(
+        russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
+        paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
+        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
+    report.update({"score": score, "selected": numbers, "want": want, "title": title})
+    return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

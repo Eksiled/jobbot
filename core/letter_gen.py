@@ -61,30 +61,53 @@ class Selection(NamedTuple):
     score: float                       # сила совпадения 0..100
     adjacent: bool | None
     groups: list[list[int]]            # строки одного смысла
-    duties: list[tuple[str, list[int]]] = []      # обязанности вакансии по важности и номера закрывающих строк (порядок и отчёт)
+    duties: tuple[tuple[str, list[int]], ...] = ()      # обязанности вакансии по важности и номера закрывающих строк (порядок и отчёт)
 
 
 def _ints(values) -> list[int]:
     return [int(x) for x in values if str(x).lstrip("-").isdigit()] if isinstance(values, list) else []
 
 
+_DUTY_PAIR = re.compile(r'"duty"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"lines"\s*:\s*\[([^\]]*)\]')
+
+
+def _salvage_select(text: str) -> Selection:
+    """Ответ оборван или не разбирается как JSON (например, упёрся в лимит токенов): берём целые пары «обязанность + строки» и `score`/`adjacent`,
+    если они успели прийти. Ничего целого нет — пусто (с WARN у вызывающего)."""
+    duties = tuple((d.replace('\\"', '"').strip(), _ints(re.findall(r"-?\d+", nums))) for d, nums in _DUTY_PAIR.findall(text))
+    flat = re.search(r'"lines"\s*:\s*\[([^\]]*)\]', text) if not duties else None
+    numbers = [n for _, lines in duties for n in lines] or (_ints(re.findall(r"-?\d+", flat.group(1))) if flat else [])
+    score = re.search(r'"score"\s*:\s*(\d+(?:\.\d+)?)', text)
+    adj = re.search(r'"adjacent"\s*:\s*(true|false)', text)
+    return Selection(numbers, float(score.group(1)) if score else 0.0, (adj.group(1) == "true") if adj else None, [], duties)
+
+
 def parse_select(reply: str) -> Selection:
     """Ответ выбора строк. Новый формат — `duties: [{duty, lines}]`; старый (`lines` плоским списком) разбирается как раньше, без привязки.
-    Непонятный ответ — пустой результат (сила 0: письмо «мало фактов»); битая привязка не роняет остальное."""
-    m = re.search(r"\{.*\}", reply or "", re.DOTALL)
-    if not m:
+    Оборванный или битый JSON — разбор по частям (`_salvage_select`) с WARN: сбой ≠ вердикт «ничего не подходит». Нет и частей — пусто
+    (сила 0: письмо «мало фактов»)."""
+    log = logging.getLogger("jobbot")
+    text = reply or ""
+    start = text.find("{")
+    if start < 0:
         return Selection([], 0.0, None, [])
+    m = re.search(r"\{.*\}", text, re.DOTALL)
     try:
+        if not m:
+            raise ValueError("нет закрывающей скобки")
         data = json.loads(m.group())
         raw = data.get("duties")
-        duties = [(str(d.get("duty", "")).strip(), _ints(d.get("lines"))) for d in raw if isinstance(d, dict)] if isinstance(raw, list) else []
+        duties = tuple((str(d.get("duty", "")).strip(), _ints(d.get("lines"))) for d in raw if isinstance(d, dict)) if isinstance(raw, list) else ()
         flat = _ints(data.get("lines"))
         numbers = flat or [n for _, lines in duties for n in lines]
         adjacent = data.get("adjacent")
         groups = [_ints(g) for g in data.get("groups", []) if isinstance(g, list)]
         return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties)
     except (ValueError, TypeError, AttributeError):
-        return Selection([], 0.0, None, [])
+        sel = _salvage_select(text[start:])
+        log.warning("[letter_gen] ответ выбора строк не разобран целиком (оборван или битый JSON); взято по частям: строк %d, обязанностей %d",
+                    len(sel.numbers), len(sel.duties))
+        return sel
 
 
 def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
@@ -210,5 +233,5 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
         want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
-    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "selected": numbers, "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "want": want, "queue": [(f.number, f.text) for f in evidence], "title": title})
+    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

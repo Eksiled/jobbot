@@ -11,22 +11,22 @@ def test_parse_select_new_format_keeps_duties_in_order():
     reply = ('{"duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онбординг", "lines": [3]}, {"duty": "отчёты", "lines": []}],'
              ' "score": 70, "adjacent": false, "groups": [[4, 5]]}')
     sel = lg.parse_select(reply)
-    assert sel.duties == [("подбор", [4, 5]), ("онбординг", [3]), ("отчёты", [])]
+    assert sel.duties == (("подбор", [4, 5]), ("онбординг", [3]), ("отчёты", []))
     assert sel.numbers == [4, 5, 3] and sel.score == 70 and sel.adjacent is False and sel.groups == [[4, 5]]
 
 
 def test_parse_select_old_format_without_duties_works_as_before():
     sel = lg.parse_select('{"lines": [1, 2], "score": 55, "adjacent": true, "groups": []}')
-    assert sel.numbers == [1, 2] and sel.duties == [] and sel.score == 55 and sel.adjacent is True
+    assert sel.numbers == [1, 2] and sel.duties == () and sel.score == 55 and sel.adjacent is True
 
 
 def test_parse_select_broken_duties_do_not_drop_the_rest():
     sel = lg.parse_select('{"duties": "oops", "lines": [2], "score": 40}')
-    assert sel.numbers == [2] and sel.duties == [] and sel.score == 40
+    assert sel.numbers == [2] and sel.duties == () and sel.score == 40
     sel = lg.parse_select('{"duties": [1, {"duty": "x", "lines": "7"}, {"duty": "y", "lines": ["3", "a"]}], "score": 10}')
-    assert sel.duties == [("x", []), ("y", [3])] and sel.numbers == [3]
+    assert sel.duties == (("x", []), ("y", [3])) and sel.numbers == [3]
     assert lg.parse_select("не json") == lg.Selection([], 0.0, None, [])
-    assert lg.parse_select('{"duties": [{"duty": "x", "lines": [1]}], "score": "abc"}').numbers == []      # битая оценка — как раньше, пусто
+    assert lg.parse_select('{"duties": [{"duty": "x", "lines": [1]}], "score": "abc"}').numbers == [1]      # битая оценка не стирает строки (класс B)
 
 
 def test_select_prompt_asks_for_duties_and_binding():
@@ -61,3 +61,59 @@ def test_smoke_report_goes_to_repo_docs_and_fixture_is_parseable():
     assert sm.report_path("x.md") == sm.REPO / "docs" / "x.md" and sm.report_path("").parent == sm.REPO / "docs"
     assert sm.report_path(str(sm.REPO / "y.md")) == sm.REPO / "y.md"
     assert any(f["n"] == 139623139 and f["kind"] == "HH" and f["text"] for f in sm.FIXTURES)
+
+
+def test_rank_evidence_ignores_invented_numbers_in_binding():
+    # привязка целиком из несуществующих номеров — не «ничего не подходит», а порядок нейросети
+    assert [f.number for f in lb.rank_evidence([4, 3], FACTS, duties=[[99], [100]])] == [4, 3]
+    assert [f.number for f in lb.rank_evidence([4, 3, 1], FACTS, duties=[[99, 3], [100]])] == [3]      # часть привязки жива — строго по ней
+
+
+def test_parse_select_truncated_json_salvages_whole_pairs_and_warns(caplog):
+    cut = ('{"duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онбординг", "lines": [3]}, {"duty": "отчёты", "lines": [2')
+    with caplog.at_level("WARNING", logger="jobbot"):
+        sel = lg.parse_select(cut)
+    assert sel.duties == (("подбор", [4, 5]), ("онбординг", [3])) and sel.numbers == [4, 5, 3]
+    assert any("не разобран целиком" in r.message for r in caplog.records)
+    tail = lg.parse_select('{"lines": [1, 2], "score": 62, "adjacent": tru')
+    assert tail.numbers == [1, 2] and tail.score == 62 and tail.adjacent is None
+    assert lg.parse_select('{"duties": [{"duty": "x", "lin').numbers == []
+
+
+def _generate(reply, mask=lambda t: t):
+    import random
+    from datetime import date
+
+    from core.config import Config
+    from core.text_gen import _letters_cfg
+    cv = chr(10).join(["Снимал брифы с нанимающих руководителей и разбирал спорные ситуации по приоритетам",
+                       "Готовил еженедельный отчёт руководству и ресурсный план по загрузке команды",
+                       "Выстроил онбординг новых сотрудников: первая неделя, наставник, чек-листы адаптации",
+                       "Вёл полный цикл подбора инженеров от запроса заказчика до оффера",
+                       "Искал кандидатов напрямую через профессиональные сети и рекомендации знакомых"])
+
+    def call(prompt, max_tokens, temperature=0.4):
+        if "выбрать из его резюме" in prompt:
+            return reply
+        if "проверяешь один абзац" in prompt:
+            return '{"ok": true, "issues": []}'
+        return "Вёл найм кандидатов."
+    return lg.generate(call=call, cfg=_letters_cfg(Config()).builder, name="Иван Петров", headline="Recruiter", cv_texts=[cv],
+                       vacancy_text="Ищем рекрутера. Удалённо.", title="Рекрутер", russian=True, manner="", today=date(2026, 11, 18),
+                       rng=random.Random(1), mask=mask, leaks=lambda t: [], match_score=90, length="long")
+
+
+def test_generate_orders_by_duties_and_reports_without_company_names():
+    reply = ('{"duties": [{"duty": "подбор", "lines": [4, 1]}, {"duty": "онбординг", "lines": [3, 1]}, {"duty": "отчёты", "lines": [2]}],'
+             ' "score": 70, "adjacent": false, "groups": []}')
+    res = _generate(reply, mask=lambda t: t.replace("онбординг", "[скрыто]"))
+    rep = res.report
+    assert rep["named"] == [4, 1, 3, 1, 2]
+    assert rep["selected"] == [4, 3, 2, 1]      # по строке на обязанность по важности, универсальная 1 — в конце
+    assert rep["duties"][1] == {"duty": "онбординг", "lines": [3, 1]}
+    assert all(isinstance(n, int) for n, _ in rep["queue"]) and not any("онбординг" in t for _, t in rep["queue"])      # текст в report — маскированный
+
+
+def test_generate_truncated_select_reply_still_gives_facts():
+    res = _generate('{"duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онб')
+    assert res.report["named"] == [4, 5] and res.evidence >= 1

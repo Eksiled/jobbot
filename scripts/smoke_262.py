@@ -30,9 +30,10 @@ SECTION = "#262"
 CACHE_NAME = "letters-eval-17nov-legacy-applied.md"
 DEFAULT_OUT = "letters-eval-18nov-builder-proto.md"
 REPO = Path(__file__).resolve().parent.parent
-# #265: вакансии-фикстуры вне кэша (номер — id вакансии HH; в `--vacancies` задаётся как номер из кэша). Профиль — из установки.
+# #265: вакансии-фикстуры вне кэша (номер — id вакансии HH; в `--vacancies` задаётся как номер из кэша). Профиль пуст: берётся первый
+# профиль установки с CV (`assign_fixture_profile`); такого нет — вакансия пропускается строкой, как у кэша.
 FIXTURES = (
-    {"n": 139623139, "kind": "HH", "lang": "RU", "title": "HR-менеджер / специалист по подбору и координации персонала", "profile": "lead",
+    {"n": 139623139, "kind": "HH", "lang": "RU", "title": "HR-менеджер / специалист по подбору и координации персонала", "profile": "",
      "text": ("HR-менеджер / специалист по подбору и координации персонала. Удалённая работа.\n\nЧто нужно делать\n"
               "Подбор персонала: размещение вакансий и поиск кандидатов на площадках.\nПервичные интервью с кандидатами.\n"
               "Подготовка оффера и сопровождение кандидата до выхода на работу.\nОнбординг новых сотрудников.\n"
@@ -177,7 +178,7 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
             + ", ".join(f"{k} {v}" for k, v in rejected.items()), "", "**Доказательств в письмах:**", ""]
     for r in results:
         rep, item = r["report"], r["item"]
-        out.append(f"- №{item['n']} {item['kind']} · {item['lang']}: {rep['evidence']} из {rep['want']} (нейросеть назвала строки {rep['selected']})"
+        out.append(f"- №{item['n']} {item['kind']} · {item['lang']}: {rep['evidence']} из {rep['want']} (нейросеть назвала строки {rep.get('named', rep.get('selected'))}; в письмо по порядку: {rep.get('selected')})"
                    + (" · **0 доказательств («мало фактов»)**" if r["draft"].low_facts else "")
                    + (" · нет CV на языке письма (слабая проверка)" if r["draft"].weak_cv else ""))
     out.append("")
@@ -240,6 +241,17 @@ def check_262(install) -> list:
     return results
 
 
+def assign_fixture_profile(item: dict, profiles, root: Path) -> dict:
+    """Фикстура без профиля получает первый (по имени) профиль установки, у которого есть CV в `data/cv/<профиль>/`; нет такого — профиль остаётся
+    пустым, и `split_by_profiles` пропустит вакансию строкой."""
+    if item["profile"]:
+        return item
+    for key in sorted(profiles):
+        if glob.glob(str(root / "data" / "cv" / key / "*.docx")):
+            return {**item, "profile": key}
+    return item
+
+
 def split_by_profiles(items: list[dict], profiles) -> tuple[list[dict], list[str]]:
     """(вакансии, чей профиль есть в установке; строки «пропущено: профиля X нет в установке» по одной на вакансию)."""
     kept, skipped = [], []
@@ -271,7 +283,7 @@ def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -
         return 1
     voice = _ro_voice(install)
     wanted = {int(x) for x in vacancies.split(",")}
-    items = [i for i in [*parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")), *FIXTURES] if i["n"] in wanted]
+    items = [i for i in [*parse_cache((root / "docs" / CACHE_NAME).read_text(encoding="utf-8")), *(assign_fixture_profile(f, install.profiles, root) for f in FIXTURES)] if i["n"] in wanted]
     items, skipped = split_by_profiles(items, install.profiles)
     for line in skipped:
         print(line)

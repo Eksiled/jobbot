@@ -420,8 +420,9 @@ def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float 
     меньше `similar`, страховка) или та, что нейросеть пометила как строку с тем же смыслом (`groups`, только номера), пропускается:
     остаётся более сильная. `duties` (#265) — привязка строк к обязанностям вакансии: порядок по важности обязанностей, строки вне
     обязанностей не берутся (`order_by_duties`). Результат — очередь: если абзац не прошёл проверку, берётся следующий."""
-    numbers = order_by_duties(numbers, duties)
     by_number = {f.number: f for f in facts}
+    known = [[n for n in d if n in by_number] for d in duties]      # выдуманные номера не считаются привязкой (сбой ≠ «ничего не подходит»)
+    numbers = order_by_duties(numbers, known)
     ranked: list[Fact] = []
     for n in numbers:
         fact = by_number.get(n)

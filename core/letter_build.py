@@ -33,7 +33,7 @@ ABBREVIATIONS = ("sr.", "jr.", "mr.", "mrs.", "ms.", "dr.", "vs.", "etc.", "e.g.
 ALLOWED_CAPITALIZED = ("Спасибо", "Thanks", "Thank", "Zoom", "Telegram", "LinkedIn", "CV", "Skype", "Meet", "Teams", "Google", "Email", "Резюме")
 PLACEHOLDERS = ("name", "specialty", "years", "years_text", "title")      # плейсхолдеры шаблона представления
 # сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
-STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
+STRENGTH_STEPS = ((80, 3), (60, 2), (1, 1))
 # слова-уровни и общие слова, которые не считаются «специальностью» при подсчёте лет
 GENERIC_ROLE_WORDS = frozenset({"senior", "junior", "middle", "lead", "head", "chief", "principal", "старший", "младший", "ведущий",
                                 "tech", "hr", "it", "team", "manager"})

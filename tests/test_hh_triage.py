@@ -51,6 +51,7 @@ def test_apply_single_cancel_triage(tmp_path, monkeypatch, choice):
                                             'apply': 'sent'}[choice]
         fetch.assert_awaited_once()
         cover.assert_called_once()
+        assert cover.call_args.kwargs['match_score'] == 90      # #264: число фактов — по мэтчу выбранного профиля ('a')
         if choice == 'apply':
             apply.assert_awaited_once()
             assert apply.await_args.args[2] == 'edited cover'
@@ -644,3 +645,12 @@ def test_triage_single_option_callback():
 
 
 pytestmark = pytest.mark.usefixtures('no_style_gate')  # rule 4b: the gate is tested in test_style_gate.py
+
+
+def test_hh_chosen_match_uses_chosen_profile_score_only():
+    row = {'match_scores': '{"a": {"score": 85}, "b": {"score": 45}}'}
+    assert runner._chosen_match(row, 'b') == 45 and runner._chosen_match(row, 'a') == 85
+    assert runner._chosen_match(row, 'zzz') is None      # нет оценки профиля — не передаём
+    for raw in (None, '', 'bad', '[1]', '{"b": null}', '{"b": {"score": "x"}}'):
+        assert runner._chosen_match({'match_scores': raw}, 'b') is None
+    assert runner._chosen_match(None, 'b') is None and runner._chosen_match({}, 'b') is None

@@ -150,9 +150,11 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
              russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str],
              leaks: Callable[[str], list[str]], extras: list[str] | None = None, recruiter_name: str = "",
              title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
-             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
+             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None,
+             match_score: int | float | None = None) -> LetterResult:
     """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
-    кодом. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
+    кодом. `match_score` (0..100) — общий мэтч бота из карточки: если передан, число фактов считается по нему (`strength_steps`), иначе — по оценке
+    конструктора при выборе строк. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
     log = logging.getLogger("jobbot")
     bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
     cv = lb.cv_for_language(cv_texts, russian)
@@ -175,7 +177,9 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
         numbers, score, adjacent, groups = parse_select(reply)
     evidence = lb.rank_evidence(numbers, facts, groups=groups)
-    want = min(lb.evidence_count(score, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
+    from_match = match_score is not None and not isinstance(match_score, bool)
+    basis = max(0.0, min(100.0, float(match_score))) if from_match else score      # решение 1а (#264): общий мэтч бота главнее оценки конструктора; зажат в 0..100
+    want = min(lb.evidence_count(basis, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
 
     def paraphrase(fact: lb.Fact, problems: list[str]) -> str:
         return call(paraphrase_prompt(fact, russian, manner, problems), cfg.paraphrase_max_tokens, 0.5)
@@ -184,5 +188,5 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
         want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
-    report.update({"score": score, "selected": numbers, "want": want, "title": title})
+    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "selected": numbers, "want": want, "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

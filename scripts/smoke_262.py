@@ -97,7 +97,7 @@ def run_regressions(call: Counter) -> list[tuple[str, bool, list[str] | None]]:
     return out
 
 
-def run_one(item: dict, install, gen, voice: dict, call: Counter) -> dict:
+def run_one(item: dict, install, gen, voice: dict, call: Counter, match: int | None = None) -> dict:
     """Одно письмо боевым путём `TextGen` (HH — `cover_letter_draft`, TG — `outreach_draft`): CV профиля из `data/cv/<профиль>/` + английские
     из `JOBBOT_SMOKE_EXTRA_CV` (JSON {профиль: [пути]}, только чтение, не копируются)."""
     profile = install.profiles[item["profile"]]
@@ -109,9 +109,9 @@ def run_one(item: dict, install, gen, voice: dict, call: Counter) -> dict:
     start = call.calls
     gen._voice = lambda: voice
     if item["kind"] == "HH":
-        draft = gen.cover_letter_draft(item["text"], profile, item["title"], cfg=install.cfg, cv_texts=cv_texts)
+        draft = gen.cover_letter_draft(item["text"], profile, item["title"], cfg=install.cfg, cv_texts=cv_texts, match_score=match)
     else:
-        draft = gen.outreach_draft(item["text"], profile, with_signature=False, has_cv=True, doubts=[], cfg=install.cfg, cv_texts=cv_texts)
+        draft = gen.outreach_draft(item["text"], profile, with_signature=False, has_cv=True, doubts=[], cfg=install.cfg, cv_texts=cv_texts, match_score=match)
     return {"item": item, "russian": is_russian(item["text"]), "draft": draft, "report": draft.report, "calls": call.calls - start,
             "letter": draft.text}
 
@@ -241,7 +241,7 @@ def split_by_profiles(items: list[dict], profiles) -> tuple[list[dict], list[str
 NO_VACANCIES = 2      # код возврата `_live`: после фильтра по профилям вакансий не осталось
 
 
-def _live(root: Path, vacancies: str, out_path: str) -> int:
+def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -> int:
     from core import config as c
     from core.text_gen import build_textgen
     from scripts.smoke_live_checks import load_install
@@ -268,7 +268,7 @@ def _live(root: Path, vacancies: str, out_path: str) -> int:
 
     gen._call = counted
     regress = run_regressions(call)
-    results = [run_one(i, install, gen, voice, call) for i in items]
+    results = [run_one(i, install, gen, voice, call, match) for i in items]
     report = render(results, call.calls, install.cfg.models.generation, regress) + "".join(f"{NL}- {line}" for line in skipped) + NL
     out = Path(out_path) if out_path else root / "docs" / DEFAULT_OUT
     out.write_text(report, encoding="utf-8")
@@ -281,8 +281,9 @@ def main() -> int:
     ap.add_argument("--root", default=str(default_root()))
     ap.add_argument("--vacancies", default="1,2,3,5,6,7,8,9,10,11")
     ap.add_argument("--out", default="")
+    ap.add_argument("--match", type=int, default=None, help="общий мэтч 0..100 для всех писем (#264): число фактов по нему; нет — по оценке конструктора")
     args = ap.parse_args()
-    return _live(Path(args.root), args.vacancies, args.out)
+    return _live(Path(args.root), args.vacancies, args.out, args.match)
 
 
 if __name__ == "__main__":

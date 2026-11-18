@@ -196,6 +196,14 @@ def _v2_row_for(ctx, vac_id) -> list:
         return []
 
 
+def _chosen_match(row, key) -> int | None:
+    """#264: мэтч выбранного профиля/резюме из `match_scores` вакансии (число фактов в письме); нет оценки — `None` (тогда по оценке конструктора)."""
+    scores = scores_from_json(row['match_scores']) if row is not None and 'match_scores' in row.keys() else None
+    entry = scores.get(key) if scores and key else None
+    score = entry.get('score') if isinstance(entry, dict) else None
+    return score if type(score) is int else None
+
+
 async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card: str | None,
                            salary='', score=None, canonical_key=None, include_decide=True,
                            text=None, warning: str | None = None) -> ApplyDialogOutcome:
@@ -262,7 +270,8 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     await nf.send('✍️ Пишу сопроводительное…')
                     variant = letter_variant(style_gate.voice_of(ctx))
                     cv_texts = await _cv_texts(ctx, chosen)
-                    draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts)
+                    draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts,
+                                               match_score=_chosen_match(ctx.db.hh_get(vac_id), chosen))
                     cover_cache[chosen] = (draft.text, variant, draft.low_facts)
                 cover, variant, low_facts = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant, profile_key=chosen):

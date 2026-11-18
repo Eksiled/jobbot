@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from core import letter_build as lb
+from core import letter_phrases as lp
 from core.config import LettersBuilderCfg
 
 Call = Callable[[str, int, float], str]
@@ -145,11 +146,11 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
              russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str] | None = None,
              leaks: Callable[[str], list[str]] | None = None, extras: list[str] | None = None, recruiter_name: str = "",
              title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
-             finalize: Callable[[str], str] | None = None) -> LetterResult:
+             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
     """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
     кодом. Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
     log = logging.getLogger("jobbot")
-    bcfg = lb.BuilderConfig.from_mapping(cfg.model_dump())
+    bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
     cv = lb.cv_for_language(cv_texts, russian)
     weak = cv is None and bool(cv_texts)
     if cv is None:
@@ -170,7 +171,7 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
         numbers, score, adjacent, groups = parse_select(reply)
     evidence = lb.rank_evidence(numbers, facts, groups=groups)
-    want = min(lb.evidence_count(score, bcfg.strength_steps), bcfg.max_evidence)
+    want = min(lb.evidence_count(score, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
 
     def paraphrase(fact: lb.Fact, problems: list[str]) -> str:
         return call(paraphrase_prompt(fact, russian, manner, problems), cfg.paraphrase_max_tokens, 0.5)

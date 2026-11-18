@@ -1006,6 +1006,8 @@ class LettersBuilderCfg(BaseModel):
     vacancy_lines: dict[str, list[list[str]]] = Field(default_factory=lambda: {k: [list(x) for x in v] for k, v in lb.VACANCY_LINES.items()})
     strength_steps: list[list[int]] = Field(default_factory=lambda: [list(x) for x in lb.STRENGTH_STEPS])   # [порог силы 0..100, число доказательств]
     max_evidence: int = Field(3, ge=1)           # доказательств в письме не больше
+    length_caps: dict[str, int] = Field(default_factory=lambda: dict(lb.LENGTH_CAPS))      # `length` манеры → потолок доказательств (short 1 / medium 2 / long 3)
+    length_default: str = "medium"               # нет манеры или значения нет в length_caps: потолок как у этого значения
     min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
     max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
     max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ

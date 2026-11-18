@@ -545,6 +545,8 @@ async def _deliver(ctx, vac_id, ent, username, text, *, letter_variant, auto=Fal
         # лениво: на уровне модуля — циклический импорт при старте main.py
         from part_onboard import voice_learning_flow
         voice_learning_flow.schedule(ctx, letter_profile)      # #190 Ч3: фоновая проверка правок, не ждёт кнопок
+        from part_onboard import phrase_offer_flow
+        phrase_offer_flow.schedule(ctx, bot_draft, text, letter_profile)      # #262: правки приветствия/завершения/представления
     await ctx.notifier.send(f"Отправлено {username}.")
 
 

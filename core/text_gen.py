@@ -1080,6 +1080,8 @@ class TextGen:
         и судит смысл (`core/letter_gen.py`). Названия компаний в письме маскируются и проверяются."""
         russian = is_russian(vacancy_text)
         generic = None if russian else "a previous company"
+        voice = self._voice()
+        parsed = manner_from_style(voice)
 
         def call(prompt: str, max_tokens: int, temperature: float = 0.4) -> str:
             return self._call(self.generation_model, prompt, max_tokens, temperature=temperature)
@@ -1087,10 +1089,11 @@ class TextGen:
         return letter_gen.generate(
             call=call, cfg=_letters_cfg(cfg).builder, name=getattr(profile, "name", "") or "", headline=getattr(profile, "headline", "") or "",
             cv_texts=list(cv_texts or []), vacancy_text=vacancy_text, title=title, russian=russian,
-            manner=voice_block(self._voice(), russian=russian, with_closing=False), today=date.today(), rng=random.Random(),
+            manner=voice_block(voice, russian=russian, with_closing=False), today=date.today(), rng=random.Random(),
             mask=lambda text: _replace_company_names(text, profile, generic=generic),
             leaks=lambda text: letter_company_leaks(text, profile) + [f"имя кандидата ({word})" for word in name_in_opening(text, getattr(profile, "name", "") or "")],
-            extras=extras, title_from_post=title_from_post, strip_names=lambda text: _strip_company_names(text, profile), finalize=normalize_typography)
+            extras=extras, title_from_post=title_from_post, strip_names=lambda text: _strip_company_names(text, profile), finalize=normalize_typography,
+            length=parsed[0].length if parsed else None, voice=voice)
 
     def cover_letter(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg, cv_texts: Sequence[str] | None = None) -> str:
         return self.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts).text

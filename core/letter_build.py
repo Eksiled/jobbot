@@ -26,6 +26,9 @@ CLOSINGS = {
     "en": ["I would be glad to discuss the details.", "Happy to tell you more if it fits.", "Ready to answer any questions at a convenient time.",
            "I would appreciate your feedback."],
 }
+# `length` манеры (short/medium/long) → потолок числа доказательств (решение 22)
+LENGTH_CAPS = {"short": 1, "medium": 2, "long": 3}
+PLACEHOLDERS = ("name", "specialty", "years", "title")      # плейсхолдеры шаблона представления
 # сила совпадения (0..100, оценка нейросети) → число доказательств; порог — нижняя граница (включительно)
 STRENGTH_STEPS = ((70, 3), (40, 2), (1, 1))
 # слова-уровни и общие слова, которые не считаются «специальностью» при подсчёте лет
@@ -137,6 +140,9 @@ class BuilderConfig:
     repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
     repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
+    intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
+    length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
+    length_default: str = "medium"  # нет манеры / значение не из таблицы — как у этого значения
 
     @classmethod
     def from_mapping(cls, data: dict) -> BuilderConfig:
@@ -151,7 +157,9 @@ class BuilderConfig:
                 value = tuple((int(a), int(b)) for a, b in value)
             elif key == "vacancy_lines":
                 value = {lang: [(str(a), str(b)) for a, b in items] for lang, items in value.items()}
-            elif key in ("greetings", "closings", "adjacent_intro"):
+            elif key == "length_caps":
+                value = {str(k): int(v) for k, v in value.items()}
+            elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
                 value = {lang: list(items) for lang, items in value.items()}
             elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems"):
                 value = tuple(value)
@@ -340,6 +348,24 @@ def evidence_count(score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STE
     return 0
 
 
+def evidence_cap(length: str | None, cfg: BuilderConfig) -> int:
+    """Потолок доказательств по `length` манеры (решение 22); нет манеры или значения нет в таблице — потолок `length_default`; не больше `max_evidence`."""
+    cap = cfg.length_caps.get(length or "", cfg.length_caps.get(cfg.length_default, cfg.max_evidence))
+    return max(0, min(cap, cfg.max_evidence))
+
+
+def render_intro(template: str, values: dict[str, str]) -> str | None:
+    """Шаблон представления с подставленными значениями; нужного значения нет (срок, вакансия) — None (берётся обычное представление)."""
+    out = template
+    for key in PLACEHOLDERS:
+        token = "{" + key + "}"
+        if token in out:
+            if not values.get(key):
+                return None
+            out = out.replace(token, values[key])
+    return out
+
+
 def similarity(a: str, b: str) -> float:
     """Доля общих слов (стемы 5 знаков) двух строк: Жаккар. 1.0 — одни и те же слова."""
     sa, sb = _stems(a), _stems(b)
@@ -447,6 +473,13 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
     вакансии; нет названия — «на вашу вакансию». Формулировка и порядок (имя первым или вакансия первой) — случайно из наборов."""
     cfg = cfg or BuilderConfig()
     rng = rng or random.Random(0)
+    lang = "ru" if russian else "en"
+    clean_title = (re.sub(r"\s+", " ", (title or "").strip()))
+    clean_title = clean_title[:1].upper() + clean_title[1:]
+    if templates := cfg.intro_templates.get(lang):          # шаблон установки (правка человека): нужного значения нет — обычное представление
+        rendered = render_intro(rng.choice(templates), {"name": name, "specialty": specialty, "years": str(years or ""), "title": clean_title})
+        if rendered:
+            return rendered
     if russian:
         who = f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}."
         if years:

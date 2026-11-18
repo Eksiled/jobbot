@@ -1420,6 +1420,9 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # лениво: циклический импорт при старте main.py
                 from part_onboard import voice_learning_flow
                 voice_learning_flow.schedule(ctx, outcome.chosen_key)
+                from part_onboard import phrase_offer_flow
+                _row = ctx.db.hh_get(v['id'])
+                phrase_offer_flow.schedule(ctx, _row['bot_draft'] if _row and 'bot_draft' in _row.keys() else None, outcome.cover_text, outcome.chosen_key)
                 if res.get("letter_delivery_uncertain"):
                     await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
                                   f"сопроводительного не подтверждён. Сначала проверь чат "
@@ -1702,6 +1705,8 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         # лениво: циклический импорт при старте main.py
         from part_onboard import voice_learning_flow
         voice_learning_flow.schedule(ctx, (row["letter_profile"] if row and "letter_profile" in row.keys() else None) or "")
+        from part_onboard import phrase_offer_flow
+        phrase_offer_flow.schedule(ctx, row['bot_draft'] if row and 'bot_draft' in row.keys() else None, cover_text, (row['letter_profile'] if row and 'letter_profile' in row.keys() else None) or None)
         if res.get("letter_delivery_uncertain"):
             await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
                           f"сопроводительного не подтверждён. Сначала проверь чат "

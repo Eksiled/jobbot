@@ -31,7 +31,7 @@ def test_verbatim_replaces_next_line_when_both_paraphrases_rejected():
     assert "Закрыл позиции топ-менеджмента, руководителей, директоров, партнёров" in letter
     assert "Нашёл кандидатов" not in letter and report["evidence"] == 1
     first = report["paragraphs"][0]
-    assert first["ok"] and first["verbatim"] and first["attempts"] == 3
+    assert first["ok"] and first["verbatim"] and first["attempts"] == 2
     assert first["history"][-1][1] == []
 
 
@@ -50,15 +50,19 @@ def test_verbatim_failing_company_check_goes_to_next_line():
     assert not first["ok"] and not first["verbatim"] and first["history"][-1][1][0].startswith("дословно: запрещено в письме")
 
 
-def test_verbatim_uses_masked_line():
-    cv = STRONG + "\n"
-    seen = {}
+def test_masked_company_in_line_skips_verbatim():
+    """Маска заменила название работодателя в строке → дословную не берём (в письме была бы дыра/плейсхолдер), идём к следующей строке."""
+    cv = STRONG + "\n" + WEAK + "\n"
+    letter, report = _run(cv, _paraphrase, mask=lambda t: t.replace("клиентов", "[компания]"))
+    assert "[компания]" not in letter and "Нашёл кандидатов" in letter
+    first = report["paragraphs"][0]
+    assert not first["ok"] and not first["verbatim_tried"] and first["attempts"] == 2
 
-    def leaks(text):
-        seen["t"] = text
-        return ["Acme"] if "Acme" in text else []
-    letter, report = _run(cv, _bad, leaks=leaks, mask=lambda t: t.replace("клиентов", "[компания]"))
-    assert "Acme" not in letter and "[компания]" in seen["t"]
+
+def test_attempts_count_only_paraphrases():
+    letter, report = _run(STRONG + "\n", _bad)
+    first = report["paragraphs"][0]
+    assert first["verbatim"] and first["verbatim_tried"] and first["attempts"] == 2 and len(first["history"]) == 3
 
 
 def test_flag_false_keeps_old_behaviour():

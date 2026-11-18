@@ -893,8 +893,9 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             break
         problems: list[str] = []
         text, history = "", []
-        shown = Fact(fact.number, trim_lists(mask(fact.text) if mask else fact.text, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
-        verbatim = False
+        masked = mask(fact.text) if mask else fact.text
+        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
+        verbatim = verbatim_tried = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
             problems = code_problems(text, shown.text)
@@ -908,13 +909,15 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             history.append((text, list(problems)))
             if not problems or fatal:
                 break
-        if problems and cfg.verbatim_fallback:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
+        masked_company = masked != fact.text      # маска что-то заменила (название работодателя): дословный абзац получился бы с дырой/плейсхолдером
+        if problems and cfg.verbatim_fallback and not masked_company:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
+            verbatim_tried = True
             text = verbatim_paragraph(shown.text, cfg)
             problems = code_problems(text, shown.text) if text else ["пусто"]
             history.append((text, [f"дословно: {x}" for x in problems]))
             verbatim = not problems
         ok = not problems
-        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history, "verbatim": ok and verbatim})
+        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history) - (1 if verbatim_tried else 0), "verbatim_tried": verbatim_tried, "history": history, "verbatim": ok and verbatim})
         if ok:
             results.append(text)
     report["evidence"] = len(results)

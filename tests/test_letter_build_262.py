@@ -441,3 +441,29 @@ def test_build_letter_retries_on_connective_and_topic():
                                      paraphrase=paraphrase, evidence=facts, today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1), want=2)
     assert "Ещё снимал брифы." in letter and lb.connective_count(letter) == 1
     assert any(n == 2 and problems and "связка" in problems[0] for n, problems in calls)
+
+
+def test_builder_config_from_mapping_overrides_and_ignores_unknown():
+    cfg = lb.BuilderConfig.from_mapping({"greetings": {"ru": ["Привет"], "en": ["Hi"]}, "strength_steps": [[60, 2], [1, 1]], "max_evidence": 2,
+                                         "connective_words": ["ещё"], "nonsense": 1, "closings": None})
+    assert cfg.greetings["ru"] == ["Привет"] and cfg.strength_steps == ((60, 2), (1, 1)) and cfg.max_evidence == 2
+    assert cfg.connective_words == ("ещё",) and cfg.closings == lb.BuilderConfig().closings
+    assert lb.BuilderConfig.from_mapping({}) == lb.BuilderConfig()
+
+
+def test_build_letter_extras_before_closing_and_evidence_count():
+    letter, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="", vacancy_text="Recruiter", vacancy_title="Recruiter",
+                                     paraphrase=lambda f, p: "", evidence=[], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1),
+                                     extras=["Рассматриваю удалённую работу.", "Резюме во вложении."])
+    assert report["evidence"] == 0
+    parts = letter.split("\n\n")
+    assert parts[-3:-1] == ["Рассматриваю удалённую работу.", "Резюме во вложении."] and parts[-1] in lb.BuilderConfig().closings["ru"]
+
+
+def test_clean_specialty_and_empty_specialty_intro():
+    assert lb.clean_specialty("Recruiter at ") == "Recruiter"
+    assert lb.clean_specialty("Рекрутер в ()") == "Рекрутер"
+    assert lb.clean_specialty("Senior Recruiter") == "Senior Recruiter"
+    assert lb.clean_specialty("at ") == ""
+    intro = lb.introduction("Иван", "", None, True, "Рекрутер", lb.BuilderConfig(), random.Random(1))
+    assert "Меня зовут Иван." in intro and "я ." not in intro

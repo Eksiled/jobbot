@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from core import catalogs, style_gate
+from core import catalogs, letter_cv, style_gate
 from core.agency import (
     AGENCY,
     AGENCY_BADGE,
@@ -52,6 +52,7 @@ from core.scoring import (
     best_key_from_scores,
     build_hh_search,
     ctx_profiles,
+    effective_cv_path,
     gate_profiles,
     match_lines,
     profile_choices_for_vacancy,
@@ -260,9 +261,10 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                         return ApplyDialogOutcome('style')
                     await nf.send('✍️ Пишу сопроводительное…')
                     variant = letter_variant(style_gate.voice_of(ctx))
-                    cover = await asyncio.to_thread(ctx.textgen.cover_letter, text, profile, title=title, salary=salary, cfg=ctx.app.cfg)
-                    cover_cache[chosen] = (cover, variant)
-                cover, variant = cover_cache[chosen]
+                    cv_texts = await _cv_texts(ctx, chosen)
+                    draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts)
+                    cover_cache[chosen] = (draft.text, variant, draft.low_facts)
+                cover, variant, low_facts = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant, profile_key=chosen):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
@@ -272,6 +274,8 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                 if warning:
                     header = f'{warning}\n\n{header}'
                 header = company_leak_warning(letter_company_leaks(cover, profile)) + header
+                if low_facts:      # #262: в CV не нашлось фактов под вакансию — письмо без доказательств, решает человек
+                    header = LOW_FACTS_WARNING + header
                 decision = await nf.confirm(
                     cover, header=header,
                     allow_edit=True, allow_back=True,
@@ -861,6 +865,15 @@ async def list_hh_resumes(ctx) -> list[tuple[str, str]]:
         return await parser.collect_resume_ids(page, ctx.app.cfg.hh.base_url)
 
 from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (поздний импорт против циклической зависимости)
+
+
+async def _cv_texts(ctx, key) -> list[str]:
+    """Тексты CV профиля `key` для письма-конструктора (#262; язык письма выбирается по тексту)."""
+    cv_path = effective_cv_path(ctx, key)
+    return await asyncio.to_thread(letter_cv.cv_texts, ctx.app.root, cv_path) if cv_path else []
+
+
+LOW_FACTS_WARNING = '⚠️ Мало фактов для письма: в резюме не нашлось строк под эту вакансию. Проверь письмо перед отправкой.\n\n'
 
 
 def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "") -> list[str]:

@@ -4,7 +4,7 @@ import random
 from datetime import date
 
 from core import letter_build as lb
-from scripts import proto_262 as proto
+from core import letter_gen
 
 TODAY = date(2026, 11, 18)
 
@@ -29,17 +29,19 @@ def test_judge_rejects_only_on_true_discrepancy_of_three_classes():
 
 
 def test_judge_prompt_asks_for_is_discrepancy():
-    assert '"is_discrepancy"' in proto.judge_prompt("a", "b")
+    assert '"is_discrepancy"' in letter_gen.judge_prompt("a", "b")
 
 
 def test_note_rule_no_false_positives_from_latin_words_and_nouns():
     not_facts = [
-        "Независимый HR Tech-проект - AI Matching Platform",                                               # «Matching» не глагол
-        "Домен: IT-рекрутмент, Executive Search, FinTech, Crypto, HFT, iGaming, C-level и другие области",   # «iGaming»
-        "Построение и масштабирование hiring-функций, ATS, KPI, скоркарты для компаний",                  # существительные
-        "Project / Delivery Management: сбор и декомпозиция требований, приоритизация backlog, roadmap",   # «требований» не причастие
+        "Независимый HR Tech-проект - AI Matching Platform",                                               # «Matching» не глагол; заголовок
+        "RaaS (внутренний проект Codex Optimus) - настройка операционной модели и AI-сорсинга для клиентов",  # заголовок с « - »
+    ]
+    descriptions = [          # 15а: описание без глагола берётся (длиннее 6 слов, без разделителя-заголовка)
+        "Домен: IT-рекрутмент, Executive Search, FinTech, Crypto, HFT, iGaming, C-level и другие области",
+        "Построение и масштабирование hiring-функций, ATS, KPI, скоркарты для компаний",
+        "Project / Delivery Management: сбор и декомпозиция требований, приоритизация backlog, roadmap",
         "HR Tech & Recruitment Operations: аудит AS-IS, проектирование процессов, миграция и настройка ATS",
-        "RaaS (внутренний проект Codex Optimus) - настройка операционной модели и AI-сорсинга для клиентов",  # «модели»
     ]
     facts = [
         "Реализован Job Seeker Agent: сбор вакансий через Playwright, сопоставление вакансий с профилем",
@@ -48,6 +50,7 @@ def test_note_rule_no_false_positives_from_latin_words_and_nouns():
         "Ran intake meetings with hiring managers and refined candidate profiles every week",
     ]
     assert [lb.cv_facts(x) == [] for x in not_facts] == [True] * len(not_facts)
+    assert [len(lb.cv_facts(x)) for x in descriptions] == [1] * len(descriptions)
     assert [len(lb.cv_facts(x)) for x in facts] == [1, 1, 1, 1]
 
 

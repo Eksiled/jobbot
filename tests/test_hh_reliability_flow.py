@@ -12,6 +12,7 @@ from core.db import DB
 from core.notify import Decision
 from core.onboard_gate import PROFILE_REQUIRED_TEXT
 from core.relocation import OFFICE_CUT_REASON
+from core.text_gen import LetterDraft
 from part_hh import runner
 
 
@@ -208,7 +209,7 @@ def test_interactive_empty_profile_notifies_once_and_releases_cards(tmp_path, mo
 def test_interactive_dialog_unlocks_and_submit_locks(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
     ctx.app.profile_for = lambda _: object()
-    ctx.textgen = NS(cover_letter=Mock(return_value='cover'))
+    ctx.textgen = NS(cover_letter_draft=Mock(return_value=LetterDraft('cover')))
 
     async def triage(*args, **kwargs):
         assert not runner._HH_LOCK.locked()
@@ -231,7 +232,6 @@ def test_interactive_dialog_unlocks_and_submit_locks(tmp_path, monkeypatch):
     asyncio.run(runner.run_hh_cycle(ctx))
     ctx.notifier.triage.assert_awaited_once()
     ctx.notifier.confirm.assert_awaited_once()
-    assert ctx.textgen.cover_letter.call_args.kwargs['salary'] == 'от 3000 USD'
     runner.apply_to_vacancy.assert_awaited_once()
     ctx.db.close()
 
@@ -240,7 +240,7 @@ def test_interactive_dialog_failure_after_decide_releases_recommendation(tmp_pat
     ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
     ctx.notifier.triage = AsyncMock(return_value='send')
     ctx.app.profile_for = lambda _: object()
-    ctx.textgen = NS(cover_letter=Mock(side_effect=RuntimeError('cover failed')))
+    ctx.textgen = NS(cover_letter_draft=Mock(side_effect=RuntimeError('cover failed')))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
 
     asyncio.run(runner.run_hh_cycle(ctx))

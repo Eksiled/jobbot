@@ -1,6 +1,6 @@
 # core/letter_build.py — письмо-конструктор (#262, ПРОТОТИП)
 
-Статус: прототип, в бота не встроен (`core/text_gen.py` не трогает), на карте пока нет. Вызывается только `scripts/proto_262.py`.
+Статус: **встроен в бота с 18.11 (#262)** — заменил старую генерацию сопроводов HH и аутрича TG в `core/text_gen.py` (`cover_letter_draft`/`outreach_draft`). Тесты `tests/test_letter_build_262*.py`, `tests/test_letter_integration_262.py`; смоук `scripts/smoke_262.py` (раздел «#262» в `smoke_live_checks`).
 
 ## Назначение
 Что сказать решает код (строки CV), как сказать — нейросеть (перефраз ОДНОЙ готовой строки). Чистый домен без I/O.
@@ -28,4 +28,10 @@
 - Проверка языка-к-языку слабее: английский абзац против русской строки CV — без сверки слов вакансии (только цифры, маркеры, имена, словарь доменов).
 
 ## Связи
-`scripts/proto_262.py` (нейросеть установки, голос `mode=ro`) → `core/letter_build.py`. Таблиц БД нет.
+`core/text_gen.py` → `core/letter_gen.py` (нейросеть) → `core/letter_build.py`; CV — `core/letter_cv.py`; смоук `scripts/smoke_262.py` (нейросеть установки, голос `mode=ro`). Таблиц БД нет.
+
+## Встраивание (#262, 18.11)
+- `core/letter_gen.py` (I/O по краям, `call(prompt, max_tokens, temperature)` — параметр): `generate(...) -> LetterResult(text, evidence, weak_cv, report)`; `select_prompt`/`parse_select` (выбор строк CV под ЗАДАЧИ вакансии + сила совпадения 0..100 + смежность + группы одного смысла; строки идут в маске названий компаний), `paraphrase_prompt` (одна строка → 1–2 фразы в манере человека; без «Ещё/Также/Also»), `judge_prompt`/`make_judge` (судья смысла: новый факт / завышение роли / подмена; сбой ≠ «чисто»), `title_prompt`/`extract_title` (TG: название роли из поста, слова только из поста — `verified_title`). Лимиты и наборы — `letters.builder.*` (`LettersBuilderCfg`) → `BuilderConfig.from_mapping`.
+- `core/letter_cv.py` (I/O): `cv_files(root, cv_path)` (указанный CV первым + соседи по `data/cv/<профиль>/`, только внутри `data/cv`), `load_cvs`/`cv_texts` (кэш по mtime; нечитаемый файл — WARN и пропуск), `pick_cv(cvs, russian) -> (файл, текст, weak)` (язык по тексту файла), `cv_path_for_language(root, cv_path, russian)` — вложение TG = CV языка письма (не оба файла); нет CV на языке — исходный CV + `weak`.
+- Новое в чистом модуле: `connective_problem`/`connective_count` (связка «Ещё/Also» не чаще `max_connectives` раз на письмо), `topic_problem`/`shared_topics` (19б: тема/ключевые слова не повторяются между абзацами; общие слова профессии `repeat_stop_stems` не считаются; повтор оборота проверяется раньше), `trim_lists` (перечень в строке CV длиннее 4 → первые 3, до нейросети), смягчённое `is_note_line` (15а: пометка — короткая строка без описания; описания без глагола и самооценки берутся), `clean_specialty` (название компании из заголовка профиля убирается из представления), `build_letter(extras=, specialty=)`, `BuilderConfig.from_mapping`, `report["evidence"]`.
+- Инварианты: ноль доказательств → письмо собирается, `low_facts=True`; HH — предупреждение в карточке подтверждения (`part_hh.runner.LOW_FACTS_WARNING`), TG — пометка в карточке, автопилот и тень TG такое письмо не шлют (`needs_manual` / вердикт `block: мало фактов для письма`). Название компании и полное имя кандидата в абзаце — отказ (`leaks`). Приветствие без имени рекрутёра (имени в данных бота нет).

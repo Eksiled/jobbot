@@ -22,7 +22,6 @@
   образцы из kv `manner_samples:<ключ>` (профиль-источник первым), курсор обучения = самый старый из `voice_learn_cursor:<ключ>`
   (ничего не пропустится) в `voice_learn_cursor`; старые per-profile kv-ключи удаляются; то же в состояниях `exists`/`nothing` (курсоры сворачиваются в общий, если его нет), но НЕ в `conflict` — до выбора выбранной манере ещё нужны образцы своего профиля.
 - Константы: `KEY`, `CURSOR_KEY` (`voice_learn_cursor`), `TOLD_KEY` (`voice_learn_nomanner_told`).
-- `numbers_mode(voice) -> 'story'|'numbers'` / `with_numbers_mode(voice, mode) -> dict|None` (#256): режим писем «рассказ»/«цифры», ключ `numbers_mode` записи (один на человека); нет поля или мусор → `story` (миграция записи не нужна, версия остаётся 1); манера, образцы и правила не трогаются; неизвестный режим → `None`. Константы `NUMBERS_KEY`, `MODE_STORY`, `MODE_NUMBERS`, `NUMBERS_MODES`.
 
 ## Инварианты
 - Старые `style.manner`/`style.voice_rules` в YAML профилей после переноса НЕ переписываются и больше не читаются (данные не теряются, перенос

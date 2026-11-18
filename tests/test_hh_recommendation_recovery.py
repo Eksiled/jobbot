@@ -10,6 +10,7 @@ import pytest
 
 from core.config import Config, Profile
 from core.db import DB
+from core.text_gen import LetterDraft
 from part_hh import runner
 
 
@@ -202,10 +203,10 @@ def test_apply_single_generates_cover_with_best_scoring_profile(monkeypatch):
     app = SimpleNamespace(cfg=Config(), profile=lead, profiles={"lead": lead, "project": project})
     app.cfg.resumes = [ResumeBinding(key=k, title=k, profile=k) for k in ('lead', 'project')]
     app.profile_for = lambda key: App.profile_for(app, key)
-    cover_letter = Mock(return_value="cover")
+    cover_letter = Mock(return_value=LetterDraft("cover"))
     db = SimpleNamespace(get_meta=Mock(return_value=None), hh_get=Mock(return_value=row),
                          hh_save_cover_draft=Mock(return_value=False))
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover_letter),
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter_draft=cover_letter),
                           notifier=SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project')),
                           log=logging.getLogger("test"))
 
@@ -240,8 +241,8 @@ def test_apply_single_uses_chosen_profile_and_resume(monkeypatch):
                          hh_save_cover_draft=Mock(return_value=True), update_hh=Mock())
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='project'),
                          confirm=AsyncMock(return_value=Decision('send', 'cover')))
-    cover = Mock(return_value='cover')
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+    cover = Mock(return_value=LetterDraft('cover'))
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter_draft=cover),
                           notifier=nf, log=logging.getLogger('test'))
 
     @asynccontextmanager
@@ -288,8 +289,8 @@ def test_apply_single_forwards_style_warning_to_confirmation_header(monkeypatch)
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(return_value='lead'),
                          confirm=AsyncMock(return_value=Decision('skip', '')),
                          triage=AsyncMock(return_value=None))
-    cover = Mock(return_value='Я нанимал специалистов. Это значит, что я полезен. банан')
-    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter=cover),
+    cover = Mock(return_value=LetterDraft('Я нанимал специалистов. Это значит, что я полезен. банан'))
+    ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, app=app, db=db, textgen=SimpleNamespace(cover_letter_draft=cover),
                           notifier=nf, log=logging.getLogger('test'), hh_stop_requested=False)
 
     @asynccontextmanager
@@ -478,10 +479,10 @@ def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_a
                          confirm=AsyncMock(side_effect=[Decision('back', 'first'),
                                                         Decision('send', 'second')]),
                          choose=AsyncMock(side_effect=['a', CHOOSE_CANCEL if cancel_after_back else 'b']))
-    cover = Mock(side_effect=['first', 'second'])
+    cover = Mock(side_effect=[LetterDraft('first'), LetterDraft('second')])
     app = SimpleNamespace(cfg=cfg, profile={}, profile_for=lambda key: key)
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
-                          textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
+                          textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
 
     @asynccontextmanager
@@ -528,11 +529,11 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
         send=AsyncMock(), choose=AsyncMock(),
         triage=AsyncMock(side_effect=['send', 'send']),
         confirm=AsyncMock(side_effect=[Decision('back', 'cover'), Decision('send', 'cover')]))
-    cover = Mock(return_value='cover')
+    cover = Mock(return_value=LetterDraft('cover'))
     app = SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key)
     app.cfg.hh.search.professional_role = [118]
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
-                          textgen=SimpleNamespace(cover_letter=cover), run_id='new-run',
+                          textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
                           hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
 
     @asynccontextmanager

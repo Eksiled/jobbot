@@ -11,7 +11,7 @@ import json
 import random
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import date
 
 # ------------------------------------------------------------------ конфиг (значения по умолчанию) ------------------------------------------------------------------
@@ -137,6 +137,28 @@ class BuilderConfig:
     repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
     repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
+
+    @classmethod
+    def from_mapping(cls, data: dict) -> BuilderConfig:
+        """Конфиг из словаря (`letters.builder` из config.yaml): известные ключи заменяют значения по умолчанию, списки → кортежи."""
+        base = cls()
+        known = {f.name for f in fields(cls)}
+        out = {}
+        for key, value in (data or {}).items():
+            if key not in known or value is None:
+                continue
+            if key == "strength_steps":
+                value = tuple((int(a), int(b)) for a, b in value)
+            elif key == "vacancy_lines":
+                value = {lang: [(str(a), str(b)) for a, b in items] for lang, items in value.items()}
+            elif key in ("greetings", "closings", "adjacent_intro"):
+                value = {lang: list(items) for lang, items in value.items()}
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems"):
+                value = tuple(value)
+            elif key == "generic_role_words":
+                value = frozenset(value)
+            out[key] = value
+        return replace(base, **out)
 
 
 # ------------------------------------------------------------------ разбор CV ------------------------------------------------------------------
@@ -375,6 +397,22 @@ def specialty_label(headline: str) -> str:
     return re.split(r"\s*[|/;]\s*", (headline or "").strip())[0].strip()
 
 
+_DANGLING = re.compile(r"(?:^|(?<=\s))(?:at|@|from|for|with|в|на|из|для|c|с)\s*$", re.IGNORECASE)
+
+
+def clean_specialty(text: str) -> str:
+    """Специальность после удаления названия компании из заголовка («Recruiter at » → «Recruiter»): висящие предлоги и знаки по краям
+    убираются. Пустая строка — специальности в представлении не пишем."""
+    out = re.sub(r"[(\[]\s*[)\]]", " ", text or "")
+    out = re.sub(r"\s+", " ", out).strip(" ,;:-–—|/")
+    for _ in range(3):
+        trimmed = _DANGLING.sub("", out).strip(" ,;:-–—|/")
+        if trimmed == out:
+            break
+        out = trimmed
+    return out
+
+
 def verified_title(candidate: str, vacancy_text: str, max_len: int = 100) -> str:
     """Название роли из поста (12а): нейросеть приводит его к именительному падежу, код принимает, только если слова те же: каждое слово
     названия совпадает по основе (первые 5 знаков; короткие слова целиком) со словом текста вакансии. Иначе "" (в представлении будет
@@ -410,11 +448,11 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
     cfg = cfg or BuilderConfig()
     rng = rng or random.Random(0)
     if russian:
-        who = f"Меня зовут {name}, я {specialty}."
+        who = f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}."
         if years:
             who += f" В {profession_phrase(specialty, True, cfg)} {years} {_ru_years(years)}."
     else:
-        who = f"My name is {name}, I am a {specialty}."
+        who = f"My name is {name}, I am a {specialty}." if specialty else f"My name is {name}."
         if years:
             who += f" {years} {'year' if years == 1 else 'years'} in {profession_phrase(specialty, False, cfg)}."
     with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
@@ -701,9 +739,10 @@ def shuffled(items: Sequence, rng: random.Random) -> list:
     return out
 
 
-def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str) -> str:
-    """Письмо: приветствие, представление, доказательства (каждое отдельным абзацем), завершение."""
-    blocks = [greet, intro, *[p.strip() for p in paragraphs if p and p.strip()], end]
+def assemble(greet: str, intro: str, paragraphs: Sequence[str], end: str, extras: Sequence[str] = ()) -> str:
+    """Письмо: приветствие, представление, доказательства (каждое отдельным абзацем), кодовые строки (формат/локация, «резюме во
+    вложении»), завершение."""
+    blocks = [greet, intro, *[p.strip() for p in paragraphs if p and p.strip()], *[x.strip() for x in extras if x and x.strip()], end]
     return "\n\n".join(b.strip() for b in blocks if b and b.strip())
 
 
@@ -711,13 +750,15 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                  paraphrase: Callable[[Fact, list[str]], str], evidence: Sequence[Fact], today: date,
                  cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "", adjacent: bool | None = None,
                  want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
-                 mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None) -> tuple[str, dict]:
+                 mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None,
+                 extras: Sequence[str] = (), specialty: str | None = None, finalize: Callable[[str], str] | None = None) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
     замаскированными названиями работодателей (в письме их нет): нейросеть, проверки и судья видят только её; `leaks(абзац)` — названия
-    компаний, оставшиеся в абзаце (отказ). Возвращает (письмо, отчёт)."""
-    specialty = specialty_label(headline)
+    компаний, оставшиеся в абзаце (отказ). `extras` — кодовые строки перед завершением. Возвращает (письмо, отчёт); `report["evidence"]` —
+    число принятых доказательств (0 — «мало фактов»)."""
+    specialty = specialty_label(headline) if specialty is None else specialty        # `specialty` — уже очищенная от названий компаний
     if adjacent is None:
         adjacent = is_adjacent(vacancy_title, specialty, cfg.generic_role_words)
     need = required_years(vacancy_text)
@@ -738,15 +779,15 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             text = paraphrase(shown, problems).strip()
             problems = check_paragraph(text, shown.text, vacancy_text, cfg, cv_text)
             if leaks and (found := leaks(text)):
-                problems.append(f"название компании в письме: {', '.join(found)}")
+                problems.append(f"запрещено в письме (название компании или имя кандидата): {', '.join(found)}")
             if not problems and (opening := opening_problem(text, results, link)):
                 problems = [opening]
             if not problems and (conn := connective_problem(text, results, cfg.connective_words, cfg.max_connectives)):
                 problems = [conn]
-            if not problems and (topic := topic_problem(text, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
-                problems = [topic]
             if not problems and (phrase := repeated_phrase(text, results)):
                 problems = [f"оборот уже был в письме: «{phrase}»"]
+            if not problems and (topic := topic_problem(text, results, cfg.repeat_stop_stems, cfg.repeat_shared_min)):
+                problems = [topic]
             fatal = False
             if not problems and judge is not None:           # узкая проверка смысла: абзац против своей строки CV (после кодовой)
                 verdict = judge(shown, text)
@@ -761,9 +802,12 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history), "history": history})
         if ok:
             results.append(text)
+    report["evidence"] = len(results)
+    if finalize is not None:
+        results = [finalize(t) for t in results]                  # типографика только в абзацах нейросети: имя и название вакансии не трогаем
     kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
     if adjacent and kept:
         kept[0] = f"{link} {kept[0]}"
     letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng),
-                      kept, closing(russian, cfg, rng))
+                      kept, closing(russian, cfg, rng), extras)
     return letter, report

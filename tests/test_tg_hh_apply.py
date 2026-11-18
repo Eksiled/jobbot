@@ -10,6 +10,7 @@ from core.config import Config
 from core.db import DB
 from core.notify import Decision
 from core.relocation import OFFICE_CUT_REASON
+from core.text_gen import LetterDraft
 from part_hh import parse_tg_hh_callback, runner
 from part_hh.link_check import build_link_check_prompt, link_check_warning, parse_link_check
 from part_tg_monitor import _hh_apply_ids, _vacancy_button_row
@@ -116,7 +117,7 @@ def test_apply_from_tg(tmp_path, monkeypatch, scenario):
                       return_value='DIFFERENT\nРоли отличаются' if scenario == 'different' else 'SAME\nДа')
     ctx = SimpleNamespace(db=db, notifier=nf, log=logging.getLogger('test'),
         app=SimpleNamespace(cfg=Config(), profile=SimpleNamespace(headline='Recruiter', filter_keywords=['recruiter']), profile_for=lambda key: key),
-        textgen=SimpleNamespace(classify_short=classifier, cover_letter=Mock(return_value='cover')),
+        textgen=SimpleNamespace(classify_short=classifier, cover_letter_draft=Mock(return_value=LetterDraft('cover'))),
         hh_stop_requested=False, run_id='run-1')
     opened = Mock()
     @asynccontextmanager

@@ -1,7 +1,5 @@
 """B100 (#258): имя кандидата не стоит в начале письма; в промпт письма имя не попадает."""
-from types import SimpleNamespace
-
-from core.config import LettersCfg, Profile
+from core.config import Config, Profile
 from core.letter_name import name_in_opening, name_tokens
 from core.text_gen import TextGen, render_profile, render_profile_for_letter
 
@@ -46,59 +44,40 @@ def test_letter_profile_has_no_name_but_full_profile_keeps_it():
     assert NAME in render_profile(profile)
 
 
-class _Fake(TextGen):
-    def __init__(self, letters):
-        self.relevance_model = self.generation_model = "m"
-        self.fallback = None
-        self.gen, self.letters = [], list(letters)
+def _gen(answer):
+    """TextGen с заглушкой нейросети (#262): выбор строки 1, судья ok, перефраз — `answer`."""
+    gen = object.__new__(TextGen)
+    gen.generation_model = "m"
+    gen.fallback = None
+    gen.paraphrases = 0
 
-    def _call(self, model, prompt, max_tokens, temperature=0.6, **kw):
-        self.gen.append(prompt)
-        return self.letters.pop(0)
+    def fake_call(model, prompt, max_tokens, **kw):
+        if "выбрать из его резюме" in prompt:
+            return '{"lines": [1], "score": 80, "adjacent": false, "groups": []}'
+        if "проверяешь один абзац" in prompt:
+            return '{"ok": true, "issues": []}'
+        if "Назови название должности" in prompt:
+            return '{"title": ""}'
+        gen.paraphrases += 1
+        return answer
 
-
-def _run(fake):
-    cfg = SimpleNamespace(letters=LettersCfg(fact_check=False))
-    return fake._letter_draft("PROMPT", 500, "Нужен рекрутёр", [], SimpleNamespace(name=NAME), russian=True, cfg=cfg)
-
-
-def test_name_in_greeting_triggers_one_regen():
-    fake = _Fake([BAD, GOOD])
-    assert _run(fake) == GOOD
-    assert len(fake.gen) == 2 and "candidate's own name" in fake.gen[1]
-
-
-def test_clean_letter_not_regenerated():
-    fake = _Fake([GOOD])
-    assert _run(fake) == GOOD and len(fake.gen) == 1
+    gen._call = fake_call
+    return gen
 
 
-def test_still_bad_after_retry_keeps_letter_without_loop():
-    fake = _Fake([BAD, BAD, BAD, BAD, BAD])
-    assert _run(fake) == BAD and len(fake.gen) == 2          # каждая причина — не больше одного повтора
+CV = "Закрывал вакансии по бэкенду и дата-науке для продуктовых команд заказчиков."
 
 
-def _run_profile(fake, profile, *, fact_check=False):
-    cfg = SimpleNamespace(letters=LettersCfg(fact_check=fact_check))
-    return fake._letter_draft("PROMPT", 500, "Нужен рекрутёр", [], profile, russian=True, cfg=cfg)
+def test_full_name_in_paragraph_is_rejected_once_retried_and_dropped():
+    """#258 в конструкторе: приветствие и представление — код (имя только первым словом), абзац с полным именем кандидата — отказ."""
+    gen = _gen("Виктор Сафонов закрывал вакансии по бэкенду.")
+    draft = gen.cover_letter_draft("Нужен рекрутер", Profile(name=NAME, headline="Recruiter"), cfg=Config(), cv_texts=[CV])
+    assert gen.paraphrases == 2 and draft.low_facts                # один повтор, затем абзац выброшен
+    assert "Сафонов" not in draft.text and "Меня зовут Виктор" in draft.text
 
 
-def test_name_retry_that_brings_a_company_back_is_retried_again():
-    profile = Profile(name=NAME, experience=[{"company": "Acme"}])
-    leaky = "Здравствуйте!\n\nRecruitment Lead, работал в Acme.\n\nРезюме во вложении."
-    fake = _Fake([BAD, leaky, GOOD])
-    assert _run_profile(fake, profile) == GOOD and len(fake.gen) == 3
-    assert "candidate's own name" in fake.gen[2] and "forbidden names" in fake.gen[2]       # требования копятся
-
-
-class _FactFake(_Fake):
-    def _call(self, model, prompt, max_tokens, temperature=0.6, **kw):
-        if "Ты проверяешь готовое письмо" in prompt:
-            return self.checks.pop(0)
-        return super()._call(model, prompt, max_tokens, temperature, **kw)
-
-
-def test_fact_check_regeneration_with_the_name_is_rejected():
-    fake = _FactFake([GOOD, BAD])
-    fake.checks = ['{"claims": [{"quote": "шестью годами", "problem": "нет в профиле"}]}']
-    assert _run_profile(fake, Profile(name=NAME), fact_check=True) == GOOD      # кандидат с именем не принят, прежний вариант остался
+def test_clean_paragraph_passes_and_greeting_has_no_name():
+    gen = _gen("Закрывал вакансии по бэкенду.")
+    draft = gen.cover_letter_draft("Нужен рекрутер", Profile(name=NAME, headline="Recruiter"), cfg=Config(), cv_texts=[CV])
+    assert gen.paraphrases == 1 and not draft.low_facts
+    assert draft.text.split("\n\n")[0] in ("Здравствуйте!", "Добрый день!")

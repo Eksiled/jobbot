@@ -4,7 +4,7 @@ The manner of writing, its samples and the voice rules used to live in each prof
 same way whatever the profile, so the record is now one `kv` row `person_voice` (JSON):
 `{"version": 1, "manner": {...fields + stats + updated_at}, "voice_rules": [{text, status, at}], "samples": [str]}`.
 The record is deliberately «style-shaped»: `core.letter_manner.manner_from_style` and the `core.voice_rules` readers work on
-it unchanged. `letter_include_salary` stays per profile and is not part of it.
+it unchanged. (deprecated 2026-11-18, #262: the letters' numbers mode `numbers_mode` and the per-profile salary flag are gone; an old `numbers_mode` key in a saved voice is ignored.)
 
 Pure planning of the one-time move from profiles (`plan_migration`) + thin kv helpers. No Telegram, no profile files.
 Old `style.manner` / `style.voice_rules` in profile YAML are NOT rewritten and no longer read (reversible, nothing lost).
@@ -64,25 +64,6 @@ def samples(voice: Mapping[str, Any]) -> list[str] | None:
     """Saved masked manner samples or None."""
     data = voice.get("samples") if isinstance(voice, Mapping) else None
     return list(data) if isinstance(data, list) and data and all(isinstance(x, str) and x for x in data) else None
-
-
-NUMBERS_KEY = "numbers_mode"        # #256: how letters treat the numbers of the CV; absent/unknown = story
-MODE_STORY = "story"                # «рассказ»: no CV numbers, a specialisation/case in one phrase (default for everyone)
-MODE_NUMBERS = "numbers"            # «цифры»: concrete achievements and metrics from the profile
-NUMBERS_MODES = (MODE_STORY, MODE_NUMBERS)
-
-
-def numbers_mode(voice: Mapping[str, Any] | None) -> str:
-    """The letters' numbers mode of the voice; a missing or broken field means «рассказ» (no migration needed)."""
-    value = voice.get(NUMBERS_KEY) if isinstance(voice, Mapping) else None
-    return value if value in NUMBERS_MODES else MODE_STORY
-
-
-def with_numbers_mode(voice: Mapping[str, Any], mode: str) -> dict | None:
-    """Voice with the numbers mode set (manner, samples and rules stay); None for an unknown mode."""
-    if mode not in NUMBERS_MODES:
-        return None
-    return {**voice, NUMBERS_KEY: mode}
 
 
 def with_manner(voice: Mapping[str, Any], manner_record: dict, new_samples: list[str]) -> dict:

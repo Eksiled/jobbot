@@ -6,6 +6,8 @@ import pytest
 from core.config import Config, Profile
 from core.text_gen import (
     OUTREACH_DOUBTS_PROMPT,
+    LetterDraft,
+    OutreachDraft,
     TextGen,
     _company_pattern,
     _replace_company_names,
@@ -77,17 +79,39 @@ def test_letter_profile_markers_follow_each_field_language():
     assert "Работал в [компания: Web3-продукт]" in text
 
 
+def _gen(answer):
+    """TextGen с заглушкой нейросети (#262): выбор строки 1 → JSON, судья → ok, перефраз → `answer`."""
+    gen = object.__new__(TextGen)
+    gen.generation_model = "fake"
+    gen.fallback = None
+    gen.prompts = []
+
+    def fake_call(model, prompt, max_tokens, **kwargs):
+        gen.prompts.append(prompt)
+        if "выбрать из его резюме" in prompt:
+            return '{"lines": [1], "score": 80, "adjacent": false, "groups": []}'
+        if "проверяешь один абзац" in prompt:
+            return '{"ok": true, "issues": []}'
+        if "Назови название должности" in prompt:
+            return '{"title": ""}'
+        return answer
+
+    gen._call = fake_call
+    return gen
+
+
+CV_LINE = "Закрывал вакансии DevOps и бэкенда в продуктовых командах заказчиков."
+
+
 @pytest.mark.parametrize("method", ["cover_letter", "outreach"])
 def test_letter_with_minimal_profile(monkeypatch, method):
     profile = SimpleNamespace(style={})
-    gen = object.__new__(TextGen)
-    gen.fallback = None
-    monkeypatch.setattr(gen, "_draft", lambda *args, **kwargs: "Draft")
     monkeypatch.setattr("core.text_gen._finalize_contacts", lambda text, *args, **kwargs: text)
+    gen = _gen("Закрывал вакансии DevOps.")
     assert profile_company_names(profile) == []
     assert company_product_type("Unknown", profile) == ""
     assert render_profile_for_letter(profile) == "(профиль не заполнен)"
-    assert getattr(gen, method)("Recruiter", profile, cfg=Config()) == "Draft"
+    assert isinstance(getattr(gen, method)("Recruiter", profile, cfg=Config(), cv_texts=[CV_LINE]), str)
 
 
 def test_recruiter_doubts_receives_original_profile(monkeypatch, profile):
@@ -105,35 +129,44 @@ def test_profile_like_with_experience_is_sanitized():
 
 
 @pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
-@pytest.mark.parametrize("second,expected", [
-    ("Опыт найма DevOps в Web3-продукте.", "Web3-продукте"),
-    ("Опыт в Soft Construct и Fastex.", "Soft Construct"),
-])
-def test_letter_retries_and_reports_residual_names(monkeypatch, profile, method, second, expected):
-    calls = []
-    responses = iter(["Работал в Soft-Construct.", second])
-    gen = object.__new__(TextGen)
-    gen.generation_model = "fake"
-    gen.fallback = None
-
-    def fake_call(model, prompt, **kwargs):
-        calls.append(prompt)
-        return next(responses)
-
-    monkeypatch.setattr(gen, "_call", fake_call)
-    monkeypatch.setattr("core.text_gen.detect_flags", lambda *a, **kw: [])
-    monkeypatch.setattr("core.text_gen.cover_gap_warning", lambda text: False)
+def test_paragraph_with_company_is_rejected_and_letter_has_no_name(profile, method):
+    """Название компании профиля в абзаце — отказ, повтор, затем абзац выбрасывается: в письме названия нет, письмо «мало фактов»."""
+    gen = _gen("Работал в Soft-Construct.")
+    vacancy = "Требуется нанимать DevOps"
     if method == "cover_letter":
-        text = gen.cover_letter("Требуется нанимать DevOps", profile, cfg=Config())
-        leaks = letter_company_leaks(text, profile)
+        draft = gen.cover_letter_draft(vacancy, profile, cfg=Config(), cv_texts=[CV_LINE])
     else:
-        result = gen.outreach_draft("Требуется нанимать DevOps", profile, doubts=[], cfg=Config())
-        text, leaks = result.text, result.company_leak
-    assert len(calls) == 2
-    assert "SoftConstruct" not in calls[0] and "Fastex" not in calls[0]
-    assert "SoftConstruct" in calls[1] and "Fastex" in calls[1]
-    assert expected in text
-    assert leaks == (["SoftConstruct", "Fastex"] if "Soft" in second else [])
+        draft = gen.outreach_draft(vacancy, profile, doubts=[], cfg=Config(), cv_texts=[CV_LINE])
+    assert "Soft" not in draft.text and not letter_company_leaks(draft.text, profile)
+    assert draft.low_facts
+    assert sum("ФАКТ ИЗ РЕЗЮМЕ" in p for p in gen.prompts) == 2          # один повтор по причине «название компании»
+
+
+def test_company_names_are_masked_in_paraphrase_prompt():
+    profile = Profile(experience=[{"company": "Acme"}])
+    gen = _gen("Закрывал вакансии DevOps.")
+    gen.cover_letter("Recruiter", profile, cfg=Config(), cv_texts=["Закрывал вакансии DevOps в компании Acme для продуктовых команд заказчиков."])
+    prompt = next(p for p in gen.prompts if "ФАКТ ИЗ РЕЗЮМЕ" in p)
+    assert "Acme" not in prompt
+    assert all("Acme" not in p for p in gen.prompts)
+
+
+@pytest.mark.parametrize("method", ["cover_letter_draft", "outreach_draft"])
+def test_fallback_draft_is_used_when_primary_fails(method):
+    """Основная модель недоступна (RuntimeError) — письмо строит фолбэк; метки и название-утечка сохраняются."""
+    profile = Profile(experience=[{"company": "Acme"}])
+    gen = object.__new__(TextGen)
+
+    def boom(*a, **kw):
+        raise RuntimeError("offline")
+
+    gen._letter = boom
+    fallback = SimpleNamespace(cover_letter_draft=lambda *a, **kw: LetterDraft("fallback letter", low_facts=True),
+                               outreach_draft=lambda *a, **kw: OutreachDraft("fallback letter Acme", [], ["Acme"], low_facts=True))
+    gen.fallback = fallback
+    draft = (gen.cover_letter_draft("Recruiter", profile, cfg=Config()) if method == "cover_letter_draft"
+             else gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config()))
+    assert "fallback letter" in draft.text and draft.low_facts
 
 
 @pytest.mark.parametrize("form", ["ООО", "ОАО", "ЗАО", "АО", "ПАО", "ИП", "LLC", "Inc", "Inc.",
@@ -179,57 +212,6 @@ def test_short_or_generic_company_names_are_still_skipped(name):
     assert profile_company_names(Profile(experience=[{"company": name}])) == []
 
 
-@pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
-@pytest.mark.parametrize("fallback", [False, True])
-def test_final_letter_reports_names_including_fallback(monkeypatch, method, fallback):
-    profile = Profile(experience=[{"company": "Acme"}], contacts={"telegram": "@Acme", "email": "acme@example.com"})
-    gen = object.__new__(TextGen)
-    gen.fallback = SimpleNamespace(
-        _cover_draft=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme",
-        outreach=lambda *a, **kw: "Worked at Acme\n\nTelegram: @Acme\nEmail: acme@example.com",
-    ) if fallback else None
-    def draft(*args, **kwargs):
-        if fallback:
-            raise RuntimeError("offline")
-        return "Worked at Acme"
-    monkeypatch.setattr(gen, "_letter_draft", draft)
-    monkeypatch.setattr("core.text_gen.safe_phrases", lambda _: ["Acme code phrase"])
-    text = (gen.cover_letter("Recruiter", profile, cfg=Config()) if method == "cover_letter" else
-            gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config()).text)
-    assert "Worked at Acme" in text
-    assert letter_company_leaks(text, profile) == ["Acme"]
-    if fallback:
-        signature = "Telegram: @Acme"
-        if method == "outreach_draft":
-            signature += "\nEmail: acme@example.com"
-        assert text.endswith(signature)
-    else:
-        assert "Acme code phrase" in text
-        assert "@Acme" in text
-        if method == "outreach_draft":
-            assert "acme@example.com" in text
-
-
 def test_doubts_prompt_specifies_languages():
     assert '"doubt" всегда пиши на русском языке' in OUTREACH_DOUBTS_PROMPT
     assert '"answer" пиши на языке вакансии' in OUTREACH_DOUBTS_PROMPT
-
-
-@pytest.mark.parametrize("method", ["cover_letter", "outreach_draft"])
-def test_prompt_hides_profile_companies(monkeypatch, method):
-    profile = Profile(metrics=["25 hires"], experience=[{"company": "25 hires"}])
-    gen = object.__new__(TextGen)
-    gen.fallback = None
-    seen = []
-    kwargs_seen = []
-    def draft(prompt, **kwargs):
-        kwargs_seen.append(kwargs)
-        seen.append(prompt)
-        return "Hired 25 people."
-    monkeypatch.setattr(gen, "_draft", draft)
-    if method == "cover_letter":
-        gen.cover_letter("Recruiter", profile, cfg=Config())
-    else:
-        gen.outreach_draft("Recruiter", profile, doubts=[], cfg=Config())
-    assert "25 hires" not in seen[0]
-    assert "profile_text" not in kwargs_seen[0]

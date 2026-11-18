@@ -67,6 +67,7 @@ def manner_voice() -> dict:
 
 
 DOUBTS_PROMPT_HEAD = "Оцени первые 6 секунд"
+SAMPLE_CV = "Закрывал технические вакансии для продуктовых команд заказчиков в финтехе."      # строка CV для письма-конструктора (#262)
 
 
 def _recording_gen(install, live: bool):
@@ -78,7 +79,10 @@ def _recording_gen(install, live: bool):
     if gen is None:
         gen = TextGen.__new__(TextGen)
         gen.generation_model = "model"
-        gen._call = lambda *a, **k: "Здравствуйте. Работал рекрутером."
+        gen._call = lambda model, prompt, *a, **k: (
+            '{"lines": [1], "score": 80, "adjacent": false, "groups": []}' if "выбрать из его резюме" in prompt
+            else '{"ok": true, "issues": []}' if "проверяешь один абзац" in prompt
+            else '{"title": ""}' if "Назови название должности" in prompt else "Закрывал вакансии для продуктовых команд.")
     gen.fallback = None
     prompts: list[str] = []
     real = gen._call
@@ -89,47 +93,6 @@ def _recording_gen(install, live: bool):
 
     gen._call = call
     return gen, prompts
-
-
-def check_190(install) -> list:
-    from core import person_voice
-    from scripts import smoke_live_checks as s
-    if install is None:
-        return [s.skip(SECTION, "смоук #190", "конфиг установки не загрузился")]
-    if not install.profiles:
-        return [s.skip(SECTION, "смоук #190", "нет профилей")]
-    live = os.environ.get("JOBBOT_SMOKE_LLM") == "1"
-    profile = next(iter(install.profiles.values()))
-    vacancy, note = _vacancy_text(install)
-    results = [s.skip(SECTION, "вакансия для смоука", note)] if note else []
-    gen, prompts = _recording_gen(install, live)
-    for method in ("cover_letter", "outreach_draft"):
-        out = {}
-        for label, voice in (("без манеры", {}), ("с манерой", manner_voice())):
-            prompts.clear()
-            gen.db = MemDb()
-            if voice:
-                person_voice.save(gen.db, voice)
-            try:
-                value = getattr(gen, method)(vacancy, profile, cfg=install.cfg)
-            except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте, не вердикт
-                results.append(s.fail(SECTION, f"{method} {label}", f"{type(exc).__name__}: {exc}"))
-                continue
-            text = getattr(value, "text", value)
-            has_mark = any(MARK in p for p in prompts)
-            out[label] = (text, has_mark)
-        if len(out) < 2:
-            continue
-        (plain, plain_mark), (manner, manner_mark) = out["без манеры"], out["с манерой"]
-        if plain_mark or not manner_mark:
-            results.append(s.fail(SECTION, f"{method}: блок манеры в промпте",
-                                  f"без манеры={plain_mark}, с манерой={manner_mark}"))
-            continue
-        detail = "промпты верны"
-        if live:
-            detail += f"\n--- без манеры ({len(plain)} зн.):\n{plain}\n--- с манерой ({len(manner)} зн.):\n{manner}"
-        results.append(s.ok(SECTION, f"{method}: манера → промпт" + (" + живое письмо" if live else " (офлайн)"), detail))
-    return results
 
 
 def _stored_samples(install) -> tuple[list[str], str]:
@@ -276,61 +239,6 @@ def check_190_learning(install) -> list:
     return results
 
 
-def check_192(install) -> list:
-    """#192: з/п в письмах выключена по умолчанию. Профиль установки (флага нет) → в промптах `cover_letter` и
-    `outreach_draft` нет строки ожиданий и самих ожиданий; живая часть (`JOBBOT_SMOKE_LLM=1`) — письма пишутся, текст для
-    глаз. Только чтение: профиль — копия в памяти, БД `mode=ro`, отправок нет."""
-    from scripts import smoke_live_checks as s
-    section = "#192"
-    if install is None:
-        return [s.skip(section, "смоук #192", "конфиг установки не загрузился")]
-    if not install.profiles:
-        return [s.skip(section, "смоук #192", "нет профилей")]
-    live = os.environ.get("JOBBOT_SMOKE_LLM") == "1"
-    profile = next(iter(install.profiles.values()))
-    # профиль без флага = как после обновления установки; ожидания подставляем, если их нет, чтобы проверка не была пустой
-    probe = profile.model_copy(update={"letter_include_salary": False,
-                                       "salary_expectation": profile.salary_expectation or "от 1500 USD/мес"})
-    expectation = probe.salary_expectation.strip()
-    vacancy, note = _vacancy_text(install)
-    results = [s.skip(section, "вакансия для смоука", note)] if note else []
-    gen, prompts = _recording_gen(install, live)
-    for method in ("cover_letter", "outreach_draft"):
-        prompts.clear()
-        try:
-            value = getattr(gen, method)(vacancy, probe, cfg=install.cfg)
-        except Exception as exc:  # noqa: BLE001 — сбой нейросети = строка в отчёте, не вердикт
-            results.append(s.fail(section, method, f"{type(exc).__name__}: {exc}"))
-            continue
-        text = getattr(value, "text", value)
-        # промпт сомнений (#253) и промпт письма проверяем раздельно; без нейросети сомнения не запрашиваются
-        doubts_prompts = [p for p in prompts if p.startswith(DOUBTS_PROMPT_HEAD)]
-        letter_prompts = [p for p in prompts if not p.startswith(DOUBTS_PROMPT_HEAD)]
-        failed = []
-        for label, group, need_rule in (("промпт сомнений", doubts_prompts, False), ("промпт письма", letter_prompts, True)):
-            if not group:
-                continue
-            joined = "\n".join(group).replace(vacancy, "")   # текст вакансии сам может содержать подстроки ожиданий
-            bad = [name for name, hit in (("строка ожиданий", "назови ожидания кандидата" in joined),
-                                          ("Ожидания по зарплате", "Ожидания по зарплате" in joined),
-                                          ("категория «зарплата»", "дата выхода, зарплата" in joined),
-                                          ("ожидания в профиле", expectation in joined)) if hit]
-            if need_rule and "Про зарплату и ожидания по зарплате не пиши" not in joined:
-                bad.append("нет NO_SALARY_RULE")
-            if bad:
-                failed.append(f"{label}: " + ", ".join(bad))
-        if not letter_prompts:
-            failed.append("промпт письма не записан")
-        if failed:
-            results.append(s.fail(section, f"{method}: з/п в промпте", "; ".join(failed)))
-            continue
-        detail = "промпты без з/п" + (f" (сомнения: {len(doubts_prompts)}, письмо: {len(letter_prompts)})" if live else "")
-        if live:
-            detail += f"\n--- письмо ({len(text)} зн.):\n{text}"
-        results.append(s.ok(section, f"{method}: з/п выкл по умолчанию" + (" + живое письмо" if live else " (офлайн)"), detail))
-    return results
-
-
 # ------------------------------------------ Ч3: фоновый разбор правок → экран правил → голос (на копии БД) ------------------------------------------
 
 RULE_A = "Начинай письмо без приветствия, сразу с сути"
@@ -469,8 +377,7 @@ def check_190_flow(install) -> list:
             profile = install.profiles[profile_key]
             vacancy, _ = _vacancy_text(install)
             no_check = install.cfg.model_copy(deep=True)
-            no_check.letters.fact_check = False      # заглушка нейросети: без второго вызова проверки фактов
-            gen2.cover_letter(vacancy, profile, cfg=no_check)
+            gen2.cover_letter(vacancy, profile, cfg=no_check, cv_texts=[SAMPLE_CV])
             joined = "\n".join(prompts).replace(vacancy, "")
             seen = bool(confirmed) and all(t in listing and t in block and t in joined for t in confirmed) and VOICE_RULES_GUARD in joined
             results.append((s.ok if seen else s.fail)(section, "подтверждённое видно в «🧬 Правила голоса» и в промпте следующего письма + страховка VOICE_RULES_GUARD",

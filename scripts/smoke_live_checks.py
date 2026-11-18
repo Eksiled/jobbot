@@ -17,8 +17,6 @@
 фейковым открывателем (запросов в сеть нет).
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
-Смоук #258 (B100, имя кандидата в приветствии) — `scripts/smoke_258.py`: проверка кодом на синтетике; живая — TG из кэша писем.
-Смоук #260 (B101, строка з/п кодом) — `scripts/smoke_260.py`: синтетика офлайн; живая — 12 писем из кэша, ≤ 20 вызовов, отчёт `docs/letters-eval-17nov-b101-run.md`.
 Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
 Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
@@ -891,12 +889,12 @@ def check_letter_block(install: Install) -> list[Result]:
                         "stats": {}, "updated_at": "smoke"}}
     with_manner = voice_block(voice, russian=True)
     problems = []
-    if letter_variant(voice) != "manner" or letter_variant({}) != "neutral":
-        problems.append("метка письма не manner/neutral")
+    if letter_variant(voice) != "builder" or letter_variant({}) != "builder":
+        problems.append("метка письма не builder (#262)")
     if "МАНЕРА КАНДИДАТА" not in with_manner or "нейтральный (тон кандидата не настроен)" in with_manner:
         problems.append("с манерой промпт не по манере")
     results.append(fail(section, "блок с манерой", "; ".join(problems)) if problems
-                   else ok(section, "блок с манерой", "метка «manner», блок манеры вытесняет нейтральный"))
+                   else ok(section, "блок с манерой", "метка «builder», блок манеры вытесняет нейтральный"))
     return results
 
 
@@ -979,28 +977,10 @@ def check_145(install: Install | None) -> list[Result]:
     return smoke_145.check_145(install)
 
 
-def check_192(install: Install | None) -> list[Result]:
-    """Смоук #192 (флаг з/п в письмах, по умолчанию выкл) — сценарий в `scripts/smoke_190.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_190
-    return smoke_190.check_192(install)
-
-
 def check_190(install: Install | None) -> list[Result]:
-    """Смоук #190 Ч1 (манера в старом модуле писем) — сценарии в `scripts/smoke_190.py`; живая часть — при `JOBBOT_SMOKE_LLM=1`."""
+    """Смоук #190 Ч2 (правила голоса: обучение, поток) — сценарии в `scripts/smoke_190.py`; живая часть — при `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_190
-    return smoke_190.check_190(install) + smoke_190.check_190_voice(install) + smoke_190.check_190_learning(install) + smoke_190.check_190_flow(install)
-
-
-def check_193(install: Install | None) -> list[Result]:
-    """Смоук #193 (голос на человека: перенос профилей в общую запись, на копиях) — сценарии в `scripts/smoke_193.py`."""
-    from scripts import smoke_193
-    return smoke_193.check_193(install)
-
-
-def check_194(install: Install | None) -> list[Result]:
-    """Смоук #194 (экран манеры: смена параметра и з/п по профилю, на копиях) — сценарии в `scripts/smoke_194.py`."""
-    from scripts import smoke_194
-    return smoke_194.check_194(install)
+    return smoke_190.check_190_voice(install) + smoke_190.check_190_learning(install) + smoke_190.check_190_flow(install)
 
 
 def check_252(install: Install | None) -> list[Result]:
@@ -1009,28 +989,11 @@ def check_252(install: Install | None) -> list[Result]:
     return smoke_252.check_252(install)
 
 
-def check_254(install: Install | None) -> list[Result]:
-    """Смоук #254 (проверка фактов письма + порядок концовки; синтетические профиль/письма) — сценарии в `scripts/smoke_254.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_254
-    return smoke_254.check_254(install) + smoke_254.check_254_real(install)
-
-
-def check_255(install: Install | None) -> list[Result]:
-    """Смоук #255 (повтор формата/города в теле письма, начало не со слабости; синтетические профиль/вакансии) — `scripts/smoke_255.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_255
-    return smoke_255.check_255(install)
-
-
-def check_256(install: Install | None) -> list[Result]:
-    """Смоук #256 (режим писем «рассказ» / «цифры»; синтетические профиль/вакансии) — сценарии в `scripts/smoke_256.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_256
-    return smoke_256.check_256(install) + smoke_256.check_256_real(install)
-
-
-def check_258(install: Install | None) -> list[Result]:
-    """Смоук #258 (B100: имя кандидата не в приветствии письма; синтетика + TG-вакансии из кэша) — `scripts/smoke_258.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_258
-    return smoke_258.check_258(install)
+def check_262(install: Install | None) -> list[Result]:
+    """Смоук #262 (письмо-конструктор: офлайн на синтетике + живая часть 10 вакансий кэша, отчёт `docs/letters-eval-18nov-builder-proto.md`) — `scripts/smoke_262.py`;
+    живая часть — `JOBBOT_SMOKE_LLM=1`."""
+    from scripts import smoke_262
+    return smoke_262.check_262(install)
 
 
 def check_251(install: Install | None) -> list[Result]:
@@ -1043,12 +1006,6 @@ def check_116(install: Install | None) -> list[Result]:
     """Смоук #116 (авто-пинг молчащему рекрутёру: правила + отбор и фразы на копии БД) — `scripts/smoke_116.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
     from scripts import smoke_116
     return smoke_116.check_116(install)
-
-
-def check_260(install: Install | None) -> list[Result]:
-    """Смоук #260 (B101: строку з/п ставит код; синтетика + 12 писем из кэша) — `scripts/smoke_260.py`; живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_260
-    return smoke_260.check_260(install)
 
 
 def run_all(root: Path) -> list[Result]:
@@ -1083,18 +1040,11 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#177", "смоук автовключения источников", lambda: check_177(install))
     results += run_check("#180", "смоук повторов LinkedIn", lambda: check_180(install))
     results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
-    results += run_check("#190", "смоук манеры в письмах старого модуля", lambda: check_190(install))
-    results += run_check("#192", "смоук: з/п в письмах выключена по умолчанию", lambda: check_192(install))
-    results += run_check("#193", "смоук: голос один на человека (перенос на копиях)", lambda: check_193(install))
-    results += run_check("#194", "смоук: экран манеры (параметр + з/п по профилю, на копиях)", lambda: check_194(install))
+    results += run_check("#190", "смоук правил голоса (обучение, поток)", lambda: check_190(install))
+    results += run_check("#262", "смоук письма-конструктора (блоки, проверки, судья; живая часть — 10 вакансий)", lambda: check_262(install))
     results += run_check("#252", "смоук: правила голоса не дублируют параметры манеры", lambda: check_252(install))
-    results += run_check("#254", "смоук: проверка фактов письма и порядок концовки", lambda: check_254(install))
-    results += run_check("#255", "смоук: формат/город не повторяются в теле, начало не со слабости", lambda: check_255(install))
-    results += run_check("#256", "смоук: письма «рассказ» без чисел-метрик из CV", lambda: check_256(install))
-    results += run_check("#258", "смоук: имя кандидата не в приветствии письма", lambda: check_258(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
     results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))
-    results += run_check("#260", "смоук: строка з/п ставится кодом, сумма из профиля", lambda: check_260(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

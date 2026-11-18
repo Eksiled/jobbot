@@ -106,18 +106,3 @@ def rules_text(voice: Mapping[str, Any]) -> str:
         return RULES_NONE
     return RULES_TITLE + "\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
 
-
-# «📊 Цифры в письмах» (#256): режим писем — рассказ / цифры; значение хранится в голосе (`person_voice.numbers_mode`)
-NUMBERS_TITLE = "📊 Цифры в письмах"
-NUMBERS_LABELS = {"story": "рассказ", "numbers": "цифры"}
-NUMBERS_NOTE = ("«Рассказ» — письмо без цифр из резюме: специализация или кейс одной фразой, детали в резюме. "
-                "«Цифры» — конкретные достижения и метрики.")
-
-
-def numbers_button_text(mode: str) -> str:
-    return f"{NUMBERS_TITLE}: {NUMBERS_LABELS.get(mode, NUMBERS_LABELS['story'])}"
-
-
-def other_numbers_mode(mode: str) -> str:
-    """The mode a press on the button switches to."""
-    return "numbers" if mode == "story" else "story"

@@ -509,9 +509,8 @@ def test_deliver_long_text_records_sent_when_cv_fails(tmp_path, caplog):
                for record in caplog.records)
 
 
-def test_autopilot_uses_same_cv_path_and_strips_doubt(monkeypatch):
+def test_autopilot_uses_same_cv_path_without_doubts_call(monkeypatch):
     import part_tg_outreach as outreach
-    from core.text_gen import TextGen
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
@@ -519,17 +518,18 @@ def test_autopilot_uses_same_cv_path_and_strips_doubt(monkeypatch):
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     paths = Mock(side_effect=['data/cv/first.pdf', 'data/cv/changed.pdf'])
     monkeypatch.setattr(outreach, 'effective_cv_path', paths)
-    gen = TextGen('ollama', 'generation', 'relevance')
-    gen.recruiter_doubts = Mock(return_value=[('Does the candidate have experience?', 'Five years')])
-    gen._draft = Mock(return_value='Hello. Does the candidate have experience? Five years recruiting.')
+    monkeypatch.setattr(outreach.letter_cv, 'cv_path_for_language', lambda root, path, russian: path)
+    monkeypatch.setattr(outreach.letter_cv, 'cv_texts', lambda root, path: [])
+    ctx.app.root = '.'
+    from core.text_gen import OutreachDraft
+    gen = SimpleNamespace(outreach_draft=Mock(return_value=OutreachDraft('Hello. Five years recruiting.', [])))
     ctx.textgen = gen
     deliver = AsyncMock()
     monkeypatch.setattr(outreach, '_deliver', deliver)
     asyncio.run(outreach.autopilot_tick(ctx))
     paths.assert_called_once()
-    assert 'CV во вложении' in gen._draft.call_args.args[0]
+    assert gen.outreach_draft.call_args.kwargs['has_cv'] is True and gen.outreach_draft.call_args.kwargs['doubts'] == []
     assert deliver.await_args.kwargs['cv_path'] == 'data/cv/first.pdf'
-    assert 'candidate have experience' not in deliver.await_args.args[4].lower()
 
 
 def test_single_profile_mode_does_not_attach_binding_cv(tmp_path):

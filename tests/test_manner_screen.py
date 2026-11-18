@@ -2,10 +2,6 @@
 import asyncio
 from types import SimpleNamespace
 
-import pytest
-import yaml
-
-import part_onboard
 from core import person_voice
 from core.config import Profile
 from part_onboard import manner_flow as flow
@@ -17,20 +13,20 @@ def _ctx(monkeypatch, *, manner=True, profiles=None):
     db = MemDb()
     if manner:
         person_voice.save(db, {"manner": dict(REC), "samples": ["a"], "voice_rules": []})
-    profiles = profiles if profiles is not None else {"p1": Profile(), "p2": Profile(letter_include_salary=True)}
+    profiles = profiles if profiles is not None else {"p1": Profile(), "p2": Profile()}
     app = SimpleNamespace(cfg=SimpleNamespace(resumes=[SimpleNamespace(key=k, title=k.upper()) for k in profiles]),
                           profiles=profiles, profile=None, root=".")
     monkeypatch.setattr(flow.form_flow, "is_busy", lambda c: False)
     return SimpleNamespace(db=db, app=app, notifier=Notifier())
 
 
-def test_menu_shows_screen_with_values_and_salary_rows(monkeypatch):
+def test_menu_shows_screen_with_values(monkeypatch):
     ctx = _ctx(monkeypatch)
     cb = click(ctx, "omanner:menu")
     text, markup = cb.message.edits[0]
     names = labels(markup)
     assert "Заглавные: С заглавной" in names and "Род: Мужской" in names
-    assert "💰 P1: з/п в письмах — нет" in names and "💰 P2: з/п в письмах — да" in names
+    assert not any("з/п" in n or "Цифры" in n for n in names)          # #262: кнопок з/п и «цифр» больше нет
     assert names[-1] == "⬅ Назад" and "Образцы не понадобятся" in text
     for row in markup.inline_keyboard:
         for b in row:
@@ -68,55 +64,14 @@ def test_redo_starts_step(monkeypatch):
     assert flow.load_draft(ctx.db) is not None
 
 
-def test_salary_toggle_writes_profile(monkeypatch):
-    ctx = _ctx(monkeypatch)
-    writes = []
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, ch: writes.append((b.key, ch)))
-    click(ctx, "omanner:sal:p1:1")
-    assert writes == [("p1", {"letter_include_salary": True})]
 
 
-def test_salary_write_error_is_reported(monkeypatch, caplog):
-    ctx = _ctx(monkeypatch)
-
-    def boom(c, b, ch):
-        raise OSError("disk")
-
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", boom)
-    cb = click(ctx, "omanner:sal:p1:1")
-    assert cb.alerts == ["Не удалось записать профиль — проверь лог."] and not cb.message.edits
-    assert "Could not switch letter_include_salary" in caplog.text
 
 
-def test_salary_unknown_profile_and_bad_flag(monkeypatch):
-    ctx = _ctx(monkeypatch)
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, ch: pytest.fail("must not write"))
-    assert click(ctx, "omanner:sal:zzz:1").alerts == ["Профиль не найден."]
-    assert click(ctx, "omanner:sal:p1:7").alerts == ["Кнопка устарела."]
 
 
-def test_single_mode_row_and_write(monkeypatch, tmp_path):
-    (tmp_path / "config").mkdir()
-    path = tmp_path / "config" / "profile.local.yaml"
-    path.write_text(yaml.safe_dump({"headline": "Рекрутер"}, allow_unicode=True), encoding="utf-8")
-    ctx = _ctx(monkeypatch, profiles={})
-    ctx.app.cfg.resumes = []
-    ctx.app.profile = Profile(headline="Рекрутер")
-    ctx.app.root = tmp_path
-    assert flow.salary_profiles(ctx) == [("default", "Рекрутер", False)]
-    click(ctx, "omanner:sal:default:1")
-    assert yaml.safe_load(path.read_text(encoding="utf-8"))["letter_include_salary"] is True
-    assert ctx.app.profile.letter_include_salary is True
 
 
-def test_single_mode_ignores_resumes(monkeypatch, tmp_path):
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "profile.local.yaml").write_text("headline: X" + chr(10), encoding="utf-8")
-    ctx = _ctx(monkeypatch)
-    ctx.app.profile, ctx.app.root = Profile(headline="X"), tmp_path
-    monkeypatch.setattr(part_onboard, "update_profile_yaml", lambda c, b, ch: pytest.fail("must not write a binding"))
-    assert flow.salary_profiles(ctx) == [("default", "X", False)]
-    assert flow.set_salary(ctx, "p1", True) is False
 
 
 def test_busy_blocks_screen_actions(monkeypatch):

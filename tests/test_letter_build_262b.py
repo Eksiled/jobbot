@@ -10,13 +10,13 @@ TODAY = date(2026, 11, 18)
 def test_note_lines_and_number_lines_are_not_facts():
     cv = "\n".join([
         "Product Owner / разработка · действующая версия со стороны соискателя, дальнейшее развитие",     # пометка
-        "Full-cycle recruitment: от снятия профиля до выхода кандидата в команду заказчика",              # нет глагола
+        "Full-cycle recruitment: от снятия профиля до выхода кандидата в команду заказчика",              # нет глагола, но это описание (15а): берём
         "Личный результат: 2-3 оффера в месяц, 66% acceptance rate на hard-to-fill ролях и других",       # числа
         "Координировал команду из восьми разработчиков и тестировщиков для продуктовой компании",         # число словом, не цифра
         "Поддерживал L2 и Web3 интеграции для внутренних продуктовых команд компании",                    # L2/Web3 не числа
         "Ran intake meetings with hiring managers and refined candidate profiles every week",
     ])
-    assert [f.number for f in lb.cv_facts(cv)] == [4, 5, 6]
+    assert [f.number for f in lb.cv_facts(cv)] == [2, 4, 5, 6]
     assert lb.is_note_line("Product Owner / разработка · действующая версия") and not lb.is_note_line("Вёл подбор целиком")
 
 

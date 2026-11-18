@@ -28,7 +28,7 @@ from core.relocation import (
     vacancy_countries,
     work_format,
 )
-from core.text_gen import TextGen, cover_gap_warning, cover_style_warning
+from core.text_gen import _code_lines, cover_gap_warning
 from part_hh.runner import HHOfficeCut, _analyze_profiles, _deferred_card, _format_card
 from part_tg_outreach import tg_deferred_card
 
@@ -192,7 +192,6 @@ def test_onsite_vocabulary_and_remote_precedence(text):
 ])
 def test_relocation_question_has_no_letter_warnings(letter):
     assert not detect_flags(letter)
-    assert not cover_style_warning(letter)
     assert not cover_gap_warning(letter)
     assert not from_profile(Profile(location='Белград')).check(letter)
 
@@ -277,31 +276,21 @@ def test_cards():
     assert RELOCATION_BADGE in _deferred_card({'title': 'X', 'recommendation_data': '{"relocation_flag": true}'})
 
 
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize(('text', 'expected'), [(POST, True), ('Remote, Limassol', False),
     (POST + ' релокационный пакет', False), ('Работа в офисе в Белграде', False)])
-def test_letter_prompt(method, text, expected):
-    gen = TextGen.__new__(TextGen)
-    gen._draft = Mock(return_value='Draft')
-    gen.fallback = None
-    getattr(gen, method)(text, Profile(location=LOCATION), cfg=Config())
-    prompt = gen._draft.call_args.args[0]
-    assert ('предусмотрена ли помощь с релокацией?' in prompt) is expected
+def test_code_lines_relocation_question(text, expected):
+    """#262: вопрос о релокации — кодовая строка (офис/гибрид в другой стране); не зависит от нейросети."""
+    lines = _code_lines(Profile(location=LOCATION), text, russian=True, cfg=Config())
+    assert any('предусмотрена ли помощь с релокацией?' in line.lower() for line in lines) is expected
+    assert not any(detect_flags(line) for line in lines)
 
 
-@pytest.mark.parametrize('method', ['cover_letter', 'outreach'])
 @pytest.mark.parametrize('location', [None, 'missing'])
-def test_letter_prompt_tolerates_missing_location(method, location, monkeypatch):
+def test_code_lines_tolerate_missing_location(location):
     profile = SimpleNamespace(style={})
     if location != 'missing':
         profile.location = location
-    monkeypatch.setattr('core.text_gen.render_profile', lambda profile: '')
-    monkeypatch.setattr('core.text_gen._finalize_contacts', lambda text, *args, **kwargs: text)
-    gen = TextGen.__new__(TextGen)
-    gen._draft = Mock(return_value='Draft')
-    gen.fallback = None
-    getattr(gen, method)(POST, profile, cfg=Config())
-    assert gen._draft.called
+    assert _code_lines(profile, POST, russian=True, cfg=Config()) == []
 
 
 def test_hh_analysis_preserves_raw_best_and_reselects_winner():

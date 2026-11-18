@@ -4,7 +4,8 @@ import random
 from datetime import date
 
 from core import letter_build as lb
-from scripts import proto_262 as proto
+from core import letter_gen
+from scripts import smoke_262 as proto
 
 TODAY = date(2026, 11, 18)
 
@@ -21,7 +22,7 @@ def test_parse_judge_classes():
 
 
 def test_judge_prompt_has_three_classes_examples_and_allowed_synonyms():
-    prompt = proto.judge_prompt("строка", "абзац")
+    prompt = letter_gen.judge_prompt("строка", "абзац")
     for needle in ("НОВЫЙ ФАКТ", "ЗАВЫШЕНИЕ", "ПОДМЕНА", "координировал", "со стороны соискателя", "closed the trading segment",
                    "внедрил / сделал / занимался / запустил", '"class"'):
         assert needle in prompt
@@ -44,7 +45,7 @@ class _FakeCall:
 
 def test_regression_set_covers_owner_cases_and_runs_with_mock():
     labels = [r[0] for r in proto.JUDGE_REGRESSIONS]
-    assert sum("класс 3" in x for x in labels) == 2 and sum("класс 2" in x for x in labels) == 1 and sum("класс 1" in x for x in labels) == 1
+    assert sum("класс 3" in x for x in labels) == 3 and sum("класс 2" in x for x in labels) == 1 and sum("класс 1" in x for x in labels) == 1
     assert sum(1 for r in proto.JUDGE_REGRESSIONS if r[3]) == 2            # два контроля: «Сделал AI-агента» и верный пересказ
     fake = _FakeCall()
     out = proto.run_regressions(fake)

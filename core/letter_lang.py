@@ -47,19 +47,3 @@ def wrong_language(text: str, russian: bool) -> bool:
     """Письмо ясно написано не на языке вакансии. Язык не определился — не «неверно» (`False`)."""
     detected = text_language(text)
     return detected is not None and detected != language_of(russian)
-
-
-def final_is_russian(text: str, russian: bool) -> bool:
-    """Язык ИТОГОВОГО письма; не определился — язык вакансии."""
-    return (text_language(text) or language_of(russian)) == "ru"
-
-
-def language_rule(russian: bool) -> str:
-    """Явное требование языка для промпта письма."""
-    if russian:
-        return ("- ЯЗЫК ПИСЬМА: русский, потому что вакансия на русском. Всё письмо целиком, включая приветствие, "
-                "закрытие и фразу про резюме, пиши по-русски; английские слова допустимы только в названиях "
-                "компаний, должностей и технологий.\n")
-    return ("- LETTER LANGUAGE: the language of the vacancy below (English for an English vacancy), never Russian. "
-            "Write the whole letter in that language, including the greeting, the closing and the CV mention; "
-            "no Russian words except company names.\n")

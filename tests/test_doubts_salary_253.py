@@ -1,4 +1,4 @@
-"""#253: при выключенном флаге з/п сомнения рекрутёра не несут ожиданий и денег ни в промпте сомнений, ни в письме."""
+"""#253 (после #262): сомнения рекрутёра не несут ожиданий и денег; з/п в письмах нет."""
 import json
 
 import pytest
@@ -16,40 +16,22 @@ def gen_with(answer_items):
 
     def call(model, prompt, **kw):
         prompts.append(prompt)
-        return json.dumps(answer_items) if prompt.startswith("Оцени") else "Здравствуйте. Работал рекрутером."
+        return json.dumps(answer_items)
 
     gen._call = call
     gen.fallback = None
     return gen, prompts
 
 
-def profile(flag):
-    return Profile(salary_expectation=EXPECT, letter_include_salary=flag)
+def profile():
+    return Profile(salary_expectation=EXPECT)
 
 
-def test_flag_off_no_salary_in_doubts_and_letter_prompts():
-    gen, prompts = gen_with([{"doubt": "Зарплата", "answer": "Ожидаю 7777 USD в месяц"},
-                             {"doubt": "Грейд", "answer": "Пять лет в найме"}])
-    draft = gen.outreach_draft("Recruiter wanted", profile(False), cfg=Config())
-    doubts_prompt = next(p for p in prompts if p.startswith("Оцени"))
-    letter_prompt = next(p for p in prompts if not p.startswith("Оцени"))
-    for prompt in (doubts_prompt, letter_prompt):
-        assert "7777" not in prompt and "Ожидания по зарплате" not in prompt
-    assert "дата выхода, зарплата" not in doubts_prompt
-    assert draft.doubts == [("Грейд", "Пять лет в найме")]
-
-
-def test_flag_on_keeps_salary():
-    gen, prompts = gen_with([])
-    gen.recruiter_doubts("Recruiter wanted", profile(True))
-    assert EXPECT in prompts[0] and "дата выхода, зарплата, язык" in prompts[0]
-
-
-def test_cache_not_shared_between_flag_states():
-    gen, prompts = gen_with([])
-    gen.recruiter_doubts("v", profile(True))
-    gen.recruiter_doubts("v", profile(False))
-    assert len(prompts) == 2 and EXPECT not in prompts[1]
+def test_salary_never_in_doubts_prompt():
+    """З/п в письмах нет (решение 18.11, #262): сомнения считаются по профилю без ожиданий, пункт «зарплата» в промпте не просится."""
+    gen, prompts = gen_with([{"doubt": "Зарплата", "answer": "Ожидаю 7777 USD в месяц"}, {"doubt": "Грейд", "answer": "Пять лет в найме"}])
+    assert gen.recruiter_doubts("Recruiter wanted", profile()) == [("Грейд", "Пять лет в найме")]
+    assert "7777" not in prompts[0] and "Ожидания по зарплате" not in prompts[0] and "дата выхода, зарплата" not in prompts[0]
 
 
 def test_prompt_has_placeholder():
@@ -77,17 +59,9 @@ def test_drop_salary_bad_regex_skipped():
     assert drop_salary_doubts([("a", "b")], ["("]) == [("a", "b")]
 
 
-def test_outreach_draft_doubts_filtered_via_recruiter_doubts():
-    gen, prompts = gen_with([{"doubt": "Деньги", "answer": "Ожидаю 5000 USD"}, {"doubt": "Грейд", "answer": "Лид"}])
-    draft = gen.outreach_draft("v", profile(False), cfg=Config())
-    assert draft.doubts == [("Грейд", "Лид")]
-    assert "5000" not in prompts[-1]
-
-
-def test_recruiter_doubts_direct_call_clean_without_cfg():
+def test_recruiter_doubts_clean_of_money():
     gen, _ = gen_with([{"doubt": "Деньги", "answer": "Ожидаю 5000 USD"}, {"doubt": "Грейд", "answer": "Лид"}])
-    assert gen.recruiter_doubts("v", profile(False)) == [("Грейд", "Лид")]
-    assert len(gen.recruiter_doubts("v", profile(True))) == 2   # флаг вкл — без фильтра, кэш не смешан
+    assert gen.recruiter_doubts("v", profile()) == [("Грейд", "Лид")]
 
 
 def test_bad_marker_warns_once(caplog):

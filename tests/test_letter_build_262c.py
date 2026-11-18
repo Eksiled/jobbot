@@ -41,7 +41,7 @@ def test_company_name_in_paragraph_is_rejected_then_retried():
         return next(answers)
 
     letter, report = _build(paraphrase)
-    assert any(x.startswith("название компании") for x in seen_problems[1])
+    assert any(x.startswith("запрещено в письме") for x in seen_problems[1])
     assert "Codex" not in letter and report["paragraphs"][0]["attempts"] == 2
 
 

@@ -1,4 +1,4 @@
-"""#190 Ч1: сохранённая `style.manner` попадает в промпты старого модуля писем; без неё промпт прежний."""
+"""#190 Ч1 (после #262): сохранённая манера попадает в промпт перефраза письма-конструктора; без неё — нейтральный блок."""
 from unittest.mock import Mock
 
 import pytest
@@ -42,17 +42,31 @@ class _Db:
         self.kv[key] = value
 
 
+CV_RU = "Закрывал вакансии по бэкенду и дата-науке для продуктовых команд заказчиков.\nВёл подбор от брифа до выхода кандидата."
+
+
+def _answer(prompt, **kwargs):
+    """Заглушка нейросети: выбор строк → JSON, судья → ok, перефраз и название → текст."""
+    if "выбрать из его резюме" in prompt:
+        return '{"lines": [1], "score": 80, "adjacent": false, "groups": []}'
+    if "проверяешь один абзац" in prompt:
+        return '{"ok": true, "issues": []}'
+    if "Назови название должности" in prompt:
+        return '{"title": ""}'
+    return "Закрывал вакансии по бэкенду для продуктовых команд."
+
+
 def _prompt(method, vacancy, style=None):
-    """`style` — голос человека (запись `core.person_voice`, #193): манера не зависит от профиля."""
+    """Промпт перефраза (#262): манера — в нём, а не в письме целиком. `style` — голос человека (`core.person_voice`, #193)."""
     gen = TextGen.__new__(TextGen)
     gen.db = _Db()
     if style is not None:
         gen.db.kv[person_voice.KEY] = __import__('json').dumps({**style, 'version': 1})
     gen.generation_model = 'model'
     gen.fallback = None
-    gen._call = Mock(return_value='Здравствуйте. Работал рекрутером.')
-    getattr(gen, method)(vacancy, Profile(), cfg=Config())
-    return gen._call.call_args.args[1]
+    gen._call = Mock(side_effect=lambda model, prompt, max_tokens, **kw: _answer(prompt))
+    getattr(gen, method)(vacancy, Profile(), cfg=Config(), cv_texts=[CV_RU])
+    return next(c.args[1] for c in gen._call.call_args_list if "ФАКТ ИЗ РЕЗЮМЕ" in c.args[1])
 
 
 METHODS = ['cover_letter', 'outreach']
@@ -65,7 +79,7 @@ def test_no_manner_prompt_unchanged(method, vacancy):
     assert MARK not in base
     assert _prompt(method, vacancy, style={}) == base
     assert _prompt(method, vacancy, style={'extra_ban_phrases': []}) == base
-    assert neutral_block(russian=vacancy is VACANCY_RU, with_closing=method == 'cover_letter') in base
+    assert neutral_block(russian=vacancy is VACANCY_RU, with_closing=False) in base      # приветствие и завершение — код, в промпте их нет
 
 
 @pytest.mark.parametrize('method', METHODS)
@@ -77,7 +91,6 @@ def test_manner_rules_in_prompt_ru(method):
     for line in manner_rules(manner, stats, 'ru', edges=False).splitlines():
         assert line in prompt
     assert 'ТОН ПИСЬМА: нейтральный' not in prompt           # манера заменяет нейтральный блок
-    assert 'ставит код' not in prompt                         # «приветствие ставит код» — только для нового модуля
     assert 'всегда формальные' in prompt
 
 
@@ -131,7 +144,6 @@ def test_broken_manner_warns_once(caplog):
 def test_letter_variant_manner_label():
     from core.text_gen import letter_variant
     with_manner = _style()
-    assert letter_variant(with_manner) == 'manner'
-    assert letter_variant({}) == 'neutral'
-    assert letter_variant() == 'neutral'
-    assert letter_variant({'manner': {'capitals': 'x'}}) == 'neutral'
+    assert letter_variant(with_manner) == 'builder'      # #262: одна метка для писем-конструктора
+    assert letter_variant({}) == 'builder'
+    assert letter_variant() == 'builder'

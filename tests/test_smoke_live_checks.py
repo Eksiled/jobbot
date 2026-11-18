@@ -225,7 +225,7 @@ def test_countries_limit_comes_from_form_field(monkeypatch):
 def test_letter_block_neutral_without_manner_and_manner_with_it():
     results = smoke.check_letter_block(_real_install({}))
     assert [r.status for r in results] == [smoke.OK, smoke.OK]
-    assert "manner" in results[1].detail
+    assert "builder" in results[1].detail
 
 
 def test_load_install_reads_root_without_writing(tmp_path):

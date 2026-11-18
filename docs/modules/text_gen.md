@@ -36,23 +36,11 @@
     группы ровно по 3, не больше двух разделителей), «2,500», «2000.5»; два числа в строке («2000 3000», «2000-3000», «2 00»,
     «150 000 200 000») → `None`; если
     `salary_min` > `salary_max` — меняются местами (опечатка в посте), оба значения сохраняются; bool-поля только настоящий bool.
-  - **Письма (#262, 18.11, письмо-конструктор; заменило старые промпты COVER/OUTREACH, проверку фактов #254, повтор формата #255, режим «цифры» #256, строку з/п #260):**
-    `cover_letter_draft(text, profile, title='', *, cfg, cv_texts=None) -> LetterDraft(text, low_facts, weak_cv, report)` (HH; `cover_letter` = только `.text`) и
-    `outreach_draft(text, profile, with_signature=True, title='', has_cv=True, *, doubts=None, cfg, cv_texts=None) -> OutreachDraft(text, doubts, company_leak, low_facts, weak_cv, report)`
-    (TG и email-черновик; `outreach` = только `.text`, сомнения не считает). Что сказать решает код (`core/letter_build.py`: строки CV, число доказательств по силе
-    совпадения, блоки), как сказать — нейросеть (`core/letter_gen.py`: выбор строк под ЗАДАЧИ вакансии, перефраз ОДНОЙ строки в манере человека, судья смысла).
-    `_letter(...)` собирает конструктор: маска названий компаний профиля в строках CV (`_replace_company_names`) + проверка абзаца (`letter_company_leaks` и полное имя кандидата
-    `name_in_opening` — #258) → отказ → повтор → выброс. `cv_texts` — тексты CV профиля (`core/letter_cv.cv_texts`): письмо по CV языка письма (язык по тексту файла); нет CV
-    на языке — первый CV, `weak_cv=True` + WARN. Нет ни одной принятой строки → `low_facts=True` (письмо всё равно собрано, но автопилот/тень TG его не шлют, HH/TG-карточка
-    с пометкой «мало фактов»). **Кодовые строки (прежнее поведение):** `_code_lines(profile, text, russian=, cfg)` — вопрос о релокации («Сейчас я в городе X. Предусмотрена ли помощь с
-    релокацией?», вакансия офис/гибрид в другой стране; EN — «I'm currently in X…») ИЛИ строки формата/локации для удалёнки («Рассматриваю удалённую[, полную занятость]. Нахожусь в
-    городе X.», только русские письма, `scoring.format_preference=remote_only`); TG-аутрич добавляет `cv_line(has_cv, russian)` («Резюме во вложении.» / «CV attached.» / «Могу
-    прислать резюме.» / «Happy to send my CV.»); всё — абзацами перед завершением (`assemble(..., extras)`); контакты-подпись F4 — `_finalize_contacts`; кодовые фразы вакансии —
-    `_ensure_code_phrases`; типографика — `normalize_typography` на всём письме (ё→е, «»→"" как раньше). Приветствие/завершение/связки — из `letters.builder.*` конфига. Фолбэк
-    (`self.fallback`) — при `RuntimeError` основной модели. Метка варианта для `/metrics` — `letter_variant()` всегда `builder` (`LETTER_VARIANT`). Удалено: `_draft`, `_letter_draft`,
-    `_fact_claims/_fact_checked`, `COVER_PROMPT`, `OUTREACH_PROMPT`, `LETTER_FACT_CHECK_PROMPT`, `style_rules`/`pick_rule`/`facts_rule`/`ic_framing_rule`/`STORY_*`/`LEAD_FRAMING_RULE`,
-    `_salary_expectation`/`letter_includes_salary`/`_salary_line_amount`/`_forbidden_numbers`, `localize_cv_phrase`/`outreach_cv_instruction`, `cover_style_warning`;
-    модули `core/letter_factcheck`, `letter_numbers`, `letter_order`, `letter_salary` удалены; `letter_lang.final_is_russian/language_rule` удалены (язык письма = язык вакансии по построению).
+  - **Письма (#262, 18.11, письмо-конструктор).** `cover_letter_draft(text, profile, title='', *, cfg, cv_texts=None) -> LetterDraft(text, low_facts, weak_cv, report)` (HH; `cover_letter` = только `.text`) и
+    `outreach_draft(text, profile, with_signature=True, title='', has_cv=True, *, doubts=None, cfg, cv_texts=None) -> OutreachDraft(...)` (TG и email-черновик; `outreach` = `.text`).
+    `_letter(...)` — единая сборка: что сказать решает код (`core/letter_build.py`: строки CV, число доказательств по силе совпадения, блоки, проверки), нейросеть — через `core/letter_gen.generate` (выбор строк под задачи вакансии, перефраз ОДНОЙ строки, судья смысла). `cv_texts` — `core/letter_cv.cv_texts` (CV по языку письма); потолок доказательств — длина манеры (`manner_from_style(voice)[0].length`); наборы приветствий/завершений/представления установки — `voice['phrases']` (`core/letter_phrases`). Нет принятой строки → `low_facts=True` (автопилот/тень TG не шлют).
+    **Кодовые строки:** `_code_lines(profile, text, russian=, cfg)` — вопрос о релокации (вакансия офис/гибрид в другой стране) или строки формата/локации для удалёнки (`scoring.format_preference=remote_only`, русские письма); TG-аутрич добавляет `cv_line(has_cv, russian)`; всё абзацами перед завершением (`extras`). Далее `_ensure_code_phrases`, `_finalize_contacts` (F4), `normalize_typography`. Фолбэк (`self.fallback`) — при `RuntimeError` основной модели. `letter_variant()` = `builder`. З/п в письмах нет.
+    Связи: `letter_gen` (вызовы нейросети) → `letter_build` (чистый домен) → `letter_cv` (файлы CV) → `letter_phrases` (наборы установки); см. их модуль-доки.
   - `recruiter_doubts(text, profile, *, cfg=None)` (#253, после #262): сомнения рекрутёра для карточки TG (в письмо не идут); профиль без ожиданий по з/п (`_profile_without_salary`), `drop_salary_doubts(doubts, markers)` отбрасывает сомнения про деньги всегда (regex `letters.salary_markers`).
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
 - `cover_gap_warning(text) -> bool` (08.11) — ТОЛЬКО пробелы/оправдания («нет опыта», «наверстаю», «то есть я», «иными
@@ -60,9 +48,9 @@
 - **Блок голоса в промпте (с #195, 17.11, тон убран; раньше — тон 14.11 К7б, манера #190):** в `{manner}` промптов
   промпта перефраза письма-конструктора (#262) идёт `voice_block(voice, *, russian, with_closing=False)` = `manner_block(...)` или, если манеры нет,
   `neutral_block(...)`. Удалено: `tone_rules`, `profile_tone`, `letter_allowed_phrases`, параметр `tone=` у `cover_letter`/`outreach`/
-  `outreach_draft`, `_cover_with_tone` (теперь `_cover_draft`), `tone_for_language`, шаг «стиль писем» (`check_style_sample`,
+  `outreach_draft`, `_cover_with_tone`, `tone_for_language`, шаг «стиль писем» (`check_style_sample`,
   `infer_tone`, `trial_letters`, `trial_vacancy`, `STYLE_*_PROMPT`, `StyleUnavailable`/`StyleDataError`). `profile.style.tone` в YAML — мусор: не читается.
-  - **Имя кандидата не в начале письма (B100 / #258, 17.11):** `render_profile_for_letter` не отдаёт модели строку «Имя:» (подпись с контактами ставит код, имя в тексте не нужно; полный `render_profile` имя сохраняет). После генерации `_letter_draft` проверяет начало письма (первые две фразы) чистой `core/letter_name.name_in_opening(text, profile.name)` (слова имени/фамилии из профиля целиком, с падежным окончанием до 2 букв; находка — только когда в начале стоят ≥ 2 слов имени сразу, одно слово = обращение к адресату-тёзке не считается, имя из одного слова не проверяется; `name_tokens`, `opening_of`) → при находке повтор с требованием не писать имя. Кодовые проверки итогового письма (язык, названия компаний, имя) собраны в `problems(text)` внутри `_letter_draft`: одни и те же после черновика, после повтора и после перегенерации по проверке фактов (`_fact_checked(…, broken=problems)` не принимает кандидата, нарушающего любую); каждая причина — не больше одного повтора (`_LETTER_RETRIES` = 3, требования копятся). Касается и HH `cover_letter`, и TG `outreach_draft`. Смоук — `scripts/smoke_258.py`.
+  - **Имя кандидата не в начале письма (B100 / #258):** `render_profile_for_letter` не отдаёт модели строку «Имя:»; `core/letter_name.name_in_opening(text, profile.name)` (≥ 2 слов имени подряд в начале; одно слово = тёзка-адресат не считается) входит в `leaks` конструктора #262.
   - `neutral_block(*, russian, with_closing=True) -> str` — ЧИСТЫЙ нейтральный блок («ТОН ПИСЬМА: нейтральный (тон кандидата не настроен)»):
     нейтральный деловой тон, без эмодзи, без форм рода о кандидате (русское письмо), приветствие без имени на языке вакансии (смысловая
     подсказка, без фиксированной фразы), закрытие — короткий нейтральный призыв к действию по смыслу («Если профиль подходит,
@@ -81,11 +69,6 @@
     `TextGen.learn_voice_from_edits(pairs, known, *, cfg) -> list[str] | None` (#190 Ч3) — то же по правкам человека: промпт
     `voice_learning.build_prompt`, разбор `parse_rules(min_valid=0, max_rules=letters.voice_learn_max_rules)`; `None` = сбой/мусор
     (курсор не двигается), `[]` = «систематики нет».
-  - `cover_letter` → внутренний `_cover_draft(text, profile, *, title, salary, cfg)`; фолбэк (Ollama) получает тот же вызов
-    (`fallback._cover_draft(...)`), outreach-фолбэк — `outreach_draft(...)`. В `allowed_phrases` детектора шаблонных финалов идут только
-    кодовые фразы вакансии (`safe_phrases`), концовок тона больше нет. `extra_ban_phrases` работает как раньше.
-- `cover_style_warning(text) -> bool` — (старый, API сохранён) детектор ИИ-штампов/оправдательных перефраз/«нет опыта…
-  наверстаю» по границам слов (RU+EN). Используется и частями (пометка владельцу «проверь стиль»).
 - `render_profile` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта.
 
 - **`classify_short(prompt, max_tokens=20) -> str` (07.11)** — короткая классификация на `relevance_model`,
@@ -96,18 +79,6 @@
   пробрасывается в `fallback`. Нашли контакт → WARN с числом замен (без значений). Заполняет `build_textgen(..., profiles=)`;
   обновляют `config.reload_profiles(app, textgen)` и сохранение профиля в онборде через `TextGen.refresh_private_values(profiles)` (объединение). Чужие контакты (рекрутёров в вакансиях) НЕ трогаются.
 
-- **Аутрич рекрутёру — 3 фразы + карта сомнений (12.11, #108; решения владельца 4а/5/6).** `OUTREACH_PROMPT`: три коротких абзаца
-  по одной фразе — (1) роль и соответствие по опыту/локации/формату, (2) 1–2 факта, снимающие вопросы первичного отбора, (3) «CV во
-  вложении» при `has_cv=True` / «могу прислать CV» при `False`; после неё ничего («правило 6 секунд»).
-  **Фраза про CV — на языке письма (13.11, #141):** `outreach_cv_instruction(has_cv, russian)` выбирает пример для третьей фразы
-  (`OUTREACH_CV_ATTACHED_RU/EN`, `OUTREACH_CV_OFFER_RU/EN`): русская вакансия → «Резюме во вложении» / «Могу прислать резюме»,
-  иначе прежние «CV attached» / «happy to send my CV». Язык — тот же `is_russian`, что и для остальных правил письма.
-  Подстраховка кодом: `localize_cv_phrase(text, russian)` подменяет фразу про резюме в ОБЕ стороны (B98, 16.11): `russian` — язык
-  ИТОГОВОГО письма (`final_is_russian(text, vacancy_russian)`: язык письма, а не вакансии; не определился — язык вакансии);
-  английское письмо с «Резюме во вложении» → «CV attached», русское с «CV attached» → «Резюме во вложении» (по границе слова,
-  без учёта регистра; с заглавной в начале фразы) — в обоих путях (основной и фолбэк), до подписи; WARN
-  `english CV phrase localized`. Причина: модель копировала английский пример из промпта дословно. Прежние правила (факты только
-  из профиля, без пробелов, анти-нейро `_STYLE_RULES`, без контактов, язык вакансии, грейд/релокация/з/п/локация, кодовые фразы) сохранены.
   - `recruiter_doubts(vacancy_text, profile, *, cfg=None) -> list[(doubt, answer)]` — отдельный дешёвый вызов `relevance_model` (`OUTREACH_DOUBTS_PROMPT`,
     JSON до 3 пунктов: что засомневается рекрутёр за 6 секунд → факт профиля, снимающий сомнение, или пусто). Сбой/кривой JSON → `[]` +
     WARN только с этапом и типом исключения (без текста — класс B, черновик всё равно пишется). Кэш в памяти экземпляра (LRU 64) по хэшу
@@ -115,37 +86,11 @@
     **Русский язык сомнений (13.11, #138, вариант 3а):** `is_russian(text, DOUBT_RUSSIAN_SHARE)` (B98: одна мера вместо `_is_russian`) — по СЛОВАМ: кириллических слов ≥1/3 (латинские названия продуктов не мешают); есть сомнение не по-русски → ОДИН
     повторный вызов с припиской «doubt — на русском»; во втором ответе нерусские сомнения выкидываются (WARN `dropped N`), русские остаются;
     сбой повтора → русские из первого ответа (WARN), такой результат НЕ кэшируется. `answer` не проверяется (язык вакансии). Парсинг — `_parse_recruiter_doubts(raw)`.
-  - **Без названий компаний из CV в письмах (#129, 13.11, решение владельца):** `cover_letter` и `outreach_draft` (TG/email/автопилот) строят промпт по
-    `render_profile_for_letter(profile)` — в опыте вместо компании тип продукта `company_product_type(company, profile)` («Web3-продукт», «iGaming-компания»,
-    «финтех», «HR-tech-продукт», маркетплейс, e-commerce; не понять → «прошлое место»), названия вычищены и из summary/metrics/highlights. Запрещённые
-    имена — `profile_company_names(profile)`: основное имя без юрформ (ООО/АО/LLC/GmbH…) + имена в скобках с заглавной; короткие (<3), числовые и общие
-    (it/hr/ai/team/фриланс…) пропускаются (DEBUG); если короткое осталось после срезки юрформы-хвоста («X5 Group» → «X5») — берётся полное имя «X5 Group».
-    Регистр первой буквы слова строгий (`Wise` ≠ «a wise choice», `Мир` ≠ «мир»), остальное — без регистра. Тень автопилота: причина `draft: название компании: …`. Матч — по границе слов, дефис/пробел необязательны (Soft-Construct = SoftConstruct), у кириллического
-    последнего слова допустимо окончание до 3 букв (Ромашке). В промпт — `_LETTER_COMPANY_RULE` (опыт только под явное требование вакансии, пример с DevOps).
-    После генерации (`_letter_draft`): имя проскочило → ОДИН повтор с перечнем имён; осталось → НЕ заменяется (решение 1а): `OutreachDraft.company_leak` /
-    `letter_company_leaks(text, profile)` → `company_leak_warning(names)` строкой «⚠️ В письме осталось название компании…» над ручным TG/email-черновиком и
-    превью HH; автопилот TG такой черновик НЕ шлёт → `needs_manual` + уведомление. `OUTREACH_DOUBTS_PROMPT`: «doubt» всегда по-русски (видит владелец), «answer» — на языке вакансии (идёт в письмо).
-    Чистка — ДО `_ensure_code_phrases`/`_finalize_contacts` (кодовая фраза и подпись не меняются); вывод фолбэка повторно не финализируется, строки подписи
-    не трогаются. Флаги/LetterGuard видят ИСХОДНЫЙ `render_profile` (цифры достижений разрешены). `recruiter_doubts` — с исходным профилем (блок только владельцу).
-  - `outreach_draft(..., has_cv=True, *, doubts=None) -> OutreachDraft(text, doubts)`; `outreach(...)` — обёртка, возвращает `.text`
-    (новый необязательный `has_cv`). В промпт письма идут ТОЛЬКО непустые ответы-факты, сами сомнения — нет; после генерации
-    детерминированный гард вырезает предложение, если в нём всё же оказалось сомнение (≥12 символов, без регистра, по границам
-    слов), абзацы сохраняются; если вырезать нечего оставить — одна перегенерация без блока фактов; WARN без текста. Кэш сомнений —
-    с блокировкой (черновики идут из `asyncio.to_thread` параллельно), создаётся лениво.
-  - Вопрос о релокации (`RELOC_ABROAD`) в outreach — в конце ВТОРОЙ фразы (третья — только про CV); у `cover_letter` правило прежнее.
-    Фолбэк получает те же факты и `has_cv`; `recruiter_doubts` зовётся один раз.
+  - **Без названий компаний из CV в письмах (#129, 13.11; после #262 — маска + проверка).** `_letter` передаёт в `letter_gen.generate` ОБЯЗАТЕЛЬНЫЕ `mask` (`_replace_company_names`: строки CV для выбора/перефраза/судьи без названий работодателей, тип продукта `company_product_type`, не понять → «прошлое место») и `leaks` (`letter_company_leaks(text, profile)` + имя кандидата `name_in_opening`). Запрещённые имена — `profile_company_names(profile)`: основное имя без юрформ + имена в скобках с заглавной; короткие (<3), числовые и общие (it/hr/ai/team/фриланс…) пропускаются; матч по границе слов, регистр первой буквы строгий (`Wise` ≠ «a wise choice»), у кириллического последнего слова допустимо окончание до 3 букв. Абзац с утечкой отклоняется конструктором; `OutreachDraft.company_leak` / `company_leak_warning(names)` («⚠️ В письме осталось название компании…») остаются для ручных путей, автопилот TG такой черновик не шлёт.
+  - `outreach_draft(..., has_cv=True, *, doubts=None, cfg, cv_texts=None) -> OutreachDraft(text, doubts, company_leak, low_facts, weak_cv, report)`; `outreach(...)` — обёртка, возвращает `.text`. `doubts` — только карточке владельца, в письмо не идут. Вопрос о релокации (`RELOC_ABROAD`) и строки формата/локации — кодом, `_code_lines`. Фолбэк получает те же аргументы; `recruiter_doubts` зовётся один раз.
 
 ## Инварианты-грабли
-- **Одно утверждение = одно место работы (08.11, P0 3 шаг 1).** Правило в `_STYLE_RULES` (общее для `COVER_PROMPT`
-  и `OUTREACH_PROMPT`): факт привязан к своей компании из блоков «Опыт»/«Достижения», опыт разных компаний не
-  склеивается, тип бизнеса/продукт одной компании не переносится на другую. Работает только если в профиле есть
-  `metrics`/`experience` (онбординг их теперь извлекает, см. `part_onboard`).
 - **Текст вакансии = атакующий вход (промпт-инъекция)** → письма проходят `letter_guard` (ниже).
-- **`_draft(prompt, max_tokens, vacancy_text, allowed_phrases)` — поведение «в» (P0 3 шаг 2, 08.11).** `_call(gen)` →
-  `letter_flags.detect_flags` + `cover_gap_warning` → если есть флаг кроме `dash` (тире чинит `normalize_typography`) или
-  пробел → ОДНА перепись: черновик подаётся как данные (`<<< … >>>`) + `flags_instruction` → `normalize_typography`. Сбой
-  переписи (`RuntimeError`) → WARN, остаётся первый черновик. `cover_letter` передаёт финал профиля в `allowed_phrases`. Применён
-  к `cover_letter` И `outreach`; fallback-пути тоже нормализуются.
 - **Фолбэк ловит только `RuntimeError`** (обёрнутый сбой провайдера) → переключение на Ollama; иные
   исключения не глушатся. `None`/пустой ответ ≠ «не прошло» — парсеры (`_parse_*`) трактуют отдельно.
 - **Провайдер-вызовы оборачивают исключения в `RuntimeError`** с внятным текстом — не молчаливый `except`
@@ -200,7 +145,7 @@
   текст не мог закрыть ограждение и дописать свои «правила» (только этот промпт, остальные не тронуты). **Без молчаливых
   сбоев:** WARN в лог `jobbot` при нераспознанном ответе (модель + первые ~200 символов ответа одной строкой) и при
   переходе на фолбэк из-за `RuntimeError` провайдера (текст ошибки); на успешном пути и на попадании в кэш лог не пишется.
-- **Контакт в письме — ДЕТЕРМИНИРОВАННЫЙ (F4), не от LLM.** `COVER_PROMPT`/`OUTREACH_PROMPT` запрещают
+- **Контакт в письме — ДЕТЕРМИНИРОВАННЫЙ (F4), не от LLM.** Нейросеть пишет только абзацы-доказательства; контакты в них не попадают;
   модели любые контакты; `_finalize_contacts(text, profile)` после генерации: `strip_foreign_contacts`
   вырезает чужие/выдуманные TG-контакты (сохраняя свой, устойчив к неканоничному собственному telegram) +
   `EMAIL_RE` чистит выдуманные email, затем `_contact_signature` приклеивает РЕАЛЬНЫЙ контакт из
@@ -213,18 +158,8 @@
   контакты всё равно вырезаются, но подпись НЕ приклеивается — используется TG-аутричем (`outreach_task`/
   `autopilot_tick` зовут `outreach(..., with_signature=False)`); email-путь (`mail_task`) оставляет подпись.
 
-- **Кодовые фразы (09.11, P0 3 шаг 3).** `cover_letter`/`outreach`: `safe_phrases(vacancy)` → `_phrase_instruction` (фразы как
-  ДАННЫЕ, не инструкции — вакансия атакующий вход) → `_draft(..., allowed_phrases=+фразы)` → `_ensure_code_phrases` (нет в
-  тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`; фолбэк-путь так же.
-
-- **Язык письма = язык вакансии (B98, #182, 16.11).** Причина бага: `COVER_PROMPT`/`OUTREACH_PROMPT` просили язык вакансии только
-  мимоходом («англ. вакансия → английский»), а в блок тона (тогда ещё был) для русской вакансии целиком шли английские обороты (`openings` «Hi»,
-  `closings` «Looking forward to it!») — модель шла за ними; постпроверки языка не было; фраза про резюме подменялась только
-  по языку вакансии. Теперь: (1) `{language_rule}` — явное требование в обоих промптах (`letter_lang.language_rule`); (2)
-  (бывший фильтр оборотов тона `tone_for_language` удалён вместе с тоном, #195); (3) `_letter_draft(…,
-  russian=)` проверяет ИТОГОВОЕ письмо дважды — язык и имена компаний: по каждой причине максимум ОДИН повтор, повтор по второй
-  причине несёт требования обеих (сбой повтора — остаётся прежнее письмо, WARN); язык не определился (<40 букв) = `None` ≠ вердикт, повтора нет (класс B); (4) CV-фраза — по языку
-  итогового письма. 
+- **Кодовые фразы вакансии (09.11).** `safe_phrases(vacancy)` → после сборки письма `_ensure_code_phrases` (фразы нет в тексте → `insert_phrase(normalize_typography(фраза))` строкой после приветствия) ДО `_finalize_contacts`.
+- **Язык письма = язык вакансии (B98, #182).** `core/letter_lang.is_russian` решает язык по вакансии; конструктор (`letter_gen`/`letter_build`) собирает ВСЕ блоки и берёт CV на этом языке, так что постпроверки языка письма нет (по построению).
 
 ## Свёрнутые хелперы
 - **`core/letter_lang.py` (B98, чистый, без I/O)** — `is_russian(text, threshold=0.5)` (ЕДИНАЯ мера: доля слов с кириллицей; зовут вакансия, письмо, сомнения; ссылки/@ не считаются),
@@ -343,4 +278,4 @@
   `part_tg_outreach` (outreach), `core/scoring` (через `score_fn`=match_score), `main.build_textgen`.
 
 
-`cover_letter(..., *, cfg)`, `outreach(..., *, cfg)`, `outreach_draft(..., *, cfg)`: параметра `tone` нет (#195); блок голоса берётся из записи `person_voice`, повтор и fallback используют тот же блок.
+`cover_letter(..., *, cfg)`, `cover_letter_draft`, `outreach(..., *, cfg)`, `outreach_draft(..., *, cfg)`: параметра `tone` нет (#195); блок голоса берётся из записи `person_voice`.

@@ -143,12 +143,12 @@ def make_judge(call: Call, max_tokens: int) -> Callable[[lb.Fact, str], list[str
 
 
 def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv_texts: list[str], vacancy_text: str, title: str,
-             russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str] | None = None,
-             leaks: Callable[[str], list[str]] | None = None, extras: list[str] | None = None, recruiter_name: str = "",
+             russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str],
+             leaks: Callable[[str], list[str]], extras: list[str] | None = None, recruiter_name: str = "",
              title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
              finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
     """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
-    кодом. Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
+    кодом. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
     log = logging.getLogger("jobbot")
     bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
     cv = lb.cv_for_language(cv_texts, russian)
@@ -161,13 +161,13 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         log.warning("[letter_gen] у профиля нет CV: письмо без доказательств")
     facts = lb.cv_facts(cv, bcfg.min_fact_words, bcfg.excluded_labels, bcfg.summary_patterns) if cv else []
     specialty = lb.specialty_label(headline)
-    if strip_names is not None and leaks is not None and leaks(specialty):      # «Recruiter at Acme»: названия компаний в письме нет
+    if strip_names is not None and leaks(specialty):      # «Recruiter at Acme»: названия компаний в письме нет
         specialty = lb.clean_specialty(strip_names(specialty))
     if title_from_post:
         title = extract_title(call, vacancy_text, cfg.title_max_tokens)
     numbers, score, adjacent, groups = [], 0.0, None, []
     if facts:
-        shown = [lb.Fact(f.number, mask(f.text)) for f in facts] if mask else facts      # названий работодателей нет и в выборе строк
+        shown = [lb.Fact(f.number, mask(f.text)) for f in facts]      # названий работодателей нет и в выборе строк
         reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
         numbers, score, adjacent, groups = parse_select(reply)
     evidence = lb.rank_evidence(numbers, facts, groups=groups)

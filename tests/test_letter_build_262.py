@@ -34,14 +34,6 @@ def test_evidence_count_thresholds_from_argument():
     assert lb.evidence_count(5, steps=((80, 3), (50, 2), (10, 1))) == 0
 
 
-def test_pick_evidence_respects_strength_unknown_lines_and_duplicates():
-    facts = lb.cv_facts(CV)
-    assert [f.number for f in lb.pick_evidence([6, 6, 99, 10, 13], facts, 80)] == [6, 10, 13]
-    assert [f.number for f in lb.pick_evidence([6, 10, 13], facts, 45)] == [6, 10]
-    assert [f.number for f in lb.pick_evidence([6, 10, 13], facts, 10)] == [6]
-    assert lb.pick_evidence([6], facts, 0) == []
-
-
 def test_specialty_years_counts_only_specialty_roles_and_merges_overlap():
     assert lb.specialty_years(CV, "Senior IT Recruiter", TODAY) == 4      # 2022-09 .. 2026-11 = 4 г 2 мес; повар 2019–2021 не в счёт
     assert lb.specialty_years(CV, "Pastry Chef", TODAY) == 2             # 2019 - 2021 без месяцев: ровно два года
@@ -57,14 +49,6 @@ def test_nested_periods_not_double_counted():
     cv = "Recruitment Team Lead - Декабрь 2023 - Ноябрь 2025\nTeam Lead recruiting - Декабрь 2025 - настоящее время\nRecruitment Lead 2024 - 2025\n"
     years = lb.specialty_years(cv, "Recruitment Lead", TODAY)
     assert years == 2
-
-
-def test_vacancy_requires_years():
-    assert lb.vacancy_requires_years("Требования: опыт работы от 3 лет в рекрутинге")
-    assert lb.vacancy_requires_years("2+ years of experience in recruitment")
-    assert lb.vacancy_requires_years("Опыт: 3-5 лет")
-    assert not lb.vacancy_requires_years("Мы существуем 12 лет на рынке. Опыт в найме приветствуется.")
-    assert not lb.vacancy_requires_years("Fast growing team, remote")
 
 
 def test_is_adjacent():
@@ -236,13 +220,6 @@ def test_required_years_and_omit_when_experience_is_less():
     _, enough = lb.build_letter(vacancy_text="Нужен опыт 3 года", **kw)
     _, too_long = lb.build_letter(vacancy_text="Нужен опыт 9 лет", **kw)
     assert enough["years"] == 4 and too_long["years"] is None
-
-
-def test_pick_evidence_skips_near_duplicates_and_takes_next():
-    facts = [lb.Fact(1, "Полный цикл подбора от снятия профиля до выхода кандидата в команду"),
-             lb.Fact(2, "Полный цикл подбора от брифа до оффера и выхода кандидата"),
-             lb.Fact(3, "Строил отчётность для руководства по воронке найма и рискам")]
-    assert [f.number for f in lb.pick_evidence([1, 2, 3], facts, 80)] == [1, 3]
 
 
 def test_no_quantity_words_even_when_source_has_a_number():
@@ -467,3 +444,16 @@ def test_clean_specialty_and_empty_specialty_intro():
     assert lb.clean_specialty("at ") == ""
     intro = lb.introduction("Иван", "", None, True, "Рекрутер", lb.BuilderConfig(), random.Random(1))
     assert "Меня зовут Иван." in intro and "я ." not in intro
+
+
+def test_trim_lists_counts_per_sentence_not_across_boundaries():
+    line = ("Итог этапа: пересобрал функцию найма, она стала прозрачной… Прокачался в delivery, operations, аналитике, обучении, "
+            "документации, найме.")
+    out = lb.trim_lists(line)
+    assert out.startswith("Итог этапа: пересобрал функцию найма, она стала прозрачной… ")       # первое предложение цело
+    assert out.endswith("Прокачался в delivery, operations, аналитике.")                          # режется только перечень второго
+    assert lb.trim_lists("Сделал раз, два. Сделал три, четыре, пять.") == "Сделал раз, два. Сделал три, четыре, пять."      # по 3 и 4 — не длинно
+
+
+def test_trim_lists_keeps_at_most_max_items():
+    assert lb.trim_lists("Закрывал A, B, C, D", max_items=2) == "Закрывал A, B"

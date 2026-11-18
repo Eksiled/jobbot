@@ -65,7 +65,6 @@ DOMAIN_ROLE_GROUPS = (
     ("executive", "эксек"), ("c-level", "с-level"), ("тимлид", "team lead", "тим-лид"), ("консульт", "consult"), ("специалист", "specialist"),
     ("координат", "coordinat"), ("сорсер", "sourcer"), ("хедхант", "headhunt"),
 )
-DOMAIN_ROLE_STEMS = tuple(stem for group in DOMAIN_ROLE_GROUPS for stem in group)    # совместимость: плоский список
 # строки CV, не являющиеся доказательством опыта (метки разделов)
 EXCLUDED_LABELS = ("формат работы", "языки", "languages", "язык", "локация", "location", "образование", "education", "relocat", "релокац", "work format", "format:")
 # числа словом: целое слово или начало слова (склонения: «двумя», «трёх», «пятнадцать», «twelve»)
@@ -202,10 +201,12 @@ def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int 
 
 
 def trim_lists(line: str, max_items: int = 4, keep: int = 3) -> str:
-    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждой части строки (граница `;`) элементов через запятую
-    (вне скобок) / «и» / «and» больше `max_items` — остаются первые `keep`. Детерминированно; остальной текст и короткие перечни не трогаются."""
+    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждом предложении (границы `;` `.` `!` `?` `…`) элементов
+    через запятую (вне скобок) / «и» / «and» больше `max_items` — остаются первые `min(keep, max_items)`. Соседние предложения не склеиваются
+    и не режутся друг через друга. Детерминированно; остальной текст и короткие перечни не трогаются."""
+    keep = max(1, min(keep, max_items))
     out = []
-    for part in re.split(r"(?<=;)\s+", line or ""):
+    for part in re.split(r"(?<=[;.!?…])\s+", line or ""):
         items, buf, depth = [], [], 0
         for ch in part:
             if ch in "([":
@@ -222,8 +223,9 @@ def trim_lists(line: str, max_items: int = 4, keep: int = 3) -> str:
         last = re.split(r"\s+(?:и|and)\s+", items[-1].strip()) if items else []
         count = len(items) - 1 + len(last)
         if count > max_items and len(items) > keep:
-            kept = ", ".join(x.strip() for x in items[:keep])
-            out.append(kept.rstrip(";") + (";" if part.rstrip().endswith(";") else ""))
+            tail = re.search(r"[;.!?…]+\s*$", part)
+            kept = ", ".join(x.strip() for x in items[:keep]).rstrip(";.!?…, ")
+            out.append(kept + (tail.group().strip() if tail else ""))
         else:
             out.append(part)
     return " ".join(out)
@@ -334,10 +336,6 @@ def required_years(vacancy_text: str) -> int | None:
     return min(found) if found else None
 
 
-def vacancy_requires_years(vacancy_text: str) -> bool:
-    return required_years(vacancy_text) is not None
-
-
 # ------------------------------------------------------------------ сила совпадения ------------------------------------------------------------------
 
 def evidence_count(score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STEPS) -> int:
@@ -387,13 +385,6 @@ def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float 
             continue
         ranked.append(fact)
     return ranked
-
-
-def pick_evidence(numbers: Sequence[int], facts: Sequence[Fact], score: float, steps: Sequence[tuple[int, int]] = STRENGTH_STEPS,
-                  max_count: int = 3, similar: float = 0.4) -> list[Fact]:
-    """`rank_evidence`, обрезанный до числа доказательств по силе совпадения."""
-    want = min(evidence_count(score, steps), max_count)
-    return rank_evidence(numbers, facts, similar)[:want] if want > 0 else []
 
 
 # ------------------------------------------------------------------ имя, приветствие, представление ------------------------------------------------------------------

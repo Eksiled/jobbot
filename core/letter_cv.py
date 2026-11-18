@@ -10,17 +10,18 @@ from core.cv_read import read_cv
 from core.cv_store import cv_path_allowed
 
 CV_SUFFIXES = (".docx", ".pdf", ".txt", ".md")
-_CACHE: dict[tuple[str, int, int], str] = {}
+_CACHE: dict[str, tuple[int, int, str]] = {}      # путь → (mtime, размер, текст): одна последняя версия на файл
 
 
 def _read_cached(path: Path) -> str | None:
     """Текст CV; кэш по (путь, mtime, размер). Нечитаемый файл — WARN и `None` (сбой ≠ «нет CV на языке»: остальные файлы работают)."""
     try:
         stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
-        if key not in _CACHE:
-            _CACHE[key] = read_cv(path)
-        return _CACHE[key]
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        hit = _CACHE.get(str(path))
+        if hit is None or hit[:2] != stamp:
+            _CACHE[str(path)] = hit = (*stamp, read_cv(path))      # старая версия файла вытесняется: кэш не растёт при правках CV
+        return hit[2]
     except (OSError, ValueError) as exc:
         logging.getLogger("jobbot").warning("[letter_cv] CV %s не прочитан: %s", path.name, type(exc).__name__)
         return None

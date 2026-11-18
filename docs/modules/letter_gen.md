@@ -1,0 +1,23 @@
+# core/letter_gen.py — вызовы нейросети письма-конструктора (#262)
+
+## Назначение
+Тонкая I/O-обёртка вокруг чистого `core/letter_build.py`: четыре вызова нейросети (выбор строк CV, перефраз одной строки, судья смысла, название роли из поста TG) и сборка через `build_letter`. Что сказать решает код, нейросеть только выбирает и перефразирует.
+
+## Методы
+- `generate(*, call, cfg, name, headline, cv_texts, vacancy_text, title, russian, manner, today, rng, mask, leaks, extras=, recruiter_name=, title_from_post=, strip_names=, finalize=, length=, voice=) -> LetterResult` — полный путь письма. `call(prompt, max_tokens, temperature) -> str`. `mask`/`leaks` ОБЯЗАТЕЛЬНЫ: без них правило «названий компаний в письме нет» молча отключилось бы. Число доказательств = `min(сила совпадения, evidence_cap(length))`; наборы приветствий/завершений — `letter_phrases.apply_sets(cfg, voice)`.
+- `select_prompt` / `parse_select` — выбор до 6 строк CV под задачи вакансии + `score`, `adjacent`, `groups` (одинаковый смысл); непонятный ответ → пусто (сила 0, «мало фактов»).
+- `paraphrase_prompt` — один факт → 1–2 фразы в манере; запреты: цифры, тире, перечни больше 3, «Ещё».
+- `judge_prompt` + `make_judge(call, max_tokens)` — судья смысла (новый факт / завышение / подмена, `is_discrepancy`); сбой вызова → `None` (абзац выбрасывается: сбой ≠ «чисто»).
+- `title_prompt` / `extract_title` — название роли из поста TG; принимается только то, что проходит `lb.verified_title` (слова из поста).
+- `LetterResult(text, evidence, weak_cv, report)`; `low_facts` = `evidence == 0`.
+
+## Инварианты
+- `RuntimeError` вызова нейросети поднимается наверх (фолбэк в `TextGen`); судья его не превращает в «чисто».
+- Нет CV на языке письма → `weak_cv=True` + WARN; нет CV вообще → письмо без доказательств.
+- Названия работодателей не попадают ни в выбор строк, ни в перефраз, ни к судье (`mask`).
+
+## Связи
+`core/text_gen.py` (`_letter`) → `generate` → `core/letter_build.py` (домен), `core/letter_phrases.py` (наборы установки), `core/config.LettersBuilderCfg`. CV подаёт `core/letter_cv.py`.
+
+## Таблицы
+Нет.

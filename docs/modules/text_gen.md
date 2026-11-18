@@ -50,7 +50,7 @@
   `neutral_block(...)`. Удалено: `tone_rules`, `profile_tone`, `letter_allowed_phrases`, параметр `tone=` у `cover_letter`/`outreach`/
   `outreach_draft`, `_cover_with_tone`, `tone_for_language`, шаг «стиль писем» (`check_style_sample`,
   `infer_tone`, `trial_letters`, `trial_vacancy`, `STYLE_*_PROMPT`, `StyleUnavailable`/`StyleDataError`). `profile.style.tone` в YAML — мусор: не читается.
-  - **Имя кандидата не в начале письма (B100 / #258):** `render_profile_for_letter` не отдаёт модели строку «Имя:»; `core/letter_name.name_in_opening(text, profile.name)` (≥ 2 слов имени подряд в начале; одно слово = тёзка-адресат не считается) входит в `leaks` конструктора #262.
+  - **Имя кандидата не в начале письма (B100 / #258):** `render_profile_for_letter` не отдаёт модели строку «Имя:»; `core/letter_name.name_in_opening(text, profile.name)` (слова имени — `name_tokens`, начало письма — `opening_of`; ≥ 2 слов имени подряд в начале; одно слово = тёзка-адресат не считается) входит в `leaks` конструктора #262.
   - `neutral_block(*, russian, with_closing=True) -> str` — ЧИСТЫЙ нейтральный блок («ТОН ПИСЬМА: нейтральный (тон кандидата не настроен)»):
     нейтральный деловой тон, без эмодзи, без форм рода о кандидате (русское письмо), приветствие без имени на языке вакансии (смысловая
     подсказка, без фиксированной фразы), закрытие — короткий нейтральный призыв к действию по смыслу («Если профиль подходит,

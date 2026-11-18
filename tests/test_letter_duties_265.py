@@ -117,3 +117,20 @@ def test_generate_orders_by_duties_and_reports_without_company_names():
 def test_generate_truncated_select_reply_still_gives_facts():
     res = _generate('{"duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онб')
     assert res.report["named"] == [4, 5] and res.evidence >= 1
+
+
+def test_order_by_duties_repeated_number_keeps_first_position_b104():
+    # B104: нейросеть назвала [21, 29, 30, 51, 42, 55, 29, 21]; повтор 21/29 не должен сдвигать их позицию в конец
+    numbers = [21, 29, 30, 51, 42, 55, 29, 21]
+    duties = [[21, 29, 30], [51, 42, 55], [29, 21]]
+    order = lb.order_by_duties(numbers, duties)
+    assert order[:3] == [21, 51, 29] and order == [21, 51, 29, 30, 42, 55]
+
+
+def test_rank_evidence_best_line_of_first_duty_is_first_b104():
+    texts = {21: "Закрывал десять двадцать вакансий одновременно в найме", 29: "Работал с нанимающими менеджерами над брифами",
+             30: "Вёл десятки вакансий параллельно и сроки закрытия", 51: "Полный цикл подбора от брифа до оффера",
+             42: "Закрытие вакансий полного цикла в технологических командах", 55: "Подбор специалистов под ключ в стартапах"}
+    facts = [lb.Fact(n, t) for n, t in texts.items()]
+    got = lb.rank_evidence([21, 29, 30, 51, 42, 55, 29, 21], facts, duties=[[21, 29, 30], [51, 42, 55], [29, 21]])
+    assert got[0].number == 21 and 21 in [f.number for f in got]

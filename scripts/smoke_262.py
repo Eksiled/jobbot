@@ -277,11 +277,13 @@ def report_path(out_path: str) -> Path:
     return p if p.is_absolute() else REPO / "docs" / p
 
 
-def _live(root: Path, vacancies: str, out_path: str, match: int | None = None) -> int:
+def _live(root: Path, vacancies: str, out_path: str, match: int | None = None, baseline: bool = False) -> int:
     from core import config as c
     from core.text_gen import build_textgen
     from scripts.smoke_live_checks import load_install
     install = load_install(root)
+    if baseline:      # #270: прошлое поведение (1 факт — тот же короткий абзац, что при нескольких) для сравнения длины
+        install.cfg.letters.builder.single_whole_line = False
     gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(root / ".env")), db=None, profiles=None)
     if gen is None:
         print("нейросеть не настроена")
@@ -318,8 +320,9 @@ def main() -> int:
     ap.add_argument("--vacancies", default="1,2,3,5,6,7,8,9,10,11")
     ap.add_argument("--out", default="")
     ap.add_argument("--match", type=int, default=None, help="общий мэтч 0..100 для всех писем (#264): число фактов по нему; нет — по оценке конструктора")
+    ap.add_argument("--baseline", action="store_true", help="#270: single_whole_line=false (поведение до #270) для сравнения длины абзаца")
     args = ap.parse_args()
-    return _live(Path(args.root), args.vacancies, args.out, args.match)
+    return _live(Path(args.root), args.vacancies, args.out, args.match, args.baseline)
 
 
 if __name__ == "__main__":

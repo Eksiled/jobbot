@@ -76,7 +76,7 @@ def test_all_remote_only_ignores_incomplete_profiles():
     ('senior/lead', 'lead'), ('team lead or vice president', 'c_level'),
     ('not senior', None), ('mid/unknown', None), ('Executive Search', None), ('midnight', None)])
 def test_explicit_grade_only(value, expected):
-    assert effective_scoring(Profile(scoring={'grade': value}, seniority='head')).grades == ((expected,) if expected else ())
+    assert effective_scoring(Profile(scoring={'grade': value})).grades == ((expected,) if expected else ())
     owner, _ = profiles()
     owner.scoring['grade'] = value
     _, checks = validate_scoring_v2_split(Config(), {'owner': owner})

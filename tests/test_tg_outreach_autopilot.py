@@ -366,7 +366,7 @@ def test_shadow_company_leak_records_block(monkeypatch):
 
 def test_shadow_blocks_office_before_generation(monkeypatch):
     ctx = shadow_context(monkeypatch)
-    ctx.app.profile.location = 'Белград, Сербия'
+    ctx.app.profile.scoring['location_country'] = 'Serbia'
     ctx.db.tg_autopilot_shadow_candidates.return_value[0]['text'] = 'HR Manager. Работа в офисе в Лимассоле.'
     asyncio.run(autopilot_tick(ctx))
     args = ctx.db.add_tg_autopilot_shadow.call_args.args
@@ -376,7 +376,7 @@ def test_shadow_blocks_office_before_generation(monkeypatch):
 
 def test_shadow_foreign_office_without_relocation_is_blocked(monkeypatch):
     ctx = shadow_context(monkeypatch)
-    ctx.app.profile.location = 'Белград, Сербия'
+    ctx.app.profile.scoring['location_country'] = 'Serbia'
     ctx.db.tg_autopilot_shadow_candidates.return_value[0]['text'] = 'HR Manager. Офис в Лимассоле.'
     asyncio.run(autopilot_tick(ctx))
     assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == (

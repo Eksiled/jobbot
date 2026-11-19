@@ -170,6 +170,11 @@ def _raw_scoring(profile: Profile | None) -> dict:
     return _as_dict(getattr(profile, "scoring", None)) if profile is not None else {}
 
 
+def profile_country(profile: Profile | None) -> str:
+    """Country of residence from the questionnaire, or an empty string."""
+    return _text(_raw_scoring(profile).get("location_country")) or ""
+
+
 _GRADE_PATTERNS = {
     "intern": r"\b(?:intern|internship|trainee|стаж[её]р|стажировка)\b",
     "junior": r"\b(?:junior|jr|джун|джуниор|младший|младшая)\b",

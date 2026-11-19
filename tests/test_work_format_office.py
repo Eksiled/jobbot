@@ -125,7 +125,7 @@ def test_foreign_office_blocks_even_if_profile_lists_relocation():
     assert relocation_verdict(POST_23184, location) == RELOC_ABROAD
 
     profile, _ = profiles()
-    profile.location = location
+    profile.scoring['location_country'] = 'Serbia'
     assert _format_block(POST_23184, profile, Config()) == 'офис/гибрид за рубежом, релокация не упомянута'
 
 

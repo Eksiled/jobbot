@@ -1184,28 +1184,3 @@ def apply_answers(profile_dict: dict, values: Mapping[str, Any]) -> dict:
         if is_filled(item, value):
             item.store(result, copy.deepcopy(value))
     return result
-
-
-def sync_free_fields(profile_dict: dict, country_names_ru: Mapping[str, str]) -> dict:
-    """Return a copy whose legacy free-text fields are derived from the structured answers.
-
-    A missing or invalid source leaves the free-text field empty; stale CV text is never kept. `location` is
-    the Russian name of the country of residence from `country_names_ru` (the HH area lookup matches Russian
-    names); a country without one keeps its canonical name with a WARNING.
-    """
-    result = copy.deepcopy(profile_dict)
-    grades = _read_selection(result, "grade", GRADES)
-    result["seniority"] = ", ".join(GRADE_LABELS[g] for g in grades)
-    salary = _read_salary(result)
-    result["salary_expectation"] = (f"от {_render_salary(salary)}/мес"
-                                    if salary and salary.get("period") == "month" else "")
-    country = _read_country(result)
-    location = ""
-    if country:
-        location = country_names_ru.get(country) if isinstance(country_names_ru, Mapping) else None
-        if not isinstance(location, str) or not location.strip():
-            logger.warning("No Russian name for country %r; location keeps the canonical name", country)
-            location = country
-    result["location"] = location
-    result.pop("work_format", None)
-    return result

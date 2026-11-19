@@ -63,7 +63,7 @@ from core.scoring import (
     match_lines,
     score_profiles,
 )
-from core.scoring_v2 import format_accepting_profiles
+from core.scoring_v2 import format_accepting_profiles, profile_country
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import (
     v2_button_row,
@@ -774,7 +774,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     agency = agency_verdict(apply_text)
     low_info = low_info_post(apply_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
-    verdict = relocation_verdict(apply_text, getattr(default_profile, 'location', ''), relocation_ready_codes(default_profile, ctx.app.cfg))
+    verdict = relocation_verdict(apply_text, profile_country(default_profile), relocation_ready_codes(default_profile, ctx.app.cfg))
     cut_format = office_format(text)
     format_profiles = format_accepting_profiles(eligible, cut_format) if cut_format else None
     profiles = eligible
@@ -802,7 +802,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
                     score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            verdicts = {key: relocation_verdict(apply_text, getattr(profile, 'location', ''), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
+            verdicts = {key: relocation_verdict(apply_text, profile_country(profile), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
             required = required_languages(apply_text)
             language_scores = cap_profiles(result.scores, required, profiles, cap)

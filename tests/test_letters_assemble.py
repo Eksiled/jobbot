@@ -23,7 +23,8 @@ PROFILE = Profile(
     headline="Recruitment Lead", summary="Закрыл 86% вакансий за квартал, команда из 5 человек",
     metrics=["Сократил время подбора на 10%", "Опыт 6 лет"],
     experience=[{"company": "X", "period": "2018 — 2020", "highlights": ["Нанял 40 человек"]}],
-    salary_expectation="от 3000 USD", relevant_examples=["Recruiter 777"])
+    scoring={"salary_expectations": [{"amount": 3000, "currency": "USD", "period": "month"}]},
+    relevant_examples=["Recruiter 777"])
 NUMS = profile_numbers(PROFILE)
 
 

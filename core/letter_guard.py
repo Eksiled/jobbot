@@ -107,7 +107,7 @@ def from_profile(profile, extra_url_prefixes: list[str] | None = None) -> Letter
     """Собрать LetterGuard из профиля кандидата: разрешённые числа = все числа фактов
     профиля (стаж, метрики, достижения); разрешённые ссылки = из контактов/стиля."""
     from core.text_gen import render_profile
-    allowed_numbers = extract_numbers(render_profile(profile))
+    allowed_numbers = extract_numbers(render_profile(profile, include_salary=False))
     prefixes: set[str] = set(extra_url_prefixes or [])
     contacts = getattr(profile, "contacts", {}) or {}
     allowed_contacts: set[str] = set()

@@ -37,8 +37,9 @@ def _gen(answer="Закрывал вакансии по бэкенду."):
     return gen
 
 
-PROFILE = Profile(name="Иван Петров", headline="Recruiter", location="Белград", contacts={"telegram": "@own", "email": "own@example.com"},
-                  scoring={"format_preference": "remote_only"})
+PROFILE = Profile(name="Иван Петров", headline="Recruiter", location_phrase_ru="в городе Белград",
+                  contacts={"telegram": "@own", "email": "own@example.com"},
+                  scoring={"format_preference": "remote_only", "location_country": "Serbia"})
 
 
 # ---------------------------------------------------------------- letter_cv
@@ -168,6 +169,6 @@ def test_autopilot_draft_block_kinds_unchanged_for_normal_letters(flag):
 
 
 def test_typography_only_in_model_paragraphs_not_name_or_title():
-    profile = Profile(name="Артём Петров", headline="Рекрутёр", location="Белград")
+    profile = Profile(name="Артём Петров", headline="Рекрутёр", scoring={"location_country": "Serbia"})
     draft = _gen("Закрывал вакансии — по бэкенду.").cover_letter_draft(RU_VAC, profile, "Рекрутёр «Senior»", cfg=Config(), cv_texts=[RU_CV])
     assert "Меня зовут Артём" in draft.text and "Рекрутёр" in draft.text          # имя и название вакансии — как есть (ё сохранена)

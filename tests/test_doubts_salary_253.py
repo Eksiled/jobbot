@@ -24,7 +24,7 @@ def gen_with(answer_items):
 
 
 def profile():
-    return Profile(salary_expectation=EXPECT)
+    return Profile(scoring={"salary_expectations": [{"amount": 7777, "currency": "USD", "period": "month"}]})
 
 
 def test_salary_never_in_doubts_prompt():

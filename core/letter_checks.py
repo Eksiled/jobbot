@@ -21,7 +21,7 @@ from core.letter_pieces import Letter, PieceKind, letter_length, render
 log = logging.getLogger(__name__)
 
 # Поля профиля, из которых письмо вправе брать числа. Зарплата, примеры вакансий и стиль — НЕ источники фактов о кандидате.
-FACT_FIELDS = ("headline", "summary", "skills", "metrics", "experience", "education", "languages", "domains", "seniority")
+FACT_FIELDS = ("headline", "summary", "skills", "metrics", "experience", "education", "languages", "domains")
 # Штампы core.letter_flags, блокирующие письмо (длинное тире — не блокирует).
 BLOCKING_FLAGS = frozenset({"contrast", "metaphor", "company_pitch", "template_open", "template_close", "motivation",
                             "markdown", "mirror"})

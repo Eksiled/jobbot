@@ -1,4 +1,4 @@
-﻿"""Re-score legacy Telegram vacancies; defaults to a read-only dry run."""
+"""Re-score legacy Telegram vacancies; defaults to a read-only dry run."""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +18,7 @@ from core.config import DB_PATH, Settings, load_app  # noqa: E402
 from core.relocation import apply_relocation_penalty, relocation_verdict  # noqa: E402
 from core.remote_geo import relocation_ready_codes  # noqa: E402
 from core.scoring import apply_low_info_cap, best_key_from_scores, score_profiles  # noqa: E402
+from core.scoring_v2 import profile_country  # noqa: E402
 from core.text_gen import build_textgen  # noqa: E402
 
 FILTER = """is_test=0 AND status='digested' AND user_feedback IS NULL AND outcome IS NULL
@@ -50,7 +51,7 @@ def eligible(row):
 def score_row(text, profiles, score_fn, relocation_penalty, low_info_cap, cfg=None):
     result = score_profiles(score_fn, text, profiles)
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), relocation_ready_codes(profile, cfg))
+    verdicts = {key: relocation_verdict(text, profile_country(profile), relocation_ready_codes(profile, cfg))
                 for key, profile in profiles.items()}
     scores = apply_agency_cap(result.scores, agency_verdict(text), caps)
     scores = apply_relocation_penalty(scores, verdicts, relocation_penalty)

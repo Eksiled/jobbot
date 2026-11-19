@@ -58,8 +58,7 @@ def test_neutral_screen_profiles_and_warn_once(caplog):
                            'HR manager', 'HRD', 'Compensation and Benefits', 'Learning and Development',
                            'HR Operations', 'People Operations', 'HRIS'],
         reject_examples=['Sales', 'Developer', 'Marketer', 'Designer', 'Accountant',
-                         'Non-vacancy content such as salary surveys or industry news'],
-        seniority='Any seniority, from entry level to executive')
+                         'Non-vacancy content such as salary surveys or industry news'])
     assert neutral_screen_profile(['hr']).model_dump() == original.model_dump()
     assert RELEVANCE_PROMPT.format(vacancy_text='vacancy', **_matching_fields(original)) == (
         RELEVANCE_PROMPT.format(vacancy_text='vacancy', **_matching_fields(neutral_screen_profile(['hr']))))

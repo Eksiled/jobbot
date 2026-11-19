@@ -751,7 +751,7 @@ _ONBOARD_COUNTRY_ALIASES = {
 }
 
 # Russian display name of each known country (one per country, unlike the aliases above): the questionnaire
-# writes it into the free-text `location`, which the HH area lookup matches against Russian area names.
+# the HH area lookup translates the selected country to its Russian area name.
 _ONBOARD_COUNTRY_NAMES_RU = {
     "Afghanistan": "Афганистан", "Albania": "Албания", "Algeria": "Алжир", "Andorra": "Андорра", "Angola": "Ангола",
     "Antigua and Barbuda": "Антигуа и Барбуда", "Argentina": "Аргентина", "Armenia": "Армения",
@@ -1245,9 +1245,30 @@ def profile_is_empty(profile) -> bool:
 
 
 # --------------------------- Профиль кандидата ---------------------------
+LEGACY_PROFILE_KEYS = ("location", "salary_expectation", "seniority")
+_warned_obsolete_profile_keys: set[str] = set()
+
+
 class Profile(BaseModel):
     """Мягкая валидация: допускаем лишние поля, ничего не обязательно."""
     model_config = {"extra": "allow"}
+
+    # deprecated 2026-11-19 (#160): discard legacy free-text questionnaire fields.
+    @model_validator(mode="before")
+    @classmethod
+    def discard_obsolete_fields(cls, value):
+        if isinstance(value, dict):
+            value = value.copy()
+            for key in LEGACY_PROFILE_KEYS:
+                if key in value:
+                    value.pop(key)
+                    if key not in _warned_obsolete_profile_keys:
+                        _warned_obsolete_profile_keys.add(key)
+                        logging.getLogger(__name__).warning(
+                            "Profile key %r is obsolete (#160, 2026-11-19) and ignored; "
+                            "questionnaire fields scoring.grade / scoring.salary_expectations / "
+                            "scoring.location_country are used", key)
+        return value
 
     name: str = ""
     filter_keywords: list[str] = Field(default_factory=list)
@@ -1273,17 +1294,14 @@ class Profile(BaseModel):
         logging.getLogger(__name__).warning('Invalid profile direction %r; using automatic inference', value)
         return ''
     summary: str = ""
-    location: str = ""
-    # Готовые фразы «где нахожусь» для кодовой строки письма (без склонения нейросетью): «в Ереване» / «in Yerevan». Пусто — «в городе X».
+    # Готовые фразы «где нахожусь» для письма; пусто — строка не добавляется.
     location_phrase_ru: str = ""
     location_phrase_en: str = ""
     # work_format: removed 2026-11-14 (no consumer; format lives in scoring.format_preference); old yaml keys are ignored
-    salary_expectation: str = ""     # учитывается в match-скоринге HH
     target_roles: list[str] = Field(default_factory=list)
     target_sphere: str = ""
     relevant_examples: list[str] = Field(default_factory=list)
     reject_examples: list[str] = Field(default_factory=list)
-    seniority: str = ""
     target_domains: list[str] = Field(default_factory=list)
     contacts: dict[str, Any] = Field(default_factory=dict)
     # #116: запасные фразы авто-пинга по языку аутрича {ru: [...], en: [...]}; пусто → tg_outreach.autoping.fallback_phrases

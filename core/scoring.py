@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypedDict, TypeVar
 
-from core.scoring_v2 import all_remote_only
+from core.scoring_v2 import all_remote_only, profile_country
 
 ProfileT = TypeVar("ProfileT")
 LOW_INFO_BADGE = '⚠️ мало данных'
@@ -54,15 +54,16 @@ def build_hh_search(hh_cfg, resumes, profiles, resolve_area=None):
     elif resolve_area:
         ids = []
         for profile in active:
-            if not profile or not profile.location.strip():
+            country = profile_country(profile)
+            if not country:
                 break
             try:
-                resolved = resolve_area(profile.location) or []
+                resolved = resolve_area(country) or []
                 if not resolved:
                     break
                 ids.extend(resolved)
             except Exception as exc:
-                logging.getLogger(__name__).warning("HH area lookup failed for %r: %s", profile.location, exc)
+                logging.getLogger(__name__).warning("HH area lookup failed for %r: %s", country, exc)
                 break
         else:
             area = list(dict.fromkeys(ids))

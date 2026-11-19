@@ -58,8 +58,8 @@ def test_selection_filters_and_restrictions(db):
 
 
 def test_scoring_applies_caps_penalty_and_chooses_best(monkeypatch):
-    profiles = {'a': SimpleNamespace(location='abroad', agency_cap=80),
-                'b': SimpleNamespace(location='home', agency_cap=60)}
+    profiles = {'a': SimpleNamespace(scoring={'location_country': 'abroad'}, agency_cap=80),
+                'b': SimpleNamespace(scoring={'location_country': 'home'}, agency_cap=60)}
     monkeypatch.setattr(rescore, 'agency_verdict', lambda text: AGENCY)
     monkeypatch.setattr(rescore, 'relocation_verdict',
                         lambda text, location, ready: RELOC_ABROAD if location == 'abroad' else RELOC_OK)

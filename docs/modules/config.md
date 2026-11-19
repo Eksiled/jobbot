@@ -62,10 +62,10 @@
   `data/cv/<key>/<оригинальное_имя>`; с 07.11 заполняется САМ при «➕ Добавить профиль из CV», см.
   [part_onboard](part_onboard.md)) · `professional_role` (роли HH этого профиля,
   объединяются в поиск) · `min_match_score` (пер-профиль порог; `None` → глобальный).
-- `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/`seniority`/
-  `relevant_examples`/`reject_examples`/ (`letter_include_salary` удалён 18.11, #262: з/п в письмах нет, ключ в YAML игнорируется) · `salary_expectation`/`location`/`location_phrase_ru`/`location_phrase_en` (готовая фраза «где нахожусь» для кодовой строки письма: «в Ереване» / «in Yerevan»; пусто — «в городе X», #262 решение 26в; спрашивает анкета `onboard_form`, необязательно)/`style`…), драйвит
-  скоринг и генерацию; формат работы для поиска HH/Хабра/автопилота — только `scoring.format_preference` (#148 п.5), `location` → `area` в `build_hh_search`.
-  Свободные `seniority` / `salary_expectation` / `location` у профилей из анкеты пересчитываются из её ответов (`onboard_form.sync_free_fields`; `location` — русское название страны из `onboard_form.country_names_ru`).
+- `Profile` — свободная структура (`target_roles`/`target_sphere`/`target_domains`/
+  `relevant_examples`/`reject_examples`/ (`letter_include_salary` удалён 18.11, #262: з/п в письмах нет, ключ в YAML игнорируется) · `location_phrase_ru`/`location_phrase_en` (готовая фраза «где нахожусь» для кодовой строки письма: «в Ереване» / «in Yerevan»; пусто — строки нет, #262 решение 26в, #160; спрашивает анкета `onboard_form`, необязательно)/`style`…), драйвит
+  скоринг и генерацию; формат работы для поиска HH/Хабра/автопилота — только `scoring.format_preference` (#148 п.5), `scoring.location_country` → `area` в `build_hh_search`.
+  **#160 (19.11):** свободных `seniority` / `salary_expectation` / `location` больше нет — грейд, ожидания по з/п и страна только из анкеты (`scoring.grade` / `scoring.salary_expectations` / `scoring.location_country`). Старые ключи в YAML (`LEGACY_PROFILE_KEYS`) валидатор `Profile` выбрасывает с одним WARN на ключ за процесс (не ошибка старта); анкета при пересохранении профиля их удаляет.
   `filter_keywords`/`role_exclude` (#148 п.2, 14.11) — единственный источник ключей keyword-гейтов (`filter_keywords` обязателен).
   **Роли и ключи — на языках вакансий, которые ищешь (рус + англ)**, напр. и «Рекрутер», и «Recruiter»: HH-дедуп и keyword-гейты
   матчат их буквально (решение владельца «3а», 14.11).

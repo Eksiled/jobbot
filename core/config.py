@@ -237,14 +237,18 @@ class LinkedInCfg(BaseModel):
         'EU': 'European Union', 'UAE': 'United Arab Emirates', 'Georgia': 'Tbilisi, Georgia',
         'Armenia': 'Yerevan, Armenia',
     })
-    posted_within: str = 'r604800'
+    posted_within: str | None = None
     interval_hours: float = Field(8, gt=0)
     hours: IntPair = Field(default_factory=lambda: [9, 23])
     max_pages: int = Field(6, ge=1, le=20)
     pages_per_query: int = Field(1, ge=1, le=5)
     max_details: int = Field(15, ge=1, le=50)
     request_pause: IntPair = Field(default_factory=lambda: [6, 12])
-    backoff_hours: float = Field(2, gt=0)
+    backoff_steps_hours: list[Annotated[float, Field(gt=0, allow_inf_nan=False)]] = Field(
+        default_factory=lambda: [2, 4, 8], min_length=1,
+    )
+    max_pending: int = Field(45, ge=1)
+    pending_stale_days: float = Field(3, gt=0)
     max_age_days: int = 14
     max_attempts: int = Field(3, ge=1)
     max_llm_errors: int = Field(6, ge=1)

@@ -1,17 +1,83 @@
+from datetime import UTC, datetime, timedelta, timezone
+
 import pytest
 
 from core.config import Profile
 from core.relocation import work_format, work_format_signals
 from part_linkedin.logic import (
+    backoff_hours_for,
     default_queries,
+    effective_posted_within,
     format_card,
     is_challenge_page,
+    is_stale_pending,
+    last_pass_due,
     parse_detail,
     parse_search,
     query_plan,
     rotation_cycle_hours,
     work_format_of,
 )
+
+
+def test_backoff_steps_and_validation():
+    from pydantic import ValidationError
+
+    from core.config import LinkedInCfg
+
+    assert [backoff_hours_for(n, [2, 4, 8]) for n in (1, 2, 3, 4)] == [2, 4, 8, 8]
+    for steps in ([], [0], [-1], [float('nan')]):
+        with pytest.raises(ValidationError):
+            LinkedInCfg(backoff_steps_hours=steps)
+    assert LinkedInCfg(backoff_hours=10).backoff_steps_hours == [2, 4, 8]
+
+
+def test_last_pass_due():
+    now = datetime(2026, 1, 10, tzinfo=UTC)
+    assert last_pass_due(None, now, 2) == ('absent', 0)
+    assert last_pass_due('', now, 2) == ('absent', 0)
+    assert last_pass_due('invalid', now, 2) == ('invalid', 0)
+    assert last_pass_due((now - timedelta(hours=3)).isoformat(), now, 2) == ('ok', 0)
+    assert last_pass_due((now - timedelta(hours=1)).isoformat(), now, 2) == ('ok', 3600)
+    assert last_pass_due((now + timedelta(seconds=60)).isoformat(), now, 2) == ('ok', 7200)
+    assert last_pass_due((now + timedelta(seconds=61)).isoformat(), now, 2) == ('future', 7200)
+    assert last_pass_due('2099-01-01T00:00:00Z', now, 2) == ('future', 7200)
+
+
+def test_effective_posted_within():
+    assert effective_posted_within(None, 3) == 'r259200'
+    assert effective_posted_within('', 0.00001) == 'r1'
+    assert effective_posted_within('r604800', 3) == 'r604800'
+
+
+def test_linkedin_stale_default():
+    from pathlib import Path
+
+    import yaml
+
+    from core.config import LinkedInCfg
+
+    assert LinkedInCfg().pending_stale_days == 3
+    assert yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/config.yaml').read_text(encoding='utf-8'))['linkedin']['pending_stale_days'] == 3
+
+
+def test_date_only_stale_uses_calendar_days():
+    assert not is_stale_pending('2026-11-16', None, datetime(2026, 11, 19, 23, tzinfo=UTC), 3)
+    assert is_stale_pending('2026-11-16', None, datetime(2026, 11, 20, 0, 30, tzinfo=UTC), 3)
+    assert is_stale_pending('2026-11-16T00:00:00Z', None, datetime(2026, 11, 19, 23, tzinfo=UTC), 3)
+    now = datetime(2026, 11, 19, 21, tzinfo=UTC)
+    assert is_stale_pending('2026-11-16', None, now, 3, timezone(timedelta(hours=4)))
+    assert not is_stale_pending('2026-11-16', None, now, 3, UTC)
+
+
+def test_stale_pending_date_fallback_and_boundary():
+    now = datetime(2026, 1, 10, tzinfo=UTC)
+    old = (now - timedelta(days=8)).isoformat()
+    boundary = (now - timedelta(days=7)).isoformat()
+    assert is_stale_pending(old, now.isoformat(), now, 7)
+    assert is_stale_pending('invalid', old, now, 7)
+    assert not is_stale_pending(boundary, old, now, 7)
+    assert not is_stale_pending('invalid', 'invalid', now, 7)
 
 
 def test_profile_locations_inherit_map_and_deduplicate():

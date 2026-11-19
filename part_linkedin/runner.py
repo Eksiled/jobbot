@@ -19,10 +19,14 @@ from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
 from core.timeutils import local_hour, tz_of
 from part_linkedin.logic import (
+    backoff_hours_for,
     default_queries,
+    effective_posted_within,
     format_card,
     is_fresh,
+    is_stale_pending,
     is_transient_analysis,
+    last_pass_due,
     location_country,
     location_in_profile_countries,
     next_sleep_seconds,
@@ -195,7 +199,8 @@ def _bump(ctx, ident, max_attempts):
 async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
     counts = dict.fromkeys(
         ('pages', 'found', 'new', 'matched', 'filtered', 'scored', 'sent',
-         'pending', 'errors', 'repeat', 'remote_cut', 'remote_cut_llm', 'geo_cut', 'geo_scope_cut', 'unclear'),
+         'pending', 'errors', 'repeat', 'remote_cut', 'remote_cut_llm', 'geo_cut', 'geo_scope_cut', 'unclear',
+         'stale', 'search_skipped'),
         0,
     )
     if skip_if_busy and _LOCK.locked():
@@ -216,6 +221,17 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             requests += 1
             return await fn(*args)
         try:
+            now = datetime.now(UTC)
+            stale_ids = [row['linkedin_id'] for row in ctx.db.linkedin_pending_ages()
+                         if is_stale_pending(row['posted_at'], row['created_at'], now, cfg.pending_stale_days,
+                                             tz_of(ctx.app.cfg))]
+            counts['stale'] = ctx.db.linkedin_mark_stale(stale_ids)
+            if counts['stale']:
+                ctx.log.info('[linkedin] expired %s stale pending vacancies', counts['stale'])
+            pending = ctx.db.linkedin_count('pending')
+            if pending > cfg.max_pending:
+                counts['search_skipped'] = 1
+                ctx.log.info('[linkedin] search skipped: %s pending > max_pending', pending)
             profiles = getattr(ctx.app, 'profiles', None) or {'default': ctx.app.profile}
             allowed = profile_country_set(profiles, ctx.app.cfg)
             resolver = country_resolver(ctx.app.cfg)
@@ -243,7 +259,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                  for q in queries],
                 locations,
             )
-            window = parse_posted_within(cfg.posted_within)
+            posted_within = effective_posted_within(cfg.posted_within, cfg.pending_stale_days)
+            window = parse_posted_within(posted_within)
             effective_pages = min(cfg.pages_per_query, cfg.max_pages)
             cycle_hours = rotation_cycle_hours(
                 len(pairs), cfg.pages_per_query, cfg.max_pages, cfg.interval_hours,
@@ -261,7 +278,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 ctx.log.warning('[linkedin] invalid query cursor', exc_info=True)
                 cursor = 0
             processed = 0
-            for index in range(len(pairs)):
+            for index in range(0 if counts['search_skipped'] else len(pairs)):
                 if counts['pages'] >= cfg.max_pages:
                     break
                 query, location = pairs[(cursor + index) % len(pairs)]
@@ -269,7 +286,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 for page in range(effective_pages):
                     if counts['pages'] >= cfg.max_pages:
                         break
-                    vacancies = await request(source.search, query, location, cfg.posted_within, page * 10)
+                    vacancies = await request(source.search, query, location, posted_within, page * 10)
                     counts['pages'] += 1
                     counts['found'] += len(vacancies)
                     ctx.db.set_meta('linkedin_markup_fail_streak', '0')
@@ -280,13 +297,19 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                     for vac in vacancies:
                         if vac.linkedin_id in seen:
                             continue
-                        filtered = not is_fresh(vac.posted_at, datetime.now(UTC), cfg.max_age_days)
+                        now = datetime.now(UTC)
+                        filtered = not is_fresh(vac.posted_at, now, cfg.max_age_days)
+                        stale = not filtered and is_stale_pending(
+                            vac.posted_at, None, now, cfg.pending_stale_days, tz_of(ctx.app.cfg),
+                        )
                         fields = asdict(vac)
                         fields['norm_key'] = norm_key(vac.company, vac.title)
                         fields['search_origin'] = 'worldwide' if _is_worldwide(location) else 'country'
-                        if ctx.db.linkedin_insert(fields, 'filtered' if filtered else 'pending'):
+                        status = 'filtered' if filtered else 'stale' if stale else 'pending'
+                        if ctx.db.linkedin_insert(fields, status):
                             counts['new'] += 1
                             counts['filtered'] += int(filtered)
+                            counts['stale'] += int(stale)
                     if not vacancies:
                         complete = True
                         break
@@ -415,8 +438,25 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                         ctx.log.warning('[linkedin] markup alert failed', exc_info=True)
             result = 'unavailable'
             counts['errors'] += 1
-            ctx.log.warning('[linkedin] unavailable: %s', exc)
-            ctx.db.set_meta('linkedin_backoff_until', (datetime.now(UTC) + timedelta(hours=cfg.backoff_hours)).isoformat())
+            if isinstance(exc, LinkedInMarkupChanged):
+                pause = cfg.backoff_steps_hours[0]
+            else:
+                try:
+                    streak = int(ctx.db.get_meta('linkedin_backoff_streak') or 0)
+                    if streak < 0:
+                        raise ValueError('negative streak')
+                except (TypeError, ValueError):
+                    ctx.log.warning('[linkedin] invalid backoff streak')
+                    streak = 0
+                streak += 1
+                ctx.db.set_meta('linkedin_backoff_streak', str(streak))
+                pause = backoff_hours_for(streak, cfg.backoff_steps_hours)
+            ctx.log.warning('[linkedin] unavailable: %s; backoff %s hours', exc, pause)
+            ctx.db.set_meta('linkedin_backoff_until', (datetime.now(UTC) + timedelta(hours=pause)).isoformat())
+        else:
+            if requests > 0:
+                ctx.db.set_meta('linkedin_backoff_streak', '0')
+            ctx.db.set_meta('linkedin_last_pass_at', datetime.now(UTC).isoformat())
         finally:
             counts['pending'] = ctx.db.linkedin_count('pending')
             ctx.db.log('linkedin', 'pass', result=result, detail=json.dumps(counts, ensure_ascii=False))
@@ -438,9 +478,20 @@ async def linkedin_loop(ctx):
                 if remaining > 0:
                     delay = max(600, remaining)
                 else:
-                    mark_progress(ctx, 'linkedin', 'поиск вакансий')
-                    counts = await run_linkedin_pass(ctx, skip_if_busy=True)
-                    delay = 600 if counts['result'] == 'busy' else next_sleep_seconds(cfg.interval_hours)
+                    last = ctx.db.get_meta('linkedin_last_pass_at')
+                    now = datetime.now(UTC)
+                    state, remaining = last_pass_due(last, now, cfg.interval_hours)
+                    if state == 'invalid':
+                        ctx.log.warning('[linkedin] invalid last pass timestamp')
+                    elif state == 'future':
+                        ctx.log.warning('[linkedin] last pass timestamp in the future')
+                        ctx.db.set_meta('linkedin_last_pass_at', now.isoformat())
+                    if remaining > 0:
+                        delay = max(600, remaining)
+                    else:
+                        mark_progress(ctx, 'linkedin', 'поиск вакансий')
+                        counts = await run_linkedin_pass(ctx, skip_if_busy=True)
+                        delay = 600 if counts['result'] == 'busy' else next_sleep_seconds(cfg.interval_hours)
         except Exception as exc:
             mark_progress(ctx, 'linkedin', 'ошибка цикла', error=type(exc).__name__)
             ctx.log.exception('[linkedin] ошибка фонового цикла')

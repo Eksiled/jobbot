@@ -2467,7 +2467,11 @@ class DB:
 
     @_db_locked
     def linkedin_pending(self, limit):
-        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at, id LIMIT ?", (limit,)).fetchall()
+        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def linkedin_pending_ages(self):
+        return self.conn.execute("SELECT linkedin_id, posted_at, created_at FROM linkedin_vacancies WHERE status='pending'").fetchall()
 
     @_db_locked
     def linkedin_count(self, status):
@@ -2520,6 +2524,26 @@ class DB:
         now = utcnow_iso()
         self.conn.execute("UPDATE linkedin_vacancies SET delivered_at=?,updated_at=? WHERE linkedin_id=? AND status='matched'", (now, now, linkedin_id))
         self.conn.commit()
+
+    @_db_locked
+    def linkedin_mark_stale(self, ids) -> int:
+        ids = list(ids)
+        now = utcnow_iso()
+        count = 0
+        try:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ','.join('?' for _ in chunk)
+                cur = self.conn.execute(
+                    f"UPDATE linkedin_vacancies SET status='stale', updated_at=? WHERE status='pending' AND linkedin_id IN ({placeholders})",
+                    (now, *chunk),
+                )
+                count += cur.rowcount
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return count
 
     @_db_locked
     def linkedin_set_status(self, linkedin_id, from_statuses, to):

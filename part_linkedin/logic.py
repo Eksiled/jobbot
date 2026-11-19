@@ -1,6 +1,8 @@
 """Parsing and presentation for LinkedIn guest vacancies."""
 import logging
+import math
 import re
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -17,6 +19,49 @@ from part_habr.logic import next_sleep_seconds as next_sleep_seconds
 from part_linkedin.source import LinkedInDetail, LinkedInVacancy
 
 _LOG = logging.getLogger(__name__)
+
+
+def _parse_iso(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
+def last_pass_due(last_iso, now, interval_hours):
+    if not last_iso:
+        return 'absent', 0
+    last = _parse_iso(last_iso)
+    if last is None:
+        return 'invalid', 0
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    interval = interval_hours * 3600
+    if (last - now).total_seconds() > 60:
+        return 'future', interval
+    return 'ok', min(interval, max(0, interval - (now - last).total_seconds()))
+
+
+def backoff_hours_for(streak, steps):
+    return steps[min(max(streak, 1), len(steps)) - 1]
+
+
+def effective_posted_within(posted_within, pending_stale_days):
+    return posted_within or f'r{math.ceil(pending_stale_days * 86400)}'
+
+
+def is_stale_pending(posted_at, created_at, now, days, tz=UTC):
+    date = _parse_iso(posted_at)
+    date_only = date is not None and isinstance(posted_at, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', posted_at)
+    date = date or _parse_iso(created_at)
+    if date is None:
+        return False
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    if date_only:
+        return (now.astimezone(tz).date() - date.date()).days > days
+    return now - date > timedelta(days=days)
 
 
 def rotation_cycle_hours(n_pairs, pages_per_query, max_pages, interval_hours):

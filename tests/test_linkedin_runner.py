@@ -33,6 +33,38 @@ def setup(tmp_path, monkeypatch):
     db.close()
 
 
+@pytest.mark.parametrize(('override', 'expected'), [(None, 'r172800'), ('r604800', 'r604800')])
+def test_search_window_derived_or_overridden(setup, override, expected):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.pending_stale_days = 2
+    ctx.app.cfg.linkedin.posted_within = override
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.search.await_args.args[2] == expected
+
+
+def test_pending_date_only_expiry_uses_owner_timezone(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.cfg.general.timezone = 'Asia/Yerevan'
+    ctx.app.cfg.linkedin.pending_stale_days = 2
+    fields = asdict(source.search.return_value[0])
+    fields['posted_at'] = '2024-01-03'
+    ctx.db.linkedin_insert(fields, 'pending')
+    source.search.return_value = []
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2024, 1, 5, 22, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(runner, 'datetime', FrozenDatetime)
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+
+    # January 6 in Yerevan is three calendar days later; UTC is still January 5.
+    assert result['stale'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'stale'
+    source.fetch_detail.assert_not_awaited()
+
+
 def test_delivery_unclear_rotation_and_pause(setup):
     ctx, source, sleep = setup
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))
@@ -433,12 +465,168 @@ def test_llm_failure_and_unavailable(setup):
     assert ctx.db.get_meta('linkedin_backoff_until')
 
 
+def test_progressive_detail_backoff_and_reset(setup):
+    ctx, source, _ = setup
+    ctx.db.set_meta('linkedin_last_pass_at', '2020-01-01T00:00:00+00:00')
+    source.fetch_detail.side_effect = LinkedInUnavailable('HTTP 429')
+    for streak, hours in enumerate((2, 4, 8, 8), 1):
+        ctx.db.set_meta('linkedin_backoff_until', '')
+        before = datetime.now(UTC)
+        result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+        after = datetime.now(UTC)
+        assert result['result'] == 'unavailable'
+        assert ctx.db.get_meta('linkedin_backoff_streak') == str(streak)
+        until = datetime.fromisoformat(ctx.db.get_meta('linkedin_backoff_until'))
+        assert before + timedelta(hours=hours) <= until <= after + timedelta(hours=hours)
+        assert ctx.db.get_meta('linkedin_last_pass_at') == '2020-01-01T00:00:00+00:00'
+    ctx.db.set_meta('linkedin_backoff_until', '')
+    source.fetch_detail.side_effect = None
+    assert asyncio.run(runner.run_linkedin_pass(ctx, source))['result'] == 'ok'
+    assert ctx.db.get_meta('linkedin_backoff_streak') == '0'
+    assert datetime.fromisoformat(ctx.db.get_meta('linkedin_last_pass_at')) >= after
+
+
+def test_zero_request_pass_preserves_backoff_streak(setup):
+    ctx, source, _ = setup
+    source.fetch_detail.side_effect = LinkedInUnavailable('HTTP 429')
+    assert asyncio.run(runner.run_linkedin_pass(ctx, source))['result'] == 'unavailable'
+    assert ctx.db.get_meta('linkedin_backoff_streak') == '1'
+    ctx.db.set_meta('linkedin_backoff_until', '')
+    ctx.app.cfg.linkedin.max_pending = 0
+    ctx.textgen = None
+    source.search.reset_mock()
+    source.fetch_detail.reset_mock()
+    assert asyncio.run(runner.run_linkedin_pass(ctx, source))['result'] == 'ok'
+    assert ctx.db.get_meta('linkedin_backoff_streak') == '1'
+    source.search.assert_not_awaited()
+    source.fetch_detail.assert_not_awaited()
+    ctx.textgen = SimpleNamespace(analyze_vacancy=lambda *args: {'score': 90, 'reason': 'yes'})
+    before = datetime.now(UTC)
+    assert asyncio.run(runner.run_linkedin_pass(ctx, source))['result'] == 'unavailable'
+    after = datetime.now(UTC)
+    assert ctx.db.get_meta('linkedin_backoff_streak') == '2'
+    until = datetime.fromisoformat(ctx.db.get_meta('linkedin_backoff_until'))
+    assert before + timedelta(hours=4) <= until <= after + timedelta(hours=4)
+
+
+def test_search_inserts_old_fresh_vacancy_as_stale(setup):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.max_age_days = 14
+    source.search.return_value[0].posted_at = (datetime.now(UTC) - timedelta(
+        days=ctx.app.cfg.linkedin.pending_stale_days + 1)).isoformat()
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['stale'] == 1 and result['filtered'] == 0
+    assert ctx.db.linkedin_get('1')['status'] == 'stale'
+    source.fetch_detail.assert_not_awaited()
+
+
+def test_backpressure_skips_search_and_processes_newest(setup):
+    ctx, source, _ = setup
+    cfg = ctx.app.cfg.linkedin
+    cfg.max_pending, cfg.max_details = 1, 2
+    cfg.posted_within = 'r1'
+    fields = asdict(source.search.return_value[0])
+    fields['search_origin'] = 'country'
+    for ident in ('1', '2', '3'):
+        fields['linkedin_id'] = ident
+        ctx.db.linkedin_insert(fields, 'pending')
+    ctx.db.conn.execute("UPDATE linkedin_vacancies SET created_at=?", (datetime.now(UTC).isoformat(),))
+    ctx.db.conn.commit()
+    ctx.db.set_meta('linkedin_query_cursor', '7')
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['search_skipped'] == 1
+    source.search.assert_not_awaited()
+    assert ctx.db.get_meta('linkedin_query_cursor') == '7'
+    assert [call.args[0] for call in source.fetch_detail.await_args_list] == ['3', '2']
+
+
+def test_stale_expires_before_search_and_unparseable_is_retained(setup):
+    ctx, source, _ = setup
+    fields = asdict(source.search.return_value[0])
+    fields['posted_at'] = (datetime.now(UTC) - timedelta(days=8)).isoformat()
+    ctx.db.linkedin_insert(fields, 'pending')
+    fields['linkedin_id'], fields['posted_at'] = '2', 'invalid'
+    ctx.db.linkedin_insert(fields, 'pending')
+    ctx.db.conn.execute("UPDATE linkedin_vacancies SET created_at='invalid' WHERE linkedin_id='2'")
+    ctx.db.conn.commit()
+    ctx.textgen = None
+    source.search.return_value = []
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert result['stale'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'stale'
+    assert ctx.db.linkedin_get('2')['status'] == 'pending'
+    source.fetch_detail.assert_not_awaited()
+    assert ctx.db.funnel('0000', '9999')['linkedin']['matched'] == 0
+
+
+def test_background_loop_waits_for_last_pass(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.enabled = True
+    ctx.app.cfg.linkedin.hours = [0, 24]
+    ctx.monitoring_active = True
+    ctx.db.set_meta('linkedin_last_pass_at', datetime.now(UTC).isoformat())
+    monkeypatch.setattr(runner, 'mark_progress', lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, 'local_hour', lambda cfg: 12)
+    run = AsyncMock()
+    monkeypatch.setattr(runner, 'run_linkedin_pass', run)
+    sleeps = []
+
+    async def sleep(_ctx, _name, delay, *args):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(runner, 'background_sleep', sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner.linkedin_loop(ctx))
+    assert sleeps[0] == 180 and 28000 < sleeps[1] <= 28800
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('last', 'warning', 'expected_delay'), [
+    ('2099-01-01T00:00:00Z', 'last pass timestamp in the future', 28800),
+    ('invalid', 'invalid last pass timestamp', None),
+])
+def test_background_loop_bad_last_pass(setup, monkeypatch, caplog, last, warning, expected_delay):
+    ctx, _, _ = setup
+    ctx.app.cfg.linkedin.enabled = True
+    ctx.app.cfg.linkedin.hours = [0, 24]
+    ctx.monitoring_active = True
+    ctx.db.set_meta('linkedin_last_pass_at', last)
+    monkeypatch.setattr(runner, 'mark_progress', lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, 'local_hour', lambda cfg: 12)
+    run = AsyncMock(return_value={'result': 'ok'})
+    monkeypatch.setattr(runner, 'run_linkedin_pass', run)
+    sleeps = []
+
+    async def sleep(_ctx, _name, delay, *args):
+        sleeps.append(delay)
+        if len(sleeps) == 2 and last.startswith('2099'):
+            run.assert_not_awaited()
+            corrected = datetime.fromisoformat(ctx.db.get_meta('linkedin_last_pass_at'))
+            assert before <= corrected <= datetime.now(UTC)
+            ctx.db.set_meta('linkedin_last_pass_at', (
+                corrected - timedelta(hours=ctx.app.cfg.linkedin.interval_hours, seconds=1)).isoformat())
+        elif len(sleeps) == (3 if last.startswith('2099') else 2):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(runner, 'background_sleep', sleep)
+    before = datetime.now(UTC)
+    with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner.linkedin_loop(ctx))
+    assert warning in caplog.text
+    assert run.await_count == 1
+    if expected_delay is not None:
+        assert sleeps[1] == expected_delay
+
+
 def test_pass_respects_active_backoff(setup, caplog):
     ctx, source, _ = setup
     ctx.db.set_meta('linkedin_backoff_until', (datetime.now(UTC) + timedelta(hours=1)).isoformat())
     with caplog.at_level(logging.INFO):
         result = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert result['result'] == 'backoff'
+    assert not ctx.db.get_meta('linkedin_last_pass_at')
     source.search.assert_not_awaited()
     source.fetch_detail.assert_not_awaited()
     assert 'pass skipped during backoff' in caplog.text
@@ -456,6 +644,7 @@ def test_busy_pass_skips_io_and_pass_log(setup, monkeypatch):
 
     result = asyncio.run(check())
     assert result['result'] == 'busy'
+    assert not ctx.db.get_meta('linkedin_last_pass_at')
     assert all(value == 0 for key, value in result.items() if key != 'result')
     source.search.assert_not_awaited()
     source.fetch_detail.assert_not_awaited()
@@ -677,10 +866,17 @@ def test_markup_streak_alert_and_reset(setup):
     from part_linkedin.source import LinkedInMarkupChanged
 
     ctx, source, _ = setup
+    ctx.db.set_meta('linkedin_backoff_streak', '2')
     source.search.side_effect = LinkedInMarkupChanged('unexpected search response')
-    for _ in range(4):
+    for index in range(4):
         ctx.db.set_meta('linkedin_backoff_until', '')
+        before = datetime.now(UTC)
         asyncio.run(runner.run_linkedin_pass(ctx, source))
+        after = datetime.now(UTC)
+        until = datetime.fromisoformat(ctx.db.get_meta('linkedin_backoff_until'))
+        assert before + timedelta(hours=2) <= until <= after + timedelta(hours=2)
+        assert ctx.db.get_meta('linkedin_backoff_streak') == '2'
+        assert ctx.notifier.send.await_count == (1 if index >= 2 else 0)
     assert ctx.db.get_meta('linkedin_markup_fail_streak') == '4'
     assert ctx.notifier.send.await_count == 1
     assert '3 прохода подряд' in ctx.notifier.send.await_args.args[0]
@@ -724,15 +920,17 @@ def _two_countries(source, second_posted='2026-11-02', second_desc=LONG_DESC):
 def test_b97_same_vacancy_other_country_not_delivered_twice(setup):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.max_age_days = 3650
+    ctx.app.cfg.linkedin.pending_stale_days = 3650
     _two_countries(source)
     counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
     assert counts['sent'] == 1 and counts['repeat'] == 1
-    assert ctx.db.linkedin_get('1')['delivered_at'] and not ctx.db.linkedin_get('2')['delivered_at']
-    assert ctx.db.linkedin_get('2')['status'] == 'repeat'
+    assert ctx.db.linkedin_get('2')['delivered_at'] and not ctx.db.linkedin_get('1')['delivered_at']
+    assert ctx.db.linkedin_get('1')['status'] == 'repeat'
 
 
 def test_b97_other_description_or_late_publication_still_delivered(setup):
     ctx, source, _ = setup
     ctx.app.cfg.linkedin.max_age_days = 3650
+    ctx.app.cfg.linkedin.pending_stale_days = 3650
     _two_countries(source, second_posted='2026-11-20')
     assert asyncio.run(runner.run_linkedin_pass(ctx, source))['sent'] == 2

@@ -74,12 +74,12 @@ def _screen_posts(posts):
             entities.append(SimpleNamespace(url=link['url'],
                                             offset=len(text[:offset].encode('utf-16-le')) // 2,
                                             length=len(anchor.encode('utf-16-le')) // 2))
-        buttons = post.get('buttons') or []
+        buttons = [b for b in post.get('buttons') or [] if isinstance(b, dict) and b.get('url')]
         date = datetime.fromtimestamp(int(post['date']), UTC) if post.get('date') else None
         name, ident = post['id'].rsplit('/', 1)
         cleaned.append({**post, 'id': f'{name}/{int(ident)}',
                         'date': int(date.timestamp()) if date else None, 'links': links,
-                        'buttons': [b for b in buttons if b.get('url')]})
+                        'buttons': buttons or None})
         messages.append(SimpleNamespace(
             id=int(ident), message=text, date=date,
             entities=entities, buttons=[[SimpleNamespace(url=b['url']) for b in buttons]] if buttons else None))
@@ -92,8 +92,8 @@ async def _screen(install, name, posts):
     _, messages = _screen_posts(posts)
 
     class Client:
-        async def get_messages(self, *_args, **_kwargs):
-            return messages
+        async def get_messages(self, *_args, limit, **_kwargs):
+            return sorted(messages, key=lambda message: message.id, reverse=True)[:limit]
 
     profile = SimpleNamespace(filter_keywords=['recruiter'], role_exclude=[])
     ctx = SimpleNamespace(app=SimpleNamespace(cfg=install.cfg, profiles={'smoke': profile}),
@@ -118,7 +118,8 @@ async def _check_channels(install, channels):
             break
         checked += 1
         is_allowed = normalize(name) in cfg.aggregator_allow_channels
-        cleaned, _ = _screen_posts(posts)
+        selected = sorted(posts, key=lambda post: int(post['id'].rsplit('/', 1)[1]), reverse=True)
+        cleaned, _ = _screen_posts(selected[:install.cfg.discovery.screen_posts])
         expected = not is_allowed and is_aggregator(
             aggregator_streak(cleaned, employer_hosts=cfg.aggregator_link_hosts),
             min_streak_exclusive=cfg.aggregator_streak)

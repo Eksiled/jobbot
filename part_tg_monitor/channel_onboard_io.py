@@ -139,7 +139,7 @@ async def start_existing_subscriptions(ctx, client, index_dialogs, profile_key):
         return existing_report_text(added, queued)
 
 
-def _existing_post(message, username):
+def telethon_post_dict(message, username):
     text = getattr(message, 'message', None) or ''
     date = getattr(message, 'date', None)
     links = []
@@ -264,7 +264,7 @@ async def existing_subs_once(ctx, client, index_dialogs):
                 with reconnect_cancel_as_network():
                     messages = await client.get_messages(InputPeerChannel(item['peer_id'], item['access_hash']),
                                                          limit=cfg.existing_read_posts)
-                posts = [_existing_post(m, name) for m in messages]
+                posts = [telethon_post_dict(m, name) for m in messages]
                 posts = [p for p in posts if p['text'].strip() or p['links'] or p['buttons']]
                 now = datetime.now(UTC)
                 verdict = existing_verdict(posts, now=now, min_posts=cfg.existing_min_posts,

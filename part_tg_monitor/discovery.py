@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from telethon.tl.types import Channel, InputPeerChannel, MessageEntityTextUrl
 
 from core.background import background_sleep, mark_progress
+from core.catalog import aggregator_streak, is_aggregator
 from core.context import AppContext
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -37,6 +38,7 @@ from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
+from part_tg_monitor.channel_onboard_io import _existing_post
 from part_tg_monitor.filtering import generic_vacancy, union_keywords
 from part_tg_monitor.screen_profile import discovery_directions, neutral_screen_profile
 
@@ -220,7 +222,31 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
                                 status="invalid")
         return {"username": username, "status": "invalid", "reason": str(e)[:80]}
 
-    posts = [m.message for m in msgs if m and (m.message or "").strip()]
+    credentials = {}
+    if not cached and getattr(ent, "id", None) is not None and getattr(ent, "access_hash", None) is not None:
+        credentials = {"channel_id": ent.id, "access_hash": ent.access_hash, "peer_rejected_at": None}
+    try:
+        posts = [m.message for m in msgs if m and (m.message or "").strip()]
+        onboard = ctx.app.cfg.onboard
+        converted = [_existing_post(m, username) for m in msgs if m]
+        converted = [p for p in converted if p['text'].strip() or p['links'] or p['buttons']]
+        streak = 0
+        reject = False
+        if normalize(username) not in onboard.aggregator_allow_channels:
+            streak = aggregator_streak(converted, employer_hosts=onboard.aggregator_link_hosts)
+            reject = is_aggregator(streak, min_streak_exclusive=onboard.aggregator_streak)
+    except Exception as exc:
+        ctx.log.warning("[discovery] %s aggregator screening deferred: %s", username, type(exc).__name__)
+        return {"username": username, "status": "candidate", "retry": True}
+    if reject:
+        _screen_rules_since(ctx.db)
+        ctx.db.update_candidate(username, title=title, subscribers=subs, screened_posts=len(posts),
+                                relevant_posts=0, relevance_rate=0, value_score=0, tier="skip",
+                                status="rejected", screened_at=utcnow_iso(), **credentials)
+        ctx.db.log("discovery", "reject", target=username, result="aggregator", detail=f"streak={streak}")
+        ctx.log.info("[discovery] %s rejected as aggregator: streak=%d", username, streak)
+        return {"username": username, "status": "rejected", "reason": "aggregator", "tier": "skip",
+                "aggregator_streak": streak, "title": title, "subscribers": subs}
     relevant = 0
     for text in posts:
         if not generic_vacancy(text, f, kw_profiles):
@@ -248,9 +274,6 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
         relevant_posts=relevant, screened_posts=screened, relevance_rate=rate,
         subscribers=subs, domain_posts=domain_posts, cfg=dcfg)
     tier = channel_value.classify_tier(vscore, subs, dcfg)
-    credentials = {}
-    if not cached and getattr(ent, "id", None) is not None and getattr(ent, "access_hash", None) is not None:
-        credentials = {"channel_id": ent.id, "access_hash": ent.access_hash, "peer_rejected_at": None}
     _screen_rules_since(ctx.db)
     ctx.db.update_candidate(username, title=title, subscribers=subs,
                             screened_posts=screened, relevant_posts=relevant,

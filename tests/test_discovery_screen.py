@@ -135,6 +135,8 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
     dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
     app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg, tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
+                                              onboard=SimpleNamespace(aggregator_streak=5,
+                                                  aggregator_link_hosts=[], aggregator_allow_channels=[]),
                                               general=SimpleNamespace(timezone="UTC")))
     return SimpleNamespace(app=app, db=db, monitoring_active=monitoring,
                            tg_flood_until=flood_until,
@@ -281,8 +283,8 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
             return FakeChannel()
 
         async def get_messages(self, *_args, **_kwargs):
-            return [SimpleNamespace(message="Vacancy: recruiter, mass hiring, onsite"),
-                    SimpleNamespace(message="ordinary chatter")]
+            return [SimpleNamespace(id=1, message="Vacancy: recruiter, mass hiring, onsite"),
+                    SimpleNamespace(id=2, message="ordinary chatter")]
 
     class LLM:
         calls = []
@@ -310,7 +312,8 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
             tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
-            hashtag=SimpleNamespace(target_direction=None)), profiles={},
+            hashtag=SimpleNamespace(target_direction=None),
+            onboard=SimpleNamespace(aggregator_streak=5, aggregator_link_hosts=[], aggregator_allow_channels=[])), profiles={},
             profile=SimpleNamespace(direction=direction, headline='', target_roles=[])),
         tg_client=Client(), textgen=llm, db=db,
         log=SimpleNamespace(warning=lambda *args: None),
@@ -345,8 +348,8 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
 def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_llm):
     class Client:
         async def get_messages(self, *_args, **_kwargs):
-            return [SimpleNamespace(message=text) for text in (
-                "chatter", "vacancy one", "vacancy two", "vacancy three")]
+            return [SimpleNamespace(id=i, message=text) for i, text in enumerate((
+                "chatter", "vacancy one", "vacancy two", "vacancy three"))]
 
     calls = []
     def relevance(text, _profile):
@@ -359,7 +362,8 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
     dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=2)
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg), profiles={},
+            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg,
+            onboard=SimpleNamespace(aggregator_streak=5, aggregator_link_hosts=[], aggregator_allow_channels=[])), profiles={},
             profile=SimpleNamespace(direction='hr')),
         tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
         db=db, log=SimpleNamespace(warning=lambda *args: None),

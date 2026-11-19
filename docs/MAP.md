@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v73 · 19.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v74 · 19.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -93,6 +93,7 @@
 | `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
 | `part_onboard/form_flow` → `core/onboard_llm` → `text_gen` (косвенно) | проверка и предложения нейросети для анкеты |
 | `core/onboard_form` → `core/direction` | `DOMAIN_LABELS` / `map_target_domains` — шаг «Целевые сферы» кнопками, нераспознанное — явно (15.11) |
+| `part_hh/runner` → `core/onboard_form` (`country_names_ru`) → `core/catalogs` | регион поиска HH — страна анкеты `scoring.location_country` → русское имя → точное совпадение с регионом HH (#160, 19.11); свободного `location` больше нет, релокация — `scoring_v2.profile_country` |
 | `part_onboard/form_flow` → `part_onboard/sources_flow` → `part_linkedin.source` | `probe_guest_search` — проверка доступности LinkedIn; запись источников — `core/config.set_override` (#177) |
 | `core/settings_menu` → `core/sources_autoenable` | `set_source` (кнопки «Выключить»), `should_enable_hh_on_role` (`/addrole` и галочка роли) |
 | `part_onboard/form_flow` → `part_onboard/style_flow` | `offer` — предложение шага стиля после первой анкеты (К7в) |

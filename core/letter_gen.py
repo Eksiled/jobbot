@@ -121,13 +121,22 @@ def parse_select(reply: str) -> Selection:
         return sel
 
 
-def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str]) -> str:
+def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[str], whole: tuple[int, int] | None = None) -> str:
+    """`whole` = (фраз, элементов перечня) — #270, в письме один факт: передать строку целиком, перечень не сокращать до 2–3."""
     lang = "на русском" if russian else "in English"
+    if whole is not None:
+        shape = (f"Расскажи ОДИН факт из резюме {lang} так, как человек рассказывает про себя рекрутёру: СТРОКУ ЦЕЛИКОМ, разговорно, своими словами, "
+                 f"не больше {whole[0]} фраз. Передай все её части и все элементы перечня, если они укладываются в эти фразы: ничего не сокращай и не обобщай.\n")
+        intro = "Не копируй обороты резюме (никакого канцелярита вроде «приоритизация с учётом ценности»): скажи, что ты делал, простыми словами.\n"
+        listing = f"- Перечисляй все элементы перечня из факта, до {whole[1]}; не сокращай перечень до 2-3 главных.\n"
+    else:
+        shape = f"Расскажи ОДИН факт из резюме {lang} так, как человек рассказывает про себя рекрутёру: 1–2 КОРОТКИЕ фразы, разговорно, своими словами.\n"
+        intro = ("Не пересказывай строку резюме перечнем и не копируй её обороты (никакого канцелярита вроде «приоритизация с учётом ценности»): "
+                 "скажи, что ты делал, простыми словами.\n")
+        listing = "- Не больше 3 однородных элементов в перечислении: из длинного перечня выбери 2-3 главных, остальное опусти.\n"
     retry = (f"\nПрошлая попытка не прошла проверку: {'; '.join(problems)}. Исправь именно это.\n" if problems else "")
     return (
-        f"Расскажи ОДИН факт из резюме {lang} так, как человек рассказывает про себя рекрутёру: 1–2 КОРОТКИЕ фразы, разговорно, своими словами.\n"
-        "Не пересказывай строку резюме перечнем и не копируй её обороты (никакого канцелярита вроде «приоритизация с учётом ценности»): "
-        "скажи, что ты делал, простыми словами.\n"
+        shape + intro +
         f"ФАКТ ИЗ РЕЗЮМЕ: {fact.text}\n\n"
         "Жёсткие правила:\n"
         "- Говори ТОЛЬКО то, что прямо есть в этом факте. Ничего не добавляй от себя: никаких оценок и усилителей "
@@ -136,7 +145,7 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         "- Не связывай факт с вакансией и не упоминай вакансию, компанию-адресата и её сферу.\n"
         "- Без цифр и чисел словом (ни сроков, ни количества, ни процентов).\n"
         "- Все глаголы в прошедшем времени (даже если факт про текущую работу).\n"
-        "- Не больше 3 однородных элементов в перечислении: из длинного перечня выбери 2-3 главных, остальное опусти.\n"
+        + listing +
         "- Не начинай фразы со слов «Ещё», «Также», «Also», не используй их связкой между фразами.\n"
         "- Термины и обороты резюме, непонятные без контекста или переведённые дословно (например «аудит как есть» из AS-IS), "
         "перескажи простыми словами на языке письма или опусти.\n"
@@ -237,12 +246,15 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     basis = max(0.0, min(100.0, float(match_score))) if from_match else score      # решение 1а (#264): общий мэтч бота главнее оценки конструктора; зажат в 0..100
     want = min(lb.evidence_count(basis, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
 
+    single = want == 1 and lb.evidence_cap(length, bcfg) > 1 and bcfg.single_whole_line      # #270: 1 факт из-за слабого мэтча (не из-за короткой манеры) — абзац подлиннее
+    whole = (bcfg.single_max_sentences, bcfg.single_max_list_items) if single else None
+
     def paraphrase(fact: lb.Fact, problems: list[str]) -> str:
-        return call(paraphrase_prompt(fact, russian, manner, problems), cfg.paraphrase_max_tokens, 0.5)
+        return call(paraphrase_prompt(fact, russian, manner, problems, whole), cfg.paraphrase_max_tokens, 0.5)
 
     letter, report = lb.build_letter(
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
-        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or ())
+        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single)
     report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

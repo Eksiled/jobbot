@@ -5,7 +5,80 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.db import DB
 from part_tg_monitor import discovery
+from scripts import smoke_275
+
+
+def test_aggregator_screen_rules_version(tmp_path):
+    db = DB(tmp_path / 'd.sqlite')
+    try:
+        db.set_meta('discovery_screen_rules_v2_since', '2000-01-01T00:00:00+00:00')
+        for name, status, screened_at in (
+            ('old', 'screened', '2001-01-01T00:00:00+00:00'),
+            ('undated', 'screened', None),
+            ('done', 'added', None),
+        ):
+            db.add_candidate(name, 'similar')
+            db.update_candidate(name, status=status, tier='auto', screened_at=screened_at)
+
+        calls = []
+
+        async def add(username):
+            calls.append(username)
+            return False
+
+        ctx = SimpleNamespace(
+            app=SimpleNamespace(cfg=SimpleNamespace(discovery=SimpleNamespace(
+                auto_add_delay_seconds=[0, 0], auto_daily_cap=0))),
+            db=db, tg_add_channel=add, monitoring_active=True, tg_flood_until=0.0,
+            log=SimpleNamespace(info=lambda *args: None),
+        )
+        assert asyncio.run(discovery.add_auto_tier(ctx, limit=1)) == 0
+        assert calls == []
+        assert 'v3' in discovery._SCREEN_RULES_KEY
+        assert db.get_meta(discovery._SCREEN_RULES_KEY) is not None
+        rows = {row['username']: row for row in db.get_candidates()}
+        for name in ('old', 'undated'):
+            assert rows[name]['status'] == 'candidate'
+            assert rows[name]['tier'] is None
+        assert (rows['done']['status'], rows['done']['tier']) == ('added', 'auto')
+    finally:
+        db.close()
+
+
+def test_smoke_filters_invalid_buttons():
+    posts = [{'id': 'channel/1', 'buttons': [None, {}, {'url': ''}, {'url': 'https://example.com'}]},
+             {'id': 'channel/2', 'buttons': ['invalid', {}]}]
+    cleaned, messages = smoke_275._screen_posts(posts)
+    assert cleaned[0]['buttons'] == [{'url': 'https://example.com'}]
+    assert [button.url for button in messages[0].buttons[0]] == ['https://example.com']
+    assert cleaned[1]['buttons'] is None
+    assert messages[1].buttons is None
+
+
+def test_smoke_compares_same_newest_limited_posts(monkeypatch):
+    from core import catalog
+
+    seen = {}
+
+    def streak(posts, **_kwargs):
+        seen['expected'] = [int(post['id'].rsplit('/', 1)[1]) for post in posts]
+        return 0
+
+    async def screen(ctx, _name, _peer):
+        messages = await ctx.tg_client.get_messages(None, limit=ctx.app.cfg.discovery.screen_posts)
+        seen['actual'] = [message.id for message in messages]
+        return {'status': 'screened'}
+
+    monkeypatch.setattr(catalog, 'aggregator_streak', streak)
+    monkeypatch.setattr(discovery, 'screen_channel', screen)
+    cfg = SimpleNamespace(discovery=SimpleNamespace(screen_posts=3),
+                          onboard=SimpleNamespace(aggregator_allow_channels=[],
+                                                  aggregator_link_hosts=[], aggregator_streak=5))
+    posts = [{'id': f'channel/{ident}'} for ident in (2, 6, 1, 4, 5, 3)]
+    assert asyncio.run(smoke_275._check_channels(SimpleNamespace(cfg=cfg), {'channel': posts})) == (1, 0, 0, [])
+    assert seen == {'expected': [6, 5, 4], 'actual': [6, 5, 4]}
 
 
 def _context(monkeypatch, texts, allow=(), llm=False):

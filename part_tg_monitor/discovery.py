@@ -38,14 +38,14 @@ from core.text_match import TG_SERVICE_PATHS
 from core.timeutils import local_day_start_utc
 from part_tg_monitor import channel_value
 from part_tg_monitor.channel_onboard import has_recent_generic_vacancy, normalize
-from part_tg_monitor.channel_onboard_io import _existing_post
+from part_tg_monitor.channel_onboard_io import telethon_post_dict
 from part_tg_monitor.filtering import generic_vacancy, union_keywords
 from part_tg_monitor.screen_profile import discovery_directions, neutral_screen_profile
 
 # Один прогон скрининга discovery за раз: фон-цикл и ручные триггеры (/new_channels, /similar, кнопки,
 # добавление из ревью) не перемешивают батчи. Сами резолвы сериализует общий гейт core/resolve_gate (#7).
 DISCOVERY_LOCK = asyncio.Lock()
-SCREEN_RULES_VERSION = 2
+SCREEN_RULES_VERSION = 3
 _SCREEN_RULES_KEY = f"discovery_screen_rules_v{SCREEN_RULES_VERSION}_since"
 
 
@@ -228,7 +228,7 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     try:
         posts = [m.message for m in msgs if m and (m.message or "").strip()]
         onboard = ctx.app.cfg.onboard
-        converted = [_existing_post(m, username) for m in msgs if m]
+        converted = [telethon_post_dict(m, username) for m in msgs if m]
         converted = [p for p in converted if p['text'].strip() or p['links'] or p['buttons']]
         streak = 0
         reject = False

@@ -242,12 +242,12 @@ def missing_titles(draft: dict, refs: Refs) -> list[str]:
     return [item.title for item in FIELDS if item.key in keys]
 
 
-def final_profile(draft: dict, refs: Refs) -> dict:
-    """The profile dict written at finish: CV draft + answers, free-text fields re-derived."""
-    return final_profile_over(draft["profile"], draft, refs)
+def final_profile(draft: dict) -> dict:
+    """The profile dict written at finish: CV draft + answers, legacy keys dropped."""
+    return final_profile_over(draft["profile"], draft)
 
 
-def final_profile_over(base: dict, draft: dict, refs: Refs) -> dict:
+def final_profile_over(base: dict, draft: dict) -> dict:
     """Apply entered answers over a profile, retaining current values for kept fields."""
     kept = set(draft.get("kept_current", [])) if draft.get("redo") else set()
     answers = {key: value for key, value in draft["answers"].items() if key not in kept}

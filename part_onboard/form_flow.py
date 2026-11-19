@@ -789,7 +789,7 @@ async def _finish(ctx, cb, draft, refs) -> None:
     if draft.get("redo"):
         await _finish_redo(ctx, cb, draft, refs)
         return
-    profile = fs.final_profile(draft, refs)
+    profile = fs.final_profile(draft)
     try:
         Profile.model_validate(profile)
     except ValueError:
@@ -919,7 +919,7 @@ async def _finish_redo(ctx, cb, draft, refs) -> None:
         current = yaml.safe_load(original)
         if not isinstance(current, dict):
             raise ValueError("Profile is not a mapping")
-        profile = fs.final_profile_over(current, draft, refs)
+        profile = fs.final_profile_over(current, draft)
         Profile.model_validate(profile)
         problems = fs.final_problems(profile)
         if problems:

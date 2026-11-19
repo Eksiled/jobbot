@@ -139,7 +139,8 @@ def main(argv=None):
     conn.row_factory = sqlite3.Row
     try:
         textgen = build_textgen(app.cfg.models, Settings(), db=None, log=log,
-                                profiles=[app.profile, *app.profiles.values()])
+                                profiles=[app.profile, *app.profiles.values()],
+                                country_names_ru=app.cfg.onboard_form.country_names_ru)
         if textgen is None:
             print('No text generator configured; cannot score vacancies.', file=sys.stderr)
             return 1

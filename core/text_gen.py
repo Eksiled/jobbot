@@ -653,7 +653,8 @@ def _salary_amount(amount: float) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def render_profile(profile: Profile, *, include_salary: bool = True) -> str:
+def render_profile(profile: Profile, *, include_salary: bool = True,
+                   country_names: Mapping[str, str] | None = None) -> str:
     """Профиль -> читаемый текстовый блок для промпта."""
     p = profile
     lines: list[str] = []
@@ -664,8 +665,14 @@ def render_profile(profile: Profile, *, include_salary: bool = True) -> str:
     if getattr(p, "target_roles", None):
         lines.append("Ищет роли: " + ", ".join(p.target_roles))
     country = profile_country(p)
+    names = country_names or {}
     if country:
-        lines.append(f"Страна проживания: {country}")
+        lines.append(f"Страна проживания: {names.get(country, country)}")
+    relocation = _raw_scoring(p).get("relocation_ready")
+    if isinstance(relocation, list):
+        destinations = [item.strip() for item in relocation if isinstance(item, str) and item.strip()]
+        if destinations:
+            lines.append("Готов к переезду: " + ", ".join(names.get(item, item) for item in destinations))
     raw_salary = _raw_scoring(p).get("salary_expectations")
     planks = [_valid_plank(item) for item in raw_salary] if isinstance(raw_salary, list) else []
     periods = {"month": "мес", "year": "год", "hour": "час"}
@@ -861,6 +868,7 @@ class TextGen:
         self.relevance_model = relevance_model
         self.db = db  # для кэша релевантности и голоса человека (опционально)
         self.fallback = fallback  # запасной провайдер при сбое основного
+        self.country_names_ru: Mapping[str, str] = {}
         self.private_values: list[str] = []
         self._doubts_cache = OrderedDict()
         self._doubts_cache_lock = threading.Lock()
@@ -1129,7 +1137,8 @@ class TextGen:
             return []
         stage = "cache"
         try:
-            profile_text = render_profile(profile, include_salary=False)      # з/п в письмах нет (решение 18.11): сомнения про деньги отбрасываются
+            profile_text = render_profile(profile, include_salary=False,
+                                          country_names=getattr(self, "country_names_ru", None))  # з/п в письмах нет
             key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
             with _DOUBTS_CACHE_INIT_LOCK:
                 cache = getattr(self, "_doubts_cache", None)
@@ -1306,7 +1315,7 @@ class TextGen:
     def match_score(self, vacancy_text: str, profile: Profile) -> tuple[int, str]:
         """0-100: насколько вакансия подходит кандидату (роль+уровень+домен).
         Использует ПОЛНЫЙ профиль (в отличие от relevance) — для приоритизации."""
-        prompt = MATCH_PROMPT.format(profile=render_profile(profile),
+        prompt = MATCH_PROMPT.format(profile=render_profile(profile, country_names=getattr(self, "country_names_ru", None)),
                                      vacancy_text=vacancy_text,
                                      **_matching_fields(profile))
         try:
@@ -1328,7 +1337,7 @@ class TextGen:
         + структурная сводка. Возвращает dict:
         score/reason/summary/format/domain/company/salary/salary_fit.
         Один LLM-вызов вместо отдельного match + описание."""
-        prompt = ANALYZE_PROMPT.format(profile=render_profile(profile),
+        prompt = ANALYZE_PROMPT.format(profile=render_profile(profile, country_names=getattr(self, "country_names_ru", None)),
                                        vacancy_text=vacancy_text,
                                        **_matching_fields(profile))
         try:
@@ -1425,7 +1434,7 @@ class TextGen:
         Ответ не распознан → `None` (сбой ≠ вердикт: никаких пустых dict/нулей)."""
         adjacent = _adjacent_role_names(profile)
         prompt = EXTRACT_FACTS_PROMPT.format(
-            profile=render_profile(profile),
+            profile=render_profile(profile, country_names=getattr(self, "country_names_ru", None)),
             target_roles=", ".join(getattr(profile, "target_roles", None) or []) or "не указаны",
             candidate_grade=_candidate_grade(profile) or "не указан",
             adjacent_roles="; ".join(adjacent) or "нет",
@@ -1551,7 +1560,7 @@ class TextGen:
         return facts
 
 
-def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> TextGen | None:
+def build_textgen(models_cfg, settings, db=None, log=None, profiles=None, *, country_names_ru=None) -> TextGen | None:
     """Собрать TextGen по config.models + секретам (.env). Возвращает None, если провайдер
     без ключа/недоступен — тогда работает только keyword-фильтр.
 
@@ -1567,6 +1576,9 @@ def build_textgen(models_cfg, settings, db=None, log=None, profiles=None) -> Tex
                            retry_pauses_sec=m.retry_pauses_sec,
                            ollama_timeout_sec=m.ollama_timeout_sec)
     def guarded(generator):
+        generator.country_names_ru = dict(country_names_ru or {})
+        if getattr(generator, "fallback", None) is not None:
+            generator.fallback.country_names_ru = generator.country_names_ru
         if profiles is not None:
             generator.refresh_private_values(profiles)
         return generator

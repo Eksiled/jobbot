@@ -217,7 +217,7 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   подобраны не нейросетью), `fix_pick_view` («Исправить поле» → список полей + «Назад»), `cancel_view`, `existing_view`,
   `corrupt_view`, `current_view(draft, refs)` (повтор текущего шага — «Продолжить»).
 - `summary_values(draft)` — ответы + значения из черновика CV для необязательных полей, которые не спрашивались;
-  `effective_profile(draft)`, `finish_ready(draft, refs)`, `missing_titles(draft, refs)`, `final_profile(draft, refs)`, `final_profile_over(base, draft, refs)` (#163: ответы поверх текущего файла профиля для повторной анкеты), `redo_roles_changed(draft)`
+  `effective_profile(draft)`, `finish_ready(draft, refs)`, `missing_titles(draft, refs)`, `final_profile(draft)`, `final_profile_over(base, draft)` (#163: ответы поверх текущего файла профиля для повторной анкеты), `redo_roles_changed(draft)`
   (`apply_answers`; устаревшие ключи `LEGACY_PROFILE_KEYS` из файла профиля удаляются, #160), `final_problems(profile)`, `with_hh_roles(draft, selection)`,
   `target_role_names(draft)`, `roles_line(roles)`, `roles_warning(source)`, `key_base(profile)` (латиница и цифры первой
   подходящей целевой роли / headline, до двух слов, ≤ 16 символов, иначе `profile`), `unique_key(base, taken)` (суффикс

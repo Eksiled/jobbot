@@ -44,7 +44,7 @@ def test_redo_keep_ignores_toggles_and_missing_value():
     draft["return_to_summary"] = True
     result = fs.on_button(draft, callback("grade", "k"), Refs(), None)
     assert result.draft["answers"]["grade"] == ["senior"]
-    rebased = fs.final_profile_over({"scoring": {"grade": ["lead"]}}, result.draft, Refs())
+    rebased = fs.final_profile_over({"scoring": {"grade": ["lead"]}}, result.draft)
     assert rebased["scoring"]["grade"] == ["lead"]
     empty = redo("grade", {})
     assert fs.LABEL_KEEP_CURRENT not in [label for row in fs.field_view(empty, Refs()).rows for label, _ in row]

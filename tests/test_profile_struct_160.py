@@ -4,12 +4,18 @@ from types import SimpleNamespace
 import pytest
 
 import core.config as config
+import core.text_gen as text_gen
 from core.config import Config, Profile
 from core.letter_guard import from_profile
 from core.relocation import RELOC_ABROAD, RELOC_OK, RELOC_UNKNOWN, relocation_verdict
 from core.scoring_v2 import profile_country
-from core.text_gen import _code_lines, _matching_fields, render_profile, render_profile_for_letter
-from part_onboard.form_flow import build_refs
+from core.text_gen import (
+    _code_lines,
+    _matching_fields,
+    build_textgen,
+    render_profile,
+    render_profile_for_letter,
+)
 from part_onboard.form_state import final_profile_over
 
 
@@ -53,6 +59,75 @@ def test_render_structured_profile_and_grade():
     assert _matching_fields(Profile())["seniority"] == "учитывай профиль кандидата"
 
 
+def test_render_country_names_and_relocation():
+    names = {"Serbia": "Сербия", "Georgia": "Грузия", "EU": "Евросоюз"}
+    profile = Profile(scoring={"location_country": "Serbia",
+                               "relocation_ready": ["Georgia", "EU", "Unknown", " ", None]})
+    rendered = render_profile(profile, country_names=names)
+    assert "Страна проживания: Сербия" in rendered
+    assert "Готов к переезду: Грузия, Евросоюз, Unknown" in rendered
+    assert "Страна проживания: Serbia" in render_profile(profile)
+    assert "Страна проживания: Serbia" in render_profile(profile, country_names={"EU": "Евросоюз"})
+    assert "Готов к переезду: Georgia, EU, Unknown" in render_profile(profile)
+
+
+@pytest.mark.parametrize("scoring", [{}, {"relocation_ready": []}, {"relocation_ready": False},
+                                     {"relocation_ready": "Georgia"}, {"relocation_ready": [None, "  "]}])
+def test_render_omits_invalid_or_empty_relocation(scoring):
+    assert "Готов к переезду:" not in render_profile(Profile(scoring=scoring))
+
+
+def test_factory_country_names_reach_match_prompt(monkeypatch):
+    generator = build_textgen(config.ModelsCfg(provider="anthropic"),
+                              SimpleNamespace(anthropic_api_key="test"),
+                              country_names_ru={"Serbia": "Сербия", "EU": "Евросоюз"})
+    assert generator is not None
+    prompts = []
+
+    def fake_call(model, prompt, **kwargs):
+        prompts.append(prompt)
+        return "80\nПодходит"
+
+    monkeypatch.setattr(generator, "_call", fake_call)
+    generator.match_score("Vacancy", Profile(scoring={"location_country": "Serbia", "relocation_ready": ["EU"]}))
+    assert "Страна проживания: Сербия" in prompts[0]
+    assert "Готов к переезду: Евросоюз" in prompts[0]
+
+
+@pytest.mark.parametrize("method", ["analyze_vacancy", "extract_match_facts", "recruiter_doubts"])
+def test_factory_country_names_reach_other_prompts(monkeypatch, method):
+    generator = build_textgen(config.ModelsCfg(provider="anthropic"),
+                              SimpleNamespace(anthropic_api_key="test"),
+                              country_names_ru={"Serbia": "Сербия", "EU": "Евросоюз"})
+    assert generator is not None
+    prompts = []
+
+    def fake_call(model, prompt, **kwargs):
+        prompts.append(prompt)
+        return '{"score": 80, "reason": "Подходит"}' if method == "analyze_vacancy" else "[]"
+
+    monkeypatch.setattr(generator, "_call", fake_call)
+    profile = Profile(scoring={"location_country": "Serbia", "relocation_ready": ["EU"]})
+    getattr(generator, method)("Vacancy", profile)
+    assert len(prompts) == 1
+    assert "Страна проживания: Сербия" in prompts[0]
+    assert "Готов к переезду: Евросоюз" in prompts[0]
+
+
+def test_factory_passes_country_names_to_fallback(monkeypatch):
+    def fake_provider(**kwargs):
+        return SimpleNamespace(fallback=kwargs.get("fallback"))
+
+    monkeypatch.setattr(text_gen, "TextGen", fake_provider)
+    names = {"Serbia": "Сербия", "EU": "Евросоюз"}
+    generator = build_textgen(config.ModelsCfg(provider="deepseek"),
+                              SimpleNamespace(deepseek_api_key="test"), country_names_ru=names)
+    assert generator is not None
+    assert generator.fallback is not None
+    assert generator.country_names_ru == names
+    assert generator.fallback.country_names_ru == names
+
+
 def test_salary_numbers_are_not_letter_facts():
     profile = Profile(summary="Led 12 projects", scoring={"salary_expectations": [
         {"amount": 1500000, "currency": "USD", "period": "year"}]})
@@ -74,7 +149,7 @@ def test_render_salary_without_exponent():
 def test_questionnaire_save_removes_legacy_keys(redo):
     base = {"location": "old", "salary_expectation": "old", "seniority": "old", "summary": "keep"}
     draft = {"answers": {"location_country": "Armenia"}, "redo": redo, "kept_current": []}
-    saved = final_profile_over(base, draft, build_refs(Config()))
+    saved = final_profile_over(base, draft)
     assert not {"location", "salary_expectation", "seniority"} & saved.keys()
     assert saved["summary"] == "keep"
     assert saved["scoring"]["location_country"] == "Armenia"

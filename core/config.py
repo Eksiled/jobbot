@@ -1030,11 +1030,11 @@ class LettersBuilderCfg(BaseModel):
 
     @model_validator(mode="after")
     def _check_single_limits(self):
-        """#270: режим одного факта не строже обычного — иначе фича работает наоборот."""
-        if self.single_max_sentences < self.max_sentences:
-            raise ValueError(f"letters.builder.single_max_sentences={self.single_max_sentences} меньше max_sentences={self.max_sentences}")
-        if self.single_max_list_items < self.max_list_items:
-            raise ValueError(f"letters.builder.single_max_list_items={self.single_max_list_items} меньше max_list_items={self.max_list_items}")
+        """#270: режим одного факта не строже обычного — иначе фича работает наоборот. Меньше обычного — поднимается до обычного (WARN), старт не падает."""
+        for single, regular in (("single_max_sentences", "max_sentences"), ("single_max_list_items", "max_list_items")):
+            if getattr(self, single) < getattr(self, regular):
+                logging.getLogger(__name__).warning("letters.builder.%s=%s меньше %s=%s: поднято до %s", single, getattr(self, single), regular, getattr(self, regular), getattr(self, regular))
+                setattr(self, single, getattr(self, regular))
         return self
 
     @model_validator(mode="after")

@@ -123,14 +123,24 @@ def test_single_trim_cuts_to_single_limit_not_three():
     assert lb.BuilderConfig().list_keep == 3 and lb.single_fact_cfg(lb.BuilderConfig()).list_keep == 8
 
 
-def test_config_rejects_single_limits_below_regular():
-    import pytest
-    from pydantic import ValidationError
-    with pytest.raises(ValidationError):
-        _letters_cfg(Config()).builder.__class__(single_max_list_items=3)
-    with pytest.raises(ValidationError):
-        _letters_cfg(Config()).builder.__class__(single_max_sentences=1)
-    _letters_cfg(Config()).builder.__class__(single_max_list_items=4, single_max_sentences=2)
+def test_config_raises_single_limits_to_regular_with_warning(caplog):
+    cls = _letters_cfg(Config()).builder.__class__
+    with caplog.at_level("WARNING"):
+        cfg = cls(single_max_list_items=3, single_max_sentences=1)
+    assert cfg.single_max_list_items == 4 and cfg.single_max_sentences == 2 and "поднято" in caplog.text
+    ok = cls(single_max_list_items=5, single_max_sentences=3)
+    assert ok.single_max_list_items == 5 and ok.single_max_sentences == 3
+
+
+def test_old_config_with_max_list_items_10_starts():
+    cls = _letters_cfg(Config()).builder.__class__
+    cfg = cls(max_list_items=10)
+    assert cfg.single_max_list_items == 10
+    assert lb.single_fact_cfg(lb.BuilderConfig.from_mapping(cfg.model_dump())).max_list_items == 10
+
+
+def test_whole_line_is_not_a_config_key():
+    assert lb.BuilderConfig.from_mapping({"whole_line": True}).whole_line is False
 
 
 def test_report_single_false_when_queue_empty():

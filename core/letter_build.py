@@ -167,7 +167,7 @@ class BuilderConfig:
     def from_mapping(cls, data: dict) -> BuilderConfig:
         """Конфиг из словаря (`letters.builder` из config.yaml): известные ключи заменяют значения по умолчанию, списки → кортежи."""
         base = cls()
-        known = {f.name for f in fields(cls)}
+        known = {f.name for f in fields(cls)} - {"whole_line"}      # whole_line — служебный признак режима, не ключ конфига
         out = {}
         for key, value in (data or {}).items():
             if key not in known or value is None:

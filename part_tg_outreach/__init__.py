@@ -157,7 +157,7 @@ def tg_deferred_card(row, candidate_location: str = "", profiles=None, *, profil
         except (ValueError, TypeError, KeyError, IndexError):
             pass
     score = row['match_score'] if 'match_score' in keys else None
-    parts.extend(match_lines(scores, profiles, score))
+    parts.extend(match_lines(scores, profiles, score, show_v2=True))
     if relocation_verdict(row['text'] if 'text' in keys and row['text'] else '', candidate_location,
                           relocation_ready_codes(profile, cfg) if profile is not None else ()) == RELOC_ABROAD:
         parts.append(RELOCATION_BADGE)

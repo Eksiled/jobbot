@@ -209,7 +209,7 @@ def test_match_lines_v2_line(v2, shown):
     scores = {"a": {"score": 80, "reason": "хорошо", "v2": v2}}
     lines = match_lines(scores, show_v2=True)
     assert lines[0].startswith("🎯 Мэтч: 80%")
-    # Без show_v2 (отложенные карточки, черновики аутрича — там нет кнопки разбивки) строки нет.
+    # Без show_v2 (например, в черновиках аутрича) строки нет.
     assert match_lines(scores) == match_lines(scores, None, None, False) == ["🎯 Мэтч: 80% · a", "💬 хорошо"]
     if shown:
         assert lines[1] == f"🧪 v2: {v2['score']}%" and lines[2] == "💬 хорошо"
@@ -763,7 +763,8 @@ def test_tg_winner_gets_v2_others_do_not(tmp_path, monkeypatch):
         index = next(i for i, line in enumerate(card) if line.startswith("🎯 Мэтч: 90%"))
         assert card[index + 1] == f"🧪 v2: {_entry()['score']}%"
         assert _tg_buttons(ctx.notifier.send)[-1] == f"v2b:tg:{vac_id}"
-        assert "🧪" not in tg_deferred_card(row)   # у отложенной карточки нет кнопки — нет и строки
+        # Отложенная карточка показывает строку v2 без кнопки разбивки.
+        assert f"🧪 v2: {_entry()['score']}%" in tg_deferred_card(row)
     finally:
         db.close()
 
@@ -1014,7 +1015,8 @@ def test_hh_winner_gets_v2_others_do_not(tmp_path, monkeypatch):
         index = next(i for i, line in enumerate(lines) if line.startswith("🎯 Мэтч: 95%"))
         assert lines[index + 1] == f"🧪 v2: {_entry()['score']}%"
         assert keyboard == [["hhapply:1", "hhdefer:1", "hhskip:1"], ["v2b:hh:1"]]
-        assert "🧪" not in hh_runner._deferred_card(row, ctx.app.profiles)   # нет кнопки — нет строки
+        # Отложенная карточка показывает строку v2 без кнопки разбивки.
+        assert f"🧪 v2: {_entry()['score']}%" in hh_runner._deferred_card(row, ctx.app.profiles)
         assert [b.callback_data for b in hh_runner._v2_row_for(ctx, "1")] == ["v2b:hh:1"]
     finally:
         db.close()

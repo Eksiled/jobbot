@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from core.config import LEGACY_PROFILE_KEYS
 from core.cv_store import is_windows_reserved
 from core.onboard_form import (
     ADJACENT_PCT_OPTIONS,
@@ -53,7 +54,6 @@ from core.onboard_form import (
     resolve_country,
     salary_with_currency,
     summary_lines,
-    sync_free_fields,
     unfilled_required,
     unrecognised_domains,
     validate_keywords,
@@ -251,7 +251,10 @@ def final_profile_over(base: dict, draft: dict, refs: Refs) -> dict:
     """Apply entered answers over a profile, retaining current values for kept fields."""
     kept = set(draft.get("kept_current", [])) if draft.get("redo") else set()
     answers = {key: value for key, value in draft["answers"].items() if key not in kept}
-    return sync_free_fields(apply_answers(base, answers), refs.country_names_ru)
+    result = apply_answers(base, answers)
+    for key in LEGACY_PROFILE_KEYS:
+        result.pop(key, None)
+    return result
 
 
 def final_problems(profile: dict) -> list[str]:

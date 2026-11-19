@@ -114,7 +114,7 @@
 - **`core/relocation.work_format_signals(text)` (12.11):** множество ВСЕХ найденных форматов (remote/hybrid/onsite) с теми же исключениями
   «офис опционально», что у `work_format` (общий хелпер `_valid_onsite_match`); `work_format` (первая категория по порядку remote→hybrid→onsite)
   не изменился. Зовёт `part_linkedin.logic.work_format_of`.
-- **Релокация в скоринге (09.11):** `_deliver_row` после `score_profiles` — вердикт `relocation_verdict(apply_text, profile.location)`
+- **Релокация в скоринге (09.11):** `_deliver_row` после `score_profiles` — вердикт `relocation_verdict(apply_text, profile_country(profile))` (#160: страна анкеты)
   на каждый профиль → `apply_relocation_penalty` (−`general.relocation_penalty`) → победитель пересчитан; порог `min_match_score`
   (`low_match`) — по СЫРОМУ скору (решение юзера: в ленте остаются), хранится/показывается штрафованный; карточка +
   `RELOCATION_BADGE`.

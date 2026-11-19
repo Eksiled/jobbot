@@ -16,15 +16,13 @@ def binding(key, **kwargs):
     return ResumeBinding(key=key, title=key, profile="profile.yaml", **kwargs)
 
 
-def test_resolve_hh_area_uses_first_location_segment(monkeypatch):
-    areas = {1: "Москва", 2: "Кипр"}
-    monkeypatch.setattr("part_hh.runner.catalogs.search_areas",
-                        lambda query: {i: name for i, name in areas.items()
-                                       if query.lower().strip() in name.lower()})
-    assert resolve_hh_area("Москва; готовность к релокации") == [1]
-    assert resolve_hh_area("Кипр, Лимасол") == [2]
-    assert resolve_hh_area("неизвестно") == []
-    assert resolve_hh_area(" ; Москва") == []
+def test_resolve_hh_area_uses_exact_translated_country(monkeypatch):
+    monkeypatch.setattr("part_hh.runner.catalogs.all_hh_areas", lambda: {1: "Кипр", 2: "Северный Кипр"})
+    names = {"Cyprus": "кипр", "Other": "Кип", "Missing": "Нет"}
+    assert resolve_hh_area("Cyprus", names) == [1]
+    assert resolve_hh_area("Other", names) == []
+    assert resolve_hh_area("Missing", names) == []
+    assert resolve_hh_area("Unknown", names) == []
 
 
 def test_add_role_targets_binding_only(monkeypatch):
@@ -131,8 +129,8 @@ def test_empty_binding_roles_menu_and_toggle(monkeypatch):
 
 def test_office_area_resolution_and_fallback(caplog):
     cfg = HhCfg(search=HhSearchCfg(area=[9], text="test", extra_params={"x": 1}))
-    profiles = {"a": Profile(location="A"),
-                "b": Profile(location="B")}
+    profiles = {"a": Profile(scoring={"location_country": "A"}),
+                "b": Profile(scoring={"location_country": "B"})}
     search = build_hh_search(cfg, [], profiles, lambda loc: {"A": [1, 2], "B": [2, 3]}[loc])
     assert search.area == [1, 2, 3] and search.text == "test" and search.extra_params == {"x": 1}
     assert search.schedule is None
@@ -147,7 +145,7 @@ def test_office_area_resolution_and_fallback(caplog):
         return [3]
     assert build_hh_search(cfg, [], profiles, partial).area == [9]
     assert build_hh_search(cfg, [], profiles, lambda loc: [3] if loc == "A" else []).area == [9]
-    profiles["b"].location = ""
+    profiles["b"].scoring["location_country"] = ""
     assert build_hh_search(cfg, [], profiles, lambda loc: [3]).area == [9]
 
 
@@ -188,7 +186,7 @@ def test_threshold_and_binding_updates():
 
 def test_model_round_trip():
     resume = binding("a", professional_role=[1, 2], min_match_score=50)
-    profile = Profile(location="Moscow")
+    profile = Profile(scoring={"location_country": "Russia"})
     assert ResumeBinding.model_validate(resume.model_dump()) == resume
     assert Profile.model_validate(profile.model_dump()) == profile
 

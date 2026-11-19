@@ -43,13 +43,10 @@ ONBOARD_PROMPT = '''Ты помогаешь кандидату настроит�
  "employment_preference": "<one of: {employment}>",
  "salary_min": "<число и валюта в месяц, например 2000 USD>",
  "summary": "<2-3 предложения о кандидате>",
- "location": "<город; готовность к релокации/удалёнке если есть>",
- "salary_expectation": "<вилка если указана в CV, иначе пусто>",
  "target_roles": ["<желаемые роли, 3-7>"],
  "target_sphere": "<1-3 предложения: ЦЕЛЕВАЯ сфера/направление ролей, которые искать>",
  "relevant_examples": ["<5-10 названий ролей, ПОДХОДЯЩИХ под цель>"],
  "reject_examples": ["<8-15 названий ролей, которые НЕ подходят: смежные-но-не-то и другие профессии>"],
- "seniority": "<целевой грейд + что считать слишком низким (стажёр/джун/массовое/низкая зп)>",
  "target_domains": ["<ЦЕЛЕВЫЕ отрасли/домены, если явно хочет; иначе из сильного релевантного опыта>"],
  "experience_domains": ["<отрасли ОПЫТА кандидата>"],
  "skills": ["<ключевые навыки/инструменты, 5-12>"],
@@ -70,8 +67,7 @@ filter_keywords: только названия целевых ролей/про�
 Опыт перечисляй от последнего места работы к более ранним. Один факт = одно место работы: никогда не объединяй
 достижения разных компаний в одном пункте и не переноси тип бизнеса или продукт одной компании на другую.'''
 
-_STRINGS = ("name", "headline", "summary", "location", "salary_expectation",
-            "target_sphere", "seniority")
+_STRINGS = ("name", "headline", "summary", "target_sphere")
 _LISTS = ("target_roles", "relevant_examples", "reject_examples", "target_domains",
           "experience_domains", "skills", "filter_keywords", "role_exclude", "hh_role_names")
 

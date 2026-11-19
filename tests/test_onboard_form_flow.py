@@ -310,9 +310,10 @@ def test_full_pass_writes_profile_only_at_finish(tmp_path, isolated):
     profile = Profile.model_validate(saved)
     assert missing_fields(profile) == []
     assert missing_scoring_fields(profile) == []
-    assert saved["seniority"] == "Senior"
-    assert saved["salary_expectation"] == "от 2500 USD/мес"
-    assert saved["location"] == "Германия"
+    assert saved["scoring"]["grade"] == ["senior"]
+    assert saved["scoring"]["salary_expectations"] == [{"amount": 2500, "currency": "USD", "period": "month"}]
+    assert saved["scoring"]["location_country"] == "Germany"
+    assert not {"seniority", "salary_expectation", "location"} & saved.keys()
     assert "work_format" not in saved
     assert saved["contacts"] == {"telegram": "@tester_one"}
     binding = env.ctx.app.cfg.resumes[0]
@@ -1958,7 +1959,7 @@ def test_field_view_uses_core_question_text():
     assert all(len(data.encode()) <= 64 for data in all_callbacks([fs.field_view(draft, build_refs(Config()))]))
 
 
-# (1) location in Russian for the HH area lookup
+# (1) country translated for the HH area lookup
 def test_finished_office_profile_location_matches_hh_areas(tmp_path, monkeypatch):
     from core import catalogs
     monkeypatch.setattr(catalogs, "all_hh_areas", lambda: {1: "Москва", 27: "Германия", 99: "Сербия"})
@@ -1973,8 +1974,9 @@ def test_finished_office_profile_location_matches_hh_areas(tmp_path, monkeypatch
     asyncio.run(scenario())
     saved = yaml.safe_load((tmp_path / "config/profile.specialist.local.yaml").read_text(encoding="utf-8"))
     assert saved["scoring"]["format_preference"] == ["office"]
-    assert saved["location"] == "Германия"
-    assert catalogs.search_areas(saved["location"]) == {27: "Германия"}
+    from part_hh.runner import resolve_hh_area
+    assert saved["scoring"]["location_country"] == "Germany"
+    assert resolve_hh_area("Germany", Config().onboard_form.country_names_ru) == [27]
 
 
 def test_country_names_ru_cover_known_countries():

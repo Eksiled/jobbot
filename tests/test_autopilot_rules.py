@@ -19,7 +19,7 @@ from core.config import Config
 
 def format_block(text, location):
     profile, _ = profiles()
-    profile.location = location
+    profile.scoring['location_country'] = location
     return _format_block(text, profile, Config())
 
 

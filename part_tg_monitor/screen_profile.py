@@ -29,7 +29,6 @@ NEUTRAL_HR_PROFILE = Profile(
     target_sphere='Any HR or recruiting vacancy, any grade and work format, including mass hiring',
     relevant_examples=_ROLES['hr'],
     reject_examples=['Sales', 'Developer', 'Marketer', 'Designer', 'Accountant', _NON_VACANCY],
-    seniority='Any seniority, from entry level to executive',
 )
 
 
@@ -68,5 +67,4 @@ def neutral_screen_profile(directions: list[str]) -> Profile | None:
         relevant_examples=[role for direction in selected for role in _ROLES[direction]],
         reject_examples=[role for direction, roles in _ROLES.items()
                          if direction not in selected for role in roles[:2]] + [_NON_VACANCY],
-        seniority=NEUTRAL_HR_PROFILE.seniority,
     )

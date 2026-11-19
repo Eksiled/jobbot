@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import functools
 import hashlib
 import json
@@ -24,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,8 +40,9 @@ from core.letter_lang import (
 from core.letter_manner import manner_from_style, manner_rules
 from core.letter_name import name_in_opening
 from core.privacy import mask_private
-from core.relocation import RELOC_ABROAD, candidate_city, relocation_verdict, work_format
+from core.relocation import RELOC_ABROAD, relocation_verdict, work_format
 from core.remote_geo import relocation_ready_codes
+from core.scoring_v2 import GRADES, _raw_scoring, _valid_plank, profile_country, read_selection
 from core.text_norm import normalize_typography
 from core.voice_rules import build_prompt as voice_rules_prompt
 from core.voice_rules import parse_rules as parse_voice_rules
@@ -199,7 +200,7 @@ def _foreign_pay(text: str) -> bool:
 _REMOTE_LINE_FULL = "Рассматриваю удалённую, полную занятость."
 _REMOTE_LINE = "Рассматриваю удалённую работу."
 def _format_location_active(profile: Profile, vacancy_text: str, *, russian: bool | None = None) -> tuple[str, str]:
-    """Что требует правило: (строка «удалённую работу» или '', город кандидата или ''). Пусто = правила нет."""
+    """Строка об удалённой работе и готовая фраза о местонахождении."""
     if russian is None:
         russian = is_russian(vacancy_text)
     if not russian or _foreign_pay(vacancy_text):
@@ -210,7 +211,7 @@ def _format_location_active(profile: Profile, vacancy_text: str, *, russian: boo
         remote = (_REMOTE_LINE_FULL
                   if read_selection(_scoring_attr(profile, "employment_preference"), EMPLOYMENT_PREFERENCES) == ("full_time",)
                   else _REMOTE_LINE)
-    return remote, candidate_city(getattr(profile, "location", "") or "")
+    return remote, _where(profile, russian)
 
 
 def _letters_cfg(cfg) -> LettersCfg:
@@ -224,25 +225,20 @@ _RELOCATION_LINE = {True: "Сейчас я {where}. Предусмотрена �
 _LOCATION_LINE_CODE = {True: "Нахожусь {where}.", False: "Based {where}."}
 
 
-def _where(profile: Profile, city: str, russian: bool) -> str:
-    """Где находится кандидат: готовая фраза профиля («в Ереване» / «in Yerevan») — без склонения; нет её — прежнее «в городе X» (EN — «in X»)."""
-    phrase = " ".join(str(getattr(profile, "location_phrase_ru" if russian else "location_phrase_en", "") or "").split())
-    if phrase:
-        return phrase
-    return f"в городе {city}" if russian else f"in {city}"
+def _where(profile: Profile, russian: bool) -> str:
+    return " ".join(str(getattr(profile, "location_phrase_ru" if russian else "location_phrase_en", "") or "").split())
 
 
 def _code_lines(profile: Profile, vacancy_text: str, *, russian: bool, cfg) -> list[str]:
     """Кодовые строки письма (#262; поведение прежнего письма): вопрос о релокации (офис/гибрид в другой стране) либо строки формата/локации
-    (вакансия удалённая/неясная: «Рассматриваю удалённую…», «Нахожусь в городе …»; только для русского письма, как раньше). Абзацы перед завершением."""
-    location = getattr(profile, "location", "") or ""
-    if relocation_verdict(vacancy_text, location, relocation_ready_codes(profile, cfg)) == RELOC_ABROAD:
-        city = candidate_city(location)
-        return [_RELOCATION_LINE[russian].format(where=_where(profile, city, russian))] if city else []
+    (вакансия удалённая/неясная: формат и готовая фраза о местонахождении; только для русского письма)."""
+    where = _where(profile, russian)
+    if relocation_verdict(vacancy_text, profile_country(profile), relocation_ready_codes(profile, cfg)) == RELOC_ABROAD:
+        return [_RELOCATION_LINE[russian].format(where=where)] if where else []
     if work_format(vacancy_text) not in ("remote", "unclear"):
         return []
-    remote, city = _format_location_active(profile, vacancy_text, russian=russian)
-    return [" ".join(x for x in (remote, _LOCATION_LINE_CODE[True].format(where=_where(profile, city, True)) if city else "") if x)] if (remote or city) else []
+    remote, where = _format_location_active(profile, vacancy_text, russian=russian)
+    return [" ".join(x for x in (remote, _LOCATION_LINE_CODE[True].format(where=where) if where else "") if x)] if (remote or where) else []
 
 
 def cover_gap_warning(text: str) -> bool:
@@ -261,15 +257,6 @@ OUTREACH_DOUBTS_PROMPT = """Оцени первые 6 секунд просмо�
 Поле "doubt" всегда пиши на русском языке. Поле "answer" пиши на языке вакансии.
 ПРОФИЛЬ: {profile}
 ВАКАНСИЯ: {vacancy_text}"""
-
-def _profile_without_salary(profile: Profile) -> Profile:
-    """#253: копия профиля без ожиданий по з/п (оригинал не трогаем)."""
-    if hasattr(profile, "model_copy"):
-        return profile.model_copy(update={"salary_expectation": ""})
-    clone = copy.copy(profile)
-    clone.salary_expectation = ""
-    return clone
-
 
 @functools.lru_cache(maxsize=8)
 def _compile_markers(markers: tuple[str, ...]) -> tuple[re.Pattern, ...]:
@@ -634,13 +621,15 @@ def _matching_fields(profile: Profile) -> dict[str, str]:
     """Критерии поиска без смешения целевых доменов с опытом кандидата."""
     # Недозаполненный профиль (задан target_sphere, но пусты примеры/грейд) → гейт/скоринг
     # опираются на фолбеки «не указаны» и теряют точность. Предупреждаем один раз.
-    if profile.target_sphere and not (profile.relevant_examples and profile.reject_examples
-                                      and profile.seniority):
+    from core.onboard_form import GRADE_LABELS
+    grades = read_selection(_raw_scoring(profile).get("grade"), GRADES, grade=True)
+    grade = ", ".join(GRADE_LABELS[g] for g in grades)
+    if profile.target_sphere and not (profile.relevant_examples and profile.reject_examples and grade):
         if profile.target_sphere not in _warned_underfilled:
             _warned_underfilled.add(profile.target_sphere)
             missing = [n for n, v in (("relevant_examples", profile.relevant_examples),
                                       ("reject_examples", profile.reject_examples),
-                                      ("seniority", profile.seniority)) if not v]
+                                      ("scoring.grade", grade)) if not v]
             logging.getLogger("jobbot").warning(
                 "[text_gen] профиль недозаполнен (target_sphere задан, пусто: %s) — "
                 "гейт/скоринг будут менее точными", ", ".join(missing))
@@ -648,7 +637,7 @@ def _matching_fields(profile: Profile) -> dict[str, str]:
         "target_sphere": profile.target_sphere or "указана в профиле кандидата",
         "relevant_examples": "; ".join(profile.relevant_examples) or "не указаны",
         "reject_examples": "; ".join(profile.reject_examples) or "не указаны",
-        "seniority": profile.seniority or "учитывай профиль кандидата",
+        "seniority": grade or "учитывай профиль кандидата",
         "target_domains": _domain_names(profile.target_domains) or "не указаны",
     }
 
@@ -659,7 +648,12 @@ def _domain_names(domains: list[str]) -> str:
     return ", ".join(DOMAIN_LABELS.get(x.strip().casefold(), x) for x in domains)
 
 
-def render_profile(profile: Profile) -> str:
+def _salary_amount(amount: float) -> str:
+    text = format(Decimal(str(amount)), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def render_profile(profile: Profile, *, include_salary: bool = True) -> str:
     """Профиль -> читаемый текстовый блок для промпта."""
     p = profile
     lines: list[str] = []
@@ -669,10 +663,16 @@ def render_profile(profile: Profile) -> str:
         lines.append(f"Позиционирование: {p.headline}")
     if getattr(p, "target_roles", None):
         lines.append("Ищет роли: " + ", ".join(p.target_roles))
-    if getattr(p, "location", ""):
-        lines.append(f"Локация: {p.location}")
-    if getattr(p, "salary_expectation", ""):
-        lines.append(f"Ожидания по зарплате: {p.salary_expectation}")
+    country = profile_country(p)
+    if country:
+        lines.append(f"Страна проживания: {country}")
+    raw_salary = _raw_scoring(p).get("salary_expectations")
+    planks = [_valid_plank(item) for item in raw_salary] if isinstance(raw_salary, list) else []
+    periods = {"month": "мес", "year": "год", "hour": "час"}
+    salary = [f"от {_salary_amount(amount)} {currency}/{periods[period]}" for plank in planks if plank
+              for amount, currency, period in [plank]]
+    if include_salary and salary:
+        lines.append("Ожидания по зарплате: " + "; ".join(salary))
     if getattr(p, "summary", None):
         lines.append(f"О себе: {p.summary}")
     if getattr(p, "domains", None):
@@ -815,7 +815,7 @@ def render_profile_for_letter(profile: Profile) -> str:
         company = entry.get("company", "") or ""
         entries.append({**{key: sanitize(value) for key, value in entry.items() if key != "company"},
                         "company": company_product_type(company, profile) or "прошлое место"})
-    fields = ("headline", "target_roles", "location", "summary",       # без имени (B100, #258) и без ожиданий по з/п (B101: строку ставит код)
+    fields = ("headline", "target_roles", "summary",       # без имени (B100, #258) и без ожиданий по з/п (B101: строку ставит код)
               "domains", "skills", "metrics", "education", "languages")
     sanitized = SimpleNamespace(**{field: sanitize(getattr(profile, field, None)) for field in fields}, experience=entries)
     return render_profile(sanitized)
@@ -1129,7 +1129,7 @@ class TextGen:
             return []
         stage = "cache"
         try:
-            profile_text = render_profile(_profile_without_salary(profile))      # з/п в письмах нет (решение 18.11): сомнения про деньги отбрасываются
+            profile_text = render_profile(profile, include_salary=False)      # з/п в письмах нет (решение 18.11): сомнения про деньги отбрасываются
             key = hashlib.sha256(json.dumps([model, profile_text, vacancy_text], ensure_ascii=False).encode("utf-8")).digest()
             with _DOUBTS_CACHE_INIT_LOCK:
                 cache = getattr(self, "_doubts_cache", None)

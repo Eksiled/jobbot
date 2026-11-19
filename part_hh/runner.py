@@ -63,7 +63,7 @@ from core.scoring import (
     score_profiles,
     threshold_for_key,
 )
-from core.scoring_v2 import format_accepting_profiles
+from core.scoring_v2 import format_accepting_profiles, profile_country
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
 from core.text_gen import (
@@ -137,7 +137,7 @@ async def _analyze_profiles(ctx, text, profiles=None):
         return analysis.get('score', 0), analysis.get('reason', '')
 
     result = await asyncio.to_thread(score_profiles, analyze_profile, text, profiles)
-    verdicts = {key: relocation_verdict(text, getattr(profile, 'location', ''), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
+    verdicts = {key: relocation_verdict(text, profile_country(profile), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
     agency_verdicts = {agency_verdict(text, a.get('domain') or '', a.get('company') or '') for a in analyses}
     agency = AGENCY if AGENCY in agency_verdicts and AGENCY_CLIENT not in agency_verdicts else AGENCY_UNKNOWN
     caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
@@ -325,9 +325,12 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
         return ApplyDialogOutcome('handled')
 
 
-def resolve_hh_area(location: str) -> list[int]:
-    token = location.split(";")[0].split(",")[0].strip()
-    return list(catalogs.search_areas(token)) if token else []
+def resolve_hh_area(country: str, country_names_ru) -> list[int]:
+    name = country_names_ru.get(country)
+    if not isinstance(name, str) or not name.strip():
+        return []
+    return [area_id for area_id, area_name in catalogs.all_hh_areas().items()
+            if area_name.casefold() == name.strip().casefold()]
 
 
 def _recovered_best_key(recovery, log):
@@ -549,7 +552,7 @@ async def show_deferred(ctx: AppContext) -> None:
                 cur = ctx.db.get_tg_vacancy(row['id'])
                 if cur is None or cur['outreach_status'] != 'deferred':
                     continue
-                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg), tg_deferred_options(cur),
+                choice = await nf.triage("✈️ TG: " + tg_deferred_card(cur, profile_country(profile_for_vacancy(ctx, cur)), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg), tg_deferred_options(cur),
                                          header="Отложенная вакансия:")
                 if ctx.hh_stop_requested:
                     break
@@ -747,7 +750,7 @@ async def show_no_reaction(ctx: AppContext, items, total, days) -> None:
             options = ([('manual', '✅ Откликнулся вручную'), ('decline', '🚫 Не интересно')]
                        if previous_status == 'needs_manual' else tg_deferred_options(cur))
             choice = await nf.triage(
-                "✈️ TG: " + tg_deferred_card(cur, getattr(profile_for_vacancy(ctx, cur), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg),
+                "✈️ TG: " + tg_deferred_card(cur, profile_country(profile_for_vacancy(ctx, cur)), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, cur), cfg=ctx.app.cfg),
                 options, header="Без реакции:")
             if ctx.hh_stop_requested:
                 break
@@ -1170,7 +1173,8 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         async with _guarded_page(ctx) as page:
             await ensure_resume_ids(ctx, page)
             profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
-            search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles, resolve_hh_area)
+            search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles,
+                                     lambda country: resolve_hh_area(country, ctx.app.cfg.onboard_form.country_names_ru))
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
                 return

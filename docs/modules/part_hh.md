@@ -152,8 +152,9 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `scoring.build_hh_search(cfg, resumes, profiles, resolve_hh_area)` — роли из всех биндингов,
   `area`/`schedule` производны от формата (remote→все страны). Порог — `scoring.threshold_for_key`
   под профиль-победитель (`best_key`): свежий скоринг → `result.best_key`; recovery-ветка →
-  `_recovered_best_key` из сохранённых `match_scores`. `resolve_hh_area(location)` чистит локацию до
-  токена города → `catalogs.search_areas`.
+  `_recovered_best_key` из сохранённых `match_scores`. `resolve_hh_area(country, country_names_ru)` (#160, решение «1а»):
+  страна анкеты `scoring.location_country` → русское название из `cfg.onboard_form.country_names_ru` → id регионов HH с ТОЧНО
+  совпадающим именем (`catalogs.all_hh_areas`, без подстроки); нет названия / совпадения → `[]` (поиск по глобальному `area`).
 
 ### `apply.py` — механика отклика в DOM (анти-бот критично)
 - `apply_to_vacancy(page, url, cover, …, resume_hash, resume_title, on_foreign_modal)` → `{status: sent/already/blocked/

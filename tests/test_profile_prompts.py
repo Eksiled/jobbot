@@ -27,13 +27,13 @@ def prompts_for(profile):
 
 def test_profile_matching_fields_and_defaults():
     empty = Profile()
-    assert (empty.target_sphere, empty.seniority) == ("", "")
+    assert empty.target_sphere == ""
     assert (empty.relevant_examples, empty.reject_examples, empty.target_domains) == ([], [], [])
-    profile = Profile(target_sphere="PM", seniority="Lead", relevant_examples=["PM"],
+    profile = Profile(target_sphere="PM", scoring={"grade": ["lead"]}, relevant_examples=["PM"],
                       reject_examples=["QA"], target_domains=["IT"], domains=["other"])
     assert profile.target_domains == ["IT"] and profile.domains == ["other"]
     assert profile.relevant_examples == ["PM"] and profile.reject_examples == ["QA"]
-    assert profile.target_sphere == "PM" and profile.seniority == "Lead"
+    assert profile.target_sphere == "PM" and profile.scoring["grade"] == ["lead"]
 
 
 def test_owner_fields_are_used_in_actual_prompts():
@@ -44,7 +44,7 @@ def test_owner_fields_are_used_in_actual_prompts():
     for example in profile.relevant_examples + profile.reject_examples:
         assert example in relevance
     for prompt in (match, analyze):
-        assert profile.target_sphere in prompt and profile.seniority in prompt
+        assert profile.target_sphere in prompt and "Lead" in prompt
         assert _domain_names(profile.target_domains) in prompt  # codes shown as labels
 
 

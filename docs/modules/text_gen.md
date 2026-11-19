@@ -39,7 +39,7 @@
   - **Письма (#262, 18.11, письмо-конструктор).** `cover_letter_draft(text, profile, title='', *, cfg, cv_texts=None, match_score=None) -> LetterDraft(text, low_facts, weak_cv, report)` (HH; `cover_letter` = только `.text`) и
     `outreach_draft(text, profile, with_signature=True, title='', has_cv=True, *, doubts=None, cfg, cv_texts=None, match_score=None) -> OutreachDraft(...)` (TG и email-черновик; `outreach` = `.text`).
     `_letter(...)` — единая сборка: что сказать решает код (`core/letter_build.py`: строки CV, число доказательств по силе совпадения, блоки, проверки), нейросеть — через `core/letter_gen.generate` (выбор строк под задачи вакансии, перефраз ОДНОЙ строки, судья смысла). `cv_texts` — `core/letter_cv.cv_texts` (CV по языку письма); потолок доказательств — длина манеры (`manner_from_style(voice)[0].length`); наборы приветствий/завершений/представления установки — `voice['phrases']` (`core/letter_phrases`). Нет принятой строки → `low_facts=True` (автопилот/тень TG не шлют).
-    **Кодовые строки:** `_code_lines(profile, text, russian=, cfg)` (место — `_where(profile, city, russian)`: готовая фраза профиля `location_phrase_ru/en`, нет её — «в городе X» / «in X») — вопрос о релокации (вакансия офис/гибрид в другой стране) или строки формата/локации для удалёнки (`scoring.format_preference=remote_only`, русские письма); TG-аутрич добавляет `cv_line(has_cv, russian)`; всё абзацами перед завершением (`extras`). Далее `_ensure_code_phrases`, `_finalize_contacts` (F4), `normalize_typography`. Фолбэк (`self.fallback`) — при `RuntimeError` основной модели. `letter_variant()` = `builder`. З/п в письмах нет.
+    **Кодовые строки:** `_code_lines(profile, text, russian=, cfg)` (место — `_where(profile, russian)`: только готовая фраза профиля `location_phrase_ru/en`; нет её — строки о месте и вопроса о релокации нет, #160; вердикт релокации — по `scoring.location_country`) — вопрос о релокации (вакансия офис/гибрид в другой стране) или строки формата/локации для удалёнки (`scoring.format_preference=remote_only`, русские письма); TG-аутрич добавляет `cv_line(has_cv, russian)`; всё абзацами перед завершением (`extras`). Далее `_ensure_code_phrases`, `_finalize_contacts` (F4), `normalize_typography`. Фолбэк (`self.fallback`) — при `RuntimeError` основной модели. `letter_variant()` = `builder`. З/п в письмах нет.
     Связи: `letter_gen` (вызовы нейросети) → `letter_build` (чистый домен) → `letter_cv` (файлы CV) → `letter_phrases` (наборы установки); см. их модуль-доки.
   - `recruiter_doubts(text, profile, *, cfg=None)` (#253, после #262): сомнения рекрутёра для карточки TG (в письмо не идут); профиль без ожиданий по з/п (`_profile_without_salary`), `drop_salary_doubts(doubts, markers)` отбрасывает сомнения про деньги всегда (regex `letters.salary_markers`).
   - `warmup()` / `unload()` — Ollama: загрузка/выгрузка модели из VRAM (keep_alive).
@@ -69,7 +69,9 @@
     `TextGen.learn_voice_from_edits(pairs, known, *, cfg) -> list[str] | None` (#190 Ч3) — то же по правкам человека: промпт
     `voice_learning.build_prompt`, разбор `parse_rules(min_valid=0, max_rules=letters.voice_learn_max_rules)`; `None` = сбой/мусор
     (курсор не двигается), `[]` = «систематики нет».
-- `render_profile` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта.
+- `render_profile(profile, *, include_salary=True)` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта
+  (#160: «Страна проживания» из `scoring.location_country`, «Ожидания по зарплате» из планок `scoring.salary_expectations` —
+  `include_salary=False` для сомнений рекрутёра и `letter_guard`; грейд промпта `{seniority}` — подписи `scoring.grade`).
 
 - **`classify_short(prompt, max_tokens=20) -> str` (07.11)** — короткая классификация на `relevance_model`,
   temperature 0, фолбэк на `fallback` при `RuntimeError`; БЕЗ `llm_cache` (приватный текст ЛС). Зовёт трекер TG-ответов.
@@ -176,8 +178,8 @@
   необязательный офис («при необходимости», «по желанию», «опционально», `if needed`, `if you want`, `optional`)
   в той же клаузе до или после совпадения (до 40 символов, с учётом сокращения «г.») не считается onsite);
   `COUNTRY_ALIASES` (ISO → RU/EN страны+города, только падежные окончания, «Кипр» ≠ «киприоты», без голого "US", "UK" — регистр);
-  `vacancy_countries(text)` (без @/ссылок), `candidate_city(location)` / `candidate_country(location)` (только первый `;`-сегмент
-  `Profile.location`, хвост «готов к переезду: …» не страна кандидата); `relocation_verdict(text, location)` → `RELOC_OK`
+  `vacancy_countries(text)` (без @/ссылок), `candidate_city(location)` / `candidate_country(location)` (только первый `;`-сегмент; с #160 вызывающие передают
+  страну анкеты `scoring_v2.profile_country(profile)`); `relocation_verdict(text, location)` → `RELOC_OK`
   (remote/unclear, релокация есть, офис в стране кандидата) · `RELOC_ABROAD` (office/hybrid в другой стране, без релокации) ·
   `RELOC_UNKNOWN` (office/hybrid, страну не определить — НЕ вердикт: без штрафа/плашки, только автопилот → needs_manual);
   `apply_relocation_penalty(scores, verdicts, penalty)` (новый dict, clamp 0, «; штраф −N: …» в reason); `RELOCATION_BADGE`;

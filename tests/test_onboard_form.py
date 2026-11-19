@@ -536,37 +536,10 @@ def test_contacts_parsing_and_profile_round_trip():
     assert form.apply_answers({"contacts": "bad"}, values)["contacts"] == values["contacts"]
 
 
-def test_sync_free_fields_derives_text_from_answers():
-    profile = {"seniority": "stale CV text", "salary_expectation": "stale", "location": "stale city",
-               "work_format": "office", "scoring": {
-                   "grade": "senior", "location_country": "France",
-                   "salary_expectations": [{"amount": 2500.0, "currency": "EUR", "period": "month"}]}}
-    result = form.sync_free_fields(profile, {"France": "Франция"})
-    assert result["seniority"] == "Senior"
-    assert result["salary_expectation"] == "от 2500 EUR/мес"
-    assert result["location"] == "Франция"
-    assert "work_format" not in result
-    assert profile["seniority"] == "stale CV text" and "work_format" in profile
-
-
-def test_sync_free_fields_empties_text_without_valid_source():
-    result = form.sync_free_fields({"seniority": "old", "salary_expectation": "от 1 USD", "location": "City",
-                                    "scoring": {"grade": "unknown", "salary_expectations": [{"amount": -1}]}},
-                                   {"France": "Франция"})
-    assert result["seniority"] == "" and result["salary_expectation"] == "" and result["location"] == ""
-
-
 def test_old_profile_yaml_with_work_format_still_loads():
     profile = Profile.model_validate({"headline": "x", "work_format": "remote"})
     assert profile.headline == "x"
     assert "work_format" not in Profile.model_fields
-
-
-def test_sync_free_fields_location_without_russian_name_warns(caplog):
-    profile = {"scoring": {"location_country": "France"}}
-    assert form.sync_free_fields(profile, {})["location"] == "France"
-    assert "No Russian name for country 'France'" in caplog.text
-    assert form.sync_free_fields(profile, {"France": "Франция"})["location"] == "Франция"
 
 
 def test_country_reject_carries_list_items():

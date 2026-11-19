@@ -218,7 +218,7 @@ I/O-оболочка анкеты: приём CV, вопросы, сводка, 
   `corrupt_view`, `current_view(draft, refs)` (повтор текущего шага — «Продолжить»).
 - `summary_values(draft)` — ответы + значения из черновика CV для необязательных полей, которые не спрашивались;
   `effective_profile(draft)`, `finish_ready(draft, refs)`, `missing_titles(draft, refs)`, `final_profile(draft, refs)`, `final_profile_over(base, draft, refs)` (#163: ответы поверх текущего файла профиля для повторной анкеты), `redo_roles_changed(draft)`
-  (`apply_answers` + `sync_free_fields` с `refs.country_names_ru`), `final_problems(profile)`, `with_hh_roles(draft, selection)`,
+  (`apply_answers`; устаревшие ключи `LEGACY_PROFILE_KEYS` из файла профиля удаляются, #160), `final_problems(profile)`, `with_hh_roles(draft, selection)`,
   `target_role_names(draft)`, `roles_line(roles)`, `roles_warning(source)`, `key_base(profile)` (латиница и цифры первой
   подходящей целевой роли / headline, до двух слов, ≤ 16 символов, иначе `profile`), `unique_key(base, taken)` (суффикс
   `_2`, `_3`…; не `local`, не с `_`, не зарезервированное имя Windows), `utcnow()`.
@@ -498,12 +498,8 @@ CV, загруженный в бот, сохраняется как файл д�
 - `is_filled(field, value, refs=None)` — значение заполнено, только если переживает запись и чтение поля (`store` →
   `read`: членство в справочнике, форма списка, зарплаты, смежных ролей) и рендерится; с `refs` страна / гражданство /
   страны переезда дополнительно сверяются со справочником. `prefill_text(field, draft, value=…)` — подстановка текстом
-  (из черновика или переданное значение; список строк — через запятую; `None`, если нет). `sync_free_fields(profile_dict,
-  country_names_ru)` — копия профиля, где свободные поля пересчитаны из ответов (решение владельца 14.11): `seniority` =
-  подпись грейда, `salary_expectation` = «от 2000 USD/мес», `location` = страна проживания ПО-РУССКИ из
-  `cfg.onboard_form.country_names_ru` (поиск региона HH `search_areas` ищет по русским названиям справочника hh.ru; нет
-  русского названия → WARN и каноническое английское); нет источника → пустая строка (не выдумывать и не держать устаревший текст CV); `work_format`
-  удаляется. Потребители (`core/text_gen.py`, `core/scoring.py`) не менялись.
+  (из черновика или переданное значение; список строк — через запятую; `None`, если нет). (`sync_free_fields` — мост К2 к свободным `seniority`/`salary_expectation`/`location` — удалён 19.11, #160: потребители
+  читают структурные поля анкеты.)
 - `unfilled_required(values, draft=None, refs=None)` — ключи незаполненных обязательных полей; `can_finish(values, draft=None, refs=None)` —
   можно ли нажать «Да, дальше» (решение 16а: после «Пропустить пока» анкета идёт дальше, но закончить нельзя, пока
   есть незаполненное обязательное поле). `missing_fields(profile)` — то же по готовому профилю.

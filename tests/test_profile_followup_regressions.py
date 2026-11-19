@@ -39,8 +39,8 @@ def test_missing_roles_alert_has_profile_path_only():
 def test_letters_use_profile_relocation_preset():
     cfg = Config()
     cfg.scoring_v2.country_groups = {'custom': ['Germany']}
-    ready = Profile(location='Yerevan', scoring={'relocation_ready': ['custom']})
-    other = Profile(location='Yerevan', scoring={'relocation_ready': []})
+    ready = Profile(location_phrase_en='in Yerevan', scoring={'location_country': 'Armenia', 'relocation_ready': ['custom']})
+    other = Profile(location_phrase_en='in Yerevan', scoring={'location_country': 'Armenia', 'relocation_ready': []})
     from core.text_gen import _code_lines
     for profile, expected in ((ready, False), (other, True)):       # #262: вопрос о релокации — кодовая строка
         lines = _code_lines(profile, 'On-site in Berlin', russian=False, cfg=cfg)
@@ -51,10 +51,10 @@ def test_deferred_card_uses_selected_profile():
     from part_tg_outreach import tg_deferred_card
     cfg = Config()
     cfg.scoring_v2.country_aliases = {'Deutschland': 'Germany'}
-    profile = Profile(location='Yerevan', scoring={'relocation_ready': ['Deutschland']})
+    profile = Profile(scoring={'location_country': 'Armenia', 'relocation_ready': ['Deutschland']})
     row = {'id': 1, 'text': 'On-site in Berlin'}
-    assert RELOCATION_BADGE not in tg_deferred_card(row, profile.location, profile=profile, cfg=cfg)
-    assert RELOCATION_BADGE in tg_deferred_card(row, profile.location, profile=Profile(), cfg=cfg)
+    assert RELOCATION_BADGE not in tg_deferred_card(row, 'Armenia', profile=profile, cfg=cfg)
+    assert RELOCATION_BADGE in tg_deferred_card(row, 'Armenia', profile=Profile(), cfg=cfg)
 
 
 def test_relocation_cache_reuses_and_invalidates_preset(caplog, monkeypatch):

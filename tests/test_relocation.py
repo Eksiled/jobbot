@@ -193,7 +193,7 @@ def test_onsite_vocabulary_and_remote_precedence(text):
 def test_relocation_question_has_no_letter_warnings(letter):
     assert not detect_flags(letter)
     assert not cover_gap_warning(letter)
-    assert not from_profile(Profile(location='Белград')).check(letter)
+    assert not from_profile(Profile(scoring={'location_country': 'Serbia'})).check(letter)
 
 
 @pytest.mark.parametrize(('text', 'raw_score', 'cut'), [
@@ -202,7 +202,7 @@ def test_relocation_question_has_no_letter_warnings(letter):
 def test_monitor_delivery_relocation(tmp_path, monkeypatch, text, raw_score, cut):
     text += '\nОбязанности: подбор'
     db = DB(tmp_path / 'delivery.sqlite')
-    profile = Profile(location='Белград; готов к переезду: Кипр', filter_keywords=['подбор'])
+    profile = Profile(scoring={'location_country': 'Serbia'}, filter_keywords=['подбор'])
     sent = AsyncMock()
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=sent),
         textgen=SimpleNamespace(match_score=Mock(return_value=(raw_score, 'match'))),
@@ -280,7 +280,7 @@ def test_cards():
     (POST + ' релокационный пакет', False), ('Работа в офисе в Белграде', False)])
 def test_code_lines_relocation_question(text, expected):
     """#262: вопрос о релокации — кодовая строка (офис/гибрид в другой стране); не зависит от нейросети."""
-    lines = _code_lines(Profile(location=LOCATION), text, russian=True, cfg=Config())
+    lines = _code_lines(Profile(scoring={'location_country': 'Serbia'}, location_phrase_ru='в Белграде'), text, russian=True, cfg=Config())
     assert any('предусмотрена ли помощь с релокацией?' in line.lower() for line in lines) is expected
     assert not any(detect_flags(line) for line in lines)
 
@@ -289,13 +289,13 @@ def test_code_lines_relocation_question(text, expected):
 def test_code_lines_tolerate_missing_location(location):
     profile = SimpleNamespace(style={})
     if location != 'missing':
-        profile.location = location
+        profile.scoring = {'location_country': location}
     assert _code_lines(profile, POST, russian=True, cfg=Config()) == []
 
 
 def test_hh_analysis_preserves_raw_best_and_reselects_winner():
-    profiles = {'abroad': SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'}),
-                'local': SimpleNamespace(location='Кипр', scoring={'format_preference': 'office'})}
+    profiles = {'abroad': SimpleNamespace(scoring={'location_country': 'Serbia', 'format_preference': 'office'}),
+                'local': SimpleNamespace(scoring={'location_country': 'Cyprus', 'format_preference': 'office'})}
     ctx = SimpleNamespace(app=SimpleNamespace(profiles=profiles, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50 if profile is profiles['abroad'] else 40, 'reason': 'match'}))
@@ -307,7 +307,7 @@ def test_hh_analysis_preserves_raw_best_and_reselects_winner():
 
 
 def test_hh_analysis_exposes_raw_score_for_threshold():
-    profile = SimpleNamespace(location=LOCATION, scoring={'format_preference': 'office'})
+    profile = SimpleNamespace(scoring={'location_country': 'Serbia', 'format_preference': 'office'})
     ctx = SimpleNamespace(app=SimpleNamespace(profiles={'one': profile}, cfg=SimpleNamespace(
         general=GeneralCfg())), textgen=SimpleNamespace(analyze_vacancy=lambda text, profile:
         {'score': 50, 'reason': 'match'}))
@@ -334,7 +334,7 @@ def test_autopilot_blocks_before_prepare(monkeypatch, text, reason):
     db.tg_outreach_autopilot_candidates.return_value = [vacancy]
     db.get_tg_vacancy.return_value = vacancy
     profile, _ = profiles()
-    profile.location = LOCATION
+    profile.scoring['location_country'] = 'Serbia'
     profile.headline = 'Recruiter'
     cfg = Config()
     cfg.general.autopilot.tg_outreach = True
@@ -363,7 +363,7 @@ def test_autopilot_remote_reaches_prepare(monkeypatch):
     profile, _ = profiles()
     profile.headline = 'Recruiter'
     profile.target_roles = ['Recruiter']
-    profile.location = LOCATION
+    profile.scoring['location_country'] = 'Serbia'
     ctx = SimpleNamespace(db=db, log=Mock(), app=SimpleNamespace(
         profile=profile, profile_for=lambda key: profile, cfg=cfg))
     prepare = AsyncMock(return_value=None)
@@ -384,6 +384,7 @@ def test_autopilot_missing_profile_location_is_unknown(monkeypatch):
     cfg.general.autopilot.tg_outreach = True
     cfg.tg_outreach.autopilot_quiet_start = cfg.tg_outreach.autopilot_quiet_end = 0
     profile, _ = profiles()
+    profile.scoring.pop('location_country')
     profile.headline = 'Recruiter'
     profile.target_roles = ['Recruiter']
     ctx = SimpleNamespace(db=db, log=Mock(), notifier=SimpleNamespace(send=AsyncMock()),

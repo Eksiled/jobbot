@@ -24,7 +24,7 @@
   контакт. Из `llm_parts` берутся только `answers`/`hook`/`why_me`.
 
 **`letter_checks`** — `Issue(code, label, snippet, blocking, piece)`; `profile_numbers(profile)` — числа из фактических полей
-профиля (`FACT_FIELDS`: headline, summary, skills, metrics, experience, education, languages, domains, seniority; зарплата и
+профиля (`FACT_FIELDS`: headline, summary, skills, metrics, experience, education, languages, domains; зарплата и
 примеры вакансий — нет); `check_letter(...)` → блокирующие, затем предупреждения.
 - Блокирующие: `number_not_in_profile` (нормализация «86%»/«86 %»/«6 лет»/«1,5») · `too_long` · `banned_phrase`
   (`banned_phrases` + `extra_ban`, нормализация ё/регистр/тире, по границе слова) · `gap_admission` (`gap_patterns`) · `gender`

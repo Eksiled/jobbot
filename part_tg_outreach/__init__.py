@@ -57,7 +57,7 @@ from core.scoring import (
     profile_choices_for_vacancy,
     profile_for_vacancy,
 )
-from core.scoring_v2 import missing_scoring_fields
+from core.scoring_v2 import missing_scoring_fields, profile_country
 from core.text_gen import (
     company_leak_warning,
     cover_gap_warning,
@@ -417,7 +417,7 @@ async def outreach_task(ctx, vac_id):
             if decision.action != "skip":
                 await ctx.notifier.send("Пустой или неподтверждённый черновик не отправлен.")
                 return
-        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, getattr(profile_for_vacancy(ctx, vacancy), 'location', ''), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, vacancy), cfg=ctx.app.cfg), TG_TRIAGE_OPTIONS,
+        choice = await ctx.notifier.triage(tg_deferred_card(vacancy, profile_country(profile_for_vacancy(ctx, vacancy)), ctx_profiles(ctx), profile=profile_for_vacancy(ctx, vacancy), cfg=ctx.app.cfg), TG_TRIAGE_OPTIONS,
                                           header="Аутрич отменён — что делаем с вакансией?")
         if choice == "write":
             continue

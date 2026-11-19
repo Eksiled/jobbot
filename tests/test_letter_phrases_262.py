@@ -254,12 +254,12 @@ def test_judge_prompt_covers_improve_vs_create_and_stage_swap():
     assert "до оффера" in prompt and "класс 3" in prompt
 
 
-def test_location_line_uses_ready_phrase_else_city():
+def test_location_line_uses_ready_phrase_only():
     from core import text_gen
     ru = SimpleNamespace(location_phrase_ru="в Ереване", location_phrase_en="in Yerevan")
-    assert text_gen._where(ru, "Ереван", True) == "в Ереване" and text_gen._where(ru, "Ереван", False) == "in Yerevan"
+    assert text_gen._where(ru, True) == "в Ереване" and text_gen._where(ru, False) == "in Yerevan"
     empty = SimpleNamespace(location_phrase_ru="", location_phrase_en="")
-    assert text_gen._where(empty, "Ереван", True) == "в городе Ереван" and text_gen._where(empty, "Yerevan", False) == "in Yerevan"
+    assert text_gen._where(empty, True) == "" and text_gen._where(empty, False) == ""
     assert text_gen._RELOCATION_LINE[True].format(where="в Ереване") == "Сейчас я в Ереване. Предусмотрена ли помощь с релокацией?"
     assert text_gen._LOCATION_LINE_CODE[True].format(where="в Ереване") == "Нахожусь в Ереване."
 

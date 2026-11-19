@@ -4,7 +4,7 @@ import pytest
 
 from core.autopilot import _format_block, autopilot_checks
 from core.config import Config, Profile
-from core.onboard_form import field_by_key, sync_free_fields
+from core.onboard_form import field_by_key
 from core.scoring_v2 import (
     EMPLOYMENTS,
     FORMAT_CHOICES,
@@ -104,7 +104,6 @@ def test_format_max_and_filters():
 def test_form_and_text():
     p = profile(grade=["lead", "junior"], format_preference=["remote_only", "office"])
     assert _candidate_grade(p) == "junior, lead"
-    assert sync_free_fields({"scoring": p.scoring}, {})["seniority"] == "Junior, Lead"
     assert "Рассматриваю удалённую" not in _format_location_active(p, "вакансия", russian=True)[0]
     field = field_by_key("format_preference")
     obj = {}

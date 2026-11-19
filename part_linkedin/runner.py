@@ -21,11 +21,12 @@ from core.timeutils import local_hour, tz_of
 from part_linkedin.logic import (
     backoff_hours_for,
     default_queries,
+    effective_posted_within,
     format_card,
     is_fresh,
     is_stale_pending,
     is_transient_analysis,
-    last_pass_state,
+    last_pass_due,
     location_country,
     location_in_profile_countries,
     next_sleep_seconds,
@@ -37,7 +38,6 @@ from part_linkedin.logic import (
     remote_anywhere,
     rotation_cycle_hours,
     scoring_text,
-    seconds_until_due,
     work_format_of,
 )
 from part_linkedin.source import (
@@ -223,7 +223,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
         try:
             now = datetime.now(UTC)
             stale_ids = [row['linkedin_id'] for row in ctx.db.linkedin_pending_ages()
-                         if is_stale_pending(row['posted_at'], row['created_at'], now, cfg.pending_stale_days)]
+                         if is_stale_pending(row['posted_at'], row['created_at'], now, cfg.pending_stale_days,
+                                             tz_of(ctx.app.cfg))]
             counts['stale'] = ctx.db.linkedin_mark_stale(stale_ids)
             if counts['stale']:
                 ctx.log.info('[linkedin] expired %s stale pending vacancies', counts['stale'])
@@ -258,7 +259,8 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                  for q in queries],
                 locations,
             )
-            window = parse_posted_within(cfg.posted_within)
+            posted_within = effective_posted_within(cfg.posted_within, cfg.pending_stale_days)
+            window = parse_posted_within(posted_within)
             effective_pages = min(cfg.pages_per_query, cfg.max_pages)
             cycle_hours = rotation_cycle_hours(
                 len(pairs), cfg.pages_per_query, cfg.max_pages, cfg.interval_hours,
@@ -284,7 +286,7 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                 for page in range(effective_pages):
                     if counts['pages'] >= cfg.max_pages:
                         break
-                    vacancies = await request(source.search, query, location, cfg.posted_within, page * 10)
+                    vacancies = await request(source.search, query, location, posted_within, page * 10)
                     counts['pages'] += 1
                     counts['found'] += len(vacancies)
                     ctx.db.set_meta('linkedin_markup_fail_streak', '0')
@@ -297,7 +299,9 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                             continue
                         now = datetime.now(UTC)
                         filtered = not is_fresh(vac.posted_at, now, cfg.max_age_days)
-                        stale = not filtered and is_stale_pending(vac.posted_at, None, now, cfg.pending_stale_days)
+                        stale = not filtered and is_stale_pending(
+                            vac.posted_at, None, now, cfg.pending_stale_days, tz_of(ctx.app.cfg),
+                        )
                         fields = asdict(vac)
                         fields['norm_key'] = norm_key(vac.company, vac.title)
                         fields['search_origin'] = 'worldwide' if _is_worldwide(location) else 'country'
@@ -476,11 +480,9 @@ async def linkedin_loop(ctx):
                 else:
                     last = ctx.db.get_meta('linkedin_last_pass_at')
                     now = datetime.now(UTC)
-                    state = last_pass_state(last, now)
-                    remaining = seconds_until_due(last, now, cfg.interval_hours)
+                    state, remaining = last_pass_due(last, now, cfg.interval_hours)
                     if state == 'invalid':
                         ctx.log.warning('[linkedin] invalid last pass timestamp')
-                        remaining = 0
                     elif state == 'future':
                         ctx.log.warning('[linkedin] last pass timestamp in the future')
                         ctx.db.set_meta('linkedin_last_pass_at', now.isoformat())

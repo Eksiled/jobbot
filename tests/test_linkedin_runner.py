@@ -33,6 +33,38 @@ def setup(tmp_path, monkeypatch):
     db.close()
 
 
+@pytest.mark.parametrize(('override', 'expected'), [(None, 'r172800'), ('r604800', 'r604800')])
+def test_search_window_derived_or_overridden(setup, override, expected):
+    ctx, source, _ = setup
+    ctx.app.cfg.linkedin.pending_stale_days = 2
+    ctx.app.cfg.linkedin.posted_within = override
+    asyncio.run(runner.run_linkedin_pass(ctx, source))
+    assert source.search.await_args.args[2] == expected
+
+
+def test_pending_date_only_expiry_uses_owner_timezone(setup, monkeypatch):
+    ctx, source, _ = setup
+    ctx.app.cfg.general.timezone = 'Asia/Yerevan'
+    ctx.app.cfg.linkedin.pending_stale_days = 2
+    fields = asdict(source.search.return_value[0])
+    fields['posted_at'] = '2024-01-03'
+    ctx.db.linkedin_insert(fields, 'pending')
+    source.search.return_value = []
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2024, 1, 5, 22, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(runner, 'datetime', FrozenDatetime)
+    result = asyncio.run(runner.run_linkedin_pass(ctx, source))
+
+    # January 6 in Yerevan is three calendar days later; UTC is still January 5.
+    assert result['stale'] == 1
+    assert ctx.db.linkedin_get('1')['status'] == 'stale'
+    source.fetch_detail.assert_not_awaited()
+
+
 def test_delivery_unclear_rotation_and_pause(setup):
     ctx, source, sleep = setup
     result = asyncio.run(runner.run_linkedin_pass(ctx, source))

@@ -1,5 +1,6 @@
 """Parsing and presentation for LinkedIn guest vacancies."""
 import logging
+import math
 import re
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -28,33 +29,29 @@ def _parse_iso(value):
         return None
 
 
-def last_pass_state(last_iso, now):
+def last_pass_due(last_iso, now, interval_hours):
     if not last_iso:
-        return 'absent'
+        return 'absent', 0
     last = _parse_iso(last_iso)
     if last is None:
-        return 'invalid'
+        return 'invalid', 0
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    return 'future' if (last - now).total_seconds() > 60 else 'ok'
+    interval = interval_hours * 3600
+    if (last - now).total_seconds() > 60:
+        return 'future', interval
+    return 'ok', min(interval, max(0, interval - (now - last).total_seconds()))
 
 
 def backoff_hours_for(streak, steps):
     return steps[min(max(streak, 1), len(steps)) - 1]
 
 
-def seconds_until_due(last_iso, now, interval_hours):
-    if not last_iso:
-        return 0
-    last = _parse_iso(last_iso)
-    if last is None:
-        return None
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-    return min(interval_hours * 3600, max(0, interval_hours * 3600 - (now - last).total_seconds()))
+def effective_posted_within(posted_within, pending_stale_days):
+    return posted_within or f'r{math.ceil(pending_stale_days * 86400)}'
 
 
-def is_stale_pending(posted_at, created_at, now, days):
+def is_stale_pending(posted_at, created_at, now, days, tz=UTC):
     date = _parse_iso(posted_at)
     date_only = date is not None and isinstance(posted_at, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', posted_at)
     date = date or _parse_iso(created_at)
@@ -63,7 +60,7 @@ def is_stale_pending(posted_at, created_at, now, days):
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     if date_only:
-        return (now.date() - date.date()).days > days
+        return (now.astimezone(tz).date() - date.date()).days > days
     return now - date > timedelta(days=days)
 
 

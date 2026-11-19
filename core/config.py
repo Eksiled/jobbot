@@ -237,7 +237,7 @@ class LinkedInCfg(BaseModel):
         'EU': 'European Union', 'UAE': 'United Arab Emirates', 'Georgia': 'Tbilisi, Georgia',
         'Armenia': 'Yerevan, Armenia',
     })
-    posted_within: str = 'r604800'
+    posted_within: str | None = None
     interval_hours: float = Field(8, gt=0)
     hours: IntPair = Field(default_factory=lambda: [9, 23])
     max_pages: int = Field(6, ge=1, le=20)

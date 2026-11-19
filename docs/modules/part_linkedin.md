@@ -80,7 +80,7 @@
   **Очередь (#273, 19.11):** в начале прохода `pending` старше `pending_stale_days` (по `posted_at`, нет/не разбирается — `created_at`;
   обе даты не разбираются → остаётся `pending`, класс B) → статус `stale` одним UPDATE (`is_stale_pending`, `linkedin_pending_ages`,
   `linkedin_mark_stale(ids)` — пачки по 500, один коммит); то же правило при вставке результата поиска. LinkedIn отдаёт `posted_at` датой без
-  времени: такая дата сравнивается по календарным дням (`сегодня − дата > pending_stale_days`), иначе разбор как полночь UTC старил бы
+  времени: такая дата сравнивается по календарным дням (`сегодня − дата > pending_stale_days`), день считается в часовом поясе `general.timezone` (`tz_of`), не в UTC; иначе разбор как полночь UTC старил бы
   вакансию до суток и край окна поиска сразу уходил бы в `stale`; полные метки — `now − t > дней`. Счётчик `stale` —
   НЕ отказ, в воронку/метрики не входит. Затем `pending > max_pending` → поиск в этом проходе пропущен (счётчик `search_skipped`,
   курсор не двигается), дочитывание идёт. `linkedin_pending` — сначала свежие (`created_at DESC`), чтобы карточки не отставали на дни.
@@ -97,8 +97,8 @@
 - `backoff_time(ctx) -> str|None` — конец активного бэкоффа в часовом поясе владельца (HH:MM), иначе None.
 - `linkedin_loop(ctx)` — фон (`core.background`, имя `linkedin`): старт через 180 с; выключено/мониторинг на паузе → 10 мин; вне
   `hours` → 15 мин; активный бэкофф → сон до его конца (мин. 10 мин); после успешного прохода (kv `linkedin_last_pass_at`, пишется только
-  при результате `ok`, в т.ч. ручного) не прошло `interval_hours` → сон до срока (`seconds_until_due`, не больше `interval_hours`;
-  `last_pass_state`: кривая метка → WARN и проход, метка в будущем (>60 с) → WARN, метка перезаписывается текущим временем и сон `interval_hours` — класс B, цикл не засыпает молча) —
+  при результате `ok`, в т.ч. ручного) не прошло `interval_hours` → сон до срока (`last_pass_due(last, now, interval_hours) -> (state, seconds)` — один разбор метки, не больше `interval_hours`;
+  кривая метка → WARN и проход, метка в будущем (>60 с) → WARN, метка перезаписывается текущим временем и сон `interval_hours` — класс B, цикл не засыпает молча) —
   рестарт бота не даёт внеочередного прохода (#273); иначе проход и сон ~`interval_hours` (джиттер ±20%); сбой → 30 мин.
 - `linkedin_card(ctx, row)` / `linkedin_card_minimal(row)` — карточка из строки БД (общая для доставки и `/deferred`) и запасная без
   разбора JSON. Кросс-дубль: `hh_status_by_key`, иначе `habr_status_by_key` по `norm_key` — **помечаем, не скрываем**.
@@ -124,7 +124,7 @@
 
 ## Конфиг — `linkedin:` (`core/config.LinkedInCfg`)
 `enabled` (false) · `source` ('guest') · `queries` ([] → из профилей) · `append_remote` (true) · `locations` ([] → страны профилей + Worldwide; непустой = ручной список) · `location_names` (EU→European Union, UAE→United Arab Emirates, Georgia→«Tbilisi, Georgia» — иначе LinkedIn берёт штат США, Armenia→«Yerevan, Armenia» — иначе город в Колумбии) · `min_match_score` (70, #140) ·
-`posted_within` ('r604800' = неделя, параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
+`posted_within` (None → окно выводится из `pending_stale_days`: `effective_posted_within` → 'r259200' при 3 днях, чтобы окно и срок устаревания не разъезжались; явное значение — переопределение; параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
 `max_details` (15) · `request_pause` ([6,12]) · `backoff_steps_hours` ([2,4,8], #273; заменил `backoff_hours`) · `max_pending` (45 — длиннее очередь → поиск пропускается) · `pending_stale_days` (3 — старше → `stale`; решение владельца «4б» 19.11) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `dedup_window_days` (7) · `dedup_text_words` (60) · `dedup_min_words` (8) · `dedup_text_overlap` (0.8) ·
 `proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_backoff_streak`, `linkedin_last_pass_at`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
 

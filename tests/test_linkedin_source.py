@@ -60,4 +60,4 @@ def test_markup_change_has_dedicated_exception(monkeypatch):
     monkeypatch.setattr('part_linkedin.source._get', lambda url: '<html>' + 'x' * 60 + '</html>')
     with pytest.raises(LinkedInMarkupChanged, match='unexpected search response'):
         asyncio.run(GuestHttpSource().search('a', 'b', 'r604800', 0))
-    assert LinkedInCfg().posted_within == 'r604800'
+    assert LinkedInCfg().posted_within is None

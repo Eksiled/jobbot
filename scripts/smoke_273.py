@@ -23,8 +23,9 @@ def check_273(install) -> list:
         return [s.skip(SECTION, 'очередь', 'базы нет')]
 
     from core.db import DB
+    from core.timeutils import tz_of
     from part_linkedin import runner
-    from part_linkedin.logic import backoff_hours_for, is_stale_pending, seconds_until_due
+    from part_linkedin.logic import backoff_hours_for, is_stale_pending, last_pass_due
     from part_linkedin.source import LinkedInMarkupChanged, LinkedInUnavailable
 
     class Source:
@@ -78,13 +79,13 @@ def check_273(install) -> list:
             now = datetime.now(UTC)
             rows = db.linkedin_pending_ages()
             predicted = sum(is_stale_pending(row['posted_at'], row['created_at'], now,
-                                             li.pending_stale_days) for row in rows)
+                                             li.pending_stale_days, tz_of(install.cfg)) for row in rows)
             pending_before_work = len(rows) - predicted
             attempts = {row['linkedin_id']: row['attempts'] for row in db.conn.execute(
                 "SELECT linkedin_id, attempts FROM linkedin_vacancies WHERE status='pending'")}
             counts = asyncio.run(runner.run_linkedin_pass(ctx, source))
             remaining_stale = sum(is_stale_pending(row['posted_at'], row['created_at'], now,
-                                                   li.pending_stale_days)
+                                                   li.pending_stale_days, tz_of(install.cfg))
                                   for row in db.linkedin_pending_ages())
             results = []
             good = counts['stale'] == predicted and remaining_stale == 0
@@ -126,13 +127,13 @@ def check_273(install) -> list:
             results.append((s.ok if pauses_ok else s.fail)(SECTION, 'пауза растёт',
                            f"результаты проходов: {', '.join(pass_results)}"))
             now = datetime.now(UTC)
-            due = seconds_until_due((now - timedelta(hours=li.interval_hours / 2)).isoformat(), now, li.interval_hours)
+            state, due = last_pass_due((now - timedelta(hours=li.interval_hours / 2)).isoformat(), now, li.interval_hours)
             good = (all(result == 'unavailable' for result in pass_results)
                     and all(value == last_pass for value in pass_times)
-                    and due is not None and due > 0 and seconds_until_due(None, now, li.interval_hours) == 0)
+                    and state == 'ok' and due > 0 and last_pass_due(None, now, li.interval_hours) == ('absent', 0))
             results.append((s.ok if good else s.fail)(SECTION, 'время прохода', f'до следующего: {due} с'))
-            future_due = seconds_until_due('2099-01-01T00:00:00Z', now, li.interval_hours)
-            results.append((s.ok if future_due == li.interval_hours * 3600 else s.fail)(
+            future_state, future_due = last_pass_due('2099-01-01T00:00:00Z', now, li.interval_hours)
+            results.append((s.ok if future_state == 'future' and future_due == li.interval_hours * 3600 else s.fail)(
                 SECTION, 'будущее время', f'задержка: {future_due} с'))
 
             class MarkupSource(Source):

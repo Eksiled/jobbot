@@ -268,7 +268,7 @@ linkedin:
   locations: []               # пусто: страны из профилей + Worldwide только для remote anywhere
   location_names: {EU: European Union, UAE: United Arab Emirates, Georgia: 'Tbilisi, Georgia', Armenia: 'Yerevan, Armenia'}
   min_match_score: 70   # свой порог LinkedIn
-  posted_within: r604800       # период публикации LinkedIn
+  posted_within: null   # пусто: окно = pending_stale_days (r259200 при 3 днях)
   interval_hours: 8
   hours: [9, 23]              # часы поиска
   max_pages: 6

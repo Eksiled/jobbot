@@ -321,8 +321,10 @@ def test_probe_builds_single_attempt_provider(monkeypatch):
     builder = Mock()
     monkeypatch.setattr(probe, "build_textgen", builder)
     cfg = ModelsCfg(request_attempts=3)
-    app = SimpleNamespace(cfg=SimpleNamespace(models=cfg), settings=object(),
+    names = {"Serbia": "Сербия"}
+    app = SimpleNamespace(cfg=SimpleNamespace(models=cfg, onboard_form=SimpleNamespace(country_names_ru=names)), settings=object(),
                           profile=object(), profiles={})
     probe._build_probe_textgen(app, object())
     assert builder.call_args.args[0].request_attempts == 1
+    assert builder.call_args.kwargs["country_names_ru"] == names
     assert cfg.request_attempts == 3

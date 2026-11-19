@@ -1741,7 +1741,7 @@ def test_ten_roles_and_ten_translations_accepted():
     result = fs.on_button(result.draft, f"oform:f:{ROLES_FI}:tr:0", refs, assist)
     assert len(result.draft["answers"]["target_roles"]) == 20
     assert result.draft["field"] == "adjacent_roles"
-    profile = fs.final_profile(result.draft, refs)
+    profile = fs.final_profile(result.draft)
     assert len(profile["target_roles"]) == 20 and fs.key_base(profile) == "role_1"
     assert "Роль 10" in fs.summary_view(result.draft, refs).text
 

@@ -74,7 +74,8 @@ async def main() -> None:
     # Провайдер генерации/фильтра: фабрика по config.models + секретам (deepseek боевой
     # + ollama-фолбэк; поддержаны gemini/anthropic). None -> только keyword-фильтр.
     textgen = build_textgen(app.cfg.models, app.settings, db=db, log=log,
-                            profiles=[app.profile, *app.profiles.values()])
+                            profiles=[app.profile, *app.profiles.values()],
+                            country_names_ru=app.cfg.onboard_form.country_names_ru)
     scheduler = _build_scheduler(app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)

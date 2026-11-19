@@ -119,7 +119,8 @@ class CountingTextGen:
 
 def _build_probe_textgen(app, log):
     return build_textgen(app.cfg.models.model_copy(update={"request_attempts": 1}), app.settings,
-                         db=None, log=log, profiles=[app.profile, *app.profiles.values()])
+                         db=None, log=log, profiles=[app.profile, *app.profiles.values()],
+                         country_names_ru=app.cfg.onboard_form.country_names_ru)
 
 
 async def classify_records(records, app, textgen, *, use_llm, llm_cap, log):

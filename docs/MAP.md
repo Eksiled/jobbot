@@ -93,6 +93,7 @@
 | `part_onboard` → `core/config` (косвенно) | `reload_profiles` + revalidate v2 |
 | `part_onboard/form_flow` → `core/onboard_llm` → `text_gen` (косвенно) | проверка и предложения нейросети для анкеты |
 | `core/onboard_form` → `core/direction` | `DOMAIN_LABELS` / `map_target_domains` — шаг «Целевые сферы» кнопками, нераспознанное — явно (15.11) |
+| `part_tg_monitor/discovery` → `core/catalog` (`aggregator_streak`/`is_aggregator`) + `channel_onboard_io._existing_post` | агрегатор не получает тир auto/review — отказ до нейросети (#275, 19.11) |
 | `part_hh/runner` → `core/onboard_form` (`country_names_ru`) → `core/catalogs` | регион поиска HH — страна анкеты `scoring.location_country` → русское имя → точное совпадение с регионом HH (#160, 19.11); свободного `location` больше нет, релокация — `scoring_v2.profile_country` |
 | `main.py` → `build_textgen(country_names_ru=, country_groups=)` → `text_gen.render_profile` | страна и «Готов к переезду» по-русски, свои группы стран раскрываются в тексте профиля для нейросети (#160, 19.11) |
 | `part_onboard/form_flow` → `part_onboard/sources_flow` → `part_linkedin.source` | `probe_guest_search` — проверка доступности LinkedIn; запись источников — `core/config.set_override` (#177) |

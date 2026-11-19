@@ -1019,6 +1019,11 @@ def check_273(install: Install | None) -> list[Result]:
     return smoke_273.check_273(install)
 
 
+def check_275(install: Install | None) -> list[Result]:
+    from scripts import smoke_275
+    return smoke_275.check_275(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1059,6 +1064,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#272", "смоук: строка v2 в «Отложенных» и «Пропущенном» (копия БД)",
                          lambda: check_272(install))
     results += run_check("#273", "смоук: очередь LinkedIn (копия БД)", lambda: check_273(install))
+    results += run_check("#275", "смоук: discovery aggregator", lambda: check_275(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

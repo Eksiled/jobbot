@@ -73,7 +73,13 @@
   никого не осталось → `filtered`, `geo_cut`. **Охват поиска (13.11, #137):** `cfg.locations` пуст → локации = `profile_locations` + `Worldwide` (нет стран → только Worldwide + WARN). Вакансия, найденная только Worldwide-запросом (`search_origin != country`, в т.ч. NULL у старых строк), проходит, лишь если `location_in_profile_countries` или `remote_anywhere` (название/локация/описание); иначе `filtered` + `search_origin=scope_cut`, счётчик `geo_scope_cut` — ДО вызова LLM; если локация карточки — известная нецелевая страна и в названии/локации нет remote anywhere, отсечение ещё ДО запроса страницы вакансии (анти-бан). «anywhere in Spain / within Europe» — не anywhere. **#140 (13.11):** проверка страны — для ЛЮБОЙ выдачи: известная нецелевая страна карточки (или карточка и страница вакансии обе нецелевые) без remote anywhere → `scope_cut` (LinkedIn резолвит «Armenia» в город Armenia, Колумбия); нераспознанная локация у страновой выдачи проходит. Страна — `location_country(location, resolver)`: по ПОСЛЕДНЕМУ сегменту через запятую («Paris, Texas» → неизвестно, не Франция), без запятой — алиас в любом месте («Greater Hamburg Area» → Германия). Нераспознанная локация в ручном списке → WARN и для страновой выдачи отсечение по стране выключено на проход (Worldwide-правило остаётся). Целевые страны = страны профилей ∪ страны из ручного `linkedin.locations`. Порог доставки — свой `linkedin.min_match_score` (70), НЕ порог HH/резюме. Встреча из страновой выдачи → `linkedin_country_origin_many(ids)` (одним UPDATE на страницу): pending или `scope_cut` → `country` + обратно в `pending`. **Фильтр «1б» (12.11; #142 — без условия на профиль):** `office_cut(..., llm_format=v2.work_format, fmt=fmt)`: текстовый формат `unclear`, а v2 (факты LLM) говорит `office`/`hybrid`, и в тексте нет remote-сигнала (иначе «remote or hybrid» не режем) → `filtered` (только при `fmt == 'unclear'` и наличии LLM-формата; недоставленные `matched` из `linkedin_undelivered` не перепроверяются — описания в строке нет), счётчик `remote_cut_llm`, INFO «офис по разбору LLM»;
   v2 выключен / фактов нет / формат None → как раньше (карточка с «❓»). В итоге ручного прохода `remote_cut_llm` входит в «отсечено (офис/гибрид)».
   Пауза `request_pause` между ВСЕМИ HTTP-запросами, модульный `asyncio.Lock`. `LinkedInUnavailable` → стоп, результат `unavailable`,
-  kv `linkedin_backoff_until` = сейчас + `backoff_hours`; активный бэкофф проверяется и в начале прохода (результат `backoff`, 0 запросов).
+  kv `linkedin_backoff_until` = сейчас + ступень `backoff_steps_hours` по счётчику подряд-недоступностей kv `linkedin_backoff_streak`
+  (`backoff_hours_for(streak, steps)`: 2→4→8 ч, дальше последняя ступень; успешный проход сбрасывает счётчик в 0, #273); активный бэкофф
+  проверяется и в начале прохода (результат `backoff`, 0 запросов).
+  **Очередь (#273, 19.11):** в начале прохода `pending` старше `pending_stale_days` (по `posted_at`, нет/не разбирается — `created_at`;
+  обе даты не разбираются → остаётся `pending`, класс B) → статус `stale` (`is_stale_pending`, `linkedin_pending_ages`), счётчик `stale` —
+  НЕ отказ, в воронку/метрики не входит. Затем `pending > max_pending` → поиск в этом проходе пропущен (счётчик `search_skipped`,
+  курсор не двигается), дочитывание идёт. `linkedin_pending` — сначала свежие (`created_at DESC`), чтобы карточки не отставали на дни.
   Курсор ротации сдвигается только за ПОЛНОСТЬЮ обработанные пары (оборванная лимитом `max_pages` пара — первая в следующем проходе);
   пустой список пар → WARN, поиск пропущен. Итог → `action_log` (`linkedin`/`pass`).
 - Счётчики прохода включают `found` (всего карточек в выдаче за проход) и `matched` (подошло за проход) — для итога ручного запуска.
@@ -86,7 +92,9 @@
   (иначе второй ждал бы `_LOCK` и сразу гнал лишний полный проход); цикл на `busy` спит 10 мин, ручной запуск пишет «проход уже идёт (фоновый)».
 - `backoff_time(ctx) -> str|None` — конец активного бэкоффа в часовом поясе владельца (HH:MM), иначе None.
 - `linkedin_loop(ctx)` — фон (`core.background`, имя `linkedin`): старт через 180 с; выключено/мониторинг на паузе → 10 мин; вне
-  `hours` → 15 мин; активный бэкофф → сон до его конца (мин. 10 мин); иначе проход и сон ~`interval_hours` (джиттер ±20%); сбой → 30 мин.
+  `hours` → 15 мин; активный бэкофф → сон до его конца (мин. 10 мин); после успешного прохода (kv `linkedin_last_pass_at`, пишется только
+  при результате `ok`, в т.ч. ручного) не прошло `interval_hours` → сон до срока (`seconds_until_due`; кривая метка → WARN и проход) —
+  рестарт бота не даёт внеочередного прохода (#273); иначе проход и сон ~`interval_hours` (джиттер ±20%); сбой → 30 мин.
 - `linkedin_card(ctx, row)` / `linkedin_card_minimal(row)` — карточка из строки БД (общая для доставки и `/deferred`) и запасная без
   разбора JSON. Кросс-дубль: `hh_status_by_key`, иначе `habr_status_by_key` по `norm_key` — **помечаем, не скрываем**.
 - `card_kb(linkedin_id, url, scores=None)` — «🔗 Открыть» (URL) + «✅ Откликнулся вручную» (`liapplied:`), «📌 Отложить» (`lidefer:`)
@@ -112,8 +120,8 @@
 ## Конфиг — `linkedin:` (`core/config.LinkedInCfg`)
 `enabled` (false) · `source` ('guest') · `queries` ([] → из профилей) · `append_remote` (true) · `locations` ([] → страны профилей + Worldwide; непустой = ручной список) · `location_names` (EU→European Union, UAE→United Arab Emirates, Georgia→«Tbilisi, Georgia» — иначе LinkedIn берёт штат США, Armenia→«Yerevan, Armenia» — иначе город в Колумбии) · `min_match_score` (70, #140) ·
 `posted_within` ('r604800' = неделя, параметр `f_TPR`; повторы режет дедуп по linkedin_id) · `interval_hours` (8) · `hours` ([9,23]) · `max_pages` (6) · `pages_per_query` (1) ·
-`max_details` (15) · `request_pause` ([6,12]) · `backoff_hours` (2) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `dedup_window_days` (7) · `dedup_text_words` (60) · `dedup_min_words` (8) · `dedup_text_overlap` (0.8) ·
-`proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
+`max_details` (15) · `request_pause` ([6,12]) · `backoff_steps_hours` ([2,4,8], #273; заменил `backoff_hours`) · `max_pending` (45 — длиннее очередь → поиск пропускается) · `pending_stale_days` (7 — старше → `stale`) · `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `dedup_window_days` (7) · `dedup_text_words` (60) · `dedup_min_words` (8) · `dedup_text_overlap` (0.8) ·
+`proxy` (None, зарезервировано под браузерный источник). kv: `linkedin_query_cursor`, `linkedin_backoff_until`, `linkedin_backoff_streak`, `linkedin_last_pass_at`, `linkedin_markup_fail_streak`, `linkedin_markup_alerted`.
 
 ## Связи
 - **Зовёт:** `core/relocation` (`work_format`), `core/scoring_v2` (`effective_scoring`), `core/scoring` (`score_profiles`,
@@ -125,7 +133,7 @@
 
 ## Таблицы БД
 `linkedin_vacancies` (linkedin_id UNIQUE; title, company, company_slug, location, url, posted_at, salary, work_format, norm_key;
-статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error/repeat`; attempts, llm_errors; match_scores/best_key/best_score/
+статусы `pending/filtered/matched/below/deferred/declined/applied/gone/failed/error/repeat/stale` (`stale` — #273, устарела в очереди, не отказ); attempts, llm_errors; match_scores/best_key/best_score/
 analysis_info; delivered_at; `detail_salary` — с 12.11, ALTER в `_migrate`, пишется при дочитывании карточки для любого исхода; `desc_sig` — с 16.11 (B97), начало нормализованного описания, ALTER в `_migrate`; `search_origin` — с 13.11, `worldwide`/`country`, ALTER в `_migrate`; `outcome`/`outcome_at` — с 16.11 (#145), исход отклика через `/responded li:<id>`, ALTER в `_migrate`). Индекс `ix_linkedin_status` — в `_migrate`. Методы: `linkedin_seen_ids`, `linkedin_insert`,
-`linkedin_pending`, `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score`
+`linkedin_pending` (свежие первыми, #273), `linkedin_pending_ages` (#273), `linkedin_undelivered`, `linkedin_count`, `linkedin_bump_attempt`, `linkedin_bump_llm_error`, `linkedin_save_score`
 (+ work_format), `linkedin_mark_delivered`, `linkedin_set_status`, `linkedin_get`, `linkedin_deferred`, `linkedin_save_detail(id, salary, desc_sig)` (вместо `linkedin_save_detail_salary`), `linkedin_delivered_peers(norm_key, exclude_id)`, `linkedin_country_origin(id)` / `linkedin_country_origin_many(ids)` (13.11: строка pending или `scope_cut` увидена страновым запросом → `search_origin=country`, `status=pending`); `linkedin_save_score(..., search_origin=None)`; read-only `habr_status_by_key`.

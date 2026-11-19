@@ -1,6 +1,7 @@
 """Parsing and presentation for LinkedIn guest vacancies."""
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -17,6 +18,38 @@ from part_habr.logic import next_sleep_seconds as next_sleep_seconds
 from part_linkedin.source import LinkedInDetail, LinkedInVacancy
 
 _LOG = logging.getLogger(__name__)
+
+
+def _parse_iso(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
+def backoff_hours_for(streak, steps):
+    return steps[min(max(streak, 1), len(steps)) - 1]
+
+
+def seconds_until_due(last_iso, now, interval_hours):
+    if not last_iso:
+        return 0
+    last = _parse_iso(last_iso)
+    if last is None:
+        return None
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    return max(0, interval_hours * 3600 - (now - last).total_seconds())
+
+
+def is_stale_pending(posted_at, created_at, now, days):
+    date = _parse_iso(posted_at) or _parse_iso(created_at)
+    if date is None:
+        return False
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    return now - date > timedelta(days=days)
 
 
 def rotation_cycle_hours(n_pairs, pages_per_query, max_pages, interval_hours):

@@ -1,17 +1,54 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from core.config import Profile
 from core.relocation import work_format, work_format_signals
 from part_linkedin.logic import (
+    backoff_hours_for,
     default_queries,
     format_card,
     is_challenge_page,
+    is_stale_pending,
     parse_detail,
     parse_search,
     query_plan,
     rotation_cycle_hours,
+    seconds_until_due,
     work_format_of,
 )
+
+
+def test_backoff_steps_and_validation():
+    from pydantic import ValidationError
+
+    from core.config import LinkedInCfg
+
+    assert [backoff_hours_for(n, [2, 4, 8]) for n in (1, 2, 3, 4)] == [2, 4, 8, 8]
+    for steps in ([], [0], [-1], [float('nan')]):
+        with pytest.raises(ValidationError):
+            LinkedInCfg(backoff_steps_hours=steps)
+    assert LinkedInCfg(backoff_hours=10).backoff_steps_hours == [2, 4, 8]
+
+
+def test_seconds_until_due():
+    now = datetime(2026, 1, 10, tzinfo=UTC)
+    assert seconds_until_due(None, now, 2) == 0
+    assert seconds_until_due('', now, 2) == 0
+    assert seconds_until_due('invalid', now, 2) is None
+    assert seconds_until_due((now - timedelta(hours=3)).isoformat(), now, 2) == 0
+    assert seconds_until_due((now - timedelta(hours=1)).isoformat(), now, 2) == 3600
+    assert seconds_until_due((now + timedelta(hours=1)).isoformat(), now, 2) == 10800
+
+
+def test_stale_pending_date_fallback_and_boundary():
+    now = datetime(2026, 1, 10, tzinfo=UTC)
+    old = (now - timedelta(days=8)).isoformat()
+    boundary = (now - timedelta(days=7)).isoformat()
+    assert is_stale_pending(old, now.isoformat(), now, 7)
+    assert is_stale_pending('invalid', old, now, 7)
+    assert not is_stale_pending(boundary, old, now, 7)
+    assert not is_stale_pending('invalid', 'invalid', now, 7)
 
 
 def test_profile_locations_inherit_map_and_deduplicate():

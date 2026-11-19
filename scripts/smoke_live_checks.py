@@ -18,6 +18,7 @@
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
+Смоук #273 — копия БД, фейковый источник с 429, без сети; живая проба — 1 запрос только при JOBBOT_SMOKE_LINKEDIN=1.
 Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
@@ -1013,6 +1014,11 @@ def check_272(install: Install | None) -> list[Result]:
     return smoke_272.check_272(install)
 
 
+def check_273(install: Install | None) -> list[Result]:
+    from scripts import smoke_273
+    return smoke_273.check_273(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1052,6 +1058,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))
     results += run_check("#272", "смоук: строка v2 в «Отложенных» и «Пропущенном» (копия БД)",
                          lambda: check_272(install))
+    results += run_check("#273", "смоук: очередь LinkedIn (копия БД)", lambda: check_273(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

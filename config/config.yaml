@@ -275,7 +275,9 @@ linkedin:
   pages_per_query: 1
   max_details: 15
   request_pause: [6, 12]      # пауза между запросами, секунды
-  backoff_hours: 2            # пауза при недоступности
+  backoff_steps_hours: [2, 4, 8] # паузы при повторной недоступности, часы
+  max_pending: 45             # предел очереди для поиска
+  pending_stale_days: 7       # возраст ожидающих вакансий, дни
   max_age_days: 14
   max_attempts: 3
   max_llm_errors: 6

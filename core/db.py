@@ -2467,7 +2467,11 @@ class DB:
 
     @_db_locked
     def linkedin_pending(self, limit):
-        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at, id LIMIT ?", (limit,)).fetchall()
+        return self.conn.execute("SELECT * FROM linkedin_vacancies WHERE status='pending' ORDER BY llm_errors ASC, created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def linkedin_pending_ages(self):
+        return self.conn.execute("SELECT linkedin_id, posted_at, created_at FROM linkedin_vacancies WHERE status='pending'").fetchall()
 
     @_db_locked
     def linkedin_count(self, status):

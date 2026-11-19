@@ -29,6 +29,18 @@ def test_callbacks():
     assert parse_v2_callback('v2b:linkedin:123') == ('linkedin', '123')
 
 
+def test_stale_excluded_from_matched_metrics_and_pending_order(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    for ident in ('1', '2', '3'):
+        db.linkedin_insert({'linkedin_id': ident}, 'pending')
+    db.conn.execute("UPDATE linkedin_vacancies SET created_at='2026-01-01T00:00:00+00:00'")
+    db.conn.commit()
+    assert [row['linkedin_id'] for row in db.linkedin_pending(3)] == ['3', '2', '1']
+    assert db.linkedin_set_status('3', ('pending',), 'stale')
+    assert db.funnel('0000', '9999')['linkedin']['matched'] == 0
+    db.close()
+
+
 def test_detail_salary_migrates_existing_linkedin_table(tmp_path):
     path = tmp_path / 'old.sqlite'
     conn = sqlite3.connect(path)

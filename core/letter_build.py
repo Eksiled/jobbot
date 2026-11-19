@@ -152,6 +152,12 @@ class BuilderConfig:
     single_whole_line: bool = True      # #270: в письме 1 факт — абзац из строки CV целиком (длиннее обычного); false — как при нескольких фактах
     single_max_sentences: int = 2       # #270: фраз в абзаце при одном факте
     single_max_list_items: int = 8      # #270: перечень при одном факте не урезается, пока не длиннее стольких элементов
+    whole_line: bool = False            # внутренний признак: конфиг уже режима «один факт» (ставит `single_fact_cfg`, не ключ config.yaml)
+
+    @property
+    def list_keep(self) -> int:
+        """Сколько первых элементов остаётся от слишком длинного перечня: обычно 3, при одном факте — весь лимит."""
+        return self.max_list_items if self.whole_line else 3
     intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
     length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
     length_default: str = "medium"  # нет манеры / значение не из таблицы — как у этого значения
@@ -381,7 +387,7 @@ def single_fact_cfg(cfg: BuilderConfig) -> BuilderConfig:
     `single_whole_line` выключен — тот же `cfg`."""
     if not cfg.single_whole_line:
         return cfg
-    return replace(cfg, max_sentences=max(1, cfg.single_max_sentences), max_list_items=max(2, cfg.single_max_list_items))
+    return replace(cfg, max_sentences=max(1, cfg.single_max_sentences), max_list_items=max(2, cfg.single_max_list_items), whole_line=True)
 
 
 def evidence_cap(length: str | None, cfg: BuilderConfig) -> int:
@@ -808,7 +814,8 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
     if len([x for x in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if x]) > cfg.max_sentences:
         problems.append(f"длиннее {cfg.max_sentences} фраз")
     if (items := longest_list(paragraph)) > cfg.max_list_items:
-        problems.append(f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
+        problems.append(f"перечень из {items} элементов (не больше {cfg.max_list_items}): оставь самые важные" if cfg.whole_line
+                        else f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
     if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
         problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
     if emphasis := self_emphasis_hits(paragraph, source_line, cfg.self_emphasis):
@@ -826,7 +833,7 @@ def verbatim_paragraph(line: str, cfg: BuilderConfig) -> str:
     text = text.strip(" ,;")
     if re.search(r"(?<=[^\W\d_]):(?=\s|$)", text):
         return ""      # «Метка: текст»: метка в письме читается рублено — такую строку дословно не берём
-    text = trim_lists(text, cfg.max_list_items, abbreviations=cfg.abbreviations)      # тире стали запятыми: перечень мог вырасти
+    text = trim_lists(text, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations)      # тире стали запятыми: перечень мог вырасти
     sentences = [x for x in re.split(r"(?<=[.!?…])\s+", text) if x]
     text = " ".join(sentences[:max(1, cfg.max_sentences)]).rstrip(" ,;")
     if not text:
@@ -885,7 +892,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
     years = specialty_years(cv_text, specialty, today, cfg.generic_role_words) if need is not None else None
     if years is not None and years < need:
         years = None                       # опыта меньше, чем требует вакансия: срок в представлении не пишем
-    report: dict = {"specialty": specialty, "adjacent": adjacent, "years": years, "single": single and cfg.single_whole_line, "paragraphs": []}
+    report: dict = {"specialty": specialty, "adjacent": adjacent, "years": years, "single": single and cfg.single_whole_line and bool(evidence), "paragraphs": []}
     want = len(evidence) if want is None else want       # `evidence` — очередь по силе; не прошёл проверку — берём следующий
     link = rng.choice(cfg.adjacent_intro['ru' if russian else 'en']) if adjacent else ""
     results: list[str] = []
@@ -911,7 +918,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         problems: list[str] = []
         text, history = "", []
         masked = mask(fact.text) if mask else fact.text
-        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
+        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
         verbatim = verbatim_tried = fatal = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()

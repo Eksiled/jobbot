@@ -1029,6 +1029,15 @@ class LettersBuilderCfg(BaseModel):
     select_vacancy_chars: int = Field(3500, ge=500)  # сколько знаков вакансии видит выбор строк
 
     @model_validator(mode="after")
+    def _check_single_limits(self):
+        """#270: режим одного факта не строже обычного — иначе фича работает наоборот."""
+        if self.single_max_sentences < self.max_sentences:
+            raise ValueError(f"letters.builder.single_max_sentences={self.single_max_sentences} меньше max_sentences={self.max_sentences}")
+        if self.single_max_list_items < self.max_list_items:
+            raise ValueError(f"letters.builder.single_max_list_items={self.single_max_list_items} меньше max_list_items={self.max_list_items}")
+        return self
+
+    @model_validator(mode="after")
     def _check_evidence_tables(self):
         """Согласованность таблиц числа доказательств: иначе письмо молча выходит без доказательств."""
         for step in self.strength_steps:

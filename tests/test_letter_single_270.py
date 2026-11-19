@@ -106,3 +106,33 @@ def test_paraphrase_prompt_modes():
     fact = lb.Fact(1, "Закрывал вакансии")
     assert "ЦЕЛИКОМ" in letter_gen.paraphrase_prompt(fact, True, "", [], (2, 8)) and "до 8" in letter_gen.paraphrase_prompt(fact, True, "", [], (2, 8))
     assert "1–2 КОРОТКИЕ" in letter_gen.paraphrase_prompt(fact, True, "", [])
+
+
+def test_single_overflow_message_does_not_ask_for_two_three():
+    cfg = lb.single_fact_cfg(lb.BuilderConfig())
+    text = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов, водителей, поваров."
+    reasons = lb.check_paragraph(text, text, "", cfg)
+    assert any(r.startswith("перечень из") and "2–3" not in r and "не больше 8" in r for r in reasons)
+    assert any("2–3 главных" in r for r in lb.check_paragraph(text, text, "", lb.BuilderConfig()))
+
+
+def test_single_trim_cuts_to_single_limit_not_three():
+    line = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов, водителей, поваров"
+    letter, _ = _run(_bad, single=True, cv=line + ".\n")
+    assert "водителей" in letter and "поваров" not in letter      # 9 элементов > 8 → остаются первые 8, не 3
+    assert lb.BuilderConfig().list_keep == 3 and lb.single_fact_cfg(lb.BuilderConfig()).list_keep == 8
+
+
+def test_config_rejects_single_limits_below_regular():
+    import pytest
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _letters_cfg(Config()).builder.__class__(single_max_list_items=3)
+    with pytest.raises(ValidationError):
+        _letters_cfg(Config()).builder.__class__(single_max_sentences=1)
+    _letters_cfg(Config()).builder.__class__(single_max_list_items=4, single_max_sentences=2)
+
+
+def test_report_single_false_when_queue_empty():
+    _, report = _run(_bad, single=True, cv="")
+    assert report["single"] is False and report["evidence"] == 0

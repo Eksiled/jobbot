@@ -248,7 +248,7 @@ class LinkedInCfg(BaseModel):
         default_factory=lambda: [2, 4, 8], min_length=1,
     )
     max_pending: int = Field(45, ge=1)
-    pending_stale_days: float = Field(7, gt=0)
+    pending_stale_days: float = Field(3, gt=0)
     max_age_days: int = 14
     max_attempts: int = Field(3, ge=1)
     max_llm_errors: int = Field(6, ge=1)

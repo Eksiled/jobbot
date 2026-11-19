@@ -25,6 +25,7 @@ from part_linkedin.logic import (
     is_fresh,
     is_stale_pending,
     is_transient_analysis,
+    last_pass_state,
     location_country,
     location_in_profile_countries,
     next_sleep_seconds,
@@ -221,9 +222,9 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
             return await fn(*args)
         try:
             now = datetime.now(UTC)
-            for row in ctx.db.linkedin_pending_ages():
-                if is_stale_pending(row['posted_at'], row['created_at'], now, cfg.pending_stale_days):
-                    counts['stale'] += int(ctx.db.linkedin_set_status(row['linkedin_id'], ('pending',), 'stale'))
+            stale_ids = [row['linkedin_id'] for row in ctx.db.linkedin_pending_ages()
+                         if is_stale_pending(row['posted_at'], row['created_at'], now, cfg.pending_stale_days)]
+            counts['stale'] = ctx.db.linkedin_mark_stale(stale_ids)
             if counts['stale']:
                 ctx.log.info('[linkedin] expired %s stale pending vacancies', counts['stale'])
             pending = ctx.db.linkedin_count('pending')
@@ -433,16 +434,19 @@ async def run_linkedin_pass(ctx, source=None, *, skip_if_busy=False):
                         ctx.log.warning('[linkedin] markup alert failed', exc_info=True)
             result = 'unavailable'
             counts['errors'] += 1
-            try:
-                streak = int(ctx.db.get_meta('linkedin_backoff_streak') or 0)
-                if streak < 0:
-                    raise ValueError('negative streak')
-            except (TypeError, ValueError):
-                ctx.log.warning('[linkedin] invalid backoff streak')
-                streak = 0
-            streak += 1
-            ctx.db.set_meta('linkedin_backoff_streak', str(streak))
-            pause = backoff_hours_for(streak, cfg.backoff_steps_hours)
+            if isinstance(exc, LinkedInMarkupChanged):
+                pause = cfg.backoff_steps_hours[0]
+            else:
+                try:
+                    streak = int(ctx.db.get_meta('linkedin_backoff_streak') or 0)
+                    if streak < 0:
+                        raise ValueError('negative streak')
+                except (TypeError, ValueError):
+                    ctx.log.warning('[linkedin] invalid backoff streak')
+                    streak = 0
+                streak += 1
+                ctx.db.set_meta('linkedin_backoff_streak', str(streak))
+                pause = backoff_hours_for(streak, cfg.backoff_steps_hours)
             ctx.log.warning('[linkedin] unavailable: %s; backoff %s hours', exc, pause)
             ctx.db.set_meta('linkedin_backoff_until', (datetime.now(UTC) + timedelta(hours=pause)).isoformat())
         else:
@@ -471,10 +475,15 @@ async def linkedin_loop(ctx):
                     delay = max(600, remaining)
                 else:
                     last = ctx.db.get_meta('linkedin_last_pass_at')
-                    remaining = seconds_until_due(last, datetime.now(UTC), cfg.interval_hours)
-                    if remaining is None:
+                    now = datetime.now(UTC)
+                    state = last_pass_state(last, now)
+                    remaining = seconds_until_due(last, now, cfg.interval_hours)
+                    if state == 'invalid':
                         ctx.log.warning('[linkedin] invalid last pass timestamp')
                         remaining = 0
+                    elif state == 'future':
+                        ctx.log.warning('[linkedin] last pass timestamp in the future')
+                        ctx.db.set_meta('linkedin_last_pass_at', now.isoformat())
                     if remaining > 0:
                         delay = max(600, remaining)
                     else:

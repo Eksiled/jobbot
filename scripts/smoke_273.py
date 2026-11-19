@@ -1,7 +1,6 @@
 """Smoke the LinkedIn queue on a database copy with a fake 429 source."""
 import asyncio
 import logging
-import os
 import sqlite3
 import sys
 import tempfile
@@ -26,7 +25,7 @@ def check_273(install) -> list:
     from core.db import DB
     from part_linkedin import runner
     from part_linkedin.logic import backoff_hours_for, is_stale_pending, seconds_until_due
-    from part_linkedin.source import LinkedInUnavailable, probe_guest_search
+    from part_linkedin.source import LinkedInMarkupChanged, LinkedInUnavailable
 
     class Source:
         def __init__(self):
@@ -127,20 +126,29 @@ def check_273(install) -> list:
             results.append((s.ok if pauses_ok else s.fail)(SECTION, 'пауза растёт',
                            f"результаты проходов: {', '.join(pass_results)}"))
             now = datetime.now(UTC)
-            due = seconds_until_due((now - timedelta(hours=1)).isoformat(), now, li.interval_hours)
+            due = seconds_until_due((now - timedelta(hours=li.interval_hours / 2)).isoformat(), now, li.interval_hours)
             good = (all(result == 'unavailable' for result in pass_results)
                     and all(value == last_pass for value in pass_times)
                     and due is not None and due > 0 and seconds_until_due(None, now, li.interval_hours) == 0)
             results.append((s.ok if good else s.fail)(SECTION, 'время прохода', f'до следующего: {due} с'))
-            if os.environ.get('JOBBOT_SMOKE_LINKEDIN') == '1':
-                try:
-                    verdict = probe_guest_search()
-                except (OSError, TimeoutError) as exc:
-                    results.append(s.skip(SECTION, 'живой запрос', type(exc).__name__))
-                else:
-                    results.append(s.ok(SECTION, 'живой запрос', f'вердикт: {verdict}'))
-            else:
-                results.append(s.skip(SECTION, 'живой запрос выключен', 'JOBBOT_SMOKE_LINKEDIN не задан'))
+            future_due = seconds_until_due('2099-01-01T00:00:00Z', now, li.interval_hours)
+            results.append((s.ok if future_due == li.interval_hours * 3600 else s.fail)(
+                SECTION, 'будущее время', f'задержка: {future_due} с'))
+
+            class MarkupSource(Source):
+                async def search(self, *args):
+                    raise LinkedInMarkupChanged('unexpected search response')
+
+            li.max_pending = db.linkedin_count('pending') + 1
+            li.queries = ['smoke']
+            li.locations = ['Worldwide']
+            db.set_meta('linkedin_backoff_until', '')
+            streak_before = db.get_meta('linkedin_backoff_streak')
+            markup_counts = asyncio.run(runner.run_linkedin_pass(ctx, MarkupSource()))
+            good = (markup_counts['result'] == 'unavailable'
+                    and db.get_meta('linkedin_backoff_streak') == streak_before)
+            results.append((s.ok if good else s.fail)(SECTION, 'ошибка вёрстки',
+                           f'серия ограничений: {streak_before}'))
             return results
         finally:
             db.close()

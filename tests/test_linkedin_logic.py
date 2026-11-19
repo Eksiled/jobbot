@@ -38,7 +38,25 @@ def test_seconds_until_due():
     assert seconds_until_due('invalid', now, 2) is None
     assert seconds_until_due((now - timedelta(hours=3)).isoformat(), now, 2) == 0
     assert seconds_until_due((now - timedelta(hours=1)).isoformat(), now, 2) == 3600
-    assert seconds_until_due((now + timedelta(hours=1)).isoformat(), now, 2) == 10800
+    assert seconds_until_due((now + timedelta(hours=1)).isoformat(), now, 2) == 7200
+    assert seconds_until_due('2099-01-01T00:00:00Z', now, 2) == 7200
+
+
+def test_linkedin_stale_default():
+    from pathlib import Path
+
+    import yaml
+
+    from core.config import LinkedInCfg
+
+    assert LinkedInCfg().pending_stale_days == 3
+    assert yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/config.yaml').read_text(encoding='utf-8'))['linkedin']['pending_stale_days'] == 3
+
+
+def test_date_only_stale_uses_calendar_days():
+    assert not is_stale_pending('2026-11-16', None, datetime(2026, 11, 19, 23, tzinfo=UTC), 3)
+    assert is_stale_pending('2026-11-16', None, datetime(2026, 11, 20, 0, 30, tzinfo=UTC), 3)
+    assert is_stale_pending('2026-11-16T00:00:00Z', None, datetime(2026, 11, 19, 23, tzinfo=UTC), 3)
 
 
 def test_stale_pending_date_fallback_and_boundary():

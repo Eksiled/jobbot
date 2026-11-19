@@ -28,6 +28,17 @@ def _parse_iso(value):
         return None
 
 
+def last_pass_state(last_iso, now):
+    if not last_iso:
+        return 'absent'
+    last = _parse_iso(last_iso)
+    if last is None:
+        return 'invalid'
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    return 'future' if (last - now).total_seconds() > 60 else 'ok'
+
+
 def backoff_hours_for(streak, steps):
     return steps[min(max(streak, 1), len(steps)) - 1]
 
@@ -40,15 +51,19 @@ def seconds_until_due(last_iso, now, interval_hours):
         return None
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    return max(0, interval_hours * 3600 - (now - last).total_seconds())
+    return min(interval_hours * 3600, max(0, interval_hours * 3600 - (now - last).total_seconds()))
 
 
 def is_stale_pending(posted_at, created_at, now, days):
-    date = _parse_iso(posted_at) or _parse_iso(created_at)
+    date = _parse_iso(posted_at)
+    date_only = date is not None and isinstance(posted_at, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', posted_at)
+    date = date or _parse_iso(created_at)
     if date is None:
         return False
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
+    if date_only:
+        return (now.date() - date.date()).days > days
     return now - date > timedelta(days=days)
 
 

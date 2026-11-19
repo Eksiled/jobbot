@@ -2526,6 +2526,26 @@ class DB:
         self.conn.commit()
 
     @_db_locked
+    def linkedin_mark_stale(self, ids) -> int:
+        ids = list(ids)
+        now = utcnow_iso()
+        count = 0
+        try:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ','.join('?' for _ in chunk)
+                cur = self.conn.execute(
+                    f"UPDATE linkedin_vacancies SET status='stale', updated_at=? WHERE status='pending' AND linkedin_id IN ({placeholders})",
+                    (now, *chunk),
+                )
+                count += cur.rowcount
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return count
+
+    @_db_locked
     def linkedin_set_status(self, linkedin_id, from_statuses, to):
         if not from_statuses:
             return False

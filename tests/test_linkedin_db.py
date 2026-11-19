@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from core.db import DB
 from core.scoring_v2_shadow import parse_v2_callback
 from core.vacancy_key import norm_key
@@ -27,6 +29,45 @@ def test_callbacks():
     assert parse_linkedin_callback('lidefer:123x') is None
     assert parse_linkedin_callback('lidefer:' + '1' * 21) is None
     assert parse_v2_callback('v2b:linkedin:123') == ('linkedin', '123')
+
+
+def test_mark_stale_chunks_and_ignores_non_pending(tmp_path):
+    db = DB(tmp_path / 'db.sqlite')
+    for ident in range(501):
+        db.linkedin_insert({'linkedin_id': str(ident)}, 'pending')
+    db.linkedin_insert({'linkedin_id': 'other'}, 'matched')
+    assert db.linkedin_mark_stale([*(str(i) for i in range(501)), 'other', 'missing']) == 501
+    assert db.linkedin_get('other')['status'] == 'matched'
+    assert db.linkedin_mark_stale(['0']) == 0
+    db.close()
+
+
+def test_mark_stale_rolls_back_if_second_chunk_fails(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'db.sqlite')
+    for ident in range(501):
+        db.linkedin_insert({'linkedin_id': str(ident)}, 'pending')
+
+    class FailingConnection:
+        def __init__(self, conn):
+            self.conn = conn
+            self.updates = 0
+
+        def execute(self, sql, *args):
+            if sql.startswith('UPDATE linkedin_vacancies'):
+                self.updates += 1
+                if self.updates == 2:
+                    raise sqlite3.OperationalError('second chunk failed')
+            return self.conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    monkeypatch.setattr(db, 'conn', FailingConnection(db.conn))
+    with pytest.raises(sqlite3.OperationalError, match='second chunk failed'):
+        db.linkedin_mark_stale(str(i) for i in range(501))
+    assert db.linkedin_count('stale') == 0
+    assert db.linkedin_count('pending') == 501
+    db.close()
 
 
 def test_stale_excluded_from_matched_metrics_and_pending_order(tmp_path):

@@ -12,7 +12,7 @@
 ## Стек и запуск
 Python 3.12 · SQLite (sqlite3) · aiogram (бот) · Telethon (user-аккаунт) · Playwright (HH, LinkedIn) · APScheduler · pydantic.
 LLM: DeepSeek (`deepseek-chat`) + Ollama `qwen2.5:7b` (фолбэк), провайдеры в `core/text_gen.py`.
-- venv: `.venv\Scripts\python.exe` (не переносим). Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 18.11 — 6447; `tests/test_smoke_150.py` зависает — B99/#263, полный прогон пока с `--ignore=tests/test_smoke_150.py`).
+- venv: `.venv\Scripts\python.exe` (не переносим). Тесты: `.\.venv\Scripts\python.exe -m pytest -q` (на 19.11 — 6582; `tests/test_smoke_150.py` зависает — B99/#263, полный прогон пока с `--ignore=tests/test_smoke_150.py`).
 - Старт/стоп бота — ТОЛЬКО задача Планировщика «Jobbot» (`schtasks /Run|/End /TN Jobbot`, `start_bot.bat`/`stop_bot.bat`);
   `/stop` в Telegram — только мониторинг.
 

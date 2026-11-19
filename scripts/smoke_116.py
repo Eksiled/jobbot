@@ -81,7 +81,9 @@ def check_116(install) -> list:
 def _build_textgen(install, calls):
     from core import config as c
     from core.text_gen import build_textgen
-    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None,
+                        country_names_ru=install.cfg.onboard_form.country_names_ru,
+                        country_groups=install.cfg.scoring_v2.country_groups)
     if gen is None:
         return None
     gen.fallback = None

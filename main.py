@@ -75,7 +75,8 @@ async def main() -> None:
     # + ollama-фолбэк; поддержаны gemini/anthropic). None -> только keyword-фильтр.
     textgen = build_textgen(app.cfg.models, app.settings, db=db, log=log,
                             profiles=[app.profile, *app.profiles.values()],
-                            country_names_ru=app.cfg.onboard_form.country_names_ru)
+                            country_names_ru=app.cfg.onboard_form.country_names_ru,
+                            country_groups=app.cfg.scoring_v2.country_groups)
     scheduler = _build_scheduler(app.cfg.general.timezone)
     ctx = AppContext(app=app, db=db, notifier=notifier, textgen=textgen,
                      scheduler=scheduler, log=log)

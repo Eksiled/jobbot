@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Read-only reconnaissance of public Telegram group chats."""
 from __future__ import annotations
 
@@ -120,7 +120,8 @@ class CountingTextGen:
 def _build_probe_textgen(app, log):
     return build_textgen(app.cfg.models.model_copy(update={"request_attempts": 1}), app.settings,
                          db=None, log=log, profiles=[app.profile, *app.profiles.values()],
-                         country_names_ru=app.cfg.onboard_form.country_names_ru)
+                         country_names_ru=app.cfg.onboard_form.country_names_ru,
+                         country_groups=app.cfg.scoring_v2.country_groups)
 
 
 async def classify_records(records, app, textgen, *, use_llm, llm_cap, log):

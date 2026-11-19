@@ -75,7 +75,9 @@ def _recording_gen(install, live: bool):
     from core import config as c
     from core.text_gen import TextGen, build_textgen
     gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")),
-                        db=None, profiles=None) if live else None
+                        db=None, profiles=None,
+                        country_names_ru=install.cfg.onboard_form.country_names_ru,
+                        country_groups=install.cfg.scoring_v2.country_groups) if live else None
     if gen is None:
         gen = TextGen.__new__(TextGen)
         gen.generation_model = "model"
@@ -143,7 +145,9 @@ def check_190_voice(install) -> list:
     if note:
         results.append(s.skip(section, "образцы для смоука", note))
     from core import config as c
-    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None,
+                        country_names_ru=install.cfg.onboard_form.country_names_ru,
+                        country_groups=install.cfg.scoring_v2.country_groups)
     if gen is None:
         results.append(s.skip(section, "живое извлечение", "нейросеть не настроена"))
         return results
@@ -222,7 +226,9 @@ def check_190_learning(install) -> list:
         return results
     from core import config as c
     from core.text_gen import build_textgen
-    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+    gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None,
+                        country_names_ru=install.cfg.onboard_form.country_names_ru,
+                        country_groups=install.cfg.scoring_v2.country_groups)
     if gen is None:
         results.append(s.skip(section, "живой разбор правок", "нейросеть не настроена"))
         return results
@@ -324,7 +330,9 @@ def check_190_flow(install) -> list:
                 from core import config as c
                 from core.text_gen import build_textgen
                 from core.voice_learning import edited_pairs, new_pairs
-                gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None)
+                gen = build_textgen(install.cfg.models, c.Settings(_env_file=str(Path(install.root) / ".env")), db=None, profiles=None,
+                                    country_names_ru=install.cfg.onboard_form.country_names_ru,
+                                    country_groups=install.cfg.scoring_v2.country_groups)
                 if gen is not None:
                     pairs = new_pairs(edited_pairs(db.edited_letter_rows(db.get_meta(person_voice.CURSOR_KEY))), db.get_meta(person_voice.CURSOR_KEY))
                     try:

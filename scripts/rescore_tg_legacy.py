@@ -140,7 +140,8 @@ def main(argv=None):
     try:
         textgen = build_textgen(app.cfg.models, Settings(), db=None, log=log,
                                 profiles=[app.profile, *app.profiles.values()],
-                                country_names_ru=app.cfg.onboard_form.country_names_ru)
+                                country_names_ru=app.cfg.onboard_form.country_names_ru,
+                                country_groups=app.cfg.scoring_v2.country_groups)
         if textgen is None:
             print('No text generator configured; cannot score vacancies.', file=sys.stderr)
             return 1

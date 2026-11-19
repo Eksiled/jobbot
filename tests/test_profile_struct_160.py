@@ -71,6 +71,30 @@ def test_render_country_names_and_relocation():
     assert "Готов к переезду: Georgia, EU, Unknown" in render_profile(profile)
 
 
+def test_render_custom_country_groups_and_deduplicate():
+    profile = Profile(scoring={"relocation_ready": ["bAlKaNs", "EU", "Unknown", "Serbia", "Balkans", "Bad"]})
+    names = {"Serbia": "Сербия", "EU": "Евросоюз"}
+    groups = {"Balkans": ["Serbia", "Montenegro"], "EU": ["Serbia"], "Bad": "Serbia"}
+    rendered = render_profile(profile, country_names=names, country_groups=groups)
+    assert "Готов к переезду: Сербия, Montenegro, Евросоюз, Unknown, Bad" in rendered
+
+
+def test_render_country_names_case_insensitive_with_exact_key_precedence():
+    profile = Profile(scoring={"location_country": "sErBiA",
+                               "relocation_ready": ["eu", "bAlKaNs", "SERBIA"]})
+    names = {"Serbia": "Сербия", "EU": "Евросоюз"}
+    groups = {"EU": ["France"], "Balkans": ["sErBiA", "Montenegro"]}
+    rendered = render_profile(profile, country_names=names, country_groups=groups)
+    assert "Страна проживания: Сербия" in rendered
+    assert "Готов к переезду: Евросоюз, Сербия, Montenegro" in rendered
+    assert "France" not in rendered
+
+    exact = render_profile(Profile(scoring={"location_country": "EU", "relocation_ready": ["EU"]}),
+                           country_names={"EU": "first", "eu": "second"})
+    assert "Страна проживания: first" in exact
+    assert "Готов к переезду: first" in exact
+
+
 @pytest.mark.parametrize("scoring", [{}, {"relocation_ready": []}, {"relocation_ready": False},
                                      {"relocation_ready": "Georgia"}, {"relocation_ready": [None, "  "]}])
 def test_render_omits_invalid_or_empty_relocation(scoring):
@@ -80,7 +104,8 @@ def test_render_omits_invalid_or_empty_relocation(scoring):
 def test_factory_country_names_reach_match_prompt(monkeypatch):
     generator = build_textgen(config.ModelsCfg(provider="anthropic"),
                               SimpleNamespace(anthropic_api_key="test"),
-                              country_names_ru={"Serbia": "Сербия", "EU": "Евросоюз"})
+                              country_names_ru={"Serbia": "Сербия", "EU": "Евросоюз"},
+                              country_groups={"Balkans": ["Serbia", "Montenegro"]})
     assert generator is not None
     prompts = []
 
@@ -89,9 +114,9 @@ def test_factory_country_names_reach_match_prompt(monkeypatch):
         return "80\nПодходит"
 
     monkeypatch.setattr(generator, "_call", fake_call)
-    generator.match_score("Vacancy", Profile(scoring={"location_country": "Serbia", "relocation_ready": ["EU"]}))
+    generator.match_score("Vacancy", Profile(scoring={"location_country": "Serbia", "relocation_ready": ["Balkans", "EU"]}))
     assert "Страна проживания: Сербия" in prompts[0]
-    assert "Готов к переезду: Евросоюз" in prompts[0]
+    assert "Готов к переезду: Сербия, Montenegro, Евросоюз" in prompts[0]
 
 
 @pytest.mark.parametrize("method", ["analyze_vacancy", "extract_match_facts", "recruiter_doubts"])
@@ -120,12 +145,28 @@ def test_factory_passes_country_names_to_fallback(monkeypatch):
 
     monkeypatch.setattr(text_gen, "TextGen", fake_provider)
     names = {"Serbia": "Сербия", "EU": "Евросоюз"}
+    groups = {"Balkans": ["Serbia", "Montenegro"]}
     generator = build_textgen(config.ModelsCfg(provider="deepseek"),
-                              SimpleNamespace(deepseek_api_key="test"), country_names_ru=names)
+                              SimpleNamespace(deepseek_api_key="test"), country_names_ru=names,
+                              country_groups=groups)
     assert generator is not None
     assert generator.fallback is not None
     assert generator.country_names_ru == names
     assert generator.fallback.country_names_ru == names
+    assert generator.country_groups == groups
+    assert generator.fallback.country_groups == groups
+
+
+@pytest.mark.parametrize("invalid", [None, [1, 2], "invalid", 42])
+def test_factory_normalizes_non_mapping_country_config(monkeypatch, invalid):
+    monkeypatch.setattr(text_gen, "TextGen", lambda **kwargs: SimpleNamespace(fallback=kwargs.get("fallback")))
+    generator = build_textgen(config.ModelsCfg(provider="deepseek"),
+                              SimpleNamespace(deepseek_api_key="test"),
+                              country_names_ru=invalid, country_groups=invalid)
+    assert generator.country_names_ru == {}
+    assert generator.country_groups == {}
+    assert generator.fallback.country_names_ru == {}
+    assert generator.fallback.country_groups == {}
 
 
 def test_salary_numbers_are_not_letter_facts():

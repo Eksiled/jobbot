@@ -181,3 +181,13 @@ def test_generate_reports_no_duties_269():
     assert res.report["no_duties"] is True and res.report["duties"] == [] and res.report["named"] == [4, 1]
     res = _generate('{"duties": [{"duty": "подбор", "lines": [4]}], "score": 60, "adjacent": false, "groups": []}')
     assert res.report["no_duties"] is False and res.report["duties"] == [{"duty": "подбор", "lines": [4]}]
+
+
+def test_no_duties_without_role_lines_writes_letter_without_facts_269():
+    # решение владельца 1а: обязанностей нет и строк по роли нет - «мало фактов»; строки отброшенных обязанностей не подставляются
+    reply = '{"duties": [{"duty": "Работа с C-level", "lines": [2, 1]}], "no_duties": true, "score": 50, "adjacent": false, "groups": []}'
+    sel = lg.parse_select(reply)
+    assert sel.no_duties is True and sel.numbers == [] and sel.duties == ()
+    res = _generate(reply)
+    assert res.report["no_duties"] is True and res.report["named"] == [] and res.report["selected"] == []
+    assert res.low_facts is True

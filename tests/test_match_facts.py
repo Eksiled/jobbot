@@ -740,8 +740,8 @@ def test_v1_prompts_and_methods_unchanged():
     assert _sha(text_gen.RELEVANCE_PROMPT) == "00c8e6d836e71efb1db9e6fd364cc087a78e0012ca53e0efa94878b679da146a"
     assert _sha(text_gen.ANALYZE_PROMPT) == "ce7eb1a1d3eccc6214388bec823d6452dde4d413e64f56c7d6ee33ff1dc9e724"
     expected = {
-        "match_score": "c0977c73a037219eb8f338855c3997c4d2efabe782c09b460ff76e26ae86f91b",
-        "analyze_vacancy": "86dd39d5a0f93183ec91f29b369f04afb95aa0b75e6e819eb28861c6897689e2",
+        "match_score": "6c585391225b9c46df0938fe88c1910df4f505eb81f31a064f1b9b095838a24b",
+        "analyze_vacancy": "687902b38c3f8ab9895827efb2379cb890925b1f39413f336b84a3558b97c5c0",
         "_parse_score": "1c720e937a69532ca1c804abbf0d97b14a552acf34986e67f55f4563e291b036",
     }
     for name, digest in expected.items():

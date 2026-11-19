@@ -69,9 +69,9 @@
     `TextGen.learn_voice_from_edits(pairs, known, *, cfg) -> list[str] | None` (#190 Ч3) — то же по правкам человека: промпт
     `voice_learning.build_prompt`, разбор `parse_rules(min_valid=0, max_rules=letters.voice_learn_max_rules)`; `None` = сбой/мусор
     (курсор не двигается), `[]` = «систематики нет».
-- `render_profile(profile, *, include_salary=True, country_names=None)` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта
-  (#160: «Страна проживания» из `scoring.location_country` и «Готов к переезду: …» из `scoring.relocation_ready` (нет списка / `False` — строки нет) —
-  названия по-русски через `country_names` = `cfg.onboard_form.country_names_ru` (`build_textgen(..., country_names_ru=)` → `TextGen.country_names_ru`, и у фолбэка; нет в таблице — как в профиле), «Ожидания по зарплате» из планок `scoring.salary_expectations` —
+- `render_profile(profile, *, include_salary=True, country_names=None, country_groups=None)` / `render_profile_short` / `_matching_fields` — профиль → текст для промпта
+  (#160: «Страна проживания» из `scoring.location_country` и «Готов к переезду: …» из `scoring.relocation_ready` (нет списка / `False` — строки нет; группа без русского названия из `cfg.scoring_v2.country_groups` раскрывается в страны, дубли убираются) —
+  названия по-русски через `country_names` = `cfg.onboard_form.country_names_ru` без учёта регистра (`build_textgen(..., country_names_ru=, country_groups=)` → `TextGen`, и у фолбэка; не-словарь → `{}`; в `TextGen` — один хелпер `_render_profile`; нет в таблице — как в профиле), «Ожидания по зарплате» из планок `scoring.salary_expectations` —
   `include_salary=False` для сомнений рекрутёра и `letter_guard`; грейд промпта `{seniority}` — подписи `scoring.grade`).
 
 - **`classify_short(prompt, max_tokens=20) -> str` (07.11)** — короткая классификация на `relevance_model`,

@@ -312,7 +312,9 @@ def test_llm_retry_failure_counts_both_attempts(monkeypatch):
     assert rows[0]["status"] == "not_evaluated"
 
 
-def test_probe_builds_single_attempt_provider(monkeypatch):
+@pytest.mark.parametrize(("groups", "expected"), [({"Balkans": ["Serbia"]}, {"Balkans": ["Serbia"]}),
+                                                  ("invalid", "invalid")])
+def test_probe_builds_single_attempt_provider(monkeypatch, groups, expected):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -322,9 +324,11 @@ def test_probe_builds_single_attempt_provider(monkeypatch):
     monkeypatch.setattr(probe, "build_textgen", builder)
     cfg = ModelsCfg(request_attempts=3)
     names = {"Serbia": "Сербия"}
-    app = SimpleNamespace(cfg=SimpleNamespace(models=cfg, onboard_form=SimpleNamespace(country_names_ru=names)), settings=object(),
+    app = SimpleNamespace(cfg=SimpleNamespace(models=cfg, onboard_form=SimpleNamespace(country_names_ru=names),
+                                              scoring_v2=SimpleNamespace(country_groups=groups)), settings=object(),
                           profile=object(), profiles={})
     probe._build_probe_textgen(app, object())
     assert builder.call_args.args[0].request_attempts == 1
     assert builder.call_args.kwargs["country_names_ru"] == names
+    assert builder.call_args.kwargs["country_groups"] == expected
     assert cfg.request_attempts == 3

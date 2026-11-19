@@ -107,15 +107,17 @@ def test_apply_main_preserves_other_columns_and_cache(db, tmp_path, monkeypatch)
     app = SimpleNamespace(cfg=SimpleNamespace(models=object(),
                           general=SimpleNamespace(relocation_penalty=15),
                           onboard_form=SimpleNamespace(country_names_ru=names),
+                          scoring_v2=SimpleNamespace(country_groups={"Balkans": ["Serbia"]}),
                           tg_monitor=SimpleNamespace(low_info_cap=50)),
                           profiles={'default': profile}, profile=profile)
     monkeypatch.setattr(rescore, 'DB_PATH', tmp_path / 'test.sqlite')
     monkeypatch.setattr(rescore, 'load_app', lambda: app)
 
-    def build(models, settings, *, db, log, profiles, country_names_ru):
+    def build(models, settings, *, db, log, profiles, country_names_ru, country_groups):
         assert db is None
         assert profiles == [profile, profile]
         assert country_names_ru == names
+        assert country_groups == {"Balkans": ["Serbia"]}
         return SimpleNamespace(match_score=lambda text, profile: (90, 'new'))
 
     monkeypatch.setattr(rescore, 'build_textgen', build)

@@ -428,9 +428,11 @@ def _deferred_card(row, profiles=None) -> str:
         lines.append(f"🏢 {row['company']}")
     try:
         scores = json.loads((row['match_scores'] if 'match_scores' in keys else None) or '{}')
-        lines.extend(match_lines(scores, profiles, row['match_score'] if 'match_score' in keys else None))
+        lines.extend(match_lines(
+            scores, profiles, row['match_score'] if 'match_score' in keys else None, show_v2=True))
     except (ValueError, TypeError, KeyError, IndexError):
-        lines.extend(match_lines(None, profiles, row['match_score'] if 'match_score' in keys else None))
+        lines.extend(match_lines(
+            None, profiles, row['match_score'] if 'match_score' in keys else None, show_v2=True))
     if 'url' in keys and row['url'] is not None:
         lines.append(row['url'])
     return "\n".join(lines)

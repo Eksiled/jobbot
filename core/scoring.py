@@ -128,7 +128,8 @@ def reason_line(reason) -> str:
 def match_lines(scores, profiles=None, score=None, show_v2=False) -> list[str]:
     """Format the winning profile's score and short reason for a vacancy card.
 
-    show_v2=True — only for cards that carry the v2 breakdown button (adds the «🧪 v2: N%» line).
+    show_v2=True for vacancy cards that should show the v2 line: regular cards with the
+    breakdown button, and deferred / no-reaction triage cards.
     """
     try:
         key = best_key_from_scores(scores)

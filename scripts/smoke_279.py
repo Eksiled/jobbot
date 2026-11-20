@@ -13,7 +13,9 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -39,50 +41,22 @@ def _copy_unlocked(src, dst, failed):
         return dst
 
 
-class _Summary(logging.Handler):
-    def __init__(self):
-        super().__init__(logging.INFO)
-        self.reason = None
-
-    def emit(self, record):
-        if record.msg == '[part_hh] выдача: страниц %d, карточек %d, новых %d, стоп: %s':
-            self.reason = record.args[3]
-
-
 async def _collect(cfg, search, conn, profile):
     from part_hh.browser import hh_page
     from part_hh.parser import collect_vacancies
 
     is_seen = lambda vid: conn.execute(  # noqa: E731
         'SELECT 1 FROM hh_applications WHERE vacancy_id=?', (vid,)).fetchone() is not None
-    pauses = 0
-
-    async def sleep(delay):
-        nonlocal pauses
-        pauses += 1
-        await asyncio.sleep(delay)
-
-    handler = _Summary()
-    logger = logging.getLogger('jobbot')
-    old_level = logger.level
-    logger.addHandler(handler)
-    if not logger.isEnabledFor(logging.INFO):
-        logger.setLevel(logging.INFO)
-    try:
-        async with hh_page(headless=True, cfg=cfg.hh, user_data_dir=profile) as page:
-            cards = await collect_vacancies(
-                page, cfg.hh.base_url, search, is_seen=is_seen,
-                max_pages=cfg.hh.max_pages_per_pass, page_delay=cfg.hh.page_delay_seconds,
-                stop_seen_share=cfg.hh.stop_seen_share, sleep=sleep)
-        if handler.reason is None:
-            raise RuntimeError('нет итоговой строки парсера')
-        new_ids = [card['id'] for card in cards if not is_seen(card['id'])]
-        ids = ', '.join(map(str, new_ids[:5])) or 'нет'
-        return (f'страниц {pauses + 1}, карточек {len(cards)}, новых {len(new_ids)} '
-                f'против hh_applications, стоп: {handler.reason}; новые ID: {ids}')
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(old_level)
+    stats = {}
+    async with hh_page(headless=True, cfg=cfg.hh, user_data_dir=profile) as page:
+        cards = await collect_vacancies(
+            page, cfg.hh.base_url, search, is_seen=is_seen,
+            max_pages=cfg.hh.max_pages_per_pass, page_delay=cfg.hh.page_delay_seconds,
+            stop_seen_share=cfg.hh.stop_seen_share, stats=stats)
+    new_ids = [card['id'] for card in cards if not is_seen(card['id'])]
+    ids = ', '.join(map(str, new_ids[:5])) or 'нет'
+    return (f"страниц {stats['pages']}, карточек {stats['cards']}, новых {stats['new']} "
+            f"против hh_applications, стоп: {stats['stop']}; новые ID: {ids}")
 
 
 def check_279(install) -> list[s.Result]:
@@ -119,6 +93,7 @@ def check_279(install) -> list[s.Result]:
     if not db.is_file():
         results.append(s.skip(SECTION, _LIVE, 'нет БД'))
         return results
+    tmp = None
     try:
         from core.scoring import build_hh_search
         from part_hh.runner import _hh_search_has_roles, resolve_hh_area
@@ -128,22 +103,36 @@ def check_279(install) -> list[s.Result]:
         if not _hh_search_has_roles(search):
             results.append(s.skip(SECTION, _LIVE, 'нет поисковых ролей HH'))
             return results
-        with tempfile.TemporaryDirectory(prefix='jobbot_smoke279_', ignore_cleanup_errors=True) as tmp:
-            copy = Path(tmp) / 'profile'
-            failed = []
-            shutil.copytree(profile, copy, ignore=_copy_ignore,
-                            copy_function=lambda src, dst: _copy_unlocked(src, dst, failed))
-            if failed:
-                results.append(s.skip(SECTION, _LIVE,
-                                      f'профиль HH занят: не скопировано {len(failed)} файлов — повторить позже'))
-                return results
+        tmp = Path(tempfile.mkdtemp(prefix='jobbot_smoke279_'))
+        copy = tmp / 'profile'
+        failed = []
+        shutil.copytree(profile, copy, ignore=_copy_ignore,
+                        copy_function=lambda src, dst: _copy_unlocked(src, dst, failed))
+        if failed:
+            results.append(s.skip(SECTION, _LIVE,
+                                  f'профиль HH занят: не скопировано {len(failed)} файлов — повторить позже'))
+        else:
             with closing(s.open_ro(db)) as conn:
                 detail = asyncio.run(_collect(cfg, search, conn, copy))
-        results.append(s.ok(SECTION, _LIVE, detail))
+            results.append(s.ok(SECTION, _LIVE, detail))
     except (HHBlocked, HHCheckUnknown) as exc:
         results.append(s.fail(SECTION, _LIVE, f'{type(exc).__name__}: проход остановлен как в бою, без повторов'))
     except Exception as exc:  # noqa: BLE001 — ошибка живой проверки попадает в отчёт
         results.append(s.fail(SECTION, _LIVE, f'{type(exc).__name__}: {exc}'))
+    finally:
+        if tmp is not None:
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(tmp)
+                except OSError:
+                    if tmp.exists() and attempt < 4:
+                        time.sleep(1)
+                if not tmp.exists():
+                    break
+            if tmp.exists():
+                warning = f'копия профиля HH с куками осталась: {tmp} — удалить вручную'
+                logging.getLogger('jobbot').warning('%s', warning)
+                results[-1] = replace(results[-1], detail=f'{results[-1].detail}; WARN: {warning}')
     return results
 
 

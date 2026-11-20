@@ -191,7 +191,7 @@ async def _read_vacancy_cards(page, base_url: str) -> list[dict]:
 
 async def collect_vacancies(page, base_url: str, search, *, is_seen=None, max_pages: int = 1,
                             page_delay=(0, 0), stop_seen_share: float = 1.0,
-                            sleep=asyncio.sleep) -> list[dict]:
+                            sleep=asyncio.sleep, stats: dict | None = None) -> list[dict]:
     """Собрать карточки страниц выдачи без повторяющихся вакансий."""
     out: list[dict] = []
     collected_ids: set[str] = set()
@@ -215,6 +215,8 @@ async def collect_vacancies(page, base_url: str, search, *, is_seen=None, max_pa
         if reason is not None:
             break
         await sleep(random.uniform(*page_delay))
+    if stats is not None:
+        stats.update(pages=pages_read, cards=len(out), new=len(out) - len(known_ids), stop=reason)
     logging.getLogger("jobbot").info(
         "[part_hh] выдача: страниц %d, карточек %d, новых %d, стоп: %s",
         pages_read, len(out), len(out) - len(known_ids), reason,

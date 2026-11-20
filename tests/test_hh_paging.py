@@ -106,12 +106,14 @@ def collect(monkeypatch, pages, *, seen=(), blocked=None, **kwargs):
 
 
 def test_collect_seen_and_duplicates(monkeypatch):
+    stats = {}
     run, urls, sleeps = collect(monkeypatch, [['1', '2'], ['2', '3', '4'], ['5']],
-                                seen={'2', '3'}, max_pages=5, stop_seen_share=0.6, page_delay=(3, 5))
+                                seen={'2', '3'}, max_pages=5, stop_seen_share=0.6, page_delay=(3, 5), stats=stats)
     result = asyncio.run(run())
     assert [v['id'] for v in result] == ['1', '2', '3', '4']
     assert result[0] == {'id': '1', 'title': 'Title 1', 'company': 'Company', 'url': 'https://hh.ru/vacancy/1'}
     assert len(urls) == 2 and sleeps == [3]
+    assert stats == {'pages': 2, 'cards': 4, 'new': 2, 'stop': 'seen'}
 
 
 def test_collect_stops_on_all_seen_page(monkeypatch):

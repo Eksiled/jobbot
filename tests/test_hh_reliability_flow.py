@@ -67,6 +67,75 @@ def test_screening_passes_paging_settings_and_seen_lookup(tmp_path, monkeypatch)
     ctx.db.close()
 
 
+def test_pending_screening_fresh_first_and_seen(tmp_path, monkeypatch):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, vacancies(3))
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True, max_scan=1))
+    assert list(ctx.hh_pending) == ['2', '3']
+    assert ctx.db.hh_get('1') is not None
+    observed = []
+
+    async def collect(*args, is_seen, **kwargs):
+        observed.append(is_seen('2'))
+        return [vacancies(4)[3]]
+
+    monkeypatch.setattr(runner.parser, 'collect_vacancies', collect)
+    fetch.reset_mock()
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True, max_scan=2))
+    assert observed == [True]
+    assert [call.args[1] for call in fetch.await_args_list] == [
+        'https://hh.ru/vacancy/4', 'https://hh.ru/vacancy/2']
+    assert list(ctx.hh_pending) == ['3']
+    assert ctx.db.hh_get('2') is not None
+    ctx.db.close()
+
+
+def test_pending_cap_and_interrupted_pass(tmp_path, monkeypatch):
+    cards = vacancies(runner._HH_PENDING_MAX + 10)
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, cards)
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(side_effect=RuntimeError('interrupted')))
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True, max_scan=1))
+    assert list(ctx.hh_pending) == [card['id'] for card in cards[1:runner._HH_PENDING_MAX + 1]]
+    ctx.db.close()
+
+
+def test_pending_unchanged_when_collection_fails(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
+    ctx.hh_pending = {'1': vacancies(1)[0]}
+    runner.parser.collect_vacancies.side_effect = RuntimeError('collection failed')
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert list(ctx.hh_pending) == ['1']
+    ctx.db.close()
+
+
+def test_pending_unchanged_when_preparation_fails(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    old_pending = {'2': vacancies(2)[1]}
+    ctx.hh_pending = old_pending
+    monkeypatch.setattr(ctx.db, 'hh_recovery_candidates', Mock(side_effect=RuntimeError('recovery failed')))
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert ctx.hh_pending is old_pending
+    ctx.db.close()
+
+
+def test_pending_recomputation_failure_preserves_cleanup(tmp_path, monkeypatch, caplog):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, vacancies(1))
+    old_pending = {'2': vacancies(2)[1]}
+    ctx.hh_pending = old_pending
+
+    async def fail_fetch(*args):
+        monkeypatch.setattr(ctx.db, 'hh_get', Mock(side_effect=RuntimeError('lookup failed')))
+        raise RuntimeError('fetch failed')
+
+    monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', fail_fetch)
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert ctx.hh_pending is old_pending
+    assert not ctx.hh_running
+    assert any(record.levelno == logging.WARNING and
+               'не удалось пересчитать очередь необработанных вакансий' in record.message and
+               record.exc_info for record in caplog.records)
+    ctx.db.close()
+
+
 def test_empty_roles_skip_search_and_notify_once(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []

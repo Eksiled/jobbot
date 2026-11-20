@@ -69,6 +69,49 @@ def test_live_skips_failed_profile_copy(tmp_path, monkeypatch):
     collect.assert_not_called()
 
 
+def test_profile_cleanup_retries_and_warns(tmp_path, monkeypatch, caplog):
+    from core import scoring
+    from part_hh import runner
+
+    monkeypatch.setenv('JOBBOT_SMOKE_HH', '1')
+    profile = tmp_path / 'part_hh' / '.hh_profile'
+    profile.mkdir(parents=True)
+    (profile / 'Cookies').touch()
+    db = tmp_path / 'data' / 'db.sqlite'
+    db.parent.mkdir()
+    db.touch()
+    monkeypatch.setattr(scoring, 'build_hh_search', lambda *args: object())
+    monkeypatch.setattr(runner, '_hh_search_has_roles', lambda search: True)
+    monkeypatch.setattr(smoke_279.shutil, 'copy2', lambda src, dst: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(smoke_279.time, 'sleep', lambda delay: None)
+    real_rmtree = smoke_279.shutil.rmtree
+    attempts = []
+
+    def retry_rmtree(path):
+        attempts.append(path)
+        if len(attempts) < 3:
+            raise OSError('locked')
+        real_rmtree(path)
+
+    monkeypatch.setattr(smoke_279.shutil, 'rmtree', retry_rmtree)
+    results = smoke_279.check_279(_install(tmp_path))
+    assert len(attempts) == 3
+    assert 'WARN:' not in results[-1].detail
+
+    attempts.clear()
+
+    def locked_rmtree(path):
+        attempts.append(path)
+        raise OSError('locked')
+
+    monkeypatch.setattr(smoke_279.shutil, 'rmtree', locked_rmtree)
+    results = smoke_279.check_279(_install(tmp_path))
+    assert len(attempts) == 5
+    assert f'WARN: копия профиля HH с куками осталась: {attempts[0]} — удалить вручную' in results[-1].detail
+    assert 'копия профиля HH с куками осталась' in caplog.text
+    real_rmtree(attempts[0])
+
+
 def test_launch_hh_profile_default_and_custom(tmp_path, monkeypatch):
     default = tmp_path / 'default'
     custom = tmp_path / 'custom'

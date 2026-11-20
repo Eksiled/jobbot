@@ -184,7 +184,10 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   `hh.max_pages_per_pass`; между страницами пауза `hh.page_delay_seconds`; дедуп id между страницами; капча/логин на любой
   странице — исключение, проход стоп без повторов; INFO «выдача: страниц N, карточек M, новых K, стоп: …». Решение «где
   стоп» — чистая **`page_stop_reason(pages_read, page_ids, seen_ids, *, max_pages, stop_seen_share)`** → `empty`/`seen`/
-  `max_pages`/None. `fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
+  `max_pages`/None. `stats=` (dict) — те же цифры структурно (для смоука). В `run_hh_cycle` «виденная» = есть в `hh_applications` ИЛИ в
+  `ctx.hh_pending` (собрана прошлыми проходами, но не обработана из-за `screen_batch`); такие карточки идут в поток ПОСЛЕ свежих,
+  в конце прохода `hh_pending` пересчитывается (что так и не попало в БД; кап `_HH_PENDING_MAX`=500, теряется при рестарте).
+  `fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
   `blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
 с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —
   читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.

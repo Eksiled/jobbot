@@ -176,7 +176,8 @@
   его вес остаётся в делителе (раньше выпадал и вес перераспределялся → пост из трёх строк набирал ≈100). Нет данных ни
   по одному пункту с весом > 0 → `score=None`, `raw=None` (класс B, не 0). Бонусы вне нормировки: релок +7 при
   `relocation_offered is True`, бенефиты +2 при `benefits is True` (вес×100) и **бонус з/п** `_salary_bonus` (±10, см.
-  шкалы) → итог `clamp(raw + бонусы, 0, 100)` → потолок детальности (`empty` ≤30, `medium` ≤70, ПОСЛЕ бонусов) →
+  шкалы) → итог `clamp(raw + бонусы, 0, 100)` → потолок детальности (`empty` ≤30 — только если нет НИ роли, НИ компании
+  (25в, #280, `has_role_or_company`), `medium` ≤70, ПОСЛЕ бонусов) →
   округление half-up (`floor(x+0.5)`, 72.5→73).
 - `V2Result` — `score:int|None` · `raw` · `cap` (потолок, если `detail_level` empty/medium) · `bonuses` (реально
   начисленные баллы релока/бенефитов) · `salary_bonus: float` (баллы з/п: +10/−10/0) · `salary_note: str` (пометка з/п,
@@ -266,11 +267,14 @@ full 1.0 / контракт ≥3 мес 0.8 / <3 мес или project 0.4 / к�
 
 ### Скоринг v2 в тени (11.11, кусок В) — `core/scoring_v2_shadow.py` (чистое) + `core/scoring_v2_shadow_io.py` (I/O)
 - С 12.11 запись `v2_entry` несёт `work_format` из фактов LLM (remote/hybrid/office/None; старые записи без ключа — `.get`), его использует фильтр LinkedIn «1б».
+- С 20.11 (#280) запись несёт `facts` — очищенные факты LLM (`role_title` ≤200 симв., `company_tier`, `company_model`,
+  `detail_level`, `work_format`, `salary_min/max`, `salary_currency`; невалидное → `None`; факты не dict → `{}`) — для пересчёта без
+  нейросети и сводки «📝» в слайсе 2. Старые записи без `facts` читаются как раньше.
 **Зачем:** сравнить v2 с v1 на живых вакансиях, ничего не меняя в работе бота. v2 НЕ влияет на доставку, пороги, сортировку,
 выбор профиля (`best_key`) и автопилот; (`/smoke` удалён из бота 13.11, #148 п.8). Считается ПОСЛЕ v1, только для профиля-победителя и только для вакансии,
 которая реально идёт в карточку (после отсева по порогу) — один LLM-вызов `extract_match_facts` на вакансию.
 **Хранение (без миграции):** `match_scores[<победитель>]["v2"] = {score, raw, cap, bonuses, salary_bonus:{points, note},
-breakdown:[{name, weight, value, contribution}], reason, preset}` (`salary_bonus` — с #144, 13.11; старые записи без него и с
+breakdown:[{name, weight, value, contribution}], reason, preset, work_format, facts}` (`facts` — с #280, 20.11) (`salary_bonus` — с #144, 13.11; старые записи без него и с
 пунктом `salary` в `breakdown` рендерятся как раньше — `CRITERION_LABELS` хранит «Зарплата»); остальные ключи записи и записи других профилей не меняются. Кнопка разбивки читает это из
 БД и НЕ пересчитывает.
 
@@ -280,7 +284,8 @@ breakdown:[{name, weight, value, contribution}], reason, preset}` (`salary_bonus
 - `check_scoring_v2_split(cfg, profiles, default_profile) -> (global_errors, {key: ProfileCheck})` (#148) — то же раздельно;
   исключение → глобальная ошибка.
 - `v2_warnings(entry) -> list[str]` (12.11) — строки-предупреждения сохранённой v2-записи (только `str` из списка `warnings`, иначе `[]`); общий фильтр для `match_lines`, `format_breakdown` и Хабр-карточки.
-- `v2_entry(result, preset_name) -> dict|None` — `V2Result` → сериализуемая запись (с 12.11 + `warnings: list[str]`); `score` не `int` → `None`.
+- `v2_entry(result, preset_name, facts=None) -> dict|None` — `V2Result` → сериализуемая запись (с 12.11 + `warnings: list[str]`; с 20.11
+  `work_format` и `facts` берутся из фактов, #280); `score` не `int` → `None`.
 - `attach_v2(scores, best_key, entry) -> dict` — копия `scores` с `v2` у победителя (вход не мутирует); нет записи
   победителя → возвращает исходный объект.
 - `v2_of(scores) -> dict|None` — запись v2 победителя (по `best_key_from_scores`) из разобранного `match_scores`.

@@ -492,7 +492,7 @@ def test_bonuses_added_on_top():
 
 
 @pytest.mark.parametrize("detail,expected_score,expected_cap", [
-    ("empty", 30, 30), ("medium", 70, 70), ("full", 100, None), (None, 100, None), ("huge", 100, None),
+    ("empty", 100, None), ("medium", 70, 70), ("full", 100, None), (None, 100, None), ("huge", 100, None),
 ])
 def test_detail_cap_after_bonuses(detail, expected_score, expected_cap):
     sp, preset = _setup()
@@ -503,10 +503,34 @@ def test_detail_cap_after_bonuses(detail, expected_score, expected_cap):
 def test_cap_applies_after_bonuses_not_before():
     sp, preset = _setup(salary_expectations=[], format_preference="any")
     facts = {**FULL_FACTS, "tasks_fit": 0.28, "salary_max": 1, "salary_currency": "other", "relocation_offered": True,
-             "detail_level": "empty"}
+             "detail_level": "empty", "company_tier": None, "company_model": None}
     result = score_v2(facts, sp, preset)
     assert result.raw > 30 and result.score == 30 and result.cap == 30
     assert "потолок 30: мало деталей" in result.reason
+
+
+@pytest.mark.parametrize("identity", [
+    {"role_title": " Recruiter "}, {"company_tier": "startup"}, {"company_model": "product"},
+])
+def test_empty_detail_with_role_or_company_has_no_cap(identity):
+    sp, preset = _setup()
+    facts = {**FULL_FACTS, "company_tier": None, "company_model": None, "detail_level": "empty", **identity}
+    result = score_v2(facts, sp, preset)
+    assert result.score > 30 and result.cap is None and "потолок" not in result.reason
+
+
+def test_empty_detail_invalid_identity_still_capped():
+    sp, preset = _setup()
+    result = score_v2({**FULL_FACTS, "role_title": "   ", "company_tier": "bad",
+                       "company_model": "bad", "detail_level": "empty"}, sp, preset)
+    assert result.score == 30 and result.cap == 30
+    assert "потолок 30: мало деталей" in result.reason
+
+
+def test_medium_detail_with_role_and_company_still_capped():
+    sp, preset = _setup()
+    result = score_v2({**FULL_FACTS, "role_title": "Recruiter", "detail_level": "medium"}, sp, preset)
+    assert result.score == 70 and result.cap == 70
 
 
 def test_cap_not_biting_has_no_note():

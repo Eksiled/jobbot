@@ -130,7 +130,7 @@ async def compute_v2(
         if preset is None:
             ctx.log.warning("[scoring_v2] пресет %r не найден; v2 пропущен", scoring.preset)
             return None
-        entry = v2_entry(score_v2(facts, scoring, preset), preset.name, facts.get('work_format'))
+        entry = v2_entry(score_v2(facts, scoring, preset), preset.name, facts)
         missing = missing_languages(
             vacancy_text if required is None else required, winner_profile,
         )

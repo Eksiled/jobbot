@@ -152,6 +152,13 @@ def _text(value: Any) -> str | None:
     return None
 
 
+def has_role_or_company(facts: dict) -> bool:
+    """Роль или компания указаны в фактах (решение 25в)."""
+    return bool(_text(facts.get("role_title"))
+                or _enum(facts.get("company_tier"), COMPANY_TIERS)
+                or _enum(facts.get("company_model"), COMPANY_MODELS))
+
+
 def _norm(value: str) -> str:
     return value.strip().casefold()
 
@@ -818,12 +825,16 @@ def score_v2(facts: dict, profile_scoring: ScoringProfile, preset: Preset) -> V2
     if detail in _CAP_NOTES:
         limit = _scale(preset, "detail_caps").get(detail)
         if _is_num(limit) and 0 <= limit <= 100:
+            if detail == "empty" and has_role_or_company(facts):
+                limit = None
+        else:
+            log.warning("scoring_v2: preset %s scale detail_caps.%s missing or invalid", preset.name, detail)
+            limit = None
+        if limit is not None:
             cap = int(limit)
             if final > cap:
                 final = float(cap)
                 notes.append(f"потолок {cap}: {_CAP_NOTES[detail]}")
-        else:
-            log.warning("scoring_v2: preset %s scale detail_caps.%s missing or invalid", preset.name, detail)
 
     return V2Result(
         score=math.floor(final + 0.5), raw=raw, cap=cap, bonuses=bonuses, breakdown=breakdown, reason="; ".join(notes), warnings=warnings,

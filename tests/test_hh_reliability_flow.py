@@ -51,6 +51,22 @@ def vacancies(count, *, duplicate=False):
                  url=f'https://hh.ru/vacancy/{i}') for i in range(1, count + 1)]
 
 
+def test_screening_passes_paging_settings_and_seen_lookup(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
+    ctx.db.add_hh('99', status='matched')
+    ctx.app.cfg.hh.max_pages_per_pass = 3
+    ctx.app.cfg.hh.page_delay_seconds = [4, 7]
+    ctx.app.cfg.hh.stop_seen_share = 0.8
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    kwargs = runner.parser.collect_vacancies.await_args.kwargs
+    assert kwargs['max_pages'] == 3
+    assert kwargs['page_delay'] == [4, 7]
+    assert kwargs['stop_seen_share'] == 0.8
+    assert kwargs['is_seen']('99') is True
+    assert kwargs['is_seen']('100') is False
+    ctx.db.close()
+
+
 def test_empty_roles_skip_search_and_notify_once(tmp_path, monkeypatch):
     ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
     ctx.app.cfg.hh.search.professional_role = []

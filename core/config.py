@@ -319,6 +319,17 @@ class HhCfg(BaseModel):
     screen_batch: int = 12         # сколько вакансий просматривать за один батч (с джиттером)
     screen_pause_min: int = 30     # базовая пауза между батчами, минут (рандомизируется ×1..1.6)
     screen_hours: IntPair = Field(default_factory=lambda: [9, 23])  # скринить только в эти часы (локально)
+    max_pages_per_pass: int = Field(default=5, ge=1, le=20)  # потолок страниц выдачи за проход скрининга
+    page_delay_seconds: IntPair = Field(default_factory=lambda: [15, 45])  # пауза между страницами выдачи (анти-бан)
+    stop_seen_share: float = Field(default=1.0, gt=0, le=1)  # доля уже виденных на странице, после которой стоп
+
+    @field_validator('page_delay_seconds')
+    @classmethod
+    def validate_page_delay_seconds(cls, value):
+        if min(value) < 1:
+            raise ValueError('пауза между страницами должна быть не менее 1 секунды')
+        return value
+
     nanny_enabled: bool = True             # HH-няня: читать статусы откликов (приглашения/отказы)
     nanny_every_hours: int = 4             # как часто няня проверяет страницу откликов
     nanny_max_pages: int = Field(default=6, ge=1)

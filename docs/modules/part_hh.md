@@ -178,7 +178,13 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +
-  `remote`. `collect_vacancies`/`fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
+  `remote`; `page=N` (0-based) для страниц >0, перекрывает `extra_params`. **`collect_vacancies(page, base, search, *, is_seen,
+  max_pages, page_delay, stop_seen_share, sleep)`** (#279/B110, 20.11) — листает выдачу (свежие сверху) до страницы, где доля
+  уже виденных (`is_seen` = есть в `hh_applications`) ≥ `hh.stop_seen_share`, либо пустой страницы, либо потолка
+  `hh.max_pages_per_pass`; между страницами пауза `hh.page_delay_seconds`; дедуп id между страницами; капча/логин на любой
+  странице — исключение, проход стоп без повторов; INFO «выдача: страниц N, карточек M, новых K, стоп: …». Решение «где
+  стоп» — чистая **`page_stop_reason(pages_read, page_ids, seen_ids, *, max_pages, stop_seen_share)`** → `empty`/`seen`/
+  `max_pages`/None. `fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
   `blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
 с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —
   читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
@@ -254,7 +260,7 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   ветке сам шлёт отклик. Поэтому пассивно: `apply_to_vacancy` при открытой модалке без поля письма (тоггл нажался без исключения)
   возвращает `markup_missing='letter_field'` → runner ставит паузу `source='modal'` + `format_modal_alert`. Успешная канарейка
   такую паузу НЕ объявляет «починенной» (она модалку не видит).
-### `browser.py` — `hh_page`/`launch_hh` (Playwright, персистентный `.hh_profile`), `is_logged_in`/`is_logged_out`.
+### `browser.py` — `hh_page`/`launch_hh` (Playwright, персистентный `.hh_profile`; `user_data_dir=` — другой каталог профиля, для смоука #279 на копии), `is_logged_in`/`is_logged_out`.
 ### `login.py` — разовая интерактивная авторизация в профиль HH.
 
 ## Инварианты-грабли (сводно)

@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 import re
 from datetime import UTC
 from urllib.parse import urlencode
@@ -63,7 +65,7 @@ def blocked_content(url: str, body: str) -> bool:
             or bool(re.search(r"(?m)^[^\S\n]*(?:ошибка\s+|error\s+)?403\b[^\n]*\b(?:forbidden\b|доступ\w*|запрещ\w*)", body)))
 
 
-def build_search_url(base_url: str, search) -> str:
+def build_search_url(base_url: str, search, page: int = 0) -> str:
     params: dict = {}
     if getattr(search, "text", ""):
         params["text"] = search.text          # пустой текст не добавляем (шумит)
@@ -79,6 +81,9 @@ def build_search_url(base_url: str, search) -> str:
         if val:
             params[key] = val
     params.update(search.extra_params or {})   # extra_params может переопределить order_by
+    params.pop("page", None)
+    if page:
+        params["page"] = page
     # doseq=True -> список раскрывается в повторяющиеся &professional_role=...
     return base_url.rstrip("/") + "/search/vacancy?" + urlencode(params, doseq=True)
 
@@ -148,11 +153,20 @@ async def collect_resume_ids(page, base_url: str) -> list[tuple[str, str]]:
     return result
 
 
-async def collect_vacancies(page, base_url: str, search) -> list[dict]:
-    """Собрать карточки выдачи -> [{id, title, company, url}]."""
-    url = build_search_url(base_url, search)
-    await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+def page_stop_reason(pages_read: int, page_ids: list[str], seen_ids: set[str] | frozenset[str],
+                     *, max_pages: int, stop_seen_share: float) -> str | None:
+    """Определить, нужно ли остановить чтение выдачи."""
+    ids = set(page_ids)
+    if not ids:
+        return "empty"
+    if len(ids & seen_ids) / len(ids) >= stop_seen_share:
+        return "seen"
+    if pages_read >= max_pages:
+        return "max_pages"
+    return None
 
+
+async def _read_vacancy_cards(page, base_url: str) -> list[dict]:
     out: list[dict] = []
     cards = page.locator(SEL_CARD)
     n = await cards.count()
@@ -172,6 +186,39 @@ async def collect_vacancies(page, base_url: str, search) -> list[dict]:
                     # Use a canonical HH URL; never navigate to an arbitrary href
                     # found in page content, even if it happens to contain /vacancy/<id>.
                     "url": f"{base_url.rstrip('/')}/vacancy/{vid}"})
+    return out
+
+
+async def collect_vacancies(page, base_url: str, search, *, is_seen=None, max_pages: int = 1,
+                            page_delay=(0, 0), stop_seen_share: float = 1.0,
+                            sleep=asyncio.sleep) -> list[dict]:
+    """Собрать карточки страниц выдачи без повторяющихся вакансий."""
+    out: list[dict] = []
+    collected_ids: set[str] = set()
+    known_ids: set[str] = set()
+    pages_read = 0
+    while True:
+        url = build_search_url(base_url, search, page=pages_read)
+        await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+        cards = await _read_vacancy_cards(page, base_url)
+        pages_read += 1
+        page_ids = [card["id"] for card in cards]
+        for card in cards:
+            vid = card["id"]
+            if vid not in collected_ids:
+                collected_ids.add(vid)
+                out.append(card)
+                if is_seen is not None and is_seen(vid):
+                    known_ids.add(vid)
+        reason = page_stop_reason(pages_read, page_ids, known_ids, max_pages=max_pages,
+                                  stop_seen_share=stop_seen_share)
+        if reason is not None:
+            break
+        await sleep(random.uniform(*page_delay))
+    logging.getLogger("jobbot").info(
+        "[part_hh] выдача: страниц %d, карточек %d, новых %d, стоп: %s",
+        pages_read, len(out), len(out) - len(known_ids), reason,
+    )
     return out
 
 

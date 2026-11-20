@@ -1182,7 +1182,11 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
                 return
-            vacs = await parser.collect_vacancies(page, cfg.base_url, search)
+            vacs = await parser.collect_vacancies(
+                page, cfg.base_url, search, is_seen=lambda vid: ctx.db.hh_get(vid) is not None,
+                max_pages=cfg.max_pages_per_pass, page_delay=cfg.page_delay_seconds,
+                stop_seen_share=cfg.stop_seen_share,
+            )
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
 
             recovery_rows = ctx.db.hh_recovery_candidates(ctx.run_id)

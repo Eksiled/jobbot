@@ -1005,6 +1005,9 @@ class LettersGreetingCfg(BaseModel):
 class LettersBuilderCfg(BaseModel):
     """Письмо-конструктор (#262): `core/letter_build.py`. Значения по умолчанию — общие, не под конкретного человека."""
     greetings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.GREETINGS.items()})
+    ask_markers: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.ASK_MARKERS.items()})
+    ask_max: int = Field(3, ge=0)
+    numeric_result_stems: list[str] = Field(default_factory=lambda: list(lb.NUMERIC_RESULT_STEMS))
     closings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.CLOSINGS.items()})
     adjacent_intro: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.ADJACENT_INTRO.items()})
     vacancy_lines: dict[str, list[list[str]]] = Field(default_factory=lambda: {k: [list(x) for x in v] for k, v in lb.VACANCY_LINES.items()})

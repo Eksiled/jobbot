@@ -1,0 +1,169 @@
+import json
+import random
+from datetime import date
+
+import pytest
+
+from core import letter_build as lb
+from core import letter_gen as lg
+from core.config import LettersBuilderCfg
+from core.letter_flags import detect_flags
+from core.text_gen import unanswered_warnings
+
+
+def test_asks_full_text_dedup_limits_and_bad_regex(caplog):
+    text = "Текст " * 800 + "\nРасскажите об опыте?\nРасскажите об опыте?\nЕсть пример?\nНапишите контакты."
+    with caplog.at_level("WARNING"):
+        result = lb.ask_candidates(text, {"ru": ["[", r"расскаж\w*", r"напиш\w*"]}, 2)
+    assert result == ["Расскажите об опыте?", "Напишите контакты."]
+    assert "invalid ask marker" in caplog.text
+    assert lb.ask_candidates("Поделитесь опытом.", {"ru": [r"поделитесь"]}, 3) == ["Поделитесь опытом."]
+
+
+def test_parse_asks_validates_indices_and_experience():
+    reply = json.dumps({"asks": [{"ask": 1, "experience": True, "lines": [2, "3"]},
+                                 {"ask": 2, "experience": False, "lines": [1]},
+                                 {"ask": 4, "experience": True, "lines": [1]}]})
+    assert lg.parse_select(reply, 2).asks == ((1, (2, 3)),)
+    assert lg.parse_select(reply, 2).asks_ok
+
+
+def test_select_prompt_templates_include_asks_only_when_requested():
+    with_asks = lg.select_prompt("Вакансия", "HR", [], "Recruiter", 100, ["Расскажите об опыте"])
+    final = next(line for line in with_asks.splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
+    assert all('"asks"' in template for template in final.split("; без обязанностей в вакансии: "))
+    without = lg.select_prompt("Вакансия", "HR", [], "Recruiter", 100)
+    assert '"asks"' not in next(line for line in without.splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
+
+
+@pytest.mark.parametrize("reply,checked", [
+    ('{"lines": []}', False),
+    ('{"lines": [], "asks": null}', False),
+    ('{"lines": [], "asks": {}}', False),
+    ('{"lines": [], "asks": []', False),
+    ('not JSON', False),
+    ('{"lines": [], "asks": []}', True),
+])
+def test_generate_reports_unchecked_asks(reply, checked, caplog):
+    cv = "Искал инженеров для продуктовых команд через личный нетворк."
+    request = "Расскажите об опыте."
+
+    def call(*_):
+        return reply
+
+    with caplog.at_level("WARNING", logger="jobbot"):
+        result = lg.generate(call=call, cfg=LettersBuilderCfg(), name="Иван", headline="Recruiter",
+            cv_texts=[cv], vacancy_text=request, title="", russian=True, manner="", today=date(2026, 1, 1),
+            rng=random.Random(1), mask=str, leaks=lambda _: [])
+    assert lg.parse_select(reply, 1).asks_ok is checked
+    assert result.report["asks_unchecked"] == ([] if checked else [request])
+    assert result.report["unanswered"] == []
+    assert ("запросы вакансии не проверены" in caplog.text) is not checked
+
+
+def test_generate_reports_unchecked_when_no_cv(caplog):
+    def call(*_):
+        raise AssertionError("select should be skipped")
+
+    with caplog.at_level("WARNING", logger="jobbot"):
+        result = lg.generate(call=call, cfg=LettersBuilderCfg(), name="Иван", headline="Recruiter",
+            cv_texts=[], vacancy_text="Расскажите об опыте.", title="", russian=True, manner="",
+            today=date(2026, 1, 1), rng=random.Random(1), mask=str, leaks=lambda _: [])
+    assert result.report["asks_unchecked"] == ["Расскажите об опыте."]
+    assert result.report["unanswered"] == []
+    assert "[letter_gen] запросы вакансии не проверены" in caplog.text
+
+
+def test_request_markers_prioritize_imperatives_and_exclude_nouns():
+    text = "Первый вопрос? Второй вопрос? Третий вопрос? В отклике коротко расскажите об опыте."
+    assert lb.ask_candidates(text, lb.ASK_MARKERS, 3) == [
+        "В отклике коротко расскажите об опыте.", "Первый вопрос?", "Второй вопрос?"]
+    for text in ("Ответственность и умение доводить задачи до результата.", "Ответ указан и указано приведение.",
+                 "Responsibilities include shared services and shareholders."):
+        assert lb.ask_candidates(text, lb.ASK_MARKERS, 3) == []
+    for text in ("Ответьте на вопрос.", "Please share your experience.", "In your cover letter include details."):
+        assert lb.ask_candidates(text, lb.ASK_MARKERS, 3) == [text]
+
+
+def test_strip_numbers_and_cv_facts():
+    def strip(text):
+        return lb.strip_numbers(text, lb.NUMERIC_RESULT_STEMS, 6)
+    assert strip("Executive search на C-level: закрыл 6 из 6 мандатов (CEO, COO, CMO, CPO)") == "Executive search на C-level: закрыл мандатов (CEO, COO, CMO, CPO)"
+    assert strip("Лично закрыл Product Owner из VK за 4 недели, пассивный кандидат") == "Лично закрыл Product Owner из VK, пассивный кандидат"
+    assert strip("Сократил time-to-hire на 30% за квартал") is None
+    assert strip("60% senior и lead через прямой поиск") is None
+    assert strip("Руководил командой не менее 5 рекрутеров в агентстве по подбору") == "Руководил командой рекрутеров в агентстве по подбору"
+    facts = lb.cv_facts("Лично закрыл Product Owner из VK за 4 недели, пассивный кандидат")
+    assert len(facts) == 1 and facts[0].stripped and "4" not in facts[0].text
+    assert "не восстанавливай" in lg.paraphrase_prompt(facts[0], True, "", [])
+
+
+def test_stripped_fact_has_no_verbatim_fallback():
+    fact = lb.Fact(1, "Закрывал вакансии продуктовых команд через поиск кандидатов", True)
+    _, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text=fact.text,
+        vacancy_text="", vacancy_title="", paraphrase=lambda *_: "123", evidence=[fact], today=date(2026, 1, 1),
+        cfg=lb.BuilderConfig(), rng=random.Random(1), adjacent=False)
+    assert not report["paragraphs"][0]["verbatim_tried"]
+
+
+def test_lead_paragraphs_remain_first_in_queue_order():
+    facts = [lb.Fact(1, "Искал инженеров через профессиональные сообщества и нетворк"),
+             lb.Fact(2, "Готовил отчёты по воронке для руководителей компании"),
+             lb.Fact(3, "Проводил интервью с заказчиками перед открытием вакансий")]
+    for seed in range(5):
+        letter, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="\n".join(f.text for f in facts),
+            vacancy_text="", vacancy_title="", paraphrase=lambda fact, _: fact.text + ".", evidence=facts,
+            today=date(2026, 1, 1), cfg=lb.BuilderConfig(), rng=random.Random(seed), adjacent=False,
+            lead_numbers=[1, 2])
+        assert report["evidence"] == 3
+        assert letter.index(facts[0].text) < letter.index(facts[1].text) < letter.index(facts[2].text)
+
+
+def test_specialty_first_stable_and_generic():
+    duties = ["Полный цикл подбора", "Работа с CEO и фаундерами", "Executive Search на C-level позиции"]
+    ordered, flags = lb.specialty_first(duties, "Recruitment Lead / Executive Search — 6 лет, C-level и hard-to-fill в финтехе", lb.GENERIC_ROLE_WORDS, lb.REPEAT_STOP_STEMS)
+    assert ordered == [duties[2], duties[0], duties[1]] and flags == [True, False, False]
+    assert lb.specialty_first(duties, "Recruitment Lead", lb.GENERIC_ROLE_WORDS, lb.REPEAT_STOP_STEMS) == (duties, [False] * 3)
+    duties = ["Опыт в рекрутинге от 2 лет", "Executive Search на C-level позиции"]
+    ordered, flags = lb.specialty_first(duties, "Recruitment Lead / Executive Search — 6 лет, C-level и hard-to-fill в финтехе", lb.GENERIC_ROLE_WORDS, lb.REPEAT_STOP_STEMS)
+    assert ordered == [duties[1], duties[0]] and flags == [True, False]
+
+
+def test_intro_allowed_and_unanswered_warning():
+    intro = "Меня зовут Иван."
+    def codes(text, allowed):
+        return {f.code for f in detect_flags(text, "", allowed)}
+    assert "template_open" not in codes(intro, [intro])
+    assert "template_open" in codes(intro, [])
+    assert "template_open" in codes("Здравствуйте.\n\nЯ Иван.\n\nМеня зовут Пётр.", ["Я Иван."])
+    assert unanswered_warnings(["Что делали?"]) == ["вакансия просит в отклике: «Что делали?» — в резюме не нашлось ответа, письмо на это не отвечает"]
+
+
+def test_generate_answers_first_and_reports_unanswered():
+    cv = "Искал инженеров для продуктовых команд через личный нетворк.\nГотовил отчёты по воронке найма для руководства компании."
+    vacancy = "Вакансия. " * 400 + "\nРасскажите о поиске?\nОпишите сложный случай?\nПоделитесь примером?"
+    prompts = []
+
+    def call(prompt, *_):
+        prompts.append(prompt)
+        if "выбрать из его резюме" in prompt:
+            return json.dumps({"duties": [{"duty": "Отчёты", "lines": [2]}], "score": 80, "adjacent": False,
+                               "asks": [{"ask": 1, "experience": True, "lines": [1]},
+                                        {"ask": 2, "experience": True, "lines": []},
+                                        {"ask": 3, "experience": True, "lines": [2]}]})
+        if "проверяешь один абзац" in prompt:
+            return '{"ok": true, "issues": []}'
+        if "Искал инженеров" in prompt:
+            return "Искал инженеров для продуктовых команд через личный нетворк."
+        return "123"
+
+    for seed in (1, 2):
+        result = lg.generate(call=call, cfg=LettersBuilderCfg(verbatim_fallback=False), name="Иван", headline="Recruiter",
+            cv_texts=[cv], vacancy_text=vacancy, title="", russian=True, manner="", today=date(2026, 1, 1),
+            rng=random.Random(seed), mask=lambda x: x, leaks=lambda _: [], length="long")
+        assert "Расскажите о поиске?" in prompts[0]
+        assert result.report["paragraphs"][0]["line"] == 1
+        assert result.report["duties"] == [{"duty": "Отчёты", "lines": [2]}]
+        assert result.report["asks"][0]["answered"]
+        assert result.report["unanswered"] == ["Опишите сложный случай?", "Поделитесь примером?"]
+        assert "Искал инженеров" in result.text

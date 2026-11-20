@@ -71,6 +71,7 @@ from core.text_gen import (
     cover_gap_warning,
     letter_company_leaks,
     letter_variant,
+    unanswered_warnings,
 )
 from core.text_match import first_forbidden
 from core.timeutils import local_day_start_utc
@@ -272,12 +273,12 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     cv_texts = await _cv_texts(ctx, chosen)
                     draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts,
                                                match_score=_chosen_match(ctx.db.hh_get(vac_id), chosen))
-                    cover_cache[chosen] = (draft.text, variant, draft.low_facts)
-                cover, variant, low_facts = cover_cache[chosen]
+                    cover_cache[chosen] = (draft.text, variant, draft.low_facts, draft.intro, draft.unanswered)
+                cover, variant, low_facts, intro, unanswered = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant, profile_key=chosen):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
-                warns = _guard_cover(ctx, cover, salary, text)
+                warns = _guard_cover(ctx, cover, salary, text, intro) + unanswered_warnings(unanswered)
                 base = phrase_keys(cover, text)
                 header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:
@@ -890,7 +891,7 @@ async def _cv_texts(ctx, key) -> list[str]:
 LOW_FACTS_WARNING = '⚠️ Мало фактов для письма: в резюме не нашлось строк под эту вакансию. Проверь письмо перед отправкой.\n\n'
 
 
-def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "") -> list[str]:
+def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "", intro: str = "") -> list[str]:
     """LetterGuard: проверка письма на чужие числа/ссылки/контакты (инъекция из вакансии).
     Возвращает список нарушений (пусто = чисто). Не блокирует — только предупреждает."""
     from core.letter_guard import extract_numbers, from_profile
@@ -900,7 +901,7 @@ def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "")
     except Exception as exc:
         ctx.log.exception("[part_hh] LetterGuard check failed")
         warns = [f"не удалось проверить письмо ({type(exc).__name__}); проверь вручную"]
-    flags = detect_flags(cover, vacancy_text, safe_phrases(vacancy_text))
+    flags = detect_flags(cover, vacancy_text, [*safe_phrases(vacancy_text), intro])
     _, phrase_warns = confirm_lines(cover, vacancy_text)
     warns.extend(phrase_warns)
     if cover_gap_warning(cover):

@@ -72,6 +72,7 @@ from core.text_gen import (
     letter_company_leaks,
     letter_variant,
     unanswered_warnings,
+    unchecked_warnings,
 )
 from core.text_match import first_forbidden
 from core.timeutils import local_day_start_utc
@@ -273,12 +274,12 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     cv_texts = await _cv_texts(ctx, chosen)
                     draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts,
                                                match_score=_chosen_match(ctx.db.hh_get(vac_id), chosen))
-                    cover_cache[chosen] = (draft.text, variant, draft.low_facts, draft.intro, draft.unanswered)
-                cover, variant, low_facts, intro, unanswered = cover_cache[chosen]
+                    cover_cache[chosen] = (draft.text, variant, draft.low_facts, draft.intro, draft.unanswered, draft.unchecked)
+                cover, variant, low_facts, intro, unanswered, unchecked = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant, profile_key=chosen):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
-                warns = _guard_cover(ctx, cover, salary, text, intro) + unanswered_warnings(unanswered)
+                warns = _guard_cover(ctx, cover, salary, text, intro) + unanswered_warnings(unanswered) + unchecked_warnings(unchecked)
                 base = phrase_keys(cover, text)
                 header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:

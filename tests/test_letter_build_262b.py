@@ -11,7 +11,7 @@ def test_note_lines_are_excluded_and_number_lines_are_stripped():
     cv = "\n".join([
         "Product Owner / разработка · действующая версия со стороны соискателя, дальнейшее развитие",     # пометка
         "Full-cycle recruitment: от снятия профиля до выхода кандидата в команду заказчика",              # нет глагола, но это описание (15а): берём
-        "Личный результат: 2-3 оффера в месяц, 66% acceptance rate на hard-to-fill ролях и других",       # числа
+        "Личный результат: 2-3 оффера в месяц на hard-to-fill ролях и других позициях",                     # числа
         "Координировал команду из восьми разработчиков и тестировщиков для продуктовой компании",         # число словом, не цифра
         "Поддерживал L2 и Web3 интеграции для внутренних продуктовых команд компании",                    # L2/Web3 не числа
         "Ran intake meetings with hiring managers and refined candidate profiles every week",
@@ -19,6 +19,7 @@ def test_note_lines_are_excluded_and_number_lines_are_stripped():
     facts = lb.cv_facts(cv)
     assert [f.number for f in facts] == [2, 3, 4, 5, 6]
     assert facts[1].stripped and not lb._STANDALONE_NUMBER.search(facts[1].text)
+    assert not lb.cv_facts("Личный результат: 66% acceptance rate на сложных вакансиях и других позициях")
     assert lb.is_note_line("Product Owner / разработка · действующая версия") and not lb.is_note_line("Вёл подбор целиком")
 
 

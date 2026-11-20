@@ -496,9 +496,9 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
-        self.conn.execute("DROP INDEX IF EXISTS ux_tg_vac")
         self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac_part "
                           "ON tg_vacancies(source_channel, message_id, part_no)")
+        self.conn.execute("DROP INDEX IF EXISTS ux_tg_vac")
         if requested_at_added:
             self.conn.execute("UPDATE channel_onboard SET requested_at=? WHERE status='requested'",
                               (utcnow_iso(),))

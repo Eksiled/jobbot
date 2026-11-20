@@ -652,12 +652,12 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
 
     from part_tg_monitor.digest_split import split_digest
     links = _entity_links(msg)
-    parts = split_digest(text, links)
-    entries = [(part.index, part.text, part.urls) for part in parts] if parts else [
-        (0, text, tuple(link[2] for link in links))]
+    parts = split_digest(text, links, source=source.lstrip('@'))
+    entries = [(part.index, part.text, part.urls, part.header) for part in parts] if parts else [
+        (0, text, tuple(link[2] for link in links), '')]
     prepared = []
-    for part_no, body, hidden in entries:
-        relevance, matched, reason = await _classify(ctx, body)
+    for part_no, body, hidden, header in entries:
+        relevance, matched, reason = await _classify(ctx, header + '\n\n' + body if header else body)
         contact = extract_contact(body)
         apply_text = "\n".join((body, *hidden))
         apply_method, apply_url = classify_apply(apply_text, contact, body_text=body)
@@ -666,14 +666,14 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             if tg:
                 contact = tg
                 apply_method = "telegram"
-        prepared.append((part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url))
+        prepared.append((part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url, header))
     sender_id, sender_username, origin_kind, origin_label = _message_origin(msg)
     async with _delivery_lock:
         # Another task may have processed this same message while we classified it.
         if ctx.db.tg_seen(source, mid):
             return False
         rows = []
-        for part_no, body, _, relevance, matched, _, contact, apply_method, apply_url in prepared:
+        for part_no, body, _, relevance, matched, _, contact, apply_method, apply_url, _ in prepared:
             rows.append(dict(
                 source_channel=source, message_id=mid, text=body, matched_keywords=matched, part_no=part_no,
                 relevance=relevance, recruiter_contact=contact,
@@ -685,18 +685,18 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
             ))
         ids = ctx.db.add_tg_vacancy_parts(rows)
         pending = []
-        for vac_id, (part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url) in zip(ids, prepared, strict=True):
+        for vac_id, (part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url, header) in zip(ids, prepared, strict=True):
             ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
                        target=f"{source}/{mid}#{part_no}" if part_no else f"{source}/{mid}", result=relevance,
                        detail=(reason or matched or "")[:500])
 
             if relevance in ("relevant", "maybe"):
                 _inflight_ids.add(vac_id)
-                pending.append((vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url))
+                pending.append((vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url, header))
 
     delivered = False
     try:
-        for vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url in pending:
+        for vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url, header in pending:
             try:
                 result = await _deliver_row(
                     ctx, vac_id, text=body, apply_text=apply_text, source=source, mid=mid,
@@ -704,7 +704,7 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
                     apply_url=apply_url, sender_id=sender_id, sender_username=sender_username,
                     origin_kind=origin_kind, origin_label=origin_label,
                     published_dt=getattr(msg, "date", None), msg=msg,
-                    part_info=(part_no, len(parts)) if part_no else None)
+                    part_info=(part_no, len(parts)) if part_no else None, context=header)
             except Exception:
                 ctx.log.exception("[tg_monitor] delivery failed")
                 result = "failed"
@@ -727,11 +727,13 @@ _v1_scoring_sem = asyncio.Semaphore(_V1_SCORING_CONCURRENCY)
 
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
-                       origin_kind, origin_label, published_dt, msg=None, retry=False, part_info=None):
+                       origin_kind, origin_label, published_dt, msg=None, retry=False, part_info=None, context=''):
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
     f = ctx.app.cfg.tg_monitor.filter
     all_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
-    gate = profile_keyword_gate(text, all_profiles, f.stop_words, f.negation)
+    eval_body = context + '\n\n' + text if context else text
+    eval_text = context + '\n\n' + apply_text if context else apply_text
+    gate = profile_keyword_gate(eval_body, all_profiles, f.stop_words, f.negation)
     eligible = eligible_from_gate(gate, all_profiles,
                                   llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
 
@@ -745,7 +747,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=gate.reason if gate.stop_word else TG_NO_KEYWORDS_REASON)
         return 'terminal'
     if retry:
-        cut_format = office_format(text)
+        cut_format = office_format(eval_body)
         if cut_format:
             if not format_accepting_profiles(eligible, cut_format):
                 async with _delivery_lock:
@@ -786,15 +788,15 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     score = None
     match_reason = None
     default_profile = next(iter(eligible.values()))
-    agency = agency_verdict(apply_text)
-    low_info = low_info_post(apply_text)
+    agency = agency_verdict(eval_text)
+    low_info = low_info_post(eval_text)
     low_info_cap = ctx.app.cfg.tg_monitor.low_info_cap
-    verdict = relocation_verdict(apply_text, profile_country(default_profile), relocation_ready_codes(default_profile, ctx.app.cfg))
-    cut_format = office_format(text)
+    verdict = relocation_verdict(eval_text, profile_country(default_profile), relocation_ready_codes(default_profile, ctx.app.cfg))
+    cut_format = office_format(eval_body)
     format_profiles = format_accepting_profiles(eligible, cut_format) if cut_format else None
     profiles = eligible
     cap = language_settings(ctx.app.cfg, profiles)
-    profiles, geo_lock = geo_eligible_profiles(profiles, apply_text, ctx.app.cfg)
+    profiles, geo_lock = geo_eligible_profiles(profiles, eval_text, ctx.app.cfg)
     if cut_format and profiles:
         profiles = {key: profile for key, profile in profiles.items() if key in format_profiles}
         if not profiles:
@@ -816,10 +818,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             # Bound burst LLM calls to avoid 429s and unscored cards.
             async with _v1_scoring_sem:
                 result = await asyncio.to_thread(
-                    score_profiles, ctx.textgen.match_score, apply_text, profiles)
-            verdicts = {key: relocation_verdict(apply_text, profile_country(profile), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
+                    score_profiles, ctx.textgen.match_score, eval_text, profiles)
+            verdicts = {key: relocation_verdict(eval_text, profile_country(profile), relocation_ready_codes(profile, ctx.app.cfg)) for key, profile in profiles.items()}
             caps = {key: getattr(profile, 'agency_cap', None) for key, profile in profiles.items()}
-            required = required_languages(apply_text)
+            required = required_languages(eval_text)
             language_scores = cap_profiles(result.scores, required, profiles, cap)
             scores = apply_agency_cap(language_scores, agency, caps)
             scores = apply_relocation_penalty(scores, verdicts, getattr(ctx.app.cfg.general, 'relocation_penalty', 15))
@@ -859,7 +861,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
             # Считается под локом доставки (в отличие от v1), поэтому ожидание LLM короче общего: `_V2_TIMEOUT`.
             # Вызов идёт в отдельном пуле v2; пул занят или таймаут → карточка уходит без v2.
             shadow = await with_v2(
-                ctx, apply_text, scores, best_key, timeout=_V2_TIMEOUT, required=required,
+                ctx, eval_text, scores, best_key, timeout=_V2_TIMEOUT, required=required,
             )
             if shadow is not scores:
                 try:
@@ -869,7 +871,7 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                     ctx.log.warning("[part_tg_monitor] не удалось сохранить оценку v2", exc_info=True)
             entry = v2_of(shadow) or {}
             llm_format = entry.get('work_format')
-            llm_cut = office_format(apply_text, llm_format=llm_format, fmt='unclear') if llm_format else None
+            llm_cut = office_format(eval_text, llm_format=llm_format, fmt='unclear') if llm_format else None
             if llm_cut and best_key not in format_accepting_profiles(eligible, llm_cut):
                 ctx.db.update_tg_vacancy(vac_id, status='new', relevance='rejected', matched_keywords=OFFICE_CUT_REASON)
                 ctx.log.info('[part_tg_monitor] пропуск %s (%s)', vac_id, OFFICE_CUT_REASON)
@@ -1043,6 +1045,7 @@ async def _retry_pending(ctx, now=None):
                         continue
                 try:
                     published = datetime.fromisoformat(row["published_at"]) if row["published_at"] else None
+                    # Digest headers are not stored, so retries have no context.
                     result = await _deliver_row(
                             ctx, vac_id, text=row["text"],
                             apply_text="\n".join(filter(None, (row["text"], row["apply_url"]))),

@@ -155,6 +155,8 @@ def test_delivery_linkedin_link_does_not_cap_or_badge(tmp_path, monkeypatch):
                  general=NS(timezone='UTC', relocation_penalty=15),
                  tg_monitor=TgMonitorCfg(min_match_score=70))))
     monkeypatch.setattr(monitor, '_sent_ids', set())
+    gate = Mock(wraps=monitor.profile_keyword_gate)
+    monkeypatch.setattr(monitor, 'profile_keyword_gate', gate)
     try:
         url = 'https://www.linkedin.com/jobs/view/123'
         vac_id = db.add_tg_vacancy('@jobs', 1, POST, relevance='relevant', apply_method='none')
@@ -162,6 +164,7 @@ def test_delivery_linkedin_link_does_not_cap_or_badge(tmp_path, monkeypatch):
             source='@jobs', mid=1, matched='', reason='', contact='', apply_method='none',
             apply_url=None, sender_id=None, sender_username=None, origin_kind='channel',
             origin_label='jobs', published_dt=None))
+        assert gate.call_args.args[0] == POST
         row = db.get_tg_vacancy(vac_id)
         assert row['status'] == 'digested' and row['match_score'] == 72
         assert all(entry['score'] == 72 for entry in json.loads(row['match_scores']).values())

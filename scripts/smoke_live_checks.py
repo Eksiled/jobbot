@@ -1048,7 +1048,7 @@ def check_278(root: Path) -> list[Result]:
     units = lambda value: len(value.encode('utf-16-le')) // 2  # noqa: E731
     links = [(units(text[:text.index(title)]), units(title), f'https://hh.ru/vacancy/{ident}')
              for title, ident in zip(titles, ids, strict=True)]
-    parts = split_digest(text, links)
+    parts = split_digest(text, links, source='channel')
     results = [(ok if len(parts) == 5 else fail)('#278', 'разбор подборки',
                f'{len(parts)}: ' + ' | '.join(part.text.splitlines()[0] for part in parts))]
     try:

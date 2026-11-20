@@ -44,14 +44,14 @@ def test_detection():
     assert not split_digest('Обязанности:\n1. Поиск\n2. Интервью\n3. Найм\n\nhttps://hh.ru/vacancy/1')
     assert not split_digest('1. Первая\n2. Вторая')
     assert not split_digest('1. Первая https://example.com/a\n2. Вторая https://example.com/a')
-    assert len(split_digest('1. Первая https://hh.ru/vacancy/1\n2) Вторая https://hh.ru/vacancy/2')) == 2
+    assert not split_digest('1. Первая https://hh.ru/vacancy/1\n2) Вторая https://hh.ru/vacancy/2')
     assert len(split_digest('1⃣ Первая @first_user\n2⃣ Вторая @other_user')) == 2
     assert not split_digest('1. Первая https://a.test\n3. Вторая https://b.test')
 
 
 def test_internal_paragraphs_and_last_footer():
     text = ('1️⃣ Title\n\nRequirements and https://example.com/one\n'
-            '2. Other\n\nDetails and https://example.com/two\n\nFooter\n#tags')
+            '2️⃣ Other\n\nDetails and https://example.com/two\n\nFooter\n#tags')
     parts = split_digest(text)
     assert parts[0].text == 'Title\n\nRequirements and https://example.com/one'
     assert parts[1].text == 'Other\n\nDetails and https://example.com/two'
@@ -59,8 +59,8 @@ def test_internal_paragraphs_and_last_footer():
 
 def test_same_vacancy_at_different_positions():
     vacancy = 'Recruiter\n\nApply https://example.com/job'
-    first = split_digest(f'1. {vacancy}\n2. Other https://example.com/other')
-    second = split_digest(f'1. Other https://example.com/other\n2. {vacancy}')
+    first = split_digest(f'1. {vacancy}\n2. Other https://example.com/jobs/other')
+    second = split_digest(f'1. Other https://example.com/jobs/other\n2. {vacancy}')
     assert first[0].text == second[1].text == vacancy
 
 
@@ -70,6 +70,90 @@ def test_last_paragraph_with_hidden_link_is_retained():
     parts = split_digest(text, [(offset, len('Apply here'), 'https://example.com/two')])
     assert parts[1].text == 'Second\n\nApply here'
     assert parts[1].urls == ('https://example.com/two',)
+
+
+def test_standalone_recruiter_is_not_a_tag_footer():
+    text = '1. First @first_user\n2. Second\n\n@recruiter\n\n#jobs @source'
+    parts = split_digest(text, source='SOURCE')
+    assert parts[1].text == 'Second\n\n@recruiter'
+
+
+def test_outer_dot_markers_precede_inner_keycaps():
+    text = ('1. First @first_user\n1️⃣ Inner one\n2️⃣ Inner two\n'
+            '2. Second @second_user')
+    parts = split_digest(text)
+    assert len(parts) == 2
+    assert parts[0].text == 'First @first_user\n1️⃣ Inner one\n2️⃣ Inner two'
+    assert parts[1].text == 'Second @second_user'
+
+
+def test_section_heading_without_colon_and_long_sentence():
+    items = '\n1. First @first_user\n2. Second @second_user'
+    for heading in ('Requirements', 'Требования', 'Требования —', 'Requirements:'):
+        assert split_digest(heading + items) == []
+    assert len(split_digest('Задачи включают работу с командой и развитие процессов компании' + items)) == 2
+    assert len(split_digest('RequirementsExtra' + items)) == 2
+
+
+def test_footer_source_and_invite_but_not_recruiter():
+    text = FIXTURE.read_text(encoding='utf-8')
+    footer = '\n\nБольше вакансий — @hrnya_vakansii\nt.me/+AbCdEf'
+    parts = split_digest(text + footer, fixture_links(text), source='HRNYA_VAKANSII')
+    assert len(parts) == 5 and 'Больше вакансий' not in parts[-1].text
+    parts = split_digest(text + '\n\nСвязаться: @hr_anna', fixture_links(text), source='hrnya_vakansii')
+    assert '@hr_anna' in parts[-1].text
+
+
+def test_numbered_lists_and_single_line_vacancies():
+    text = ('Recruiter vacancy\nТребования:\n1. Опыт с Greenhouse https://greenhouse.io\n'
+            '2. LinkedIn Recruiter https://business.linkedin.com/talent')
+    assert split_digest(text) == []
+    assert split_digest('1. Tool https://greenhouse.io\n2. Tool https://example.com/tool') == []
+    assert len(split_digest('1. Recruiter в X — https://hh.ru/vacancy/1\n'
+                            '2. HRBP в Y — https://hh.ru/vacancy/2')) == 2
+
+
+def test_nested_numbering_and_restarted_style():
+    text = ('1️⃣ Recruiter @first_user\nТребования:\n1. Опыт\n2. Поиск\n'
+            '2️⃣ HRBP @second_user\nТребования:\n1. Опыт\n2. Найм')
+    parts = split_digest(text)
+    assert len(parts) == 2
+    assert '1. Опыт\n2. Поиск' in parts[0].text
+    assert '1. Опыт\n2. Найм' in parts[1].text
+    assert not split_digest('1. A @first_user\n2. B @second_user\n1. C @third_user\n2. D @fourth_user')
+
+
+def test_header_is_evaluation_context_only(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'context.sqlite')
+    sent, classified = [], []
+    header = 'Удалённые вакансии для рекрутеров'
+
+    async def classify(ctx, text):
+        classified.append(text)
+        return 'relevant', '', ''
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, '_classify', classify)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    profile = NS(filter_keywords=['рекрутер'], accept_office=True)
+    scorer = Mock(return_value=(90, 'ok'))
+    cfg = NS(general=NS(timezone='UTC'), discovery=NS(enabled=False), tg_monitor=TgMonitorCfg())
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=profile))
+    msg = NS(id=1, message=header + '\n1. Позиция A @first_user\n2. Позиция B @second_user',
+             entities=[], date=None)
+    try:
+        asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
+        rows = db.conn.execute('SELECT text, content_hash FROM tg_vacancies ORDER BY part_no').fetchall()
+        assert len(rows) == 2 and len(sent) == 2
+        assert all(header in value for value in classified)
+        assert scorer.call_count == 2 and all(header in call.args[0] for call in scorer.call_args_list)
+        assert all(header not in card for card in sent)
+        assert all(header not in row['text'] and row['content_hash'] == content_hash(row['text']) for row in rows)
+    finally:
+        db.close()
 
 
 def test_migration_and_duplicate_parts(tmp_path):
@@ -82,7 +166,13 @@ def test_migration_and_duplicate_parts(tmp_path):
     conn.close()
     db = DB(path)
     try:
+        statements = []
+        db.conn.set_trace_callback(statements.append)
         db._migrate()
+        db.conn.set_trace_callback(None)
+        create = next(i for i, sql in enumerate(statements) if 'CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac_part' in sql)
+        drop = next(i for i, sql in enumerate(statements) if 'DROP INDEX IF EXISTS ux_tg_vac' in sql)
+        assert create < drop
         assert db.conn.execute('SELECT part_no FROM tg_vacancies').fetchone()[0] == 0
         indexes = {row['name'] for row in db.conn.execute('PRAGMA index_list(tg_vacancies)')}
         assert 'ux_tg_vac_part' in indexes and 'ux_tg_vac' not in indexes

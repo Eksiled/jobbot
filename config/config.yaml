@@ -201,6 +201,8 @@ hh:
     salary: null
     experience: null    # noExperience / between1And3 / between3And6 / moreThan6
     employment: null    # full / part / project / probation
+    pages: 2            # страниц выдачи за проход; 1 = прежнее поведение
+    max_cards_per_search: 60  # общий потолок уникальных карточек на всех страницах
     extra_params: {}    # любые доп. query-параметры HH
   stop_words: []        # если встречается в заголовке/компании — пропустить
   daily_limit: 12       # максимум откликов в день (старт консервативный: 10-15)

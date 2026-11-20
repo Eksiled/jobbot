@@ -213,6 +213,8 @@ class HhSearchCfg(BaseModel):
     employment: str | None = None
     schedule: str | None = None  # Deprecated (#148 п.5); retained for old YAML.
     order_by: str = "publication_time"    # сортировка выдачи HH: свежие сверху (дефицит квоты — на свежие)
+    pages: int = Field(default=2, ge=1)  # страниц выдачи за проход; 1 = прежнее поведение
+    max_cards_per_search: int = Field(default=60, ge=1)  # общий потолок уникальных карточек за проход
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
 

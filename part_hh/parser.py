@@ -5,10 +5,15 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 import re
 from datetime import UTC
-from urllib.parse import urlencode
+from pathlib import Path
+from urllib.parse import urlencode, urljoin, urlsplit
+
+import yaml
 
 _RE_VAC_ID = re.compile(r"/vacancy/(\d+)")
 _RE_RESUME_ID = re.compile(r"/resume/([0-9a-f]{38,40})")
@@ -20,6 +25,8 @@ SEL_EMPLOYER = "[data-qa='vacancy-serp__vacancy-employer']"
 SEL_DESCRIPTION = "[data-qa='vacancy-description']"
 SEL_VAC_TITLE = "[data-qa='vacancy-title']"
 SEL_VAC_COMPANY = "[data-qa='vacancy-company-name']"
+_SELECTORS = yaml.safe_load(Path(__file__).with_name("selectors.yaml").read_text(encoding="utf-8"))
+SEL_PAGINATION_NEXT = _SELECTORS["search"]["pagination_next"]
 CAPTCHA_SELECTORS = ('[data-qa*="captcha"], form[action*="captcha"], '
                      'iframe[src*="smartcaptcha"], iframe[src*="captcha-api.yandex"], '
                      '[class*="smart-captcha"]')
@@ -148,31 +155,63 @@ async def collect_resume_ids(page, base_url: str) -> list[tuple[str, str]]:
     return result
 
 
-async def collect_vacancies(page, base_url: str, search) -> list[dict]:
-    """Собрать карточки выдачи -> [{id, title, company, url}]."""
-    url = build_search_url(base_url, search)
-    await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+def _next_search_url(base_url: str, href: str | None) -> str | None:
+    """Разрешить только переход пагинации на тот же origin и путь поиска HH."""
+    if not href:
+        return None
+    try:
+        base = urlsplit(base_url)
+        target = urlsplit(urljoin(base_url.rstrip("/") + "/", href))
+    except ValueError:
+        return None
+    if (target.scheme, target.netloc) != (base.scheme, base.netloc):
+        return None
+    if target.path.rstrip("/") != "/search/vacancy":
+        return None
+    return target.geturl()
 
-    out: list[dict] = []
-    cards = page.locator(SEL_CARD)
-    n = await cards.count()
-    for i in range(n):
-        card = cards.nth(i)
-        link = card.locator(SEL_TITLE).first
-        if await link.count() == 0:
-            continue
-        href = await link.get_attribute("href")
-        vid = vacancy_id(href)
-        if not vid:
-            continue
-        title = (await link.inner_text()).strip()
-        emp = card.locator(SEL_EMPLOYER)
-        company = (await emp.first.inner_text()).strip() if await emp.count() else ""
-        out.append({"id": vid, "title": title, "company": company,
-                    # Use a canonical HH URL; never navigate to an arbitrary href
-                    # found in page content, even if it happens to contain /vacancy/<id>.
-                    "url": f"{base_url.rstrip('/')}/vacancy/{vid}"})
-    return out
+
+async def collect_vacancies(page, base_url: str, search) -> list[dict]:
+    """Собрать до search.pages страниц и search.max_cards_per_search уникальных карточек."""
+    url = build_search_url(base_url, search)
+    out: dict[str, dict] = {}
+
+    for page_index in range(search.pages):
+        await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+        cards = page.locator(SEL_CARD)
+        for i in range(await cards.count()):
+            if len(out) >= search.max_cards_per_search:
+                return list(out.values())
+            card = cards.nth(i)
+            link = card.locator(SEL_TITLE).first
+            if await link.count() == 0:
+                continue
+            href = await link.get_attribute("href")
+            vid = vacancy_id(href)
+            if not vid or vid in out:
+                continue
+            title = (await link.inner_text()).strip()
+            emp = card.locator(SEL_EMPLOYER)
+            company = (await emp.first.inner_text()).strip() if await emp.count() else ""
+            out[vid] = {"id": vid, "title": title, "company": company,
+                        # Use a canonical HH URL; never navigate to an arbitrary href
+                        # found in page content, even if it happens to contain /vacancy/<id>.
+                        "url": f"{base_url.rstrip('/')}/vacancy/{vid}"}
+
+        if len(out) >= search.max_cards_per_search or page_index + 1 >= search.pages:
+            break
+        next_link = page.locator(SEL_PAGINATION_NEXT).first
+        if await next_link.count() == 0:
+            break
+        next_url = _next_search_url(base_url, await next_link.get_attribute("href"))
+        if next_url is None:
+            logging.getLogger(__name__).warning(
+                "HH pagination stopped: next URL failed same-host/search-path validation")
+            break
+        await asyncio.sleep(random.uniform(2, 5))
+        url = next_url
+
+    return list(out.values())
 
 
 class _VacancyText(str):

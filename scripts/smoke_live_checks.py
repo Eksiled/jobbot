@@ -19,6 +19,7 @@
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
 Смоук #273 — копия БД, фейковый источник с 429, без сети; живая проба — 1 запрос только при JOBBOT_SMOKE_LINKEDIN=1.
+Смоук #279 — две фейковые страницы выдачи HH через настоящий collect_vacancies: пагинация, дедуп и два открытия; без сети и БД.
 Смоук #280 — пересчёт оценок из БД только для чтения; пять вызовов нейросети при JOBBOT_SMOKE_LLM=1.
 Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
 НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
@@ -1025,6 +1026,11 @@ def check_275(install: Install | None) -> list[Result]:
     return smoke_275.check_275(install)
 
 
+def check_279() -> list[Result]:
+    from scripts import smoke_279
+    return smoke_279.check_279()
+
+
 def check_280(install: Install | None, *, root=None) -> list[Result]:
     from scripts import smoke_280
     return smoke_280.check_280(install, root=root)
@@ -1071,6 +1077,7 @@ def run_all(root: Path) -> list[Result]:
                          lambda: check_272(install))
     results += run_check("#273", "смоук: очередь LinkedIn (копия БД)", lambda: check_273(install))
     results += run_check("#275", "смоук: discovery aggregator", lambda: check_275(install))
+    results += run_check("#279", "смоук: пагинация выдачи HH на фейковых страницах", lambda: check_279())
     results += run_check("#280", "смоук: потолок «мало деталей» по 25в (офлайн по БД) + факты нейросетью", lambda: check_280(install, root=root))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))

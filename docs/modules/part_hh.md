@@ -178,10 +178,17 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
 
 ### `parser.py` — поиск и чтение
 - `build_search_url(base, search)` — **НЕ текстовый поиск:** `professional_role` + мультистрана `area` +
-  `remote`. `collect_vacancies`/`fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
-  `blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
-с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —
-  читает живой список резюме HH (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
+  `remote`. `collect_vacancies(page, base_url, search)` (#279, 20.11) читает до `search.pages` страниц выдачи
+  (по умолчанию 2; 1 = прежнее поведение) и не больше `search.max_cards_per_search` уникальных карточек суммарно
+  (по умолчанию 60). Переход — только по `search.pagination_next` из `part_hh/selectors.yaml`: относительный `href`
+  разрешён, но итоговый URL обязан сохранить scheme+netloc `base_url` и путь `/search/vacancy`; иначе WARN и остановка
+  с сохранением собранного. Между страницами случайная пауза 2–5 с; `HHBlocked`/`HHCheckUnknown` из `_goto_guarded`
+  пробрасываются. ID извлекаются `vacancy_id`, дедуп по ID сохраняет порядок «страница 1 → страница 2…»; URL карточек
+  остаются каноническими `/vacancy/<id>`, произвольные ссылки из контента не открываются. `fetch_vacancy_text`/
+  `parse_published_at`/`vacancy_id`. `is_blocked`/`blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`;
+  `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания) с уже открытой страницы
+  вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** — читает живой список резюме HH
+  (`/applicant/resumes`): пары (заголовок↔id) для авто-резолва `hh_id`.
 
 ### `ranking.py` — свежесть и приоритет (чистый)
 - `freshness(published, now, max_age)` · `priority(match_score, fresh, cfg)` · `split_and_sort` (мэтчи

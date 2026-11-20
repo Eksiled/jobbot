@@ -202,7 +202,10 @@ def render(results: list[dict], total_calls: int, model: str, regress: list | No
                 "**Обязанности вакансии (по важности) → строки CV, выбранные нейросетью:**", ""]
         out += [f"- {d['duty'] or '—'} → {d['lines'] or 'нет строки'}" + (" · специализация профиля" if d.get("specialty") else "") for d in rep.get("duties", [])] or ["- в вакансии обязанностей нет (no_duties): строки по названию роли, без привязки" if rep.get("no_duties") else "- нейросеть привязку не вернула (старый формат)"]
         if rep.get("asks") or rep.get("asks_unchecked"):      # #277: просьбы вакансии в отклике и ответ на них
-            out += ["", "**Просьбы вакансии в отклике:**", ""] + [f"- «{a['text']}» → строки {a['lines'] or 'нет'} · {'отвечено' if a['answered'] else 'НЕ ОТВЕЧЕНО'}" for a in rep.get("asks", [])]
+            out += ["", "**Просьбы вакансии в отклике:**", ""]
+            for a in rep.get("asks", []):
+                out.append(f"- «{a['text']}» · {'отвечено' if a['answered'] else 'НЕ ОТВЕЧЕНО'} · covered={a['covered']}")
+                out.extend(f"  - {p['part'] or a['text']} → строки {p['lines'] or 'нет'} · {'отвечено' if p['answered'] else 'НЕ ОТВЕЧЕНО'}" for p in a['parts'])
             out += [f"- не проверено (сбой разбора): «{q}»" for q in rep.get("asks_unchecked", [])]
         out += ["", "**Строки в очереди (первые берутся в письмо):** " + "; ".join(f"{n}. {t[:110]}" for n, t in rep.get("queue", [])[:4]), "",
                 "**Итоговое письмо:**", ""] + [f"> {ln}" if ln else ">" for ln in r["letter"].split(NL)] + ["", "**Проверка абзацев:**", ""]

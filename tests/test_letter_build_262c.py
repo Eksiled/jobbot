@@ -62,20 +62,21 @@ def test_longest_list_and_reason_for_enumeration():
     assert not any(r.startswith("перечень") for r in lb.check_paragraph("Работал с Backend, DevOps, ML и аналитиками.", stack, "", lb.BuilderConfig()))
 
 
-def test_long_list_triggers_retry_with_instruction():
+def test_long_list_reaches_paraphrase_intact():
     cv = "Закрывал Smart Contract Engineers, Backend, DevOps, ML, Frontend, аналитиков и архитекторов."
     fact = lb.Fact(1, cv)
     prompts = []
 
     def paraphrase(f, problems):
         prompts.append(list(problems))
-        return cv if not problems else "Закрывал Smart Contract Engineers, Backend и DevOps."
+        assert f.text == cv
+        return cv
 
     letter, report = lb.build_letter(
         russian=True, name="Иван", headline="Recruiter", cv_text=cv, vacancy_text="", vacancy_title="Рекрутер", paraphrase=paraphrase,
         evidence=[fact], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1))
-    assert "перечень из" in prompts[1][0] and report["paragraphs"][0]["ok"]
-    assert "Smart Contract Engineers, Backend и DevOps." in letter
+    assert prompts == [[]] and report["paragraphs"][0]["ok"]
+    assert cv in letter
 
 
 def test_verified_title_accepts_nominative_form_with_same_words():

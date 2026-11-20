@@ -1,4 +1,4 @@
-"""#270: в письме 1 факт → абзац из строки CV целиком (до `single_max_sentences` фраз, перечень не урезается до 3); 2+ фактов — как раньше."""
+"""#270: в письме 1 факт → абзац из строки CV целиком (до `single_max_sentences` фраз)."""
 import random
 from dataclasses import replace
 from datetime import date
@@ -30,12 +30,12 @@ def test_single_verbatim_keeps_full_list_and_two_sentences():
     assert "Вёл заказчика от брифа до оффера." in letter and report["single"] and report["paragraphs"][0]["verbatim"]
 
 
-def test_multi_fact_verbatim_unchanged_list_cut_to_three():
+def test_multi_fact_verbatim_keeps_full_list():
     letter, report = _run(_bad, single=False)
-    assert "юристов" not in letter and "разработчиков, аналитиков, дизайнеров" in letter and not report["single"]
+    assert "юристов" in letter and "разработчиков, аналитиков, дизайнеров" in letter and not report["single"]
 
 
-def test_single_paraphrase_gets_untrimmed_line_multi_gets_trimmed():
+def test_paraphrase_gets_untrimmed_line_in_both_modes():
     seen = {}
 
     def spy(key):
@@ -45,7 +45,7 @@ def test_single_paraphrase_gets_untrimmed_line_multi_gets_trimmed():
         return paraphrase
     _run(spy("single"), single=True)
     _run(spy("multi"), single=False)
-    assert "продавцов" in seen["single"] and "продавцов" not in seen["multi"]
+    assert "продавцов" in seen["single"] and "продавцов" in seen["multi"]
 
 
 def test_single_allows_longer_list_in_paragraph_multi_rejects():
@@ -60,10 +60,10 @@ def test_single_allows_longer_list_in_paragraph_multi_rejects():
 def test_single_limits_come_from_config():
     cfg = replace(lb.BuilderConfig(), single_max_sentences=1, single_max_list_items=3)
     letter, _ = _run(_bad, single=True, cfg=cfg)
-    assert "Вёл заказчика" not in letter and "юристов" not in letter
+    assert "Вёл заказчика" not in letter and "юристов" in letter
     off = replace(lb.BuilderConfig(), single_whole_line=False)
     letter, report = _run(_bad, single=True, cfg=off)
-    assert "юристов" not in letter and not report["single"]
+    assert "юристов" in letter and not report["single"]
 
 
 def test_two_facts_do_not_use_single_mode():
@@ -119,11 +119,10 @@ def test_single_overflow_message_does_not_ask_for_two_three():
         assert any(r.startswith("перечень из") and "не добавляй" in r and "2–3" not in r for r in reasons)
 
 
-def test_single_trim_cuts_to_single_limit_not_three():
+def test_single_verbatim_preserves_list_beyond_limit():
     line = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов, водителей, поваров"
     letter, _ = _run(_bad, single=True, cv=line + ".\n")
-    assert "водителей" in letter and "поваров" not in letter      # 9 элементов > 8 → остаются первые 8, не 3
-    assert lb.BuilderConfig().list_keep == 3 and lb.single_fact_cfg(lb.BuilderConfig()).list_keep == 8
+    assert "водителей" in letter and "поваров" in letter
 
 
 def test_config_raises_single_limits_to_regular_with_warning(caplog):

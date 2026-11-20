@@ -354,16 +354,7 @@ def test_cv_facts_keep_verbless_description_and_self_assessment_lines():
     assert [f.number for f in lb.cv_facts(cv)] == [1, 2]
 
 
-def test_trim_lists_cuts_long_list_to_first_three_outside_parentheses():
-    line = "Закрывал Smart Contract Engineers (Solidity/Solana), Backend (Golang/Node.js), C# (.NET, Xamarin), DevOps, ML/DL (Python), архитекторов и Product Manager-ов"
-    assert lb.trim_lists(line) == "Закрывал Smart Contract Engineers (Solidity/Solana), Backend (Golang/Node.js), C# (.NET, Xamarin)"
-    short = "Снимал брифы с нанимающих, уточнял портрет кандидата, договаривался о приоритетах и разбирал споры"
-    assert lb.trim_lists(short) == short                                       # 4 элемента — не трогаем
-    assert lb.trim_lists("Закрывал A, B, C, D, E, F; отдельные мандаты: CEO, CTO") == "Закрывал A, B, C; отдельные мандаты: CEO, CTO"
-    assert lb.trim_lists("") == ""
-
-
-def test_build_letter_passes_trimmed_list_to_paraphrase():
+def test_build_letter_passes_full_list_to_paraphrase():
     seen = []
     fact = lb.Fact(1, "Закрывал фронтенд, бэкенд, девопс, аналитиков, архитекторов, продактов и дизайнеров")
 
@@ -373,7 +364,7 @@ def test_build_letter_passes_trimmed_list_to_paraphrase():
 
     lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="", vacancy_text="Recruiter", vacancy_title="Recruiter",
                     paraphrase=paraphrase, evidence=[fact], today=TODAY, cfg=lb.BuilderConfig(), rng=random.Random(1), want=1)
-    assert seen[0] == "Закрывал фронтенд, бэкенд, девопс"
+    assert seen[0] == fact.text
 
 
 def test_excluded_work_format_label():
@@ -444,25 +435,3 @@ def test_clean_specialty_and_empty_specialty_intro():
     assert lb.clean_specialty("at ") == ""
     intro = lb.introduction("Иван", "", None, True, "Рекрутер", lb.BuilderConfig(), random.Random(1))
     assert "Меня зовут Иван." in intro and "я ." not in intro
-
-
-def test_trim_lists_counts_per_sentence_not_across_boundaries():
-    line = ("Итог этапа: пересобрал функцию найма, она стала прозрачной… Прокачался в delivery, operations, аналитике, обучении, "
-            "документации, найме.")
-    out = lb.trim_lists(line)
-    assert out.startswith("Итог этапа: пересобрал функцию найма, она стала прозрачной… ")       # первое предложение цело
-    assert out.endswith("Прокачался в delivery, operations, аналитике.")                          # режется только перечень второго
-    assert lb.trim_lists("Сделал раз, два. Сделал три, четыре, пять.") == "Сделал раз, два. Сделал три, четыре, пять."      # по 3 и 4 — не длинно
-
-
-def test_trim_lists_keeps_at_most_max_items():
-    assert lb.trim_lists("Закрывал A, B, C, D", max_items=2) == "Закрывал A, B"
-
-
-def test_trim_lists_keeps_abbreviations_and_original_separators():
-    line = "Закрывал Sr. Engineers, Backend, Frontend, QA, DevOps"
-    assert lb.trim_lists(line) == "Закрывал Sr. Engineers, Backend, Frontend"            # «Sr.» не граница предложения
-    assert lb.trim_lists("Закрывал роли, т.е. A, B, C, D, E") == "Закрывал роли, т.е. A, B"
-    assert lb.trim_lists("Сделал  раз, два.  Потом\tтри") == "Сделал  раз, два.  Потом\tтри"      # разделители как были
-    assert lb.trim_lists("Закрывал A, B, C, D, E.\n\nДругое.", 4) == "Закрывал A, B, C.\n\nДругое."
-    assert lb.trim_lists("Держал Foo. A, B, C, D, E", abbreviations=("foo.",)) == "Держал Foo. A, B, C"

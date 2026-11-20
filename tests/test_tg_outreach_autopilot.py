@@ -105,6 +105,34 @@ def test_company_leak_blocks_autopilot(monkeypatch, caplog):
     assert 'название компании: Acme' in caplog.text
 
 
+@pytest.mark.parametrize('field', ['unanswered', 'unchecked'])
+def test_autopilot_request_requires_manual(monkeypatch, field):
+    import part_tg_outreach as outreach
+    from core.text_gen import OutreachDraft
+
+    ctx = context()
+    ctx.app.cfg.general.autopilot.tg_outreach = True
+    ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
+    monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.row['outreach_status'] == 'needs_manual'
+    ctx.tg_client.send_message.assert_not_awaited()
+    ctx.tg_client.send_file.assert_not_awaited()
+    assert any('вакансия просит в отклике' in call.args[0] and 'Укажите зарплату?' in call.args[0]
+               for call in ctx.notifier.send.await_args_list)
+
+
+@pytest.mark.parametrize('field', ['unanswered', 'unchecked'])
+def test_shadow_request_blocks(monkeypatch, field):
+    from core.text_gen import OutreachDraft
+
+    ctx = shadow_context(monkeypatch)
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
+    asyncio.run(autopilot_tick(ctx))
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == ('block', 'draft: просьба вакансии без ответа')
+
+
 def test_daily_limit_stops_autopilot():
     import part_tg_outreach as outreach
 

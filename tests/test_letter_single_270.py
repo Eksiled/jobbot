@@ -51,8 +51,10 @@ def test_single_paraphrase_gets_untrimmed_line_multi_gets_trimmed():
 def test_single_allows_longer_list_in_paragraph_multi_rejects():
     cfg = lb.BuilderConfig()
     text = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов."
-    assert lb.check_paragraph(text, text, "", lb.single_fact_cfg(cfg)) == []
-    assert any(x.startswith("перечень из") for x in lb.check_paragraph(text, text, "", cfg))
+    source = ("Закрывал вакансии разработчиков и аналитиков. Искал дизайнеров. "
+              "Работал с юристами. Искал бухгалтеров. Подбирал маркетологов.")
+    assert lb.check_paragraph(text, source, "", lb.single_fact_cfg(cfg)) == []
+    assert any(x.startswith("перечень из") for x in lb.check_paragraph(text, source, "", cfg))
 
 
 def test_single_limits_come_from_config():
@@ -109,11 +111,12 @@ def test_paraphrase_prompt_modes():
 
 
 def test_single_overflow_message_does_not_ask_for_two_three():
-    cfg = lb.single_fact_cfg(lb.BuilderConfig())
-    text = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов, водителей, поваров."
-    reasons = lb.check_paragraph(text, text, "", cfg)
-    assert any(r.startswith("перечень из") and "2–3" not in r and "не больше 8" in r for r in reasons)
-    assert any("2–3 главных" in r for r in lb.check_paragraph(text, text, "", lb.BuilderConfig()))
+    cfg = lb.single_fact_cfg(replace(lb.BuilderConfig(), single_max_list_items=5))
+    text = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов."
+    source = "Закрывал вакансии разработчиков и аналитиков."
+    for config in (cfg, lb.BuilderConfig()):
+        reasons = lb.check_paragraph(text, source, "", config)
+        assert any(r.startswith("перечень из") and "не добавляй" in r and "2–3" not in r for r in reasons)
 
 
 def test_single_trim_cuts_to_single_limit_not_three():

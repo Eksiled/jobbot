@@ -302,6 +302,9 @@ class OutreachDraft:
     low_facts: bool = False          # #262: не набралось ни одного доказательства — письмо с пометкой «мало фактов», автопилот/тень его не шлют
     weak_cv: bool = False            # нет CV на языке письма: письмо по другому языку, проверка слабее
     report: dict = field(default_factory=dict, repr=False)      # отчёт конструктора (абзацы, попытки, причины отказа) — для смоука и разбора
+    unanswered: list[str] = field(default_factory=list)
+    unchecked: list[str] = field(default_factory=list)
+    intro: str = ""
 
 
 @dataclass
@@ -311,6 +314,17 @@ class LetterDraft:
     low_facts: bool = False
     weak_cv: bool = False
     report: dict = field(default_factory=dict, repr=False)
+    unanswered: list[str] = field(default_factory=list)
+    unchecked: list[str] = field(default_factory=list)
+    intro: str = ""
+
+
+def unanswered_warnings(questions: list[str]) -> list[str]:
+    return [f"вакансия просит в отклике: «{question}» — в резюме не нашлось ответа, письмо на это не отвечает" for question in questions]
+
+
+def unchecked_warnings(questions: list[str]) -> list[str]:
+    return [f"не удалось проверить просьбу вакансии: «{question}» — проверь, отвечает ли письмо" for question in questions]
 
 
 def letter_company_leaks(text: str, profile: Profile) -> list[str]:
@@ -1142,7 +1156,7 @@ class TextGen:
                 raise
             return self.fallback.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts, match_score=match_score)
         text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, include_email=False)
-        return LetterDraft(text=text, low_facts=result.low_facts, weak_cv=result.weak_cv, report=result.report)
+        return LetterDraft(text=text, low_facts=result.low_facts, weak_cv=result.weak_cv, report=result.report, unanswered=result.report.get("unanswered", []), unchecked=result.report.get("asks_unchecked", []), intro=result.report.get("intro", ""))
 
     def _render_profile(self, profile: Profile, *, include_salary: bool = True) -> str:
         return render_profile(profile, include_salary=include_salary,
@@ -1229,10 +1243,10 @@ class TextGen:
                 raise
             fallback = self.fallback.outreach_draft(vacancy_text, profile, with_signature, title, has_cv, doubts=doubts, cfg=cfg, cv_texts=cv_texts, match_score=match_score)
             return OutreachDraft(text=fallback.text, doubts=doubts, company_leak=fallback.company_leak, low_facts=fallback.low_facts,
-                                 weak_cv=fallback.weak_cv)
+                                 weak_cv=fallback.weak_cv, report=getattr(fallback, "report", {}), unanswered=getattr(fallback, "unanswered", []), unchecked=getattr(fallback, "unchecked", []), intro=getattr(fallback, "intro", ""))
         text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, with_signature)
         return OutreachDraft(text=text, doubts=doubts, company_leak=letter_company_leaks(text, profile), low_facts=result.low_facts,
-                             weak_cv=result.weak_cv, report=result.report)
+                             weak_cv=result.weak_cv, report=result.report, unanswered=result.report.get("unanswered", []), unchecked=result.report.get("asks_unchecked", []), intro=result.report.get("intro", ""))
 
     def _voice(self) -> dict:
         """The person's saved voice (`core.person_voice`); `{}` without a DB or a record."""

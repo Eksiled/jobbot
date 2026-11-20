@@ -21,6 +21,9 @@ GREETINGS = {
     "ru": ["Здравствуйте", "Добрый день"],
     "en": ["Hello", "Good day"],
 }
+ASK_MARKERS = {"ru": [r"расскажите", r"расскажи", r"укажите", r"приведите", r"опишите", r"напишите", r"поделитесь", r"ответьте", r"пришлите"],
+               "en": [r"tell\s+us", r"describe", r"please\s+(?:share|include|indicate|provide|specify|describe|tell)", r"in\s+your\s+(?:application|cover\s+letter|reply|response)", r"answer\s+(?:the|these|this|following)"]}
+NUMERIC_RESULT_PATTERNS = (r"сократ\w*", r"сниз\w*", r"снижен\w*", r"увелич\w*", r"повыс\w*", r"повыш\w*", r"вырос\w*", r"рост(?:а|у|ом|е)?", r"ускор\w*", r"уменьш\w*", r"сэконом\w*", r"подня\w*", r"поднима\w*", r"удво\w*", r"утро\w*", "вдвое", "втрое", r"reduc\w*", r"increas\w*", r"improv\w*", "grew", r"grow\w*", r"boost\w*", r"decreas\w*", r"cut(?:s|ting)?", r"sav(?:e|ed|es|ing|ings)")
 CLOSINGS = {
     "ru": ["Буду рад обсудить детали.", "Если откликнется, готов рассказать подробнее.", "Готов ответить на вопросы, когда вам будет удобно.",
            "Буду благодарен за обратную связь."],
@@ -126,6 +129,10 @@ EVALUATIVE_STEMS = (
 
 @dataclass
 class BuilderConfig:
+    ask_markers: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in ASK_MARKERS.items()})
+    ask_max: int = 3
+    ask_max_chars: int = 300
+    numeric_result_patterns: tuple[str, ...] = NUMERIC_RESULT_PATTERNS
     greetings: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in GREETINGS.items()})
     closings: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in CLOSINGS.items()})
     strength_steps: tuple[tuple[int, int], ...] = STRENGTH_STEPS
@@ -178,9 +185,9 @@ class BuilderConfig:
                 value = {lang: [(str(a), str(b)) for a, b in items] for lang, items in value.items()}
             elif key == "length_caps":
                 value = {str(k): int(v) for k, v in value.items()}
-            elif key in ("greetings", "closings", "adjacent_intro", "intro_templates"):
+            elif key in ("greetings", "closings", "adjacent_intro", "intro_templates", "ask_markers"):
                 value = {lang: list(items) for lang, items in value.items()}
-            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "self_emphasis", "abbreviations", "allowed_capitalized"):
+            elif key in ("connective_words", "repeat_stop_stems", "ai_markers", "excluded_labels", "summary_patterns", "evaluative_stems", "self_emphasis", "abbreviations", "allowed_capitalized", "numeric_result_patterns"):
                 value = tuple(value)
             elif key == "generic_role_words":
                 value = frozenset(value)
@@ -199,9 +206,65 @@ _EDU = re.compile(r"\b(?:университет|university|бакалавр|bach
 class Fact:
     number: int      # номер строки CV (с 1) — как в отчёте и в ответе нейросети
     text: str
+    stripped: bool = False
 
 
-_STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё])\d")      # число само по себе (не «L2», «C1», «Web3»)
+_STANDALONE_NUMBER = re.compile(r"(?<![A-Za-zА-Яа-яЁё\d])\d+")      # число само по себе (не «L2», «C1», «Web3»)
+
+
+def ask_candidates(vacancy_text: str, markers: dict[str, list[str]], max_items: int, max_chars: int = 300) -> list[str]:
+    patterns = []
+    for entries in markers.values():
+        for marker in entries:
+            try:
+                patterns.append(re.compile(r"(?<!\w)(?:" + marker.replace("ё", "е").replace("Ё", "Е") + r")(?!\w)", re.IGNORECASE))
+            except re.error:
+                logging.getLogger("jobbot").warning("[letter_build] invalid ask marker: %s", marker)
+    explicit, questions, seen = [], [], set()
+    for part in re.split(r"[\r\n]+|(?<=[.!?])\s+", vacancy_text or ""):
+        sentence = part.strip()
+        normalized = sentence.lower().replace("ё", "е")
+        matched = any(p.search(normalized) for p in patterns)
+        without_urls = re.sub(r"(?:https?://|www\.)\S+", "", sentence, flags=re.IGNORECASE)
+        if sentence and normalized not in seen and (re.search(r"\?(?=\s|$|[;.!»\"”')\]])", without_urls) or matched):
+            seen.add(normalized)
+            (explicit if matched else questions).append(sentence[:max_chars].strip())
+    return (explicit + questions)[:max_items] if max_items > 0 else []
+
+
+def strip_numbers(line: str, result_patterns: Sequence[str], min_words: int) -> str | None:
+    if re.search(r"%|\b(?:процент\w*|percent\w*)\b", line, re.IGNORECASE):
+        return None
+    if re.search(r"\bв\s+\d+\s+раз(?:а)?\b(?!\s+(?:в\s+(?:неделю|месяц|день|год|квартал)|(?:per|a)\s+(?:week|month|day|year|quarter))\b)|(?<!\w)\d+[-–—]кратн\w*|(?<!\w)(?:\d+[xх]|[xх]\d+)(?!\w)", line, re.IGNORECASE):
+        return None
+    for pattern in result_patterns:
+        try:
+            if re.search(r"(?<!\w)(?:" + pattern.replace("ё", "е").replace("Ё", "Е") + r")(?!\w)", line.replace("ё", "е").replace("Ё", "Е"), re.IGNORECASE):
+                return None
+        except re.error:
+            logging.getLogger("jobbot").warning("[letter_build] invalid numeric result pattern: %s", pattern)
+    capitalized = line[:1].isupper()
+    num = r"(?<![A-Za-zА-Яа-яЁё\d])\d+(?:[.,]\d+)?"
+    unit = r"(?:недел|месяц|дн|день|час|лет|год|квартал|week|month|day|hour|year|quarter)\w*"
+    year_word = r"(?:(?:году|года|год|year\w*)\b|г\.(?!\w))"
+    patterns = [rf"\b(?:за|within)\s+{num}\s+{unit}",
+                rf"\b(?:в|во|с|со|since|in|by|from)\s+(?:19|20)\d\d\b(?:\s+{year_word})?",
+                rf"\b(?:к|по|на|on|at)\s+(?:19|20)\d\d\b\s+{year_word}",
+                rf"(?<!\w)(?:19|20)\d\d\b\s+{year_word}",
+                rf"\b(?:в|во|с|со|к|по|на|in|on|at|since|by|from)\s+{num}\s+(?:{unit}|г\.(?!\w))",
+                rf"{num}\s+(?:из|of|out\s+of)\s+{num}",
+                rf"\b(?:не\s+(?:менее|более|меньше|больше)|минимум|максимум|at\s+(?:least|most)|no\s+(?:less|more)\s+than|до|от|более|больше|свыше|около|почти|порядка|over|up\s+to|more\s+than|about|around|nearly)\s+{num}(?:\s*[%+]|\s*(?:тыс|млн|[kкx])\b)?",
+                rf"{num}\s*[-–—]\s*{num}", rf"{num}(?:\s*%|\s*\+|\s*(?:тыс|млн|[kкx])\b)?"]
+    for pattern in patterns:
+        line = re.sub(pattern, "", line, flags=re.IGNORECASE)
+    line = re.sub(r"\(\s*\)|\[\s*\]", "", line)
+    line = re.sub(r"\s+", " ", line)
+    line = re.sub(r"\s+([,.;:!?])", r"\1", line)
+    line = re.sub(r"\b(?:на|за|из|от|до|в|с|и|или|of|in|and|or|for|to)\s*(?=[,.;:!?]|$)", "", line, flags=re.IGNORECASE)
+    line = re.sub(r"\s+([,.;:!?])", r"\1", line).strip(" \t,;:.!?–—-")
+    if capitalized and line:
+        line = line[0].upper() + line[1:]
+    return None if _STANDALONE_NUMBER.search(line) or len(re.findall(r"[^\W\d_]{2,}", line)) < min_words else line
 
 
 def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int = NOTE_HEADING_WORDS) -> bool:
@@ -268,17 +331,22 @@ def trim_lists(line: str, max_items: int = 4, keep: int = 3, abbreviations: Sequ
 
 
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
-             summary: Sequence[str] = SUMMARY_PATTERNS) -> list[Fact]:
+             summary: Sequence[str] = SUMMARY_PATTERNS, result_patterns: Sequence[str] = NUMERIC_RESULT_PATTERNS) -> list[Fact]:
     """Строки CV, пригодные как факт-доказательство: достаточно длинные, не контакты/образование/периоды/строки-резюме, не пометки без
-    действия (9а) и без чисел (10б: строки с результатами в числах в доказательства не берутся, «цифры — в резюме»). Номер — номер строки CV."""
+    действия (9а); количества удаляются, если остаток содержателен (4а). Номер — номер строки CV."""
     facts = []
     for number, raw in enumerate((cv_text or "").split("\n"), 1):
         line = raw.strip(" \t•·-–—*")
         if (len(re.findall(r"[^\W\d_]{2,}", line)) < min_words or _CONTACT.search(line) or _EDU.search(line) or _PERIOD_LINE.match(line)
                 or line.lower().startswith(tuple(excluded)) or any(re.search(p, line, re.IGNORECASE) for p in summary)
-                or _STANDALONE_NUMBER.search(line) or is_note_line(line)):
+                or is_note_line(line)):
             continue
-        facts.append(Fact(number, line))
+        stripped = bool(_STANDALONE_NUMBER.search(line))
+        if stripped:
+            line = strip_numbers(line, result_patterns, min_words)
+            if line is None:
+                continue
+        facts.append(Fact(number, line, stripped))
     return facts
 
 
@@ -432,7 +500,10 @@ def order_by_duties(numbers: Sequence[int], duties: Sequence[Sequence[int]]) -> 
     return out
 
 
-def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = 0.4,
+DEFAULT_SIMILARITY = 0.4
+
+
+def rank_evidence(numbers: Sequence[int], facts: Sequence[Fact], similar: float = DEFAULT_SIMILARITY,
                   groups: Sequence[Sequence[int]] = (), duties: Sequence[Sequence[int]] = ()) -> list[Fact]:
     """Строки CV, названные нейросетью (по номерам, лучшие первыми), которые есть среди фактов. Почти одинаковая строка (общих слов не
     меньше `similar`, страховка) или та, что нейросеть пометила как строку с тем же смыслом (`groups`, только номера), пропускается:
@@ -582,6 +653,15 @@ def _stems(text: str, n: int = 5, min_len: int = 3) -> set[str]:
     return {w.lower()[:n] for w in _tokens(text) if len(w) >= min_len}
 
 
+def specialty_first(duties, headline: str, generic: Sequence[str], stop_stems: Sequence[str]):
+    excluded = {w.lower()[:5] for w in generic} | {w.lower()[:5] for w in stop_stems}
+    segments = [{w.lower()[:5] for w in re.findall(r"[^\W\d_]{4,}", part)} - excluded for part in re.split(r"[/|;,—–()]", headline or "")]
+    segments = [s for s in segments if s]
+    flagged = [(duty, any(segment <= _stems(duty if isinstance(duty, str) else duty[0]) for segment in segments)) for duty in duties]
+    flagged.sort(key=lambda item: not item[1])
+    return [d for d, _ in flagged], [flag for _, flag in flagged]
+
+
 def _cyrillic_share(text: str) -> float:
     letters = re.findall(r"[^\W\d_]", text or "")
     return sum(1 for ch in letters if "а" <= ch.lower() <= "я" or ch.lower() == "ё") / len(letters) if letters else 0.0
@@ -656,7 +736,7 @@ def new_terms(paragraph: str, source_line: str, vacancy_text: str, cfg: BuilderC
 
 def evaluative_hits(paragraph: str, source_line: str, stems: Sequence[str] = EVALUATIVE_STEMS) -> list[str]:
     """Оценочные слова и наречия («быстро», «стабильно», «в сжатые сроки», «directly»), которых нет в исходной строке: домыслы при перефразе.
-    Строки с числами в доказательства не берутся вовсе, поэтому исключений нет."""
+    Количества удаляются из исходных строк до перефраза (4а), поэтому исключений нет."""
     src = (source_line or "").lower()
     found: list[str] = []
     for stem in stems:
@@ -813,9 +893,8 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
         problems.append(f"маркеры нейросети: {', '.join(markers)}")
     if len([x for x in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if x]) > cfg.max_sentences:
         problems.append(f"длиннее {cfg.max_sentences} фраз")
-    if (items := longest_list(paragraph)) > cfg.max_list_items:
-        problems.append(f"перечень из {items} элементов (не больше {cfg.max_list_items}): оставь самые важные" if cfg.whole_line
-                        else f"перечень из {items} элементов: выбери 2–3 главных, остальное опусти")
+    if (items := longest_list(paragraph)) > max(cfg.max_list_items, longest_list(source_line) + 1):
+        problems.append(f"перечень из {items} элементов, в строке CV меньше: не добавляй элементов")
     if evaluative := evaluative_hits(paragraph, source_line, cfg.evaluative_stems):
         problems.append(f"оценочные слова, которых нет в строке: {', '.join(evaluative)}")
     if emphasis := self_emphasis_hits(paragraph, source_line, cfg.self_emphasis):
@@ -875,7 +954,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                  want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
                  mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None,
                  extras: Sequence[str] = (), specialty: str | None = None, finalize: Callable[[str], str] | None = None,
-                 single: bool = False) -> tuple[str, dict]:
+                 single: bool = False, answers: Sequence[Fact] = (), groups: Sequence[Sequence[int]] = ()) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
@@ -912,13 +991,23 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             found = [topic]
         return found
 
-    for fact in evidence:
+    tried_answers: set[int] = set()
+    answer_accepted = False
+    accepted_answer: Fact | None = None
+    for fact, is_answer in [(f, True) for f in answers] + [(f, False) for f in evidence]:
         if len(results) >= want:
             break
+        if is_answer:
+            if answer_accepted or fact.number in tried_answers:
+                continue
+            tried_answers.add(fact.number)
+        elif fact.number in tried_answers or accepted_answer is not None and (similarity(fact.text, accepted_answer.text) >= DEFAULT_SIMILARITY
+                or any(fact.number in group and accepted_answer.number in group for group in groups)):
+            continue
         problems: list[str] = []
         text, history = "", []
         masked = mask(fact.text) if mask else fact.text
-        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations))      # перечень урезан кодом (15а)
+        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations), fact.stripped)      # перечень урезан кодом (15а)
         verbatim = verbatim_tried = fatal = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
@@ -935,22 +1024,27 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         masked_company = masked != fact.text      # маска что-то заменила (название работодателя): дословный абзац получился бы с дырой/плейсхолдером
         if fatal:
             logging.getLogger("jobbot").warning("[letter_build] судья не ответил по строке %s: дословный ход не применяется, берём следующую", fact.number)
-        if problems and cfg.verbatim_fallback and not masked_company and not fatal:      # #266: сильную строку берём почти дословно, а не уходим к слабой; судья не нужен (это сама строка)
+        if problems and cfg.verbatim_fallback and not masked_company and not fatal and not fact.stripped:      # после удаления чисел нужна грамматическая правка
             verbatim_tried = True
             text = verbatim_paragraph(shown.text, cfg)
             problems = code_problems(text, shown.text) if text else ["пусто"]
             history.append((text, [f"дословно: {x}" for x in problems]))
             verbatim = not problems
         ok = not problems
-        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history) - (1 if verbatim_tried else 0), "verbatim_tried": verbatim_tried, "history": history, "verbatim": ok and verbatim})
+        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history) - (1 if verbatim_tried else 0), "verbatim_tried": verbatim_tried, "history": history, "verbatim": ok and verbatim, **({"answer": True} if is_answer else {})})
         if ok:
             results.append(text)
+            if is_answer:
+                answer_accepted = True
+                accepted_answer = fact
     report["evidence"] = len(results)
     if finalize is not None:
         results = [finalize(t) for t in results]                  # типографика только в абзацах нейросети: имя и название вакансии не трогаем
-    kept = shuffled(results, rng)                          # порядок доказательств в письме — случайный
+    kept = results[:1] + shuffled(results[1:], rng) if answer_accepted else shuffled(results, rng)
     if adjacent and kept:
         kept[0] = f"{link} {kept[0]}"
-    letter = assemble(greeting(russian, cfg, rng, recruiter_name), introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng),
+    intro = introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng)
+    report["intro"] = intro
+    letter = assemble(greeting(russian, cfg, rng, recruiter_name), intro,
                       kept, closing(russian, cfg, rng), extras)
     return letter, report

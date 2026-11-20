@@ -56,8 +56,9 @@ def test_longest_list_and_reason_for_enumeration():
     assert lb.longest_list(stack) >= 7
     assert lb.longest_list("Собирал требования, ставил приоритеты и вёл план.") == 3
     assert lb.longest_list("Работал с Backend, DevOps, ML и аналитиками.") == 4
-    reasons = lb.check_paragraph(stack, stack, "", lb.BuilderConfig())
-    assert any(r.startswith("перечень из") and "2–3 главных" in r for r in reasons)
+    source = "Закрывал вакансии Backend и DevOps специалистов."
+    reasons = lb.check_paragraph(stack, source, "", lb.BuilderConfig())
+    assert any(r.startswith("перечень из") and "не добавляй" in r and "2–3" not in r for r in reasons)
     assert not any(r.startswith("перечень") for r in lb.check_paragraph("Работал с Backend, DevOps, ML и аналитиками.", stack, "", lb.BuilderConfig()))
 
 

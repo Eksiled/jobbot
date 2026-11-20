@@ -63,6 +63,8 @@ from core.text_gen import (
     cover_gap_warning,
     letter_company_leaks,
     letter_variant,
+    unanswered_warnings,
+    unchecked_warnings,
 )
 from core.timeutils import local_day_bounds_utc, tz_of
 from part_tg_outreach.autoping_io import autoping_tick
@@ -132,8 +134,8 @@ def _card_match(ctx, vacancy, key):
     return score if type(score) in (int, float) else None
 
 
-def _draft_warnings(ctx, profile, draft, vacancy_text):
-    flags = detect_flags(draft, vacancy_text, safe_phrases(vacancy_text))
+def _draft_warnings(ctx, profile, draft, vacancy_text, intro=""):
+    flags = detect_flags(draft, vacancy_text, [*safe_phrases(vacancy_text), intro])
     _, phrase_warns = confirm_lines(draft, vacancy_text)
     return (_guard_draft(ctx, profile, draft)
             + (["стиль: проверь шаблоны/оправдательные перефразы"]
@@ -404,7 +406,7 @@ async def outreach_task(ctx, vac_id):
                                              match_score=_card_match(ctx, vacancy, chosen))
             draft = result.text
             draft_header = ((LOW_FACTS_NOTE if result.low_facts else "") + company_leak_warning(result.company_leak)
-                            + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
+                            + _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"], result.intro) + unanswered_warnings(result.unanswered) + unchecked_warnings(result.unchecked))
                             + phrase_keys(draft, vacancy["text"]) + _doubts_warning(result.doubts) + header)
             decision = await ctx.notifier.confirm(draft, header=draft_header, allow_back=True)
             if decision.action == "back":
@@ -656,6 +658,7 @@ async def _shadow_tick(ctx):
         else:
             block = _autopilot_draft_block(ctx, profile, draft, text, username)
             draft_reason = ('мало фактов для письма' if low_facts else
+                            'просьба вакансии без ответа' if result.unanswered or result.unchecked else
                             'кодовая фраза требует проверки' if block and block[0] == 'phrase' else
                             'название компании: ' + ', '.join(block[1][:3]) if block and block[0] == 'company' else
                             'подозрительное содержимое: ' + '; '.join(block[1][:3]) if block else '')
@@ -819,7 +822,8 @@ async def autopilot_tick(ctx):
             if attempts >= 3:
                 ctx.db.update_tg_vacancy(vacancy["id"], outreach_status="needs_manual")
             return
-        block = ('low_facts', []) if low_facts else _autopilot_draft_block(ctx, profile, draft, vacancy["text"], username)
+        block = (('low_facts', []) if low_facts else ('unanswered', result.unanswered or result.unchecked)
+                 if result.unanswered or result.unchecked else _autopilot_draft_block(ctx, profile, draft, vacancy["text"], username))
         if block:
             kind, detail = block
             async with _send_lock:
@@ -830,6 +834,9 @@ async def autopilot_tick(ctx):
             if kind == 'low_facts':
                 ctx.log.info("[tg_outreach] автопилот пропустил %s: мало фактов для письма", username)
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: мало фактов для письма (в резюме не нашлось строк под вакансию). Проверь вручную.")
+            elif kind == 'unanswered':
+                ctx.log.info("[tg_outreach] автопилот пропустил %s: просьба вакансии без ответа", username)
+                await ctx.notifier.send(f"Автопилот не отправил черновик {username}: вакансия просит в отклике то, на что письмо не отвечает («{detail[0]}»). Проверь вручную.")
             elif kind == 'company':
                 ctx.log.info("[tg_outreach] автопилот пропустил %s: название компании: %s", username, ', '.join(detail))
                 await ctx.notifier.send(f"Автопилот не отправил черновик {username}: осталось название компании ({', '.join(detail)}). Проверь вручную.")
@@ -864,7 +871,7 @@ async def mail_task(ctx, vac_id):
     result = await asyncio.to_thread(ctx.textgen.outreach_draft, vacancy["text"], profile,
                                      has_cv=True, cfg=ctx.app.cfg, cv_texts=cv_texts, match_score=_card_match(ctx, vacancy, email_key))
     draft = result.text
-    warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"]))
+    warning = _guard_warning(_draft_warnings(ctx, profile, draft, vacancy["text"], result.intro) + unanswered_warnings(result.unanswered) + unchecked_warnings(result.unchecked))
     keys = phrase_keys(draft, vacancy["text"])
     await ctx.notifier.send(f"{LOW_FACTS_NOTE if result.low_facts else ''}{company_leak_warning(result.company_leak)}{warning}{keys}{_doubts_warning(result.doubts)}Черновик письма. Отправьте вручную: {vacancy['apply_url'] or vacancy['recruiter_contact'] or 'адрес в вакансии'}\n\n{draft}")
 

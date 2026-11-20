@@ -10,7 +10,7 @@ import json
 import logging
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import NamedTuple
@@ -34,12 +34,16 @@ class LetterResult:
         return self.evidence == 0
 
 
-def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str, chars: int) -> str:
+def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str, chars: int, asks: list[str] | None = None, extras: Sequence[str] = ()) -> str:
     lines = "\n".join(f"{f.number}. {f.text}" for f in facts)
+    ask_block = ("\nВакансия просит в отклике (номер. текст):\n" + "\n".join(f"{i}. {a}" for i, a in enumerate(asks, 1)) +
+                 "\nВ письме уже есть строки: " + ("; ".join(extras) if extras else "нет") +
+                 "\nДля каждого пункта request=true, если вакансия прямо просит включить, рассказать, приложить или указать что-то в отклике (опыт, зарплату, портфолио, доступность); риторические вопросы, заголовки и инструкции куда написать — request=false. covered=true только если уже имеющиеся строки письма полностью отвечают на запрос, иначе false. experience=true только если ответ есть в CV; lines укажи только тогда: номера строк CV, прямо отвечающих на запрос, лучшая первой; иначе lines=[]. Ничего не придумывай. Добавь в JSON asks: [{\"ask\": номер, \"request\": true или false, \"experience\": true или false, \"covered\": true или false, \"lines\": [номера]}].\n") if asks else ""
+    asks_template = ', "asks": [{"ask": номер, "request": true или false, "experience": true или false, "covered": true или false, "lines": [номера]}]' if asks else ""
     return (
         "Ты помогаешь кандидату выбрать из его резюме факты для отклика. Вакансия:\n"
         f"---\n{vacancy[:chars]}\n---\n\nСтроки резюме (номер. текст):\n{lines}\n\n"
-        f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n"
+        f"Специальность кандидата: {specialty}. Название вакансии: {title}.\n" + ask_block +
         "Шаг 1. Выдели из вакансии 3-5 ГЛАВНЫХ обязанностей или требований, то есть что человек будет делать на этой должности, "
         "по порядку важности (самая важная первой; короткая формулировка по тексту вакансии, ничего не придумывай). Обязанности берутся ТОЛЬКО из текста вакансии: "
         "строки резюме и специальность кандидата источником обязанностей быть не могут. Если в вакансии обязанностей и требований нет (одно название "
@@ -56,7 +60,7 @@ def select_prompt(vacancy: str, title: str, facts: list[lb.Fact], specialty: str
         "Если две-три из выбранных строк говорят по сути об одном и том же (тот же опыт, другими словами), перечисли их номера группой. "
         "Ничего не придумывай, выбирай только по номерам.\n"
         'Ответ - ТОЛЬКО JSON без пояснений: {"duties": [{"duty": "обязанность", "lines": [номера строк]}], "no_duties": false, "score": число, '
-        '"adjacent": true или false, "groups": [[номера одного смысла]]}; без обязанностей в вакансии: {"duties": [], "no_duties": true, "lines": [номера строк], ...}')
+        '"adjacent": true или false, "groups": [[номера одного смысла]]' + asks_template + '}; без обязанностей в вакансии: {"duties": [], "no_duties": true, "lines": [номера строк], ...' + asks_template + '}')
 
 
 class Selection(NamedTuple):
@@ -66,10 +70,16 @@ class Selection(NamedTuple):
     groups: list[list[int]]            # строки одного смысла
     duties: tuple[tuple[str, list[int]], ...] = ()      # обязанности вакансии по важности и номера закрывающих строк (порядок и отчёт)
     no_duties: bool = False            # в вакансии обязанностей нет: строки по названию роли, без привязки (#269)
+    asks: tuple[tuple[int, bool, bool, tuple[int, ...], bool], ...] = ()
+    asks_ok: bool = False
 
 
 def _ints(values) -> list[int]:
-    return [int(x) for x in values if str(x).lstrip("-").isdigit()] if isinstance(values, list) else []
+    if not isinstance(values, list):
+        return []
+    return [int(x) for x in values if not isinstance(x, bool) and
+            ((isinstance(x, int)) or (isinstance(x, float) and x.is_integer()) or
+             (isinstance(x, str) and x.lstrip("-").isdigit()))]
 
 
 _DUTY_PAIR = re.compile(r'"duty"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"lines"\s*:\s*\[([^\]]*)\]')
@@ -87,7 +97,7 @@ def _salvage_select(text: str) -> Selection:
     return Selection(numbers, float(score.group(1)) if score else 0.0, (adj.group(1) == "true") if adj else None, [], duties, no_duties)
 
 
-def parse_select(reply: str) -> Selection:
+def parse_select(reply: str, ask_count: int = 0) -> Selection:
     """Ответ выбора строк. Новый формат — `duties: [{duty, lines}]`; старый (`lines` плоским списком) разбирается как раньше, без привязки.
     Оборванный или битый JSON — разбор по частям (`_salvage_select`) с WARN: сбой ≠ вердикт «ничего не подходит». Нет и частей — пусто
     (сила 0: письмо «мало фактов»)."""
@@ -113,7 +123,33 @@ def parse_select(reply: str) -> Selection:
         numbers = flat or [n for _, lines in duties for n in lines]
         adjacent = data.get("adjacent")
         groups = [_ints(g) for g in data.get("groups", []) if isinstance(g, list)]
-        return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties, no_duties)
+        raw_asks = data.get("asks")
+        asks = []
+        seen_asks, duplicate_asks = set(), set()
+        def boolean(value):
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+                return value.strip().lower() == "true"
+            return None
+        for item in raw_asks if isinstance(raw_asks, list) else []:
+            if not isinstance(item, dict):
+                continue
+            index = item.get("ask")
+            if isinstance(index, str) and index.isdigit():
+                index = int(index)
+            if isinstance(index, int) and not isinstance(index, bool) and 1 <= index <= ask_count:
+                if index in seen_asks:
+                    duplicate_asks.add(index)
+                seen_asks.add(index)
+            request, experience = boolean(item.get("request")), boolean(item.get("experience"))
+            if (isinstance(index, int) and not isinstance(index, bool) and 1 <= index <= ask_count
+                    and request is not None and experience is not None and isinstance(item.get("lines"), list)
+                    and not any(a[0] == index for a in asks)):
+                asks.append((index, request, experience, tuple(_ints(item["lines"])) if experience else (), boolean(item.get("covered")) is True))
+        asks = [item for item in asks if item[0] not in duplicate_asks]
+        asks.sort(key=lambda item: item[0])
+        return Selection(numbers, float(data.get("score", 0)), adjacent if isinstance(adjacent, bool) else None, groups, duties, no_duties, tuple(asks), len(asks) == ask_count)
     except (ValueError, TypeError, AttributeError):
         sel = _salvage_select(text[start:])
         log.warning("[letter_gen] ответ выбора строк не разобран целиком (оборван или битый JSON); взято по частям: строк %d, обязанностей %d",
@@ -133,10 +169,10 @@ def paraphrase_prompt(fact: lb.Fact, russian: bool, manner: str, problems: list[
         shape = f"Расскажи ОДИН факт из резюме {lang} так, как человек рассказывает про себя рекрутёру: 1–2 КОРОТКИЕ фразы, разговорно, своими словами.\n"
         intro = ("Не пересказывай строку резюме перечнем и не копируй её обороты (никакого канцелярита вроде «приоритизация с учётом ценности»): "
                  "скажи, что ты делал, простыми словами.\n")
-        listing = "- Не больше 3 однородных элементов в перечислении: из длинного перечня выбери 2-3 главных, остальное опусти.\n"
+        listing = "- Сохрани все элементы каждого перечисления в факте: ничего не опускай и не заменяй.\n"
     retry = (f"\nПрошлая попытка не прошла проверку: {'; '.join(problems)}. Исправь именно это.\n" if problems else "")
     return (
-        shape + intro +
+        shape + intro + ("Из факта удалены числа: перескажи грамматически, не восстанавливай и не придумывай количества, включая «несколько» и «много».\n" if fact.stripped else "") +
         f"ФАКТ ИЗ РЕЗЮМЕ: {fact.text}\n\n"
         "Жёсткие правила:\n"
         "- Говори ТОЛЬКО то, что прямо есть в этом факте. Ничего не добавляй от себя: никаких оценок и усилителей "
@@ -220,6 +256,7 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     кодом. `match_score` (0..100) — общий мэтч бота из карточки: если передан, число фактов считается по нему (`strength_steps`), иначе — по оценке
     конструктора при выборе строк. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
     log = logging.getLogger("jobbot")
+    extras = [line for line in (extras or []) if line and line.strip()]
     bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
     cv = lb.cv_for_language(cv_texts, russian)
     weak = cv is None and bool(cv_texts)
@@ -229,7 +266,8 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         log.warning("[letter_gen] нет CV на языке письма (%s): письмо по другому языку, проверка слабее", "ru" if russian else "en")
     if not cv:
         log.warning("[letter_gen] у профиля нет CV: письмо без доказательств")
-    facts = lb.cv_facts(cv, bcfg.min_fact_words, bcfg.excluded_labels, bcfg.summary_patterns) if cv else []
+    facts = lb.cv_facts(cv, bcfg.min_fact_words, bcfg.excluded_labels, bcfg.summary_patterns, bcfg.numeric_result_patterns) if cv else []
+    asks = lb.ask_candidates(vacancy_text, bcfg.ask_markers, bcfg.ask_max, bcfg.ask_max_chars)
     specialty = lb.specialty_label(headline)
     if strip_names is not None and leaks(specialty):      # «Recruiter at Acme»: названия компаний в письме нет
         specialty = lb.clean_specialty(strip_names(specialty))
@@ -238,10 +276,17 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     sel = Selection([], 0.0, None, [])
     if facts:
         shown = [lb.Fact(f.number, mask(f.text)) for f in facts]      # названий работодателей нет и в выборе строк
-        reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars), cfg.select_max_tokens, 0.0)
-        sel = parse_select(reply)
+        reply = call(select_prompt(vacancy_text, title or "не указано", shown, specialty, cfg.select_vacancy_chars, asks, extras or ()), cfg.select_max_tokens, 0.0)
+        sel = parse_select(reply, len(asks))
+    if asks and not sel.asks_ok:
+        log.warning("[letter_gen] запросы вакансии не проверены: ответ выбора не содержит корректный список asks или выбор пропущен")
     numbers, score, adjacent = sel.numbers, sel.score, sel.adjacent
-    evidence = lb.rank_evidence(numbers, facts, groups=sel.groups, duties=[lines for _, lines in sel.duties])
+    clean_headline = strip_names(headline) if strip_names is not None else headline
+    duties, specialty_flags = lb.specialty_first(sel.duties, clean_headline, bcfg.generic_role_words, bcfg.repeat_stop_stems)
+    known = {f.number: f for f in facts}
+    answer_numbers = list(dict.fromkeys(n for _, request, experience, lines, covered in sel.asks if request and experience and not (covered and extras) for n in lines if n in known))
+    answers = [known[n] for n in answer_numbers]
+    evidence = lb.rank_evidence(numbers, facts, groups=sel.groups, duties=[lines for _, lines in duties])
     from_match = match_score is not None and not isinstance(match_score, bool)
     basis = max(0.0, min(100.0, float(match_score))) if from_match else score      # решение 1а (#264): общий мэтч бота главнее оценки конструктора; зажат в 0..100
     want = min(lb.evidence_count(basis, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
@@ -255,6 +300,9 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     letter, report = lb.build_letter(
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
-        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single)
-    report.update({"score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines} for d, lines in sel.duties], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
+        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single, answers=answers, groups=sel.groups)
+    accepted = {p["line"] for p in report["paragraphs"] if p["ok"] and p.get("answer")}
+    ask_report = [{"text": asks[i - 1], "request": request, "experience": experience, "lines": [n for n in lines if n in known], "covered": bool(covered and extras), "answered": bool(covered and extras) or (experience and any(n in accepted for n in lines))} for i, request, experience, lines, covered in sel.asks]
+    checked = {item[0] for item in sel.asks}
+    report.update({"asks": ask_report, "asks_unchecked": [a for i, a in enumerate(asks, 1) if i not in checked], "unanswered": [a["text"] for a in ask_report if a["request"] and not a["answered"]], "score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines, **({"specialty": True} if flag else {})} for (d, lines), flag in zip(duties, specialty_flags, strict=True)], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

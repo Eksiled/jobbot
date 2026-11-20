@@ -54,7 +54,7 @@ def test_entity_collectible_username_selection():
 
 def test_hidden_contact_takes_precedence_over_phone(env, monkeypatch):
     ctx, _, _, deliver = env
-    monkeypatch.setattr(monitor, '_entity_urls', lambda msg: ['https://t.me/hr_lisa'])
+    monkeypatch.setattr(monitor, '_entity_links', lambda msg: [(0, 1, 'https://t.me/hr_lisa')])
     assert deliver(1, text='Remote recruiter vacancy: +79990000000')
     row = ctx.db.conn.execute(
         'SELECT apply_method, apply_url, recruiter_contact FROM tg_vacancies'

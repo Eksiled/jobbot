@@ -650,59 +650,73 @@ async def _process_message(ctx: AppContext, client, digest, monitored: set[str],
     if ctx.db.tg_seen(source, mid):
         return False
 
-    relevance, matched, reason = await _classify(ctx, text)
-    # ссылки отклика бывают спрятаны за гиперссылкой (entities), не в тексте
-    contact = extract_contact(text)
-    hidden = _entity_urls(msg)
-    apply_text = text
-    if hidden:
-        apply_text = text + "\n" + "\n".join(hidden)
-    apply_method, apply_url = classify_apply(apply_text, contact, body_text=text)
-    if apply_method in ("none", "phone"):
-        tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
-        if tg:
-            contact = tg
-            apply_method = "telegram"
+    from part_tg_monitor.digest_split import split_digest
+    links = _entity_links(msg)
+    parts = split_digest(text, links)
+    entries = [(part.index, part.text, part.urls) for part in parts] if parts else [
+        (0, text, tuple(link[2] for link in links))]
+    prepared = []
+    for part_no, body, hidden in entries:
+        relevance, matched, reason = await _classify(ctx, body)
+        contact = extract_contact(body)
+        apply_text = "\n".join((body, *hidden))
+        apply_method, apply_url = classify_apply(apply_text, contact, body_text=body)
+        if apply_method in ("none", "phone"):
+            tg = first_telegram_contact(hidden, exclude=source.lstrip("@"))
+            if tg:
+                contact = tg
+                apply_method = "telegram"
+        prepared.append((part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url))
     sender_id, sender_username, origin_kind, origin_label = _message_origin(msg)
     async with _delivery_lock:
         # Another task may have processed this same message while we classified it.
         if ctx.db.tg_seen(source, mid):
             return False
-        vac_id = ctx.db.add_tg_vacancy(
-            source, mid, text, matched_keywords=matched,
-            relevance=relevance, recruiter_contact=contact,
-            apply_method=apply_method, apply_url=apply_url, status="new",
-            sender_id=sender_id, sender_username=sender_username,
-            origin_kind=origin_kind, origin_label=origin_label,
-            published_at=_published_iso(getattr(msg, "date", None)),
-            retry_last_at=utcnow_iso() if relevance == "error" else None,
-        )
-        ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
-                   target=f"{source}/{mid}", result=relevance,
-                   detail=(reason or matched or "")[:500])
+        rows = []
+        for part_no, body, _, relevance, matched, _, contact, apply_method, apply_url in prepared:
+            rows.append(dict(
+                source_channel=source, message_id=mid, text=body, matched_keywords=matched, part_no=part_no,
+                relevance=relevance, recruiter_contact=contact,
+                apply_method=apply_method, apply_url=apply_url, status="new",
+                sender_id=sender_id, sender_username=sender_username,
+                origin_kind=origin_kind, origin_label=origin_label,
+                published_at=_published_iso(getattr(msg, "date", None)),
+                retry_last_at=utcnow_iso() if relevance == "error" else None,
+            ))
+        ids = ctx.db.add_tg_vacancy_parts(rows)
+        pending = []
+        for vac_id, (part_no, body, apply_text, relevance, matched, reason, contact, apply_method, apply_url) in zip(ids, prepared, strict=True):
+            ctx.db.log("tg_monitor", "backfill" if backfill else "ingest",
+                       target=f"{source}/{mid}#{part_no}" if part_no else f"{source}/{mid}", result=relevance,
+                       detail=(reason or matched or "")[:500])
 
-        if relevance in ("relevant", "maybe"):
-            _inflight_ids.add(vac_id)
+            if relevance in ("relevant", "maybe"):
+                _inflight_ids.add(vac_id)
+                pending.append((vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url))
 
-    if relevance in ("relevant", "maybe"):
-        try:
+    delivered = False
+    try:
+        for vac_id, part_no, body, apply_text, matched, reason, contact, apply_method, apply_url in pending:
             try:
                 result = await _deliver_row(
-                    ctx, vac_id, text=text, apply_text=apply_text, source=source, mid=mid,
+                    ctx, vac_id, text=body, apply_text=apply_text, source=source, mid=mid,
                     matched=matched, reason=reason, contact=contact, apply_method=apply_method,
                     apply_url=apply_url, sender_id=sender_id, sender_username=sender_username,
                     origin_kind=origin_kind, origin_label=origin_label,
-                    published_dt=getattr(msg, "date", None), msg=msg)
+                    published_dt=getattr(msg, "date", None), msg=msg,
+                    part_info=(part_no, len(parts)) if part_no else None)
             except Exception:
                 ctx.log.exception("[tg_monitor] delivery failed")
                 result = "failed"
             if result == "failed":
                 async with _delivery_lock:
                     ctx.db.update_tg_vacancy(vac_id, retry_last_at=utcnow_iso())
-            return result == "delivered"
-        finally:
+            delivered = delivered or result == "delivered"
             _inflight_ids.discard(vac_id)
-    return False
+    finally:
+        for vac_id, *_ in pending:
+            _inflight_ids.discard(vac_id)
+    return delivered
 
 
 # Потолок ожидания LLM-вызова скоринга v2 в TG (сек): вызов идёт под локом доставки.
@@ -713,7 +727,7 @@ _v1_scoring_sem = asyncio.Semaphore(_V1_SCORING_CONCURRENCY)
 
 async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, reason,
                        contact, apply_method, apply_url, sender_id, sender_username,
-                       origin_kind, origin_label, published_dt, msg=None, retry=False):
+                       origin_kind, origin_label, published_dt, msg=None, retry=False, part_info=None):
     """Deliver or terminally discard a row; callers must not hold _delivery_lock."""
     f = ctx.app.cfg.tg_monitor.filter
     all_profiles = ctx_profiles(ctx) or {"default": getattr(ctx.app, "profile", None)}
@@ -751,9 +765,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
                 ctx.db.update_tg_vacancy(vac_id, status="duplicate")
             return None
         # дедуп по содержимому: тот же пост из другого канала уже пересылали
-        if (ctx.db.tg_content_digested(content_hash(text), apply_url)
-                or ctx.db.tg_similar_digested(source, contact, text, apply_url)
-                or ctx.db.tg_contained_digested(text, apply_url)):
+        exclude = ((source, mid),) if part_info else ()
+        if (ctx.db.tg_content_digested(content_hash(text), apply_url, *exclude)
+                or ctx.db.tg_similar_digested(source, contact, text, apply_url, *exclude)
+                or ctx.db.tg_contained_digested(text, apply_url, *exclude)):
             if write:
                 ctx.db.update_tg_vacancy(vac_id, status="duplicate")
                 ctx.log.info("[part_tg_monitor] дубль (уже пересылали): %s/%s", source, mid)
@@ -881,6 +896,10 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
         # при догоне видно, что вакансия не сегодняшняя; при live — что свежак.
         when = _fmt_published(published_dt, ctx.app.cfg.general.timezone)
         parts = []
+        if part_info:
+            number, total = part_info
+            parts.append(f"📑 Вакансия {number} из {total} в подборке" if total
+                         else f"📑 Из подборки (вакансия {number})")
         if retry:
             parts.append("🔁 Доставлено повторно (сбой при первой обработке)")
         if when:
@@ -1032,7 +1051,8 @@ async def _retry_pending(ctx, now=None):
                             apply_method=row["apply_method"], apply_url=row["apply_url"],
                             sender_id=row["sender_id"], sender_username=row["sender_username"],
                             origin_kind=row["origin_kind"], origin_label=row["origin_label"],
-                            published_dt=published, retry=True)
+                            published_dt=published, retry=True,
+                            part_info=(row["part_no"], None) if row["part_no"] else None)
                     if result == "failed":
                         async with _delivery_lock:
                             current = ctx.db.get_tg_vacancy(vac_id)
@@ -1500,13 +1520,18 @@ def _message_origin(msg) -> tuple[int | None, str | None, str, str]:
     return sender_id, sender_username, "forward", source
 
 
-def _entity_urls(msg) -> list[str]:
-    """URL, спрятанные за гиперссылками (MessageEntityTextUrl)."""
+def _entity_links(msg) -> list[tuple[int, int, str]]:
+    """Гиперссылки с координатами Telegram в UTF-16."""
     out = []
     for ent in (getattr(msg, "entities", None) or []):
         if isinstance(ent, MessageEntityTextUrl) and ent.url:
-            out.append(ent.url)
+            out.append((ent.offset, ent.length, ent.url))
     return out
+
+
+def _entity_urls(msg) -> list[str]:
+    """URL, спрятанные за гиперссылками (MessageEntityTextUrl)."""
+    return [url for _, _, url in _entity_links(msg)]
 
 
 _APPLY_LABEL = {

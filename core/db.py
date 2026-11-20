@@ -63,7 +63,6 @@ SCHEMA: list[str] = [
         attempts INTEGER NOT NULL DEFAULT 0, llm_errors INTEGER NOT NULL DEFAULT 0, match_scores TEXT, best_key TEXT,
         best_score INTEGER, analysis_info TEXT, delivered_at TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
-    "CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac ON tg_vacancies(source_channel, message_id)",
     """CREATE TABLE IF NOT EXISTS tg_threads (
         id INTEGER PRIMARY KEY AUTOINCREMENT, peer_id INTEGER NOT NULL, username TEXT,
         vacancy_id INTEGER NOT NULL, first_out_msg_id INTEGER, first_out_at TEXT,
@@ -238,7 +237,7 @@ _MIGRATIONS = {
                         # #164 Ц1: подписку/заявку оформил БОТ (а не владелец): только от
                         # таких каналов /cleanup и /unlisten отписываются.
                         "bot_joined": "INTEGER DEFAULT 0"},
-    "tg_vacancies": {"is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "letter_profile": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
+    "tg_vacancies": {"part_no": "INTEGER NOT NULL DEFAULT 0", "is_test": "INTEGER NOT NULL DEFAULT 0", "bot_draft": "TEXT", "letter_variant": "TEXT", "letter_profile": "TEXT", "outreach_by": "TEXT", "apply_method": "TEXT", "apply_url": "TEXT",
                      "content_hash": "TEXT", "outcome": "TEXT", "outcome_at": "TEXT",
                      "sender_id": "INTEGER", "sender_username": "TEXT",
                      "origin_kind": "TEXT", "origin_label": "TEXT",
@@ -497,6 +496,9 @@ class DB:
                         # Conservatively avoid re-sending old cards after upgrade.
                         self.conn.execute("UPDATE hh_applications SET recommendation_delivered_at=created_at "
                                           "WHERE status='matched'")
+        self.conn.execute("DROP INDEX IF EXISTS ux_tg_vac")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_tg_vac_part "
+                          "ON tg_vacancies(source_channel, message_id, part_no)")
         if requested_at_added:
             self.conn.execute("UPDATE channel_onboard SET requested_at=? WHERE status='requested'",
                               (utcnow_iso(),))
@@ -663,25 +665,32 @@ class DB:
                        sender_username: str | None = None,
                        origin_kind: str | None = None, origin_label: str | None = None,
                        published_at: str | None = None, retry_last_at: str | None = None,
-                       is_test: bool = False) -> int:
+                       is_test: bool = False, part_no: int = 0, _commit: bool = True) -> int:
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO tg_vacancies"
             "(source_channel, message_id, text, content_hash, matched_keywords, relevance, "
             " recruiter_contact, apply_method, apply_url, status, created_at, "
-            " sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, is_test) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, is_test, part_no) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source_channel, message_id, text, content_hash(text), matched_keywords,
              relevance, recruiter_contact, apply_method, apply_url, status, utcnow_iso(),
-             sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, int(is_test)),
+             sender_id, sender_username, origin_kind, origin_label, published_at, retry_last_at, int(is_test), part_no),
         )
-        self.conn.commit()
-        if cur.lastrowid:
+        if _commit:
+            self.conn.commit()
+        if cur.rowcount:
             return cur.lastrowid
         row = self.conn.execute(
-            "SELECT id FROM tg_vacancies WHERE source_channel=? AND message_id=?",
-            (source_channel, message_id),
+            "SELECT id FROM tg_vacancies WHERE source_channel=? AND message_id=? AND part_no=?",
+            (source_channel, message_id, part_no),
         ).fetchone()
         return row["id"]
+
+    @_db_locked
+    def add_tg_vacancy_parts(self, rows: list[dict]) -> list[int]:
+        """Insert all rows of a post in one transaction."""
+        with self.conn:
+            return [self.add_tg_vacancy(**row, _commit=False) for row in rows]
 
     @_db_locked
     def delete_test_tg_vacancies(self) -> int:
@@ -691,20 +700,21 @@ class DB:
             return self.conn.execute("DELETE FROM tg_vacancies WHERE is_test=1").rowcount
 
     @_db_locked
-    def tg_content_digested(self, content_hash_val: str, apply_url: str | None = None) -> bool:
+    def tg_content_digested(self, content_hash_val: str, apply_url: str | None = None, exclude_post=None) -> bool:
         """Был ли уже переслан в дайджест пост с таким же содержимым (из любого
         канала)? Для дедупа кросс-канальных репостов. Пустой хэш -> False."""
         if not content_hash_val:
             return False
         row = self.conn.execute(
             "SELECT 1 FROM tg_vacancies WHERE is_test=0 AND content_hash=? AND status='digested' "
-            "AND apply_url IS ? LIMIT 1",
-            (content_hash_val, apply_url),
+            "AND apply_url IS ? AND (? IS NULL OR source_channel<>? OR message_id<>?) LIMIT 1",
+            (content_hash_val, apply_url, exclude_post[0] if exclude_post else None,
+             exclude_post[0] if exclude_post else None, exclude_post[1] if exclude_post else None),
         ).fetchone()
         return row is not None
 
     @_db_locked
-    def tg_contained_digested(self, text: str, apply_url: str | None = None) -> bool:
+    def tg_contained_digested(self, text: str, apply_url: str | None = None, exclude_post=None) -> bool:
         """Find a recently delivered cross-channel post containing the same vacancy."""
         incoming = _containment_parts(text)
         if len(incoming[0]) < CONTAINMENT_MIN_LEN:
@@ -715,8 +725,11 @@ class DB:
         raw_len = len(text or "")
         rows = self.conn.execute(
             "SELECT text, apply_url FROM tg_vacancies WHERE is_test=0 AND status='digested' "
-            "AND created_at >= ? AND length(text) BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
-            (cutoff, int(raw_len * 0.5), int(raw_len * 2) + 200, CONTAINMENT_MAX_CANDIDATES),
+            "AND created_at >= ? AND length(text) BETWEEN ? AND ? "
+            "AND (? IS NULL OR source_channel<>? OR message_id<>?) ORDER BY id DESC LIMIT ?",
+            (cutoff, int(raw_len * 0.5), int(raw_len * 2) + 200,
+             exclude_post[0] if exclude_post else None, exclude_post[0] if exclude_post else None,
+             exclude_post[1] if exclude_post else None, CONTAINMENT_MAX_CANDIDATES),
         ).fetchall()
         for row in rows:
             candidate = _containment_parts(row["text"])
@@ -728,15 +741,17 @@ class DB:
 
     @_db_locked
     def tg_similar_digested(self, source: str, contact: str | None, text: str,
-                            apply_url: str | None = None) -> bool:
+                            apply_url: str | None = None, exclude_post=None) -> bool:
         """Only compare already delivered long posts with the same source and contact."""
         if not contact or len(text or "") < 400:
             return False
         rows = self.conn.execute(
             "SELECT text, apply_url FROM tg_vacancies WHERE is_test=0 AND source_channel=? COLLATE NOCASE "
             "AND recruiter_contact=? COLLATE NOCASE AND status='digested' "
-            "AND created_at >= datetime('now', '-90 days') ORDER BY id DESC LIMIT 100",
-            (source, contact),
+            "AND created_at >= datetime('now', '-90 days') "
+            "AND (? IS NULL OR source_channel<>? OR message_id<>?) ORDER BY id DESC LIMIT 100",
+            (source, contact, exclude_post[0] if exclude_post else None,
+             exclude_post[0] if exclude_post else None, exclude_post[1] if exclude_post else None),
         ).fetchall()
         return any(row["apply_url"] == apply_url and nearly_same_vacancy(text, row["text"])
                    for row in rows)

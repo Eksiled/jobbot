@@ -1024,6 +1024,94 @@ def check_275(install: Install | None) -> list[Result]:
     return smoke_275.check_275(install)
 
 
+def check_278(root: Path) -> list[Result]:
+    """Digest parsing, migration and ingestion on temporary databases only."""
+    import asyncio
+    import logging
+    import tempfile
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from telethon.tl.types import MessageEntityTextUrl
+
+    import part_tg_monitor as monitor
+    from core.config import Settings
+    from core.db import DB
+    from core.text_gen import build_textgen
+    from part_tg_monitor.digest_split import split_digest
+
+    text = (REPO_ROOT / 'tests/fixtures/tg_digest_recruiters.txt').read_text(encoding='utf-8')
+    titles = ('Head of Recruitment / Talent Acquisition Lead | Плати по всему миру',
+              'Senior Technical Recruiter | Selecty', 'IT-рекрутер | GRI',
+              'IT-рекрутер | METRO', 'Рекрутер коммерческих позиций | Платёжный сервис А3')
+    ids = ('139480306', '139536283', '100000003', '100000004', '100000005')
+    units = lambda value: len(value.encode('utf-16-le')) // 2  # noqa: E731
+    links = [(units(text[:text.index(title)]), units(title), f'https://hh.ru/vacancy/{ident}')
+             for title, ident in zip(titles, ids, strict=True)]
+    parts = split_digest(text, links)
+    results = [(ok if len(parts) == 5 else fail)('#278', 'разбор подборки',
+               f'{len(parts)}: ' + ' | '.join(part.text.splitlines()[0] for part in parts))]
+    try:
+        install = load_install(root)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            temp = Path(tmp)
+            live = root / 'data' / 'db.sqlite'
+            if live.is_file():
+                with closing(open_ro(live)) as src:
+                    copy, reason = copy_db_with_retry(src, temp)
+                if not copy:
+                    return results + [fail('#278', 'копия БД', str(reason))]
+                with closing(sqlite3.connect(copy)) as snapshot:
+                    old_count = snapshot.execute('SELECT count(*) FROM tg_vacancies').fetchone()[0]
+                    old_columns = {row[1] for row in snapshot.execute('PRAGMA table_info(tg_vacancies)')}
+                for _ in range(2):
+                    db = DB(copy)
+                    db.close()
+                with closing(DB(copy)) as db:
+                    count = db.conn.execute('SELECT count(*) FROM tg_vacancies').fetchone()[0]
+                    indexes = {row['name'] for row in db.conn.execute('PRAGMA index_list(tg_vacancies)')}
+                    zero = db.conn.execute('SELECT count(*) FROM tg_vacancies WHERE part_no<>0').fetchone()[0]
+                    valid = count == old_count and 'ux_tg_vac_part' in indexes and 'ux_tg_vac' not in indexes
+                    valid = valid and ('part_no' in old_columns or zero == 0)
+                    for number in range(1, 4):
+                        db.add_tg_vacancy('__smoke_278__', -278, str(number), part_no=number)
+                    valid = valid and db.conn.execute("SELECT count(*) FROM tg_vacancies WHERE source_channel='__smoke_278__' AND message_id=-278").fetchone()[0] == 3
+                    results.append((ok if valid else fail)('#278', 'миграция копии БД', f'строк: {old_count} → {count}; ненулевых частей: {zero}'))
+
+            else:
+                results.append(skip('#278', 'миграция копии БД', 'базы нет'))
+            if not install.profiles:
+                return results + [skip('#278', 'обработка', 'нет профилей')]
+            with closing(DB(temp / 'flow.sqlite')) as db:
+                log = logging.getLogger('smoke_278')
+                settings = Settings(_env_file=str(root / '.env'))
+                textgen = build_textgen(install.cfg.models, settings, db=db, log=log,
+                                        profiles=list(install.profiles.values()))
+                if textgen is None:
+                    return results + [skip('#278', 'обработка', 'нейросеть недоступна')]
+                cards = []
+
+                async def send(card, **kwargs):
+                    cards.append(card)
+
+                app = SimpleNamespace(cfg=install.cfg, profiles=install.profiles,
+                                      profile=next(iter(install.profiles.values())))
+                ctx = SimpleNamespace(app=app, db=db, textgen=textgen,
+                                      notifier=SimpleNamespace(send=send), log=log)
+                msg = SimpleNamespace(id=278, message=text, date=None,
+                                      entities=[MessageEntityTextUrl(offset=o, length=n, url=u) for o, n, u in links])
+                asyncio.run(monitor._process_message(ctx, None, None, set(), SimpleNamespace(username='smoke278'), msg,
+                                                     backfill=True))
+                rows = db.conn.execute('SELECT part_no,relevance,match_score,status FROM tg_vacancies ORDER BY part_no').fetchall()
+                delivered = [row[0] for row in db.conn.execute('SELECT vacancy_id FROM hh_delivered')]
+                detail = '; '.join(f'{r[0]}: {r[1]}, {r[2]}, {r[3]}' for r in rows)
+                results.append((ok if len(rows) == 5 else fail)('#278', 'обработка',
+                               f'{detail}; карточек: {len(cards)}; HH: {delivered}'))
+    except Exception as exc:  # noqa: BLE001
+        results.append(fail('#278', 'смоук подборок', f'{type(exc).__name__}: {exc}'))
+    return results
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1084,6 +1172,7 @@ def run_all(root: Path) -> list[Result]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Дымовая проверка установки Jobbot (только чтение).")
     parser.add_argument("--json", action="store_true", help="вывести отчёт в JSON")
+    parser.add_argument("--check278", action="store_true", help="смоук #278 на временной БД (возможны вызовы LLM)")
     parser.add_argument("--root", type=Path, default=REPO_ROOT,
                         help="корень установки с data/ и config/ (по умолчанию — корень этого репозитория)")
     args = parser.parse_args(argv)
@@ -1091,7 +1180,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     sys.path.insert(0, str(REPO_ROOT))
     calls = _count_llm_calls() if os.environ.get("JOBBOT_SMOKE_LLM") == "1" else None
-    results = run_all(args.root.resolve())
+    results = (run_check('#278', 'смоук подборок', lambda: check_278(args.root.resolve()))
+               if args.check278 else run_all(args.root.resolve()))
     print(json_report(results) if args.json else format_report(results))
     if calls is not None:
         print(f"Вызовов нейросети за прогон: {calls[0]} (ориентир — не больше ~30)", file=sys.stderr if args.json else sys.stdout)

@@ -1,0 +1,168 @@
+import asyncio
+import logging
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+from telethon.tl.types import MessageEntityTextUrl
+
+import part_tg_monitor as monitor
+from core.config import TgMonitorCfg
+from core.db import DB, SCHEMA, content_hash
+from part_tg_monitor.digest_split import split_digest
+
+FIXTURE = Path(__file__).parent / 'fixtures' / 'tg_digest_recruiters.txt'
+TITLES = ('Head of Recruitment / Talent Acquisition Lead | Плати по всему миру',
+          'Senior Technical Recruiter | Selecty', 'IT-рекрутер | GRI',
+          'IT-рекрутер | METRO', 'Рекрутер коммерческих позиций | Платёжный сервис А3')
+IDS = ('139480306', '139536283', '100000003', '100000004', '100000005')
+
+
+def fixture_links(text):
+    def units(s):
+        return len(s.encode('utf-16-le')) // 2
+    return [(units(text[:text.index(title)]), units(title), f'https://hh.ru/vacancy/{ident}')
+            for title, ident in zip(TITLES, IDS, strict=True)]
+
+
+def test_fixture_and_utf16():
+    text = FIXTURE.read_text(encoding='utf-8')
+    parts = split_digest(text, fixture_links(text))
+    assert len(parts) == 5
+    for i, part in enumerate(parts):
+        assert part.index == i + 1
+        assert part.urls == (f'https://hh.ru/vacancy/{IDS[i]}',)
+        assert TITLES[i] in part.text
+        assert 'Вакансии для рекрутеров' not in part.text
+        assert '#рекрутмент' not in part.text
+    assert 'Кипр' in parts[1].text
+    assert 'Сохраняйте подборку' not in parts[4].text
+
+
+def test_detection():
+    assert not split_digest('Обязанности:\n1. Поиск\n2. Интервью\n3. Найм\n\nhttps://hh.ru/vacancy/1')
+    assert not split_digest('1. Первая\n2. Вторая')
+    assert not split_digest('1. Первая https://example.com/a\n2. Вторая https://example.com/a')
+    assert len(split_digest('1. Первая https://hh.ru/vacancy/1\n2) Вторая https://hh.ru/vacancy/2')) == 2
+    assert len(split_digest('1⃣ Первая @first_user\n2⃣ Вторая @other_user')) == 2
+    assert not split_digest('1. Первая https://a.test\n3. Вторая https://b.test')
+
+
+def test_internal_paragraphs_and_last_footer():
+    text = ('1️⃣ Title\n\nRequirements and https://example.com/one\n'
+            '2. Other\n\nDetails and https://example.com/two\n\nFooter\n#tags')
+    parts = split_digest(text)
+    assert parts[0].text == 'Title\n\nRequirements and https://example.com/one'
+    assert parts[1].text == 'Other\n\nDetails and https://example.com/two'
+
+
+def test_same_vacancy_at_different_positions():
+    vacancy = 'Recruiter\n\nApply https://example.com/job'
+    first = split_digest(f'1. {vacancy}\n2. Other https://example.com/other')
+    second = split_digest(f'1. Other https://example.com/other\n2. {vacancy}')
+    assert first[0].text == second[1].text == vacancy
+
+
+def test_last_paragraph_with_hidden_link_is_retained():
+    text = '1. First https://example.com/one\n2. Second\n\nApply here\n\nFooter'
+    offset = len(text[:text.index('Apply here')].encode('utf-16-le')) // 2
+    parts = split_digest(text, [(offset, len('Apply here'), 'https://example.com/two')])
+    assert parts[1].text == 'Second\n\nApply here'
+    assert parts[1].urls == ('https://example.com/two',)
+
+
+def test_migration_and_duplicate_parts(tmp_path):
+    path = tmp_path / 'old.sqlite'
+    conn = sqlite3.connect(path)
+    conn.execute(SCHEMA[0])
+    conn.execute('CREATE UNIQUE INDEX ux_tg_vac ON tg_vacancies(source_channel, message_id)')
+    conn.execute("INSERT INTO tg_vacancies (source_channel, message_id, created_at) VALUES ('@old', 1, 'old')")
+    conn.commit()
+    conn.close()
+    db = DB(path)
+    try:
+        db._migrate()
+        assert db.conn.execute('SELECT part_no FROM tg_vacancies').fetchone()[0] == 0
+        indexes = {row['name'] for row in db.conn.execute('PRAGMA index_list(tg_vacancies)')}
+        assert 'ux_tg_vac_part' in indexes and 'ux_tg_vac' not in indexes
+        ids = [db.add_tg_vacancy('@old', 1, str(i), part_no=i) for i in range(1, 4)]
+        assert db.add_tg_vacancy('@old', 1, 'duplicate', part_no=2) == ids[1]
+        assert db.conn.execute('SELECT count(*) FROM tg_vacancies').fetchone()[0] == 4
+    finally:
+        db.close()
+
+
+def test_content_dedup_excludes_siblings_only(tmp_path):
+    db = DB(tmp_path / 'dedup.sqlite')
+    body = 'Recruiter vacancy with identical description and details. ' * 12
+    try:
+        db.add_tg_vacancy('@source', 1, body, recruiter_contact='@recruiter',
+                          status='digested', part_no=1)
+        post = ('@source', 1)
+        assert not db.tg_content_digested(content_hash(body), None, post)
+        assert not db.tg_similar_digested('@source', '@recruiter', body, None, post)
+        assert not db.tg_contained_digested(body, None, post)
+        assert db.tg_content_digested(content_hash(body))
+        assert db.tg_similar_digested('@source', '@recruiter', body)
+        assert db.tg_contained_digested(body)
+    finally:
+        db.close()
+
+
+def test_pipeline(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'digest.sqlite')
+    sent = []
+
+    async def classify(*args):
+        return 'relevant', 'recruiter', ''
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, '_classify', classify)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, 'format_accepting_profiles', lambda profiles, _: profiles)
+    profile = NS(filter_keywords=['рекрутер', 'recruiter'], accept_office=True)
+    scorer = Mock(side_effect=lambda text, profile: (95 if 'Selecty' in text else 10, 'reason'))
+    cfg = NS(general=NS(timezone='UTC'), discovery=NS(enabled=False),
+             tg_monitor=TgMonitorCfg(min_match_score=70))
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=profile))
+    text = FIXTURE.read_text(encoding='utf-8')
+    msg = NS(id=1, message=text, date=None,
+             entities=[MessageEntityTextUrl(offset=o, length=n, url=u) for o, n, u in fixture_links(text)])
+    try:
+        asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
+        rows = db.conn.execute('SELECT part_no FROM tg_vacancies ORDER BY part_no').fetchall()
+        assert [row[0] for row in rows] == [1, 2, 3, 4, 5]
+        assert len(sent) == 1 and 'Вакансия 2 из 5' in sent[0]
+        assert [row[0] for row in db.conn.execute('SELECT vacancy_id FROM hh_delivered')] == [IDS[1]]
+        assert not asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
+        assert len(sent) == 1
+    finally:
+        db.close()
+
+
+def test_normal_post(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'normal.sqlite')
+    sent = []
+
+    async def classify(*args):
+        return 'relevant', 'recruiter', ''
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, '_classify', classify)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    cfg = NS(general=NS(timezone='UTC'), discovery=NS(enabled=False), tg_monitor=TgMonitorCfg())
+    ctx = NS(db=db, textgen=NS(match_score=Mock(return_value=(90, 'ok'))), notifier=NS(send=send),
+             log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=NS(filter_keywords=['recruiter'])))
+    msg = NS(id=1, message='Recruiter remote https://hh.ru/vacancy/139536283', entities=[], date=None)
+    try:
+        assert asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
+        assert db.conn.execute('SELECT part_no FROM tg_vacancies').fetchone()[0] == 0
+        assert db.hh_delivered('139536283') and len(sent) == 1
+    finally:
+        db.close()

@@ -25,7 +25,7 @@ ASK_MARKERS = {"ru": [r"расскажите", r"расскажи", r"укажи
                "en": [r"tell\s+us", r"describe", r"please\s+(?:share|include|indicate|provide|specify|describe|tell)", r"in\s+your\s+(?:application|cover\s+letter|reply|response)", r"answer\s+(?:the|these|this|following)"]}
 NUMERIC_RESULT_PATTERNS = (r"сократ\w*", r"сниз\w*", r"снижен\w*", r"увелич\w*", r"повыс\w*", r"повыш\w*", r"вырос\w*", r"рост(?:а|у|ом|е)?", r"ускор\w*", r"уменьш\w*", r"сэконом\w*", r"подня\w*", r"поднима\w*", r"удво\w*", r"утро\w*", "вдвое", "втрое", r"reduc\w*", r"increas\w*", r"improv\w*", "grew", r"grow\w*", r"boost\w*", r"decreas\w*", r"cut(?:s|ting)?", r"sav(?:e|ed|es|ing|ings)")
 CLOSINGS = {
-    "ru": ["Буду рад обсудить детали.", "Если откликнется, готов рассказать подробнее.", "Готов ответить на вопросы, когда вам будет удобно.",
+    "ru": ["Буду рад обсудить детали.", "Готов ответить на вопросы, когда вам будет удобно.",
            "Буду благодарен за обратную связь."],
     "en": ["I would be glad to discuss the details.", "Happy to tell you more if it fits.", "Ready to answer any questions at a convenient time.",
            "I would appreciate your feedback."],
@@ -530,9 +530,22 @@ _TRANSLIT = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "
              "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"}
 
 
+_RU_SURNAME_END = re.compile(r"(?:ов|ова|ев|ева|ёв|ёва|ин|ина|ский|ская|цкий|цкая|их|ых|ко|ук|юк|ой)$", re.IGNORECASE)
+_RU_PATRONYMIC_END = re.compile(r"(?:ович|евич|ич|овна|евна|ична|инична)$", re.IGNORECASE)
+
+
 def first_name(full_name: str, russian: bool) -> str:
-    """Имя для представления: первое слово ФИО; в английском письме — транслитерация, если имя кириллицей."""
-    name = (full_name or "").strip().split(" ")[0] if (full_name or "").strip() else ""
+    """Имя для представления: в полном русском ФИО — по позиции отчества; в «имя фамилия» — первое слово. Если порядок русской
+    записи неоднозначен, возвращает пустое имя; в английском письме имя кириллицей транслитерируется."""
+    words = (full_name or "").split()
+    name = words[0] if words else ""
+    if re.search(r"[А-Яа-яЁё]", full_name or ""):
+        if len(words) == 3 and _RU_PATRONYMIC_END.search(words[1]):
+            name = words[0]
+        elif len(words) == 3 and _RU_PATRONYMIC_END.search(words[2]):
+            name = words[1]
+        elif len(words) != 2 or not _RU_SURNAME_END.search(words[1]):
+            name = ""
     if russian or not re.search(r"[А-Яа-яЁё]", name):
         return name
     out = "".join(_TRANSLIT.get(ch.lower(), ch) for ch in name)
@@ -597,7 +610,8 @@ def profession_phrase(specialty: str, russian: bool, cfg: BuilderConfig | None =
 def introduction(name: str, specialty: str, years: int | None, russian: bool, title: str = "", cfg: BuilderConfig | None = None,
                  rng: random.Random | None = None) -> str:
     """Представление: как зовут, специальность, годы (если `years`) и ОБЯЗАТЕЛЬНО на какую вакансию откликаемся: название дословно из
-    вакансии; нет названия — «на вашу вакансию». Формулировка и порядок (имя первым или вакансия первой) — случайно из наборов."""
+    вакансии; нет названия — «на вашу вакансию». Без имени представление начинается со специальности, без обоих — только с вакансии.
+    Формулировка и порядок (имя первым или вакансия первой) — случайно из наборов."""
     cfg = cfg or BuilderConfig()
     rng = rng or random.Random(0)
     lang = "ru" if russian else "en"
@@ -609,18 +623,21 @@ def introduction(name: str, specialty: str, years: int | None, russian: bool, ti
         if rendered:
             return rendered
     if russian:
-        who = f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}."
-        if years:
+        who = (f"Меня зовут {name}, я {specialty}." if specialty else f"Меня зовут {name}.") if name else (
+            f"Я {specialty}." if specialty else "")
+        if years and who:
             who += f" В {profession_phrase(specialty, True, cfg)} {years_phrase(years, True)}."
     else:
-        who = f"My name is {name}, I am a {specialty}." if specialty else f"My name is {name}."
-        if years:
+        who = (f"My name is {name}, I am a {specialty}." if specialty else f"My name is {name}.") if name else (
+            f"I am a {specialty}." if specialty else "")
+        if years and who:
             who += f" {years_phrase(years, False)} in {profession_phrase(specialty, False, cfg)}."
     with_title, without = rng.choice(cfg.vacancy_lines["ru" if russian else "en"])
     clean = re.sub(r"\s+", " ", (title or "").strip())
     clean = clean[:1].upper() + clean[1:]
     vacancy = with_title.format(title=clean) if clean else without
-    return f"{who} {vacancy}" if rng.random() < 0.5 else f"{vacancy} {who}"
+    first, second = (who, vacancy) if rng.random() < 0.5 else (vacancy, who)
+    return " ".join(part for part in (first, second) if part)
 
 
 def years_phrase(n: int, russian: bool) -> str:

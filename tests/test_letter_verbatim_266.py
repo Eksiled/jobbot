@@ -35,11 +35,11 @@ def test_verbatim_replaces_next_line_when_both_paraphrases_rejected():
     assert first["history"][-1][1] == []
 
 
-def test_long_list_preserved_in_verbatim():
+def test_long_list_cut_by_code_in_verbatim():
     cv = "Закрывал вакансии разработчиков, аналитиков, дизайнеров, юристов, бухгалтеров, маркетологов, продавцов\n"
     letter, report = _run(cv, _bad)
     assert report["paragraphs"][0]["verbatim"]
-    assert cv.strip() in letter
+    assert "разработчиков, аналитиков, дизайнеров" in letter and "юристов" not in letter
 
 
 def test_verbatim_failing_company_check_goes_to_next_line():

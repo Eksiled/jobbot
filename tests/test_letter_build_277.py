@@ -31,6 +31,7 @@ def test_strip_percentages_and_prepositions():
     assert strip("Описание с символом % без числа") is None
     assert strip("Нанял команду из 15 человек в 3 странах для запуска продукта") == "Нанял команду из человек в странах для запуска продукта"
     assert strip("В 2021 году запустил реферальную программу для инженерных команд") == "Запустил реферальную программу для инженерных команд"
+    assert strip("Подготовил 2021 годовых отчётов для финансовой команды заказчика") == "Подготовил годовых отчётов для финансовой команды заказчика"
 
 
 @pytest.mark.parametrize("whole_line", [False, True])
@@ -56,7 +57,7 @@ def test_accepted_answer_skips_duplicate_evidence(monkeypatch, grouped):
     other = lb.Fact(7, "Проводил интервью с заказчиками")
     _, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="",
         vacancy_text="", vacancy_title="", paraphrase=lambda fact, _: fact.text + ".", evidence=[duplicate, other],
-        answers=[[answer]], groups=[[5, 6]] if grouped else [], today=date(2026, 1, 1),
+        answers=[answer], groups=[[5, 6]] if grouped else [], today=date(2026, 1, 1),
         cfg=lb.BuilderConfig(), rng=random.Random(1), adjacent=False, want=2)
     assert [p["line"] for p in report["paragraphs"]] == [5, 7]
 
@@ -74,57 +75,16 @@ def test_parse_asks_validates_indices_and_experience():
     reply = json.dumps({"asks": [{"ask": "1", "request": "TRUE", "experience": "true", "lines": [2, "3"]},
                                  {"ask": 2, "request": True, "experience": False, "lines": [1]},
                                  {"ask": 4, "request": True, "experience": True, "lines": [1]}]})
-    assert lg.parse_select(reply, 2).asks == ((1, True, True, False, (("", (2, 3)),)), (2, True, False, False, (("", ()),)))
+    assert lg.parse_select(reply, 2).asks == ((1, True, True, (2, 3), False), (2, True, False, (), False))
     assert lg.parse_select(reply, 2).asks_ok
 
 
 def test_select_prompt_templates_include_asks_only_when_requested():
     with_asks = lg.select_prompt("Вакансия", "HR", [], "Recruiter", 100, ["Расскажите об опыте"])
     final = next(line for line in with_asks.splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
-    assert "риторические" in with_asks.lower() and "не придумывай" in with_asks.lower()
-    for field in ("request", "experience", "covered"):
-        assert final.count(f'"{field}": true или false') == 2
     assert all('"asks"' in template for template in final.split("; без обязанностей в вакансии: "))
     without = lg.select_prompt("Вакансия", "HR", [], "Recruiter", 100)
     assert '"asks"' not in next(line for line in without.splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
-
-
-@pytest.mark.parametrize("bad_part", [{"lines": [2]}, {"part": "  ", "lines": [2]},
-                                      {"part": 2, "lines": [2]}, {"part": "опыт"}])
-def test_invalid_multipart_ask_is_unchecked(bad_part):
-    ask = {"ask": 1, "request": True, "experience": True,
-           "parts": [{"part": "первый вопрос", "lines": [1]}, bad_part]}
-    sel = lg.parse_select(json.dumps({"asks": [ask]}), 1)
-    assert not sel.asks_ok and sel.asks == ()
-
-
-def test_single_part_can_have_empty_label():
-    ask = {"ask": 1, "request": True, "experience": True, "parts": [{"part": "", "lines": [1]}]}
-    assert lg.parse_select(json.dumps({"asks": [ask]}), 1).asks == ((1, True, True, False, (("", (1,)),)),)
-
-
-@pytest.mark.parametrize("grouped", [True, False])
-def test_answer_part_skips_previously_accepted_answer(monkeypatch, grouped):
-    for name in ("check_paragraph", "opening_problem", "connective_problem", "repeated_phrase", "topic_problem"):
-        monkeypatch.setattr(lb, name, lambda *args: [])
-    first = lb.Fact(5, "Искал инженеров через профессиональные сообщества")
-    duplicate = lb.Fact(6, "Готовил отчёты для руководителей" if grouped else first.text)
-    other = lb.Fact(7, "Проводил интервью с заказчиками")
-    _, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="", vacancy_text="",
-        vacancy_title="", paraphrase=lambda fact, _: fact.text + ".", evidence=[], answers=[[first], [duplicate, other]],
-        groups=[[5, 6]] if grouped else [], today=date(2026, 1, 1), cfg=lb.BuilderConfig(),
-        rng=random.Random(1), want=2)
-    assert [p["line"] for p in report["paragraphs"]] == [5, 7]
-
-
-@pytest.mark.parametrize("multiplier", ["в 3 раза", "3-кратный", "x 3", "3 x", "3x", "x3", "3х", "х3"])
-def test_strip_numbers_drops_multipliers(multiplier):
-    assert lb.strip_numbers(f"Увеличил результат {multiplier} благодаря работе команды", (), 1) is None
-
-
-def test_strip_numbers_keeps_frequency():
-    result = lb.strip_numbers("Проводил встречи 3 раза в неделю с нанимающими менеджерами", (), 1)
-    assert result == "Проводил встречи раза в неделю с нанимающими менеджерами"
 
 
 @pytest.mark.parametrize("reply,checked", [
@@ -206,7 +166,7 @@ def test_answer_paragraph_has_one_slot():
         letter, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="\n".join(f.text for f in facts),
             vacancy_text="", vacancy_title="", paraphrase=lambda fact, _: fact.text + ".", evidence=facts,
             today=date(2026, 1, 1), cfg=lb.BuilderConfig(), rng=random.Random(seed), adjacent=False,
-            answers=[facts[:2]], want=2)
+            answers=facts[:2], want=2)
         assert report["evidence"] == 2
         assert [p["line"] for p in report["paragraphs"]] == [1, 2]
         assert letter.index(facts[0].text) < letter.index(facts[1].text)
@@ -281,7 +241,7 @@ def test_answer_queue_one_slot_with_rejection(want, reject, expected, monkeypatc
     ]
     facts = [lb.Fact(i, text) for i, text in enumerate(texts, 1)]
     _, report = lb.build_letter(russian=True, name="Иван", headline="Recruiter", cv_text="",
-        vacancy_text="", vacancy_title="", paraphrase=lambda f, _: f.text + ".", evidence=[facts[6]], answers=[facts[:6]],
+        vacancy_text="", vacancy_title="", paraphrase=lambda f, _: f.text + ".", evidence=[facts[6]], answers=facts[:6],
         today=date(2026, 1, 1), cfg=lb.BuilderConfig(verbatim_fallback=False), rng=random.Random(1), adjacent=False,
         judge=lambda f, _: None if reject and f.number == 1 else [], want=want)
     assert [p["line"] for p in report["paragraphs"]] == expected
@@ -329,64 +289,58 @@ def test_ask_candidates_ignore_url_and_token_questions():
     assert lb.ask_candidates("Какой опыт?", {}, 3) == ["Какой опыт?"]
 
 
-def test_covered_requires_extra_lines():
-    reply = json.dumps({"lines": [], "score": 80, "asks": [{"ask": 1, "request": True, "experience": False, "covered": "true", "lines": []}]})
-    for extras in ([], ["Рассматриваю удалённую работу."]):
-        prompts = []
-        def call(prompt, *_, prompts=prompts):
-            prompts.append(prompt)
-            return reply
-        result = lg.generate(call=call, cfg=LettersBuilderCfg(), name="Иван", headline="Recruiter",
-            cv_texts=["Искал инженеров для продуктовых команд через личный нетворк."],
-            vacancy_text="Укажите формат работы?", title="", russian=True, manner="", today=date(2026, 1, 1),
-            rng=random.Random(1), mask=str, leaks=lambda _: [], extras=extras)
-        assert result.report["asks"][0]["covered"] is bool(extras)
-        assert result.report["unanswered"] == ([] if extras else ["Укажите формат работы?"])
-        assert "В письме уже есть строки:" in prompts[0]
-
-
-@pytest.mark.parametrize("want,expected,missing", [(1, [1], ["Опишите опыт? — сложный поиск"]), (2, [1, 2], []), (3, [1, 2, 3], [])])
-def test_multiple_answer_parts(want, expected, missing, monkeypatch):
-    monkeypatch.setattr(lb, "check_paragraph", lambda *args: [])
-    monkeypatch.setattr(lb, "opening_problem", lambda *args: None)
-    monkeypatch.setattr(lb, "connective_problem", lambda *args: None)
-    monkeypatch.setattr(lb, "repeated_phrase", lambda *args: None)
-    monkeypatch.setattr(lb, "topic_problem", lambda *args: None)
-    cv = "Искал инженеров через профессиональные сообщества.\nОрганизовал сложный поиск руководителя команды.\nГотовил отчёты для внутренних заказчиков."
-    reply = json.dumps({"lines": [3], "score": 80, "asks": [{"ask": 1, "request": True, "experience": True,
-        "parts": [{"part": "позиции", "lines": [1]}, {"part": "сложный поиск", "lines": [1, 2]}]}]})
+@pytest.mark.parametrize("extras,expected", [(["Работаю удалённо."], True), ([], False), (["  "], False)])
+def test_extras_cover_request_only_when_present(monkeypatch, extras, expected):
+    prompts, answer_queues = [], []
     def call(prompt, *_):
-        if "выбрать из его резюме" in prompt:
-            return reply
-        if "проверяешь один абзац" in prompt:
-            return '{"ok": true, "issues": []}'
-        return next(line + "." for line in cv.splitlines() if line in prompt)
-    cfg = LettersBuilderCfg(strength_steps=[[1, want]], min_fact_words=3)
-    result = lg.generate(call=call, cfg=cfg, name="Иван", headline="Recruiter", cv_texts=[cv],
-        vacancy_text="Опишите опыт?", title="", russian=True, manner="", today=date(2026, 1, 1),
-        rng=random.Random(1), mask=str, leaks=lambda _: [], length="long")
-    assert [p["line"] for p in result.report["paragraphs"] if p["ok"]] == expected
-    assert result.report["unanswered"] == missing
-    assert [p["answered"] for p in result.report["asks"][0]["parts"]] == [True, want > 1]
-    if want > 1:
-        assert result.text.index("Искал инженеров") < result.text.index("Организовал сложный поиск")
+        prompts.append(prompt)
+        return json.dumps({"lines": [], "asks": [{"ask": 1, "request": True,
+            "experience": True, "covered": "true", "lines": [1]}]})
+    def build(**kwargs):
+        answer_queues.append(kwargs["answers"])
+        return "letter", {"paragraphs": [], "evidence": 0}
+    monkeypatch.setattr(lb, "build_letter", build)
+    result = lg.generate(call=call, cfg=LettersBuilderCfg(), name="", headline="Recruiter",
+        cv_texts=["Искал инженеров для продуктовых команд через личный нетворк."],
+        vacancy_text="Укажите формат работы?", title="", russian=True, manner="",
+        today=date(2026, 1, 1), rng=random.Random(1), mask=str, leaks=lambda _: [], extras=extras)
+    assert result.report["asks"][0]["covered"] is expected
+    assert result.report["unanswered"] == ([] if expected else ["Укажите формат работы?"])
+    assert bool(answer_queues[0]) is not expected
+    assert "В письме уже есть строки: " + ("Работаю удалённо." if expected else "нет") in prompts[0]
+    final = next(line for line in prompts[0].splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
+    assert all('"covered": true или false' in part for part in final.split("; без обязанностей в вакансии: "))
 
 
-def test_full_list_and_number_regressions():
-    line = "Закрывал фронтенд, бэкенд, девопс, аналитиков, архитекторов и дизайнеров"
-    assert not lb.check_paragraph(line + ".", line, "", lb.BuilderConfig(), line)
-    assert lb.verbatim_paragraph(line, lb.BuilderConfig()) == line + "."
-    assert lb.strip_numbers("Обрабатывал по 2000 откликов в месяц для продуктовых команд", (), 1) == "Обрабатывал по откликов в месяц для продуктовых команд"
-    assert lb.strip_numbers("В 2021 году запустил поиск кандидатов для продуктовой команды", (), 1) == "Запустил поиск кандидатов для продуктовой команды"
-    for text in ("Поднял конверсию воронки в 2 раза за счёт прямого поиска", "Growing the team through referrals in 2022 across regions", "Работал с командой в 3x быстрее", "Работал с командой в x3 быстрее"):
-        assert lb.strip_numbers(text, lb.NUMERIC_RESULT_PATTERNS, 1) is None
+def test_missing_covered_and_tolerant_line_numbers():
+    reply = json.dumps({"asks": [{"ask": 1, "request": "true", "experience": "true",
+                                  "lines": [22.0, "23", "x", 2.5, True]}]})
+    selection = lg.parse_select(reply, 1)
+    assert selection.asks_ok
+    assert selection.asks == ((1, True, True, (22, 23), False),)
 
 
-def test_parse_ask_lines_tolerates_invalid_values():
-    reply = json.dumps({"asks": [{"ask": 1, "request": True, "experience": True, "lines": [22.0, "23", "x"]}]})
-    selected = lg.parse_select(reply, 1)
-    assert selected.asks_ok
-    assert selected.asks[0][4] == (("", (22, 23)),)
+def test_year_context_distinguishes_quantities():
+    def strip(text):
+        return lb.strip_numbers(text, lb.NUMERIC_RESULT_PATTERNS, 6)
+    assert strip("Обрабатывал по 2000 откликов в месяц для продуктовых команд") == "Обрабатывал по откликов в месяц для продуктовых команд"
+    assert strip("В 2021 году запустил реферальную программу для инженерных команд") == "Запустил реферальную программу для инженерных команд"
+    assert strip("Работал на 2021 проектах для продуктовых команд компании") == "Работал на проектах для продуктовых команд компании"
+
+
+def test_multiplier_and_numeric_result_patterns():
+    def strip(text):
+        return lb.strip_numbers(text, lb.NUMERIC_RESULT_PATTERNS, 6)
+    assert strip("Поднял конверсию воронки в 2 раза за счёт прямого поиска") is None
+    assert strip("Growing the team through referrals in 2022 across regions") is None
+    assert strip("Проводил встречи 3 раза в неделю с нанимающими менеджерами продукта") == "Проводил встречи раза в неделю с нанимающими менеджерами продукта"
+    for period in ("в неделю", "в месяц", "в день", "в год", "в квартал", "per week", "a week", "per month", "a year"):
+        result = strip(f"Проводил встречи в 3 раза {period} с нанимающими менеджерами")
+        assert result is not None and "3" not in result
+    assert strip("Вёл подбор операторов колл-центра на график 2 х 2 для региональных офисов") == "Вёл подбор операторов колл-центра на график х для региональных офисов"
+    for multiplier in ("в 3 раза", "3-кратный", "3x", "x3", "3х"):
+        assert strip("Работал над проектами " + multiplier + " для региональных команд компании") is None
+    assert set(lb.NUMERIC_RESULT_PATTERNS) == set(LettersBuilderCfg().numeric_result_patterns)
 
 
 def test_ask_max_chars_from_mapping():

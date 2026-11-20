@@ -1019,13 +1019,13 @@ class LettersBuilderCfg(BaseModel):
     verbatim_fallback: bool = True               # #266: все попытки перефраза строки отклонены — абзац из самой строки CV почти дословно, а не следующая строка
     min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
     max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
-    abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))
+    abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)
     allowed_capitalized: list[str] = Field(default_factory=lambda: list(lb.ALLOWED_CAPITALIZED))      # слова с заглавной посреди текста, не имена (наборы установки)
     self_emphasis: list[str] = Field(default_factory=lambda: list(lb.SELF_EMPHASIS))      # «сам/лично/myself…»: в абзаце только если есть в строке CV
-    max_list_items: int = Field(4, ge=2)         # базовый лимит перечня в абзаце
+    max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ
     single_whole_line: bool = True               # #270: в письме 1 факт (слабый мэтч) — абзац из строки CV целиком, длиннее обычного
     single_max_sentences: int = Field(2, ge=1)   # #270: фраз в абзаце при одном факте
-    single_max_list_items: int = Field(8, ge=2)  # #270: базовый лимит перечня при одном факте
+    single_max_list_items: int = Field(8, ge=2)  # #270: перечень при одном факте не урезается до 3, пока не длиннее стольких элементов
     max_connectives: int = Field(1, ge=0)        # связка «Ещё/Also» не чаще раза на письмо
     connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))
     repeat_shared_min: int = Field(2, ge=1)      # общих «содержательных» слов с другим абзацем: с этого числа — повтор темы

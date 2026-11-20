@@ -23,7 +23,7 @@ GREETINGS = {
 }
 ASK_MARKERS = {"ru": [r"расскажите", r"расскажи", r"укажите", r"приведите", r"опишите", r"напишите", r"поделитесь", r"ответьте", r"пришлите"],
                "en": [r"tell\s+us", r"describe", r"please\s+(?:share|include|indicate|provide|specify|describe|tell)", r"in\s+your\s+(?:application|cover\s+letter|reply|response)", r"answer\s+(?:the|these|this|following)"]}
-NUMERIC_RESULT_PATTERNS = (r"сократ\w*", r"сниз\w*", r"снижен\w*", r"увелич\w*", r"повыс\w*", r"повыш\w*", r"вырос\w*", r"рост(?:а|у|ом|е)?", r"ускор\w*", r"уменьш\w*", r"сэконом\w*", r"reduc\w*", r"increas\w*", r"improv\w*", "grew", r"grow\w*", r"подня\w*", r"поднима\w*", r"удво\w*", r"утро\w*", r"вдвое", r"втрое", r"boost\w*", r"decreas\w*", r"cut(?:s|ting)?", r"sav(?:e|ed|es|ing|ings)")
+NUMERIC_RESULT_PATTERNS = (r"сократ\w*", r"сниз\w*", r"снижен\w*", r"увелич\w*", r"повыс\w*", r"повыш\w*", r"вырос\w*", r"рост(?:а|у|ом|е)?", r"ускор\w*", r"уменьш\w*", r"сэконом\w*", r"подня\w*", r"поднима\w*", r"удво\w*", r"утро\w*", "вдвое", "втрое", r"reduc\w*", r"increas\w*", r"improv\w*", "grew", r"grow\w*", r"boost\w*", r"decreas\w*", r"cut(?:s|ting)?", r"sav(?:e|ed|es|ing|ings)")
 CLOSINGS = {
     "ru": ["Буду рад обсудить детали.", "Если откликнется, готов рассказать подробнее.", "Готов ответить на вопросы, когда вам будет удобно.",
            "Буду благодарен за обратную связь."],
@@ -153,14 +153,18 @@ class BuilderConfig:
     max_connectives: int = 1        # «Ещё…» и подобные связки: не чаще стольких раз на письмо
     repeat_stop_stems: tuple[str, ...] = REPEAT_STOP_STEMS
     repeat_shared_min: int = 2      # общих «содержательных» слов с другим абзацем письма: с этого числа — повтор темы
-    abbreviations: tuple[str, ...] = ABBREVIATIONS
+    abbreviations: tuple[str, ...] = ABBREVIATIONS      # сокращения: точка после них не граница предложения (trim_lists)
     allowed_capitalized: tuple[str, ...] = ALLOWED_CAPITALIZED      # слова с заглавной, не считающиеся именами в наборах установки
     max_list_items: int = 4         # перечень через запятую/«и» в одной фразе: не больше стольких элементов
     single_whole_line: bool = True      # #270: в письме 1 факт — абзац из строки CV целиком (длиннее обычного); false — как при нескольких фактах
     single_max_sentences: int = 2       # #270: фраз в абзаце при одном факте
-    single_max_list_items: int = 8      # #270: базовый лимит перечня при одном факте
+    single_max_list_items: int = 8      # #270: перечень при одном факте не урезается, пока не длиннее стольких элементов
     whole_line: bool = False            # внутренний признак: конфиг уже режима «один факт» (ставит `single_fact_cfg`, не ключ config.yaml)
 
+    @property
+    def list_keep(self) -> int:
+        """Сколько первых элементов остаётся от слишком длинного перечня: обычно 3, при одном факте — весь лимит."""
+        return self.max_list_items if self.whole_line else 3
     intro_templates: dict[str, list[str]] = field(default_factory=dict)      # шаблоны представления установки (правки человека), пусто — обычное
     length_caps: dict[str, int] = field(default_factory=lambda: dict(LENGTH_CAPS))      # `length` манеры → потолок доказательств
     length_default: str = "medium"  # нет манеры / значение не из таблицы — как у этого значения
@@ -229,9 +233,9 @@ def ask_candidates(vacancy_text: str, markers: dict[str, list[str]], max_items: 
 
 
 def strip_numbers(line: str, result_patterns: Sequence[str], min_words: int) -> str | None:
-    if re.search(r"(?<!\w)(?:в\s+\d+(?:[.,]\d+)?\s+раз(?:а)?\b|\d+(?:[.,]\d+)?\s*[-‑–]?\s*кратн\w*|\d+(?:[.,]\d+)?\s*[xх](?!\w)|[xх]\s*\d+(?:[.,]\d+)?(?!\w))", line, re.IGNORECASE):
-        return None
     if re.search(r"%|\b(?:процент\w*|percent\w*)\b", line, re.IGNORECASE):
+        return None
+    if re.search(r"\bв\s+\d+\s+раз(?:а)?\b(?!\s+(?:в\s+(?:неделю|месяц|день|год|квартал)|(?:per|a)\s+(?:week|month|day|year|quarter))\b)|(?<!\w)\d+[-–—]кратн\w*|(?<!\w)(?:\d+[xх]|[xх]\d+)(?!\w)", line, re.IGNORECASE):
         return None
     for pattern in result_patterns:
         try:
@@ -242,10 +246,11 @@ def strip_numbers(line: str, result_patterns: Sequence[str], min_words: int) -> 
     capitalized = line[:1].isupper()
     num = r"(?<![A-Za-zА-Яа-яЁё\d])\d+(?:[.,]\d+)?"
     unit = r"(?:недел|месяц|дн|день|час|лет|год|квартал|week|month|day|hour|year|quarter)\w*"
+    year_word = r"(?:(?:году|года|год|year\w*)\b|г\.(?!\w))"
     patterns = [rf"\b(?:за|within)\s+{num}\s+{unit}",
-                rf"\b(?:в|во|с|со|in|since|by|from)\s+(?:19|20)\d\d\b(?:\s+(?:{unit}|г\.(?!\w)))?",
-                r"\b(?:к|по|на|on|at)\s+(?=(?:19|20)\d\d\s+(?:год\w*|г\.(?!\w)|year\w*))",
-                r"\b(?:19|20)\d\d\s+(?:год\w*|г\.(?!\w)|year\w*)",
+                rf"\b(?:в|во|с|со|since|in|by|from)\s+(?:19|20)\d\d\b(?:\s+{year_word})?",
+                rf"\b(?:к|по|на|on|at)\s+(?:19|20)\d\d\b\s+{year_word}",
+                rf"(?<!\w)(?:19|20)\d\d\b\s+{year_word}",
                 rf"\b(?:в|во|с|со|к|по|на|in|on|at|since|by|from)\s+{num}\s+(?:{unit}|г\.(?!\w))",
                 rf"{num}\s+(?:из|of|out\s+of)\s+{num}",
                 rf"\b(?:не\s+(?:менее|более|меньше|больше)|минимум|максимум|at\s+(?:least|most)|no\s+(?:less|more)\s+than|до|от|более|больше|свыше|около|почти|порядка|over|up\s+to|more\s+than|about|around|nearly)\s+{num}(?:\s*[%+]|\s*(?:тыс|млн|[kкx])\b)?",
@@ -276,6 +281,53 @@ def is_note_line(line: str, max_words: int = NOTE_MAX_WORDS, heading_words: int 
         if not has_verb or dot or titled:
             return True
     return not has_verb and len(words) <= max_words
+
+
+def _split_sentences(line: str, abbreviations: Sequence[str]) -> list[tuple[str, str]]:
+    """[(часть, разделитель после неё)]: границы `;` `.` `!` `?` `…` + пробел; точка после сокращения (`abbreviations`) границей не считается.
+    Разделители сохраняются как есть (склейка возвращает исходную строку)."""
+    known = {a.lower() for a in abbreviations}
+    out, start = [], 0
+    for m in re.finditer(r"(?<=[;.!?…])(\s+)", line):
+        last_word = line[start:m.start()].split()[-1].lower() if line[start:m.start()].split() else ""
+        if line[m.start() - 1] == "." and last_word in known:
+            continue
+        out.append((line[start:m.start()], m.group(1)))
+        start = m.end()
+    out.append((line[start:], ""))
+    return out
+
+
+def trim_lists(line: str, max_items: int = 4, keep: int = 3, abbreviations: Sequence[str] = ABBREVIATIONS) -> str:
+    """Длинный перечень в строке CV (15а) урезается ДО передачи нейросети: в каждом предложении (границы `;` `.` `!` `?` `…`, кроме точки после
+    сокращения из `abbreviations`) элементов через запятую (вне скобок) / «и» / «and» больше `max_items` — остаются первые `min(keep, max_items)`.
+    Соседние предложения не склеиваются и не режутся друг через друга; разделители между ними сохраняются как были. Детерминированно;
+    остальной текст и короткие перечни не трогаются."""
+    keep = max(1, min(keep, max_items))
+    out = []
+    for part, sep in _split_sentences(line or "", abbreviations):
+        items, buf, depth = [], [], 0
+        for ch in part:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+            if ch == "," and depth == 0:
+                items.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        items.append("".join(buf))
+        items = [x for x in items if x.strip()]
+        last = re.split(r"\s+(?:и|and)\s+", items[-1].strip()) if items else []
+        count = len(items) - 1 + len(last)
+        if count > max_items and len(items) > keep:
+            tail = re.search(r"[;.!?…]+\s*$", part)
+            kept = ", ".join(x.strip() for x in items[:keep]).rstrip(";.!?…, ")
+            out.append(kept + (tail.group().strip() if tail else "") + sep)
+        else:
+            out.append(part + sep)
+    return "".join(out)
 
 
 def cv_facts(cv_text: str, min_words: int = 6, excluded: Sequence[str] = EXCLUDED_LABELS,
@@ -854,12 +906,13 @@ def check_paragraph(paragraph: str, source_line: str, vacancy_text: str, cfg: Bu
 
 def verbatim_paragraph(line: str, cfg: BuilderConfig) -> str:
     """Абзац из самой строки CV почти дословно (#266), кодом: пробелы и маркеры списка убраны, тире → запятая, первая
-    буква заглавная, точка в конце, не больше `max_sentences` фраз. Строка вида «Метка: текст» → пусто. Типографика кавычек — `finalize` письма. Пусто — строка не годится."""
+    буква заглавная, точка в конце, не больше `max_sentences` фраз. Строка вида «Метка: текст» → пусто (дословно не берётся). Длинный перечень урезает `trim_lists` до 3 первых (строка приходит замаскированной). Типографика кавычек — `finalize` письма. Пусто — строка не годится."""
     text = re.sub(r"\s+", " ", (line or "").strip(" \t•·*-–—"))
     text = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", text)
     text = text.strip(" ,;")
     if re.search(r"(?<=[^\W\d_]):(?=\s|$)", text):
         return ""      # «Метка: текст»: метка в письме читается рублено — такую строку дословно не берём
+    text = trim_lists(text, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations)      # тире стали запятыми: перечень мог вырасти
     sentences = [x for x in re.split(r"(?<=[.!?…])\s+", text) if x]
     text = " ".join(sentences[:max(1, cfg.max_sentences)]).rstrip(" ,;")
     if not text:
@@ -901,7 +954,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                  want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
                  mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None,
                  extras: Sequence[str] = (), specialty: str | None = None, finalize: Callable[[str], str] | None = None,
-                 single: bool = False, answers: Sequence[Sequence[Fact]] = (), groups: Sequence[Sequence[int]] = ()) -> tuple[str, dict]:
+                 single: bool = False, answers: Sequence[Fact] = (), groups: Sequence[Sequence[int]] = ()) -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
@@ -939,27 +992,22 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
         return found
 
     tried_answers: set[int] = set()
-    accepted_groups: set[int] = set()
-    accepted_answers: list[Fact] = []
-    queue = [(f, i) for i, group in enumerate(answers) for f in group] + [(f, None) for f in evidence]
-    for fact, answer_group in queue:
-        is_answer = answer_group is not None
+    answer_accepted = False
+    accepted_answer: Fact | None = None
+    for fact, is_answer in [(f, True) for f in answers] + [(f, False) for f in evidence]:
         if len(results) >= want:
             break
         if is_answer:
-            if answer_group in accepted_groups or fact.number in tried_answers or any(
-                    similarity(fact.text, accepted.text) >= DEFAULT_SIMILARITY
-                    or any(fact.number in group and accepted.number in group for group in groups)
-                    for accepted in accepted_answers):
+            if answer_accepted or fact.number in tried_answers:
                 continue
             tried_answers.add(fact.number)
-        elif fact.number in tried_answers or any(similarity(fact.text, accepted.text) >= DEFAULT_SIMILARITY
-                or any(fact.number in group and accepted.number in group for group in groups) for accepted in accepted_answers):
+        elif fact.number in tried_answers or accepted_answer is not None and (similarity(fact.text, accepted_answer.text) >= DEFAULT_SIMILARITY
+                or any(fact.number in group and accepted_answer.number in group for group in groups)):
             continue
         problems: list[str] = []
         text, history = "", []
         masked = mask(fact.text) if mask else fact.text
-        shown = Fact(fact.number, masked, fact.stripped)
+        shown = Fact(fact.number, trim_lists(masked, cfg.max_list_items, cfg.list_keep, abbreviations=cfg.abbreviations), fact.stripped)      # перечень урезан кодом (15а)
         verbatim = verbatim_tried = fatal = False
         for _ in (1, 2):
             text = paraphrase(shown, problems).strip()
@@ -983,16 +1031,16 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
             history.append((text, [f"дословно: {x}" for x in problems]))
             verbatim = not problems
         ok = not problems
-        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history) - (1 if verbatim_tried else 0), "verbatim_tried": verbatim_tried, "history": history, "verbatim": ok and verbatim, **({"answer": True, "answer_group": answer_group} if is_answer else {})})
+        report["paragraphs"].append({"line": fact.number, "ok": ok, "attempts": len(history) - (1 if verbatim_tried else 0), "verbatim_tried": verbatim_tried, "history": history, "verbatim": ok and verbatim, **({"answer": True} if is_answer else {})})
         if ok:
             results.append(text)
             if is_answer:
-                accepted_groups.add(answer_group)
-                accepted_answers.append(fact)
+                answer_accepted = True
+                accepted_answer = fact
     report["evidence"] = len(results)
     if finalize is not None:
         results = [finalize(t) for t in results]                  # типографика только в абзацах нейросети: имя и название вакансии не трогаем
-    kept = results[:len(accepted_answers)] + shuffled(results[len(accepted_answers):], rng)
+    kept = results[:1] + shuffled(results[1:], rng) if answer_accepted else shuffled(results, rng)
     if adjacent and kept:
         kept[0] = f"{link} {kept[0]}"
     intro = introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng)

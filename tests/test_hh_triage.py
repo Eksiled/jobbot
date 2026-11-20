@@ -211,7 +211,7 @@ def test_cancel_triage_cycle(tmp_path, monkeypatch, stage, choice):
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=Config(), profile={},
                           profile_for=lambda key: key), notifier=nf,
                           textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
-                          hh_running=False, hh_deferred_active=False,
+                          hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key='',
                           hh_stop_requested=False, log=logging.getLogger('test'))
     ctx.app.cfg.hh.search.professional_role = [118]
 

@@ -409,7 +409,7 @@ def test_screen_analysis_failure_retries_and_delivers_other_cards(tmp_path, monk
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile=Profile(filter_keywords=['recruit'])),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
-        hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))
+        hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False, log=logging.getLogger("test"))
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
         assert db.hh_get("1")["status"] == "matched"
@@ -453,7 +453,7 @@ def test_screen_regional_copy_skipped_before_analysis(tmp_path, monkeypatch):
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=SimpleNamespace(cfg=cfg, profile=Profile(filter_keywords=['recruit'])),
         notifier=SimpleNamespace(owner_id=1, bot=SimpleNamespace(send_message=send), send=AsyncMock()),
         textgen=SimpleNamespace(analyze_vacancy=analyze), run_id="current-run",
-        hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger("test"))
+        hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False, log=logging.getLogger("test"))
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
         assert analyze.call_count == 1
@@ -483,7 +483,7 @@ def test_cycle_back_regenerates_cover_or_cancels(tmp_path, monkeypatch, cancel_a
     app = SimpleNamespace(cfg=cfg, profile={}, profile_for=lambda key: key)
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
                           textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
-                          hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
+                          hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False, log=logging.getLogger('test'))
 
     @asynccontextmanager
     async def page_context(_ctx):
@@ -534,7 +534,7 @@ def test_cycle_single_resume_back_reuses_cover(tmp_path, monkeypatch):
     app.cfg.hh.search.professional_role = [118]
     ctx = SimpleNamespace(hh_resume_ids_resolved=True, resume_ids={}, db=db, app=app, notifier=nf,
                           textgen=SimpleNamespace(cover_letter_draft=cover), run_id='new-run',
-                          hh_running=False, hh_deferred_active=False, hh_stop_requested=False, log=logging.getLogger('test'))
+                          hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False, log=logging.getLogger('test'))
 
     @asynccontextmanager
     async def page_context(_ctx):

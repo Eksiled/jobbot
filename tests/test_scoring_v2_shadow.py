@@ -982,7 +982,7 @@ def _hh_ctx(tmp_path, monkeypatch, textgen, enabled=True, threshold=50, vacancie
     monkeypatch.setattr(hh_runner.parser, "parse_published_at", AsyncMock(return_value=None))
     ctx = NS(db=db, log=logging.getLogger("test.v2.hh"), app=NS(cfg=cfg, profiles=profiles), textgen=textgen,
              notifier=NS(send=AsyncMock(), owner_id=1, bot=NS(send_message=AsyncMock())), run_id="run",
-             hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+             hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False)
     if enabled is not None:
         ctx.scoring_v2_enabled = enabled
     return ctx, db

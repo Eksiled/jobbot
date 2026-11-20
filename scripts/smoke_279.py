@@ -15,7 +15,6 @@ import sys
 import tempfile
 import time
 from contextlib import closing
-from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -132,7 +131,7 @@ def check_279(install) -> list[s.Result]:
             if tmp.exists():
                 warning = f'копия профиля HH с куками осталась: {tmp} — удалить вручную'
                 logging.getLogger('jobbot').warning('%s', warning)
-                results[-1] = replace(results[-1], detail=f'{results[-1].detail}; WARN: {warning}')
+                results[-1] = s.fail(SECTION, _LIVE, f'{results[-1].detail}; WARN: {warning}')
     return results
 
 

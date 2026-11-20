@@ -22,7 +22,10 @@ def cycle_setup(tmp_path, monkeypatch, vacancies):
     cfg.hh.search.professional_role = [1]
     ctx = NS(db=db, app=NS(cfg=cfg, profile=Profile(headline='Recruiter', filter_keywords=['recruiter'])), notifier=NS(send=AsyncMock()),
              textgen=object(), run_id='run', hh_running=False, hh_deferred_active=False,
-             hh_stop_requested=False, hh_resume_ids_resolved=True, resume_ids={},
+             hh_stop_requested=False, hh_resume_ids_resolved=True, resume_ids={}, hh_pending={},
+             hh_pending_key=runner.parser.build_search_url(cfg.hh.base_url, runner.build_hh_search(
+                 cfg.hh, cfg.resumes, {'default': Profile(headline='Recruiter', filter_keywords=['recruiter'])},
+                 lambda country: runner.resolve_hh_area(country, cfg.onboard_form.country_names_ru))),
              log=logging.getLogger(__name__))
 
     @asynccontextmanager
@@ -95,6 +98,46 @@ def test_pending_cap_and_interrupted_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.parser, 'fetch_vacancy_text', AsyncMock(side_effect=RuntimeError('interrupted')))
     asyncio.run(runner.run_hh_cycle(ctx, screen_only=True, max_scan=1))
     assert list(ctx.hh_pending) == [card['id'] for card in cards[1:runner._HH_PENDING_MAX + 1]]
+    ctx.db.close()
+
+
+def test_pending_helper_order_dedup_and_cap():
+    cards = vacancies(4)
+    pending, dropped = runner._pending_cards([cards[1], cards[0], cards[1], cards[2], cards[3]], limit=2)
+    assert list(pending) == ['2', '1']
+    assert pending['2'] is cards[1]
+    assert dropped == 2
+
+
+@pytest.mark.parametrize(('error', 'report'), [(runner.parser.HHBlocked, 'report_block'),
+                                             (runner.parser.HHLoggedOut, 'report_relogin')])
+def test_pending_preserved_on_later_page_block(tmp_path, monkeypatch, error, report):
+    ctx, fetch = cycle_setup(tmp_path, monkeypatch, [])
+    cards = vacancies(4)
+    ctx.hh_pending = {'2': cards[1], '3': cards[2], '4': cards[3]}
+    ctx.db.add_hh('3', status='matched')
+    exc = error('blocked')
+    exc.collected = cards[:2]
+    runner.parser.collect_vacancies.side_effect = exc
+    notify = AsyncMock()
+    monkeypatch.setattr(runner, report, notify)
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert list(ctx.hh_pending) == ['1', '2', '4']
+    notify.assert_awaited_once_with(ctx)
+    fetch.assert_not_awaited()
+    ctx.db.close()
+
+
+def test_pending_reset_only_when_search_changes(tmp_path, monkeypatch):
+    ctx, _ = cycle_setup(tmp_path, monkeypatch, [])
+    card = vacancies(1)[0]
+    ctx.hh_pending = {'1': card}
+    runner.parser.collect_vacancies.side_effect = RuntimeError('stop before processing')
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert list(ctx.hh_pending) == ['1']
+    ctx.app.cfg.hh.search.professional_role = [2]
+    asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
+    assert ctx.hh_pending == {}
     ctx.db.close()
 
 

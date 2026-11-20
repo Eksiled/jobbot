@@ -107,6 +107,7 @@ def test_profile_cleanup_retries_and_warns(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(smoke_279.shutil, 'rmtree', locked_rmtree)
     results = smoke_279.check_279(_install(tmp_path))
     assert len(attempts) == 5
+    assert results[-1].status == live.FAIL
     assert f'WARN: копия профиля HH с куками осталась: {attempts[0]} — удалить вручную' in results[-1].detail
     assert 'копия профиля HH с куками осталась' in caplog.text
     real_rmtree(attempts[0])

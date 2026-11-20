@@ -99,6 +99,14 @@ _missing_roles_alert_lock = asyncio.Lock()
 _HH_PENDING_MAX = 500
 
 
+def _pending_cards(cards, limit=_HH_PENDING_MAX):
+    """Keep the first occurrence of each card, bounded by the queue limit."""
+    unique = {}
+    for card in cards:
+        unique.setdefault(card['id'], card)
+    return dict(list(unique.items())[:limit]), max(0, len(unique) - limit)
+
+
 class HHAnalysisUnparsed(Exception):
     pass
 
@@ -1162,8 +1170,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                       f"(твоих ручных сегодня: {manual_today}).")
     # Кооперативная остановка: /stop выставит hh_stop_requested — проверяем в цикле.
     ctx.hh_running = True
-    if not hasattr(ctx, 'hh_pending'):  # Совместимость с облегчёнными контекстами тестов.
-        ctx.hh_pending = {}
     if not ctx.hh_deferred_active:
         ctx.hh_stop_requested = False
     applied = scanned = shown = 0
@@ -1184,14 +1190,31 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles,
                                      lambda country: resolve_hh_area(country, ctx.app.cfg.onboard_form.country_names_ru))
+            key = parser.build_search_url(cfg.base_url, search)
+            if ctx.hh_pending_key != key:
+                if ctx.hh_pending_key and ctx.hh_pending:
+                    ctx.log.info('[part_hh] параметры поиска изменились — очередь необработанных сброшена')
+                ctx.hh_pending = {}
+                ctx.hh_pending_key = key
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
                 return
-            vacs = await parser.collect_vacancies(
-                page, cfg.base_url, search, is_seen=lambda vid: vid in ctx.hh_pending or ctx.db.hh_get(vid) is not None,
-                max_pages=cfg.max_pages_per_pass, page_delay=cfg.page_delay_seconds,
-                stop_seen_share=cfg.stop_seen_share,
-            )
+            try:
+                vacs = await parser.collect_vacancies(
+                    page, cfg.base_url, search, is_seen=lambda vid: vid in ctx.hh_pending or ctx.db.hh_get(vid) is not None,
+                    max_pages=cfg.max_pages_per_pass, page_delay=cfg.page_delay_seconds,
+                    stop_seen_share=cfg.stop_seen_share,
+                )
+            except (parser.HHBlocked, parser.HHCheckUnknown) as exc:
+                try:
+                    cards = [*getattr(exc, 'collected', []), *ctx.hh_pending.values()]
+                    ctx.hh_pending, dropped = _pending_cards(
+                        v for v in cards if not v.get('_recovery') and ctx.db.hh_get(v['id']) is None)
+                    ctx.log.info('[part_hh] очередь необработанных: %d, отброшено по лимиту: %d',
+                                 len(ctx.hh_pending), dropped)
+                except Exception:
+                    ctx.log.warning('[part_hh] не удалось пересчитать очередь необработанных вакансий', exc_info=True)
+                raise
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
             collected_ids = {v['id'] for v in vacs}
             vacs += [card for vid, card in ctx.hh_pending.items() if vid not in collected_ids]
@@ -1552,13 +1575,10 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     finally:
         if pending_source is not None:
             try:
-                pending = {}
-                for v in pending_source:
-                    if not v.get('_recovery') and ctx.db.hh_get(v['id']) is None:
-                        pending[v['id']] = v
-                        if len(pending) >= _HH_PENDING_MAX:
-                            break
-                ctx.hh_pending = pending
+                ctx.hh_pending, dropped = _pending_cards(
+                    v for v in pending_source if not v.get('_recovery') and ctx.db.hh_get(v['id']) is None)
+                ctx.log.info('[part_hh] очередь необработанных: %d, отброшено по лимиту: %d',
+                             len(ctx.hh_pending), dropped)
             except Exception:
                 ctx.log.warning("[part_hh] не удалось пересчитать очередь необработанных вакансий", exc_info=True)
         if not screen_only:

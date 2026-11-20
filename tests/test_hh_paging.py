@@ -83,7 +83,7 @@ class Page:
         return Locator(self.cards)
 
 
-def collect(monkeypatch, pages, *, seen=(), blocked=None, **kwargs):
+def collect(monkeypatch, pages, *, seen=(), blocked=None, error=parser.HHBlocked, **kwargs):
     page = Page()
     urls, sleeps = [], []
 
@@ -91,7 +91,7 @@ def collect(monkeypatch, pages, *, seen=(), blocked=None, **kwargs):
         urls.append(url)
         index = len(urls) - 1
         if index == blocked:
-            raise parser.HHBlocked('blocked')
+            raise error('blocked')
         page.cards = pages[index]
 
     async def sleep(delay):
@@ -135,11 +135,27 @@ def test_collect_empty_page(monkeypatch):
     assert len(urls) == 2 and len(sleeps) == 1
 
 
-def test_collect_block_propagates(monkeypatch):
-    run, urls, sleeps = collect(monkeypatch, [['1'], ['2'], ['3']], max_pages=5, blocked=1)
-    with pytest.raises(parser.HHBlocked):
+@pytest.mark.parametrize(('error', 'reason'), [(parser.HHBlocked, 'captcha'),
+                                                (parser.HHLoggedOut, 'logged_out'),
+                                                (parser.HHCheckUnknown, 'unknown')])
+def test_collect_block_propagates(monkeypatch, error, reason):
+    stats = {}
+    run, urls, sleeps = collect(monkeypatch, [['1'], ['2'], ['3']], max_pages=5, blocked=1,
+                                error=error, stats=stats)
+    with pytest.raises(error) as caught:
         asyncio.run(run())
+    assert [card['id'] for card in caught.value.collected] == ['1']
+    assert stats == {'pages': 1, 'cards': 1, 'new': 1, 'stop': reason}
     assert len(urls) == 2 and len(sleeps) == 1
+
+
+def test_collect_first_page_block_unchanged(monkeypatch):
+    stats = {}
+    run, urls, sleeps = collect(monkeypatch, [['1']], blocked=0, stats=stats)
+    with pytest.raises(parser.HHBlocked) as caught:
+        asyncio.run(run())
+    assert getattr(caught.value, 'collected', []) == []
+    assert stats == {} and len(urls) == 1 and not sleeps
 
 
 def test_collect_defaults(monkeypatch):

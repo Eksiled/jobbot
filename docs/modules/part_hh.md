@@ -186,7 +186,11 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   стоп» — чистая **`page_stop_reason(pages_read, page_ids, seen_ids, *, max_pages, stop_seen_share)`** → `empty`/`seen`/
   `max_pages`/None. `stats=` (dict) — те же цифры структурно (для смоука). В `run_hh_cycle` «виденная» = есть в `hh_applications` ИЛИ в
   `ctx.hh_pending` (собрана прошлыми проходами, но не обработана из-за `screen_batch`); такие карточки идут в поток ПОСЛЕ свежих,
-  в конце прохода `hh_pending` пересчитывается (что так и не попало в БД; кап `_HH_PENDING_MAX`=500, теряется при рестарте).
+  в конце прохода `hh_pending` пересчитывается (что так и не попало в БД; кап `_HH_PENDING_MAX`=500 через `_pending_cards`, INFO
+  «очередь необработанных: N, отброшено по лимиту: K»; теряется при рестарте; сброс при смене URL поиска — `ctx.hh_pending_key`).
+  **Капча/разлогин/HHCheckUnknown на странице ≥2** (решение «52а», 20.11): собранное кладётся в `exc.collected`, стоп в логе
+  `captcha`/`logged_out`/`unknown`, исключение пробрасывается; `run_hh_cycle` переносит собранное в начало `hh_pending` и
+  дальше обрабатывает блок как раньше (report_block/relogin/skip) — страниц вакансий в этом проходе не открывает.
   `fetch_vacancy_text`/`parse_published_at`/`vacancy_id`. `is_blocked`/
   `blocked_content`/`is_login_redirect`/`CAPTCHA_SELECTORS`; `HHBlocked`/`HHLoggedOut`. `read_vacancy_header(page)` (08.11) — (заголовок, компания)
 с уже открытой страницы вакансии (нет элемента → ""). **`collect_resume_ids(page, base_url)`** —

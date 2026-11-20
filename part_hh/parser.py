@@ -199,7 +199,19 @@ async def collect_vacancies(page, base_url: str, search, *, is_seen=None, max_pa
     pages_read = 0
     while True:
         url = build_search_url(base_url, search, page=pages_read)
-        await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+        try:
+            await _goto_guarded(page, url, wait_ms=2500, block_msg='HH показал капчу/логин — остановка')
+        except (HHBlocked, HHCheckUnknown) as exc:
+            if pages_read:
+                exc.collected = out
+                reason = ('logged_out' if isinstance(exc, HHLoggedOut) else
+                          'captcha' if isinstance(exc, HHBlocked) else 'unknown')
+                if stats is not None:
+                    stats.update(pages=pages_read, cards=len(out), new=len(out) - len(known_ids), stop=reason)
+                logging.getLogger('jobbot').info(
+                    '[part_hh] выдача: страниц %d, карточек %d, новых %d, стоп: %s',
+                    pages_read, len(out), len(out) - len(known_ids), reason)
+            raise
         cards = await _read_vacancy_cards(page, base_url)
         pages_read += 1
         page_ids = [card["id"] for card in cards]

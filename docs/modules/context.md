@@ -17,7 +17,7 @@
   запуска) · `tg_onboard_listen` (добавить в live-хендлер) · `tg_dialogs_cache`/`tg_dialogs_cached_at` (TTL-кэш
   индекса диалогов). · `tg_unlisten_channel(username, leave)` (`/unlisten` и автоснятие ручной отписки) · `tg_unsubscribe_checked_at`
   (время последней завершённой проверки ручных отписок).
-- **HH-рантайм:** `hh_pending` — id → карточка выдачи, собранная, но не обработанная из-за лимита батча скрининга (только в памяти, #279; кап `runner._HH_PENDING_MAX`=500) · `hh_running` · `hh_stop_requested` — кооперативная остановка прогона из `/stop`
+- **HH-рантайм:** `hh_pending` — id → карточка выдачи, собранная, но не обработанная из-за лимита батча скрининга (только в памяти, #279; кап `runner._HH_PENDING_MAX`=500) · `hh_pending_key` — URL поиска, под который собрана очередь (сменился → очередь сброшена) · `hh_running` · `hh_stop_requested` — кооперативная остановка прогона из `/stop`
   (part_hh проверяет между вакансиями). **Резолв id резюме (авто-резолв):** `resume_ids` (ключ биндинга →
   резолвнутый hh_id из живого списка HH) · `hh_resume_ids_resolved` · `hh_resume_ids_attempts` (кап попыток;
   ставит `part_hh.ensure_resume_ids`, имеет приоритет над конфиг-`hh_id`).

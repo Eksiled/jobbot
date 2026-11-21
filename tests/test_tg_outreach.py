@@ -448,7 +448,7 @@ def test_mail_task_keeps_signature():
     asyncio.run(mail_task(ctx, 1))
     assert ctx.textgen.outreach.call_args.kwargs.get('with_signature', True) is True
     assert ctx.textgen.outreach_draft.call_args.kwargs['has_cv'] is True
-    assert 'match_score' in ctx.textgen.outreach_draft.call_args.kwargs      # #264
+    assert 'match_score' not in ctx.textgen.outreach_draft.call_args.kwargs
 
 
 def test_mail_task_does_not_record_variant():
@@ -530,7 +530,7 @@ def test_autopilot_uses_same_cv_path_without_doubts_call(monkeypatch):
     asyncio.run(outreach.autopilot_tick(ctx))
     paths.assert_called_once()
     assert gen.outreach_draft.call_args.kwargs['has_cv'] is True and gen.outreach_draft.call_args.kwargs['doubts'] == []
-    assert gen.outreach_draft.call_args.kwargs['match_score'] == ctx.db.row['match_score']      # #264
+    assert 'match_score' not in gen.outreach_draft.call_args.kwargs
     assert deliver.await_args.kwargs['cv_path'] == 'data/cv/first.pdf'
 
 
@@ -1077,13 +1077,13 @@ def test_published_contact_has_no_author_note():
     assert 'не опубликован' not in ctx.notifier.confirm.await_args.kwargs['header']
 
 
-def test_manual_outreach_passes_card_match():
+def test_manual_outreach_does_not_pass_match_score():
     ctx = context()
     run(ctx)
-    assert ctx.textgen.outreach_draft.call_args.kwargs['match_score'] == 90      # #264: match_score строки вакансии
+    assert 'match_score' not in ctx.textgen.outreach_draft.call_args.kwargs
 
 
-def test_shadow_draft_passes_match(monkeypatch):
+def test_shadow_draft_does_not_pass_match_score(monkeypatch):
     import part_tg_outreach as outreach
 
     ctx = context()
@@ -1095,4 +1095,4 @@ def test_shadow_draft_passes_match(monkeypatch):
     monkeypatch.setattr(outreach, '_letter_inputs', AsyncMock(return_value=('', [])))
     monkeypatch.setattr(outreach, '_autopilot_draft_block', lambda *args: None)
     asyncio.run(outreach._shadow_tick(ctx))
-    assert ctx.textgen.outreach_draft.call_args.kwargs['match_score'] == 90
+    assert 'match_score' not in ctx.textgen.outreach_draft.call_args.kwargs

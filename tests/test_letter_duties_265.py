@@ -100,7 +100,7 @@ def _generate(reply, mask=lambda t: t):
         return "Вёл найм кандидатов."
     return lg.generate(call=call, cfg=_letters_cfg(Config()).builder, name="Иван Петров", headline="Recruiter", cv_texts=[cv],
                        vacancy_text="Ищем рекрутера. Удалённо.", title="Рекрутер", russian=True, manner="", today=date(2026, 11, 18),
-                       rng=random.Random(1), mask=mask, leaks=lambda t: [], match_score=90, length="long")
+                       rng=random.Random(1), mask=mask, leaks=lambda t: [], length="long")
 
 
 def test_generate_orders_by_duties_and_reports_without_company_names():
@@ -115,7 +115,7 @@ def test_generate_orders_by_duties_and_reports_without_company_names():
 
 
 def test_generate_truncated_select_reply_still_gives_facts():
-    res = _generate('{"duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онб')
+    res = _generate('{"score": 80, "duties": [{"duty": "подбор", "lines": [4, 5]}, {"duty": "онб')
     assert res.report["named"] == [4, 5] and res.evidence >= 1
 
 

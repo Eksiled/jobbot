@@ -160,7 +160,7 @@ def test_cycle_unknown_skips_without_crash_alert(monkeypatch):
                               tg_monitor=SimpleNamespace(filter=SimpleNamespace(negation=NegationCfg())),
                               hh=SimpleNamespace(search=SimpleNamespace(professional_role=[1])), resumes=[])),
                           notifier=SimpleNamespace(send=AsyncMock()), db=Mock(), log=Mock(),
-                          textgen=object(), hh_deferred_active=False, run_id='run')
+                          textgen=object(), hh_deferred_active=False, hh_pending={}, hh_pending_key='', run_id='run')
     ctx.db.get_meta.return_value = None
     @asynccontextmanager
     async def page(_ctx):

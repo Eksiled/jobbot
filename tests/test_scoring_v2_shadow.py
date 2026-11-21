@@ -113,7 +113,7 @@ def _entry(facts=None) -> dict:
     scoring = effective_scoring(_profile())
     preset = resolve_preset(Config(), scoring)
     return v2_entry(score_v2(facts or FACTS, scoring, preset), preset.name,
-                    (facts or FACTS).get('work_format'))
+                    facts or FACTS)
 
 
 def test_v2_language_cap_and_format():
@@ -298,7 +298,27 @@ def test_compute_v2_success():
     profile = ctx.app.profiles["one"]
     entry = asyncio.run(compute_v2(ctx, "вакансия", profile))
     assert entry == _entry()
+    assert entry["facts"]["salary_min"] == FACTS["salary_min"]
     textgen.extract_match_facts.assert_called_once_with("вакансия", profile)
+
+
+def test_entry_sanitizes_facts_and_old_entries_render():
+    scoring = effective_scoring(_profile())
+    preset = resolve_preset(Config(), scoring)
+    result = score_v2(FACTS, scoring, preset)
+    facts = {"role_title": "  " + "x" * 250 + "  ", "company_tier": "bad", "company_model": "product",
+             "detail_level": "empty", "work_format": "remote", "salary_min": True,
+             "salary_max": float("inf"), "salary_currency": " USD ", "extra": 1}
+    entry = v2_entry(result, preset.name, facts)
+    assert entry["facts"] == {"role_title": "x" * 200, "company_tier": None, "company_model": "product",
+                              "detail_level": "empty", "work_format": "remote", "salary_min": None,
+                              "salary_max": None, "salary_currency": "USD"}
+    assert entry["work_format"] == "remote"
+    json.dumps(entry, allow_nan=False)
+    assert v2_entry(result, preset.name, [])["facts"] == {}
+    old = {key: value for key, value in entry.items() if key != "facts"}
+    assert v2_of({"a": {"score": 80, "v2": old}}) == old
+    assert format_breakdown(old)
 
 
 def test_compute_v2_uses_own_scoring():
@@ -982,7 +1002,7 @@ def _hh_ctx(tmp_path, monkeypatch, textgen, enabled=True, threshold=50, vacancie
     monkeypatch.setattr(hh_runner.parser, "parse_published_at", AsyncMock(return_value=None))
     ctx = NS(db=db, log=logging.getLogger("test.v2.hh"), app=NS(cfg=cfg, profiles=profiles), textgen=textgen,
              notifier=NS(send=AsyncMock(), owner_id=1, bot=NS(send_message=AsyncMock())), run_id="run",
-             hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+             hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False)
     if enabled is not None:
         ctx.scoring_v2_enabled = enabled
     return ctx, db

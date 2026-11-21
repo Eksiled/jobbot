@@ -8,6 +8,7 @@ extend-exclude = [
     ".venv",
     "part_hh/.hh_profile",
     "data",
+    "reports",  # скрипты статистики партнёра, не код бота (решение 59а, 21.11)
 ]
 
 [tool.ruff.lint]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 
@@ -25,10 +26,12 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _STEALTH = "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
 
 
-async def launch_hh(headless: bool = True, slow_mo: int = 0, cfg=None
+async def launch_hh(headless: bool = True, slow_mo: int = 0, cfg=None, *,
+                    user_data_dir: Path | str | None = None
                     ) -> tuple[Playwright, BrowserContext]:
     """Запустить персистентный контекст HH. headless=False — видимое окно (для логина)."""
-    HH_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    profile_dir = Path(user_data_dir) if user_data_dir is not None else HH_PROFILE_DIR
+    profile_dir.mkdir(parents=True, exist_ok=True)
     pw = await async_playwright().start()
     # channel="chrome" — используем установленный системный Google Chrome
     # (надёжнее bundled-сборки и лучше для анти-бота: настоящий Chrome).
@@ -38,7 +41,7 @@ async def launch_hh(headless: bool = True, slow_mo: int = 0, cfg=None
     if cfg and cfg.browser_timezone:
         overrides['timezone_id'] = cfg.browser_timezone
     ctx = await pw.chromium.launch_persistent_context(
-        user_data_dir=str(HH_PROFILE_DIR),
+        user_data_dir=str(profile_dir),
         channel="chrome",
         headless=headless,
         slow_mo=slow_mo,
@@ -52,7 +55,7 @@ async def launch_hh(headless: bool = True, slow_mo: int = 0, cfg=None
 
 
 @asynccontextmanager
-async def hh_page(headless: bool = True, cfg=None):
+async def hh_page(headless: bool = True, cfg=None, *, user_data_dir: Path | str | None = None):
     """Открыть HH-страницу под персистентным контекстом и ГАРАНТИРОВАННО закрыть
     браузер на выходе (в т.ч. при исключении/early-return внутри `async with`).
 
@@ -62,7 +65,10 @@ async def hh_page(headless: bool = True, cfg=None):
 
     Единый жизненный цикл launch -> выбор страницы -> teardown (был продублирован
     в run_hh_cycle/apply_single/run_nanny — источник риска «забыл закрыть»)."""
-    pw, bctx = await launch_hh(headless=headless, cfg=cfg)
+    if user_data_dir is None:
+        pw, bctx = await launch_hh(headless=headless, cfg=cfg)
+    else:
+        pw, bctx = await launch_hh(headless=headless, cfg=cfg, user_data_dir=user_data_dir)
     try:
         page = bctx.pages[0] if bctx.pages else await bctx.new_page()
         yield page

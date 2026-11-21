@@ -301,7 +301,7 @@ def test_hh_cycle_gates_profiles_before_scoring(tmp_path, monkeypatch, title, de
     monkeypatch.setattr(runner, '_send_screen_results', AsyncMock(return_value=0))
     ctx = NS(db=db, log=logging.getLogger('test'), app=NS(cfg=cfg, profiles=profiles),
              textgen=NS(analyze_vacancy=analyze), notifier=NS(send=AsyncMock()), run_id='run',
-             hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+             hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False)
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
         row = db.hh_get('1')
@@ -392,7 +392,7 @@ def test_hh_language_cap_changed_winner_uses_winner_gate(
             {'score': second_score, 'reason': 'b'},
         ])),
         notifier=NS(send=AsyncMock()), run_id='run', hh_running=False,
-        hh_deferred_active=False, hh_stop_requested=False,
+        hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False,
     )
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
@@ -578,7 +578,7 @@ def test_hh_gate_uses_capped_winner_raw_score(tmp_path, monkeypatch, caps, raw_s
              textgen=NS(analyze_vacancy=Mock(side_effect=[{'score': raw_scores[0], 'reason': 'low'},
                                                            {'score': raw_scores[1], 'reason': 'high'}])),
              notifier=NS(send=AsyncMock()), run_id='run', hh_running=False,
-             hh_deferred_active=False, hh_stop_requested=False)
+             hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False)
     try:
         asyncio.run(runner.run_hh_cycle(ctx, screen_only=True))
         row = db.hh_get('1')

@@ -284,7 +284,8 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     clean_headline = strip_names(headline) if strip_names is not None else headline
     duties, specialty_flags = lb.specialty_first(sel.duties, clean_headline, bcfg.generic_role_words, bcfg.repeat_stop_stems)
     known = {f.number: f for f in facts}
-    answer_numbers = list(dict.fromkeys(n for _, request, experience, lines, covered in sel.asks if request and experience and not (covered and extras) for n in lines if n in known))
+    effective_asks = [(i, request, experience, lines, bool(covered and extras and not experience)) for i, request, experience, lines, covered in sel.asks]
+    answer_numbers = list(dict.fromkeys(n for _, request, experience, lines, _ in effective_asks if request and experience for n in lines if n in known))
     answers = [known[n] for n in answer_numbers]
     evidence = lb.rank_evidence(numbers, facts, groups=sel.groups, duties=[lines for _, lines in duties])
     from_match = match_score is not None and not isinstance(match_score, bool)
@@ -302,7 +303,7 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
         want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single, answers=answers, groups=sel.groups)
     accepted = {p["line"] for p in report["paragraphs"] if p["ok"] and p.get("answer")}
-    ask_report = [{"text": asks[i - 1], "request": request, "experience": experience, "lines": [n for n in lines if n in known], "covered": bool(covered and extras), "answered": bool(covered and extras) or (experience and any(n in accepted for n in lines))} for i, request, experience, lines, covered in sel.asks]
+    ask_report = [{"text": asks[i - 1], "request": request, "experience": experience, "lines": [n for n in lines if n in known], "covered": covered, "answered": covered or (experience and any(n in accepted for n in lines))} for i, request, experience, lines, covered in effective_asks]
     checked = {item[0] for item in sel.asks}
     report.update({"asks": ask_report, "asks_unchecked": [a for i, a in enumerate(asks, 1) if i not in checked], "unanswered": [a["text"] for a in ask_report if a["request"] and not a["answered"]], "score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines, **({"specialty": True} if flag else {})} for (d, lines), flag in zip(duties, specialty_flags, strict=True)], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

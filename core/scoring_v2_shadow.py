@@ -13,7 +13,21 @@ from collections.abc import Mapping
 from typing import Any
 
 from core.scoring import best_key_from_scores
-from core.scoring_v2 import ProfileCheck, V2Result, validate_scoring_v2, validate_scoring_v2_split
+from core.scoring_v2 import (
+    COMPANY_MODELS,
+    COMPANY_TIERS,
+    DETAIL_LEVELS,
+    WORK_FORMATS,
+    ProfileCheck,
+    V2Result,
+    _enum,
+    _text,
+    validate_scoring_v2,
+    validate_scoring_v2_split,
+)
+from core.scoring_v2 import (
+    _is_num as _finite_num,
+)
 
 V2_KEY = "v2"
 V2_CALLBACK_PREFIX = "v2b:"
@@ -65,13 +79,27 @@ def check_scoring_v2_split(cfg, profiles, default_profile) -> tuple[list[str], d
         return [f"проверка конфигурации упала: {type(exc).__name__}: {exc}"], {}
 
 
-def v2_entry(result: V2Result, preset_name: str | None, work_format=None) -> dict | None:
+def v2_entry(result: V2Result, preset_name: str | None, facts=None) -> dict | None:
     """Результат v2 → сериализуемая запись для `match_scores[<победитель>]["v2"]`; нет балла → None."""
     if result is None or type(result.score) is not int:
         return None
+    clean = {}
+    if isinstance(facts, dict):
+        title = _text(facts.get("role_title"))
+        clean = {
+            "role_title": title[:200] if title else None,
+            "company_tier": _enum(facts.get("company_tier"), COMPANY_TIERS),
+            "company_model": _enum(facts.get("company_model"), COMPANY_MODELS),
+            "detail_level": _enum(facts.get("detail_level"), DETAIL_LEVELS),
+            "work_format": _enum(facts.get("work_format"), WORK_FORMATS),
+            "salary_min": facts.get("salary_min") if _finite_num(facts.get("salary_min")) else None,
+            "salary_max": facts.get("salary_max") if _finite_num(facts.get("salary_max")) else None,
+            "salary_currency": _text(facts.get("salary_currency")),
+        }
     return {
         "score": result.score,
-        "work_format": work_format if work_format in ("remote", "hybrid", "office") else None,
+        "work_format": clean.get("work_format"),
+        "facts": clean,
         "raw": round(result.raw, 2) if _is_num(result.raw) else None,
         "cap": result.cap,
         "bonuses": {name: round(points, 2) for name, points in result.bonuses.items()},

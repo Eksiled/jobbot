@@ -48,6 +48,10 @@ class AppContext:
     monitoring_active: bool = True
     # Кооперативная остановка HH-прогона из /stop (part_hh проверяет между вакансиями)
     hh_running: bool = False
+    # ID вакансии -> карточка из поиска HH, не обработанная из-за лимита батча; только в памяти, #279.
+    hh_pending: dict = field(default_factory=dict)
+    # URL поиска, для которого собраны карточки очереди, #279.
+    hh_pending_key: str = ""
     resume_ids: dict[str, str] = field(default_factory=dict)
     hh_resume_ids_resolved: bool = False
     hh_resume_ids_attempts: int = 0

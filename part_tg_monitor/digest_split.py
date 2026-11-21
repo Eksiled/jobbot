@@ -70,8 +70,16 @@ def split_digest(text: str, links: Sequence[tuple[int, int, str]] = (),
         return []
     markers = min(qualified.values(), key=lambda items: items[0][0])
     header = text[:markers[0][0]].strip()
-    last_line = header.splitlines()[-1].strip() if header else ''
-    if len(last_line) <= 40 and _HEADING.match(last_line):
+    last_line = header.splitlines()[-1] if header else ''
+    last_line = re.sub(r'^[\W\d_]+', '', last_line).rstrip('*_ ')
+    normalized = last_line
+    while True:
+        stripped = normalized.rstrip('*_ ').rstrip(':—-. ')
+        if stripped == normalized:
+            break
+        normalized = stripped
+    exact_heading = normalized.casefold() in _SECTION_HEADINGS
+    if exact_heading or (_HEADING.match(last_line) and re.search(r'(?::|—| -)\s*$', last_line)):
         return []
     boundaries = {0: 0}
     units = 0

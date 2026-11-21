@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -89,10 +90,21 @@ def test_outer_dot_markers_precede_inner_keycaps():
 
 def test_section_heading_without_colon_and_long_sentence():
     items = '\n1. First @first_user\n2. Second @second_user'
-    for heading in ('Requirements', 'Требования', 'Требования —', 'Requirements:'):
+    for heading in ('Requirements', 'Требования', 'Требования —', 'Requirements:',
+                    '📌 Требования:', '**Requirements**', '— Обязанности',
+                    'Требования к кандидатам с большим опытом работы в компании:'):
         assert split_digest(heading + items) == []
     assert len(split_digest('Задачи включают работу с командой и развитие процессов компании' + items)) == 2
     assert len(split_digest('RequirementsExtra' + items)) == 2
+    assert len(split_digest('Задачи для рекрутеров недели\n'
+                            '1. Recruiter https://hh.ru/vacancy/1\n'
+                            '2. HR https://hh.ru/vacancy/2')) == 2
+
+
+def test_markdown_section_headings_before_linked_list():
+    items = '\n1. First https://hh.ru/vacancy/1\n2. Second https://hh.ru/vacancy/2'
+    for heading in ('**Requirements:**', '__Обязанности__:'):
+        assert split_digest(heading + items) == []
 
 
 def test_footer_source_and_invite_but_not_recruiter():
@@ -126,7 +138,7 @@ def test_nested_numbering_and_restarted_style():
 def test_header_is_evaluation_context_only(tmp_path, monkeypatch):
     db = DB(tmp_path / 'context.sqlite')
     sent, classified = [], []
-    header = 'Удалённые вакансии для рекрутеров'
+    header = 'Офис Москва запретное'
 
     async def classify(ctx, text):
         classified.append(text)
@@ -137,21 +149,88 @@ def test_header_is_evaluation_context_only(tmp_path, monkeypatch):
 
     monkeypatch.setattr(monitor, '_classify', classify)
     monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
-    profile = NS(filter_keywords=['рекрутер'], accept_office=True)
+    profile = NS(filter_keywords=['recruiter'], accept_office=False)
     scorer = Mock(return_value=(90, 'ok'))
     cfg = NS(general=NS(timezone='UTC'), discovery=NS(enabled=False), tg_monitor=TgMonitorCfg())
+    cfg.tg_monitor.filter.stop_words = ['запретное']
     ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
              log=logging.getLogger(__name__), app=NS(cfg=cfg, profile=profile))
-    msg = NS(id=1, message=header + '\n1. Позиция A @first_user\n2. Позиция B @second_user',
+    msg = NS(id=1, message=header + '\n1. Recruiter remote A @first_user\n2. Recruiter remote B @second_user',
              entities=[], date=None)
     try:
         asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
         rows = db.conn.execute('SELECT text, content_hash FROM tg_vacancies ORDER BY part_no').fetchall()
         assert len(rows) == 2 and len(sent) == 2
-        assert all(header in value for value in classified)
+        assert len(classified) == 2 and all(header not in value for value in classified)
         assert scorer.call_count == 2 and all(header in call.args[0] for call in scorer.call_args_list)
         assert all(header not in card for card in sent)
         assert all(header not in row['text'] and row['content_hash'] == content_hash(row['text']) for row in rows)
+    finally:
+        db.close()
+
+
+def test_v2_format_uses_part_without_header(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'v2_context.sqlite')
+    sent, v2_inputs = [], []
+    header = 'офис Москва'
+    scorer = Mock(return_value=(90, 'ok'))
+
+    async def classify(ctx, text):
+        return 'relevant', '', ''
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    async def v2(_ctx, text, scores, key, **kwargs):
+        v2_inputs.append(text)
+        work_format = 'office' if 'офис' in text.lower() else 'unclear'
+        return {key: {**scores[key], 'v2': {'score': 80, 'work_format': work_format}}}
+
+    monkeypatch.setattr(monitor, '_classify', classify)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, 'with_v2', v2)
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    monkeypatch.setattr(monitor, '_inflight_ids', set())
+    cfg = NS(general=NS(timezone='UTC'), discovery=NS(enabled=False), tg_monitor=TgMonitorCfg())
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send),
+             log=logging.getLogger(__name__),
+             app=NS(cfg=cfg, profile=NS(filter_keywords=['recruiter'], accept_office=False)))
+    msg = NS(id=2, message=header + '\n1. Recruiter A @first_user\n2. Recruiter B @second_user',
+             entities=[], date=None)
+    try:
+        asyncio.run(monitor._process_message(ctx, None, None, set(), NS(username='channel'), msg))
+        assert len(sent) == 2
+        assert len(v2_inputs) == 2 and all(header not in text for text in v2_inputs)
+        assert scorer.call_count == 2 and all(header in call.args[0] for call in scorer.call_args_list)
+    finally:
+        db.close()
+
+
+def test_retry_trusts_previously_accepted_parts_only(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'retry_parts.sqlite')
+    sent = []
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    monkeypatch.setattr(monitor, '_inflight_ids', set())
+    cfg = TgMonitorCfg()
+    cfg.filter.use_llm = False
+    ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger(__name__),
+             app=NS(cfg=NS(tg_monitor=cfg, general=NS(timezone='UTC')),
+                    profile=NS(filter_keywords=['recruiter'])))
+    try:
+        part = db.add_tg_vacancy('@jobs', 1, 'Remote position A', relevance='relevant',
+                                 part_no=1, origin_kind='channel')
+        normal = db.add_tg_vacancy('@jobs', 2, 'Remote position B', relevance='relevant',
+                                   origin_kind='channel')
+        retry_at = datetime.now(UTC) + timedelta(minutes=cfg.retry_interval_minutes + 1)
+        asyncio.run(monitor._retry_pending(ctx, retry_at))
+        assert db.get_tg_vacancy(part)['status'] == 'digested'
+        assert db.get_tg_vacancy(normal)['relevance'] == 'rejected'
+        assert len(sent) == 1 and 'Remote position A' in sent[0]
     finally:
         db.close()
 

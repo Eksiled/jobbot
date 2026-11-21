@@ -736,8 +736,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     gate = profile_keyword_gate(text, all_profiles, f.stop_words, f.negation)
     eligible = eligible_from_gate(gate, all_profiles,
                                   llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
-    if not eligible and trust_relevance:
-        eligible = all_profiles
+    if not eligible and trust_relevance and not gate.stop_word:
+        eligible = {key: profile for key, profile in all_profiles.items() if key not in gate.excluded}
 
     def _row_pending():
         current = ctx.db.get_tg_vacancy(vac_id)

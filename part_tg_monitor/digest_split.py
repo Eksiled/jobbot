@@ -19,6 +19,7 @@ _MARKER = re.compile(r'^(?:(?P<key>\d+\ufe0f?\u20e3|🔟)|(?P<dot>\d+\.(?=\s|$))
 _SECTION_HEADINGS = ('требования', 'обязанности', 'задачи', 'условия', 'мы предлагаем',
                      'что делать', 'что нужно', 'ожидаем', 'requirements', 'responsibilities',
                      'what you', 'we offer', 'tasks', 'duties', 'benefits')
+_HEADING_EXTRA_WORDS = 2
 _JOB_SEGMENTS = ('job', 'jobs', 'vacanc', 'vakans', 'career', 'careers', 'position', 'apply')
 _HEADING = re.compile(r'^(?:' + '|'.join(map(re.escape, _SECTION_HEADINGS)) + r')\b', re.I)
 
@@ -79,7 +80,9 @@ def split_digest(text: str, links: Sequence[tuple[int, int, str]] = (),
             break
         normalized = stripped
     exact_heading = normalized.casefold() in _SECTION_HEADINGS
-    if exact_heading or (_HEADING.match(last_line) and re.search(r'(?::|—| -)\s*$', last_line)):
+    heading_match = _HEADING.match(normalized)
+    if exact_heading or (heading_match and len(normalized[heading_match.end():].split()) <= _HEADING_EXTRA_WORDS
+                         and re.search(r'(?::|—| -)\s*$', last_line)):
         return []
     boundaries = {0: 0}
     units = 0

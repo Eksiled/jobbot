@@ -92,13 +92,16 @@ def test_section_heading_without_colon_and_long_sentence():
     items = '\n1. First @first_user\n2. Second @second_user'
     for heading in ('Requirements', 'Требования', 'Требования —', 'Requirements:',
                     '📌 Требования:', '**Requirements**', '— Обязанности',
-                    'Требования к кандидатам с большим опытом работы в компании:'):
+                    'Задачи:', 'Требования к кандидату:'):
         assert split_digest(heading + items) == []
     assert len(split_digest('Задачи включают работу с командой и развитие процессов компании' + items)) == 2
     assert len(split_digest('RequirementsExtra' + items)) == 2
     assert len(split_digest('Задачи для рекрутеров недели\n'
                             '1. Recruiter https://hh.ru/vacancy/1\n'
                             '2. HR https://hh.ru/vacancy/2')) == 2
+    assert len(split_digest('Задачи для рекрутеров на этой неделе:\n'
+                            '1. Recruiter\nRemote https://hh.ru/vacancy/1\n'
+                            '2. HR\nRemote https://hh.ru/vacancy/2')) == 2
 
 
 def test_markdown_section_headings_before_linked_list():
@@ -218,6 +221,7 @@ def test_retry_trusts_previously_accepted_parts_only(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, '_inflight_ids', set())
     cfg = TgMonitorCfg()
     cfg.filter.use_llm = False
+    cfg.filter.stop_words = ['запретное']
     ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger(__name__),
              app=NS(cfg=NS(tg_monitor=cfg, general=NS(timezone='UTC')),
                     profile=NS(filter_keywords=['recruiter'])))
@@ -226,11 +230,74 @@ def test_retry_trusts_previously_accepted_parts_only(tmp_path, monkeypatch):
                                  part_no=1, origin_kind='channel')
         normal = db.add_tg_vacancy('@jobs', 2, 'Remote position B', relevance='relevant',
                                    origin_kind='channel')
+        stopped = db.add_tg_vacancy('@jobs', 3, 'Remote запретное position', relevance='relevant',
+                                    part_no=1, origin_kind='channel')
         retry_at = datetime.now(UTC) + timedelta(minutes=cfg.retry_interval_minutes + 1)
         asyncio.run(monitor._retry_pending(ctx, retry_at))
         assert db.get_tg_vacancy(part)['status'] == 'digested'
         assert db.get_tg_vacancy(normal)['relevance'] == 'rejected'
+        assert db.get_tg_vacancy(stopped)['relevance'] == 'rejected'
+        assert db.get_tg_vacancy(stopped)['status'] == 'new'
         assert len(sent) == 1 and 'Remote position A' in sent[0]
+    finally:
+        db.close()
+
+
+def test_retry_accepted_part_rejects_excluded_only_profile(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'retry_excluded.sqlite')
+    sent = []
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    monkeypatch.setattr(monitor, '_inflight_ids', set())
+    cfg = TgMonitorCfg()
+    cfg.filter.use_llm = False
+    profile = NS(filter_keywords=['recruiter'], role_exclude=['mass hiring'])
+    ctx = NS(db=db, textgen=None, notifier=NS(send=send), log=logging.getLogger(__name__),
+             app=NS(cfg=NS(tg_monitor=cfg, general=NS(timezone='UTC')), profile=profile))
+    try:
+        part = db.add_tg_vacancy('@jobs', 1, 'Remote mass hiring position', relevance='relevant',
+                                 part_no=1, origin_kind='channel')
+        asyncio.run(monitor._retry_pending(ctx, datetime.now(UTC) + timedelta(minutes=cfg.retry_interval_minutes + 1)))
+        assert db.get_tg_vacancy(part)['relevance'] == 'rejected'
+        assert db.get_tg_vacancy(part)['status'] == 'new'
+        assert not sent
+    finally:
+        db.close()
+
+
+def test_retry_accepted_part_scores_only_non_excluded_profile(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'retry_profiles.sqlite')
+    sent = []
+    excluded = NS(filter_keywords=['recruiter'], role_exclude=['mass hiring'])
+    allowed = NS(filter_keywords=['developer'], role_exclude=[])
+    scorer = Mock(return_value=(90, 'ok'))
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    async def v2(_ctx, text, scores, key, **kwargs):
+        return scores
+
+    monkeypatch.setattr(monitor, 'ctx_profiles', lambda ctx: {'excluded': excluded, 'allowed': allowed})
+    monkeypatch.setattr(monitor, 'with_v2', v2)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    monkeypatch.setattr(monitor, '_inflight_ids', set())
+    cfg = TgMonitorCfg()
+    cfg.filter.use_llm = False
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send), log=logging.getLogger(__name__),
+             app=NS(cfg=NS(tg_monitor=cfg, general=NS(timezone='UTC')), profile=excluded))
+    try:
+        part = db.add_tg_vacancy('@jobs', 1, 'Remote mass hiring position', relevance='relevant',
+                                 part_no=1, origin_kind='channel')
+        asyncio.run(monitor._retry_pending(ctx, datetime.now(UTC) + timedelta(minutes=cfg.retry_interval_minutes + 1)))
+        assert db.get_tg_vacancy(part)['status'] == 'digested'
+        assert len(sent) == 1
+        scorer.assert_called_once_with('Remote mass hiring position', allowed)
     finally:
         db.close()
 

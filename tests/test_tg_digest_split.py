@@ -302,6 +302,51 @@ def test_retry_accepted_part_scores_only_non_excluded_profile(tmp_path, monkeypa
         db.close()
 
 
+def test_retry_accepted_part_requires_profile_keywords(tmp_path, monkeypatch):
+    db = DB(tmp_path / 'retry_keywords.sqlite')
+    sent = []
+    keywordless = NS(filter_keywords=[])
+    allowed = NS(filter_keywords=['recruiter'])
+    profiles = {'keywordless': keywordless, 'allowed': allowed}
+    scorer = Mock(return_value=(90, 'ok'))
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    async def v2(_ctx, text, scores, key, **kwargs):
+        return scores
+
+    monkeypatch.setattr(monitor, 'ctx_profiles', lambda ctx: profiles)
+    monkeypatch.setattr(monitor, 'with_v2', v2)
+    monkeypatch.setattr(monitor, '_delivery_lock', asyncio.Lock())
+    monkeypatch.setattr(monitor, '_sent_ids', set())
+    monkeypatch.setattr(monitor, '_inflight_ids', set())
+    cfg = TgMonitorCfg()
+    cfg.filter.use_llm = False
+    ctx = NS(db=db, textgen=NS(match_score=scorer), notifier=NS(send=send), log=logging.getLogger(__name__),
+             app=NS(cfg=NS(tg_monitor=cfg, general=NS(timezone='UTC')), profile=keywordless))
+    try:
+        part = db.add_tg_vacancy('@jobs', 1, 'Remote position A', relevance='relevant',
+                                 part_no=1, origin_kind='channel')
+        retry_at = datetime.now(UTC) + timedelta(minutes=cfg.retry_interval_minutes + 1)
+        asyncio.run(monitor._retry_pending(ctx, retry_at))
+        assert db.get_tg_vacancy(part)['status'] == 'digested'
+        scorer.assert_called_once_with('Remote position A', allowed)
+        assert len(sent) == 1
+
+        del profiles['allowed']
+        scorer.reset_mock()
+        part = db.add_tg_vacancy('@jobs', 2, 'Remote position B', relevance='relevant',
+                                 part_no=1, origin_kind='channel')
+        asyncio.run(monitor._retry_pending(ctx, retry_at))
+        assert db.get_tg_vacancy(part)['relevance'] == 'rejected'
+        assert db.get_tg_vacancy(part)['status'] == 'new'
+        scorer.assert_not_called()
+        assert len(sent) == 1
+    finally:
+        db.close()
+
+
 def test_migration_and_duplicate_parts(tmp_path):
     path = tmp_path / 'old.sqlite'
     conn = sqlite3.connect(path)

@@ -78,6 +78,7 @@ from part_tg_monitor.filtering import (
     first_telegram_contact,
     gate_eligible_profiles,
     profile_keyword_gate,
+    profiles_with_keywords,
 )
 from part_tg_monitor.retry import retry_decision
 from part_tg_outreach.routing import (
@@ -737,7 +738,8 @@ async def _deliver_row(ctx, vac_id, *, text, apply_text, source, mid, matched, r
     eligible = eligible_from_gate(gate, all_profiles,
                                   llm_without_keywords=f.use_llm and not f.llm_on_keyword_match_only)
     if not eligible and trust_relevance and not gate.stop_word:
-        eligible = {key: profile for key, profile in all_profiles.items() if key not in gate.excluded}
+        eligible = {key: profile for key, profile in profiles_with_keywords(all_profiles).items()
+                    if key not in gate.excluded}
 
     def _row_pending():
         current = ctx.db.get_tg_vacancy(vac_id)

@@ -1120,7 +1120,7 @@ class TextGen:
 
     # ---------------- публичное API ----------------
     def _letter(self, vacancy_text: str, profile: Profile, *, title: str, cv_texts: Sequence[str] | None, extras: list[str],
-                title_from_post: bool, cfg, match_score: int | float | None = None) -> letter_gen.LetterResult:
+                title_from_post: bool, cfg) -> letter_gen.LetterResult:
         """Письмо-конструктор (#262): блоки собирает код (`core/letter_build.py`), нейросеть выбирает строки CV, перефразирует одну строку
         и судит смысл (`core/letter_gen.py`). Названия компаний в письме маскируются и проверяются."""
         russian = is_russian(vacancy_text)
@@ -1138,23 +1138,23 @@ class TextGen:
             mask=lambda text: _replace_company_names(text, profile, generic=generic),
             leaks=lambda text: letter_company_leaks(text, profile) + [f"имя кандидата ({word})" for word in name_in_opening(text, getattr(profile, "name", "") or "")],
             extras=extras, title_from_post=title_from_post, strip_names=lambda text: _strip_company_names(text, profile), finalize=normalize_typography,
-            length=parsed[0].length if parsed else None, voice=voice, match_score=match_score)
+            length=parsed[0].length if parsed else None, voice=voice)
 
     def cover_letter(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg, cv_texts: Sequence[str] | None = None) -> str:
         return self.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts).text
 
     def cover_letter_draft(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg,
-                           cv_texts: Sequence[str] | None = None, match_score: int | float | None = None) -> LetterDraft:
+                           cv_texts: Sequence[str] | None = None) -> LetterDraft:
         """Сопроводительное HH. `cv_texts` — тексты CV профиля (язык письма выбирается по тексту); `low_facts` — не набралось ни одного доказательства."""
         phrases = safe_phrases(vacancy_text)
         russian = is_russian(vacancy_text)
         extras = [normalize_typography(x) for x in _code_lines(profile, vacancy_text, russian=russian, cfg=cfg)]
         try:
-            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=False, cfg=cfg, match_score=match_score)
+            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=False, cfg=cfg)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            return self.fallback.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts, match_score=match_score)
+            return self.fallback.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts)
         text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, include_email=False)
         return LetterDraft(text=text, low_facts=result.low_facts, weak_cv=result.weak_cv, report=result.report, unanswered=result.report.get("unanswered", []), unchecked=result.report.get("asks_unchecked", []), intro=result.report.get("intro", ""))
 
@@ -1227,8 +1227,7 @@ class TextGen:
 
     def outreach_draft(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
                        title: str = "", has_cv: bool = True,
-                       *, doubts: list[tuple[str, str]] | None = None, cfg, cv_texts: Sequence[str] | None = None,
-                       match_score: int | float | None = None) -> OutreachDraft:
+                       *, doubts: list[tuple[str, str]] | None = None, cfg, cv_texts: Sequence[str] | None = None) -> OutreachDraft:
         """Сообщение рекрутёру в TG. `doubts` — сомнения рекрутёра для карточки (в письмо не идут; `None` — считаются отдельным вызовом).
         Название роли берётся из `title` либо из поста (нейросеть + проверка кодом)."""
         if doubts is None:
@@ -1237,11 +1236,11 @@ class TextGen:
         russian = is_russian(vacancy_text)
         extras = [normalize_typography(x) for x in _code_lines(profile, vacancy_text, russian=russian, cfg=cfg) + [cv_line(has_cv, russian)]]
         try:
-            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=not title, cfg=cfg, match_score=match_score)
+            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=not title, cfg=cfg)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            fallback = self.fallback.outreach_draft(vacancy_text, profile, with_signature, title, has_cv, doubts=doubts, cfg=cfg, cv_texts=cv_texts, match_score=match_score)
+            fallback = self.fallback.outreach_draft(vacancy_text, profile, with_signature, title, has_cv, doubts=doubts, cfg=cfg, cv_texts=cv_texts)
             return OutreachDraft(text=fallback.text, doubts=doubts, company_leak=fallback.company_leak, low_facts=fallback.low_facts,
                                  weak_cv=fallback.weak_cv, report=getattr(fallback, "report", {}), unanswered=getattr(fallback, "unanswered", []), unchecked=getattr(fallback, "unchecked", []), intro=getattr(fallback, "intro", ""))
         text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, with_signature)

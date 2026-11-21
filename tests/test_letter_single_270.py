@@ -71,10 +71,10 @@ def test_two_facts_do_not_use_single_mode():
     assert not report["single"]
 
 
-def _call(prompts):
+def _call(prompts, score):
     def call(prompt, max_tokens, temperature=0.4):
         if "выбрать из его резюме" in prompt:
-            return '{"lines": [1, 2], "score": 80, "adjacent": false, "groups": []}'
+            return f'{{"lines": [1, 2], "score": {score}, "adjacent": false, "groups": []}}'
         if "проверяешь один абзац" in prompt:
             return '{"ok": true, "issues": []}'
         prompts.append(prompt)
@@ -82,12 +82,12 @@ def _call(prompts):
     return call
 
 
-def _gen(match, length=None):
+def _gen(score, length=None):
     prompts = []
     result = letter_gen.generate(
-        call=_call(prompts), cfg=_letters_cfg(Config()).builder, name="Иван Петров", headline="Recruiter", cv_texts=[CV], vacancy_text=VAC,
+        call=_call(prompts, score), cfg=_letters_cfg(Config()).builder, name="Иван Петров", headline="Recruiter", cv_texts=[CV], vacancy_text=VAC,
         title="Рекрутер", russian=True, manner="", today=TODAY, rng=random.Random(1), mask=lambda t: t, leaks=lambda t: [],
-        length=length, match_score=match)
+        length=length)
     return result, prompts
 
 

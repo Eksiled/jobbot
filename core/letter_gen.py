@@ -250,11 +250,10 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
              russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str],
              leaks: Callable[[str], list[str]], extras: list[str] | None = None, recruiter_name: str = "",
              title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
-             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None,
-             match_score: int | float | None = None) -> LetterResult:
+             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
     """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
-    кодом. `match_score` (0..100) — общий мэтч бота из карточки: если передан, число фактов считается по нему (`strength_steps`), иначе — по оценке
-    конструктора при выборе строк. `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
+    кодом. Число фактов считается по собственной оценке модуля: соответствию строк CV обязанностям вакансии (решение 67б, #292).
+    `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
     log = logging.getLogger("jobbot")
     extras = [line for line in (extras or []) if line and line.strip()]
     bcfg = lp.apply_sets(lb.BuilderConfig.from_mapping(cfg.model_dump()), voice)      # наборы установки (правки человека) поверх конфига
@@ -288,9 +287,7 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     answer_numbers = list(dict.fromkeys(n for _, request, experience, lines, _ in effective_asks if request and experience for n in lines if n in known))
     answers = [known[n] for n in answer_numbers]
     evidence = lb.rank_evidence(numbers, facts, groups=sel.groups, duties=[lines for _, lines in duties])
-    from_match = match_score is not None and not isinstance(match_score, bool)
-    basis = max(0.0, min(100.0, float(match_score))) if from_match else score      # решение 1а (#264): общий мэтч бота главнее оценки конструктора; зажат в 0..100
-    want = min(lb.evidence_count(basis, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
+    want = min(lb.evidence_count(score, bcfg.strength_steps), lb.evidence_cap(length, bcfg))      # длина манеры = потолок (решение 22)
 
     single = want == 1 and lb.evidence_cap(length, bcfg) > 1 and bcfg.single_whole_line      # #270: 1 факт из-за слабого мэтча (не из-за короткой манеры) — абзац подлиннее
     whole = (bcfg.single_max_sentences, bcfg.single_max_list_items) if single else None
@@ -305,5 +302,5 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     accepted = {p["line"] for p in report["paragraphs"] if p["ok"] and p.get("answer")}
     ask_report = [{"text": asks[i - 1], "request": request, "experience": experience, "lines": [n for n in lines if n in known], "covered": covered, "answered": covered or (experience and any(n in accepted for n in lines))} for i, request, experience, lines, covered in effective_asks]
     checked = {item[0] for item in sel.asks}
-    report.update({"asks": ask_report, "asks_unchecked": [a for i, a in enumerate(asks, 1) if i not in checked], "unanswered": [a["text"] for a in ask_report if a["request"] and not a["answered"]], "score": score, "count_score": basis, "count_score_source": "match" if from_match else "builder", "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines, **({"specialty": True} if flag else {})} for (d, lines), flag in zip(duties, specialty_flags, strict=True)], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
+    report.update({"asks": ask_report, "asks_unchecked": [a for i, a in enumerate(asks, 1) if i not in checked], "unanswered": [a["text"] for a in ask_report if a["request"] and not a["answered"]], "score": score, "named": numbers, "selected": [f.number for f in evidence], "duties": [{"duty": d, "lines": lines, **({"specialty": True} if flag else {})} for (d, lines), flag in zip(duties, specialty_flags, strict=True)], "no_duties": sel.no_duties, "want": want, "queue": [(f.number, mask(f.text)) for f in evidence], "title": title})
     return LetterResult(text=letter, evidence=report["evidence"], weak_cv=weak, report=report)

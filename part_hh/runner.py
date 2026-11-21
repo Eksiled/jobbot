@@ -95,6 +95,16 @@ _DIALOG_ACTIVE: set[str] = set()
 _SUBMIT_PAUSED = object()
 _profile_missing_logged = False
 _missing_roles_alert_lock = asyncio.Lock()
+# Ограничиваем память: старый избыток очереди отбрасывается, как до #279.
+_HH_PENDING_MAX = 500
+
+
+def _pending_cards(cards, limit=_HH_PENDING_MAX):
+    """Keep the first occurrence of each card, bounded by the queue limit."""
+    unique = {}
+    for card in cards:
+        unique.setdefault(card['id'], card)
+    return dict(list(unique.items())[:limit]), max(0, len(unique) - limit)
 
 
 class HHAnalysisUnparsed(Exception):
@@ -1172,6 +1182,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
     dedup_role_names = _dedup_roles(ctx)   # роли всех профилей для регион-дедупа (раз на цикл)
     delivery_started = False
     consecutive_analysis_failures = 0
+    pending_source = None
     try:
         # лок (один доступ к профилю HH) + браузер — оба освобождаются на выходе
         async with _guarded_page(ctx) as page:
@@ -1179,15 +1190,38 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
             profiles = ctx_profiles(ctx) or {"default": ctx.app.profile}
             search = build_hh_search(cfg, ctx.app.cfg.resumes, profiles,
                                      lambda country: resolve_hh_area(country, ctx.app.cfg.onboard_form.country_names_ru))
+            key = parser.build_search_url(cfg.base_url, search)
+            if ctx.hh_pending_key != key:
+                if ctx.hh_pending_key and ctx.hh_pending:
+                    ctx.log.info('[part_hh] параметры поиска изменились — очередь необработанных сброшена')
+                ctx.hh_pending = {}
+                ctx.hh_pending_key = key
             if not _hh_search_has_roles(search):
                 ctx.log.warning("[part_hh] роли HH не заданы — поиск пропущен")
                 return
-            vacs = await parser.collect_vacancies(page, cfg.base_url, search)
+            try:
+                vacs = await parser.collect_vacancies(
+                    page, cfg.base_url, search, is_seen=lambda vid: vid in ctx.hh_pending or ctx.db.hh_get(vid) is not None,
+                    max_pages=cfg.max_pages_per_pass, page_delay=cfg.page_delay_seconds,
+                    stop_seen_share=cfg.stop_seen_share,
+                )
+            except (parser.HHBlocked, parser.HHCheckUnknown) as exc:
+                try:
+                    cards = [*getattr(exc, 'collected', []), *ctx.hh_pending.values()]
+                    ctx.hh_pending, dropped = _pending_cards(
+                        v for v in cards if not v.get('_recovery') and ctx.db.hh_get(v['id']) is None)
+                    ctx.log.info('[part_hh] очередь необработанных: %d, отброшено по лимиту: %d',
+                                 len(ctx.hh_pending), dropped)
+                except Exception:
+                    ctx.log.warning('[part_hh] не удалось пересчитать очередь необработанных вакансий', exc_info=True)
+                raise
             ctx.log.info("[part_hh] собрано %d вакансий", len(vacs))
+            collected_ids = {v['id'] for v in vacs}
+            vacs += [card for vid, card in ctx.hh_pending.items() if vid not in collected_ids]
 
+            new = []
             recovery_rows = ctx.db.hh_recovery_candidates(ctx.run_id)
             recover_by_id = {row["vacancy_id"]: row for row in recovery_rows}
-            new = []
             for v in vacs:
                 existing = ctx.db.hh_get(v["id"])
                 if existing:
@@ -1214,6 +1248,7 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                             "company": row["company"] or "", "url": url,
                             "_recovery": dict(row)})
 
+            pending_source = new
             scan_cap = max_scan or (_PREVIEW_SCAN if preview else len(new))
             if screen_only and not new:
                 return   # фон: нечего показывать — тихо выходим (finally освободит лок)
@@ -1538,6 +1573,14 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
         if not screen_only:
             await nf.send(f"HH: ошибка прогона — {e}")
     finally:
+        if pending_source is not None:
+            try:
+                ctx.hh_pending, dropped = _pending_cards(
+                    v for v in pending_source if not v.get('_recovery') and ctx.db.hh_get(v['id']) is None)
+                ctx.log.info('[part_hh] очередь необработанных: %d, отброшено по лимиту: %d',
+                             len(ctx.hh_pending), dropped)
+            except Exception:
+                ctx.log.warning("[part_hh] не удалось пересчитать очередь необработанных вакансий", exc_info=True)
         if not screen_only:
             ctx.db.hh_release_recommendations([card[0]['id'] for card in interactive_cards])
             for style_key in style_keys:

@@ -20,8 +20,9 @@
 Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
 Смоук #273 — копия БД, фейковый источник с 429, без сети; живая проба — 1 запрос только при JOBBOT_SMOKE_LINKEDIN=1.
 Смоук #280 — пересчёт оценок из БД только для чтения; пять вызовов нейросети при JOBBOT_SMOKE_LLM=1.
+Смоук #279 — живое чтение HH только при JOBBOT_SMOKE_HH=1, с копией профиля браузера.
 Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
-НЕ делает: вызовов Telegram/HH/нейросети, записей в `data/`, остановки/старта бота.
+Без явных переключателей не вызывает Telegram/HH/нейросеть; не пишет в `data/`, не останавливает и не запускает бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
 может дописать `data/backups/backup.log` — так устроен сам скрипт бэкапа.
 Вывод: строка на проверку `✅/❌/⏭ раздел — что — детали`, затем итог; код возврата 0, если нет ❌.
@@ -1030,6 +1031,11 @@ def check_280(install: Install | None, *, root=None) -> list[Result]:
     return smoke_280.check_280(install, root=root)
 
 
+def check_279(install: Install | None) -> list[Result]:
+    from scripts import smoke_279
+    return smoke_279.check_279(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1072,6 +1078,8 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#273", "смоук: очередь LinkedIn (копия БД)", lambda: check_273(install))
     results += run_check("#275", "смоук: discovery aggregator", lambda: check_275(install))
     results += run_check("#280", "смоук: потолок «мало деталей» по 25в (офлайн по БД) + факты нейросетью", lambda: check_280(install, root=root))
+    results += run_check("#279", "смоук: HH несколько страниц выдачи (живая часть — JOBBOT_SMOKE_HH=1)",
+                         lambda: check_279(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

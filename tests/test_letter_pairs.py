@@ -78,7 +78,7 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
                           app=SimpleNamespace(cfg=Config(), profile={}, profile_for=lambda key: key),
                           textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('Draft'))),
                           run_id='new-run', hh_resume_ids_resolved=True, resume_ids={},
-                          hh_running=False, hh_deferred_active=False, hh_stop_requested=False)
+                          hh_running=False, hh_deferred_active=False, hh_pending={}, hh_pending_key="", hh_stop_requested=False)
     ctx.app.cfg.hh.search.professional_role = [118]
     try:
         if cycle:

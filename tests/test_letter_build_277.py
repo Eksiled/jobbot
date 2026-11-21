@@ -295,7 +295,7 @@ def test_extras_cover_request_only_when_present(monkeypatch, extras, expected):
     def call(prompt, *_):
         prompts.append(prompt)
         return json.dumps({"lines": [], "asks": [{"ask": 1, "request": True,
-            "experience": True, "covered": "true", "lines": [1]}]})
+            "experience": False, "covered": "true", "lines": [1]}]})
     def build(**kwargs):
         answer_queues.append(kwargs["answers"])
         return "letter", {"paragraphs": [], "evidence": 0}
@@ -306,10 +306,36 @@ def test_extras_cover_request_only_when_present(monkeypatch, extras, expected):
         today=date(2026, 1, 1), rng=random.Random(1), mask=str, leaks=lambda _: [], extras=extras)
     assert result.report["asks"][0]["covered"] is expected
     assert result.report["unanswered"] == ([] if expected else ["Укажите формат работы?"])
-    assert bool(answer_queues[0]) is not expected
+    assert not answer_queues[0]
     assert "В письме уже есть строки: " + ("Работаю удалённо." if expected else "нет") in prompts[0]
     final = next(line for line in prompts[0].splitlines() if line.startswith("Ответ - ТОЛЬКО JSON"))
     assert all('"covered": true или false' in part for part in final.split("; без обязанностей в вакансии: "))
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_experience_coverage_requires_accepted_answer(monkeypatch, accepted):
+    answer_queues = []
+    ask = "Расскажите о своём опыте подбора?"
+
+    def call(prompt, *_):
+        return json.dumps({"lines": [], "asks": [{"ask": 1, "request": True,
+            "experience": True, "covered": True, "lines": [1]}]})
+
+    def build(**kwargs):
+        answer_queues.append(kwargs["answers"])
+        paragraphs = [{"line": 1, "ok": True, "answer": True}] if accepted else []
+        return "letter", {"paragraphs": paragraphs, "evidence": int(accepted)}
+
+    monkeypatch.setattr(lb, "build_letter", build)
+    result = lg.generate(call=call, cfg=LettersBuilderCfg(), name="", headline="Recruiter",
+        cv_texts=["Искал инженеров для продуктовых команд через личный нетворк."],
+        vacancy_text=ask, title="", russian=True, manner="",
+        today=date(2026, 1, 1), rng=random.Random(1), mask=str, leaks=lambda _: [],
+        extras=["Работаю удалённо."])
+    assert [fact.number for fact in answer_queues[0]] == [1]
+    assert result.report["asks"][0]["covered"] is False
+    assert result.report["asks"][0]["answered"] is accepted
+    assert result.report["unanswered"] == ([] if accepted else [ask])
 
 
 def test_missing_covered_and_tolerant_line_numbers():

@@ -235,12 +235,15 @@ def extract_contact(text: str) -> str | None:
 
 _RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _RE_URL = re.compile(r"https?://[^\s)>\]\"']+")
+_RE_BARE_TME_URL = re.compile(r"(?:t|telegram)\.me/[^\s)>\]\"']+", re.I)
 _RE_APPLY_CTA = re.compile(
     r"\b(?:напиш\w*|пиш\w*|контакт\w*|резюме|отклик\w*|связ\w*|обращ\w*|"
-    r"apply\w*|write\w*|contact\w*|send\w*|resume\w*|dm|cv)\b",
+    r"apply\w*|write\w*|contact\w*|send\w*|resume\w*|dm|cv|interested|message)\b",
     re.I,
 )
+_APPLY_CTA_SYMBOLS = ("📩", "✉")
 APPLY_TAIL_LINES = 2
+APPLY_CTA_LOOKBACK_LINES = 3
 
 
 def extract_emails(text: str) -> list[str]:
@@ -260,17 +263,29 @@ def extract_urls(text: str) -> list[str]:
 
 
 def _telegram_contacts_only_in_tail(text: str) -> bool:
+    """Определяет промо-контакт в хвосте без призыва к отклику и почты рядом."""
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) <= APPLY_TAIL_LINES:
         return False
     body = "\n".join(lines[:-APPLY_TAIL_LINES])
-    def has_contact(part: str) -> bool:
+
+    def has_contact(part: str, *, include_posts: bool = True) -> bool:
         return bool(_RE_APPLY_USERNAME.search(part)) or any(
             not m.group(1).startswith("+") and not m.group(1).lower().startswith("joinchat")
+            and (include_posts or not (
+                len(m.group(1).split("/")) >= 2
+                and m.group(1).split("/")[1].isdigit()
+            ))
             for m in _RE_TME.finditer(part)
         )
 
-    def strip_contacts(line: str) -> str:
+    tail = "\n".join(lines[-APPLY_TAIL_LINES:])
+    if _RE_EMAIL.search(tail) and has_contact(tail, include_posts=False):
+        return False
+
+    def strip_contacts(line: str, *, strip_urls: bool = False) -> str:
+        if strip_urls:
+            line = _RE_BARE_TME_URL.sub("", _RE_URL.sub("", line))
         without_tme = _RE_TME.sub(
             lambda m: m.group(0) if m.group(1).startswith("+")
             or m.group(1).lower().startswith("joinchat") else "",
@@ -279,12 +294,16 @@ def _telegram_contacts_only_in_tail(text: str) -> bool:
         return _RE_APPLY_USERNAME.sub("", without_tme)
 
     def has_cta(index: int) -> bool:
-        without_contacts = strip_contacts(lines[index])
-        if _RE_APPLY_CTA.search(without_contacts):
-            return True
-        return not re.search(r"\w", without_contacts) and bool(
-            index and _RE_APPLY_CTA.search(strip_contacts(lines[index - 1]))
-        )
+        # Проверяем строку контакта и до трёх предыдущих непустых строк.
+        for i in range(index, max(-1, index - APPLY_CTA_LOOKBACK_LINES - 1), -1):
+            without_urls = strip_contacts(lines[i], strip_urls=True)
+            if _RE_APPLY_CTA.search(without_urls) or any(
+                symbol in without_urls for symbol in _APPLY_CTA_SYMBOLS
+            ):
+                return True
+            if re.search(r"\w", strip_contacts(lines[i])):
+                break
+        return False
 
     contact_indexes = [i for i in range(len(lines) - APPLY_TAIL_LINES, len(lines))
                        if has_contact(lines[i])]
@@ -302,6 +321,7 @@ def classify_apply(
       telegram / hh / linkedin / email / site / phone / none
     Приоритет: telegram-контакт -> HH -> LinkedIn -> email -> сайт -> телефон.
     (Выбран под job-seeker: прямой контакт рекрутера предпочтительнее формы.)
+    Промо-контакт в хвосте уступает ссылке или почте при наличии ссылки.
     """
     urls = extract_urls(text)
     emails = extract_emails(text)
@@ -321,6 +341,8 @@ def classify_apply(
                 return "hh", hh
             if li:
                 return "linkedin", li
+            if emails:
+                return "email", emails[0]
             return "site", site
         return "telegram", tg_contact
     if hh:

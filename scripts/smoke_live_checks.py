@@ -21,6 +21,7 @@
 Смоук #273 — копия БД, фейковый источник с 429, без сети; живая проба — 1 запрос только при JOBBOT_SMOKE_LINKEDIN=1.
 Смоук #280 — пересчёт оценок из БД только для чтения; пять вызовов нейросети при JOBBOT_SMOKE_LLM=1.
 Смоук #279 — живое чтение HH только при JOBBOT_SMOKE_HH=1, с копией профиля браузера.
+Смоук #294 — способ отклика TG: фикстуры + реплей `classify_apply` по строкам БД за 14 дней, только чтение.
 Расход: полный прогон с `JOBBOT_SMOKE_LLM=1` ≈ 79 платных вызовов нейросети + до 10 на #116 (счётчик печатается в конце); без переменной — 0.
 Без явных переключателей не вызывает Telegram/HH/нейросеть; не пишет в `data/`, не останавливает и не запускает бота.
 Единственное исключение: `backup_db.ps1 -DryRun` при СОБСТВЕННОЙ ошибке (нет venv python, неверный тег)
@@ -1124,6 +1125,11 @@ def check_279(install: Install | None) -> list[Result]:
     return smoke_279.check_279(install)
 
 
+def check_294(install: Install | None) -> list[Result]:
+    from scripts import smoke_294
+    return smoke_294.check_294(install)
+
+
 def run_all(root: Path) -> list[Result]:
     try:
         install = load_install(root)
@@ -1168,6 +1174,8 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#280", "смоук: потолок «мало деталей» по 25в (офлайн по БД) + факты нейросетью", lambda: check_280(install, root=root))
     results += run_check("#279", "смоук: HH несколько страниц выдачи (живая часть — JOBBOT_SMOKE_HH=1)",
                          lambda: check_279(install))
+    results += run_check("#294", "смоук: способ отклика при контакте в хвосте поста (БД mode=ro)",
+                         lambda: check_294(install))
     if install is None:
         results.append(fail("профили", "конфиг и профили грузятся", install_error))
     else:

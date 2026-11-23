@@ -77,9 +77,9 @@ def test_tme_contact_in_tail_prefers_link():
     assert classify_apply(text, extract_contact(text)) == ("site", LEVER)
 
 
-def test_tail_link_priority_before_email():
+def test_tail_email_priority_before_site():
     text = f"{BODY}\nEmail: jobs@example.com\nApply: {LEVER}\n{TAIL}"
-    assert classify_apply(text, extract_contact(text)) == ("site", LEVER)
+    assert classify_apply(text, extract_contact(text)) == ("email", "jobs@example.com")
 
 
 def test_case_1619_tail_call_to_action_keeps_recruiter_contact():

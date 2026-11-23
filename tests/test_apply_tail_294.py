@@ -92,6 +92,38 @@ def test_email_next_to_tail_contact():
     assert classify_apply(text, CONTACT) == ("telegram", CONTACT)
 
 
+@pytest.mark.parametrize("footer,contact", [
+    ("Реклама: ads@jobs.ru\n@jobs_admin", "@jobs_admin"),
+    ("По вопросам рекламы и сотрудничества: @jobs_admin, ads@jobs.ru", "@jobs_admin"),
+    ("Advertising: ads@jobhub.io\nAdmin: @jobhub_admin", "@jobhub_admin"),
+    ("Admin: @jobs_admin\nhr@example.com", "@jobs_admin"),
+])
+def test_promo_admin_lines_do_not_make_contact_personal(footer, contact):
+    text = f"Vacancy\n{SITE}\n{footer}"
+    expected = ("email", "hr@example.com") if "hr@example.com" in footer else ("site", SITE)
+    assert classify_apply(text, contact) == expected
+
+
+def test_administrator_is_not_admin_word():
+    text = f"Vacancy\n{SITE}\nSenior administrator {CONTACT}\nhr@example.com"
+    assert classify_apply(text, CONTACT) == ("telegram", CONTACT)
+
+
+def test_promo_email_also_on_personal_line_is_available():
+    text = f"Vacancy\nhr@example.com\n{SITE}\nРеклама: hr@example.com\n@jobs_admin"
+    assert classify_apply(text, "@jobs_admin") == ("email", "hr@example.com")
+
+
+def test_admin_email_in_body_is_available_with_promo_tail():
+    text = f"Vacancy\nРезюме: admin@company.ru\n{SITE}\nБольше вакансий: @jobs_hub"
+    assert classify_apply(text, "@jobs_hub") == ("email", "admin@company.ru")
+
+
+def test_ads_email_next_to_tail_contact_is_not_promo():
+    text = f"Vacancy\n{SITE}\n@hr_anna_k\nads@company.com"
+    assert classify_apply(text, "@hr_anna_k") == ("telegram", "@hr_anna_k")
+
+
 def test_email_with_post_and_personal_contact():
     text = f"Vacancy\n{SITE}\nemail: hr@example.com\nИсточник: t.me/some_channel/123 {CONTACT}"
     assert classify_apply(text, CONTACT) == ("telegram", CONTACT)

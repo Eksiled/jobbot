@@ -414,9 +414,10 @@ CV, загруженный в бот, сохраняется как файл д�
 `read` приводит старый свободный текст из CV к кодам, шаг спрашивается, пока не все записи профиля распознаны (`ask_if`); «Исправить
 поле» открывает тот же экран. «Пропустить» при сферах из CV, которые не распознались (`onboard_form.unrecognised_domains`), называет их: «Из резюме не распознал сферы: … — в оценке они не учитываются» (в профиле текст остаётся, как у уже существующих профилей; те анкету заново не проходят). Две колонки кнопок — только на этом шаге (`_chunk(two_columns=True)`). В LLM-промпты сферы идут подписями (`text_gen._domain_names`). «Далее» без выбора → «Отметь хотя бы одну сферу или нажми „Пропустить“».
 
-**Анкета — список `FIELDS`** (14 записей `Field` в порядке шагов): `direction` → `target_roles` → `grade` →
-`adjacent_roles` → `filter_keywords` → `format_preference` → `location_country` → `relocation_ready` → `citizenship` →
-`employment_preference` → `salary_expectations` → `languages` (12 обязательных вопросов блока 5) → `target_domains`
+**Анкета — список `FIELDS`** (18 записей `Field` в порядке шагов): `direction` → `target_roles` → `grade` →
+`adjacent_roles` → `filter_keywords` → `format_preference` → `location_country` → `location_phrase_ru` → `location_phrase_en` →
+`letter_name_ru` → `letter_name_en` (#291: точное имя для писем на каждом языке, необязательно, кнопка «Пропустить») →
+`relocation_ready` → `citizenship` → `employment_preference` → `salary_expectations` → `languages` (12 обязательных вопросов блока 5) → `target_domains`
 (целевые сферы, решение 4а) → `contacts` (Telegram/почта для подписи, решение 3а). Два последних — необязательные и
 спрашиваются отдельным шагом, только если их нет в черновике из CV (`ask_if`), но в сводке и в «Исправить поле» видны
 всегда. Добавить/убрать/переставить поле или сменить текст = правка ОДНОЙ записи (требование владельца). Тексты 12

@@ -1290,6 +1290,9 @@ class Profile(BaseModel):
         return value
 
     name: str = ""
+    # Exact display names for letters; empty values fall back to parsing `name` for existing profiles.
+    letter_name_ru: str = ""
+    letter_name_en: str = ""
     filter_keywords: list[str] = Field(default_factory=list)
     role_exclude: list[str] = Field(default_factory=list)
     headline: str = ""

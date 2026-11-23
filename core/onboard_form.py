@@ -848,6 +848,20 @@ def _phrase_field(key: str, question: str, title: str) -> "Field":
     )
 
 
+def _parse_letter_name(text: str, refs: Refs, limit: int | None) -> Any:
+    value = " ".join((text or "").split())
+    if not 2 <= len(value) <= 60 or any(ch in value for ch in "\n:;"):
+        return Reject("Нужно имя для письма без двоеточий.", "Олег")
+    return value
+
+
+def _letter_name_field(key: str, question: str, title: str) -> "Field":
+    return Field(
+        key=key, title=title, question=question, kind=KIND_TEXT, covers=(), read=_read_phrase(key), store=_store_top(key), render=str,
+        extra_buttons=(Option(BUTTON_SKIP, "Пропустить"),), parse=_parse_letter_name, required=False,
+    )
+
+
 FIELDS = (
     Field(
         key="direction",
@@ -958,6 +972,8 @@ FIELDS = (
     ),
     _phrase_field("location_phrase_ru", "Как сказать в письме, где ты находишься, по-русски? Готовой фразой, например «в Ереване». Или нажми „Пропустить“", "Где нахожусь (ru)"),
     _phrase_field("location_phrase_en", "То же по-английски, например «in Yerevan». Или нажми „Пропустить“", "Где нахожусь (en)"),
+    _letter_name_field("letter_name_ru", "Какое имя использовать в русских письмах после «Меня зовут …»? Например: Олег. Или нажми „Пропустить“", "Имя для писем (ru)"),
+    _letter_name_field("letter_name_en", "Какое имя использовать в английских письмах после «My name is …»? Например: Oleg. Или нажми „Пропустить“", "Имя для писем (en)"),
     Field(
         key="relocation_ready",
         title="Переезд",

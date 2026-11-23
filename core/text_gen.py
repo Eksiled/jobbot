@@ -32,6 +32,7 @@ from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import LettersCfg, ModelsCfg, Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
 from core.language_req import LANGUAGES
+from core.letter_build import letter_name
 from core.letter_lang import (
     DOUBT_RUSSIAN_SHARE,
     is_russian,
@@ -1138,7 +1139,7 @@ class TextGen:
             mask=lambda text: _replace_company_names(text, profile, generic=generic),
             leaks=lambda text: letter_company_leaks(text, profile) + [f"имя кандидата ({word})" for word in name_in_opening(text, getattr(profile, "name", "") or "")],
             extras=extras, title_from_post=title_from_post, strip_names=lambda text: _strip_company_names(text, profile), finalize=normalize_typography,
-            length=parsed[0].length if parsed else None, voice=voice)
+            length=parsed[0].length if parsed else None, voice=voice, preferred_name=letter_name(profile, russian))
 
     def cover_letter(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg, cv_texts: Sequence[str] | None = None) -> str:
         return self.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts).text

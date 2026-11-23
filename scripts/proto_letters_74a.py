@@ -38,7 +38,7 @@ ALL3_TEXT = """💰 180 000 – 280 000 ₽ на руки (≈ 2 000–3 000 €
 💬 Ты придёшь в команду из двух рекрутеров и будешь подчиняться мне. Сейчас мы перестраиваем рекрутмент и системно настраиваем процессы и инструменты. Вакансий много, они разные, часто с узкими воронками. Ищем человека, который не ждёт откликов, а сам находит сильных кандидатов и уверенно ведёт процесс с нанимающими менеджерами."""
 
 VOICE_SAMPLES = (
-    """Добрый день. Увидел вакансию IT-рекрутера / HR-менеджера в Payteria - откликаюсь.
+    """Добрый день. Увидел вакансию рекрутера - откликаюсь.
 6 лет в IT-рекрутменте полного цикла, включая финтех и крипто. В крипто-продукте закрывал Smart Contract, Backend, DevOps, ML/DL и C-level.
 По доменам последний год плотно работал с trading-сегментом и HFT-командами. Прекрасно разбираюсь в технических и бизнесовых ролях, больше подробностей в CV.
 Буду рад созвониться, если мой профиль подойдет, спасибо.""",
@@ -54,7 +54,7 @@ VOICE_SAMPLES = (
 )
 
 KEYS = ("all3", "86897", "139690189", "139623139", "93890", "93149")
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 SALARY = re.compile(
     r"₽|\$|€|руб|зарплат|з\s*/\s*п|оклад|salary|compensation|"
@@ -150,12 +150,14 @@ def letter_prompt(item: dict, analysis: dict, lines: list[str], cv: str, facts: 
         f"ФАКТЫ ПРОФИЛЯ:\n{json.dumps(facts, ensure_ascii=False)}\n\n"
         "Структура: приветствие, затем кто я в одной строке (роль и годы из CV). "
         "Далее 1-2 коротких абзаца: сначала ответь на главную задачу и прямую просьбу, "
-        "используй 1-2 конкретных факта из CV, включая его числа. Выбери из CV один случай, "
-        "который лучше всего отвечает на главную задачу или просьбу вакансии, и расскажи его "
-        "в 1-2 предложениях; ещё один факт - только если он отвечает на вторую задачу. "
+        "Дай 3-4 факта из CV, как в образце 2. Первым - факт, который прямо отвечает на "
+        "главную задачу вакансии из разбора (или на её прямую просьбу), потом остальные по "
+        "убыванию важности для этой вакансии. Объём как у образца 2. Используй числа из CV. "
+        "Формулировки бери из CV, а не из текста вакансии: слова вакансии в письмо не переноси, "
+        "кроме названия роли в первой строке. "
         "Пиши о своём опыте от первого лица. О вакансии - только в первой строке, как в образцах; "
         "не пересказывай вакансию и не объясняй, зачем приводишь факт. "
-        "Объём как у образцов: 4-7 строк, примерно 60-110 слов. Домены, инструменты и роли "
+        "Домены, инструменты и роли "
         "из образцов - только пример голоса; факты бери только из CV. "
         "Строки о формате работы и городе не пиши - их добавит код. "
         "Прошлый опыт - в прошедшем времени, настоящее время только для текущей роли. "
@@ -178,17 +180,10 @@ def judge_prompt(cv: str, facts: dict, letter: str, vacancy: str) -> str:
         f"CV:\n{cv}\nФАКТЫ ПРОФИЛЯ:\n{json.dumps(facts, ensure_ascii=False)}\n"
         f"ВАКАНСИЯ (куда пишем):\n{vacancy}\nПИСЬМО:\n{letter}\n"
         "Ищи только три класса: 1) новый факт: домен, задача, инструмент, роль, результат, "
-        "обязанность или мотив, отсутствующие в источнике; требование вакансии, выданное за "
-        "качество кандидата без подтверждения в CV (например, глубокое понимание опыта кандидатов "
-        "или сорсинг через LinkedIn и Telegram); 2) завышение роли, уровня или "
+        "обязанность или мотив, отсутствующие в источнике; 2) завышение роли, уровня или "
         "ответственности: координация не руководство, участие не единоличное владение, "
-        "доработка существующего не создание с нуля; настоящее время о прошлой роли с датой "
-        "окончания (например, веду, закрываю), допустимое только для текущей роли в CV "
-        "(настоящее время/present); масштаб команды или функции, выданный за личную нагрузку "
-        "(например, веду до 35 вакансий вместо результата команды); внедрил и сделал могут "
-        "быть синонимами; 3) подмена смысла, в том числе этапа процесса или объекта работы; "
-        "объединение фактов разных мест работы или периодов в одну фразу или историю, "
-        "будто они происходили вместе. "
+        "доработка существующего не создание с нуля; внедрил и сделал могут быть синонимами; "
+        "3) подмена смысла, в том числе этапа процесса или объекта работы. "
         "Не считай расхождением синонимы без смены уровня, перефраз, пропуск деталей, "
         "смену порядка слов, расшифровку без смены смысла, приветствие, завершение, "
         "строки формата и города. Упоминания самой вакансии, нанимающей компании, её домена, "
@@ -250,6 +245,39 @@ def prepare_body(body: str, profile, item: dict) -> str:
     else:
         lines.extend(format_lines(profile, item["text"], item["russian"]))
     return "\n".join(lines)
+
+
+def vacancy_copy(letter_body: str, vacancy_text: str, cv_text: str) -> list[str]:
+    lines = letter_body.splitlines()
+    if lines and re.match(r"^\s*(?:Тема|Subject):", lines[0], re.I):
+        lines = lines[1:]
+    first = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
+    words = re.findall(r"\w+", "\n".join(lines[first + 1:]))
+    lowered = [word.lower() for word in words]
+
+    def grams(text: str) -> set[tuple[str, ...]]:
+        tokens = re.findall(r"\w+", text.lower())
+        return {tuple(tokens[i:i + 4]) for i in range(len(tokens) - 3)}
+
+    copied = grams(vacancy_text) - grams(cv_text)
+    covered = [False] * len(words)
+    for i in range(len(words) - 3):
+        if tuple(lowered[i:i + 4]) in copied:
+            covered[i:i + 4] = [True] * 4
+    fragments = []
+    seen = set()
+    start = None
+    for i, marked in enumerate([*covered, False]):
+        if marked and start is None:
+            start = i
+        elif not marked and start is not None:
+            fragment = " ".join(words[start:i])
+            normalized = " ".join(lowered[start:i])
+            if normalized not in seen:
+                fragments.append(fragment)
+                seen.add(normalized)
+            start = None
+    return fragments
 
 
 def code_checks(text: str, cv: str, names: list[str]) -> list[str]:
@@ -386,9 +414,12 @@ def generate_letter(cache: Cache, gen, model: str, item: dict, analysis: dict,
         reply = gen._call(model, prompt, 700, temperature=temp)
         subject, body, failures = split_letter(reply, item["email"])
         body_is_russian = is_russian(body)
-        body = prepare_body(body, profile, item)
         if not body and "письмо: пустой текст" not in failures:
             failures.append("письмо: пустой текст")
+        copied = vacancy_copy(body, item["text"], all_cv)
+        if copied:
+            failures.append("перенос из вакансии: " + ", ".join(f"«{fragment}»" for fragment in copied))
+        body = prepare_body(body, profile, item)
         if body_is_russian != item["russian"]:
             failures.append("язык: письмо не на языке вакансии")
         whole = "\n".join(x for x in (subject, body) if x)
@@ -419,6 +450,23 @@ def generate_builder(cache: Cache, gen, install, profile, voice: dict, item: dic
     return entry
 
 
+def render_previous(cache: Cache, key: str, temp: float, version: str, run: str) -> list[str]:
+    attempts = cache.entries.get(f"{key}|letter|{temp}|{version}", {}).get("attempts", [])
+    out = [f"### Письмо {run}", ""]
+    if attempts:
+        final = attempts[-1]
+        text = "\n".join(x for x in (final["subject"], final["body"]) if x)
+        if final.get("telegram"):
+            text = f"{text}\nTelegram: {final['telegram']}".strip()
+        out.extend(["```text", text, "```"])
+        if final.get("failures"):
+            out.append("НЕ ПРОШЛО: " + "; ".join(final["failures"]))
+    else:
+        out.append("нет в кэше")
+    out.append("")
+    return out
+
+
 def render(items: list[dict], cache: Cache, model: str, temps: list[float],
            lines_by_key: dict, limited: bool, skip_builder: bool) -> str:
     total = {stage: 0 for stage in cache.run}
@@ -433,7 +481,7 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
            "Счёт вызовов - по вызовам `_call`; внутренние повторы клиента при сбое сети в счёт не входят.",
            f"PROMPT_VERSION: {PROMPT_VERSION}; температуры: {', '.join(map(str, temps))}",
            "Конструктор не перезапускался." if skip_builder else "Конструктор включен.", "",
-           "## Образцы голоса (обновлены по решению 86а)", ""]
+           "## Образцы голоса (r3: образец 1 - нейтральная первая строка, решение 92а)", ""]
     for sample in VOICE_SAMPLES:
         out.extend(["```text", sample, "```", ""])
     out.extend(["_Итог: дописывается вручную после вычитки._", ""])
@@ -450,7 +498,7 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
         for temp in temps:
             entry = cache.entries.get(f"{key}|letter|{temp}|{PROMPT_VERSION}", {})
             attempts = entry.get("attempts", [])
-            out.extend(["### Новое письмо (r2)", "", f"Температура: {temp}", ""])
+            out.extend(["### Новое письмо (r3)", "", f"Температура: {temp}", ""])
             if attempts:
                 final = attempts[-1]
                 text = "\n".join(x for x in (final["subject"], final["body"]) if x)
@@ -470,19 +518,8 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
             else:
                 out.append("Не выполнено.")
             out.append("")
-            previous = cache.entries.get(f"{key}|letter|{temp}|v2", {}).get("attempts", [])
-            out.extend(["### Письмо первого прогона", ""])
-            if previous:
-                final = previous[-1]
-                text = "\n".join(x for x in (final["subject"], final["body"]) if x)
-                if final.get("telegram"):
-                    text = f"{text}\nTelegram: {final['telegram']}".strip()
-                out.extend(["```text", text, "```"])
-                if final.get("failures"):
-                    out.append("НЕ ПРОШЛО: " + "; ".join(final["failures"]))
-            else:
-                out.append("нет в кэше")
-            out.append("")
+            out.extend(render_previous(cache, key, temp, "v3", "r2"))
+            out.extend(render_previous(cache, key, temp, "v2", "r1"))
         builder = cache.entries.get(f"{key}|builder|shared", {})
         out.extend(["<details><summary>Конструктор (из первого прогона)</summary>", "", "```text",
                     builder.get("letter", "Пропущен." if skip_builder else "Не выполнено."),
@@ -502,7 +539,7 @@ def main() -> int:
     parser.add_argument("--cache", required=True)
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--skip-builder", action="store_true")
-    parser.add_argument("--out", default="letters-eval-23nov-74a-r2.md")
+    parser.add_argument("--out", default="letters-eval-23nov-74a-r3.md")
     args = parser.parse_args()
     keys = [key.strip() for key in args.vacancies.split(",") if key.strip()]
     if not keys or any(key not in KEYS for key in keys) or args.max_calls < 0:

@@ -392,15 +392,20 @@ def _is_prose_line(line: str, abbreviations: Sequence[str] = ABBREVIATIONS) -> b
     return not (ending[-1] == "." and ending.split()[-1].lower() in {a.lower() for a in abbreviations})
 
 
-def _period_role_text(line: str, match: re.Match, abbreviations: Sequence[str],
-                      previous_end: int | None = None) -> str:
-    """Строка до конца предложения с датой, начиная после предыдущего периода той же строки."""
+def _period_role_text(line: str, matches: list[re.Match], index: int, abbreviations: Sequence[str]) -> str:
+    """Текст роли с границами по соседним периодам и предложениям строки."""
+    match = matches[index]
+    previous_end = matches[index - 1].end() if index else None
+    next_match = matches[index + 1] if index + 1 < len(matches) else None
+    date_first = not re.search(r"\w", line[:matches[0].start()])
     offset = start = 0
     for part, sep in _split_sentences(line, abbreviations):
         end = offset + len(part)
         if previous_end is not None and offset < previous_end <= end:
-            start = previous_end if match.end() <= end else end + len(sep)
+            start = (match.start() if date_first else previous_end) if match.end() <= end else end + len(sep)
         if match.end() <= end:
+            if next_match is not None and next_match.end() <= end:
+                end = next_match.start() if date_first else match.end()
             return line[start:end]
         offset = end + len(sep)
     return line[start:]
@@ -411,9 +416,8 @@ def parse_jobs(cv_text: str, today: date, abbreviations: Sequence[str] = ABBREVI
     lines = (cv_text or "").split("\n")
     jobs = []
     for i, line in enumerate(lines):
-        previous_end = None
-        for m in _PERIOD.finditer(line):
-            prior_end, previous_end = previous_end, m.end()
+        matches = list(_PERIOD.finditer(line))
+        for index, m in enumerate(matches):
             start = _ordinal(int(m.group("y1")), _month(m.group("m1")))
             if m.group("now"):
                 end = today.year + (today.month - 1) / 12
@@ -423,7 +427,7 @@ def parse_jobs(cv_text: str, today: date, abbreviations: Sequence[str] = ABBREVI
                 end = _ordinal(int(m.group("y2b")), None)
             if end < start:
                 continue
-            around = [(_period_role_text(lines[j], m, abbreviations, prior_end) if j == i else lines[j])
+            around = [(_period_role_text(lines[j], matches, index, abbreviations) if j == i else lines[j])
                       for j in range(max(0, i - 1), min(len(lines), i + 3))
                       if len(lines[j]) <= 140 and (j == i or not _is_prose_line(lines[j], abbreviations))]
             jobs.append(Job(i + 1, start, end, " ".join(around)))

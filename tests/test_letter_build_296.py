@@ -24,6 +24,7 @@ def test_fixture_years(filename, specialty):
     ("Acme 2019 - 2021\nSr. Recruiter\n", "Recruiter", 2),
     ("Recruiter. 2019 - 2021", "Recruiter", 2),
     ("Acme Co. Recruiter 2019 - 2021", "Recruiter", 2),
+    ("Acme 2019 - 2021 Recruiter", "Recruiter", 2),
 ])
 def test_role_years(text, specialty, years):
     assert specialty_years(text, specialty, TODAY) == years
@@ -57,9 +58,25 @@ def test_multiple_periods_on_one_line(specialty, years):
     assert "Recruiter" not in parse_jobs(text, TODAY)[1].role_text
 
 
-def test_multiple_periods_in_same_sentence():
-    text = "Recruiter (2020 - 2022), Sourcer 2018 - 2020"
-    role_text = parse_jobs(text, TODAY)[1].role_text
-    assert "Sourcer" in role_text
-    assert "Recruiter" not in role_text
+@pytest.mark.parametrize("text", [
+    "Recruiter (2020 - 2022), Sourcer 2018 - 2020",
+    "2020 - 2022 Recruiter, 2018 - 2020 Sourcer",
+])
+def test_multiple_periods_in_same_sentence(text):
+    jobs = parse_jobs(text, TODAY)
+    assert "Recruiter" in jobs[0].role_text
+    assert "Sourcer" not in jobs[0].role_text
+    assert "Sourcer" in jobs[1].role_text
+    assert "Recruiter" not in jobs[1].role_text
     assert specialty_years(text, "Recruiter", TODAY) == 2
+    assert specialty_years(text, "Sourcer", TODAY) == 2
+
+
+def test_skipped_period_still_bounds_roles():
+    text = "Recruiter 2020 - 2022, Chef 2024 - 2023, Sourcer 2018 - 2020"
+    jobs = parse_jobs(text, TODAY)
+    assert len(jobs) == 2
+    assert "Chef" not in jobs[0].role_text
+    assert "Chef" not in jobs[1].role_text
+    assert specialty_years(text, "Recruiter", TODAY) == 2
+    assert specialty_years(text, "Sourcer", TODAY) == 2

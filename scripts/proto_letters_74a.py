@@ -16,7 +16,11 @@ from core.config import Settings  # noqa: E402
 from core.cv_read import read_cv  # noqa: E402
 from core.letter_build import parse_judge  # noqa: E402
 from core.letter_lang import is_russian  # noqa: E402
+from core.relocation import work_format  # noqa: E402
+from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, read_selection  # noqa: E402
 from core.text_gen import (  # noqa: E402
+    _REMOTE_LINE,
+    _REMOTE_LINE_FULL,
     _scoring_attr,
     _where,
     build_textgen,
@@ -36,25 +40,21 @@ ALL3_TEXT = """💰 180 000 – 280 000 ₽ на руки (≈ 2 000–3 000 €
 VOICE_SAMPLES = (
     """Добрый день. Увидел вакансию IT-рекрутера / HR-менеджера в Payteria - откликаюсь.
 6 лет в IT-рекрутменте полного цикла, включая финтех и крипто. В крипто-продукте закрывал Smart Contract, Backend, DevOps, ML/DL и C-level.
-По доменным областям плотно работал с High-Risk и Performance Marketing последний год. Прекрасно разбираюсь в технических и бизнесовых ролях, больше подробностей в CV.
+По доменам последний год плотно работал с trading-сегментом и HFT-командами. Прекрасно разбираюсь в технических и бизнесовых ролях, больше подробностей в CV.
 Буду рад созвониться, если мой профиль подойдет, спасибо.""",
     """Здравствуйте! Увидел вакансию руководителя направления по подбору в БКС Банк.
 6 лет в рекрутменте, специализация - C-level и hard-to-fill в финтехе, крипте, HFT. Executive search: закрыл 6 из 6 мандатов C-level (CEO, COO, CMO, CPO). Английский C1.
 Имею опыт выстраивания процессов в IT-кластере банка.
 Запускал recruitment-as-a-service: нанял и обучил команду из 5, внедрил KPI и бонусы, командный результат 6,3 оффера/мес при 66% acceptance на hard-to-fill. В IT-кластере необанка команда из 4 рекрутеров закрывала 12 офферов/мес, кластер вырос вдвое до 200 человек.
-Рассматриваю удаленную, полную занятость.
-Нахожусь в Ереване.
 Буду рад созвониться, если профиль подойдет, спасибо.""",
     """Здравствуйте!
-Ищу роль IT-рекрутера полного цикла, 6 лет в подборе и executive search. Работал с доменами Fintech / Hft / Crypto / E-com и другими, основной упор на технические и high-value бизнесовые роли.
-В продуктовой компании адаптировал ClickUp и Airtable под внешних заказчиков и внедрил AI-агента ранжирования кандидатов: первая выборка в день запроса вместо ~2 дней. Там же работал с доменами iGaming и affiliate, закрывал digital / C-lvl / BD.
-Рассматриваю удаленную, полную занятость.
-Нахожусь в Ереване.
+Ищу роль IT-рекрутера полного цикла, 6 лет в подборе и executive search. Работал с доменами Fintech / Hft / Crypto / Trading, основной упор на технические и high-value бизнесовые роли.
+В продуктовой компании перестроил процесс найма под внешних заказчиков и настроил под него новую ATS. Там же закрывал C-level и редкие роли для клиентов в финтехе и крипте.
 Буду рад пообщаться, если мой профиль подойдет.""",
 )
 
 KEYS = ("all3", "86897", "139690189", "139623139", "93890", "93149")
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 SALARY = re.compile(
     r"₽|\$|€|руб|зарплат|з\s*/\s*п|оклад|salary|compensation|"
@@ -156,16 +156,16 @@ def letter_prompt(item: dict, analysis: dict, lines: list[str], cv: str, facts: 
         "Пиши о своём опыте от первого лица. О вакансии - только в первой строке, как в образцах; "
         "не пересказывай вакансию и не объясняй, зачем приводишь факт. "
         "Объём как у образцов: 4-7 строк, примерно 60-110 слов. Домены, инструменты и роли "
-        "из образцов (например High-Risk, affiliate, ClickUp, BD) - только пример голоса; "
-        "в письмо бери их, только если они есть в CV. Если вакансия удалённая или формат "
-        "не указан - строка формата из профиля (как 'Рассматриваю удаленную, полную занятость.') "
-        "и строка местоположения ('Нахожусь <фраза местоположения>.'). Если вакансия в офисе "
-        "или гибрид - только строка местоположения, без строки формата. Для английского письма "
-        "используй английские формулировки, в том числе 'Based <location phrase>.'. "
-        "Готовность к переезду в страну утверждай только если она явно указана в CV. "
-        "Заверши коротко, как в образцах. Прошлых работодателей называй по типу продукта "
+        "из образцов - только пример голоса; факты бери только из CV. "
+        "Строки о формате работы и городе не пиши - их добавит код. "
+        "Прошлый опыт - в прошедшем времени, настоящее время только для текущей роли. "
+        "Цифры команды или функции называй командными ('команда закрывала...'). "
+        "Каждый факт - со своим местом работы, факты из разных мест не соединяй в одну фразу. "
+        "О себе пиши только то, что есть в CV; требования вакансии не пересказывай как свои качества. "
+        + ("Письмо пиши на русском языке. " if item["russian"] else "Write the letter in English. ")
+        + "Заверши коротко, как в образцах. Прошлых работодателей называй по типу продукта "
         "или домена, без названий компаний. Не упоминай зарплату и деньги. Между словами "
-        "используй дефис с пробелами: ' - '. Пиши на языке вакансии, сохраняя голос. "
+        "используй дефис с пробелами: ' - '. Сохраняй голос. "
         "Пиши без буквы ё, как в образцах. "
         "Контакты и подпись не пиши: Telegram добавит код. "
         f"{subject} Ответ - только текст письма."
@@ -178,10 +178,17 @@ def judge_prompt(cv: str, facts: dict, letter: str, vacancy: str) -> str:
         f"CV:\n{cv}\nФАКТЫ ПРОФИЛЯ:\n{json.dumps(facts, ensure_ascii=False)}\n"
         f"ВАКАНСИЯ (куда пишем):\n{vacancy}\nПИСЬМО:\n{letter}\n"
         "Ищи только три класса: 1) новый факт: домен, задача, инструмент, роль, результат, "
-        "обязанность или мотив, отсутствующие в источнике; 2) завышение роли, уровня или "
+        "обязанность или мотив, отсутствующие в источнике; требование вакансии, выданное за "
+        "качество кандидата без подтверждения в CV (например, глубокое понимание опыта кандидатов "
+        "или сорсинг через LinkedIn и Telegram); 2) завышение роли, уровня или "
         "ответственности: координация не руководство, участие не единоличное владение, "
-        "доработка существующего не создание с нуля; внедрил и сделал могут быть синонимами; "
-        "3) подмена смысла, в том числе этапа процесса или объекта работы. "
+        "доработка существующего не создание с нуля; настоящее время о прошлой роли с датой "
+        "окончания (например, веду, закрываю), допустимое только для текущей роли в CV "
+        "(настоящее время/present); масштаб команды или функции, выданный за личную нагрузку "
+        "(например, веду до 35 вакансий вместо результата команды); внедрил и сделал могут "
+        "быть синонимами; 3) подмена смысла, в том числе этапа процесса или объекта работы; "
+        "объединение фактов разных мест работы или периодов в одну фразу или историю, "
+        "будто они происходили вместе. "
         "Не считай расхождением синонимы без смены уровня, перефраз, пропуск деталей, "
         "смену порядка слов, расшифровку без смены смысла, приветствие, завершение, "
         "строки формата и города. Упоминания самой вакансии, нанимающей компании, её домена, "
@@ -211,6 +218,40 @@ def split_letter(reply: str, email: bool) -> tuple[str, str, list[str]]:
     return subject, text, failures
 
 
+def format_lines(profile, vacancy_text: str, russian: bool) -> list[str]:
+    if not russian:
+        return []
+    fmt = work_format(vacancy_text)
+    remote_line = ""
+    if read_selection(_scoring_attr(profile, "format_preference"), FORMAT_PREFERENCES) == ("remote_only",):
+        employment = read_selection(_scoring_attr(profile, "employment_preference"), EMPLOYMENT_PREFERENCES)
+        remote_line = _REMOTE_LINE_FULL if employment == ("full_time",) else _REMOTE_LINE
+    where = _where(profile, True)
+    lines = [remote_line] if fmt in ("remote", "unclear") and remote_line else []
+    if where:
+        lines.append(f"Нахожусь {where}.")
+    return [line.replace("ё", "е").replace("Ё", "Е") for line in lines]
+
+
+def prepare_body(body: str, profile, item: dict) -> str:
+    lines = []
+    for line in body.splitlines():
+        cleaned = re.sub(
+            r"(^\s*|(?<=[.!?])\s+)(?:Рассматриваю удал|Нахожусь|Based in|I'm based|I am based)"
+            r"[^.!?]*[.!?]",
+            r"\1", line, flags=re.I,
+        )
+        if cleaned.strip() or cleaned == line:
+            lines.append(cleaned.strip() if cleaned != line else cleaned)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if sum(bool(line.strip()) for line in lines) >= 2:
+        lines[-1:-1] = format_lines(profile, item["text"], item["russian"])
+    else:
+        lines.extend(format_lines(profile, item["text"], item["russian"]))
+    return "\n".join(lines)
+
+
 def code_checks(text: str, cv: str, names: list[str]) -> list[str]:
     failures = []
     extra = sorted(numbers(text) - numbers(cv))
@@ -221,6 +262,8 @@ def code_checks(text: str, cv: str, names: list[str]) -> list[str]:
     )]
     if found:
         failures.append("названия работодателей: " + ", ".join(found))
+    if re.search(r",\s*(?:а\s+не\s|rather than\s|not\s+(?!only\b))", text, re.I):
+        failures.append("конструкция «X, а не Y»")
     if SALARY.search(text):
         failures.append("зарплата или валюта")
     if "—" in text:
@@ -314,7 +357,7 @@ def generate_analysis(cache: Cache, gen, model: str, item: dict, lines: list[str
 
 def generate_letter(cache: Cache, gen, model: str, item: dict, analysis: dict,
                     lines: list[str], cv: str, all_cv: str, facts: dict, names: list[str],
-                    temp: float) -> dict:
+                    temp: float, profile) -> dict:
     key = f"{item['key']}|letter|{temp}|{PROMPT_VERSION}"
     entry = cache.entry(key)
     attempts = entry.setdefault("attempts", [])
@@ -342,6 +385,12 @@ def generate_letter(cache: Cache, gen, model: str, item: dict, analysis: dict,
         cache.stage = "letter"
         reply = gen._call(model, prompt, 700, temperature=temp)
         subject, body, failures = split_letter(reply, item["email"])
+        body_is_russian = is_russian(body)
+        body = prepare_body(body, profile, item)
+        if not body and "письмо: пустой текст" not in failures:
+            failures.append("письмо: пустой текст")
+        if body_is_russian != item["russian"]:
+            failures.append("язык: письмо не на языке вакансии")
         whole = "\n".join(x for x in (subject, body) if x)
         failures.extend(code_checks(whole, all_cv, names))
         attempt = {"subject": subject, "body": body, "telegram": facts["telegram"],
@@ -382,8 +431,12 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
            f"Вызовы за запуск: {sum(cache.run.values())} ({counts(cache.run)}).",
            f"Всего с кэшем: {sum(total.values())} ({counts(total)}).",
            "Счёт вызовов - по вызовам `_call`; внутренние повторы клиента при сбое сети в счёт не входят.",
-           f"Температуры: {', '.join(map(str, temps))}", "",
-           "_Итог: дописывается вручную после вычитки._", ""]
+           f"PROMPT_VERSION: {PROMPT_VERSION}; температуры: {', '.join(map(str, temps))}",
+           "Конструктор не перезапускался." if skip_builder else "Конструктор включен.", "",
+           "## Образцы голоса (обновлены по решению 86а)", ""]
+    for sample in VOICE_SAMPLES:
+        out.extend(["```text", sample, "```", ""])
+    out.extend(["_Итог: дописывается вручную после вычитки._", ""])
     if limited:
         out.extend(["**лимит вызовов исчерпан**", ""])
     for item in items:
@@ -397,13 +450,16 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
         for temp in temps:
             entry = cache.entries.get(f"{key}|letter|{temp}|{PROMPT_VERSION}", {})
             attempts = entry.get("attempts", [])
-            out.extend([f"### Новая схема · {temp}", ""])
+            out.extend(["### Новое письмо (r2)", "", f"Температура: {temp}", ""])
             if attempts:
                 final = attempts[-1]
                 text = "\n".join(x for x in (final["subject"], final["body"]) if x)
                 if final.get("telegram"):
                     text = f"{text}\nTelegram: {final['telegram']}".strip()
-                out.extend(["```text", text, "```", f"Попыток: {len(attempts)}."])
+                out.extend(["```text", text, "```"])
+                if final["failures"]:
+                    out.append(f"**НЕ ПРОШЛО: {'; '.join(final['failures'])}**")
+                out.append(f"Попыток: {len(attempts)}.")
                 for i, attempt in enumerate(attempts, 1):
                     failures = attempt["failures"][:]
                     if not failures and not attempt["judged"]:
@@ -414,10 +470,23 @@ def render(items: list[dict], cache: Cache, model: str, temps: list[float],
             else:
                 out.append("Не выполнено.")
             out.append("")
+            previous = cache.entries.get(f"{key}|letter|{temp}|v2", {}).get("attempts", [])
+            out.extend(["### Письмо первого прогона", ""])
+            if previous:
+                final = previous[-1]
+                text = "\n".join(x for x in (final["subject"], final["body"]) if x)
+                if final.get("telegram"):
+                    text = f"{text}\nTelegram: {final['telegram']}".strip()
+                out.extend(["```text", text, "```"])
+                if final.get("failures"):
+                    out.append("НЕ ПРОШЛО: " + "; ".join(final["failures"]))
+            else:
+                out.append("нет в кэше")
+            out.append("")
         builder = cache.entries.get(f"{key}|builder|shared", {})
-        out.extend(["### Конструктор", "", "```text",
+        out.extend(["<details><summary>Конструктор (из первого прогона)</summary>", "", "```text",
                     builder.get("letter", "Пропущен." if skip_builder else "Не выполнено."),
-                    "```", "", "<details><summary>Вакансия</summary>", "",
+                    "```", "", "</details>", "", "<details><summary>Вакансия</summary>", "",
                     item["text"][:1500], "", "</details>", ""])
     return "\n".join(out)
 
@@ -433,7 +502,7 @@ def main() -> int:
     parser.add_argument("--cache", required=True)
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--skip-builder", action="store_true")
-    parser.add_argument("--out", default="letters-eval-23nov-74a.md")
+    parser.add_argument("--out", default="letters-eval-23nov-74a-r2.md")
     args = parser.parse_args()
     keys = [key.strip() for key in args.vacancies.split(",") if key.strip()]
     if not keys or any(key not in KEYS for key in keys) or args.max_calls < 0:
@@ -479,7 +548,7 @@ def main() -> int:
             facts = profile_facts(profile, item["russian"])
             for temp in temps:
                 generate_letter(cache, gen, model, item, analysis["analysis"], lines[key], cvs[key],
-                                all_cv, facts, profile_company_names(profile), temp)
+                                all_cv, facts, profile_company_names(profile), temp, profile)
             if not args.skip_builder:
                 generate_builder(cache, gen, install, profile, voice, item, cv_texts)
     except CallLimit:

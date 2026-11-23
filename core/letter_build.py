@@ -535,8 +535,8 @@ _RU_PATRONYMIC_END = re.compile(r"(?:ович|евич|ич|овна|евна|и
 
 
 def first_name(full_name: str, russian: bool) -> str:
-    """Имя для представления: в полном русском ФИО — по позиции отчества; в «имя фамилия» — первое слово. Если порядок русской
-    записи неоднозначен, возвращает пустое имя; в английском письме имя кириллицей транслитерируется."""
+    """Имя для представления: одно слово или «имя фамилия» — первое; в полном русском ФИО — по позиции отчества. Если первое
+    слово похоже на фамилию, а второе — нет, порядок неоднозначен и возвращается пустое имя; для английского — транслитерация."""
     words = (full_name or "").split()
     name = words[0] if words else ""
     if re.search(r"[А-Яа-яЁё]", full_name or ""):
@@ -544,7 +544,8 @@ def first_name(full_name: str, russian: bool) -> str:
             name = words[0]
         elif len(words) == 3 and _RU_PATRONYMIC_END.search(words[2]):
             name = words[1]
-        elif len(words) != 2 or not _RU_SURNAME_END.search(words[1]):
+        elif ((len(words) == 2 and _RU_SURNAME_END.search(words[0]) and not _RU_SURNAME_END.search(words[1]))
+              or len(words) > 2):
             name = ""
     if russian or not re.search(r"[А-Яа-яЁё]", name):
         return name

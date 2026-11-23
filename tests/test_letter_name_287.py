@@ -19,10 +19,13 @@ from core import letter_build as lb
     ("Константин Валентинов", "Константин"),
     ("Яков Сидоров", "Яков"),
     ("Олег Шевченко", "Олег"),
+    ("Олег Ким", "Олег"),
+    ("Анна Ли", "Анна"),
+    ("Виктор", "Виктор"),
     ("John Smith", "John"),
     ("Кузнецов Олег", ""),
     ("Шевченко Олег", ""),
-    ("Кузнецов", ""),
+    ("Кузнецов", "Кузнецов"),
 ])
 def test_first_name_full_and_ambiguous_russian_names(full_name, expected):
     assert lb.first_name(full_name, russian=True) == expected

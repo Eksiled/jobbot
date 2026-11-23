@@ -19,6 +19,11 @@ def make_install(tmp_path):
     return live.Install(tmp_path, c.Config(), {"smk": _profile(), "smk2": _profile()})
 
 
+def test_life_ctx_disables_real_resolve_delays(tmp_path):
+    ctx = channels._life_ctx(make_install(tmp_path), object(), channels._LifeClient())
+    assert ctx.app.cfg.tg_resolve.gap_seconds == [0, 0]
+
+
 def _status(results, needle):
     found = [r for r in results if needle in r.what]
     assert len(found) == 1, [r.what for r in results]

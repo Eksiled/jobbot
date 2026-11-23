@@ -394,12 +394,12 @@ def _is_prose_line(line: str, abbreviations: Sequence[str] = ABBREVIATIONS) -> b
 
 def _period_role_text(line: str, match: re.Match, abbreviations: Sequence[str],
                       previous_end: int | None = None) -> str:
-    """Строка до конца предложения с периодом включительно."""
+    """Строка до конца предложения с датой, начиная после предыдущего периода той же строки."""
     offset = start = 0
     for part, sep in _split_sentences(line, abbreviations):
         end = offset + len(part)
         if previous_end is not None and offset < previous_end <= end:
-            start = end + len(sep)
+            start = previous_end if match.end() <= end else end + len(sep)
         if match.end() <= end:
             return line[start:end]
         offset = end + len(sep)

@@ -55,3 +55,11 @@ def test_multiple_periods_on_one_line(specialty, years):
     text = "Recruiter 2020 - 2022. Chef 2016 - 2020"
     assert specialty_years(text, specialty, TODAY) == years
     assert "Recruiter" not in parse_jobs(text, TODAY)[1].role_text
+
+
+def test_multiple_periods_in_same_sentence():
+    text = "Recruiter (2020 - 2022), Sourcer 2018 - 2020"
+    role_text = parse_jobs(text, TODAY)[1].role_text
+    assert "Sourcer" in role_text
+    assert "Recruiter" not in role_text
+    assert specialty_years(text, "Recruiter", TODAY) == 2

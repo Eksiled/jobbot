@@ -234,6 +234,7 @@ def extract_contact(text: str) -> str | None:
 
 
 _RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_RE_PROMO_ADMIN = re.compile(r"\b(?:реклам\w*|сотрудничеств\w*|ads|advertising|advertise|admin)\b", re.I)
 _RE_URL = re.compile(r"https?://[^\s)>\]\"']+")
 _RE_BARE_TME_URL = re.compile(r"(?:t|telegram)\.me/[^\s)>\]\"']+", re.I)
 _RE_APPLY_CTA = re.compile(
@@ -244,6 +245,12 @@ _RE_APPLY_CTA = re.compile(
 _APPLY_CTA_SYMBOLS = ("📩", "✉")
 APPLY_TAIL_LINES = 2
 APPLY_CTA_LOOKBACK_LINES = 3
+
+
+def _is_promo_admin_line(line: str) -> bool:
+    for pattern in (_RE_EMAIL, _RE_URL, _RE_BARE_TME_URL, _RE_USERNAME):
+        line = pattern.sub(" ", line)
+    return bool(_RE_PROMO_ADMIN.search(line))
 
 
 def extract_emails(text: str) -> list[str]:
@@ -279,7 +286,7 @@ def _telegram_contacts_only_in_tail(text: str) -> bool:
             for m in _RE_TME.finditer(part)
         )
 
-    tail = "\n".join(lines[-APPLY_TAIL_LINES:])
+    tail = "\n".join(line for line in lines[-APPLY_TAIL_LINES:] if not _is_promo_admin_line(line))
     if _RE_EMAIL.search(tail) and has_contact(tail, include_posts=False):
         return False
 
@@ -341,8 +348,11 @@ def classify_apply(
                 return "hh", hh
             if li:
                 return "linkedin", li
-            if emails:
-                return "email", emails[0]
+            apply_emails = extract_emails("\n".join(
+                line for line in text.splitlines() if not _is_promo_admin_line(line)
+            ))
+            if apply_emails:
+                return "email", apply_emails[0]
             return "site", site
         return "telegram", tg_contact
     if hh:

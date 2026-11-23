@@ -1000,6 +1000,11 @@ def check_262(install: Install | None) -> list[Result]:
     return smoke_262.check_262(install)
 
 
+def check_296(install: Install | None) -> list[Result]:
+    from scripts import smoke_296
+    return smoke_296.check_296(install)
+
+
 def check_251(install: Install | None) -> list[Result]:
     """Смоук #7/#251 (единый гейт резолвов Telegram; аутрич без контакта; офлайн, БД `mode=ro`) — сценарии в `scripts/smoke_251.py`."""
     from scripts import smoke_251
@@ -1164,6 +1169,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
     results += run_check("#190", "смоук правил голоса (обучение, поток)", lambda: check_190(install))
     results += run_check("#262", "смоук письма-конструктора (блоки, проверки, судья; живая часть — 10 вакансий)", lambda: check_262(install))
+    results += run_check("#296", "смоук: стаж по специальности в представлении письма (живая часть — JOBBOT_SMOKE_LLM=1)", lambda: check_296(install))
     results += run_check("#252", "смоук: правила голоса не дублируют параметры манеры", lambda: check_252(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
     results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))

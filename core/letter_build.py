@@ -378,15 +378,42 @@ class Job:
     line: int
     start: float
     end: float
-    role_text: str      # строка периода и соседние строки-заголовки (для сверки со специальностью)
+    role_text: str      # строка до конца предложения с датой и соседние заголовки, без описательных предложений
 
 
-def parse_jobs(cv_text: str, today: date) -> list[Job]:
-    """Периоды работы из CV: строка с «Месяц ГГГГ - Месяц ГГГГ / настоящее время». Роль — эта строка и 3 соседние (заголовки)."""
+def _is_prose_line(line: str, abbreviations: Sequence[str] = ABBREVIATIONS) -> bool:
+    """Предложение или несколько предложений не считаются заголовком роли."""
+    if any(sep and part.endswith((".", "!", "?", "…"))
+           for part, sep in _split_sentences(line.strip(), abbreviations)):
+        return True
+    ending = line.rstrip().rstrip("\"'»”’)]} ")
+    if not ending or ending[-1] not in ".!?…":
+        return False
+    return not (ending[-1] == "." and ending.split()[-1].lower() in {a.lower() for a in abbreviations})
+
+
+def _period_role_text(line: str, match: re.Match, abbreviations: Sequence[str],
+                      previous_end: int | None = None) -> str:
+    """Строка до конца предложения с датой, начиная после предыдущего периода той же строки."""
+    offset = start = 0
+    for part, sep in _split_sentences(line, abbreviations):
+        end = offset + len(part)
+        if previous_end is not None and offset < previous_end <= end:
+            start = previous_end if match.end() <= end else end + len(sep)
+        if match.end() <= end:
+            return line[start:end]
+        offset = end + len(sep)
+    return line[start:]
+
+
+def parse_jobs(cv_text: str, today: date, abbreviations: Sequence[str] = ABBREVIATIONS) -> list[Job]:
+    """Периоды CV: роль — строка до конца предложения с датой и соседние заголовки, без описательных предложений."""
     lines = (cv_text or "").split("\n")
     jobs = []
     for i, line in enumerate(lines):
+        previous_end = None
         for m in _PERIOD.finditer(line):
+            prior_end, previous_end = previous_end, m.end()
             start = _ordinal(int(m.group("y1")), _month(m.group("m1")))
             if m.group("now"):
                 end = today.year + (today.month - 1) / 12
@@ -396,7 +423,9 @@ def parse_jobs(cv_text: str, today: date) -> list[Job]:
                 end = _ordinal(int(m.group("y2b")), None)
             if end < start:
                 continue
-            around = [lines[j] for j in range(max(0, i - 1), min(len(lines), i + 3)) if len(lines[j]) <= 140]
+            around = [(_period_role_text(lines[j], m, abbreviations, prior_end) if j == i else lines[j])
+                      for j in range(max(0, i - 1), min(len(lines), i + 3))
+                      if len(lines[j]) <= 140 and (j == i or not _is_prose_line(lines[j], abbreviations))]
             jobs.append(Job(i + 1, start, end, " ".join(around)))
     return jobs
 

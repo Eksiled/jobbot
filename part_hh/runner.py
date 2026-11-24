@@ -66,14 +66,7 @@ from core.scoring import (
 from core.scoring_v2 import format_accepting_profiles, profile_country
 from core.scoring_v2_shadow import v2_of
 from core.scoring_v2_shadow_io import scores_from_json, scoring_v2_enabled, v2_button_row, with_v2
-from core.text_gen import (
-    company_leak_warning,
-    cover_gap_warning,
-    letter_company_leaks,
-    letter_variant,
-    unanswered_warnings,
-    unchecked_warnings,
-)
+from core.text_gen import cover_gap_warning, letter_variant, validation_warnings
 from core.text_match import first_forbidden
 from core.timeutils import local_day_start_utc
 from part_hh import block, canary, parser, ranking
@@ -275,19 +268,16 @@ async def run_apply_dialog(ctx, *, vac_id, url, title, decide_card, triage_card:
                     variant = letter_variant(style_gate.voice_of(ctx))
                     cv_texts = await _cv_texts(ctx, chosen)
                     draft = await asyncio.to_thread(ctx.textgen.cover_letter_draft, text, profile, title=title, cfg=ctx.app.cfg, cv_texts=cv_texts)
-                    cover_cache[chosen] = (draft.text, variant, draft.low_facts, draft.intro, draft.unanswered, draft.unchecked)
-                cover, variant, low_facts, intro, unanswered, unchecked = cover_cache[chosen]
+                    cover_cache[chosen] = (draft.text, variant, validation_warnings(draft))
+                cover, variant, validation = cover_cache[chosen]
                 if not ctx.db.hh_save_cover_draft(vac_id, cover, variant=variant, profile_key=chosen):
                     await nf.send(f'⏭ Отклик на «{title}» отменён: статус уже изменился.')
                     return ApplyDialogOutcome('handled')
-                warns = _guard_cover(ctx, cover, salary, text, intro) + unanswered_warnings(unanswered) + unchecked_warnings(unchecked)
+                warns = _guard_cover(ctx, cover, salary, text) + validation
                 base = phrase_keys(cover, text)
                 header = _cover_header(base + 'Сопроводительное — отправляем отклик?', warns)
                 if warning:
                     header = f'{warning}\n\n{header}'
-                header = company_leak_warning(letter_company_leaks(cover, profile)) + header
-                if low_facts:      # #262: в CV не нашлось фактов под вакансию — письмо без доказательств, решает человек
-                    header = LOW_FACTS_WARNING + header
                 decision = await nf.confirm(
                     cover, header=header,
                     allow_edit=True, allow_back=True,
@@ -885,12 +875,9 @@ from core.hh_delivery import delivery_lock as _HH_CARD_LOCK  # noqa: E402 (по�
 
 
 async def _cv_texts(ctx, key) -> list[str]:
-    """Тексты CV профиля `key` для письма-конструктора (#262; язык письма выбирается по тексту)."""
+    """Тексты CV профиля `key` для письма целиком (#298; язык выбирается по тексту)."""
     cv_path = effective_cv_path(ctx, key)
     return await asyncio.to_thread(letter_cv.cv_texts, ctx.app.root, cv_path) if cv_path else []
-
-
-LOW_FACTS_WARNING = '⚠️ Мало фактов для письма: в резюме не нашлось строк под эту вакансию. Проверь письмо перед отправкой.\n\n'
 
 
 def _guard_cover(ctx, cover: str, salary_text: str = "", vacancy_text: str = "", intro: str = "") -> list[str]:
@@ -1463,9 +1450,6 @@ async def run_hh_cycle(ctx: AppContext, dry_run: bool = True,
                 # лениво: циклический импорт при старте main.py
                 from part_onboard import voice_learning_flow
                 voice_learning_flow.schedule(ctx, outcome.chosen_key)
-                from part_onboard import phrase_offer_flow
-                _row = ctx.db.hh_get(v['id'])
-                phrase_offer_flow.schedule(ctx, _row['bot_draft'] if _row and 'bot_draft' in _row.keys() else None, outcome.cover_text, outcome.chosen_key)
                 if res.get("letter_delivery_uncertain"):
                     await nf.send(f"✅ Отклик отправлен: {v['title']}, результат отправки "
                                   f"сопроводительного не подтверждён. Сначала проверь чат "
@@ -1756,8 +1740,6 @@ async def _handle_apply_result(ctx, vac_id, title, url, res, cover_text):
         # лениво: циклический импорт при старте main.py
         from part_onboard import voice_learning_flow
         voice_learning_flow.schedule(ctx, (row["letter_profile"] if row and "letter_profile" in row.keys() else None) or "")
-        from part_onboard import phrase_offer_flow
-        phrase_offer_flow.schedule(ctx, row['bot_draft'] if row and 'bot_draft' in row.keys() else None, cover_text, (row['letter_profile'] if row and 'letter_profile' in row.keys() else None) or None)
         if res.get("letter_delivery_uncertain"):
             await nf.send(f"✅ Отклик отправлен: {title}, результат отправки "
                           f"сопроводительного не подтверждён. Сначала проверь чат "

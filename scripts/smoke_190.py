@@ -83,7 +83,10 @@ def _recording_gen(install, live: bool):
         gen.generation_model = "model"
         gen._call = lambda model, prompt, *a, **k: (
             '{"lines": [1], "score": 80, "adjacent": false, "groups": []}' if "выбрать из его резюме" in prompt
-            else '{"ok": true, "issues": []}' if "проверяешь один абзац" in prompt
+            else '{"language":"ru","tasks":[{"task":"Подбор","cv_lines":[1]}],"asks":[]}'
+            if "Определи 1-2 конкретные главные задачи найма" in prompt
+            else '{"ok": true, "issues": []}'
+            if "Проверь целое письмо" in prompt or "проверяешь один абзац" in prompt
             else '{"title": ""}' if "Назови название должности" in prompt else "Закрывал вакансии для продуктовых команд.")
     gen.fallback = None
     prompts: list[str] = []
@@ -267,7 +270,8 @@ def _insert_sent(db, profile_key: str, index: int, at: str) -> None:
 def check_190_flow(install) -> list:
     """Ч3 НАСТОЯЩИМИ `voice_learning_flow` + `voice_rules_flow` на копии БД: 2 правленых письма профиля с манерой → фоновый разбор → экран
     «В последних письмах ты несколько раз правил(а)…» с ✅/⬜ → «💾» → голос в копии; отклонённое не предлагается снова; профиль без манеры — одно
-    сообщение про манеру, потом тишина; в промпте письма — страховка VOICE_RULES_GUARD. Нейросеть — заглушка (`JOBBOT_SMOKE_LLM=1`: 1 живой вызов
+    сообщение про манеру, потом тишина; в блоке манеры — страховка VOICE_RULES_GUARD (генератор #298 использует образцы профиля).
+    Нейросеть — заглушка (`JOBBOT_SMOKE_LLM=1`: 1 живой вызов
     по тем же парам; пусто — правила заглушки). Боевая БД только `mode=ro`, Telegram — фейк."""
     import asyncio
     import tempfile
@@ -377,20 +381,13 @@ def check_190_flow(install) -> list:
             ok_save = toggled and set(confirmed) == {*vr.confirmed_texts(voice), *rules[1:]} and rules[0] in rejected and saved.get("manner") == voice.get("manner") and not db.get_meta(flow.DRAFT_KEY)
             results.append((s.ok if ok_save else s.fail)(section, "переключатель ⬜ + «💾»: подтверждённое в голосе копии, отклонённое — в rejected, манера цела",
                                                          f"подтверждено {confirmed}, отклонено {rejected}" if ok_save else f"toggled={toggled}, confirmed={confirmed}, rejected={rejected}, alerts={cb.alerts}"))
-            # подтверждённое видно в списке «🧬 Правила голоса» и в следующих письмах (страховка VOICE_RULES_GUARD)
+            # Подтверждённое остаётся в списке и блоке манеры; генератор #298 использует образцы профиля, не этот блок.
             listing = flow.current_text(ctx)
             block = manner_block(person_voice.load(db), russian=True)
-            gen2, prompts = _recording_gen(install, False)
-            gen2.db = db
-            profile = install.profiles[profile_key]
-            vacancy, _ = _vacancy_text(install)
-            no_check = install.cfg.model_copy(deep=True)
-            gen2.cover_letter(vacancy, profile, cfg=no_check, cv_texts=[SAMPLE_CV])
-            joined = "\n".join(prompts).replace(vacancy, "")
-            seen = bool(confirmed) and all(t in listing and t in block and t in joined for t in confirmed) and VOICE_RULES_GUARD in joined
-            results.append((s.ok if seen else s.fail)(section, "подтверждённое видно в «🧬 Правила голоса» и в промпте следующего письма + страховка VOICE_RULES_GUARD",
-                                                      "список, блок манеры и промпт содержат правило; страховка в промпте" if seen
-                                                      else f"в списке={all(t in listing for t in confirmed)}, в промпте={all(t in joined for t in confirmed)}, страховка={VOICE_RULES_GUARD in joined}"))
+            seen = bool(confirmed) and all(t in listing and t in block for t in confirmed) and VOICE_RULES_GUARD in block
+            results.append((s.ok if seen else s.fail)(section, "подтверждённое видно в «🧬 Правила голоса» и блоке манеры + страховка VOICE_RULES_GUARD",
+                                                      "список и блок манеры содержат правила; страховка на месте" if seen
+                                                      else f"в списке={all(t in listing for t in confirmed)}, в блоке={all(t in block for t in confirmed)}, страховка={VOICE_RULES_GUARD in block}"))
             # отклонённое больше не предлагается: следующая порция правок → known содержит и принятое, и отклонённое
             for i in range(every):
                 _insert_sent(db, profile_key, every + i, (now + timedelta(minutes=10 + i)).isoformat())

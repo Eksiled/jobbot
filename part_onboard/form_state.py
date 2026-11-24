@@ -534,6 +534,17 @@ def summary_view(draft: dict, refs: Refs) -> Msg:
     return Msg("\n".join(lines), rows)
 
 
+def summary_messages(draft: dict, refs: Refs) -> list[Msg]:
+    """Full source letters first, then the compact summary with its correction buttons."""
+    samples = summary_values(draft).get("letter_samples") or []
+    messages = []
+    for index, sample in enumerate(samples, 1):
+        text = f"Образец письма {index}:\n\n{sample}"
+        messages.extend(Msg(text[start:start + 4096]) for start in range(0, len(text), 4096))
+    messages.append(summary_view(draft, refs))
+    return messages
+
+
 def fix_pick_view(draft: dict) -> Msg:
     buttons = [(item.title, f"{PREFIX}fp:{_fi(item)}") for item in active_fields(effective_profile(draft))]
     return Msg("Какое поле исправить?", _chunk(buttons) + [[("Назад", CB_FIX_BACK)]])
@@ -541,7 +552,7 @@ def fix_pick_view(draft: dict) -> Msg:
 
 def current_view(draft: dict, refs: Refs) -> list[Msg]:
     if draft["step"] == STEP_SUMMARY:
-        return [summary_view(draft, refs)]
+        return summary_messages(draft, refs)
     if draft["step"] == STEP_FIX_PICK:
         return [fix_pick_view(draft)]
     return [followup_view(draft) if draft["followup"] else field_view(draft, refs)]
@@ -664,7 +675,7 @@ def _go_on(draft: dict, refs: Refs, assist) -> list[Msg]:
 def _to_summary(draft: dict, refs: Refs) -> list[Msg]:
     draft.update(step=STEP_SUMMARY, field=None, followup=None, return_to_summary=False)
     _clear_hints(draft)
-    return [summary_view(draft, refs)]
+    return summary_messages(draft, refs)
 
 
 def start(draft: dict, refs: Refs, assist) -> Result:

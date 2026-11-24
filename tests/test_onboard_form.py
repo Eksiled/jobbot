@@ -119,6 +119,8 @@ def answers():
         "employment_preference": "contract",
         "salary_expectations": {"amount": 2000, "currency": "USD", "period": "month"},
         "languages": ["английский B2"],
+        "letter_samples": ["Здравствуйте! Это первый полный образец моего письма рекрутёру с достаточной длиной.",
+                           "Добрый день! Это второй полный образец моего письма рекрутёру с достаточной длиной."],
     }
 
 
@@ -126,7 +128,7 @@ def test_fields_and_coverage():
     keys = [
         "direction", "target_roles", "grade", "adjacent_roles", "filter_keywords", "format_preference",
         "location_country", "location_phrase_ru", "location_phrase_en", "relocation_ready", "citizenship", "employment_preference", "salary_expectations",
-        "languages", "target_domains", "contacts",
+        "languages", "letter_samples", "target_domains", "contacts",
     ]
     assert [f.key for f in form.FIELDS] == keys
     assert len(set(keys)) == len(keys)

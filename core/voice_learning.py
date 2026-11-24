@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.letter_pairs import was_edited
-from core.letter_phrases import learnable
 from core.voice import mask_text
 
 PROMPT = (
@@ -46,14 +45,15 @@ class EditedPair:
 def edited_pairs(rows: Iterable[Mapping[str, Any]]) -> list[EditedPair]:
     """Rows `{profile_key, sent_at, bot_draft, final}` -> pairs that were really edited.
 
-    Rows without profile or send time, without a draft/final, or unchanged are dropped (the profile is never guessed). The code parts of a builder letter (greeting, introduction, format/CV lines, closing, signature) are cut out first (#262): edits there go to `part_onboard/phrase_offer_flow`, only the evidence paragraphs teach the voice.
+    Rows without profile or send time, without a draft/final, or unchanged are dropped (the profile is never guessed).
+    Since #298 the whole generated text is compared: there are no constructor-only fragments to exclude.
     """
     result = []
     for row in rows:
         profile, sent_at = row.get("profile_key"), row.get("sent_at")
         if not isinstance(profile, str) or not profile or not isinstance(sent_at, str) or not sent_at:
             continue
-        draft, final = learnable(row.get("bot_draft") or ""), learnable(row.get("final") or "")      # #262: кодовые части письма обучению не отдаются
+        draft, final = row.get("bot_draft") or "", row.get("final") or ""
         if was_edited(draft, final) is not True:
             continue
         result.append(EditedPair(profile, sent_at, draft, final))

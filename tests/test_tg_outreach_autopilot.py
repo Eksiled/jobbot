@@ -105,32 +105,35 @@ def test_company_leak_blocks_autopilot(monkeypatch, caplog):
     assert 'название компании: Acme' in caplog.text
 
 
-@pytest.mark.parametrize('field', ['unanswered', 'unchecked'])
-def test_autopilot_request_requires_manual(monkeypatch, field):
+@pytest.mark.parametrize('field,prefix', [('check_failures', 'проверка'), ('judge_warnings', 'судья')])
+def test_autopilot_whole_letter_warning_requires_manual(monkeypatch, field, prefix):
     import part_tg_outreach as outreach
     from core.text_gen import OutreachDraft
 
     ctx = context()
     ctx.app.cfg.general.autopilot.tg_outreach = True
     ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
-    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(
+        text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
     monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
     asyncio.run(autopilot_tick(ctx))
     assert ctx.db.row['outreach_status'] == 'needs_manual'
     ctx.tg_client.send_message.assert_not_awaited()
     ctx.tg_client.send_file.assert_not_awaited()
-    assert any('вакансия просит в отклике' in call.args[0] and 'Укажите зарплату?' in call.args[0]
+    assert any(f'{prefix}: Укажите зарплату?' in call.args[0]
                for call in ctx.notifier.send.await_args_list)
 
 
-@pytest.mark.parametrize('field', ['unanswered', 'unchecked'])
-def test_shadow_request_blocks(monkeypatch, field):
+@pytest.mark.parametrize('field,prefix', [('check_failures', 'проверка'), ('judge_warnings', 'судья')])
+def test_shadow_whole_letter_warning_blocks(monkeypatch, field, prefix):
     from core.text_gen import OutreachDraft
 
     ctx = shadow_context(monkeypatch)
-    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(
+        text='Подходящий черновик.', doubts=[], **{field: ['Укажите зарплату?']}))
     asyncio.run(autopilot_tick(ctx))
-    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == ('block', 'draft: просьба вакансии без ответа')
+    assert ctx.db.add_tg_autopilot_shadow.call_args.args[1:3] == (
+        'block', f'draft: {prefix}: Укажите зарплату?')
 
 
 def test_daily_limit_stops_autopilot():
@@ -726,3 +729,31 @@ def test_prepare_silent_skips_author_only_without_status_change():
     assert asyncio.run(outreach._prepare(ctx, ctx.db.row, silent=True)) is None
     ctx.tg_client.get_entity.assert_not_awaited()
     assert ctx.db.row['outreach_status'] is None
+
+
+@pytest.mark.parametrize('mode', ['on', 'shadow'])
+def test_weak_cv_blocks_live_autopilot_and_shadow(monkeypatch, mode):
+    import part_tg_outreach as outreach
+    from core.text_gen import OutreachDraft
+
+    if mode == 'shadow':
+        ctx = shadow_context(monkeypatch)
+    else:
+        ctx = context()
+        ctx.app.cfg.general.autopilot.tg_outreach = True
+        ctx.db.tg_outreach_autopilot_candidates = lambda *args, **kwargs: [ctx.db.row.copy()]
+        monkeypatch.setattr(outreach, '_resolve', AsyncMock(return_value=User(id=123)))
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(
+        text='Подходящий черновик.', doubts=[], weak_cv=True))
+
+    asyncio.run(autopilot_tick(ctx))
+
+    if mode == 'shadow':
+        assert ctx.db.add_tg_autopilot_shadow.call_args.args[1] == 'block'
+        assert 'CV: отсутствует или не на языке вакансии' in ctx.db.add_tg_autopilot_shadow.call_args.args[2]
+    else:
+        assert ctx.db.row['outreach_status'] == 'needs_manual'
+        ctx.tg_client.send_message.assert_not_awaited()
+        ctx.tg_client.send_file.assert_not_awaited()
+        assert any('CV: отсутствует или не на языке вакансии' in call.args[0]
+                   for call in ctx.notifier.send.await_args_list)

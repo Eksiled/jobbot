@@ -322,11 +322,12 @@ def test_manual_doubts_are_owner_only(monkeypatch, doubts):
 
 
 @pytest.mark.parametrize('email', [False, True])
-def test_company_leak_warning_in_manual_draft(monkeypatch, email):
+def test_whole_letter_check_warning_in_manual_draft(monkeypatch, email):
     import part_tg_outreach as outreach
 
     ctx = context()
-    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft('Worked at Acme', [], ['Acme']))
+    ctx.textgen.outreach_draft = Mock(return_value=OutreachDraft(
+        'Worked at Acme', [], check_failures=['названия работодателей: Acme']))
     if email:
         ctx.db.row['apply_method'] = 'email'
         asyncio.run(outreach.mail_task(ctx, 1))
@@ -336,7 +337,8 @@ def test_company_leak_warning_in_manual_draft(monkeypatch, email):
         monkeypatch.setattr(outreach, '_deliver', AsyncMock())
         run(ctx)
         preview = ctx.notifier.confirm.await_args.kwargs['header']
-    assert preview.startswith('⚠️ В письме осталось название компании: Acme — поправь перед отправкой\n')
+    assert preview.startswith('⚠️ Проверь письмо')
+    assert 'проверка: названия работодателей: Acme' in preview
 
 
 @pytest.mark.parametrize('handler_name,payload,field,value', [

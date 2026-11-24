@@ -101,12 +101,14 @@ def test_hh_delivery_variant_stats(tmp_path, monkeypatch, cycle, result, variant
         row = db.hh_get('1')
         assert row['status'] == 'sent'
         assert row['cover_letter'] == 'Final'
-        assert row['letter_variant'] == variant
+        # Direct result handling preserves an old builder row; a new HH cycle records whole.
+        expected_variant = 'whole' if cycle and count else variant
+        assert row['letter_variant'] == expected_variant
         stats = {row['variant']: row for row in db.letter_variant_stats()}
         assert sum(row['sent'] for row in stats.values()) == count
         assert 'undelivered' not in stats
         if count:
-            assert stats['builder']['sent'] == 1
+            assert stats[expected_variant]['sent'] == 1
     finally:
         db.close()
 
@@ -130,9 +132,13 @@ def test_format_variants():
     assert _fmt_letter_variants([]) == ''
     text = _fmt_letter_variants([row(None, 1, 0, 0, 0, 0), row('z', 0, 0, 0, 0, 0),
                                  row('neutral', 1, 1, 1, 0, 0), row('tone', 2, 2, 1, 1, 1), row('manner', 1, 0, 0, 0, 0),
-                                 row('base', 0, 0, 0, 0, 0)])
-    assert (text.index('манера кандидата:') < text.index('нейтральный тон:') < text.index('base:') < text.index('тон кандидата (прежний):')
+                                 row('base', 0, 0, 0, 0, 0), row('builder', 3, 0, 0, 0, 0),
+                                 row('whole', 4, 0, 0, 0, 0)])
+    assert (text.index('письмо целиком (#298):') < text.index('манера кандидата:') < text.index('нейтральный тон:')
+            < text.index('base:') < text.index('письмо-конструктор (прежний):') < text.index('тон кандидата (прежний):')
             < text.index('z:') < text.index('до разметки:'))
+    assert 'письмо целиком (#298): отправлено 4' in text
+    assert 'письмо-конструктор (прежний): отправлено 3' in text
     assert 'тон кандидата (прежний): отправлено 2 · правил 1 (50% из 2 с парой) · ответили 1 (50%) · собес 1 (50%)' in text
     assert 'base: отправлено 0' in text
     assert 'z: отправлено 0 · правил — · ответили 0 (—) · собес 0 (—)' in text

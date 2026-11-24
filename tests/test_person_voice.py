@@ -185,31 +185,37 @@ def test_every_profile_gets_the_same_manner_block_and_variant():
     voice = {"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]}
     blocks = {manner_block(voice, russian=True) for _ in ("a", "b", "c")}
     assert len(blocks) == 1 and "Пиши коротко и просто" in blocks.pop()
-    assert letter_variant(voice) == "builder" and letter_variant({}) == "builder"
+    assert letter_variant(voice) == "whole" and letter_variant({}) == "whole"
     assert manner_block({}, russian=True) == "" and manner_block(None, russian=True) == ""
 
 
-def test_textgen_prompt_reads_voice_from_db_for_any_profile():
+def test_textgen_prompt_uses_each_profiles_samples_not_global_voice():
     db = _Db()
-    person_voice.save(db, {"manner": _manner(), "voice_rules": [_rule("Пиши коротко и просто")]})
+    person_voice.save(db, {"manner": _manner(), "samples": ["Глобальный образец не должен попасть в письмо."]})
     gen = TextGen("ollama", "m", "m", db=db)
     prompts = []
     cv = "Закрывал вакансии по бэкенду и дата-науке для продуктовых команд заказчиков."
+    first = ["Первый образец профиля А, написанный кандидатом целиком и достаточно длинный для проверки.",
+             "Второй образец профиля А, написанный кандидатом целиком и достаточно длинный для проверки."]
+    second = ["Первый образец профиля Б, написанный кандидатом целиком и достаточно длинный для проверки.",
+              "Второй образец профиля Б, написанный кандидатом целиком и достаточно длинный для проверки."]
 
-    def fake(model, prompt, max_tokens, **kw):      # письмо-конструктор (#262): записываем промпт перефраза
-        if "выбрать из его резюме" in prompt:
-            return '{"lines": [1], "score": 80, "adjacent": false, "groups": []}'
-        if "проверяешь один абзац" in prompt:
-            return '{"ok": true, "issues": []}'
-        if "ФАКТ ИЗ РЕЗЮМЕ" in prompt:
+    def fake(model, prompt, max_tokens, **kw):
+        if "Это его голос" in prompt:
             prompts.append(prompt)
-        return "Закрывал вакансии по бэкенду."
+            return "Здравствуйте!\nЗакрывал вакансии по бэкенду.\nБуду рад созвониться."
+        if "Проверь целое письмо" in prompt:
+            return '{"ok": true, "issues": []}'
+        return '{"language":"ru","tasks":[{"task":"Подбор","cv_lines":[1]}],"asks":[]}'
 
     gen._call = fake
-    for profile in (Profile(), Profile(style={"tone": {"x": 1}})):             # профили без собственной манеры
-        gen.cover_letter("Нужен рекрутер, удалённо", profile, cfg=Config(), cv_texts=[cv])
-    assert len(prompts) == 2 and all("МАНЕРА КАНДИДАТА" in p and "Пиши коротко и просто" in p for p in prompts)
-    assert TextGen("ollama", "m", "m")._voice() == {}                         # без БД — без манеры
+    for samples in (first, second):
+        gen.cover_letter("Нужен рекрутер, удалённо", Profile(letter_samples=samples), cfg=Config(), cv_texts=[cv])
+    assert len(prompts) == 2
+    assert all(sample in prompts[0] for sample in first) and not any(sample in prompts[0] for sample in second)
+    assert all(sample in prompts[1] for sample in second) and not any(sample in prompts[1] for sample in first)
+    assert all("Глобальный образец" not in prompt for prompt in prompts)
+    assert TextGen("ollama", "m", "m")._voice() == {}
 
 
 def test_gate_uses_person_manner_for_every_profile():

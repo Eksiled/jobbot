@@ -19,8 +19,25 @@ def complete_profile():
                "relocation_ready": False, "citizenship": ["France"],
                "employment_preference": "contract",
                "salary_expectations": {"amount": 2000, "currency": "USD", "period": "month"},
-               "languages": ["английский B2"]}
+               "languages": ["английский B2"],
+               "letter_samples": [
+                   "Здравствуйте! Заинтересовала ваша вакансия. Буду рад обсудить, как мой опыт может быть полезен вашей команде.",
+                   "Добрый день! Хочу откликнуться на открытую позицию и подробнее рассказать о своём опыте на коротком созвоне.",
+               ]}
     return Profile.model_validate(form.apply_answers({}, answers))
+
+
+def test_legacy_profile_without_samples_is_ready_but_cannot_finish_new_onboarding():
+    from scripts import smoke_live_checks as smoke
+
+    legacy = complete_profile().model_copy(update={"letter_samples": []})
+    app = NS(profile=legacy, profiles={})
+
+    assert "letter_samples" in form.missing_fields(legacy)
+    assert gate.profiles_ready(app)
+    assert not form.can_finish(form.profile_values(legacy), legacy)
+    [result] = smoke.check_profiles(NS(profiles={"legacy": legacy}))
+    assert result.status == smoke.OK
 
 
 @pytest.mark.parametrize("command", sorted(gate.ALLOWED_COMMANDS))
@@ -166,7 +183,7 @@ def test_install_gate_twice():
 def test_cached_readiness_and_refresh(monkeypatch, caplog):
     from core.background import refresh_profiles_ready
     calls = []
-    def broken(profile):
+    def broken(profile, **_kwargs):
         calls.append(profile)
         raise ValueError("broken")
     monkeypatch.setattr(gate, "missing_fields", broken)
@@ -183,7 +200,7 @@ def test_cached_readiness_and_refresh(monkeypatch, caplog):
     assert len(calls) == 2
     assert sum("Could not check profile completeness" in r.message and bool(r.exc_info)
                for r in caplog.records) == 2
-    monkeypatch.setattr(gate, "missing_fields", lambda _: [])
+    monkeypatch.setattr(gate, "missing_fields", lambda _, **__: [])
     assert refresh_profiles_ready(ctx)
 
 

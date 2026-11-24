@@ -748,7 +748,7 @@ def check_profiles(install: Install) -> list[Result]:
         return [skip(section, "профили грузятся", "профилей нет (чистая установка — до первой анкеты)")]
     results = []
     for key, profile in install.profiles.items():
-        missing = missing_fields(profile)
+        missing = missing_fields(profile, require_letter_samples=False)
         results.append(fail(section, f"профиль {key}", f"не заполнено: {', '.join(missing)}") if missing
                        else ok(section, f"профиль {key}", "заполнен, грузится"))
     return results
@@ -760,7 +760,7 @@ def _profile_complete(install: Install | None) -> bool | None:
 
     if install is None:
         return None
-    return any(not missing_fields(profile) for profile in install.profiles.values())
+    return any(not missing_fields(profile, require_letter_samples=False) for profile in install.profiles.values())
 
 
 def check_negation(install: Install) -> list[Result]:
@@ -893,12 +893,12 @@ def check_letter_block(install: Install) -> list[Result]:
                         "stats": {}, "updated_at": "smoke"}}
     with_manner = voice_block(voice, russian=True)
     problems = []
-    if letter_variant(voice) != "builder" or letter_variant({}) != "builder":
-        problems.append("метка письма не builder (#262)")
+    if letter_variant(voice) != "whole" or letter_variant({}) != "whole":
+        problems.append("метка письма не whole (#298)")
     if "МАНЕРА КАНДИДАТА" not in with_manner or "нейтральный (тон кандидата не настроен)" in with_manner:
         problems.append("с манерой промпт не по манере")
     results.append(fail(section, "блок с манерой", "; ".join(problems)) if problems
-                   else ok(section, "блок с манерой", "метка «builder», блок манеры вытесняет нейтральный"))
+                   else ok(section, "блок с манерой", "метка «whole», блок манеры вытесняет нейтральный"))
     return results
 
 
@@ -993,16 +993,10 @@ def check_252(install: Install | None) -> list[Result]:
     return smoke_252.check_252(install)
 
 
-def check_262(install: Install | None) -> list[Result]:
-    """Смоук #262 (письмо-конструктор: офлайн на синтетике + живая часть 10 вакансий кэша, отчёт `docs/letters-eval-18nov-builder-proto.md`) — `scripts/smoke_262.py`;
-    живая часть — `JOBBOT_SMOKE_LLM=1`."""
-    from scripts import smoke_262
-    return smoke_262.check_262(install)
-
-
-def check_296(install: Install | None) -> list[Result]:
-    from scripts import smoke_296
-    return smoke_296.check_296(install)
+def check_298(install: Install | None) -> list[Result]:
+    """Смоук #298: письмо целиком, офлайн + шесть вакансий прототипа при JOBBOT_SMOKE_LLM=1."""
+    from scripts import smoke_298
+    return smoke_298.check_298(install)
 
 
 def check_251(install: Install | None) -> list[Result]:
@@ -1168,8 +1162,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#180", "смоук повторов LinkedIn", lambda: check_180(install))
     results += run_check("#145", "смоук миграции outcome Хабр/LinkedIn", lambda: check_145(install))
     results += run_check("#190", "смоук правил голоса (обучение, поток)", lambda: check_190(install))
-    results += run_check("#262", "смоук письма-конструктора (блоки, проверки, судья; живая часть — 10 вакансий)", lambda: check_262(install))
-    results += run_check("#296", "смоук: стаж по специальности в представлении письма (живая часть — JOBBOT_SMOKE_LLM=1)", lambda: check_296(install))
+    results += run_check("#298", "смоук письма целиком (проверки, судья; живая часть — 6 вакансий)", lambda: check_298(install))
     results += run_check("#252", "смоук: правила голоса не дублируют параметры манеры", lambda: check_252(install))
     results += run_check("#7/#251", "смоук: гейт резолвов Telegram и аутрич без контакта", lambda: check_251(install))
     results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))

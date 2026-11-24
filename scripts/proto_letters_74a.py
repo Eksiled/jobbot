@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.config import Settings  # noqa: E402
 from core.cv_read import read_cv  # noqa: E402
-from core.letter_build import parse_judge  # noqa: E402
 from core.letter_lang import is_russian  # noqa: E402
+from core.letter_whole import parse_judge  # noqa: E402
 from core.relocation import work_format  # noqa: E402
 from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES, read_selection  # noqa: E402
 from core.text_gen import (  # noqa: E402
@@ -26,7 +26,7 @@ from core.text_gen import (  # noqa: E402
     build_textgen,
     profile_company_names,
 )
-from scripts.smoke_262 import FIXTURES, _ro_voice, default_root  # noqa: E402
+from scripts.smoke_298 import FIXTURES, _ro_voice, default_root  # noqa: E402
 from scripts.smoke_live_checks import load_install  # noqa: E402
 
 ALL3_TEXT = """💰 180 000 – 280 000 ₽ на руки (≈ 2 000–3 000 € net, зависит от опыта)

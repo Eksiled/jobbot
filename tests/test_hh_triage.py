@@ -167,16 +167,17 @@ def test_apply_dialog_single_resume_back_requests_triage(tmp_path, monkeypatch):
         db.close()
 
 
-def test_apply_dialog_warns_about_company_leak(tmp_path, monkeypatch):
+def test_apply_dialog_warns_about_whole_letter_check(tmp_path, monkeypatch):
     db = DB(tmp_path / 'db.sqlite')
     db.add_hh('1', status='matched')
     profile = Profile(experience=[{'company': 'Acme'}])
     nf = SimpleNamespace(send=AsyncMock(), choose=AsyncMock(),
                          confirm=AsyncMock(return_value=Decision('send', 'edited')),
                          triage=AsyncMock())
+    draft = LetterDraft('Worked at Acme', check_failures=['названия работодателей: Acme'])
     ctx = SimpleNamespace(db=db, notifier=nf, hh_stop_requested=False,
                           app=SimpleNamespace(cfg=Config(), profile_for=lambda key: profile),
-                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=LetterDraft('Worked at Acme'))))
+                          textgen=SimpleNamespace(cover_letter_draft=Mock(return_value=draft)))
     monkeypatch.setattr(runner, 'profile_choices_for_vacancy', Mock(return_value=([('a', 'A')], 'a')))
     monkeypatch.setattr(runner, '_guard_cover', Mock(return_value=[]))
     try:
@@ -184,8 +185,9 @@ def test_apply_dialog_warns_about_company_leak(tmp_path, monkeypatch):
             ctx, vac_id='1', url='url', title='Title', decide_card=None,
             triage_card='card', include_decide=False, text='description'))
         assert outcome.action == 'submit'
-        assert nf.confirm.await_args.kwargs['header'].startswith(
-            '⚠️ В письме осталось название компании: Acme — поправь перед отправкой\n')
+        header = nf.confirm.await_args.kwargs['header']
+        assert header.startswith('⚠️ Проверь письмо')
+        assert 'проверка: названия работодателей: Acme' in header
     finally:
         db.close()
 

@@ -1,14 +1,13 @@
-"""#262: CV профиля для письма-конструктора (I/O по краям). В `data/cv/<профиль>/` может лежать несколько файлов на разных языках:
-письмо строится по CV языка письма (язык — по тексту файла, не по имени), и вложение в TG-аутрич — тот же файл (не оба)."""
+"""CV профиля для письма (I/O по краям): язык определяется по тексту, вложение и генерация используют подходящий файл."""
 from __future__ import annotations
 
 import logging
 import threading
 from pathlib import Path
 
-from core import letter_build as lb
 from core.cv_read import read_cv
 from core.cv_store import cv_path_allowed
+from core.letter_lang import is_russian
 
 CV_SUFFIXES = (".docx", ".pdf", ".txt", ".md")
 _CACHE_LOCK = threading.Lock()
@@ -57,9 +56,9 @@ def pick_cv(cvs: list[tuple[Path, str]], russian: bool) -> tuple[Path | None, st
     """(файл, текст, weak): CV на языке письма; нет такого — первый CV и weak=True (проверка слабее, WARN выше по стеку); нет CV — (None, "", True)."""
     if not cvs:
         return None, "", True
-    text = lb.cv_for_language([t for _, t in cvs], russian)
-    if text is not None:
-        return next(p for p, t in cvs if t == text), text, False
+    matching = next(((path, text) for path, text in cvs if is_russian(text) == russian), None)
+    if matching is not None:
+        return matching[0], matching[1], False
     return cvs[0][0], cvs[0][1], True
 
 

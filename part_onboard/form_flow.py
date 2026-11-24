@@ -692,7 +692,7 @@ async def _reroles(ctx, cb, draft, refs) -> None:
     updated = fs.with_hh_roles(draft, selection)
     if draft.get("redo"):
         updated["hh_roles_basis"] = fs.target_role_names(draft)
-    if await _commit(ctx, cb.message, fs.Result(updated, [fs.summary_view(updated, refs)])):
+    if await _commit(ctx, cb.message, fs.Result(updated, fs.summary_messages(updated, refs))):
         await _drop_buttons(cb)
 
 
@@ -712,7 +712,7 @@ async def _select_redo_summary(ctx, result, refs) -> None:
     draft.update(hh_roles=list(selection.get("roles") or []),
                  hh_roles_source=str(selection.get("source") or ""), hh_roles_basis=roles)
     result.changed = True
-    result.messages[:] = [fs.summary_view(draft, refs)]
+    result.messages[:] = fs.summary_messages(draft, refs)
 
 
 # --------------------------- finish ---------------------------
@@ -774,7 +774,7 @@ def write_profile(ctx, key: str, profile: dict, hh_roles: list, cv_name: str, cv
 
 async def _refuse(cb, draft, refs, text: str) -> None:
     await _answer_cb(cb, text, show_alert=True)
-    await _send(cb.message, [fs.summary_view(draft, refs)])
+    await _send(cb.message, fs.summary_messages(draft, refs))
 
 
 async def _finish(ctx, cb, draft, refs) -> None:

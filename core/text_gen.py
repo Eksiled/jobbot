@@ -15,19 +15,17 @@ import hashlib
 import json
 import logging
 import math
-import random
 import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from core import letter_gen, person_voice, voice_learning
+from core import letter_whole, person_voice, voice_learning
 from core.code_phrase import has_phrase, insert_phrase, safe_phrases
 from core.config import LettersCfg, ModelsCfg, Profile
 from core.contacts import CONTACT_RE, EMAIL_RE
@@ -38,7 +36,6 @@ from core.letter_lang import (
     text_language,
 )
 from core.letter_manner import manner_from_style, manner_rules
-from core.letter_name import name_in_opening
 from core.privacy import mask_private
 from core.relocation import RELOC_ABROAD, relocation_verdict, work_format
 from core.remote_geo import relocation_ready_codes
@@ -57,11 +54,17 @@ def _sdk_httpx(base_client):
     return vars(base_client).get("httpx2") or vars(base_client)["httpx"]
 
 
-def _ensure_code_phrases(text: str, phrases: list[str]) -> str:
+def _ensure_code_phrases(text: str, phrases: list[str], *, email: bool = False) -> str:
     for phrase in phrases:
-        if not has_phrase(text, phrase):
-            text = insert_phrase(text, normalize_typography(phrase))
-            logging.getLogger("jobbot").info("[textgen] кодовая фраза вставлена кодом")
+        if has_phrase(text, phrase):
+            continue
+        normalized = normalize_typography(phrase)
+        subject, _, body = text.partition("\n")
+        if email and re.match(r"^(?:Тема|Subject):\s*\S", subject, re.I):
+            text = subject + "\n" + insert_phrase(body, normalized)
+        else:
+            text = insert_phrase(text, normalized)
+        logging.getLogger("jobbot").info("[textgen] кодовая фраза вставлена кодом")
     return text
 
 
@@ -185,12 +188,12 @@ def voice_block(voice: dict | None, *, russian: bool, with_closing: bool = True)
         russian=russian, with_closing=with_closing)
 
 
-VARIANT_BUILDER = "builder"      # метка для /metrics: письмо-конструктор (#262); прежние письма — "manner" / "neutral"
+VARIANT_WHOLE = "whole"      # метка для /metrics: письмо целиком (#298); прежние — "builder" / "manner" / "neutral"
 
 
 def letter_variant(voice: dict | None = None) -> str:
-    """Label stored next to a bot letter: always "builder" (#262); `voice` is kept for the callers' signature."""
-    return VARIANT_BUILDER
+    """Label stored next to a bot letter: always "whole" (#298); `voice` kept for callers."""
+    return VARIANT_WHOLE
 
 
 def _foreign_pay(text: str) -> bool:
@@ -298,33 +301,27 @@ def _parse_recruiter_doubts(raw: str) -> list[tuple[str, str]]:
 class OutreachDraft:
     text: str
     doubts: list[tuple[str, str]]
-    company_leak: list[str] = field(default_factory=list)
-    low_facts: bool = False          # #262: не набралось ни одного доказательства — письмо с пометкой «мало фактов», автопилот/тень его не шлют
-    weak_cv: bool = False            # нет CV на языке письма: письмо по другому языку, проверка слабее
-    report: dict = field(default_factory=dict, repr=False)      # отчёт конструктора (абзацы, попытки, причины отказа) — для смоука и разбора
-    unanswered: list[str] = field(default_factory=list)
-    unchecked: list[str] = field(default_factory=list)
-    intro: str = ""
+    weak_cv: bool = False
+    check_failures: list[str] = field(default_factory=list)
+    judge_warnings: list[str] = field(default_factory=list)
+    report: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass
 class LetterDraft:
-    """Сопроводительное HH (#262): текст и пометки конструктора."""
+    """Сопроводительное HH (#298): текст, кодовые ошибки и мягкие замечания судьи."""
     text: str
-    low_facts: bool = False
     weak_cv: bool = False
+    check_failures: list[str] = field(default_factory=list)
+    judge_warnings: list[str] = field(default_factory=list)
     report: dict = field(default_factory=dict, repr=False)
-    unanswered: list[str] = field(default_factory=list)
-    unchecked: list[str] = field(default_factory=list)
-    intro: str = ""
 
 
-def unanswered_warnings(questions: list[str]) -> list[str]:
-    return [f"вакансия просит в отклике: «{question}» — в резюме не нашлось ответа, письмо на это не отвечает" for question in questions]
-
-
-def unchecked_warnings(questions: list[str]) -> list[str]:
-    return [f"не удалось проверить просьбу вакансии: «{question}» — проверь, отвечает ли письмо" for question in questions]
+def validation_warnings(result: LetterDraft | OutreachDraft) -> list[str]:
+    """Единые пометки карточки; любая из них удерживает автопилот."""
+    weak_cv = ["CV: отсутствует или не на языке вакансии; нужна ручная проверка"] if result.weak_cv else []
+    return (weak_cv + [f"проверка: {failure}" for failure in result.check_failures]
+            + [f"судья: {warning}" for warning in result.judge_warnings])
 
 
 def letter_company_leaks(text: str, profile: Profile) -> list[str]:
@@ -337,12 +334,6 @@ def _strip_company_names(text: str, profile: Profile) -> str:
     for name in profile_company_names(profile):
         text = _company_pattern(name).sub("", text)
     return text
-
-
-def company_leak_warning(names: list[str]) -> str:
-    if not names:
-        return ""
-    return "⚠️ В письме осталось название компании: " + ", ".join(names) + " — поправь перед отправкой\n"
 
 
 _CV_LINES = {(True, True): "Резюме во вложении.", (True, False): "Могу прислать резюме.",
@@ -1119,44 +1110,56 @@ class TextGen:
         return "\n".join(chunks).strip()
 
     # ---------------- публичное API ----------------
-    def _letter(self, vacancy_text: str, profile: Profile, *, title: str, cv_texts: Sequence[str] | None, extras: list[str],
-                title_from_post: bool, cfg) -> letter_gen.LetterResult:
-        """Письмо-конструктор (#262): блоки собирает код (`core/letter_build.py`), нейросеть выбирает строки CV, перефразирует одну строку
-        и судит смысл (`core/letter_gen.py`). Названия компаний в письме маскируются и проверяются."""
+    def _letter(self, vacancy_text: str, profile: Profile, *, title: str, cv_texts: Sequence[str] | None,
+                extras: list[str], email: bool, cfg) -> letter_whole.WholeLetterResult:
+        """Письмо целиком по образцам профиля (#298); формат, город и CV добавляет код."""
         russian = is_russian(vacancy_text)
-        generic = None if russian else "a previous company"
-        voice = self._voice()
-        parsed = manner_from_style(voice)
+        code_lines = _code_lines(profile, vacancy_text, russian=russian, cfg=cfg) + extras
+        code_lines = [normalize_typography(line) for line in code_lines]
+        from core.scoring_v2 import EMPLOYMENT_PREFERENCES, FORMAT_PREFERENCES
+        employment = read_selection(
+            _scoring_attr(profile, "employment_preference"), EMPLOYMENT_PREFERENCES,
+        )
+        work_preference = read_selection(
+            _scoring_attr(profile, "format_preference"), FORMAT_PREFERENCES,
+        )
+        facts = {
+            "имя": profile.name or "",
+            "местоположение": _where(profile, russian),
+            "формат": ("удалённая" if russian else "remote")
+            if work_preference == ("remote_only",) else "",
+            "занятость": ("полная занятость" if russian else "full-time")
+            if employment == ("full_time",) else "",
+        }
 
         def call(prompt: str, max_tokens: int, temperature: float = 0.4) -> str:
             return self._call(self.generation_model, prompt, max_tokens, temperature=temperature)
 
-        return letter_gen.generate(
-            call=call, cfg=_letters_cfg(cfg).builder, name=getattr(profile, "name", "") or "", headline=getattr(profile, "headline", "") or "",
-            cv_texts=list(cv_texts or []), vacancy_text=vacancy_text, title=title, russian=russian,
-            manner=voice_block(voice, russian=russian, with_closing=False), today=date.today(), rng=random.Random(),
-            mask=lambda text: _replace_company_names(text, profile, generic=generic),
-            leaks=lambda text: letter_company_leaks(text, profile) + [f"имя кандидата ({word})" for word in name_in_opening(text, getattr(profile, "name", "") or "")],
-            extras=extras, title_from_post=title_from_post, strip_names=lambda text: _strip_company_names(text, profile), finalize=normalize_typography,
-            length=parsed[0].length if parsed else None, voice=voice)
+        return letter_whole.generate(
+            call=call, samples=getattr(profile, "letter_samples", []), cv_texts=list(cv_texts or []),
+            vacancy_text=vacancy_text, title=title, russian=russian, facts=facts,
+            code_lines=code_lines, company_names=profile_company_names(profile),
+            company_leaks=lambda text: letter_company_leaks(text, profile), email=email,
+        )
 
     def cover_letter(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg, cv_texts: Sequence[str] | None = None) -> str:
         return self.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts).text
 
     def cover_letter_draft(self, vacancy_text: str, profile: Profile, title: str = "", *, cfg,
                            cv_texts: Sequence[str] | None = None) -> LetterDraft:
-        """Сопроводительное HH. `cv_texts` — тексты CV профиля (язык письма выбирается по тексту); `low_facts` — не набралось ни одного доказательства."""
+        """Сопроводительное HH целиком по образцам голоса из профиля (#298)."""
         phrases = safe_phrases(vacancy_text)
-        russian = is_russian(vacancy_text)
-        extras = [normalize_typography(x) for x in _code_lines(profile, vacancy_text, russian=russian, cfg=cfg)]
         try:
-            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=False, cfg=cfg)
+            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts,
+                                  extras=[], email=False, cfg=cfg)
         except RuntimeError:
             if self.fallback is None:
                 raise
             return self.fallback.cover_letter_draft(vacancy_text, profile, title, cfg=cfg, cv_texts=cv_texts)
-        text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, include_email=False)
-        return LetterDraft(text=text, low_facts=result.low_facts, weak_cv=result.weak_cv, report=result.report, unanswered=result.report.get("unanswered", []), unchecked=result.report.get("asks_unchecked", []), intro=result.report.get("intro", ""))
+        text = _finalize_contacts(_ensure_code_phrases(normalize_typography(result.text), phrases),
+                                  profile, include_email=False)
+        return LetterDraft(text=text, weak_cv=result.weak_cv, check_failures=result.check_failures,
+                           judge_warnings=result.judge_warnings, report=result.report)
 
     def _render_profile(self, profile: Profile, *, include_salary: bool = True) -> str:
         return render_profile(profile, include_salary=include_salary,
@@ -1227,25 +1230,33 @@ class TextGen:
 
     def outreach_draft(self, vacancy_text: str, profile: Profile, with_signature: bool = True,
                        title: str = "", has_cv: bool = True,
-                       *, doubts: list[tuple[str, str]] | None = None, cfg, cv_texts: Sequence[str] | None = None) -> OutreachDraft:
-        """Сообщение рекрутёру в TG. `doubts` — сомнения рекрутёра для карточки (в письмо не идут; `None` — считаются отдельным вызовом).
-        Название роли берётся из `title` либо из поста (нейросеть + проверка кодом)."""
+                       *, doubts: list[tuple[str, str]] | None = None, cfg,
+                       cv_texts: Sequence[str] | None = None, email: bool = False) -> OutreachDraft:
+        """Сообщение рекрутёру в TG или email целиком по образцам голоса из профиля (#298)."""
         if doubts is None:
             doubts = self.recruiter_doubts(vacancy_text, profile, cfg=cfg)
         phrases = safe_phrases(vacancy_text)
         russian = is_russian(vacancy_text)
-        extras = [normalize_typography(x) for x in _code_lines(profile, vacancy_text, russian=russian, cfg=cfg) + [cv_line(has_cv, russian)]]
         try:
-            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts, extras=extras, title_from_post=not title, cfg=cfg)
+            result = self._letter(vacancy_text, profile, title=title, cv_texts=cv_texts,
+                                  extras=[cv_line(has_cv, russian)], email=email, cfg=cfg)
         except RuntimeError:
             if self.fallback is None:
                 raise
-            fallback = self.fallback.outreach_draft(vacancy_text, profile, with_signature, title, has_cv, doubts=doubts, cfg=cfg, cv_texts=cv_texts)
-            return OutreachDraft(text=fallback.text, doubts=doubts, company_leak=fallback.company_leak, low_facts=fallback.low_facts,
-                                 weak_cv=fallback.weak_cv, report=getattr(fallback, "report", {}), unanswered=getattr(fallback, "unanswered", []), unchecked=getattr(fallback, "unchecked", []), intro=getattr(fallback, "intro", ""))
-        text = _finalize_contacts(_ensure_code_phrases(result.text, phrases), profile, with_signature)
-        return OutreachDraft(text=text, doubts=doubts, company_leak=letter_company_leaks(text, profile), low_facts=result.low_facts,
-                             weak_cv=result.weak_cv, report=result.report, unanswered=result.report.get("unanswered", []), unchecked=result.report.get("asks_unchecked", []), intro=result.report.get("intro", ""))
+            fallback = self.fallback.outreach_draft(
+                vacancy_text, profile, with_signature, title, has_cv,
+                doubts=doubts, cfg=cfg, cv_texts=cv_texts, email=email,
+            )
+            return OutreachDraft(text=fallback.text, doubts=doubts, weak_cv=fallback.weak_cv,
+                                 check_failures=fallback.check_failures,
+                                 judge_warnings=fallback.judge_warnings, report=fallback.report)
+        text = _finalize_contacts(
+            _ensure_code_phrases(normalize_typography(result.text), phrases, email=email),
+            profile, with_signature,
+        )
+        return OutreachDraft(text=text, doubts=doubts, weak_cv=result.weak_cv,
+                             check_failures=result.check_failures,
+                             judge_warnings=result.judge_warnings, report=result.report)
 
     def _voice(self) -> dict:
         """The person's saved voice (`core.person_voice`); `{}` without a DB or a record."""

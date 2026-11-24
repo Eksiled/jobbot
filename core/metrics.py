@@ -85,8 +85,14 @@ def _fmt_funnel(f: dict, *, show_rate: bool = False) -> str:
     return "\n".join(lines)
 
 
-# `tone` is historical (the tone step was removed in #195): old rows are still shown, after the current labels.
-_VARIANT_LABELS = {'builder': 'письмо-конструктор (#262)', 'manner': 'манера кандидата', 'neutral': 'нейтральный тон', 'tone': 'тон кандидата (прежний)'}
+# Historical variants stay visible so old delivery statistics remain readable.
+_VARIANT_LABELS = {
+    'whole': 'письмо целиком (#298)',
+    'builder': 'письмо-конструктор (прежний)',
+    'manner': 'манера кандидата',
+    'neutral': 'нейтральный тон',
+    'tone': 'тон кандидата (прежний)',
+}
 
 
 def _fmt_letter_variants(stats: list[dict]) -> str:
@@ -95,8 +101,8 @@ def _fmt_letter_variants(stats: list[dict]) -> str:
 
     def sort_key(row):
         variant = row['variant']
-        # Current labels first (builder, then the former manner, neutral), then historical ones (tone, base/voice of the removed 50/50 test).
-        return (-1 if variant == 'builder' else 0 if variant == 'manner' else 1 if variant == 'neutral'
+        # Current whole-letter rows first, then former manner/neutral and all historical variants.
+        return (-1 if variant == 'whole' else 0 if variant == 'manner' else 1 if variant == 'neutral'
                 else 4 if variant is None else 3,
                 variant or '')
 

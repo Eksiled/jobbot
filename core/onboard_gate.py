@@ -38,7 +38,7 @@ def app_profiles(app) -> list:
 def has_complete_profile(profiles) -> bool:
     for profile in profiles:
         try:
-            if not missing_fields(profile):
+            if not missing_fields(profile, require_letter_samples=False):
                 return True
         except Exception:
             logging.getLogger(__name__).warning("Could not check profile completeness", exc_info=True)

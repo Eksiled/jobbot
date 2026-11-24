@@ -1,4 +1,4 @@
-# core/letter_cv.py — CV профиля для письма-конструктора (#262)
+# core/letter_cv.py — CV профиля для письма (#298)
 
 ## Назначение
 I/O по краям: найти все файлы CV профиля (`data/cv/<ключ>/`, несколько языков), прочитать, выбрать CV на языке письма. Вложение в TG-аутрич — тот же файл, что взят для письма.
@@ -15,7 +15,7 @@ I/O по краям: найти все файлы CV профиля (`data/cv/<�
 - Язык CV определяется по тексту, не по имени файла.
 
 ## Связи
-`core/cv_read.read_cv`, `core/cv_store.cv_path_allowed`, `core/letter_build.cv_for_language`; зовут `core/text_gen.py`, `part_hh`, `part_tg_outreach`.
+`core/cv_read.read_cv`, `core/cv_store.cv_path_allowed`, `core/letter_whole.generate`; зовут `core/text_gen.py`, `part_hh`, `part_tg_outreach`.
 
 ## Таблицы
 Нет (файлы `data/cv/`).

@@ -27,7 +27,6 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from core import letter_build as lb
 from core.catalog import DEFAULT_EMPLOYER_HOSTS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -1013,67 +1012,6 @@ class LettersGreetingCfg(BaseModel):
         return {"morning": 5, "day": 12, "evening": 18}
 
 
-class LettersBuilderCfg(BaseModel):
-    """Письмо-конструктор (#262): `core/letter_build.py`. Значения по умолчанию — общие, не под конкретного человека."""
-    greetings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.GREETINGS.items()})
-    ask_markers: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.ASK_MARKERS.items()})
-    ask_max: int = Field(3, ge=0)
-    ask_max_chars: int = Field(300, ge=1)
-    numeric_result_patterns: list[str] = Field(default_factory=lambda: list(lb.NUMERIC_RESULT_PATTERNS))
-    closings: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.CLOSINGS.items()})
-    adjacent_intro: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in lb.ADJACENT_INTRO.items()})
-    vacancy_lines: dict[str, list[list[str]]] = Field(default_factory=lambda: {k: [list(x) for x in v] for k, v in lb.VACANCY_LINES.items()})
-    strength_steps: list[list[int]] = Field(default_factory=lambda: [list(x) for x in lb.STRENGTH_STEPS])   # [порог силы 0..100, число доказательств]
-    max_evidence: int = Field(3, ge=1)           # доказательств в письме не больше
-    length_caps: dict[str, int] = Field(default_factory=lambda: dict(lb.LENGTH_CAPS))      # `length` манеры → потолок доказательств (short 1 / medium 2 / long 3)
-    length_default: str = "medium"               # нет манеры или значения нет в length_caps: потолок как у этого значения
-    verbatim_fallback: bool = True               # #266: все попытки перефраза строки отклонены — абзац из самой строки CV почти дословно, а не следующая строка
-    min_fact_words: int = Field(6, ge=1)         # строка CV короче — не факт
-    max_sentences: int = Field(2, ge=1)          # фраз в абзаце-доказательстве
-    abbreviations: list[str] = Field(default_factory=lambda: list(lb.ABBREVIATIONS))      # точка после них не конец предложения (урезание перечней)
-    allowed_capitalized: list[str] = Field(default_factory=lambda: list(lb.ALLOWED_CAPITALIZED))      # слова с заглавной посреди текста, не имена (наборы установки)
-    self_emphasis: list[str] = Field(default_factory=lambda: list(lb.SELF_EMPHASIS))      # «сам/лично/myself…»: в абзаце только если есть в строке CV
-    max_list_items: int = Field(4, ge=2)         # перечень в строке CV длиннее — урезается кодом до 3; в абзаце — отказ
-    single_whole_line: bool = True               # #270: в письме 1 факт (слабый мэтч) — абзац из строки CV целиком, длиннее обычного
-    single_max_sentences: int = Field(2, ge=1)   # #270: фраз в абзаце при одном факте
-    single_max_list_items: int = Field(8, ge=2)  # #270: перечень при одном факте не урезается до 3, пока не длиннее стольких элементов
-    max_connectives: int = Field(1, ge=0)        # связка «Ещё/Also» не чаще раза на письмо
-    connective_words: list[str] = Field(default_factory=lambda: list(lb.CONNECTIVE_WORDS))
-    repeat_shared_min: int = Field(2, ge=1)      # общих «содержательных» слов с другим абзацем: с этого числа — повтор темы
-    repeat_stop_stems: list[str] = Field(default_factory=lambda: list(lb.REPEAT_STOP_STEMS))
-    select_max_tokens: int = Field(800, ge=100)      # выбор строк CV: обязанности + привязка + сила совпадения
-    paraphrase_max_tokens: int = Field(300, ge=100)
-    judge_max_tokens: int = Field(200, ge=50)
-    title_max_tokens: int = Field(100, ge=20)        # название роли из поста TG
-    select_vacancy_chars: int = Field(3500, ge=500)  # сколько знаков вакансии видит выбор строк
-
-    @model_validator(mode="after")
-    def _check_single_limits(self):
-        """#270: режим одного факта не строже обычного — иначе фича работает наоборот. Меньше обычного — поднимается до обычного (WARN), старт не падает."""
-        for single, regular in (("single_max_sentences", "max_sentences"), ("single_max_list_items", "max_list_items")):
-            if getattr(self, single) < getattr(self, regular):
-                logging.getLogger(__name__).warning("letters.builder.%s=%s меньше %s=%s: поднято до %s", single, getattr(self, single), regular, getattr(self, regular), getattr(self, regular))
-                setattr(self, single, getattr(self, regular))
-        return self
-
-    @model_validator(mode="after")
-    def _check_evidence_tables(self):
-        """Согласованность таблиц числа доказательств: иначе письмо молча выходит без доказательств."""
-        for step in self.strength_steps:
-            if len(step) != 2 or not 0 <= step[0] <= 100 or step[1] < 1:
-                raise ValueError(f"letters.builder.strength_steps: шаг {step} должен быть [порог 0..100, число доказательств >= 1]")
-            if step[1] > self.max_evidence:
-                raise ValueError(f"letters.builder.strength_steps: {step[1]} доказательств больше max_evidence={self.max_evidence}")
-        for name, cap in self.length_caps.items():
-            if cap < 1:
-                raise ValueError(f"letters.builder.length_caps['{name}']={cap}: потолок должен быть >= 1")
-            if cap > self.max_evidence:
-                raise ValueError(f"letters.builder.length_caps['{name}']={cap} больше max_evidence={self.max_evidence}")
-        if self.length_default not in self.length_caps:
-            raise ValueError(f"letters.builder.length_default='{self.length_default}' нет в length_caps")
-        return self
-
-
 class LettersCfg(BaseModel):
     """Модуль писем v2 (#185). `engine: legacy` — работает старый `core/text_gen.py`; ключи читают letter_* модули."""
     engine: Literal["legacy", "v2"] = "legacy"
@@ -1118,7 +1056,6 @@ class LettersCfg(BaseModel):
     facts_max: int = Field(2, ge=1)
     key_terms_max: int = Field(3, ge=1)
     addressee_hiring: bool = True           # подача для фаундера/нанимающего только по дословному самоназванию
-    builder: LettersBuilderCfg = Field(default_factory=LettersBuilderCfg)      # письмо-конструктор (#262)
     manner_samples: int = Field(3, ge=1)    # образцов в шаге «манера письма»
     manner_min_chars: int = Field(60, ge=1)            # минимум знаков образца в шаге «манера письма»
     manner_min_words: int = Field(10, ge=1)            # минимум слов образца
@@ -1331,6 +1268,20 @@ class Profile(BaseModel):
     experience: list[dict[str, Any]] = Field(default_factory=list)
     education: list[str] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
+    # 2-3 собственных письма пользователя: голос для генерации целиком (#298).
+    letter_samples: list[str] = Field(default_factory=list)
+
+    @field_validator("letter_samples", mode="before")
+    @classmethod
+    def validate_letter_samples(cls, value):
+        if not isinstance(value, list):
+            if value is not None:
+                logging.getLogger(__name__).warning(
+                    "Invalid profile letter_samples type %s; ignored", type(value).__name__,
+                )
+            return []
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
     # Страны гражданства кандидата; пусто = неизвестно.
     citizenship: list[str] = Field(default_factory=list)
     # Letter style. `extra_ban_phrases` (list[str]) — optional extra banned phrases. deprecated 2026-11-18 (#262): `letter_include_salary` (з/п в письме не пишется) is ignored.

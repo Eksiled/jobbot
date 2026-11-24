@@ -756,6 +756,45 @@ def _render_list(value: list) -> str:
     return ", ".join(value)
 
 
+LETTER_SAMPLE_MIN_CHARS = 60
+LETTER_SAMPLE_EXAMPLE = "Первое письмо целиком\n---\nВторое письмо целиком"
+
+
+def parse_letter_samples(text: str, refs: Refs, limit: int | None) -> list[str] | Reject:
+    """2-3 полных письма из одного сообщения; разделитель — отдельная строка `---`."""
+    if not isinstance(text, str):
+        return Reject("Пришли образцы одним текстовым сообщением.", LETTER_SAMPLE_EXAMPLE)
+    raw_samples = re.split(r"(?m)^\s*---\s*$", text)
+    samples = ["\n".join(line.rstrip() for line in sample.strip().splitlines()) for sample in raw_samples]
+    if any(not sample for sample in samples):
+        return Reject("Между разделителями --- не должно быть пустых образцов.", LETTER_SAMPLE_EXAMPLE)
+    if not 2 <= len(samples) <= 3:
+        return Reject("Нужно 2 или 3 письма, разделённых строкой ---.", LETTER_SAMPLE_EXAMPLE)
+    short = [str(index) for index, sample in enumerate(samples, 1)
+             if len(sample) < LETTER_SAMPLE_MIN_CHARS]
+    if short:
+        return Reject(
+            f"Образец {', '.join(short)} короче {LETTER_SAMPLE_MIN_CHARS} знаков. Пришли письмо целиком.",
+            LETTER_SAMPLE_EXAMPLE,
+        )
+    if len({_norm(sample) for sample in samples}) != len(samples):
+        return Reject("Образцы должны быть разными письмами.", LETTER_SAMPLE_EXAMPLE)
+    return samples
+
+
+def _read_letter_samples(obj: Any) -> list[str] | None:
+    value = _read_list(obj, "letter_samples")
+    if (value is None or not 2 <= len(value) <= 3
+            or any(len(sample.strip()) < LETTER_SAMPLE_MIN_CHARS for sample in value)
+            or len({_norm(sample) for sample in value}) != len(value)):
+        return None
+    return [sample.strip() for sample in value]
+
+
+def _render_letter_samples(value: list[str]) -> str:
+    return f"{len(value)} сохранено; тексты скрыты"
+
+
 def _render_adjacent(value: list) -> str:
     return ", ".join(f"{x['name']} ({x['pct']} %)" for x in value) if value else "Нет таких"
 
@@ -1027,6 +1066,21 @@ FIELDS = (
         list_limit=10,
     ),
     Field(
+        key="letter_samples",
+        title="Образцы писем",
+        question=(
+            "Пришли 2 или 3 своих сопроводительных письма одним сообщением. "
+            "Между письмами поставь отдельную строку ---. По ним бот сохранит твой стиль; "
+            "факты для новых писем будет брать только из резюме"
+        ),
+        kind=KIND_TEXT,
+        covers=(),
+        read=_read_letter_samples,
+        store=_store_top("letter_samples"),
+        render=_render_letter_samples,
+        parse=parse_letter_samples,
+    ),
+    Field(
         key="target_domains",
         title="Целевые сферы",
         question=("В какой сфере бизнеса работодателя хочешь работать (финтех, e-commerce, банки…)? "
@@ -1157,9 +1211,12 @@ def can_finish(values: Mapping[str, Any], draft: Any = None, refs: Refs | None =
     return not unfilled_required(values, draft, refs)
 
 
-def missing_fields(profile: Any) -> list[str]:
-    """Return required fields missing from a profile."""
-    return unfilled_required(profile_values(profile), profile)
+def missing_fields(profile: Any, *, require_letter_samples: bool = True) -> list[str]:
+    """Return required fields missing from a profile; runtime may allow legacy profiles without samples."""
+    missing = unfilled_required(profile_values(profile), profile)
+    if not require_letter_samples:
+        return [key for key in missing if key != "letter_samples"]
+    return missing
 
 
 def profile_values(profile: Any) -> dict[str, Any]:

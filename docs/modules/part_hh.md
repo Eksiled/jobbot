@@ -123,11 +123,13 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   данные), `parse_link_check` (первая строка ровно `SAME`/`DIFFERENT`, иначе `None`), `link_check_warning` (DIFFERENT →
   «⚠️ По ссылке другая вакансия: …»; `None`/сбой LLM → «⚠️ Не удалось сверить…» — класс B, сбой ≠ вердикт). Предупреждение
   идёт в карточку и префиксом в заголовок `confirm` письма (`run_apply_dialog(warning=)`); **отклик НЕ блокирует**.
-- **Пара черновик→итог (09.11):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(voice)>)` (`manner`/`neutral`; с #195 без `tone`; метка
-- **#190 Ч3:** `hh_save_cover_draft(..., profile_key=chosen)` пишет `letter_profile`; после `status=sent` (`_run`-цикл и `_handle_apply_result`) вызывается `voice_learning_flow.schedule(ctx, ключ профиля)` — фоновая проверка правок (не ждёт кнопок).
-  кэшируется вместе с письмом на профиль, в confirm скрыт); при `sent` (`run_hh_cycle` и
-  `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог;
-  письмо генерится `textgen.cover_letter(text, profile, title=title, salary=, cfg=)` (блок голоса — манера из `person_voice` или нейтральный, #195) — заголовок задаёт рамку грейда (lead/IC), подпись без Email (09.11); без письма → `letter_variant='undelivered'`.
+- **Пара черновик→итог (09.11; метка #298):** черновик — `hh_save_cover_draft(..., variant=<text_gen.letter_variant(voice)>)`
+  (с 24.11 всегда `whole`; метка кэшируется вместе с письмом на профиль, в confirm скрыта); при `sent` (`run_hh_cycle` и
+  `_handle_apply_result(ctx, vac_id, title, url, res, cover_text)`) — `cover_letter=` итог.
+- **#190 Ч3:** `hh_save_cover_draft(..., profile_key=chosen)` пишет `letter_profile`; после `status=sent` (`_run`-цикл и
+  `_handle_apply_result`) вызывается `voice_learning_flow.schedule(ctx, ключ профиля)` — фоновая проверка правок (не ждёт кнопок).
+  Письмо генерится `textgen.cover_letter_draft(text, profile, title=title, cfg=, cv_texts=)` по исходным письмам профиля;
+  подпись без Email (09.11); без доставленного письма → `letter_variant='undelivered'`.
 - `_guard_cover(ctx, cover, salary_text, vacancy_text, profile)` — `letter_guard` + строка «стиль: …» (`cover_gap_warning`) +
   «нейро: …» (`letter_flags.warning_lines`, финал профиля-победителя не флагается); `_cover_header` — guard первыми, кап 10
   + «… и ещё N» (08.11). НЕ блокирует. 09.11: + пункты кодовых фраз (`code_phrase.confirm_lines`), кодовые фразы — в
@@ -333,8 +335,8 @@ url`, `_fit_card` ужимает до 3500 с сохранением ссылк�
   текста вакансии нет) без сохранённого v2 его не получает — страницу HH ради v2 не открываем. Со сохранённым v2 — берёт его.
 
 
-Метка письма — `letter_variant(style_gate.voice_of(ctx))` (с 18.11 всегда `builder`, #262), проверка `_guard_cover(ctx, cover, salary, text)` без тона (#195).
+Метка письма — `letter_variant(style_gate.voice_of(ctx))` (с 24.11 всегда `whole`, #298), проверка `_guard_cover(ctx, cover, salary, text)` без тона (#195).
 
-**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без манеры (`style_gate.style_missing(ctx)`; тон с #195 удалён) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить манеру» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» → письмо нейтральное (`letter_variant='neutral'`). См. [voice](voice.md).
+**Правило 4б (К7г, 15.11):** `run_apply_dialog` в состоянии COVER без манеры (`style_gate.style_missing(ctx)`; тон с #195 удалён) зовёт `core.style_gate.ask` (раз на профиль за диалог): «Настроить манеру» / «Не сейчас» → исход `ApplyDialogOutcome('style')` (цикл и `apply_single` — без смены статуса, `apply_from_tg` возвращает занятую вакансию в `matched`, `run_hh_cycle` в конце прогона снимает отметку доставки — карточка вернётся в следующем цикле); «Всё равно откликнуться» продолжает диалог. См. [voice](voice.md).
 
-**Письмо-конструктор (#262, 18.11):** состояние COVER зовёт `ctx.textgen.cover_letter_draft(text, profile, title=, cfg=, cv_texts=)` (CV профиля — `_cv_texts(ctx, key)` = `letter_cv.cv_texts` по `effective_cv_path`; язык письма выбирается по тексту CV). Метка варианта теперь всегда `builder`. `low_facts` (ни одной принятой строки CV) → в шапку карточки подтверждения `LOW_FACTS_WARNING` («Мало фактов для письма…»); отправка — только по кнопке человека, как всегда (отдельного HH-автопилота отправки нет). Параметра `salary=` у генерации больше нет; `_guard_cover` по-прежнему получает з/п вакансии для LetterGuard.
+**Письмо целиком (#298, 24.11):** состояние COVER зовёт `ctx.textgen.cover_letter_draft(text, profile, title=, cfg=, cv_texts=)` (CV профиля — `_cv_texts(ctx, key)` = `letter_cv.cv_texts` по `effective_cv_path`; генератор выбирает CV на языке вакансии). Метка варианта всегда `whole`. `validation_warnings(draft)` добавляет в шапку подтверждения ошибки кодовых проверок и замечания мягкого судьи; отправка — только по кнопке человека, как всегда (отдельного HH-автопилота отправки нет). Параметра `salary=` у генерации нет; `_guard_cover` по-прежнему получает з/п вакансии для LetterGuard.

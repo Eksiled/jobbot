@@ -50,6 +50,7 @@ class _LifeClient:
 def _life_ctx(install, db, client):
     cfg = _cfg(install)
     cfg.onboard.pull_delay_seconds = [0, 0]
+    cfg.tg_resolve.gap_seconds = [0, 0]
     sent: list[str] = []
 
     async def send(text, *a, **kw):

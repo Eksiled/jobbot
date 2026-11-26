@@ -18,6 +18,7 @@
 Смоук #180 (B97, повторы вакансий LinkedIn в разных странах) — `scripts/smoke_180.py`: правило `core/repeat_rule` на синтетике,
 миграция `desc_sig` и схлопывание групп `norm_key` на КОПИИ боевой БД (backup API из `mode=ro`); без сети.
 Смоук #116 (авто-пинг молчащему рекрутёру) — `scripts/smoke_116.py`: правила на синтетике; отбор и фразы на КОПИИ боевой БД без Telegram-клиента; живая — ≤ 10 вызовов (фразы).
+Смоук #102 — миграция и фиды удалёнки на копии БД; сеть только при JOBBOT_SMOKE_ATS=1.
 Смоук #273 — копия БД, фейковый источник с 429, без сети; живая проба — 1 запрос только при JOBBOT_SMOKE_LINKEDIN=1.
 Смоук #280 — пересчёт оценок из БД только для чтения; пять вызовов нейросети при JOBBOT_SMOKE_LLM=1.
 Смоук #279 — живое чтение HH только при JOBBOT_SMOKE_HH=1, с копией профиля браузера.
@@ -1022,6 +1023,11 @@ def check_272(install: Install | None) -> list[Result]:
     return smoke_272.check_272(install)
 
 
+def check_102(install: Install | None) -> list[Result]:
+    from scripts import smoke_102
+    return smoke_102.check_102(install)
+
+
 def check_273(install: Install | None) -> list[Result]:
     from scripts import smoke_273
     return smoke_273.check_273(install)
@@ -1175,6 +1181,7 @@ def run_all(root: Path) -> list[Result]:
     results += run_check("#116", "смоук: авто-пинг (правила, фразы на копии БД)", lambda: check_116(install))
     results += run_check("#272", "смоук: строка v2 в «Отложенных» и «Пропущенном» (копия БД)",
                          lambda: check_272(install))
+    results += run_check("#102", "смоук: фиды удалёнки (копия БД)", lambda: check_102(install))
     results += run_check("#273", "смоук: очередь LinkedIn (копия БД)", lambda: check_273(install))
     results += run_check("#275", "смоук: discovery aggregator", lambda: check_275(install))
     results += run_check("#280", "смоук: потолок «мало деталей» по 25в (офлайн по БД) + факты нейросетью", lambda: check_280(install, root=root))

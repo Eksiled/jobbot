@@ -48,6 +48,14 @@ SCHEMA: list[str] = [
         created_at        TEXT NOT NULL
     )
     """,
+    """CREATE TABLE IF NOT EXISTS board_vacancies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, ext_id TEXT NOT NULL,
+        title TEXT, company TEXT, locations TEXT, url TEXT, posted_at TEXT, salary TEXT,
+        description TEXT, norm_key TEXT, geo_unknown INTEGER NOT NULL DEFAULT 0, reason TEXT,
+        status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, llm_errors INTEGER NOT NULL DEFAULT 0,
+        match_scores TEXT, best_key TEXT, best_score INTEGER, analysis_info TEXT, delivered_at TEXT,
+        outcome TEXT, outcome_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE(source, ext_id))""",
     """CREATE TABLE IF NOT EXISTS linkedin_vacancies (
         id INTEGER PRIMARY KEY AUTOINCREMENT, linkedin_id TEXT NOT NULL UNIQUE,
         title TEXT, company TEXT, company_slug TEXT, location TEXT, url TEXT, posted_at TEXT,
@@ -510,6 +518,8 @@ class DB:
                 "((mode='push' AND status IN ('active', 'requested')) OR status='requested' "
                 "OR requested_at IS NOT NULL)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_linkedin_status ON linkedin_vacancies(status)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_board_status ON board_vacancies(status)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_board_norm_key ON board_vacancies(norm_key)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_habr_status ON habr_vacancies(status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_threads_peer ON tg_threads(peer_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS ix_tg_is_test ON tg_vacancies(is_test)")
@@ -2443,6 +2453,89 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM habr_vacancies WHERE status='deferred' ORDER BY created_at DESC"
         ).fetchall()
+
+    # ---------------- Open boards (part_ats) ----------------
+    @_db_locked
+    def ats_seen_ids(self, source, ext_ids):
+        result = set()
+        for start in range(0, len(ext_ids), 500):
+            batch = ext_ids[start:start + 500]
+            placeholders = ','.join('?' for _ in batch)
+            result.update(row[0] for row in self.conn.execute(
+                f'SELECT ext_id FROM board_vacancies WHERE source=? AND ext_id IN ({placeholders})',
+                (source, *batch)))
+        return result
+
+    @_db_locked
+    def ats_insert(self, fields, status):
+        names = ('source', 'ext_id', 'title', 'company', 'locations', 'url', 'posted_at', 'salary',
+                 'description', 'norm_key', 'geo_unknown', 'reason')
+        now = utcnow_iso()
+        values = [fields.get(key, 0 if key == 'geo_unknown' else None) for key in names] + [status, now, now]
+        columns = ','.join(names) + ',status,created_at,updated_at'
+        cursor = self.conn.execute(f"INSERT OR IGNORE INTO board_vacancies ({columns}) VALUES ({','.join('?' for _ in values)})", values)
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    @_db_locked
+    def ats_pending(self, limit):
+        return self.conn.execute("SELECT * FROM board_vacancies WHERE status='pending' ORDER BY llm_errors,id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def ats_undelivered(self, limit):
+        return self.conn.execute("SELECT * FROM board_vacancies WHERE status='matched' AND delivered_at IS NULL ORDER BY id LIMIT ?", (limit,)).fetchall()
+
+    @_db_locked
+    def ats_count(self, status):
+        return self.conn.execute('SELECT COUNT(*) FROM board_vacancies WHERE status=?', (status,)).fetchone()[0]
+
+    @_db_locked
+    def ats_bump_attempt(self, ident, max_attempts):
+        self.conn.execute("UPDATE board_vacancies SET attempts=attempts+1,status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END,updated_at=? WHERE id=? AND status='pending'", (max_attempts, utcnow_iso(), ident))
+        row = self.conn.execute('SELECT status FROM board_vacancies WHERE id=?', (ident,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def ats_bump_llm_error(self, ident, max_llm_errors):
+        self.conn.execute("UPDATE board_vacancies SET llm_errors=llm_errors+1,status=CASE WHEN llm_errors+1>=? THEN 'error' ELSE 'pending' END,updated_at=? WHERE id=? AND status='pending'", (max_llm_errors, utcnow_iso(), ident))
+        row = self.conn.execute('SELECT status FROM board_vacancies WHERE id=?', (ident,)).fetchone()
+        self.conn.commit()
+        return row['status'] if row else None
+
+    @_db_locked
+    def ats_save_score(self, ident, status, match_scores_json, best_key, best_score, analysis_info=None):
+        self.conn.execute("UPDATE board_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,updated_at=? WHERE id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, utcnow_iso(), ident))
+        self.conn.commit()
+
+    @_db_locked
+    def ats_mark_delivered(self, ident):
+        now = utcnow_iso()
+        self.conn.execute("UPDATE board_vacancies SET delivered_at=?,updated_at=? WHERE id=? AND status='matched'", (now, now, ident))
+        self.conn.commit()
+
+    @_db_locked
+    def ats_set_status(self, ident, from_statuses, to, *, reason=None):
+        if not from_statuses:
+            return False
+        placeholders = ','.join('?' for _ in from_statuses)
+        cur = self.conn.execute(f'UPDATE board_vacancies SET status=?,updated_at=?,reason=COALESCE(?,reason) WHERE id=? AND status IN ({placeholders})', (to, utcnow_iso(), reason, ident, *from_statuses))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    @_db_locked
+    def ats_get(self, ident):
+        return self.conn.execute('SELECT * FROM board_vacancies WHERE id=?', (ident,)).fetchone()
+
+    @_db_locked
+    def ats_deferred(self):
+        return self.conn.execute("SELECT * FROM board_vacancies WHERE status='deferred' ORDER BY created_at DESC").fetchall()
+
+    @_db_locked
+    def ats_delivered_peers(self, norm_key, exclude_id, since_iso):
+        if not norm_key:
+            return []
+        return self.conn.execute('SELECT * FROM board_vacancies WHERE norm_key=? AND id<>? AND delivered_at>=?', (norm_key, exclude_id, since_iso)).fetchall()
 
     # ---------------- LinkedIn ----------------
     @_db_locked

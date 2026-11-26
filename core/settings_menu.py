@@ -183,6 +183,7 @@ def _panel_kb() -> InlineKeyboardMarkup:
         [_btn("🩺 Диагностика", "do_health")],
         [_btn("📱 Telegram ▸", "p_tg"), _btn("💼 HH ▸", "p_hh")],
         [_btn("🔗 LinkedIn ▸", "p_li"), _btn("🟪 Хабр ▸", "p_habr")],
+        [_btn("🌍 Фиды удалёнки ▸", "p_ats")],
         [_btn("⏸ Стоп", "do_stop"), _btn("▶️ Возобновить", "do_resume")],
         [_btn("⚙️ Настройки ▸", "open"), _btn("🏓 Ping", "do_ping")],
         [_btn("❓ Команды", "do_help"), _btn("✖️ Закрыть", "close")],
@@ -218,6 +219,18 @@ def _habr_count(ctx: AppContext, status: str):
     except Exception:
         logging.getLogger(__name__).warning("Could not count Habr vacancies (%s)", status, exc_info=True)
         return "?"
+
+
+def _ats_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
+    state = 'вкл ✅' if ctx.app.cfg.ats.enabled else 'выкл'
+    counts = [ctx.db.ats_count(status) for status in ('pending', 'matched', 'deferred')]
+    text = (f'🌍 Фиды удалёнки\nСбор: {state}\n'
+            f'Ожидают: {counts[0]} · Подошли: {counts[1]} · Отложены: {counts[2]}\n'
+            'Источники: Himalayas, Jobicy')
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f'📥 Сбор (фон): {state}', 'p_ats_toggle')], [_btn('⬅ Назад', 'panel')],
+    ])
+    return text, keyboard
 
 
 def _habr_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
@@ -480,6 +493,14 @@ async def setup(ctx: AppContext) -> None:
                 await cb.answer(f"LinkedIn: сбор {state}")
             else:
                 await cb.answer()
+            return
+        if data in ("p_ats", "p_ats_toggle"):
+            if data == "p_ats_toggle":
+                c.ats.enabled = not c.ats.enabled
+                set_override(["ats", "enabled"], c.ats.enabled)
+            text, keyboard = _ats_view(ctx)
+            await _edit_or_send(cb, text, keyboard)
+            await cb.answer()
             return
         if data in ("p_habr", "p_habr_toggle"):
             if data == "p_habr_toggle":

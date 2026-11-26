@@ -432,7 +432,7 @@ async def setup(ctx: AppContext) -> None:
     ctx.tg_remove_channel = remove_channel
 
     # /resume (и старт): переподключить клиента, если связь отвалилась (напр. после
-    # сна компа), и досмотреть пропущенное за сутки.
+    # сна компа), и досмотреть пропущенное в окне tg_monitor.backfill_max_hours.
     state = ctx.tg_health = _HealthState()
 
     async def resume_backfill() -> None:
@@ -452,7 +452,16 @@ async def setup(ctx: AppContext) -> None:
                 mark_progress(ctx, "tg_backfill", "ошибка", error=type(exc).__name__)
                 raise
         await _serialized_backfill(state, run)
-    ctx.tg_backfill = resume_backfill
+    async def resume_backfill_with_notification() -> None:
+        try:
+            await resume_backfill()
+        except Exception as exc:
+            ctx.log.warning("[part_tg_monitor] /resume backfill failed: %s: %s", type(exc).__name__, exc)
+            reason = (f"timeout {cfg.reconnect_timeout_seconds:g}s" if isinstance(exc, TimeoutError)
+                      else f"{type(exc).__name__}: {exc}")
+            await _health_send(ctx, f"⚠️ Не удалось переподключиться к Telegram после /resume ({reason}). "
+                               "Повторю автоматически, когда связь вернётся.")
+    ctx.tg_backfill = resume_backfill_with_notification
 
     # Health-check: раз в N минут пингуем связь; мертва (напр. после сна компа) ->
     # переподключаемся и догоняем пропущенное, без ручного /resume.
@@ -475,8 +484,8 @@ async def setup(ctx: AppContext) -> None:
 
     # Догнать пропущенное при старте. Окно считает сам _backfill по маркеру last_seen
     # (ровно время простоя, с настраиваемым потолком) — частые рестарты читают по чуть-чуть,
-    # а не сутки заново; при первом запуске (маркера нет) — за сутки.
-    defer_until_ready(ctx, "tg_startup_backfill", resume_backfill)
+    # а не сутки заново; при первом запуске (маркера нет) — за backfill_max_hours.
+    defer_until_ready(ctx, "tg_startup_backfill", lambda: _start_backfill(ctx, state, resume_backfill))
 
     # Фоновое авторасширение пула каналов (похожие -> скрининг -> авто-добавление, тихо).
     from core.background import start_background_loop
@@ -1168,7 +1177,16 @@ def _backfill_result(ctx, state, complete):
         state.next_backfill_retry = datetime.now(UTC) + timedelta(minutes=minutes)
 
 
+def _flood_backfill_retry(ctx):
+    return datetime.now(UTC) + timedelta(seconds=ctx.tg_flood_until - time.monotonic())
+
+
 def _start_backfill(ctx, state, resume_backfill):
+    if in_flood_backoff(ctx):
+        state.backfill_incomplete = True
+        state.next_backfill_retry = _flood_backfill_retry(ctx)
+        ctx.log.info("[part_tg_monitor] backfill отложен до конца FloodWait")
+        return
     if state.backfill_task is not None and not state.backfill_task.done():
         return
     task = state.backfill_task = asyncio.create_task(resume_backfill())
@@ -1209,11 +1227,12 @@ async def _health_tick(ctx, client, resume_backfill, state):
             if state.reconnect_alerted and await _health_send(ctx, "✅ TG-монитор снова на связи."):
                 state.reconnect_alerted = False
             return
-    except Exception:
-        pass
+        reason = "клиент отключён"
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
     state.outage_seq += 1
     state.backfill_incomplete = True
-    ctx.log.warning("[part_tg_monitor] health-check: связь мертва — переподключаюсь")
+    ctx.log.warning("[part_tg_monitor] health-check: пинг не прошёл (%s) — переподключаюсь", reason)
 
     async def reconnect():
         try:
@@ -1349,6 +1368,12 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
     now = datetime.now(UTC)
     cfg = ctx.app.cfg.tg_monitor
     state = getattr(ctx, "tg_health", None)
+    if in_flood_backoff(ctx):
+        if state:
+            state.backfill_incomplete = True
+            state.next_backfill_retry = _flood_backfill_retry(ctx)
+        ctx.log.warning("[part_tg_monitor] backfill отложен до конца FloodWait")
+        return
     outage_seq = state.outage_seq if state else None
     last_seen = _get_last_seen(ctx)
     cutoff = _backfill_cutoff(now, last_seen, cfg.backfill_max_hours)
@@ -1358,6 +1383,10 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
     capped = last_seen is not None and last_seen < now - timedelta(hours=cfg.backfill_max_hours)
     completed = True   # прошли ВСЕ каналы? если прервали (/stop) — маркер двигать нельзя
     for ent in entities:
+        if in_flood_backoff(ctx):
+            ctx.log.warning("[part_tg_monitor] backfill прерван до конца FloodWait")
+            completed = False
+            break
         mark_progress(ctx, "tg_backfill", "чтение истории каналов")
         if not ctx.monitoring_active:
             completed = False
@@ -1410,8 +1439,10 @@ async def _backfill(ctx: AppContext, client, digest, monitored: set[str],
         _touch_last_seen(ctx, when=now.isoformat())
     if state:
         _backfill_result(ctx, state, completed and not failed)
-        if outage_during_backfill:
+        if outage_during_backfill and not in_flood_backoff(ctx):
             state.next_backfill_retry = datetime.now(UTC)
+        if in_flood_backoff(ctx):
+            state.next_backfill_retry = max(state.next_backfill_retry, _flood_backfill_retry(ctx))
     if capped or saturated or failed:
         ctx.log.warning("[part_tg_monitor] бэкфилл: окно ограничено=%s, насыщенных каналов=%d, ошибок=%d",
                         capped, saturated, failed)

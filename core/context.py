@@ -42,7 +42,7 @@ class AppContext:
     tg_onboard_listen: Any = None
     tg_unlisten_channel: Any = None
     tg_unsubscribe_checked_at: float | None = None
-    tg_backfill: Any = None     # async callable(): переподключить + досмотреть сутки (/resume)
+    tg_backfill: Any = None     # async callable(): переподключить + досмотреть окно tg_monitor.backfill_max_hours (/resume)
     tg_health: Any = None       # состояние проверки связи и пульса TG
     do_stop: Any = None         # async callable(): логика /stop (для команды и панели-кнопки)
     do_resume: Any = None       # async callable(): логика /resume

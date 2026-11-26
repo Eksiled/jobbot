@@ -63,7 +63,7 @@ models:
 
 # ---------------------- ЧАСТЬ 1: Telegram-мониторинг ----------------------
 tg_monitor:
-  call_timeout_seconds: 30 # Таймаут одного фонового вызова TG, сек.
+  call_timeout_seconds: 90 # Таймаут TG, сек.; выше порога авто-сна Telethon на FloodWait (60 с).
   reconnect_timeout_seconds: 60 # Таймаут переподключения, сек.
   reconnect_alert_after_failures: 2 # Сбоев до предупреждения.
   pulse_alert_minutes: 15 # Порог отсутствия пульса, мин.

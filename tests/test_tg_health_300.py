@@ -229,6 +229,135 @@ def test_backfill_flood_stops_and_schedules_retry(monkeypatch):
     asyncio.run(run())
 
 
+def test_backfill_stops_when_shared_flood_backoff_starts(monkeypatch):
+    async def run():
+        ctx, meta = context()
+        old = meta['tg_last_seen'] = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+        state = ctx.tg_health = _HealthState()
+        calls = []
+        deadline = datetime.now(UTC) + timedelta(hours=1)
+
+        class Client:
+            async def iter_messages(self, ent, limit):
+                calls.append(ent)
+                ctx.tg_flood_until = time.monotonic() + 3600
+                yield SimpleNamespace(date=datetime.now(UTC), message='')
+
+        monkeypatch.setattr('part_tg_monitor.asyncio.sleep', AsyncMock())
+        await _backfill(ctx, Client(), None, set(), ['first', 'second'])
+        assert calls == ['first']
+        assert meta['tg_last_seen'] == old
+        assert state.backfill_incomplete
+        assert state.next_backfill_retry >= deadline
+    asyncio.run(run())
+
+
+def test_flood_backoff_blocks_backfills_until_deadline(monkeypatch):
+    async def run():
+        ctx, meta = context()
+        old = meta['tg_last_seen'] = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+        state = ctx.tg_health = _HealthState()
+        clock = [1000.0]
+        monkeypatch.setattr('time.monotonic', lambda: clock[0])
+        calls = []
+        class Client:
+            def is_connected(self):
+                return True
+
+            async def get_me(self):
+                pass
+
+            async def iter_messages(self, ent, limit):
+                calls.append(ent)
+                if len(calls) == 1:
+                    raise ValueError('flood')
+                yield SimpleNamespace(date=datetime.now(UTC), message='')
+
+        monkeypatch.setattr('part_tg_monitor.flood_seconds', lambda exc: 3600)
+        monkeypatch.setattr('part_tg_monitor.asyncio.sleep', AsyncMock())
+        client = Client()
+        await _backfill(ctx, client, None, set(), ['channel'])
+        assert state.next_backfill_retry > datetime.now(UTC) + timedelta(minutes=59)
+        clock[0] += 1200
+        state.next_backfill_retry = datetime.now(UTC) - timedelta(seconds=1)
+        async def resume():
+            await _backfill(ctx, client, None, set(), ['channel'])
+        await _health_tick(ctx, client, resume, state)
+        assert state.backfill_task is None and calls == ['channel']
+        await _backfill(ctx, client, None, set(), ['channel'])
+        assert calls == ['channel'] and meta['tg_last_seen'] == old
+        clock[0] = ctx.tg_flood_until + 1
+        state.next_backfill_retry = datetime.now(UTC) - timedelta(seconds=1)
+        await _health_tick(ctx, client, resume, state)
+        await state.backfill_task
+        assert calls == ['channel', 'channel'] and not state.backfill_incomplete
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('connected', [True, False])
+def test_health_logs_ping_failure_reason(connected, caplog):
+    async def run():
+        ctx, _ = context()
+        client = SimpleNamespace(is_connected=lambda: connected,
+                                 get_me=AsyncMock(side_effect=OSError('ping broke')),
+                                 disconnect=AsyncMock(), connect=AsyncMock(),
+                                 is_user_authorized=AsyncMock(return_value=False))
+        await _health_tick(ctx, client, AsyncMock(), _HealthState())
+        assert ('OSError: ping broke' if connected else 'клиент отключён') in caplog.text
+        assert caplog.text.count('пинг не прошёл') == 1
+    asyncio.run(run())
+
+
+def test_monitor_default_timeout():
+    assert TgMonitorCfg().call_timeout_seconds == 90
+    assert TgMonitorCfg(call_timeout_seconds=0.01).call_timeout_seconds == 0.01
+
+
+def test_setup_startup_retry_and_resume_failure_notification(monkeypatch, caplog):
+    async def run():
+        import core.background as background
+        import part_tg_monitor as monitor
+        import part_tg_monitor.hashtag_discovery_io as hashtag_io
+        import part_tg_monitor.post_search_io as post_search_io
+
+        ctx, _ = context()
+        ctx.background_ready = False
+        ctx.app.settings = SimpleNamespace(tg_api_id=1, tg_api_hash='hash')
+        ctx.app.cfg.onboard = SimpleNamespace(enabled=False)
+        ctx.app.cfg.post_search = SimpleNamespace(enabled=False)
+        ctx.app.cfg.tg_monitor.channels = ['channel']
+        ctx.app.config_file_channels = {'channel'}
+        client = SimpleNamespace(is_connected=lambda: False, connect=AsyncMock(side_effect=TimeoutError()),
+                                 is_user_authorized=AsyncMock(return_value=True), get_dialogs=AsyncMock())
+        monkeypatch.setattr(monitor, 'TelegramClient', lambda *args: client)
+        monkeypatch.setattr(monitor, '_connect_with_retry', AsyncMock())
+        monkeypatch.setattr(monitor, '_index_dialogs_by_username', lambda dialogs: {})
+        monkeypatch.setattr(monitor, '_match_channels', lambda channels, dialogs: ([object()], []))
+        monkeypatch.setattr(monitor, '_make_handler', lambda *args: None)
+        monkeypatch.setattr(hashtag_io, 'register_hashtag_handlers', lambda ctx: None)
+        monkeypatch.setattr(post_search_io, 'register_post_search_handlers', lambda ctx: None)
+        monkeypatch.setattr(background, 'start_background_loop', lambda *args: None)
+        await monitor.setup(ctx)
+        callback = ctx.background_deferred['tg_startup_backfill'][1]
+        background._run_callback(ctx, 'tg_startup_backfill', callback)
+        await asyncio.gather(ctx.tg_health.backfill_task, return_exceptions=True)
+        assert ctx.tg_health.backfill_incomplete
+        assert not getattr(ctx, 'background_retry_tasks', set())
+        assert client.connect.await_count == 1
+        await ctx.tg_backfill()
+        assert 'TimeoutError' in caplog.text
+        assert 'timeout 0.03s' in ctx.notifier.send.await_args.args[0]
+        assert 'после /resume' in ctx.notifier.send.await_args.args[0]
+        assert ctx.tg_health.backfill_incomplete
+        ctx.tg_health.next_backfill_retry = datetime.now(UTC) - timedelta(seconds=1)
+        ping = SimpleNamespace(is_connected=lambda: True, get_me=AsyncMock())
+        await _health_tick(ctx, ping, ctx.tg_backfill, ctx.tg_health)
+        await ctx.tg_health.backfill_task
+        assert client.connect.await_count == 3
+        assert not getattr(ctx, 'background_retry_tasks', set())
+    asyncio.run(run())
+
+
 def test_unauthorized_and_failed_notification():
     async def run():
         ctx, _ = context()

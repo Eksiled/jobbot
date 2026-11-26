@@ -1,6 +1,6 @@
 # Jobbot — карта системы (текстовая копия)
 
-> **v77 · 24.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
+> **v78 · 26.11.2026.** Копия визуальной карты (артефакт владельца на claude.ai), чтобы её мог читать любой агент.
 > Здесь только модули, главные методы и связи между ними. Детали методов — `docs/modules/*.md`, история — `CHANGES.log`.
 > Обновляет владелец вместе с артефактом (версия в шапке обязана совпадать). Партнёр карту не правит: структурные изменения
 > (новый модуль, новая связь между модулями, смена публичного метода) перечисляет в описании PR.
@@ -17,6 +17,7 @@
 | HH.ru | Playwright, браузер с логином пользователя | `part_hh` |
 | Хабр Карьера | открытый JSON, без логина | `part_habr` |
 | LinkedIn | HTML, гостевое чтение без логина | `part_linkedin` |
+| Фиды удалёнки (Himalayas, Jobicy) | открытый JSON, без логина; Jobicy не чаще раза в час | `part_ats` |
 
 ## Вход и общий контекст
 - **`main.py`** — `load_app` · scheduler · `setup(ctx)` каждой части.
@@ -30,6 +31,7 @@
 - `channel_onboard` — подключение каналов: push (подписка) / pull (чтение без подписки); стартовый набор после анкеты (К6: pull сразу, вступление фоном, `join_state`); имеющиеся подписки (К8: фоновый цикл `tg_existing_subs`, ≤`existing_daily_cap`/сутки)
 - `discovery` · `hashtag` · `post_search` — поиск новых каналов → каталог → pull (авто); агрегатор (серия внешних хвостов) — отказ до авто-тира во всех трёх (#275); `screen_profile` — скрининг по направлению профиля
 - `retry` — повтор при сбое (смоук — локальный набор `local/smoke.py`, вне git)
+- здоровье связи (#300): `_health_tick` — пинг раз в 3 мин, переподключение под таймаутом, алерт после `reconnect_alert_after_failures` сбоев; `_pulse_tick` (джоба `tg_pulse`) — сторож пульса; догон `_backfill` — отдельной задачей под замком, уважает флуд-бэкофф, маркер `tg_last_seen` только после полного прохода, окно `backfill_max_hours`; каждый фоновый await Telethon — через `core/background.call_with_timeout`
 - ещё: `channel_value` · `tg_cancel` · `catalog_collector`
 
 ### `part_tg_outreach` — аутрич рекрутёрам
@@ -54,6 +56,9 @@
 - `source` → фильтр «страны и формат профилей» → оценка → доставка; повтор той же вакансии в другой стране не доставляется (`core/repeat_rule.is_repeat`, статус `repeat`, B97)
 - проход (#273, 19.11): растущая пауза при 429 (kv `linkedin_backoff_streak`, ступени `backoff_steps_hours`), метка `linkedin_last_pass_at` только после успеха (рестарт не даёт внеочередного прохода), очередь > `max_pending` → поиск пропускается, дочитывание — свежие первыми, `pending` старше `pending_stale_days` → `stale` (не отказ)
 
+### `part_ats` — фиды удалёнки (#102, слайс 1)
+- `run_ats_pass` — `sources` (протокол `BoardSource`: Himalayas, Jobicy) → `logic` (фильтр названия и гео профилей; источники «только удалёнка» без среза формата) → оценка путём Хабра → карточка; ещё `ats_mark`; дневной лимит запросов, выкл по умолчанию, тумблер «🌍 Фиды удалёнки» в /panel
+
 ### `part_onboard` — настройка по CV
 - `form_flow` — анкета онборда в боте: CV → вопросы по `FIELDS` (мультивыбор — переключатели + «Далее») → сводка → профиль + роли HH (`select_hh_roles`) → стартовые каналы (К6) → очередь проверки подписок (К8); повторная анкета из меню профилей (`start_redo`, старая версия в архив); черновик в `kv`; `form_state` — чистые переходы шагов
 - `form_flow.remind_tick` — задача `onboard_remind`: напоминание о брошенной новой анкете (К3, тихие часы автопилота; `remind_state` — чистые правила); после первой анкеты — блок «Включить тень» (К4, `core/settings_menu.enable_tg_shadow`)
@@ -69,10 +74,10 @@
 | Бот и меню | `notify` — send · confirm · choose · triage · `settings_menu` — /panel, /settings · `diagnostics` — /status, /deferred, /channels · `daily_summary` — сводка 09:30, «Пропущенное» · `health` — /health · `onboard_gate` — decide · profiles_ready (до первого полного профиля работают только `/start`, `/help`, `/status`, `/ping`, `/health` и анкета) |
 | Тексты и LLM | `text_gen` — match_score · analyze_vacancy · cover_letter_draft · outreach_draft (письмо-конструктор #262; `_code_lines` — формат/локация/«Резюме во вложении» кодом) · recruiter_doubts · extract_match_facts (факты для v2) · `privacy` — mask_private (контакты не в LLM) · `letter_guard` · `letter_flags` — проверка письма · `letter_lang` — is_russian (письмо на языке вакансии, повтор по языку, B98) · **новый модуль писем #185 (за `letters.engine`, по умолчанию legacy):** `letter_factmap` — profile_facts · factmap_prompt · parse_factmap (LLM-1: вопросы, кодовые фразы, ключевые термины, 1–2 факта, адресат) · `letter_manner` — Manner · sample_stats · ai_like_flags · infer_gender · manner_rules · `letter_pieces` — Piece · Letter · render · `letter_assemble` — greeting · pick_closing · assemble · `letter_checks` — check_letter · profile_numbers · `code_phrase` · `vacancy_grade` · `letter_pairs` · `onboard` — CV → профиль, mask_all_contacts, select_hh_roles (роли HH из справочника) · `voice` — check_sample (образцы шага манеры) · `text_gen` — neutral_block · voice_block (без манеры — нейтральный блок) · `style_gate` — voice_of · has_manner · style_missing · ask (без манеры — предупреждение) · `manner_edit` — describe · options · with_param · rules_text (экран манеры: параметры, правила голоса, #194/#252) · `person_voice` — голос один на человека: манера + образцы + правила голоса + наборы фраз `phrases` (#262) в kv `person_voice`; запись — только `update` под общей блокировкой, перенос из профилей (#193) · `voice_rules` — build_prompt · parse_rules · touches_manner_dimension · rules_lines (правила голоса, #190 Ч2; не трогают измерения манеры, #252) · `voice_learning` — отбор правленых пар · порог · курсор · промпт (обучение на правках, #190 Ч3) · `text_gen.manner_block` — правила `style.manner` в промпте перефраза (метка письма `builder`) · **письмо-конструктор #262:** `letter_build` — факты CV · сила совпадения · trim_lists · check_paragraph (цифры, компании, тире/двоеточия/пафос, перечни, повтор оборотов/темы, «Ещё», «сам/лично» не из CV) · сборка блоков (приветствие · представление · 1–3 доказательства по длине манеры · завершение) · years_phrase · `letter_gen` — generate (выбор строк CV, перефраз одного факта, судья смысла по абзацу: новый факт / завышение / подмена; сбой ≠ «чисто»; название вакансии TG) · `letter_cv` — cv_texts · cv_path_for_language (CV и вложение по языку письма) · `letter_phrases` — edge_edits · intro_edit · effective (наборы приветствий/завершений и шаблон представления по правкам владельца) · `letter_name` — name_in_opening (имя+фамилия кандидата в абзаце → отказ, #258) |
 | Оценка и фильтры | `scoring` — score_profiles · best_key · match_lines · `relocation` — office_format · office_cut (офис/гибрид по профилям) · `autopilot` — autopilot_checks (под профиль кандидата) · `remote_geo` · `language_req` — гео/язык (гражданство) · `catalog` · `direction` — каталог каналов, направление · `scoring_v2` — score_v2 (потолок «мало деталей» только без роли и компании — `has_role_or_company`, #280) · format_accepting_profiles · `scoring_v2_shadow_io` — тень v2 (факты в записи), кнопка v2b · `catalog_transfer` — build_export · plan_import · `catalog_cleanup` — classify_junk · `catalog_labels` — метки каталога (kind/purpose/liveness) |
-| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · defer_until_ready / release_deferred / refresh_profiles_ready (фон стартует после первого полного профиля) · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole · `catalog_autoload` — autoload_catalog (каталог каналов из файла репозитория при старте) · `resolve_gate` — gate_of · session · resolve_entity · can_resolve (единый гейт резолвов Telegram: замок, пауза, суточный бюджет с резервом ручного аутрича, общий FloodWait, #7/#251) |
+| Инфраструктура | `config` — load_app · reload_profiles · `context` — AppContext · `background` — фоновые циклы + рестарт · `call_with_timeout` (таймаут фоновых await, бросает зависшее, #300) · defer_until_ready / release_deferred / refresh_profiles_ready (фон стартует после первого полного профиля) · `metrics` — воронка по времени события · anomaly_job · balance · `logging_setup` · `timeutils` · `flood` · `catalogs` — справочник ролей HH, /addrole · `catalog_autoload` — autoload_catalog (каталог каналов из файла репозитория при старте) · `resolve_gate` — gate_of · session · resolve_entity · can_resolve (единый гейт резолвов Telegram: замок, пауза, суточный бюджет с резервом ручного аутрича, общий FloodWait, #7/#251) |
 
 ## Хранилище — `core/db` (SQLite, `data/db.sqlite`)
-`tg_vacancies` · `hh_applications` · `habr_vacancies` · `linkedin_vacancies` · `channel_catalog` · `channel_onboard` ·
+`tg_vacancies` · `hh_applications` · `habr_vacancies` · `linkedin_vacancies` · `board_vacancies` (#102) · `channel_catalog` · `channel_onboard` ·
 `tg_threads` · `tg_autopilot_shadow` · `action_log` · `kv` · `metrics_daily` · `llm_cache`
 
 ## Скрипты вне бота — `scripts/`
@@ -86,6 +91,7 @@
 | `part_hh` → HH.ru | Playwright (поиск, отклик) |
 | Хабр → `part_habr` | JSON вакансий |
 | LinkedIn → `part_linkedin` | HTML вакансий |
+| Фиды удалёнки → `part_ats` | JSON вакансий |
 | `main.py` → `AppContext` | сборка контекста |
 | `AppContext` → части | зависимости (`setup(ctx)`) |
 | `part_tg_monitor` → `part_tg_outreach` | вакансия для «Написать» |
@@ -121,6 +127,9 @@
 | `part_tg_monitor` → Telegram (основной аккаунт) | `tg_existing_subs`: `get_dialogs` + чтение подписок по id, без резолвов |
 | `part_hh` → `core/text_match` | стоп-слова и запрещающие слова с отрицанием (`first_forbidden`, правила `tg_monitor.filter.negation`) |
 | все части → ядро | через `AppContext` |
+| `part_ats` → `part_habr.runner._analyze` → `text_gen` (косвенно) | оценка вакансии фида тем же путём, что Хабр (`score_profiles` → `capped_analysis` → `threshold_for_key` → `with_v2`) |
+| `part_ats` → `part_linkedin.logic` + `part_tg_monitor.filtering` + `core/repeat_rule` | страны профилей и бэкофф, фильтр по названию, правило повтора |
+| `core/settings_menu` · `part_hh/runner.show_deferred` · `core/scoring_v2_shadow_io` → `part_ats` | тумблер, «Отложенные», разбивка v2 |
 | `part_linkedin/runner` → `core/repeat_rule` | правило повтора при доставке (компания + позиция + начало текста + окно дат, B97) |
 | `core/letter_checks` → `core/letter_flags` + `core/letter_lang` | проверки письма v2 (#185) |
 | `core/letter_factmap` → `core/code_phrase` | кодовые фразы — кодом, не от LLM (#185) |

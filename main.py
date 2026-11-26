@@ -27,9 +27,10 @@ from core.onboard_gate import GATE_TEXT
 from core.scoring_v2_shadow_io import setup as scoring_v2_setup
 from core.settings_menu import setup as settings_setup
 from core.text_gen import build_textgen
-from part_habr import setup as habr_setup
 
 # части
+from part_ats import setup as ats_setup
+from part_habr import setup as habr_setup
 from part_hh import setup as hh_setup
 from part_linkedin import setup as linkedin_setup
 from part_onboard import setup as onboard_setup
@@ -43,6 +44,7 @@ PARTS = [
     ("part_habr", habr_setup),
     ("part_tg_outreach", tg_outreach_setup),
     ("part_linkedin", linkedin_setup),
+    ("part_ats", ats_setup),
 ]
 
 

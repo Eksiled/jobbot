@@ -281,6 +281,34 @@ class HabrCfg(BaseModel):
     divisions: list[str] = Field(default_factory=list)
 
 
+class AtsCfg(BaseModel):
+    enabled: bool = False
+    feeds: list[str] = Field(default_factory=lambda: ['himalayas', 'jobicy'])
+    interval_hours: float = Field(6, gt=0)
+    hours: IntPair = Field(default_factory=lambda: [9, 23])
+    request_pause: IntPair = Field(default_factory=lambda: [4, 9])
+    max_requests_per_day: int = Field(80, ge=1)
+    himalayas_max_queries: int = Field(6, ge=1, le=20)
+    himalayas_max_pages: int = Field(2, ge=1, le=5)
+    jobicy_count: int = Field(100, ge=1, le=100)
+    jobicy_max_pages: int = Field(3, ge=1, le=10)
+    max_details: int = Field(15, ge=1, le=50)
+    max_age_days: int = 14
+    max_attempts: int = Field(3, ge=1)
+    max_llm_errors: int = Field(6, ge=1)
+    backoff_steps_hours: list[Annotated[float, Field(gt=0, allow_inf_nan=False)]] = Field(
+        default_factory=lambda: [2, 4, 8], min_length=1,
+    )
+    dedup_window_days: float = Field(14, gt=0)
+    dedup_text_words: int = Field(60, ge=8)
+    dedup_min_words: int = Field(8, ge=1)
+    dedup_text_overlap: float = Field(0.8, gt=0, le=1)
+    region_aliases: dict[str, list[str]] = Field(default_factory=lambda: {
+        'europe': ['EU'], 'emea': ['EU', 'MENA'],
+    })
+    anywhere_words: list[str] = Field(default_factory=lambda: ['anywhere', 'worldwide', 'global', 'remote'])
+
+
 class HhCfg(BaseModel):
     browser_locale: str = ""
     browser_timezone: str = ""
@@ -1243,6 +1271,7 @@ class Config(BaseModel):
     tg_monitor: TgMonitorCfg = Field(default_factory=TgMonitorCfg)
     hh: HhCfg = Field(default_factory=HhCfg)
     habr: HabrCfg = Field(default_factory=HabrCfg)
+    ats: AtsCfg = Field(default_factory=AtsCfg)
     linkedin: LinkedInCfg = Field(default_factory=LinkedInCfg)
     tg_outreach: TgOutreachCfg = Field(default_factory=TgOutreachCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)

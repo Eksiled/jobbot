@@ -516,7 +516,8 @@ async def show_deferred(ctx: AppContext) -> None:
         tg_rows = ctx.db.tg_deferred()
         habr_rows = ctx.db.habr_deferred()
         linkedin_rows = ctx.db.linkedin_deferred()
-        if not rows and not tg_rows and not habr_rows and not linkedin_rows:
+        ats_rows = ctx.db.ats_deferred()
+        if not rows and not tg_rows and not habr_rows and not linkedin_rows and not ats_rows:
             await nf.send("📭 Отложенных вакансий нет.")
             return
         if not ctx.hh_running:
@@ -616,6 +617,14 @@ async def show_deferred(ctx: AppContext) -> None:
             await _show_external_deferred(
                 ctx, linkedin_rows, ctx.db.linkedin_get, linkedin_card, linkedin_card_minimal,
                 LINKEDIN_DEFERRED_OPTIONS, linkedin_mark, 'liapplied', 'liskip', 'LinkedIn', 'linkedin_id',
+            )
+        if ats_rows:
+            from part_ats import ATS_DEFERRED_OPTIONS, ats_mark
+            from part_ats.runner import ats_card, ats_card_minimal
+
+            await _show_external_deferred(
+                ctx, ats_rows, ctx.db.ats_get, ats_card, ats_card_minimal,
+                ATS_DEFERRED_OPTIONS, ats_mark, 'atsapplied', 'atsskip', 'фидов удалёнки', 'id',
             )
     finally:
         ctx.hh_deferred_active = False

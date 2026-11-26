@@ -31,7 +31,7 @@ from core.scoring_v2 import (
 
 V2_KEY = "v2"
 V2_CALLBACK_PREFIX = "v2b:"
-V2_SOURCES = ("tg", "hh", "habr", "linkedin")
+V2_SOURCES = ("tg", "hh", "habr", "linkedin", "ats")
 V2_BUTTON_TEXT = "🧪 разбивка v2"
 NO_V2_TEXT = "Для этой вакансии нет оценки v2"
 SEND_FAILED_TEXT = "Не удалось отправить разбивку v2"
@@ -50,7 +50,7 @@ CRITERION_LABELS: dict[str, str] = {
 }
 BONUS_LABELS: dict[str, str] = {"relocation": "релокация", "benefits": "бенефиты"}
 
-_CALLBACK_RE = re.compile(r"v2b:(tg|hh|habr|linkedin):([0-9]{1,20})")
+_CALLBACK_RE = re.compile(r"v2b:(tg|hh|habr|linkedin|ats):([0-9]{1,20})")
 
 
 def _is_num(value: Any) -> bool:

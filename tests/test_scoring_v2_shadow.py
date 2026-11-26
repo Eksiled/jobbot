@@ -262,6 +262,7 @@ def test_format_breakdown_tolerates_garbage_fields():
 
 @pytest.mark.parametrize(("data", "expected"), [
     ("v2b:tg:12", ("tg", "12")), ("v2b:hh:130548712", ("hh", "130548712")), ("v2b:habr:1000123", ("habr", "1000123")),
+    ("v2b:ats:42", ("ats", "42")),
     ("v2b:li:1", None), ("v2b:tg:", None), ("v2b:tg:1x", None), ("v2b:tg:1:2", None), ("xv2b:tg:1", None),
     ("v2b:tg:" + "1" * 21, None), (None, None), ("", None),
 ])
@@ -970,6 +971,18 @@ def test_breakdown_text_is_shared_render(tmp_path):
         assert shadow_io.breakdown_text(ctx, "tg", str(vac_id)) == format_breakdown(_entry())
         assert shadow_io.breakdown_text(ctx, "tg", plain) is None
         assert shadow_io.breakdown_text(ctx, "tg", 999999) is None
+    finally:
+        db.close()
+
+
+def test_ats_breakdown_reads_board_row(tmp_path):
+    db = DB(tmp_path / 'board.sqlite')
+    try:
+        scores = attach_v2({'one': {'score': 80, 'reason': 'ok'}}, 'one', _entry())
+        assert db.ats_insert({'source': 'jobicy', 'ext_id': '1'}, 'pending')
+        ident = db.ats_pending(1)[0]['id']
+        db.ats_save_score(ident, 'matched', json.dumps(scores), 'one', 80)
+        assert shadow_io.breakdown_text(NS(db=db), 'ats', ident) == format_breakdown(_entry())
     finally:
         db.close()
 

@@ -93,7 +93,7 @@ def _context(monkeypatch, texts, allow=(), llm=False):
     db = SimpleNamespace(get_meta=meta.get, set_meta=meta.__setitem__,
                          update_candidate=Mock(), log=Mock())
     cfg = SimpleNamespace(
-        tg_monitor=SimpleNamespace(filter=SimpleNamespace()),
+        tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=SimpleNamespace()),
         discovery=SimpleNamespace(screen_posts=100, value_domain_keywords=[], value_relevant_full=10),
         onboard=SimpleNamespace(aggregator_streak=5, aggregator_link_hosts=[],
                                 aggregator_allow_channels=list(allow)))

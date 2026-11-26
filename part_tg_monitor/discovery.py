@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 from telethon.tl.types import Channel, InputPeerChannel, MessageEntityTextUrl
 
-from core.background import background_sleep, mark_progress
+from core.background import background_sleep, call_with_timeout, mark_progress
 from core.catalog import aggregator_streak, is_aggregator
 from core.context import AppContext
 from core.db import utcnow_iso
@@ -189,9 +189,13 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
     if subs is None:   # get_entity часто не отдаёт счётчик — тянем полную инфу
         try:
             from telethon.tl.functions.channels import GetFullChannelRequest
-            full = await client(GetFullChannelRequest(ent))
+            timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
+            full = await call_with_timeout(client(GetFullChannelRequest(ent)), timeout)
             subs = full.full_chat.participants_count
         except Exception as e:
+            if isinstance(e, TimeoutError):
+                ctx.log.warning("[discovery] %s subscriber lookup timed out", username)
+                return {"username": username, "status": "candidate", "retry": True}
             secs = flood_seconds(e)
             if secs is not None:
                 set_flood_backoff(ctx, secs)
@@ -203,7 +207,8 @@ async def screen_channel(ctx: AppContext, username: str, peer_row=None) -> dict:
             subs = None
 
     try:
-        msgs = await client.get_messages(ent, limit=dcfg.screen_posts)
+        timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
+        msgs = await call_with_timeout(client.get_messages(ent, limit=dcfg.screen_posts), timeout)
     except Exception as e:
         secs = flood_seconds(e)
         if secs is not None:
@@ -346,7 +351,8 @@ async def harvest_similar(ctx: AppContext, max_source: int | None = None) -> dic
             ent = await resolve_entity(ctx, ctx.tg_client, ch, SRC_SIMILAR)
             if in_flood_backoff(ctx):
                 return {"checked": checked, "added": added, "skipped": True}
-            res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+            timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
+            res = await call_with_timeout(ctx.tg_client(GetChannelRecommendationsRequest(channel=ent)), timeout)
         except ResolveDeferred as exc:
             ctx.log.info("[discovery] similar: резолв отложен гейтом (%s)", exc.reason)
             return {"checked": checked, "added": added, "skipped": True}
@@ -379,7 +385,8 @@ async def harvest_similar_from(ctx: AppContext, channel: str) -> int | None:
         ent = await resolve_entity(ctx, ctx.tg_client, channel, SRC_SIMILAR)
         if in_flood_backoff(ctx):
             return None
-        res = await ctx.tg_client(GetChannelRecommendationsRequest(channel=ent))
+        timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
+        res = await call_with_timeout(ctx.tg_client(GetChannelRecommendationsRequest(channel=ent)), timeout)
     except ResolveDeferred as exc:
         ctx.log.info("[discovery] similar_from %s: резолв отложен гейтом (%s)", channel, exc.reason)
         return None

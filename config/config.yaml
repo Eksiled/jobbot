@@ -63,6 +63,12 @@ models:
 
 # ---------------------- ЧАСТЬ 1: Telegram-мониторинг ----------------------
 tg_monitor:
+  call_timeout_seconds: 30 # Таймаут одного фонового вызова TG, сек.
+  reconnect_timeout_seconds: 60 # Таймаут переподключения, сек.
+  reconnect_alert_after_failures: 2 # Сбоев до предупреждения.
+  pulse_alert_minutes: 15 # Порог отсутствия пульса, мин.
+  backfill_max_hours: 72 # Максимальное окно досмотра, ч.
+  backfill_scan_limit: 300 # Максимум постов на канал за проход.
   # Каналы/чаты с вакансиями: @username или t.me-ссылки.
   channels:
     - "@forhr"

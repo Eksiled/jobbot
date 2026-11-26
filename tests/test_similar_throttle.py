@@ -1,4 +1,4 @@
-﻿from types import SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from core.db import DB
@@ -32,7 +32,7 @@ def test_harvest_cap_interval_and_flood(tmp_path, monkeypatch):
     db = DB(tmp_path / 'db.sqlite')
     client = Client()
     cfg = SimpleNamespace(discovery=SimpleNamespace(similar_every_hours=6, similar_source_cap=5),
-                          tg_monitor=SimpleNamespace(channels=[f'channel{i}' for i in range(8)]))
+                          tg_monitor=SimpleNamespace(call_timeout_seconds=30, channels=[f'channel{i}' for i in range(8)]))
     ctx = SimpleNamespace(db=db, log=Mock(), tg_flood_until=0, monitoring_active=True,
                           app=SimpleNamespace(cfg=cfg), tg_client=client)
     monkeypatch.setattr('part_tg_monitor.discovery.asyncio.sleep', AsyncMock())
@@ -68,7 +68,7 @@ def test_triggered_similar_ignores_bulk_interval_and_persists_flood(tmp_path, mo
     db = DB(tmp_path / 'db.sqlite')
     client = Client()
     cfg = SimpleNamespace(discovery=SimpleNamespace(similar_every_hours=6),
-                          tg_monitor=SimpleNamespace(channels=[]))
+                          tg_monitor=SimpleNamespace(call_timeout_seconds=30, channels=[]))
     ctx = SimpleNamespace(db=db, log=Mock(), tg_flood_until=0,
                           app=SimpleNamespace(cfg=cfg), tg_client=client)
     monkeypatch.setattr('part_tg_monitor.discovery.asyncio.sleep', AsyncMock())
@@ -107,7 +107,7 @@ def test_bulk_similar_paused_does_not_consume_interval(tmp_path, monkeypatch):
 
     db = DB(tmp_path / 'db.sqlite')
     cfg = SimpleNamespace(discovery=SimpleNamespace(similar_every_hours=6, similar_source_cap=1),
-                          tg_monitor=SimpleNamespace(channels=['source']))
+                          tg_monitor=SimpleNamespace(call_timeout_seconds=30, channels=['source']))
     ctx = SimpleNamespace(db=db, log=Mock(), tg_flood_until=0, monitoring_active=False,
                           app=SimpleNamespace(cfg=cfg), tg_client=Client())
     monkeypatch.setattr('part_tg_monitor.discovery.asyncio.sleep', AsyncMock())

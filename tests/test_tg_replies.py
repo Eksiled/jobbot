@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.config import TgRepliesCfg
+from core.config import TgMonitorCfg, TgRepliesCfg
 from core.text_gen import TextGen
 from part_tg_outreach.replies import (
     Msg,
@@ -132,7 +132,7 @@ def test_scan_retry_and_link(tmp_path):
     notifier = SimpleNamespace(send=__import__('unittest.mock', fromlist=['AsyncMock']).AsyncMock())
     llm = SimpleNamespace(classify_short=Mock(side_effect=RuntimeError()))
     ctx = SimpleNamespace(db=db, tg_client=client, monitoring_active=True, textgen=llm, notifier=notifier,
-                          log=Mock(), app=SimpleNamespace(cfg=SimpleNamespace(tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
+                          log=Mock(), app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=TgMonitorCfg(), tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
     first = asyncio.run(scan_replies(ctx))
     assert first['manual'] == 1 and db.get_meta('tg_replies_cursor:2') is None
     assert client.read == [2]
@@ -157,7 +157,7 @@ def test_flood_stops_scan(tmp_path):
             yield
     ctx = SimpleNamespace(db=db, tg_client=FloodClient(), monitoring_active=True, textgen=None,
                           notifier=SimpleNamespace(send=__import__('unittest.mock', fromlist=['AsyncMock']).AsyncMock()),
-                          log=Mock(), app=SimpleNamespace(cfg=SimpleNamespace(tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
+                          log=Mock(), app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=TgMonitorCfg(), tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
     asyncio.run(scan_replies(ctx))
     assert ctx.tg_flood_until > 0
     assert db.get_meta('tg_replies_cursor:2') is None
@@ -174,12 +174,34 @@ def _scan_fixture(tmp_path):
     client = Client()
     ctx = SimpleNamespace(db=db, tg_client=client, monitoring_active=True, textgen=None,
                           notifier=SimpleNamespace(send=AsyncMock()), log=Mock(),
-                          app=SimpleNamespace(cfg=SimpleNamespace(tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
+                          app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=TgMonitorCfg(), tg_outreach=SimpleNamespace(replies=TgRepliesCfg()))))
     return ctx, client
 
 
 def _msg(id, month, out, text='', **kwargs):
     return SimpleNamespace(id=id, date=datetime(2026, month, 2, tzinfo=UTC), out=out, message=text, **kwargs)
+
+
+def test_hung_dialog_does_not_block_other_dialog(tmp_path):
+    ctx, client = _scan_fixture(tmp_path)
+    ctx.app.cfg.tg_monitor.call_timeout_seconds = 0.03
+    ctx.app.cfg.tg_outreach.replies.delay_seconds = [0, 0]
+    async def dialogs(**kwargs):
+        for peer in (1, 2):
+            yield SimpleNamespace(is_user=True, entity=SimpleNamespace(
+                id=peer, username='recruiter', usernames=[], bot=False))
+    async def messages(entity, **kwargs):
+        if entity.id == 1:
+            await asyncio.Event().wait()
+        else:
+            yield _msg(1, 1, True, 'hello')
+    client.iter_dialogs = dialogs
+    client.iter_messages = messages
+    result = asyncio.run(scan_replies(ctx))
+    assert result['dialogs'] == 2
+    assert ctx.db.get_meta('tg_replies_cursor:1') is None
+    assert ctx.db.get_meta('tg_replies_cursor:2') == '1'
+    ctx.db.close()
 
 
 def test_notice_pure_helpers():

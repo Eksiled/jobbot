@@ -586,6 +586,16 @@ def first_name(full_name: str, russian: bool) -> str:
     return out[:1].upper() + out[1:]
 
 
+def letter_name(profile, russian: bool) -> str:
+    """Точное имя из поля профиля для языка письма; у старых профилей — прежний запасной разбор `name`."""
+    explicit = getattr(profile, "letter_name_ru" if russian else "letter_name_en", "")
+    if isinstance(explicit, str):
+        explicit = " ".join(explicit.split())
+        if explicit:
+            return explicit
+    return first_name(getattr(profile, "name", "") or "", russian)
+
+
 def greeting(russian: bool, cfg: BuilderConfig, rng: random.Random, recruiter_name: str = "") -> str:
     """Официальное приветствие из набора вариантов; имя рекрутёра — если знаем."""
     word = rng.choice(cfg.greetings["ru" if russian else "en"])
@@ -1005,7 +1015,8 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
                  want: int | None = None, title: str = "", judge: Callable[[Fact, str], list[str] | None] | None = None,
                  mask: Callable[[str], str] | None = None, leaks: Callable[[str], list[str]] | None = None,
                  extras: Sequence[str] = (), specialty: str | None = None, finalize: Callable[[str], str] | None = None,
-                 single: bool = False, answers: Sequence[Fact] = (), groups: Sequence[Sequence[int]] = ()) -> tuple[str, dict]:
+                 single: bool = False, answers: Sequence[Fact] = (), groups: Sequence[Sequence[int]] = (),
+                 preferred_name: str = "") -> tuple[str, dict]:
     """Собрать письмо. `paraphrase(fact, problems)` — перефраз одной строки (нейросеть снаружи); `problems` — причины прошлого отказа
     для повтора. Абзац, не прошедший проверку после одного повтора, выбрасывается. Смежная должность (`adjacent`; None — считает код по
     названию вакансии): фразу про схожий функционал ставит код перед первым оставшимся доказательством. `mask(строка CV)` — строка с
@@ -1094,7 +1105,7 @@ def build_letter(*, russian: bool, name: str, headline: str, cv_text: str, vacan
     kept = results[:1] + shuffled(results[1:], rng) if answer_accepted else shuffled(results, rng)
     if adjacent and kept:
         kept[0] = f"{link} {kept[0]}"
-    intro = introduction(first_name(name, russian), specialty, years, russian, title, cfg, rng)
+    intro = introduction(" ".join(preferred_name.split()) or first_name(name, russian), specialty, years, russian, title, cfg, rng)
     report["intro"] = intro
     letter = assemble(greeting(russian, cfg, rng, recruiter_name), intro,
                       kept, closing(russian, cfg, rng), extras)

@@ -19,7 +19,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import letter_phrases as lp
 from core import person_voice
-from core.letter_build import BuilderConfig, first_name, specialty_label
+from core.letter_build import BuilderConfig, letter_name, specialty_label
 from core.letter_lang import is_russian
 
 _LOG = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ def intro_facts(profile, draft_intro: str, russian: bool) -> dict[str, str]:
     """Что код подставил в представление черновика: имя и специальность — из профиля, срок и вакансия — по самому тексту (цифры «N лет»; название в кавычках)."""
     years = re.search(r"(?<!\w)(\d{1,2})\s+(?:лет|года|год|years?)(?!\w)", draft_intro)
     title = re.search(r"[«\"“](.+?)[»\"”]", draft_intro)
-    return {"name": first_name(getattr(profile, "name", "") or "", russian), "specialty": specialty_label(getattr(profile, "headline", "") or ""),
+    return {"name": letter_name(profile, russian), "specialty": specialty_label(getattr(profile, "headline", "") or ""),
             "years": years.group(1) if years else "", "title": title.group(1) if title else ""}
 
 

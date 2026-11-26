@@ -125,7 +125,8 @@ def answers():
 def test_fields_and_coverage():
     keys = [
         "direction", "target_roles", "grade", "adjacent_roles", "filter_keywords", "format_preference",
-        "location_country", "location_phrase_ru", "location_phrase_en", "relocation_ready", "citizenship", "employment_preference", "salary_expectations",
+        "location_country", "location_phrase_ru", "location_phrase_en", "letter_name_ru", "letter_name_en",
+        "relocation_ready", "citizenship", "employment_preference", "salary_expectations",
         "languages", "target_domains", "contacts",
     ]
     assert [f.key for f in form.FIELDS] == keys

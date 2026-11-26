@@ -250,7 +250,8 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
              russian: bool, manner: str, today: date, rng: random.Random, mask: Callable[[str], str],
              leaks: Callable[[str], list[str]], extras: list[str] | None = None, recruiter_name: str = "",
              title_from_post: bool = False, strip_names: Callable[[str], str] | None = None,
-             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None) -> LetterResult:
+             finalize: Callable[[str], str] | None = None, length: str | None = None, voice: dict | None = None,
+             preferred_name: str = "") -> LetterResult:
     """Письмо из блоков. `title` — название вакансии (HH: заголовок); `title_from_post` (TG) — название берётся из поста нейросетью с проверкой
     кодом. Число фактов считается по собственной оценке модуля: соответствию строк CV обязанностям вакансии (решение 67б, #292).
     `mask`/`leaks` обязательны (без них правило «названий компаний в письме нет» молча отключилось бы). Нет CV вообще — письмо без доказательств (`low_facts`); нет CV на языке письма — по другому языку, `weak_cv`."""
@@ -298,7 +299,8 @@ def generate(*, call: Call, cfg: LettersBuilderCfg, name: str, headline: str, cv
     letter, report = lb.build_letter(
         russian=russian, name=name, headline=headline, cv_text=cv, vacancy_text=vacancy_text, vacancy_title=title,
         paraphrase=paraphrase, evidence=evidence, today=today, cfg=bcfg, rng=rng, recruiter_name=recruiter_name, adjacent=adjacent, specialty=specialty, finalize=finalize,
-        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single, answers=answers, groups=sel.groups)
+        want=want, title=title, judge=make_judge(call, cfg.judge_max_tokens), mask=mask, leaks=leaks, extras=extras or (), single=single, answers=answers, groups=sel.groups,
+        preferred_name=preferred_name)
     accepted = {p["line"] for p in report["paragraphs"] if p["ok"] and p.get("answer")}
     ask_report = [{"text": asks[i - 1], "request": request, "experience": experience, "lines": [n for n in lines if n in known], "covered": covered, "answered": covered or (experience and any(n in accepted for n in lines))} for i, request, experience, lines, covered in effective_asks]
     checked = {item[0] for item in sel.asks}

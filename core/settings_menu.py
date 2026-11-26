@@ -223,7 +223,13 @@ def _habr_count(ctx: AppContext, status: str):
 
 def _ats_view(ctx: AppContext) -> tuple[str, InlineKeyboardMarkup]:
     state = 'вкл ✅' if ctx.app.cfg.ats.enabled else 'выкл'
-    counts = [ctx.db.ats_count(status) for status in ('pending', 'matched', 'deferred')]
+    def count(status):
+        try:
+            return ctx.db.ats_count(status)
+        except Exception:
+            logging.getLogger(__name__).warning('Could not count ATS vacancies (%s)', status, exc_info=True)
+            return '—'
+    counts = [count(status) for status in ('pending', 'matched', 'deferred')]
     text = (f'🌍 Фиды удалёнки\nСбор: {state}\n'
             f'Ожидают: {counts[0]} · Подошли: {counts[1]} · Отложены: {counts[2]}\n'
             'Источники: Himalayas, Jobicy')

@@ -33,7 +33,7 @@ Greenhouse/Lever/Ashby — слайс 2, Workable/BambooHR/Personio — слай
 
 ### `logic.py` — чистое (без I/O), тесты `tests/test_ats_logic.py`
 - `parse_himalayas(payload)` / `parse_jobicy(payload)` — терпимый разбор (без id/названия → пропуск; HTML описания → текст;
-  `pubDate` эпоха/ISO; з/п — если есть). `is_fresh` (нет даты → свежая), `ext_key`.
+  `pubDate` эпоха/ISO; з/п — если есть; ссылка не абсолютный http(s) → пропуск, у Himalayas только `applicationLink`). `is_fresh` (нет даты → свежая).
 - `title_gate(title, profiles, stop_words, negation)` — профили, чьи `filter_keywords` есть в НАЗВАНИИ и нет `role_exclude`
   (переиспользует TG-гейт `part_tg_monitor.filtering.profile_keyword_gate`, по границе слова; своих списков нет).
 - `location_verdict(locations, allowed, resolver, region_aliases, anywhere_words, cfg)` → True/False/None: пусто или слово из
@@ -51,12 +51,19 @@ Greenhouse/Lever/Ashby — слайс 2, Workable/BambooHR/Personio — слай
   `ats_backoff_until:<фид>` в будущем; сбой → пауза `Retry-After` или ступень `ats.backoff_steps_hours` (kv
   `ats_backoff_streak:<фид>`), WARN, следующий фид. Новые id → `filtered` с `reason` (`stale` / `title` / `geo`) или `pending`
   (описание хранится в строке — для повторов LLM). Затем дослать недоставленные `matched`, затем до `max_details` `pending`
-  (по `llm_errors ASC`): `title_gate` → формат по профилям (`core.relocation.office_format` + `format_accepting_profiles`;
-  релокация/визовая поддержка — исключение, это «18а» для офиса) → `core.remote_geo.geo_eligible_profiles` по тексту →
+  (по `llm_errors ASC`), отсев по первому шагу, который не оставил профилей (причина `title` / `format` / `geo_text`):
+  `title_gate` → формат по профилям (`core.relocation.office_format` + `format_accepting_profiles`; **у фидов из
+  `REMOTE_ONLY_SOURCES` — Himalayas, Jobicy — срез формата НЕ применяется ни по тексту, ни по v2**: доски только удалёнки, как
+  `remoteWork=true` у Хабра, решение 13.11) → `core.remote_geo.geo_eligible_profiles` по тексту →
   оценка `part_habr.runner._analyze` → языковой потолок `capped_analysis` → порог `threshold_for_key` → `matched`/`below`;
-  v2 в тени при `matched` (как Хабр). `textgen is None` → WARN, pending остаются; исключение LLM → `llm_errors`+1 (кап
+  v2 в тени при `matched` (как Хабр); срез формата по v2 (не для удалённых фидов) → `filtered`, причина `format_llm`. `textgen is None` → WARN, pending остаются; исключение LLM → `llm_errors`+1 (кап
   `max_llm_errors` → `error`) и стоп прохода; нераспознанный ответ → `attempts`+1 (кап `max_attempts` → `failed`).
-- Доставка: та же компания+позиция (`norm_key`) уже доставлена из любого фида за `dedup_window_days` → `duplicate` без
+- Дневной лимит запросов: `_request_budget` — каждый HTTP-запрос фидов (каждая страница) считается в kv
+  `ats_requests:<локальная дата>`; лимит `ats.max_requests_per_day` → источник останавливается, уже полученное сохраняется,
+  это не ошибка и не бэкофф; битый счётчик (не число / < 0) → WARN и запросов до конца дня нет (fail-closed), очередь
+  оценки идёт дальше. Лимит Jobicy «раз в час» отдельный и не ослабляется.
+- Доставка: та же компания+позиция (`norm_key`) уже доставлена из любого фида за `dedup_window_days` и совпала по правилу
+  повтора `core.repeat_rule.is_repeat` (начало описания `dedup_text_words`, `dedup_min_words`, `dedup_text_overlap`) → `duplicate` без
   карточки (Himalayas и Jobicy пересекаются); с HH/Хабром — только пометка на карточке. `delivered_at` после `send`
   (at-least-once). Кнопки `card_kb`: «🔗 Открыть» (исходная ссылка) + «✅ Откликнулся вручную» (`atsapplied:<id>`),
   «📌 Отложить» (`atsdefer:<id>`) + «👎 Не интересно» (`atsskip:<id>`), ряд v2 (`v2b:ats:<id>`); `<id>` — числовой id строки.
@@ -80,6 +87,7 @@ Greenhouse/Lever/Ashby — слайс 2, Workable/BambooHR/Personio — слай
 `enabled` (false) · `feeds` ([himalayas, jobicy]) · `interval_hours` (6) · `hours` ([9,23]) · `request_pause` ([4,9]) ·
 `himalayas_max_queries` (6) · `himalayas_max_pages` (2) · `jobicy_count` (100) · `jobicy_max_pages` (3) · `max_details` (15) ·
 `max_age_days` (14) · `max_attempts` (3) · `max_llm_errors` (6) · `backoff_steps_hours` ([2,4,8]) · `dedup_window_days` (14) ·
+`dedup_text_words` (60) · `dedup_min_words` (8) · `dedup_text_overlap` (0.8) · `max_requests_per_day` (80) ·
 `region_aliases` ({europe: [EU], emea: [EU, MENA]}) · `anywhere_words` ([anywhere, worldwide, global, remote]).
 
 ## Связи
@@ -96,6 +104,13 @@ Greenhouse/Lever/Ashby — слайс 2, Workable/BambooHR/Personio — слай
 под `/responded` в следующем слайсе). Индексы `ix_board_status`, `ix_board_norm_key` — в `_migrate`. Методы: `ats_seen_ids`,
 `ats_insert`, `ats_pending`, `ats_undelivered`, `ats_count`, `ats_bump_attempt`, `ats_bump_llm_error`, `ats_save_score`,
 `ats_mark_delivered`, `ats_set_status`, `ats_get`, `ats_deferred`, `ats_delivered_peers`.
+
+## Смоук — `scripts/smoke_102.py` (в `smoke_live_checks`)
+Миграция на КОПИИ боевой БД (счётчики старых таблиц не меняются) · офлайн-проход с профилями установки и фейковыми
+источниками (годная → карточка, чужая страна → `geo`, не та роль → `title`, дубль → `duplicate`) · живая часть только с
+`JOBBOT_SMOKE_ATS=1`: 1 запрос Himalayas и 1 страница Jobicy; Jobicy — не чаще раза в 65 мин по ОБОИМ отметкам (kv бота
+`ats_last_fetch:jobicy` из БД только на чтение и свой файл `%TEMP%/jobbot_smoke_102_jobicy.txt`, пишется ДО запроса); битое/будущее
+время → пропуск. В `data/` не пишет, нейросеть не зовёт.
 
 ## Не в слайсе 1 (следующие)
 Воронка в `/stats` и сводке, `/responded ats:<id>` (общие `core/metrics.py`/`core/daily_summary.py` правит PR #299 — после

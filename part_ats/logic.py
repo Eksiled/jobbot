@@ -92,10 +92,6 @@ def is_fresh(vac, max_age_days, now):
     return _is_fresh(vac.posted_at, now, max_age_days)
 
 
-def ext_key(vac):
-    return vac.source, vac.ext_id
-
-
 def title_gate(title, profiles, stop_words, negation):
     return profile_keyword_gate(title, profiles, stop_words, negation).profiles
 

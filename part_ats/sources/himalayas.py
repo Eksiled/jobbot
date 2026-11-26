@@ -13,6 +13,7 @@ class HimalayasSource:
 
     def __init__(self, cfg, pause=time.sleep, request=get_json):
         self.cfg, self.pause, self.request = cfg, pause, request
+        self.budget = lambda: True
 
     def fetch(self, queries):
         result = []
@@ -21,8 +22,10 @@ class HimalayasSource:
             for page in range(1, self.cfg.himalayas_max_pages + 1):
                 if requested:
                     self.pause(random.uniform(*self.cfg.request_pause))
-                requested = True
                 params = urlencode({'q': query, 'sort': 'recent', 'page': page})
+                if not self.budget():
+                    return result
+                requested = True
                 payload = self.request('https://himalayas.app/jobs/api/search?' + params)
                 jobs = parse_himalayas(payload)
                 result.extend(jobs)

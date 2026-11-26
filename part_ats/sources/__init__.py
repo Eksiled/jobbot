@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 SOURCE_TITLES = {'himalayas': 'Himalayas', 'jobicy': 'Jobicy'}
 SOURCE_SITES = {'himalayas': 'himalayas.app', 'jobicy': 'jobicy.com'}
+REMOTE_ONLY_SOURCES = {'himalayas', 'jobicy'}
 _MAX_RESPONSE = 10 * 1024 * 1024
 
 
@@ -27,6 +28,7 @@ class BoardVacancy:
 
 class BoardSource(Protocol):
     name: str
+    budget: object
 
     def fetch(self, queries: list[str]) -> list[BoardVacancy]: ...
 

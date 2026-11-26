@@ -2504,8 +2504,8 @@ class DB:
         return row['status'] if row else None
 
     @_db_locked
-    def ats_save_score(self, ident, status, match_scores_json, best_key, best_score, analysis_info=None):
-        self.conn.execute("UPDATE board_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,updated_at=? WHERE id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, utcnow_iso(), ident))
+    def ats_save_score(self, ident, status, match_scores_json, best_key, best_score, analysis_info=None, reason=None):
+        self.conn.execute("UPDATE board_vacancies SET status=?,match_scores=?,best_key=?,best_score=?,analysis_info=?,reason=COALESCE(?,reason),updated_at=? WHERE id=? AND status='pending'", (status, match_scores_json, best_key, best_score, analysis_info, reason, utcnow_iso(), ident))
         self.conn.commit()
 
     @_db_locked

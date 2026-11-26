@@ -13,6 +13,7 @@ class JobicySource:
 
     def __init__(self, cfg, pause=time.sleep, request=get_json, known=None):
         self.cfg, self.pause, self.request, self.known = cfg, pause, request, known
+        self.budget = lambda: True
 
     def fetch(self, queries):
         result, cursor = [], None
@@ -22,6 +23,8 @@ class JobicySource:
             params = {'count': self.cfg.jobicy_count}
             if cursor:
                 params['cursor'] = cursor
+            if not self.budget():
+                return result
             payload = self.request('https://jobicy.com/api/v2/remote-jobs?' + urlencode(params))
             jobs = parse_jobicy(payload)
             result.extend(jobs)

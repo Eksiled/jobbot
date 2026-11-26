@@ -146,12 +146,22 @@ def _live(install, db_path):
             row = conn.execute("SELECT value FROM kv WHERE key='ats_last_fetch:jobicy'").fetchone()
         except sqlite3.OperationalError as exc:
             return results + [s.skip(SECTION, 'Jobicy', f'не удалось прочитать время запроса: {exc}')]
-    state, remaining = last_pass_due(row[0] if row else None, datetime.now(UTC), 1)
-    if state in ('invalid', 'future') or remaining > 0:
-        detail = f'до следующего запроса {math.ceil(remaining / 60)} мин' if remaining else 'неверное время последнего запроса'
-        return results + [s.skip(SECTION, 'Jobicy', detail)]
+    stamp = Path(tempfile.gettempdir()) / 'jobbot_smoke_102_jobicy.txt'
+    try:
+        smoke_time = stamp.read_text(encoding='utf-8') if stamp.exists() else None
+    except (OSError, UnicodeError):
+        return results + [s.skip(SECTION, 'Jobicy', 'не удалось прочитать время smoke')]
+    for raw in (row[0] if row else None, smoke_time):
+        state, remaining = last_pass_due(raw, datetime.now(UTC), 65 / 60)
+        if state in ('invalid', 'future') or remaining > 0 or raw == '':
+            detail = f'до следующего запроса {math.ceil(remaining / 60)} мин' if remaining else 'неверное время последнего запроса'
+            return results + [s.skip(SECTION, 'Jobicy', detail)]
     if queries:
         time.sleep(random.uniform(*cfg.ats.request_pause))
+    try:
+        stamp.write_text(datetime.now(UTC).isoformat(), encoding='utf-8')
+    except OSError:
+        return results + [s.skip(SECTION, 'Jobicy', 'не удалось записать время smoke')]
     results.append(fetch('Jobicy', JobicySource(cfg.ats, request=get_json), []))
     return results
 

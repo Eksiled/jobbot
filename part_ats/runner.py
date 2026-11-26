@@ -16,7 +16,7 @@ from core.scoring import threshold_for_key
 from core.scoring_v2 import format_accepting_profiles
 from core.scoring_v2_shadow import v2_of, v2_warnings
 from core.scoring_v2_shadow_io import scores_from_json, v2_button_row, with_v2
-from core.timeutils import local_hour
+from core.timeutils import local_day_bounds_utc, local_hour
 from core.vacancy_key import norm_key
 from part_ats.logic import (
     format_card,
@@ -26,7 +26,7 @@ from part_ats.logic import (
     scoring_text,
     title_gate,
 )
-from part_ats.sources import BoardUnavailable, BoardVacancy, make_sources
+from part_ats.sources import REMOTE_ONLY_SOURCES, BoardUnavailable, BoardVacancy, make_sources
 from part_habr.runner import _analyze, _UnparsedAnalysis
 from part_linkedin.logic import (
     backoff_hours_for,
@@ -75,12 +75,14 @@ def ats_card(ctx, row):
 
 async def _deliver(ctx, row, counts):
     ident = row['id']
-    since = (datetime.now(UTC) - timedelta(days=ctx.app.cfg.ats.dedup_window_days)).isoformat()
+    cfg = ctx.app.cfg.ats
+    since = (datetime.now(UTC) - timedelta(days=cfg.dedup_window_days)).isoformat()
     def repeat_record(item):
         return {'company': item['company'], 'title': item['title'],
-                'text_head': text_head(item['description'], 60),
+                'text_head': text_head(item['description'], cfg.dedup_text_words),
                 'date': item['posted_at'] or item['created_at']}
-    if any(is_repeat(repeat_record(row), repeat_record(peer), window_days=ctx.app.cfg.ats.dedup_window_days) is True
+    if any(is_repeat(repeat_record(row), repeat_record(peer), window_days=cfg.dedup_window_days,
+                     min_words=cfg.dedup_min_words, min_overlap=cfg.dedup_text_overlap) is True
            for peer in ctx.db.ats_delivered_peers(row['norm_key'], ident, since)):
         ctx.db.ats_set_status(ident, ('matched',), 'duplicate')
         return
@@ -105,6 +107,32 @@ def _timestamp(ctx, key):
         return None
 
 
+def _request_budget(ctx):
+    logged = False
+    invalid_logged = False
+    def budget():
+        nonlocal logged, invalid_logged
+        key = f'ats_requests:{local_day_bounds_utc(ctx.app.cfg)[2]}'
+        raw = ctx.db.get_meta(key)
+        try:
+            count = int(raw) if raw is not None else 0
+            if count < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            if not invalid_logged:
+                ctx.log.warning('[ats] invalid daily request counter')
+                invalid_logged = True
+            return False
+        if count >= ctx.app.cfg.ats.max_requests_per_day:
+            if not logged:
+                ctx.log.info('[ats] daily request budget exhausted')
+                logged = True
+            return False
+        ctx.db.set_meta(key, str(count + 1))
+        return True
+    return budget
+
+
 async def run_ats_pass(ctx):
     async with _LOCK:
         cfg = ctx.app.cfg.ats
@@ -116,6 +144,7 @@ async def run_ats_pass(ctx):
         resolver = country_resolver(ctx.app.cfg)
         filter_cfg = ctx.app.cfg.tg_monitor.filter
         queries = default_queries(profiles)
+        budget = _request_budget(ctx)
         for source in make_sources(ctx.app.cfg):
             now = datetime.now(UTC)
             until = _timestamp(ctx, f'ats_backoff_until:{source.name}')
@@ -135,6 +164,7 @@ async def run_ats_pass(ctx):
                 source.known = lambda ids: ctx.db.ats_seen_ids('jobicy', ids)
                 ctx.db.set_meta('ats_last_fetch:jobicy', datetime.now(UTC).isoformat())
             try:
+                source.budget = budget
                 vacancies = await asyncio.to_thread(source.fetch, queries)
             except BoardUnavailable as exc:
                 try:
@@ -174,12 +204,19 @@ async def run_ats_pass(ctx):
             vac = _vacancy(row)
             passing = title_gate(vac.title, profiles, filter_cfg.stop_words, filter_cfg.negation)
             eligible = {key: profiles[key] for key in passing}
-            cut = office_format(f'{vac.title}\n{vac.description or ""}')
-            if cut:
-                eligible = format_accepting_profiles(eligible, cut)
-            reason = 'format' if not eligible else 'geo_text'
-            eligible, _ = geo_eligible_profiles(eligible, f'{vac.title}\n{vac.description or ""}', ctx.app.cfg,
-                                                location=', '.join(vac.locations))
+            reason = 'title' if not eligible else None
+            remote_only = vac.source in REMOTE_ONLY_SOURCES
+            if eligible and not remote_only:
+                cut = office_format(f'{vac.title}\n{vac.description or ""}')
+                if cut:
+                    eligible = format_accepting_profiles(eligible, cut)
+                if not eligible:
+                    reason = 'format'
+            if eligible:
+                eligible, _ = geo_eligible_profiles(eligible, f'{vac.title}\n{vac.description or ""}', ctx.app.cfg,
+                                                    location=', '.join(vac.locations))
+                if not eligible:
+                    reason = 'geo_text'
             if not eligible:
                 ctx.db.ats_set_status(row['id'], ('pending',), 'filtered', reason=reason)
                 counts['filtered'] += 1
@@ -201,16 +238,18 @@ async def run_ats_pass(ctx):
             scores, info = capped_analysis(scores, required, eligible, language_settings(ctx.app.cfg, profiles), info)
             status = 'matched' if scores.best_score >= threshold_for_key(ctx.app.cfg.hh, ctx.app.cfg.resumes, scores.best_key) else 'below'
             saved = scores.scores
+            score_reason = None
             if status == 'matched':
                 saved = await with_v2(ctx, text, saved, scores.best_key, required=required)
                 v2 = v2_of(saved) or {}
                 llm_format = v2.get('work_format')
-                llm_cut = office_format(f'{vac.title}\n{vac.description or ""}', llm_format=llm_format, fmt='unclear') if llm_format else None
+                llm_cut = office_format(f'{vac.title}\n{vac.description or ""}', llm_format=llm_format, fmt='unclear') if llm_format and not remote_only else None
                 if llm_cut and scores.best_key not in format_accepting_profiles(profiles, llm_cut):
                     status = 'filtered'
+                    score_reason = 'format_llm'
                     counts['filtered'] += 1
             ctx.db.ats_save_score(row['id'], status, json.dumps(saved, ensure_ascii=False), scores.best_key,
-                                  scores.best_score, json.dumps(info, ensure_ascii=False))
+                                  scores.best_score, json.dumps(info, ensure_ascii=False), reason=score_reason)
             counts['scored'] += 1
             if status == 'matched':
                 await _deliver(ctx, ctx.db.ats_get(row['id']), counts)

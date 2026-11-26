@@ -67,3 +67,7 @@ def test_parsers_require_absolute_application_urls():
     link = 'https://example.org/apply?a=1&b=2'
     assert parse_himalayas({'jobs': [{'guid': 'id', 'title': 'Role', 'applicationLink': link}]})[0].url == link
     assert parse_jobicy({'jobs': [{'id': 1, 'jobTitle': 'Role', 'url': link}]})[0].url == link
+def test_unused_external_key_helper_is_removed():
+    from part_ats import logic
+
+    assert not hasattr(logic, 'ext_key')

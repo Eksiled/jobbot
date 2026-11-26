@@ -287,6 +287,7 @@ class AtsCfg(BaseModel):
     interval_hours: float = Field(6, gt=0)
     hours: IntPair = Field(default_factory=lambda: [9, 23])
     request_pause: IntPair = Field(default_factory=lambda: [4, 9])
+    max_requests_per_day: int = Field(80, ge=1)
     himalayas_max_queries: int = Field(6, ge=1, le=20)
     himalayas_max_pages: int = Field(2, ge=1, le=5)
     jobicy_count: int = Field(100, ge=1, le=100)
@@ -299,6 +300,9 @@ class AtsCfg(BaseModel):
         default_factory=lambda: [2, 4, 8], min_length=1,
     )
     dedup_window_days: float = Field(14, gt=0)
+    dedup_text_words: int = Field(60, ge=8)
+    dedup_min_words: int = Field(8, ge=1)
+    dedup_text_overlap: float = Field(0.8, gt=0, le=1)
     region_aliases: dict[str, list[str]] = Field(default_factory=lambda: {
         'europe': ['EU'], 'emea': ['EU', 'MENA'],
     })

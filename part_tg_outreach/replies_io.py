@@ -3,6 +3,7 @@ import asyncio
 import random
 from datetime import UTC, timedelta
 
+from core.background import call_with_timeout, collect_async
 from core.config import TgRepliesCfg
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from part_tg_outreach.locks import send_lock
@@ -62,6 +63,7 @@ async def _send_notice(ctx, peer_id, vac_id, username, text, last_id):
 async def scan_replies(ctx, announce: bool = False) -> dict:
     async with _lock:
         cfg = replies_config(ctx.app.cfg)
+        timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
         client = ctx.tg_client
         if not cfg.enabled:
             return {'skipped': 'disabled'}
@@ -83,7 +85,8 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
             earliest = min(to_utc(row['created_at']) for group in contacts.values() for row in group)
             earliest -= timedelta(hours=cfg.pre_ingest_grace_hours)
             try:
-                async for dialog in client.iter_dialogs(limit=cfg.dialogs_limit):
+                dialogs = await call_with_timeout(collect_async(client.iter_dialogs(limit=cfg.dialogs_limit)), timeout)
+                for dialog in dialogs:
                     entity = dialog.entity
                     if not dialog.is_user or getattr(entity, 'bot', False) or getattr(entity, 'is_self', False):
                         continue
@@ -108,8 +111,10 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                         if known not in matched:
                             known = None
                         messages = []
-                        async for msg in client.iter_messages(entity, min_id=cursor, reverse=True,
-                                                              offset_date=earliest, limit=cfg.messages_per_dialog):
+                        fetched_messages = await call_with_timeout(collect_async(
+                            client.iter_messages(entity, min_id=cursor, reverse=True,
+                                                 offset_date=earliest, limit=cfg.messages_per_dialog)), timeout)
+                        for msg in fetched_messages:
                             at = msg.date
                             if at.tzinfo is None:
                                 at = at.replace(tzinfo=UTC)
@@ -231,7 +236,7 @@ async def scan_replies(ctx, announce: bool = False) -> dict:
                         if retries:
                             ids = list(dict.fromkeys(last_id for _, last_id, _ in retries))
                             try:
-                                fetched = await client.get_messages(entity, ids=ids)
+                                fetched = await call_with_timeout(client.get_messages(entity, ids=ids), timeout)
                             except Exception as exc:
                                 if flood_seconds(exc) is not None:
                                     raise

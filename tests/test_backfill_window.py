@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.config import TgMonitorCfg
 from core.db import DB
 from part_tg_monitor import _backfill, _backfill_cutoff, _fmt_gap, _fmt_published
 
@@ -45,6 +46,7 @@ def _backfill_ctx(monitoring: bool, meta: dict, sent: list):
     log = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None,
                           exception=lambda *a, **k: None)
     return SimpleNamespace(db=db, log=log, monitoring_active=monitoring, background_status={},
+                           app=SimpleNamespace(cfg=SimpleNamespace(tg_monitor=TgMonitorCfg())),
                            notifier=SimpleNamespace(send=fake_send))
 
 

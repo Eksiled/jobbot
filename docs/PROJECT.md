@@ -117,8 +117,9 @@ Telegram и ждёт подтверждения кнопкой.
   кандидаты) — по общему признаку HR-вакансии / LLM с `NEUTRAL_HR_PROFILE`, НЕ по личным фильтрам. Хэштег-discovery выключен 10.11.
 - `__init__.py` — Telethon-листенер: `_process_message` (фильтр → бот),
   `_backfill` (догон истории, маркер `backfill_done`), `resume_backfill`,
-  `_health_check` (пинг get_me раз в 3 мин, авто-reconnect), `add_channel`/`remove_channel`.
-  При старте: бэкфилл только если прошло ≥12ч с прошлого; запускает `discovery_loop`.
+  `_health_check` → `_health_tick` (пинг get_me раз в 3 мин, авто-reconnect под таймаутом, алерт владельцу при сбоях подряд, #300),
+  `_pulse_tick` (сторож пульса `tg_pulse`), `add_channel`/`remove_channel`.
+  При старте: догон окна простоя (от маркера `tg_last_seen`, потолок `tg_monitor.backfill_max_hours`); запускает `discovery_loop`.
 - `discovery.py` (v2 — ценность-за-хит + тиры) — `harvest_similar`/`harvest_similar_from`
   (getChannelRecommendations: похожие по пулу и триггерно от нового канала),
   `screen_candidates`/`screen_channel` (keyword+LLM по выборке `screen_posts`),

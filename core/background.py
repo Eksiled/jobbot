@@ -7,6 +7,33 @@ import time
 from collections.abc import Awaitable, Callable
 
 
+async def call_with_timeout(awaitable, timeout: float):
+    """Bound the caller even if the operation refuses cancellation."""
+    task = asyncio.ensure_future(awaitable)
+
+    def consume(finished):
+        if not finished.cancelled():
+            finished.exception()
+
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        task.cancel()
+        task.add_done_callback(consume)
+        raise
+    if done:
+        if task.cancelled() and not asyncio.current_task().cancelling():
+            raise ConnectionError("operation cancelled")
+        return task.result()
+    task.cancel()
+    task.add_done_callback(consume)
+    raise TimeoutError
+
+
+async def collect_async(iterator):
+    return [item async for item in iterator]
+
+
 def mark_progress(ctx, name: str, phase: str, *, delay: float | None = None,
                   error: str | None = None) -> None:
     """Record real work/checkpoints, not a timer pretending a stuck task is healthy."""

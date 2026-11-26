@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import part_tg_monitor.discovery as discovery
-from core.config import NegationCfg, TgResolveCfg
+from core.config import NegationCfg, TgMonitorCfg, TgResolveCfg
 from core.db import DB
 from part_tg_monitor.discovery import screen_candidates
 
@@ -134,7 +134,8 @@ def _ctx(pool_n: int, monitoring: bool = True, flood_until: float = 0.0,
     db.reserve_discovery_screen_resolve = reserve_resolve
     dcfg = SimpleNamespace(max_candidates=150, resolve_fail_limit=3, screen_delay_seconds=[0, 0],
                            screen_resolve_daily_cap=daily_budget, screen_hashed_per_tick=8)
-    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg, tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
+    app = SimpleNamespace(cfg=SimpleNamespace(discovery=dcfg, tg_monitor=TgMonitorCfg(),
+                                              tg_resolve=TgResolveCfg(gap_seconds=[0, 0]),
                                               onboard=SimpleNamespace(aggregator_streak=5,
                                                   aggregator_link_hosts=[], aggregator_allow_channels=[]),
                                               general=SimpleNamespace(timezone="UTC")))
@@ -216,7 +217,7 @@ class _MetaDB:
 def _similar_ctx(client, channels, flood_until=0.0):
     dcfg = SimpleNamespace(similar_source_cap=10, similar_every_hours=6)
     app = SimpleNamespace(cfg=SimpleNamespace(
-        discovery=dcfg, tg_monitor=SimpleNamespace(channels=channels)))
+        discovery=dcfg, tg_monitor=SimpleNamespace(call_timeout_seconds=30, channels=channels)))
     return SimpleNamespace(tg_client=client, db=_MetaDB(), app=app,
                            monitoring_active=True, tg_flood_until=flood_until,
                            log=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None))
@@ -311,7 +312,7 @@ def test_screen_counts_generic_onsite_with_neutral_llm(monkeypatch, cached, verd
     screen_profile._WARNED.discard(())
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=filt), discovery=dcfg,
             hashtag=SimpleNamespace(target_direction=None),
             onboard=SimpleNamespace(aggregator_streak=5, aggregator_link_hosts=[], aggregator_allow_channels=[])), profiles={},
             profile=SimpleNamespace(direction=direction, headline='', target_roles=[])),
@@ -362,7 +363,7 @@ def test_screen_caps_relevant_posts_and_keeps_full_sample_rate(monkeypatch, use_
     dcfg = SimpleNamespace(screen_posts=10, value_domain_keywords=[], value_relevant_full=2)
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=object()), discovery=dcfg,
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=object()), discovery=dcfg,
             onboard=SimpleNamespace(aggregator_streak=5, aggregator_link_hosts=[], aggregator_allow_channels=[])), profiles={},
             profile=SimpleNamespace(direction='hr')),
         tg_client=Client(), textgen=SimpleNamespace(relevance=relevance) if use_llm else None,
@@ -454,7 +455,7 @@ def test_message_flood_wait_keeps_candidate_validity_unknown(monkeypatch):
     filt = SimpleNamespace()
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=filt), discovery=dcfg,
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=filt), discovery=dcfg,
             general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
         tg_client=Client(), tg_flood_until=0.0, textgen=None,
         db=SimpleNamespace(update_candidate=lambda u, **kw: updates.append((u, kw)),
@@ -478,7 +479,7 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
     updates = []
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=SimpleNamespace(
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=SimpleNamespace(
                 keywords=[], stop_words=[], role_exclude=[])),
             discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=3),
             general=SimpleNamespace(timezone="UTC"), tg_resolve=TgResolveCfg(gap_seconds=[0, 0]))),
@@ -492,6 +493,25 @@ def test_transient_resolve_error_keeps_candidate(monkeypatch):
 
     assert result == {"username": "test_channel", "status": "candidate", "retry": True, "network": True}
     assert updates == []
+
+
+def test_hung_screen_fetch_is_transient(monkeypatch):
+    monkeypatch.setattr(discovery, 'gate_profiles', lambda ctx: _KW_PROFILES)
+    class Client:
+        async def get_messages(self, *args, **kwargs):
+            await asyncio.Event().wait()
+    updates = []
+    ctx = SimpleNamespace(
+        app=SimpleNamespace(cfg=SimpleNamespace(
+            tg_monitor=SimpleNamespace(filter=object(), call_timeout_seconds=0.03),
+            discovery=SimpleNamespace(screen_posts=10))),
+        tg_client=Client(), textgen=None,
+        db=SimpleNamespace(update_candidate=lambda *a, **kw: updates.append(kw)),
+        log=SimpleNamespace(warning=lambda *a, **kw: None))
+    peer = {'channel_id': 1, 'access_hash': 2, 'title': 'Test', 'subscribers': 100}
+    result = asyncio.run(discovery.screen_channel(ctx, 'test_channel', peer))
+    assert result['status'] == 'candidate' and result['deferred']
+    assert all('status' not in update for update in updates)
 
 
 def test_recommendation_peer_insert_and_backfill(tmp_path):
@@ -573,7 +593,7 @@ def test_cached_screen_and_rejection_fallback(tmp_path, monkeypatch):
         ctx.tg_client = Client()
         ctx.textgen = None
         ctx.log.warning = lambda *args: None
-        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
         ctx.app.cfg.discovery.screen_posts = 10
         ctx.app.cfg.discovery.value_domain_keywords = []
         monkeypatch.setattr(discovery.channel_value, "count_domain_posts", lambda *_: 0)
@@ -616,7 +636,7 @@ def test_cached_screen_flood_preserves_peer_and_budget(tmp_path):
         ctx.tg_client = Client()
         ctx.textgen = None
         ctx.log.warning = lambda *args: None
-        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
         ctx.app.cfg.discovery.screen_posts = 10
         assert asyncio.run(screen_candidates(ctx, limit=1)) == []
         assert db.get_candidates()[0]["access_hash"] == 11
@@ -655,7 +675,7 @@ def test_cached_peer_rejection_is_remembered(tmp_path, monkeypatch, error_name, 
         ctx.db, ctx.tg_client = db, Client()
         ctx.textgen = None
         ctx.log.warning = lambda *args: None
-        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
         ctx.app.cfg.discovery.screen_posts = 10
         assert asyncio.run(screen_candidates(ctx, limit=0)) == []
         row = db.get_candidates()[0]
@@ -686,7 +706,7 @@ def test_cached_transient_error_continues_batch(tmp_path, monkeypatch):
         ctx.db, ctx.tg_client, ctx.textgen = db, Client(), None
         warnings = []
         ctx.log.warning = lambda *args: warnings.append(args)
-        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
         ctx.app.cfg.discovery.screen_posts = 10
         ctx.app.cfg.discovery.value_domain_keywords = []
         results = asyncio.run(screen_candidates(ctx, limit=0))
@@ -723,7 +743,7 @@ def test_username_success_refreshes_rejected_peer(tmp_path, monkeypatch):
         db.update_candidate("peer", peer_rejected_at="2026-01-01")
         ctx = _ctx(0)
         ctx.db, ctx.tg_client, ctx.textgen = db, Client(), None
-        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+        ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
         ctx.app.cfg.discovery.screen_posts = 10
         ctx.app.cfg.discovery.value_domain_keywords = []
         assert asyncio.run(screen_candidates(ctx, limit=1))[0]["status"] == "screened"
@@ -762,7 +782,7 @@ def test_screen_deferred_without_profile_keywords_before_resolve(monkeypatch):
     updates = []
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=SimpleNamespace(stop_words=[])),
             discovery=SimpleNamespace(screen_posts=10)), profiles={},
             profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
         tg_client=Client(),
@@ -789,7 +809,7 @@ def test_screen_deferred_without_direction_before_network_and_budget(monkeypatch
 
     monkeypatch.setattr(discovery, 'gate_profiles', gate_profiles)
     ctx = _ctx(3)
-    ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace())
+    ctx.app.cfg.tg_monitor = SimpleNamespace(filter=SimpleNamespace(), call_timeout_seconds=30)
     ctx.app.profiles = {}
     ctx.app.profile = SimpleNamespace(
         direction='', headline='', target_roles=[], filter_keywords=['recruiter'], role_exclude=[])
@@ -846,7 +866,7 @@ def _resolve_ctx(tmp_path, error, limit=3):
     db.add_candidate("mpcstart", source="snowball")
     ctx = SimpleNamespace(
         app=SimpleNamespace(cfg=SimpleNamespace(
-            tg_monitor=SimpleNamespace(filter=SimpleNamespace(stop_words=[])),
+            tg_monitor=SimpleNamespace(call_timeout_seconds=30, filter=SimpleNamespace(stop_words=[])),
             discovery=SimpleNamespace(screen_posts=10, resolve_fail_limit=limit)),
             profiles={}, profile=SimpleNamespace(filter_keywords=[], role_exclude=[])),
         tg_client=Client(), textgen=None, db=db,

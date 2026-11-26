@@ -163,6 +163,12 @@ class TgFilterCfg(BaseModel):
 
 
 class TgMonitorCfg(BaseModel):
+    call_timeout_seconds: float = Field(default=90, gt=0)  # выше порога авто-сна Telethon на FloodWait (60 с)
+    reconnect_timeout_seconds: float = Field(default=60, gt=0)
+    reconnect_alert_after_failures: int = Field(default=2, ge=1)
+    pulse_alert_minutes: int = Field(default=15, ge=5)
+    backfill_max_hours: int = Field(default=72, ge=1)
+    backfill_scan_limit: int = Field(default=300, ge=1, le=1000)
     retry_interval_minutes: int = Field(default=20, ge=1)
     retry_max_attempts: int = Field(default=5, ge=1)
     retry_max_age_hours: int = Field(default=48, ge=1)

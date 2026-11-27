@@ -265,6 +265,13 @@ Telegram и ждёт подтверждения кнопкой.
 - Фон раз в ~6 ч: открытый JSON `career.habr.com/api/frontend/vacancies` (remote) → фильтр divisions (PM/продукт/HR) → описание из
   JSON-LD страницы → мультипрофильный скоринг как HH → карточка «Открыть/Отложить/Не интересно» (отклик руками). Таблица
   `habr_vacancies`; дубль с HH только помечается. Подробно — `docs/modules/part_habr.md`. **16.11 (#186):** по умолчанию ВКЛ (`HabrCfg.enabled=True`), тумблер «🟪 Хабр» в /panel, автовключение после первой анкеты (`core/sources_autoenable`), без `habr.divisions` — подбор специализаций по ролям профилей (`part_habr/divisions.py`, справочник `config/habr_divisions.json`).
+
+### part_ats/ (фиды удалёнки, #102 слайс 1, сведён 26.11; ВЫКЛ по умолчанию)
+- Фон: открытый JSON Himalayas и Jobicy (условия разрешают чтение для себя и для продукта; Jobicy — не чаще раза в час, дневной
+  лимит `ats.max_requests_per_day`) → фильтр названия и гео профилей (источники «только удалёнка» без среза формата) → оценка путём
+  Хабра (`part_habr.runner._analyze` → `with_v2`) → карточка «Открыть/Отложить/Не интересно», блок в /deferred. Таблица
+  `board_vacancies`. Тумблер «🌍 Фиды удалёнки» в /panel. ATS-доски компаний (Greenhouse/Lever/Ashby) и импорт списка
+  `data/ats_boards.yaml` — слайс 2. Подробно — `docs/modules/part_ats.md`, план — `docs/plans/ats-102-plan.md`.
 - **part_onboard** (Фаза 3b мультиюзера) — CV-онбординг в боте: `/onboard` → загрузка CV-файла → ядро
   `core/onboard.py` (экстракция профиля из CV через LLM + подсказки конфига) + `core/cv_read.py` (.docx/.pdf/.txt)
   → сводка + inline-ревью → запись `config/profile.local.yaml`/`config/config.local.yaml` (гард перезаписи). CLI-режим:

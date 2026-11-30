@@ -4,8 +4,6 @@ core/db.py:tg_channel_activity # folded DB method
 core/db.py:count_candidates # folded DB method
 core/db.py:get_candidates_by_tier # folded DB method
 core/db.py:count_candidates_by_tier # folded DB method
-core/flood.py:flood_seconds # folded helper
-core/flood.py:in_flood_backoff # folded helper
 core/letter_guard.py:extract_numbers # folded helper
 core/scoring.py:Score # folded result type
 core/timeutils.py:local_day_bounds_utc # folded helper

@@ -13,7 +13,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import config
-from core.background import mark_progress
+from core.background import call_with_timeout, mark_progress
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.scoring import app_gate_profiles, default_queries, gate_profiles
 from core.timeutils import local_day_start_utc, tz_of
@@ -196,6 +196,7 @@ async def search_query(ctx, client, query, stats):
     from telethon.tl.types import InputPeerChannel, InputPeerEmpty
 
     cfg = ctx.app.cfg.post_search
+    timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
     rows = []
     rate, peer, offset = 0, InputPeerEmpty(), 0
     previous = None
@@ -211,7 +212,7 @@ async def search_query(ctx, client, query, stats):
                     if page == 0:
                         if ctx.db.post_search_action_count_since('search_call', local_day_start_utc(ctx.app.cfg)) >= cfg.daily_queries:
                             return rows, 'cap'
-                        previous, wait_till = await _check_flood_locked(client)
+                        previous, wait_till = await _check_flood_locked(client, timeout)
                         if stats['remains_before'] is None:
                             stats['remains_before'] = previous
                         stats['remains_after'] = previous
@@ -222,7 +223,7 @@ async def search_query(ctx, client, query, stats):
                         ctx.db.log('tg_post_search', 'search_call', target=query)
                         stats['queries'] += 1
                     else:
-                        before = await _check_remains_locked(client)
+                        before = await _check_remains_locked(client, timeout)
                         stats['remains_after'] = before
                         if before is None:
                             return rows, 'error'
@@ -230,9 +231,10 @@ async def search_query(ctx, client, query, stats):
                             ctx.log.warning('[tg_post_search] quota changed between pages: %s -> %s',
                                             previous, before)
                             return rows, 'quota_changed'
-                    result = await client(SearchPostsRequest(query=query, offset_rate=rate,
-                                          offset_peer=peer, offset_id=offset, limit=50),
-                                          flood_sleep_threshold=0)
+                    result = await call_with_timeout(client(
+                        SearchPostsRequest(query=query, offset_rate=rate, offset_peer=peer,
+                                           offset_id=offset, limit=50),
+                        flood_sleep_threshold=0), timeout)
                     stats['pages'] += 1
                     fresh_messages = [m for m in result.messages
                                       if getattr(m, 'date', None) and m.date >= cutoff]
@@ -240,7 +242,7 @@ async def search_query(ctx, client, query, stats):
                     rows.extend({**row, 'query': query} for row in page_rows)
                     stats['posts'] += len(page_rows)
                     ctx.db.log('tg_post_search', 'page', target=query, detail=str(len(page_rows)))
-                    after = await _check_remains_locked(client)
+                    after = await _check_remains_locked(client, timeout)
                     stats['remains_after'] = after
                     if after is None:
                         return rows, 'error'

@@ -49,6 +49,7 @@ class FakeDB:
 
 def context():
     cfg = SimpleNamespace(post_search=PostSearchDiscoveryCfg(page_delay_seconds=[0, 0]),
+                          tg_monitor=SimpleNamespace(call_timeout_seconds=90),
                           general=SimpleNamespace(timezone='UTC'))
     return SimpleNamespace(db=FakeDB(), app=SimpleNamespace(cfg=cfg),
                            tg_onboard_lock=asyncio.Lock(), log=logging.getLogger(__name__),
@@ -587,7 +588,8 @@ def test_task_cancellation_propagates(monkeypatch):
         entered = asyncio.Event()
         never = asyncio.Event()
 
-        async def check(client):
+        async def check(client, timeout):
+            assert timeout == 90
             entered.set()
             await never.wait()
 

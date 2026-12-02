@@ -551,10 +551,11 @@
   Перед регистрацией обработчика и догоном `_filter_inherited_channels(entities, monitored, config_file_channels, current)` (чистая)
   убирает каналы конфиг-файлов, которых уже нет в текущем `cfg.tg_monitor.channels` (сброс унаследованных на первом профиле);
   горячее добавление канала теперь сначала пишет его в `cfg.channels`, чтобы фильтр его не выкинул.
-- **Каждый фоновый await Telethon — с таймаутом (#300 / B115):** через `core.background.call_with_timeout` (итераторы — через
-  `collect_async`): health-check, догон, discovery (`GetFullChannelRequest`, `get_messages`, `GetChannelRecommendationsRequest`),
-  `part_tg_outreach/replies_io.scan_replies`; резолвы — таймаутом гейта `core/resolve_gate`. Таймаут = transient (класс B), не вердикт.
-  **Ещё без таймаута (follow-up):** `pull_pass`, онборд/`existing_subs`, `post_search_io`, хэштег-поиск, старт `setup` (`get_dialogs`).
+- **Каждый фоновый await Telethon — с таймаутом (#300 / B115, #301):** через `core.background.call_with_timeout` (итераторы — через
+  корутинный сборщик): health-check, догон, discovery (`GetFullChannelRequest`, `get_messages`, `GetChannelRecommendationsRequest`),
+  `part_tg_outreach/replies_io.scan_replies`, `pull_pass`, онборд/`existing_subs` (включая `get_dialogs`, join/mute/archive),
+  `post_search_io` и хэштег-поиск (`SearchPostsRequest` и проверки квоты), старт `setup` (`get_dialogs`). Таймаут = transient (класс B):
+  WARN + retry/skip, не вердикт; `tg_onboard_lock` освобождается. Резолвы — таймаутом гейта `core/resolve_gate`.
 - **Резолв троттлится всегда** (`get_dialogs` на старте, кап на ручном, бэкофф в discovery) — анти-бан №1.
 - **Класс A** во всех классификаторах (через `_kw_hit`), не подстрокой.
 - **Класс B:** LLM-сбой/сбой доставки → `error`/`new` + ретрай-job (`retry_count`, бэкофф, кап → `failed` + алерт), не вердикт; FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.

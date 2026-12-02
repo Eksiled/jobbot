@@ -311,13 +311,13 @@ letters:
     ask_max: 3              # максимум просьб для выбора
     ask_max_chars: 300
     numeric_result_patterns: ['сократ\w*', 'сниз\w*', 'снижен\w*', 'увелич\w*', 'повыс\w*', 'повыш\w*', 'вырос\w*', 'рост(?:а|у|ом|е)?', 'ускор\w*', 'уменьш\w*', 'сэконом\w*', 'подня\w*', 'поднима\w*', 'удво\w*', 'утро\w*', 'вдвое', 'втрое', 'reduc\w*', 'increas\w*', 'improv\w*', 'grew', 'grow\w*', 'boost\w*', 'decreas\w*', 'cut(?:s|ting)?', 'sav(?:e|ed|es|ing|ings)']
-    greetings: {ru: ["Здравствуйте", "Добрый день"], en: ["Hello", "Good day"]}      # приветствие всегда официальное, случайный выбор
+    greetings: {ru: ["Здравствуйте", "Добрый день"], en: ["Hello", "Hi"]}      # приветствие всегда официальное, случайный выбор
     closings:               # завершение письма, случайный выбор
       ru: ["Буду рад обсудить детали.", "Готов ответить на вопросы, когда вам будет удобно.", "Буду благодарен за обратную связь."]
-      en: ["I would be glad to discuss the details.", "Happy to tell you more if it fits.", "Ready to answer any questions at a convenient time.", "I would appreciate your feedback."]
+      en: ["I would be glad to discuss the details.", "Happy to tell you more if it fits.", "Happy to answer any questions.", "I'd appreciate hearing back from you."]
     adjacent_intro:         # фраза про смежную должность, ставится кодом перед первым доказательством
       ru: ["Похожие задачи мне уже приходилось решать.", "С похожими задачами я уже сталкивался.", "Похожим функционалом я уже занимался.", "Задачи, близкие к этой роли, у меня были."]
-      en: ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.", "Tasks close to this role are familiar to me."]
+      en: ["I've handled similar work before.", "I've dealt with similar tasks.", "I've done similar work in my previous roles.", "I've worked on tasks close to this role."]
     vacancy_lines:          # строка про вакансию в представлении: [с названием {title}, без названия]
       ru: [["Откликаюсь на вакансию «{title}».", "Откликаюсь на вашу вакансию."], ["Пишу по поводу вакансии «{title}».", "Пишу по поводу вашей вакансии."], ["Хочу откликнуться на вакансию «{title}».", "Хочу откликнуться на вашу вакансию."], ["Меня заинтересовала вакансия «{title}».", "Меня заинтересовала ваша вакансия."]]
       en: [["I'm applying for the \"{title}\" position.", "I'm applying for your open position."], ["I'm writing about the \"{title}\" role.", "I'm writing about your open role."], ["I would like to apply for the \"{title}\" position.", "I would like to apply for your open position."]]

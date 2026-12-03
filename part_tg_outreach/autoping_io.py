@@ -13,6 +13,7 @@ from telethon.tl.types import User
 
 from core import person_voice
 from core.autopilot import in_quiet_hours
+from core.background import call_with_timeout, collect_async
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.letter_lang import is_russian, language_of
@@ -129,8 +130,11 @@ async def _send_ping(ctx, target, row, username) -> str:
         ctx.log.info("[autoping] %s — не живой пользователь, пропуск", username)
         return NEXT
     try:
+        messages = await call_with_timeout(
+            collect_async(ctx.tg_client.iter_messages(ent, limit=_HISTORY_LIMIT)),
+            ctx.app.cfg.tg_monitor.call_timeout_seconds)
         history = [Msg(m.id, "", bool(m.out), m.message or "", service=getattr(m, "action", None) is not None)
-                   async for m in ctx.tg_client.iter_messages(ent, limit=_HISTORY_LIMIT)]
+                   for m in messages]
     except Exception as exc:
         secs = flood_seconds(exc)
         if secs is not None:

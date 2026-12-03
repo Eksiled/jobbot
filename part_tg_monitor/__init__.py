@@ -141,7 +141,8 @@ async def _connect_with_retry(
     attempts = len(backoff) + 1
     for i in range(attempts):
         try:
-            await client.connect()
+            await call_with_timeout(
+                client.connect(), ctx.app.cfg.tg_monitor.call_timeout_seconds)
             return
         except OSError as e:                   # ConnectionError ⊂ OSError
             secs = flood_seconds(e)
@@ -195,7 +196,15 @@ async def setup(ctx: AppContext) -> None:
 
     client = TelegramClient(str(TG_SESSION_PATH), s.tg_api_id, s.tg_api_hash)
     await _connect_with_retry(client, ctx)
-    if not await client.is_user_authorized():
+    try:
+        authorized = await call_with_timeout(
+            client.is_user_authorized(), cfg.call_timeout_seconds)
+    except TimeoutError:
+        ctx.log.warning(
+            "[part_tg_monitor] is_user_authorized: таймаут; мониторинг не запущен",
+            exc_info=True)
+        raise
+    if not authorized:
         ctx.log.warning(
             "[part_tg_monitor] Telethon не авторизован. Выполни один раз: "
             "python -m part_tg_monitor.login"
@@ -544,7 +553,9 @@ async def _cleanup_channel(ctx, client, remove_listening, username, leave, dialo
     if leave and not dialogs:
         raise RuntimeError('пустой список диалогов — повтори позже')
     if leave and uname in dialogs:
-        await client(LeaveChannelRequest(dialogs[uname]))
+        await call_with_timeout(
+            client(LeaveChannelRequest(dialogs[uname])),
+            ctx.app.cfg.tg_monitor.call_timeout_seconds)
         from part_tg_monitor.channel_onboard_io import invalidate_dialogs
         invalidate_dialogs(ctx)
     remove_listening(uname, row)
@@ -566,7 +577,9 @@ async def _leave_from_dialogs(ctx, client, username):
     if not dialogs:
         raise RuntimeError('пустой список диалогов — повтори позже')
     if username in dialogs:
-        await client(LeaveChannelRequest(dialogs[username]))
+        await call_with_timeout(
+            client(LeaveChannelRequest(dialogs[username])),
+            ctx.app.cfg.tg_monitor.call_timeout_seconds)
         invalidate_dialogs(ctx)
         return True
     return False
@@ -592,7 +605,9 @@ async def _prune_membership(ctx, client, username):
         from part_tg_monitor.channel_onboard_io import dialogs_index, invalidate_dialogs
         entity = (await dialogs_index(ctx, client, _index_dialogs_by_username)).get(username)
         if entity is not None:
-            await client(LeaveChannelRequest(entity))
+            await call_with_timeout(
+                client(LeaveChannelRequest(entity)),
+                ctx.app.cfg.tg_monitor.call_timeout_seconds)
             invalidate_dialogs(ctx)
         if row is not None:
             ctx.db.onboard_mark(username, status='left', left_at=utcnow_iso())
@@ -600,7 +615,8 @@ async def _prune_membership(ctx, client, username):
         secs = flood_seconds(exc)
         if secs is not None:
             set_flood_backoff(ctx, secs)
-        ctx.log.warning('[part_tg_monitor] не удалось отписаться от @%s: %s', username, exc)
+        ctx.log.warning('[part_tg_monitor] не удалось отписаться от @%s: %s: %s',
+                        username, type(exc).__name__, exc)
 
 
 def _filter_inherited_channels(entities, monitored, config_file_channels, current_channels):

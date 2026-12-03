@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-from core.background import background_sleep, mark_progress
+from core.background import background_sleep, call_with_timeout, mark_progress
 from core.config import add_removed_channel, append_extra_channel
 from core.db import utcnow_iso
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
@@ -251,9 +251,11 @@ async def existing_subs_once(ctx, client, index_dialogs):
             state['checked'].append(name)
             _save_existing(ctx, state)
         try:
+            timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
             if item['stage'] == 'about':
                 with reconnect_cancel_as_network():
-                    full = await client(GetFullChannelRequest(InputChannel(item['peer_id'], item['access_hash'])))
+                    full = await call_with_timeout(client(
+                        GetFullChannelRequest(InputChannel(item['peer_id'], item['access_hash']))), timeout)
                 about = getattr(full.full_chat, 'about', '') or ''
                 if existing_words_match(item['title'] + ' ' + about, cfg.existing_job_words,
                                         _existing_profiles(ctx)):
@@ -262,8 +264,9 @@ async def existing_subs_once(ctx, client, index_dialogs):
                     existing_finish(state, 'no_words')
             else:
                 with reconnect_cancel_as_network():
-                    messages = await client.get_messages(InputPeerChannel(item['peer_id'], item['access_hash']),
-                                                         limit=cfg.existing_read_posts)
+                    messages = await call_with_timeout(client.get_messages(
+                        InputPeerChannel(item['peer_id'], item['access_hash']),
+                        limit=cfg.existing_read_posts), timeout)
                 posts = [telethon_post_dict(m, name) for m in messages]
                 posts = [p for p in posts if p['text'].strip() or p['links'] or p['buttons']]
                 now = datetime.now(UTC)
@@ -422,7 +425,8 @@ async def dialogs_index(ctx, client, index_dialogs):
     try:
         fetch_sequence = ctx.db.next_onboard_observation()
         with reconnect_cancel_as_network():
-            raw_dialogs = await client.get_dialogs()
+            raw_dialogs = await call_with_timeout(
+                client.get_dialogs(), ctx.app.cfg.tg_monitor.call_timeout_seconds)
             result = index_dialogs(raw_dialogs)
         if hasattr(result, 'observation_seq'):
             result.observation_seq = fetch_sequence
@@ -451,21 +455,23 @@ async def apply_settings(ctx, client, entity):
 
     if in_flood_backoff(ctx):
         return False
+    timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
     muted = archived = False
     try:
         with reconnect_cancel_as_network():
-            peer = await client.get_input_entity(entity)
-            await client(UpdateNotifySettingsRequest(
+            peer = await call_with_timeout(client.get_input_entity(entity), timeout)
+            await call_with_timeout(client(UpdateNotifySettingsRequest(
                 peer=InputNotifyPeer(peer),
-                settings=InputPeerNotifySettings(mute_until=2**31 - 1, silent=True)))
+                settings=InputPeerNotifySettings(mute_until=2**31 - 1, silent=True))), timeout)
             muted = True
     except Exception as exc:
         _error(ctx, exc)
     if not in_flood_backoff(ctx):
         try:
             with reconnect_cancel_as_network():
-                peer = await client.get_input_entity(entity)
-                await client(EditPeerFoldersRequest([InputFolderPeer(peer, folder_id=1)]))
+                peer = await call_with_timeout(client.get_input_entity(entity), timeout)
+                await call_with_timeout(
+                    client(EditPeerFoldersRequest([InputFolderPeer(peer, folder_id=1)])), timeout)
                 archived = True
         except Exception as exc:
             _error(ctx, exc)
@@ -514,7 +520,8 @@ async def join_channel(ctx, client, username, index_dialogs, removed, *,
         before_join()
     try:
         with reconnect_cancel_as_network():
-            updates = await client(JoinChannelRequest(entity))
+            updates = await call_with_timeout(
+                client(JoinChannelRequest(entity)), ctx.app.cfg.tg_monitor.call_timeout_seconds)
     except Exception as exc:
         if type(exc).__name__ == 'UserAlreadyParticipantError':
             if recovering:
@@ -621,9 +628,11 @@ async def process_one(ctx, client, row, join, index_dialogs):
                     if in_flood_backoff(ctx):
                         return
                     entity = await resolve_entity(ctx, client, name, SRC_ONBOARD)
-                    peer = await client.get_input_entity(entity)
+                    peer = await call_with_timeout(
+                        client.get_input_entity(entity), ctx.app.cfg.tg_monitor.call_timeout_seconds)
                 else:
-                    peer = await client.get_input_entity(entity)
+                    peer = await call_with_timeout(
+                        client.get_input_entity(entity), ctx.app.cfg.tg_monitor.call_timeout_seconds)
                 from telethon.tl.types import InputPeerChannel
                 if not isinstance(peer, InputPeerChannel):
                     raise ValueError('not a channel')
@@ -898,13 +907,18 @@ async def pull_pass(ctx, client, digest, monitored, process_message):
                     kwargs = {'limit': cfg.pull_read_limit}
                     if last is not None:
                         kwargs.update(min_id=last, limit=None, reverse=True)
-                    messages = []
-                    async for message in client.iter_messages(peer, **kwargs):
-                        messages.append(message)
-                        if last is not None and len(messages) >= 500:
-                            ctx.log.warning('[tg_pull] @%s reached the 500 message safety cap',
-                                            row['username'])
-                            break
+                    async def read_messages(peer=peer, kwargs=kwargs, last=last, row=row):
+                        messages = []
+                        async for message in client.iter_messages(peer, **kwargs):
+                            messages.append(message)
+                            if last is not None and len(messages) >= 500:
+                                ctx.log.warning('[tg_pull] @%s reached the 500 message safety cap',
+                                                row['username'])
+                                break
+                        return messages
+
+                    messages = await call_with_timeout(
+                        read_messages(), ctx.app.cfg.tg_monitor.call_timeout_seconds)
                 cutoff = datetime.now(UTC) - timedelta(hours=cfg.pull_first_hours)
                 source = SimpleNamespace(username=row['username'], id=row['peer_id'])
                 processed_ids = []

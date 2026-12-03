@@ -373,7 +373,8 @@ def test_worker_revalidates_before_listening(tmp_path, monkeypatch, change, verd
     monkeypatch.setattr(catalog, 'job_rate', lambda texts: 1.0)
     asyncio.run(enqueue_and_start(ctx, client, index, 'p'))
     if change == 'unsubscribed':
-        ctx.tg_dialogs_cached_at = 0
+        # A fresh CI runner's monotonic clock can itself be below the 120-second cache TTL.
+        ctx.tg_dialogs_cached_at -= 121
         client.get_dialogs.return_value = []
     elif change == 'enqueued':
         ctx.db.onboard_enqueue_with_peer([('jobs', 7, 42, 123)])

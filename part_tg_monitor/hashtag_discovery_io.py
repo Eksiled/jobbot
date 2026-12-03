@@ -11,7 +11,7 @@ from aiogram import F
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from core import config
-from core.background import background_sleep, mark_progress
+from core.background import background_sleep, call_with_timeout, mark_progress
 from core.direction import active_directions
 from core.flood import flood_seconds, in_flood_backoff, set_flood_backoff
 from core.timeutils import local_day_start_utc
@@ -35,10 +35,11 @@ log = logging.getLogger(__name__)
 _warned_missing_tags: set[str] = set()
 
 
-async def _check_flood_locked(client):
+async def _check_flood_locked(client, timeout=90.0):
     from telethon.tl.functions.channels import CheckSearchPostsFloodRequest
 
-    result = await client(CheckSearchPostsFloodRequest(), flood_sleep_threshold=0)
+    result = await call_with_timeout(
+        client(CheckSearchPostsFloodRequest(), flood_sleep_threshold=0), timeout)
     value = getattr(result, 'wait_till', None)
     try:
         if isinstance(value, datetime):
@@ -52,8 +53,8 @@ async def _check_flood_locked(client):
     return result.remains, wait
 
 
-async def _check_remains_locked(client):
-    remains, _ = await _check_flood_locked(client)
+async def _check_remains_locked(client, timeout=90.0):
+    remains, _ = await _check_flood_locked(client, timeout)
     return remains
 
 
@@ -64,7 +65,8 @@ async def check_remains(ctx, client):
                 return None
             try:
                 with reconnect_cancel_as_network():
-                    remains = await _check_remains_locked(client)
+                    remains = await _check_remains_locked(
+                        client, ctx.app.cfg.tg_monitor.call_timeout_seconds)
             except Exception as exc:
                 seconds = flood_seconds(exc)
                 if seconds is not None:
@@ -80,6 +82,7 @@ async def search_tag(ctx, client, tag, pages, delay_range, direction=None):
     from telethon.tl.functions.channels import SearchPostsRequest
     from telethon.tl.types import InputPeerChannel, InputPeerEmpty
 
+    timeout = ctx.app.cfg.tg_monitor.call_timeout_seconds
     rows, calls, page_remains = [], 0, []
     rate, peer, offset = 0, InputPeerEmpty(), 0
     for page in range(pages):
@@ -98,11 +101,13 @@ async def search_tag(ctx, client, tag, pages, delay_range, direction=None):
                 calls += 1
                 try:
                     with reconnect_cancel_as_network():
-                        result = await client(SearchPostsRequest(offset_rate=rate, offset_peer=peer,
-                                              offset_id=offset, limit=50, hashtag=tag), flood_sleep_threshold=0)
+                        result = await call_with_timeout(client(
+                            SearchPostsRequest(offset_rate=rate, offset_peer=peer,
+                                               offset_id=offset, limit=50, hashtag=tag),
+                            flood_sleep_threshold=0), timeout)
                     try:
                         with reconnect_cancel_as_network():
-                            remains = await _check_remains_locked(client)
+                            remains = await _check_remains_locked(client, timeout)
                     except Exception:
                         page_remains.append(None)
                         rows.extend(post_rows(result.messages, result.chats))

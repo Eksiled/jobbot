@@ -212,7 +212,8 @@ async def setup(ctx: AppContext) -> None:
     try:
         fetch_sequence = (ctx.db.next_onboard_observation()
                           if ctx.app.cfg.onboard.enabled else None)
-        by_username = _index_dialogs_by_username(await client.get_dialogs())
+        by_username = _index_dialogs_by_username(await call_with_timeout(
+            client.get_dialogs(), cfg.call_timeout_seconds))
         by_username.observation_seq = fetch_sequence
         dialogs_ok = True
     except Exception as e:

@@ -235,6 +235,7 @@ def test_backfill_stops_when_shared_flood_backoff_starts(monkeypatch):
         old = meta['tg_last_seen'] = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
         state = ctx.tg_health = _HealthState()
         calls = []
+        monkeypatch.setattr('time.monotonic', lambda: 1000.0)
         deadline = datetime.now(UTC) + timedelta(hours=1)
 
         class Client:

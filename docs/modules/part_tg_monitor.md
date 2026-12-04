@@ -551,11 +551,14 @@
   Перед регистрацией обработчика и догоном `_filter_inherited_channels(entities, monitored, config_file_channels, current)` (чистая)
   убирает каналы конфиг-файлов, которых уже нет в текущем `cfg.tg_monitor.channels` (сброс унаследованных на первом профиле);
   горячее добавление канала теперь сначала пишет его в `cfg.channels`, чтобы фильтр его не выкинул.
-- **Каждый фоновый await Telethon — с таймаутом (#300 / B115, #301):** через `core.background.call_with_timeout` (итераторы — через
-  корутинный сборщик): health-check, догон, discovery (`GetFullChannelRequest`, `get_messages`, `GetChannelRecommendationsRequest`),
-  `part_tg_outreach/replies_io.scan_replies`, `pull_pass`, онборд/`existing_subs` (включая `get_dialogs`, join/mute/archive),
-  `post_search_io` и хэштег-поиск (`SearchPostsRequest` и проверки квоты), старт `setup` (`get_dialogs`). Таймаут = transient (класс B):
-  WARN + retry/skip, не вердикт; `tg_onboard_lock` освобождается. Резолвы — таймаутом гейта `core/resolve_gate`.
+- **Фоновые вызовы Telethon, покрытые #300 / B115, #301 и #305, — с таймаутом:** через `core.background.call_with_timeout`
+  (итераторы — через корутинный сборщик): health-check, догон, discovery (`GetFullChannelRequest`, `get_messages`,
+  `GetChannelRecommendationsRequest`), `part_tg_outreach/replies_io.scan_replies`, `pull_pass`, онборд/`existing_subs`
+  (включая `get_dialogs`, join/mute/archive), `post_search_io` и хэштег-поиск (`SearchPostsRequest` и проверки квоты), старт `setup`
+  (`connect` с ретраями, `is_user_authorized`, `get_dialogs`), `/cleanup`/`/unlisten`/`_prune_membership` (`LeaveChannelRequest`),
+  история авто-пинга (`iter_messages`). Таймаут = transient (класс B): WARN + retry/skip, не вердикт; `tg_onboard_lock`
+  освобождается. Таймаут стартовой проверки авторизации ≠ «не авторизован»: WARN и остановка setup без ложного совета логина.
+  Резолвы — таймаутом гейта `core/resolve_gate`.
 - **Резолв троттлится всегда** (`get_dialogs` на старте, кап на ручном, бэкофф в discovery) — анти-бан №1.
 - **Класс A** во всех классификаторах (через `_kw_hit`), не подстрокой.
 - **Класс B:** LLM-сбой/сбой доставки → `error`/`new` + ретрай-job (`retry_count`, бэкофф, кап → `failed` + алерт), не вердикт; FloodWait → бэкофф (не invalid); урезанный пул → алерт, не тишина.

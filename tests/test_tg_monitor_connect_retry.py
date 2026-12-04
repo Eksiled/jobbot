@@ -8,14 +8,18 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from core.config import Config
 from part_tg_monitor import _connect_with_retry
 
 
 class _Ctx:
-    """Минимальный ctx с .log.warning (хелперу больше ничего не нужно)."""
+    """Минимальный ctx с логом и таймаутом Telethon."""
+
+    app = SimpleNamespace(cfg=Config())
 
     class _Log:
         def warning(self, *a, **k):
